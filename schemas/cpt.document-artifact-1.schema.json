@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.document-artifact/1",
+  "type": "object",
+  "required": ["schema", "artifact", "source", "engine", "lines", "words"],
+  "properties": {
+    "schema": { "const": "cpt.document-artifact/1" },
+    "artifact": {
+      "type": "object",
+      "required": ["path", "sha256", "bytes", "compartment"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "bytes": { "type": "integer", "minimum": 0, "maximum": 16777216 },
+        "compartment": { "type": "string" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["path", "compartment", "derived_from"],
+      "properties": {
+        "path": { "type": "string" },
+        "compartment": { "type": "string" },
+        "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } }
+      }
+    },
+    "engine": { "type": "string" },
+    "lines": { "type": "integer", "minimum": 0 },
+    "words": { "type": "integer", "minimum": 0 },
+    "elapsed_ms": { "type": "integer", "minimum": 0 }
+  },
+  "additionalProperties": false
+}

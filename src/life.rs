@@ -1,0 +1,505 @@
+//! Lifecycles: of a compartment, of the sessions that run in it, and of the results they
+//! produce. Every step is a line in the audit log.
+//!
+//! **Compartment** (`status` in its label): `cpt new` makes it `active`; `cpt close` makes
+//! it `closing`, removes its memory and credentials (and, if asked, its data), then makes
+//! it `closed`. If closing stops halfway, running `cpt close` again resumes. Nothing runs
+//! in, or reads from, a compartment that is not active.
+//!
+//! **Session**: `cpt run` records `start` (with the process id, which `exec` keeps for
+//! Claude Code); Claude Code's `SessionEnd` hook records `end`. A start with neither, whose
+//! process is gone, crashed or was killed: the next launch records it as `aborted`.
+//!
+//! **Results**: a compartment's folder has four fixed areas.
+//! * `inbox/`: originals that came in. Sessions read them, never change them.
+//! * `work/`: where sessions work.
+//! * `out/`: accepted results. A person's accept copies each artifact here; a changed
+//!   result becomes a new version (`name.v2.ext`), never an overwrite.
+//! * `share/<compartment>/`: what is shown to another compartment (an agreement's `path`
+//!   points here). `cpt share` places it, only from `out/`, and only when the result carries
+//!   no third company's information.
+//!
+//! Sessions write none of `inbox/`, `out/`, `share/`; people and cpt's own steps do.
+
+use crate::audit;
+use crate::label::{CompartmentId, Label, Status, LABEL_FILE};
+use crate::locate::{locate, Location};
+use crate::origin::{self, Origin};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+pub const INBOX: &str = "inbox";
+pub const WORK: &str = "work";
+pub const OUT: &str = "out";
+pub const SHARE: &str = "share";
+
+/// The fixed area of a compartment that `path` falls in and sessions do not write.
+pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'static str)> {
+    let first = path.strip_prefix(label_dir).ok()?.components().next()?;
+    match first {
+        Component::Normal(n) if n == INBOX => Some((INBOX, "originals that came in")),
+        Component::Normal(n) if n == OUT => Some((OUT, "accepted results")),
+        Component::Normal(n) if n == SHARE => Some((SHARE, "what is shown to other compartments")),
+        _ => None,
+    }
+}
+
+fn event(root: &Path, mut v: Value) -> Result<(), String> {
+    v["allowed"] = json!(true);
+    audit::append(root, &v).map(|_| ())
+}
+
+fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, String> {
+    crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c == id)
+        .map(|(_, d)| d)
+        .ok_or_else(|| format!("no compartment '{id}' under {}", root.display()))
+}
+
+fn read_label(dir: &Path) -> Result<Label, String> {
+    let text = fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
+    Label::parse(&text)
+}
+
+// ---- compartment -----------------------------------------------------------------------
+
+/// Make compartment `id` as `<parent>/<id>`: its label (nothing allowed yet) and its four
+/// areas. `parent` must be inside a managed tree and outside every compartment. Running it
+/// again for an existing, matching folder only fills in missing areas.
+pub fn new_compartment(parent: &Path, id: &CompartmentId, by: &str) -> Result<PathBuf, String> {
+    let here = locate(parent, parent)?;
+    let root = match here.location {
+        Location::Unlabeled { root } => root,
+        Location::Compartment { .. } => return Err("make compartments outside every other compartment".into()),
+        Location::Unmanaged => {
+            return Err(format!(
+                "no {} at or above {}: make the managed tree first with `touch <folder>/{}`",
+                crate::label::ROOT_FILE,
+                parent.display(),
+                crate::label::ROOT_FILE
+            ))
+        }
+    };
+    let dir = here.path.join(id.as_str());
+    if let Some((_, other)) = crate::run::compartments(&root)?.into_iter().find(|(c, _)| c == id) {
+        if other != dir {
+            return Err(format!("compartment '{id}' already exists at {}", other.display()));
+        }
+    }
+    for area in [INBOX, WORK, OUT, SHARE, crate::knowledge::DIR] {
+        fs::create_dir_all(dir.join(area)).map_err(|e| format!("cannot create {}: {e}", dir.join(area).display()))?;
+    }
+    let label = dir.join(LABEL_FILE);
+    if !label.exists() {
+        fs::write(
+            &label,
+            format!(
+                "compartment = \"{id}\"\n\
+                 # Every place this company's data may go: its LLM (\"claude\" is its own Claude Code sign-in;\n\
+                 # see `cpt llms` for the others), connectors, \"web\", hosts. Nothing until you add it.\n\
+                 allow = []\n"
+            ),
+        )
+            .map_err(|e| format!("cannot write {}: {e}", label.display()))?;
+        event(&root, json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by }))?;
+    }
+    Ok(dir)
+}
+
+/// Rewrite the `status` line of a label, keeping the rest of the text.
+fn set_status(dir: &Path, status: Status) -> Result<(), String> {
+    let path = dir.join(LABEL_FILE);
+    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let line = format!("status = \"{status}\"");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    match lines.iter().position(|l| l.trim_start().starts_with("status")) {
+        Some(i) => lines[i] = line,
+        None => {
+            let at = lines.iter().position(|l| l.trim_start().starts_with("compartment")).map_or(0, |i| i + 1);
+            lines.insert(at, line);
+        }
+    }
+    let new = lines.join("\n") + "\n";
+    Label::parse(&new).map_err(|e| format!("cannot set the status of {}: {e}", path.display()))?;
+    fs::write(&path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// What `cpt close` did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Closed {
+    pub compartment: CompartmentId,
+    /// Memory, credentials, and data if asked.
+    pub removed: Vec<PathBuf>,
+    /// Its secrets removed from the OS's credential store (`cpt secret`): their names.
+    pub secrets: Vec<String>,
+    pub data_kept: bool,
+    /// Files elsewhere that still carry this compartment's information.
+    pub tagged_elsewhere: Vec<PathBuf>,
+}
+
+/// Close compartment `id`: mark it closing, refuse if a session runs, remove its memory
+/// (`<agents>/<id>`), its credentials (`<config>/secrets/<id>`) and, with `delete_data`,
+/// every file in its folder but the label, then mark it closed. Each step can be repeated,
+/// so a close that stopped halfway resumes.
+pub fn close(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, delete_data: bool, by: &str) -> Result<Closed, String> {
+    let dir = folder_of(root, id)?;
+    let label = read_label(&dir)?;
+    if label.status == Status::Closed {
+        return Err(format!("compartment '{id}' is already closed"));
+    }
+    if id.is_common() {
+        return Err("common is never closed".into());
+    }
+    sweep(root, id, agents.parent())?;
+    if let Some(r) = runs(root)?.into_iter().find(|r| &r.compartment == id && r.status == RunStatus::Running) {
+        return Err(format!("session {} is running in '{id}'; end it first", r.run));
+    }
+    if label.status == Status::Active {
+        set_status(&dir, Status::Closing)?;
+        event(root, json!({ "tool": "cpt close", "access": "compartment", "event": "closing", "compartment": id, "by": by }))?;
+    }
+
+    // The secrets first: their names are listed in the folder removed next.
+    let store = crate::secrets::Store::host(config_dir).unwrap_or_else(|_| crate::secrets::Store::new(config_dir, crate::secrets::Backend::File));
+    let secrets = store.remove_all(id)?;
+    let mut removed = Vec::new();
+    // Every agent's folder of the company: Claude Code's `<id>`, the others' `<id>.<agent>`
+    // (Codex, Devin, Grok, agy, API: their sign-ins and transcripts). Ids have no dot.
+    let mut folders = vec![agents.join(id.as_str())];
+    if let Ok(rd) = fs::read_dir(agents) {
+        let prefix = format!("{id}.");
+        let mut more: Vec<PathBuf> = rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&prefix)).map(|e| e.path()).collect();
+        more.sort();
+        folders.extend(more);
+    }
+    // What intake remembers of its sources (seen items, opened works).
+    if let Some(state) = agents.parent() {
+        folders.push(state.join("intake").join(id.as_str()));
+    }
+    folders.push(crate::connect::secrets_dir(config_dir, id));
+    for p in folders {
+        if p.exists() {
+            fs::remove_dir_all(&p).map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+            removed.push(p);
+        }
+    }
+    if delete_data {
+        let nested: Vec<PathBuf> =
+            crate::run::compartments(root)?.into_iter().filter(|(c, d)| c != id && d.starts_with(&dir)).map(|(_, d)| d).collect();
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p.file_name().is_some_and(|n| n == LABEL_FILE) || nested.iter().any(|n| n.starts_with(&p)) {
+                continue;
+            }
+            let r = if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+            r.map_err(|e| format!("cannot remove {}: {e}", p.display()))?;
+            removed.push(p);
+        }
+    }
+    let tagged_elsewhere = tagged_with(root, id, &dir)?;
+    set_status(&dir, Status::Closed)?;
+    event(
+        root,
+        json!({ "tool": "cpt close", "access": "compartment", "event": "closed", "compartment": id, "by": by,
+                "removed": removed, "data_kept": !delete_data, "tagged_elsewhere": tagged_elsewhere }),
+    )?;
+    Ok(Closed { compartment: id.clone(), removed, secrets, data_kept: !delete_data, tagged_elsewhere })
+}
+
+/// Files outside `own_dir` that still carry information from `id`.
+fn tagged_with(root: &Path, id: &CompartmentId, own_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let index = crate::index::load(root)?;
+    let mut out = Vec::new();
+    for p in index.files()?.into_iter().map(|(p, ..)| PathBuf::from(p)).filter(|p| !p.starts_with(own_dir) && p.exists()) {
+        if origin::of_path_in(&index, &p)?.iter().any(|s| &s.owner == id) {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+// ---- sessions --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Running,
+    Ended,
+    /// Its process went away without an end: crashed, killed, or the machine stopped.
+    Aborted,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Run {
+    pub run: String,
+    pub compartment: CompartmentId,
+    pub llm: String,
+    pub pid: u32,
+    /// When that process started, as the system tells (a pid may be reused later).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid_started: Option<String>,
+    pub started: String,
+    pub status: RunStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Record that session `run` starts in compartment `id` with LLM `llm`, as process `pid`.
+pub fn start(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32) -> Result<(), String> {
+    start_with(root, id, run, llm, pid, serde_json::Map::new())
+}
+
+/// [`start`], with more about the launch (its agent, the agent's folder, model and effort:
+/// what [`crate::usage`] reads later).
+pub fn start_with(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32, more: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let mut e = json!({ "tool": "cpt run", "access": "session", "event": "start", "compartment": id, "run": run, "llm": llm, "pid": pid,
+                        "pid_started": process_started(pid) });
+    if let serde_json::Value::Object(m) = &mut e {
+        for (k, v) in more {
+            m.entry(k).or_insert(v);
+        }
+    }
+    event(root, e)
+}
+
+/// Record that session `run` ended (Claude Code's `SessionEnd`), once.
+pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
+    if runs(root)?.iter().any(|r| r.run == run && r.status != RunStatus::Running) {
+        return Ok(());
+    }
+    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
+    event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": r.compartment, "run": run, "reason": reason }))
+}
+
+/// What the log says of one launch: its start event, and whether someone outside it
+/// stopped it (`cpt stop`) or it ended.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub start: serde_json::Value,
+    pub stopped: Option<String>,
+    pub ended: bool,
+}
+
+/// The launch `run`, if the log has its start.
+pub fn launch(root: &Path, run: &str) -> Result<Option<Launch>, String> {
+    let index = crate::index::load(root)?;
+    Ok(index.launch(run)?.map(|e| Launch { start: e.start, stopped: e.stopped, ended: e.finished.is_some() }))
+}
+
+/// Stop the running launch `run` from outside it: recorded first (from then on the hook
+/// refuses every call of the launch), then its agent is told to end (SIGTERM).
+pub fn stop(root: &Path, run: &str, reason: &str, by: &str) -> Result<bool, String> {
+    let r = run_info(root, run)?.ok_or_else(|| format!("no run '{run}' under {}; cpt sessions lists them", root.display()))?;
+    if r.status != RunStatus::Running {
+        return Err(format!("the run '{run}' is not running (it is {})", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()));
+    }
+    if reason.trim().is_empty() {
+        return Err("give a reason".into());
+    }
+    event(root, json!({ "tool": "cpt stop", "access": "session", "event": "stop", "compartment": r.compartment, "run": run, "reason": reason, "by": by }))?;
+    let signalled = running(&r) && crate::platform::stop(r.pid, crate::platform::Stop::Ask);
+    Ok(signalled)
+}
+
+fn run_from_entry(run: String, e: crate::index::LaunchEntry) -> Result<Run, String> {
+    let l = &e.start;
+    let (status, reason) = match e.finished {
+        Some((ev, reason)) => (if ev == "end" { RunStatus::Ended } else { RunStatus::Aborted }, reason),
+        None => (RunStatus::Running, None),
+    };
+    Ok(Run {
+        run,
+        pid_started: l["pid_started"].as_str().map(str::to_owned),
+        compartment: serde_json::from_value(l["compartment"].clone()).map_err(|e| e.to_string())?,
+        llm: l["llm"].as_str().unwrap_or_default().to_owned(),
+        pid: l["pid"].as_u64().unwrap_or(0) as u32,
+        started: l["time"].as_str().unwrap_or_default().to_owned(),
+        status,
+        reason,
+    })
+}
+
+/// One session's recorded lifecycle.
+pub fn run_info(root: &Path, run: &str) -> Result<Option<Run>, String> {
+    crate::index::load(root)?.launch(run)?.map(|entry| run_from_entry(run.into(), entry)).transpose()
+}
+
+/// Every session recorded under `root`, oldest first.
+pub fn runs(root: &Path) -> Result<Vec<Run>, String> {
+    crate::index::load(root)?.launches()?.into_iter()
+        .map(|(run, entry)| run_from_entry(run, entry)).collect()
+}
+
+/// Recorded unfinished sessions; callers may check whether each OS process is alive.
+pub fn unfinished_runs(root: &Path) -> Result<Vec<Run>, String> {
+    crate::index::load(root)?.running()?.into_iter()
+        .map(|(run, entry)| run_from_entry(run, entry)).collect()
+}
+
+/// When process `pid` started, if it runs (see [`crate::platform::started`]).
+pub fn process_started(pid: u32) -> Option<String> {
+    crate::platform::started(pid)
+}
+
+/// Whether the launch's process still runs: its pid is alive and, when its start time was
+/// recorded, started then (not a later process given the same pid).
+pub fn running(r: &Run) -> bool {
+    alive(r.pid) && r.pid_started.as_ref().is_none_or(|t| process_started(r.pid).as_ref() == Some(t))
+}
+
+pub fn alive(pid: u32) -> bool {
+    crate::platform::alive(pid)
+}
+
+/// Record as aborted every running session of `id` whose process is gone, after tagging
+/// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
+/// their ids.
+pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut gone = Vec::new();
+    for r in unfinished_runs(root)?.into_iter().filter(|r| &r.compartment == id) {
+        if !running(&r) {
+            if let Some(s) = state_dir {
+                crate::diff::settle_run(root, s, &r.run, id, "aborted session", true)?;
+            }
+            event(
+                root,
+                json!({ "tool": "cpt run", "access": "session", "event": "aborted", "compartment": id, "run": r.run,
+                        "reason": "the process ended without a SessionEnd" }),
+            )?;
+            gone.push(r.run);
+        }
+    }
+    Ok(gone)
+}
+
+/// Remove what ended launches leave behind once `days` have passed since they ended: the
+/// mark of a stopped launch, its snapshot and lock, its mailbox (the log keeps what was
+/// sent and taken in). Copies a crash left half-written go after a day. Returns the
+/// launches tidied.
+pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
+    let now = crate::clock::now_unix();
+    let old = |t: Option<&str>| t.and_then(cpt_adapter::unix_of_rfc3339).is_some_and(|t| now - t >= days * 86_400);
+    let mut n = 0;
+    for (run, e) in crate::index::load(root)?.launches()? {
+        if e.finished.is_none() || !old(e.ended_at.as_deref()) {
+            continue;
+        }
+        let safe = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !safe {
+            continue;
+        }
+        let mut any = false;
+        for f in [state_dir.join("broken").join(&run), state_dir.join("snapshots").join(format!("{run}.json")), state_dir.join("snapshots").join(format!("{run}.lock"))] {
+            any |= fs::remove_file(f).is_ok();
+        }
+        any |= fs::remove_dir_all(root.join(audit::AUDIT_DIR).join("mail").join(&run)).is_ok();
+        n += usize::from(any);
+    }
+    let stale = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);
+    for dir in [state_dir.join("snapshots"), root.join(audit::AUDIT_DIR)] {
+        for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if (name.ends_with(".tmp") || name.starts_with("index.build.")) && stale(&e.path()) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(n)
+}
+
+// ---- results ---------------------------------------------------------------------------
+
+/// Where `bytes` goes: the latest of `dest`, `name.v2.ext`, `name.v3.ext`... when it holds
+/// the same content (nothing to write), otherwise the next free version.
+fn version_for(dest: &Path, bytes: &[u8]) -> (PathBuf, bool) {
+    let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("result").to_owned();
+    let ext = dest.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+    let nth = |n: u32| if n == 1 { dest.to_path_buf() } else { dest.with_file_name(format!("{stem}.v{n}{ext}")) };
+    let mut n = 1;
+    while nth(n + 1).exists() {
+        n += 1;
+    }
+    let latest = nth(n);
+    match fs::read(&latest) {
+        Ok(b) if b == bytes => (latest, false),
+        Ok(_) => (nth(n + 1), true),
+        Err(_) => (latest, true),
+    }
+}
+
+/// Copy `src` to `dest` (or its next version) and record the write with `tags`.
+fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str) -> Result<PathBuf, String> {
+    let bytes = crate::work::read_artifact(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    let (dest, new) = version_for(dest, &bytes);
+    if !new {
+        return Ok(dest);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    fs::write(&dest, &bytes).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    event(
+        root,
+        json!({ "tool": tool, "access": "write", "path": dest, "compartment": compartment, "from": src,
+                "content_sha256": audit::sha256_hex(&bytes), "derived_from": tags, "by": by }),
+    )?;
+    Ok(dest)
+}
+
+/// Move a file within a compartment, keeping its tags (they follow the path in the log).
+pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tool: &str, by: &str) -> Result<PathBuf, String> {
+    let tags = origin::of_path(root, src)?;
+    let to = place(root, compartment, src, dest, &tags, tool, by)?;
+    fs::remove_file(src).map_err(|e| format!("cannot remove {}: {e}", src.display()))?;
+    event(root, json!({ "tool": tool, "access": "delete", "path": src, "compartment": compartment, "moved_to": to, "by": by }))?;
+    Ok(to)
+}
+
+/// Copy an accepted artifact into `out/`, keeping its path below `work/` (or below the
+/// compartment) and its tags. A different result under the same name becomes a new version.
+pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str) -> Result<PathBuf, String> {
+    if fixed_area(dir, src).is_some_and(|a| a.0 == OUT) {
+        return Ok(src.to_path_buf());
+    }
+    let rel = src
+        .strip_prefix(dir.join(WORK))
+        .or_else(|_| src.strip_prefix(dir))
+        .map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
+    let tags = origin::of_path(root, src)?;
+    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by)
+}
+
+/// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
+/// Refused while it carries information from a company other than `to`; a person's
+/// `cpt release` comes first.
+pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<PathBuf, String> {
+    let r = locate(file, cwd)?;
+    let Location::Compartment { label, label_dir, root } = &r.location else {
+        return Err(format!("{} is in no compartment", r.path.display()));
+    };
+    if fixed_area(label_dir, &r.path).is_none_or(|a| a.0 != OUT) || !r.path.is_file() {
+        return Err(format!("only accepted results are shared: {} is not a file in out/", r.path.display()));
+    }
+    if &label.compartment == to {
+        return Err("a compartment does not share with itself".into());
+    }
+    let to_dir = folder_of(root, to)?;
+    if read_label(&to_dir)?.status != Status::Active {
+        return Err(format!("compartment '{to}' is not active"));
+    }
+    let tags = origin::of_path(root, &r.path)?;
+    let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
+    if !foreign.is_empty() {
+        return Err(format!(
+            "{} carries information from {}; review it and run cpt release first",
+            r.path.display(),
+            foreign.join(", ")
+        ));
+    }
+    let name = r.path.file_name().ok_or("no file name")?;
+    let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
+    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by)
+}

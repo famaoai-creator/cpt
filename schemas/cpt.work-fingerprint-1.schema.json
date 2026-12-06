@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-fingerprint/1",
+  "type": "object",
+  "required": ["schema", "work", "revision", "hashes"],
+  "properties": {
+    "schema": { "const": "cpt.work-fingerprint/1" },
+    "work": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 0 },
+    "hashes": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[0-9]+$" },
+      "additionalProperties": {
+        "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }]
+      }
+    }
+  },
+  "additionalProperties": false
+}

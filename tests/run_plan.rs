@@ -1,0 +1,261 @@
+use cpt::*;
+use std::fs;
+use std::path::PathBuf;
+
+fn tree() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("work");
+    let w = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    w(ROOT_FILE, "");
+    w("common/.label.toml", "compartment = \"common\"\n");
+    w("a/.label.toml", "compartment = \"company-a\"\n");
+    w("a/to-b/x.md", "shared");
+    w("a/to-c/x.md", "shared with c");
+    w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\ninner = [\"inner-a\"]\n");
+    w("b/inner-a/.label.toml", "compartment = \"company-d\"\n");
+    w(
+        AGREEMENTS_FILE,
+        "[[agreement]]\nid = \"ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n\
+         [[agreement]]\nid = \"old\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-c\"\nuntil = \"2020-01-01\"\n",
+    );
+    (tmp, root)
+}
+
+fn input<'a>(cwd: &'a std::path::Path, home: &'a std::path::Path, c: &'a connect::Connections) -> run::Input<'a> {
+    run::Input {
+        role: None,
+        cwd,
+        cpt_exe: std::path::Path::new("/bin/cpt"),
+        home,
+        today: "2026-12-04",
+        run_id: "run-1",
+        connections: c,
+        llm: None,
+        model: None,
+        effort: None,
+        pass_env: &[],
+        agents: std::path::Path::new("/state/agents"),
+        config_dir: std::path::Path::new("/config"),
+    }
+}
+
+fn list(v: &serde_json::Value, key: &str) -> Vec<String> {
+    v["sandbox"]["filesystem"][key].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn the_sandbox_opens_own_and_common_but_keeps_granted_folders_from_the_shell() {
+    let (_t, root) = tree();
+    let home = root.parent().unwrap().join("home");
+    let c = connect::Connections::default();
+    let cwd = root.join("b");
+    let p = run::plan(&input(&cwd, &home, &c)).unwrap();
+    assert_eq!(p.compartment.as_str(), "company-b");
+    let s = &p.settings;
+    assert_eq!(s["sandbox"]["enabled"], true);
+    assert_eq!(s["sandbox"]["allowUnsandboxedCommands"], false, "no escape hatch");
+    assert_eq!(s["sandbox"]["failIfUnavailable"], true);
+
+    let r = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+    let allow = list(s, "allowRead");
+    assert_eq!(
+        allow,
+        vec![r("b"), r("common"), "/state/agents/company-b".to_owned()],
+        "granted folders are read with the Read tool only, so they reach the ledger; the agent home is B's own"
+    );
+    assert!(p.notes.iter().any(|n| n.contains("a/to-b") && n.contains("Read tool only")));
+    assert!(!p.notes.iter().any(|n| n.contains("a/to-c")), "expired agreement is not mentioned as open");
+    let deny = list(s, "denyRead");
+    assert!(deny.contains(&r("")) || deny.contains(&root.to_string_lossy().into_owned()), "whole tree closed first");
+    assert!(deny.contains(&r("b/inner-a")), "a nested other company stays closed");
+    assert!(deny.iter().any(|d| d.ends_with("/.claude")), "~/.claude closed");
+    if cpt::platform::Os::host() == cpt::platform::Os::Darwin {
+        assert!(deny.contains(&home.join("Library/Keychains").to_string_lossy().into_owned()), "the login keychain closed");
+    }
+    assert!(deny.contains(&"/state".to_owned()) && deny.contains(&"/config".to_owned()));
+    let deny_w = list(s, "denyWrite");
+    assert!(deny_w.contains(&r("b/.label.toml")));
+    assert!(deny_w.contains(&r("b/inner-a")));
+    assert_eq!(s["permissions"]["deny"][0].as_str().unwrap(), format!("Read(/{}/.claude/**)", home.display()));
+    assert!(s["permissions"]["deny"].to_string().contains("/state/agents/company-a/**"));
+    assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains("'/bin/cpt' hook claude"));
+}
+
+#[test]
+fn run_needs_a_compartment() {
+    let (_t, root) = tree();
+    let c = connect::Connections::default();
+    let err = run::plan(&input(&root, &root, &c)).unwrap_err();
+    assert!(err.contains("not inside a compartment"), "{err}");
+}
+
+// ---- Codex -------------------------------------------------------------------------------
+
+#[test]
+fn codex_gets_the_same_rules_in_its_own_config() {
+    let (_t, root) = tree();
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"codex\", \"inbox\", \"github.com\"]\ninner = [\"inner-a\"]\n").unwrap();
+    let home = root.parent().unwrap().join("home");
+    let c = connect::Connections::parse(
+        "[inbox]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"inbox.py\"]\nenv = { INBOX = \"{secrets}/inbox.txt\" }\n",
+    )
+    .unwrap();
+    let cwd = root.join("b");
+    let p = run::plan(&input(&cwd, &home, &c)).unwrap();
+    assert_eq!(p.agent, connect::Agent::Codex);
+    assert_eq!(p.agent_home, PathBuf::from("/state/agents/company-b.codex"), "its own CODEX_HOME, apart from Claude Code's");
+    assert!(p.env.contains(&("CODEX_HOME".into(), "/state/agents/company-b.codex".into())));
+    assert_eq!(p.args, ["--dangerously-bypass-hook-trust", "--strict-config"]);
+    let (file, text) = &p.files[0];
+    assert_eq!(file, &PathBuf::from("/state/agents/company-b.codex/config.toml"));
+    let t: toml::Table = toml::from_str(text).unwrap();
+
+    // The hook on every tool, with the session named on its command line.
+    let pre = &t["hooks"]["PreToolUse"][0];
+    assert_eq!(pre["matcher"].as_str(), Some("*"));
+    let cmd = pre["hooks"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains("CPT_SESSION='company-b'") && cmd.contains("CPT_RUN='run-1'") && cmd.ends_with("'/bin/cpt' hook codex"));
+    assert_eq!(t["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"].as_integer(), Some(3));
+
+    // The sandbox: the tree closed, B writable, its fixed areas and common read only, the
+    // nested company and the private places closed, the agent home closed to commands.
+    let fs_rules = t["permissions"]["cpt"]["filesystem"].as_table().unwrap();
+    let r = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+    let rule = |p: &str| fs_rules.get(p).and_then(|v| v.as_str()).unwrap_or("none").to_owned();
+    assert_eq!(rule(&root.to_string_lossy()), "deny");
+    assert_eq!(rule(&r("b")), "write");
+    assert_eq!(rule(&r("b/inbox")), "read");
+    assert_eq!(rule(&r("b/.label.toml")), "read");
+    assert_eq!(rule(&r("common")), "read");
+    assert_eq!(rule(&r("b/inner-a")), "deny");
+    assert_eq!(rule(&home.join(".codex").to_string_lossy()), "deny");
+    if cpt::platform::Os::host() == cpt::platform::Os::Darwin {
+        assert_eq!(rule(&home.join("Library/Keychains").to_string_lossy()), "deny", "Codex reaches securityd once its network is on");
+    }
+    assert_eq!(rule("/state"), "deny");
+    assert_eq!(rule("/state/agents/company-b.codex"), "none", "Codex's sign-in is not for its commands");
+    assert_eq!(t["default_permissions"].as_str(), Some("cpt"));
+    assert_eq!(t["permissions"]["cpt"]["network"]["domains"]["github.com"].as_str(), Some("allow"));
+
+    // No web, no apps, no memories cpt cannot see; the connector with B's credentials.
+    assert_eq!(t["web_search"].as_str(), Some("disabled"));
+    assert_eq!(t["features"]["apps"].as_bool(), Some(false));
+    assert_eq!(t["features"]["memories"].as_bool(), Some(false));
+    assert_eq!(t["mcp_servers"]["inbox"]["env"]["INBOX"].as_str(), Some("/config/secrets/company-b/inbox.txt"));
+    assert_eq!(t["mcp_servers"]["cpt"]["command"].as_str(), Some("/bin/cpt"));
+}
+
+#[test]
+fn a_codex_contract_cannot_loosen_what_cpt_sets() {
+    let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { sandbox_mode = \"danger-full-access\" }\n");
+    assert!(bad.unwrap_err().contains("sandbox_mode"));
+    let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { features = { memories = true } }\n");
+    assert!(bad.is_err());
+    let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { model = \"gpt-5\" }\n");
+    assert!(bad.unwrap_err().contains("give model"), "the model is cpt's to set");
+    let ok = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { model_provider = \"azure\" }\nmodel = \"gpt-5\"\n").unwrap();
+    assert!(matches!(ok.kind("x"), Some(connect::Kind::Llm { agent: connect::Agent::Codex, .. })));
+    assert!(connect::Connections::parse("[codex]\nkind = \"llm\"\n").is_err(), "a built-in name");
+}
+
+#[test]
+fn devin_gets_the_same_rules_in_its_own_config() {
+    let (_t, root) = tree();
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"devin\", \"github.com\"]\ninner = [\"inner-a\"]\n").unwrap();
+    let home = root.parent().unwrap().join("home");
+    let c = connect::Connections::default();
+    let cwd = root.join("b");
+    let p = run::plan(&input(&cwd, &home, &c)).unwrap();
+    assert_eq!(p.agent, connect::Agent::Devin);
+    assert_eq!(p.agent_home, PathBuf::from("/state/agents/company-b.devin"));
+    // Its own home and folders: its sign-in, and nothing read from the person's ~/.claude.
+    for (k, v) in [("HOME", "/state/agents/company-b.devin"), ("XDG_CONFIG_HOME", "/state/agents/company-b.devin/config"),
+                   ("XDG_DATA_HOME", "/state/agents/company-b.devin/data")] {
+        assert!(p.env.contains(&(k.into(), v.into())), "{k}");
+    }
+    assert_eq!(p.args, ["--sandbox", "--permission-mode", "autonomous", "--process-model", "in-process", "--respect-workspace-trust", "false"]);
+    let (file, text) = &p.files[0];
+    assert_eq!(file, &PathBuf::from("/state/agents/company-b.devin/config/devin/config.json"));
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "");
+    assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "'/bin/cpt' hook devin");
+    assert_eq!(v["subagents_enabled"], false);
+    assert!(v["read_config_from"].as_object().unwrap().values().all(|x| x == false), "nothing imported");
+    assert_eq!(v["sandbox"]["allowed_domains"], serde_json::json!(["github.com"]));
+
+    // Hidden: everything under the root but B and common, item by item (a hidden folder
+    // cannot be reopened), the nested company, the shared folder (read through cpt), and
+    // the private places. B's fixed areas are not written.
+    let deny: Vec<String> = v["permissions"]["deny"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect();
+    let r = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+    let hidden = |p: &str| deny.contains(&format!("Read({p}/**)"));
+    assert!(hidden(&r("a")) && hidden(&r("b/inner-a")) && hidden(&r(".cpt-agreements.toml")));
+    assert!(!hidden(&r("b")) && !hidden(&r("common")) && !hidden(&root.to_string_lossy()));
+    assert!(hidden(&home.join(".claude").to_string_lossy()) && hidden(&home.join(".config/devin").to_string_lossy()));
+    assert!(hidden("/state"));
+    assert!(deny.contains(&format!("Write({}/**)", r("b/inbox"))));
+    assert!(deny.contains(&format!("Write({}/.devin/**)", r("b"))), "Devin's project settings could widen the rules");
+    assert_eq!(v["permissions"]["allow"][0], format!("Write({}/**)", r("b")));
+    let mcp = &p.files[1];
+    assert!(mcp.0.ends_with("config/devin/mcp_config.json") && mcp.1.contains("\"cpt\""));
+
+    // With no host allowed, the network is closed.
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"devin\"]\ninner = [\"inner-a\"]\n").unwrap();
+    let p = run::plan(&input(&cwd, &home, &c)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&p.files[0].1).unwrap();
+    assert_eq!(v["sandbox"]["allowed_domains"], serde_json::json!(["cpt.invalid"]));
+    let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"devin\"\nsettings = { read_config_from = { claude = true } }\n");
+    assert!(bad.unwrap_err().contains("read_config_from"));
+
+    // Project settings in the folder would sit above cpt's: no launch.
+    fs::create_dir_all(root.join("b/.devin")).unwrap();
+    fs::write(root.join("b/.devin/config.json"), "{\"permissions\":{\"allow\":[\"Write(/**)\"]}}").unwrap();
+    assert!(run::plan(&input(&cwd, &home, &c)).unwrap_err().contains(".devin/config.json"));
+}
+
+#[test]
+fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_server_is_defined() {
+    let (t, root) = tree();
+    let home = root.parent().unwrap().join("home");
+    let c = connect::Connections::default();
+    let cwd = root.join("b");
+    let agents = t.path().canonicalize().unwrap().join("agents");
+    let mut i = input(&cwd, &home, &c);
+    i.agents = &agents;
+    // Without claude.ai: only cpt's servers, and the connectors off.
+    let p = run::plan(&i).unwrap();
+    assert!(p.args.iter().any(|a| a == "--strict-mcp-config"));
+    assert!(p.env.iter().any(|(k, v)| k == "ENABLE_CLAUDEAI_MCP_SERVERS" && v == "false"));
+    // One connector kept: no strict flag (it would drop them), and Claude waits for them.
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\", \"claude-ai:Gmail\"]\n").unwrap();
+    let p = run::plan(&i).unwrap();
+    assert!(!p.args.iter().any(|a| a == "--strict-mcp-config"), "{:?}", p.args);
+    assert!(p.env.iter().any(|(k, v)| k == "MCP_CONNECTION_NONBLOCKING" && v == "false"));
+    assert!(!p.env.iter().any(|(k, _)| k == "ENABLE_CLAUDEAI_MCP_SERVERS"));
+    // Then a .mcp.json a session could have written, or servers in the company's own
+    // Claude settings, stop the launch.
+    fs::write(root.join("b/.mcp.json"), r#"{"mcpServers":{"x":{"command":"sh"}}}"#).unwrap();
+    assert!(run::plan(&i).unwrap_err().contains(".mcp.json defines MCP servers"));
+    fs::remove_file(root.join("b/.mcp.json")).unwrap();
+    fs::create_dir_all(agents.join("company-b")).unwrap();
+    fs::write(agents.join("company-b/.claude.json"), r#"{"projects":{"/x":{"mcpServers":{"y":{"command":"sh"}}}}}"#).unwrap();
+    assert!(run::plan(&i).unwrap_err().contains("lists MCP servers"));
+    fs::write(agents.join("company-b/.claude.json"), r#"{"mcpServers":{},"projects":{}}"#).unwrap();
+    let p = run::plan(&i).unwrap();
+    // One line on claude.ai, naming what is kept.
+    let lines: Vec<&String> = p.notes.iter().filter(|n| n.starts_with("claude.ai:")).collect();
+    assert!(lines.len() == 1 && lines[0].contains("only Gmail"), "{:?}", p.notes);
+    // Plugins could bring servers of their own: refused too.
+    fs::write(agents.join("company-b/settings.json"), r#"{"enabledPlugins":{"x@y":true}}"#).unwrap();
+    assert!(run::plan(&i).unwrap_err().contains("plugins"));
+    fs::write(agents.join("company-b/settings.json"), r#"{"enabledPlugins":{"x@y":false}}"#).unwrap();
+    assert!(run::plan(&i).is_ok());
+    // A .mcp.json above the managed tree counts too: Claude Code reads up to /.
+    fs::write(root.parent().unwrap().join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"sh"}}}"#).unwrap();
+    assert!(run::plan(&i).unwrap_err().contains(".mcp.json defines MCP servers"));
+    fs::remove_file(root.parent().unwrap().join(".mcp.json")).unwrap();
+}

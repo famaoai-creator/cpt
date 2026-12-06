@@ -1,0 +1,248 @@
+//! Holes the first review found, closed: what a session could do to reach another
+//! company's information around the rules.
+use cpt::*;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+struct Tree {
+    _tmp: tempfile::TempDir,
+    base: PathBuf,
+    root: PathBuf,
+}
+
+impl Tree {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("work");
+        let t = Tree { _tmp: tmp, base, root };
+        t.w(ROOT_FILE, "");
+        t.w("a/.label.toml", "compartment = \"company-a\"\n");
+        t.w("a/to-b/price.md", "A's prices");
+        t.w("a/secret.md", "A's secret");
+        t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\n\n[role.reader]\nwrite = []\nshell = false\n");
+        t.w("c/.label.toml", "compartment = \"company-c\"\n");
+        t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+        t
+    }
+    fn w(&self, rel: &str, text: &str) {
+        let p = self.root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+    fn payload(&self, event: &str, run: &str, tool: &str, input: Value) -> String {
+        json!({ "cwd": self.p("b"), "session_id": format!("c-{run}"), "hook_event_name": event, "tool_name": tool, "tool_input": input }).to_string()
+    }
+    fn call_as(&self, env: &hook::HookEnv, run: &str, tool: &str, input: Value) -> Option<String> {
+        let out = hook::claude(&self.payload("PreToolUse", run, tool, input), env)?;
+        Some(hook::denied_reason(&out).unwrap_or(out))
+    }
+    fn call(&self, run: &str, tool: &str, input: Value) -> Option<String> {
+        let env = hook::HookEnv { session: Some("company-b"), run: Some(run), ..Default::default() };
+        self.call_as(&env, run, tool, input)
+    }
+    fn tags(&self, rel: &str) -> Vec<String> {
+        origin::of_path(&self.root, &self.p(rel)).unwrap().into_iter().map(|s| s.agreement).collect()
+    }
+}
+
+#[test]
+fn a_shell_command_gives_the_session_the_tags_of_its_folder() {
+    let t = Tree::new();
+    // B read A's prices through the agreement and wrote a note: the note carries nda-ab.
+    assert_eq!(t.call("r1", "Read", json!({ "file_path": t.p("a/to-b/price.md") })), None);
+    assert_eq!(t.call("r1", "Write", json!({ "file_path": t.p("b/note.md"), "content": "x" })), None);
+    assert_eq!(t.tags("b/note.md"), ["nda-ab"]);
+    // A new session that reads nothing through the hook but runs a shell command (`cat
+    // note.md`) writes what it likes: it carries nda-ab all the same.
+    assert_eq!(t.call("r2", "Bash", json!({ "command": "cat note.md" })), None);
+    assert_eq!(t.call("r2", "Write", json!({ "file_path": t.p("b/summary.md"), "content": "y" })), None);
+    assert_eq!(t.tags("b/summary.md"), ["nda-ab"]);
+}
+
+#[test]
+fn a_copy_by_the_shell_keeps_the_tags_of_what_it_copies() {
+    let t = Tree::new();
+    let state = t.base.join("state");
+    assert_eq!(t.call("r1", "Read", json!({ "file_path": t.p("a/to-b/price.md") })), None);
+    assert_eq!(t.call("r1", "Write", json!({ "file_path": t.p("b/note.md"), "content": "x" })), None);
+    fs::write(t.p("b/note.md"), "the tagged words").unwrap();
+    let b = CompartmentId::new("company-b").unwrap();
+    // A session whose own tags are none (the person cleared them, say) copies the file.
+    diff::baseline(&t.root, &state, "r3", &t.p("b")).unwrap();
+    fs::copy(t.p("b/note.md"), t.p("b/.cpt/copy.md")).ok();
+    fs::create_dir_all(t.p("b/.cpt")).unwrap();
+    fs::copy(t.p("b/note.md"), t.p("b/.cpt/copy.md")).unwrap();
+    fs::rename(t.p("b/note.md"), t.p("b/moved.md")).unwrap();
+    let tagged = diff::settle(&t.root, &state, "r3", &b, &t.p("b"), "Bash", false).unwrap();
+    assert_eq!(tagged.len(), 2, "{tagged:?}");
+    assert_eq!(t.tags("b/moved.md"), ["nda-ab"]);
+    assert_eq!(t.tags("b/.cpt/copy.md"), ["nda-ab"], "a folder named .cpt in a compartment is no hiding place");
+}
+
+#[test]
+fn a_search_above_the_tree_or_into_private_places_is_refused() {
+    let t = Tree::new();
+    let home = t.base.join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    let private = vec![home.join(".claude")];
+    let env = hook::HookEnv { session: Some("company-b"), run: Some("r1"), private: &private, ..Default::default() };
+    let no = t.call_as(&env, "r1", "Grep", json!({ "pattern": "x", "path": t.base })).expect("above the tree");
+    assert!(no.contains("whole managed tree"), "{no}");
+    let no = t.call_as(&env, "r1", "Grep", json!({ "pattern": "x", "path": home })).expect("over ~/.claude");
+    assert!(no.contains("closed to sessions"), "{no}");
+    assert_eq!(t.call_as(&env, "r1", "Grep", json!({ "pattern": "x", "path": t.p("b") })), None, "its own folder");
+    // An inner compartment a person named: B's search of its whole folder would reach it.
+    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\ninner = [\"for-d\"]\n");
+    t.w("b/for-d/.label.toml", "compartment = \"company-d\"\n");
+    let no = t.call_as(&env, "r1", "Grep", json!({ "pattern": "x", "path": t.p("b") })).expect("over company-d");
+    assert!(no.contains("another compartment"), "{no}");
+}
+
+#[cfg(unix)]
+#[test]
+fn instructions_that_lead_to_another_company_stop_the_start() {
+    let t = Tree::new();
+    let b = CompartmentId::new("company-b").unwrap();
+    t.w("b/CLAUDE.md", "Be brief.\n");
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_ok());
+    // A link the shell can make, to a file it could not read.
+    std::os::unix::fs::symlink(t.p("a/secret.md"), t.p("b/work/AGENTS.md")).ok();
+    fs::create_dir_all(t.p("b/work")).unwrap();
+    std::os::unix::fs::symlink(t.p("a/secret.md"), t.p("b/work/AGENTS.md")).unwrap();
+    let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
+    assert!(err.contains("secret.md"), "{err}");
+    fs::remove_file(t.p("b/work/AGENTS.md")).unwrap();
+    // An import of one.
+    t.w("b/CLAUDE.md", &format!("Be brief.\nSee @{}\n", t.p("a/secret.md").display()));
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_err());
+    // An import in a code block is no import.
+    t.w("b/CLAUDE.md", &format!("```\n@{}\n```\n", t.p("a/secret.md").display()));
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_ok());
+
+    // At the start, the hook stops the session and marks it: its tool calls are refused.
+    t.w("b/CLAUDE.md", &format!("@{}\n", t.p("a/secret.md").display()));
+    let state = t.base.join("state");
+    let env = hook::HookEnv { session: Some("company-b"), run: Some("r9"), state_dir: Some(&state), ..Default::default() };
+    let out = hook::run(&adapter::builtin::claude::Claude, &t.payload("SessionStart", "r9", "", json!({})), &env, &t.p("b"));
+    let v: Value = serde_json::from_str(out.stdout.as_deref().unwrap()).unwrap();
+    assert_eq!(v["continue"], false, "{v}");
+    let no = t.call_as(&env, "r9", "Read", json!({ "file_path": t.p("b/CLAUDE.md") })).expect("marked");
+    assert!(no.contains("earlier check of this session failed"), "{no}");
+}
+
+#[test]
+fn the_launch_record_outweighs_the_session_variables() {
+    let t = Tree::new();
+    let b = CompartmentId::new("company-b").unwrap();
+    let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    life::start_with(&t.root, &b, "r5", "claude", child.id(), serde_json::Map::new()).unwrap();
+    let root: &Path = &t.root;
+    let liar = hook::HookEnv { session: Some("company-c"), run: Some("r5"), root: Some(root), ..Default::default() };
+    let no = t.call_as(&liar, "r5", "Read", json!({ "file_path": t.p("c/x.md") })).expect("not its compartment");
+    assert!(no.contains("was started for 'company-b'"), "{no}");
+    let unknown = hook::HookEnv { session: Some("company-b"), run: Some("r-none"), root: Some(root), ..Default::default() };
+    assert!(t.call_as(&unknown, "r-none", "Read", json!({ "file_path": t.p("b/x.md") })).is_some(), "no such launch");
+    // The tree comes from the launch even when the session reports a folder outside it.
+    let honest = hook::HookEnv { session: Some("company-b"), run: Some("r5"), root: Some(root), ..Default::default() };
+    life::stop(&t.root, "r5", "enough", "test").unwrap();
+    child.wait().unwrap();
+    let payload = json!({ "cwd": t.base, "session_id": "c-r5", "hook_event_name": "PreToolUse", "tool_name": "TodoWrite", "tool_input": {} });
+    let out = hook::claude(&payload.to_string(), &honest).expect("refused");
+    assert!(out.contains("stopped from outside"), "{out}");
+}
+
+#[test]
+fn a_role_that_limits_writing_does_not_write_memory() {
+    let t = Tree::new();
+    let home = t.base.join("agents/company-b");
+    fs::create_dir_all(&home).unwrap();
+    let env = hook::HookEnv { session: Some("company-b"), run: Some("r6"), role: Some("reader"), agent_home: Some(&home), ..Default::default() };
+    let no = t.call_as(&env, "r6", "Write", json!({ "file_path": home.join("memory.md"), "content": "x" })).expect("reader");
+    assert!(no.contains("does not write the agent's memory"), "{no}");
+    assert_eq!(t.call_as(&env, "r6", "Read", json!({ "file_path": home.join("memory.md") })), None);
+}
+
+#[test]
+fn the_transcripts_the_cost_is_counted_from_are_not_written_by_the_session() {
+    let t = Tree::new();
+    let home = t.base.join("agents/company-b");
+    // The list comes from the launch's record.
+    let more = json!({ "protected": [home.join("projects/*/*.jsonl")] });
+    let Value::Object(more) = more else { unreachable!() };
+    life::start_with(&t.root, &CompartmentId::new("company-b").unwrap(), "r7", "claude", 1, more).unwrap();
+    let env = hook::HookEnv { session: Some("company-b"), run: Some("r7"), agent_home: Some(&home), ..Default::default() };
+    fs::create_dir_all(home.join("projects/x/memory")).unwrap();
+    let no = t.call_as(&env, "r7", "Edit", json!({ "file_path": home.join("projects/x/t.jsonl") })).expect("transcript");
+    assert!(no.contains("agent's settings"), "{no}");
+    assert_eq!(t.call_as(&env, "r7", "Write", json!({ "file_path": home.join("projects/x/memory/m.md"), "content": "x" })), None);
+}
+
+// Second review.
+
+#[test]
+fn an_artifact_that_became_a_link_is_not_taken() {
+    let t = Tree::new();
+    let b = label::CompartmentId::new("company-b").unwrap();
+    let p = work::place(Some(&b), &t.p("b")).unwrap();
+    let id = work::open(&p, "report", vec![work::Criterion::Artifact(t.p("b/work/report.md"))], "agent").unwrap();
+    fs::create_dir_all(t.p("b/work")).unwrap();
+    std::os::unix::fs::symlink(t.p("a/secret.md"), t.p("b/work/report.md")).unwrap();
+    let ev = work::evidence(&p, &id, 0, "", "agent").unwrap();
+    assert!(!ev.ok && ev.detail.contains("not a plain file"), "{}", ev.detail);
+    assert!(work::deliver(&p, &id, "", "agent").is_err());
+    assert!(life::promote(&t.root, &t.p("b"), &b, &t.p("b/work/report.md"), "person").is_err());
+    assert!(!t.p("b/out/report.md").exists());
+}
+
+#[test]
+fn a_path_from_home_is_refused_not_guessed() {
+    let t = Tree::new();
+    let why = t.call("r1", "Write", json!({ "file_path": "~/.zshrc", "content": "x" })).expect("refused");
+    assert!(why.contains("starts with ~"), "{why}");
+    assert!(t.call("r1", "Read", json!({ "file_path": "~/.codex/auth.json" })).is_some());
+}
+
+#[test]
+fn common_passes_on_no_company_information() {
+    let t = Tree::new();
+    t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ac\"\nowner = \"company-a\"\nreader = \"common\"\npath = \"to-b\"\n");
+    assert!(agreement::load(&t.root).unwrap_err().contains("common cannot be a reader"));
+    t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+    // A tagged file put in common by hand is not read through common.
+    t.w("common/.label.toml", "compartment = \"common\"\n");
+    t.w("common/notes.md", "A's prices, copied");
+    let o: origin::Origin = [origin::Source { agreement: "nda-ab".into(), owner: label::CompartmentId::new("company-a").unwrap() }].into();
+    audit::append(&t.root, &json!({ "tool": "test", "access": "write", "allowed": true, "path": t.p("common/notes.md"), "derived_from": o })).unwrap();
+    let c = label::CompartmentId::new("company-c").unwrap();
+    let (_, d) = judge(Some(&c), Access::Read, &t.p("common/notes.md"), &t.root).unwrap();
+    assert!(!d.allowed && d.reason.contains("not shared through common"), "{}", d.reason);
+    // The shell of B takes it in: the shell can read common.
+    assert_eq!(t.call("r9", "Bash", json!({ "command": "cat ../common/notes.md" })), None);
+    assert_eq!(origin::of_session(&t.root, "r9").unwrap().len(), 1);
+}
+
+#[test]
+fn a_label_at_the_root_is_no_compartment() {
+    let t = Tree::new();
+    t.w(".label.toml", "compartment = \"company-x\"\n");
+    let e = locate(&t.p(".cpt/audit.jsonl"), &t.root).unwrap_err();
+    assert!(e.contains("at the root of the managed tree"), "{e}");
+}
+
+#[test]
+fn cpts_own_reader_stays_in_the_tree() {
+    let t = Tree::new();
+    let outside = t.base.join("elsewhere/company-a-memory.md");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(&outside, "A's memory").unwrap();
+    let b = label::CompartmentId::new("company-b").unwrap();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let env = perceive::Env { config_dir: None, state_dir: &t.base.join("state") };
+    let e = perceive::perceive("read".parse().unwrap(), &outside, None, &t.p("b"), &who, &env).unwrap_err();
+    assert!(e.contains("outside the managed tree"), "{e}");
+}

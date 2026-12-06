@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.sessions-ref/1",
+  "type": "object",
+  "required": ["schema", "compartment", "ref", "items"],
+  "properties": {
+    "schema": { "const": "cpt.sessions-ref/1" },
+    "compartment": { "type": "string", "minLength": 1 },
+    "ref": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "items": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["run", "start_seq", "status", "stop_recorded"],
+        "properties": {
+          "run": { "type": "string", "minLength": 1 },
+          "start_seq": { "type": "integer", "minimum": 0 },
+          "status": { "enum": ["running", "ended", "aborted"] },
+          "stop_recorded": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

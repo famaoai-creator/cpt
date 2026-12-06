@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.store/1",
+  "title": "cpt store request (cpt.store/1)",
+  "description": "A client's state: `cpt store` reads one request as JSON (stdin, or --in <file>) and prints one answer. The extension is registered by the person (<config>/ext/<name>.toml, [cpt] scopes); each (extension, scope) is a database of its own. The backend is the person's choice (<config>/store.toml backend = sqlite | postgres); the SQL is the extension's, per dialect. Exit 0: done; 1: a transaction's expectation did not hold (nothing kept, answer committed=false); 2: an error (cpt.error/1 on stderr).",
+  "type": "object",
+  "required": ["schema", "op", "ext", "scope"],
+  "properties": {
+    "tree_local": { "type": "boolean", "default": false, "description": "The operator scope only: keep it per managed tree too. A compartment's state is always per managed tree (two trees may both have a company-a; they are not the same company)." },
+    "schema": { "const": "cpt.store/1" },
+    "op": { "enum": ["info", "migrate", "query", "exec", "tx", "kv.get", "kv.list", "kv.put", "kv.cas", "kv.delete"] },
+    "ext": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "the registered extension" },
+    "scope": { "type": "string", "description": "a compartment of the tree, or \"operator\" (what holds no company's information)" },
+    "steps": { "type": "array", "description": "migrate: in increasing version; a step that ran is recorded with its sha256 and may not change", "items": { "type": "object", "required": ["version", "sql"], "properties": { "version": { "type": "integer", "minimum": 1 }, "sql": { "$ref": "#/$defs/sql", "description": "may hold several statements" } }, "additionalProperties": false } },
+    "sql": { "$ref": "#/$defs/sql", "description": "query (read only) and exec: one statement" },
+    "params": { "$ref": "#/$defs/params" },
+    "statements": { "type": "array", "description": "tx: in one transaction, kept only if every expect holds", "items": { "type": "object", "required": ["sql"], "properties": { "sql": { "$ref": "#/$defs/sql" }, "params": { "$ref": "#/$defs/params" }, "expect": { "type": "object", "properties": { "changed": { "type": "integer", "minimum": 0 }, "rows": { "type": "boolean" } }, "additionalProperties": false } }, "additionalProperties": false } },
+    "key": { "type": "string", "description": "kv.*" },
+    "prefix": { "type": "string", "description": "kv.list" },
+    "value": { "description": "kv.put, kv.cas: any JSON" },
+    "version": { "type": "integer", "minimum": 0, "description": "kv.cas: the version read (0: the key must not exist yet)" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sql": {
+      "description": "One text for every dialect, or one per dialect. Parameters are ?1.. in sqlite, $1.. in postgres. Not allowed: attach, pragmas, virtual tables, transactions or savepoints of its own, tables named cpt_*.",
+      "oneOf": [
+        { "type": "string" },
+        { "type": "object", "properties": { "sqlite": { "type": "string" }, "postgres": { "type": "string" } }, "additionalProperties": false, "minProperties": 1 }
+      ]
+    },
+    "params": { "type": "array", "description": "null, boolean (as 0/1), number, string; an object {\"$blob\": \"<hex>\"} is bytes; other arrays and objects are stored as their JSON text" },
+    "rows answer": { "type": "object", "properties": { "columns": { "type": "array", "items": { "type": "string" } }, "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean", "description": "more than 10000 rows" } } },
+    "tx answer": { "type": "object", "required": ["committed"], "properties": { "committed": { "type": "boolean" }, "results": { "type": "array", "description": "per statement: {changed} or a rows answer" }, "failed": { "type": "object", "description": "the statement whose expect did not hold" } } }
+  }
+}

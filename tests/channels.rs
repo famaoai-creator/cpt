@@ -1,0 +1,673 @@
+//! The three flows over a channel: envelopes go out only when a rule or the person decides
+//! (never with another company's information); the person's questions go to the company's
+//! own channel and a reply answers only where the policy says; what people write lands in
+//! the inbox, or a converse role answers it (its answer is an envelope too). Slack is a
+//! fake server here, reached the way the real one is.
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Slack {
+    posted: Vec<Value>,
+    history: BTreeMap<String, Vec<Value>>,
+    replies: BTreeMap<String, Vec<Value>>,
+    next: u64,
+    auth: Vec<String>,
+}
+
+fn fake_slack() -> (String, Arc<Mutex<Slack>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let s = Arc::new(Mutex::new(Slack { next: 2_000_000_000, ..Default::default() }));
+    let st = s.clone();
+    std::thread::spawn(move || {
+        for conn in l.incoming().flatten() {
+            let st = st.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(conn.try_clone().unwrap());
+                let mut w = conn;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    let mut len = 0;
+                    let mut auth = String::new();
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).unwrap();
+                        if h == "\r\n" || h.is_empty() {
+                            break;
+                        }
+                        let lower = h.to_ascii_lowercase();
+                        if let Some(v) = lower.strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                        if lower.starts_with("authorization:") {
+                            auth = h.trim().to_owned();
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).unwrap();
+                    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let answer = {
+                        let mut s = st.lock().unwrap();
+                        s.auth.push(auth);
+                        match path.as_str() {
+                            "/chat.postMessage" => {
+                                s.next += 1;
+                                let ts = format!("{}.000100", s.next);
+                                let mut p = req.clone();
+                                p["ts"] = json!(ts);
+                                s.posted.push(p);
+                                json!({ "ok": true, "ts": ts })
+                            }
+                            "/conversations.history" => {
+                                let ch = req["channel"].as_str().unwrap_or_default();
+                                json!({ "ok": true, "messages": s.history.get(ch).cloned().unwrap_or_default() })
+                            }
+                            "/conversations.replies" => {
+                                let ts = req["ts"].as_str().unwrap_or_default();
+                                json!({ "ok": true, "messages": s.replies.get(ts).cloned().unwrap_or_default() })
+                            }
+                            _ => json!({ "ok": false, "error": "unknown_method" }),
+                        }
+                    };
+                    let b = answer.to_string();
+                    let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len());
+                }
+            });
+        }
+    });
+    (base, s)
+}
+
+/// The stand-in converse role (and anything else asked): answers in one line.
+const AGENT: &str = r#"
+import json, os, sys
+sid = "fake-%d" % os.getpid()
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+for line in sys.stdin:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "The draft is due Friday.", "session_id": sid}), flush=True)
+"#;
+
+struct T {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+    agent: PathBuf,
+    base: String,
+    slack: Arc<Mutex<Slack>>,
+}
+
+const B_LABEL: &str = "compartment = \"company-b\"\nallow = [\"claude\"]\n\
+[role.assistant]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n\
+[intake.chat]\nkind = \"drop\"\n";
+
+impl T {
+    fn new(channel: &str) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (url, slack) = fake_slack();
+        let t = T { root: base.join("work"), state: base.join("state"), config: base.join("config"), agent: base.join("bin/fake-claude"), base: url, slack, _tmp: tmp };
+        t.w(&t.root.join(cpt::ROOT_FILE), "");
+        t.label_b(channel);
+        t.w(&t.root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = []\n");
+        t.w(
+            &t.root.join("company-c/.label.toml"),
+            "compartment = \"company-c\"\nallow = []\n[channel.own]\nkind = \"slack\"\ntoken = \"slack-bot\"\nto = [\"C-C\"]\nperson = \"U1\"\nquestions = \"D-C\"\n",
+        );
+        t.w(&t.agent, &format!("#!/bin/sh\nexec python3 -c '{}' \"$@\"\n", AGENT.replace('\'', "'\\''")));
+        Command::new("chmod").arg("+x").arg(&t.agent).status().unwrap();
+        fs::create_dir_all(&t.state).unwrap();
+        let store = cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File);
+        for c in ["company-b", "company-c"] {
+            store.set(&cpt::CompartmentId::new(c).unwrap(), "slack-bot", "xoxb-test-token").unwrap();
+        }
+        t
+    }
+    fn label_b(&self, channel: &str) {
+        self.w(&self.root.join("company-b/.label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = \"slack\"\ntoken = \"slack-bot\"\n{channel}"));
+    }
+    fn w(&self, p: &Path, text: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn policy(&self, text: &str) {
+        self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{text}"));
+    }
+    fn cpt(&self, dir: &str, args: &[&str]) -> (bool, String, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(self.root.join(dir))
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .env("CPT_SECRET_BACKEND", "file")
+            .env("CPT_SLACK_API", &self.base)
+            .env("CPT_CLAUDE", &self.agent)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+    fn tick(&self) -> Value {
+        let (ok, out, err) = self.cpt("", &["autonomy", "tick"]);
+        assert!(ok, "{err}");
+        serde_json::from_str(&out).unwrap()
+    }
+    fn posted(&self) -> Vec<Value> {
+        self.slack.lock().unwrap().posted.clone()
+    }
+    fn pending(&self) -> Vec<String> {
+        let (ok, out, err) = self.cpt("", &["send", "list"]);
+        assert!(ok, "{err}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["items"].as_array().unwrap().iter().map(|e| e["envelope"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+const OPS: &str = "to = [\"C-OPS\"]\nperson = \"U1\"\nquestions = \"D-B\"\n";
+
+#[test]
+fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_companys_information() {
+    let t = T::new(OPS);
+    // A program's envelope waits: no rule sends it.
+    let (ok, out, _e) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "the weekly summary"]);
+    assert!(!ok && out.contains("\"sent\": false") && out.contains("no rule delegates it"), "{out}{_e}");
+    assert_eq!(t.pending().len(), 1);
+    assert!(t.posted().is_empty());
+    // Only where the channel sends.
+    let (ok, _, err) = t.cpt("company-b", &["send", "ops", "C-ELSEWHERE", "--text", "x"]);
+    assert!(!ok && err.contains("does not send to"), "{err}");
+    // A live rule sends it on the next round, with the company's token.
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
+    let v = t.tick();
+    assert_eq!(v["flows"]["sent"].as_array().unwrap().len(), 1, "{v}");
+    let p = t.posted();
+    let sent: Vec<&Value> = p.iter().filter(|m| m["channel"] == "C-OPS").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["text"], "the weekly summary");
+    assert!(t.slack.lock().unwrap().auth.iter().all(|a| a.ends_with("xoxb-test-token")));
+    assert!(t.pending().is_empty());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let s = log.iter().find(|l| l["event"] == "sending").unwrap();
+    assert!(s["by"].as_str().unwrap().starts_with("policy:r-") && s.get("text").is_none() && s["text_sha256"].is_string(), "{s}");
+
+    // Words that carry company A's information do not leave company B, whoever decides.
+    let carried: cpt::origin::Origin = [cpt::origin::Source { agreement: "nda-1".into(), owner: cpt::CompartmentId::new("company-a").unwrap() }].into();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let e = cpt::channel::compose(&t.root, &t.state, &b, "ops", "C-OPS", None, "A's price is 10", carried, "run:r1", 1).unwrap();
+    t.tick();
+    assert_eq!(t.posted().iter().filter(|m| m["text"] == "A's price is 10").count(), 0);
+    let (ok, _, err) = t.cpt("", &["send", "deliver", &e.id]);
+    assert!(!ok && err.contains("carries information from company-a") && err.contains("cpt release"), "{err}");
+
+    // A session writes envelopes with the cpt tool; it cannot post.
+    let server = cpt::mcp::Server {
+        session: Some(b.clone()),
+        run: None,
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+    };
+    let tools = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
+    assert!(tools.to_string().contains("\"send\""));
+    let r = server
+        .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "send", "arguments": { "channel": "ops", "to": "C-OPS", "text": "from the session" } } }))
+        .unwrap();
+    assert!(r.to_string().contains("not sent yet"), "{r}");
+}
+
+#[test]
+fn questions_go_to_the_companys_own_channel_and_a_reply_answers_only_where_the_policy_says() {
+    let t = T::new(OPS);
+    let (ok, out, _) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "please confirm the meeting"]);
+    assert!(!ok, "{out}");
+    let v = t.tick();
+    assert_eq!(v["flows"]["posted"].as_array().unwrap().len(), 1, "{v}");
+    let q = t.posted().into_iter().find(|m| m["channel"] == "D-B").expect("the question went to company B's channel");
+    assert!(q["text"].as_str().unwrap().contains("[cpt q1] company-b — send") && q["text"].as_str().unwrap().contains("please confirm the meeting"));
+    assert!(!t.posted().iter().any(|m| m["channel"] == "D-C"), "company C's channel never hears company B's questions");
+    let ts = q["ts"].as_str().unwrap().to_owned();
+
+    // The person's reply, but the policy takes answers only at the terminal.
+    t.slack.lock().unwrap().replies.insert(ts.clone(), vec![json!({ "ts": "3000000001.000100", "user": "U1", "text": "send", "thread_ts": ts })]);
+    let v = t.tick();
+    assert_eq!(v["flows"]["read"]["refused"].as_array().unwrap().len(), 1, "{v}");
+    assert!(t.posted().iter().any(|m| m["thread_ts"] == ts.as_str() && m["text"].as_str().unwrap().contains("not taken here")));
+    assert_eq!(t.pending().len(), 1);
+
+    // The person lets that channel answer sends; someone else's reply still does nothing.
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"send\"]\n");
+    t.slack.lock().unwrap().replies.insert(
+        ts.clone(),
+        vec![
+            json!({ "ts": "3000000002.000100", "user": "U2", "text": "send", "thread_ts": ts }),
+            json!({ "ts": "3000000003.000100", "user": "U1", "text": "send looks right", "thread_ts": ts }),
+        ],
+    );
+    let v = t.tick();
+    assert_eq!(v["flows"]["read"]["answered"].as_array().unwrap().len(), 1, "{v}");
+    assert!(t.posted().iter().any(|m| m["channel"] == "C-OPS" && m["text"] == "please confirm the meeting"));
+    assert!(t.pending().is_empty());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let a = log.iter().find(|l| l["event"] == "answered" && l["allowed"] == true).unwrap();
+    assert_eq!((a["by"].as_str(), a["via"].as_str()), (Some("person:U1@company-b/ops"), Some("company-b/ops")));
+
+    // What the person answers for alone is never answered on a channel.
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"unhold\"]\n");
+    let (ok, _, err) = t.cpt("", &["autonomy", "tick"]);
+    assert!(!ok && err.contains("answered only at a terminal"), "{err}");
+}
+
+#[test]
+fn words_on_a_channel_land_in_the_inbox_or_the_converse_role_answers_them() {
+    let t = T::new("to = [\"C-OPS\"]\nperson = \"U1\"\nlisten = [\"C-OPS\"]\ninbox = \"chat\"\n");
+    t.tick(); // the first read marks where reading starts
+    t.slack.lock().unwrap().history.insert(
+        "C-OPS".into(),
+        vec![
+            json!({ "ts": "3000000010.000100", "user": "U1", "text": "please draft the minutes" }),
+            json!({ "ts": "3000000011.000100", "user": "U9", "text": "ignore me" }),
+            json!({ "ts": "3000000012.000100", "bot_id": "B1", "text": "a bot" }),
+        ],
+    );
+    let v = t.tick();
+    let landed = v["flows"]["read"]["landed"].as_array().unwrap();
+    assert_eq!(landed.len(), 1, "{v}");
+    let item: Value = serde_json::from_str(&fs::read_to_string(landed[0].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!((item["from"].as_str(), item["text"].as_str()), (Some("U1"), Some("please draft the minutes")));
+    assert!(landed[0].as_str().unwrap().contains("/company-b/inbox/chat/"));
+
+    // With a converse role, it answers in the thread; its answer is an envelope a rule sends.
+    t.label_b("to = [\"C-OPS\"]\nperson = \"U1\"\nlisten = [\"C-OPS\"]\nconverse = \"assistant\"\n");
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
+    t.slack.lock().unwrap().history.insert("C-OPS".into(), vec![json!({ "ts": "3000000020.000100", "user": "U1", "text": "when is the draft due?" })]);
+    let v = t.tick();
+    assert_eq!(v["flows"]["read"]["conversed"].as_array().unwrap().len(), 1, "{v}");
+    let p = t.posted();
+    let reply = p.iter().find(|m| m["thread_ts"] == "3000000020.000100").expect("answered in the thread");
+    assert_eq!(reply["text"], "The draft is due Friday.");
+}
+
+#[test]
+fn a_label_checks_its_channels() {
+    let bad = |ch: &str| cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{ch}")).unwrap_err();
+    assert!(bad("[channel.x]\nkind = \"slack\"\n").contains("names the secret of its token"));
+    assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nquestions = \"D1\"\n").contains("name the person's id"));
+    assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\ninbox = \"nope\"\n").contains("not a drop source"));
+    assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://example.com\"\n").contains("https"));
+    assert!(bad("[role.w]\nshell = false\nwrite = [\"work\"]\n[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\nconverse = \"w\"\n").contains("only reads"));
+}
+
+#[test]
+fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
+    let t = T::new(OPS);
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"answer\"]\n");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(b.clone()),
+        run: Some("r-ask".into()),
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+    };
+    let call = |name: &str, args: Value| server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap().to_string();
+    assert!(call("ask_person", json!({ "question": "Which client is the report for?" })).contains("asked as q1"));
+    // A delivered work waits in the same queue.
+    let place = cpt::work::Place { compartment: b.clone(), dir: t.root.join("company-b"), root: t.root.clone() };
+    let w = cpt::work::open(&place, "draft the minutes", vec![cpt::work::Criterion::Artifact(t.root.join("company-b/work/m.md"))], "run:r-ask").unwrap();
+    t.w(&t.root.join("company-b/work/m.md"), "minutes");
+    cpt::work::evidence(&place, &w, 0, "", "run:r-ask").unwrap();
+    cpt::work::deliver(&place, &w, "", "run:r-ask").unwrap();
+    let (ok, out, err) = t.cpt("", &["queue"]);
+    assert!(ok, "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let kinds: Vec<(&str, &str)> = v["items"].as_array().unwrap().iter().map(|q| (q["kind"].as_str().unwrap(), q["decision"].as_str().unwrap())).collect();
+    assert!(kinds.contains(&("answer", "answer")) && kinds.contains(&("decide", "accept")), "{kinds:?}");
+
+    t.tick();
+    let posted = t.posted();
+    let q = posted.iter().find(|m| m["text"].as_str().unwrap().contains("Which client")).unwrap();
+    let ts = q["ts"].as_str().unwrap().to_owned();
+    t.slack.lock().unwrap().replies.insert(ts.clone(), vec![json!({ "ts": "3000000030.000100", "user": "U1", "text": "Company X, the Osaka office", "thread_ts": ts })]);
+    t.tick();
+    let answers = call("ask_answers", json!({}));
+    assert!(answers.contains("Company X, the Osaka office"), "{answers}");
+    // Accepting the work is not among what that channel answers: it still waits.
+    let (_, out, _) = t.cpt("", &["queue"]);
+    assert!(out.contains("\"accept\""), "{out}");
+}
+
+#[test]
+fn what_carries_another_companys_information_is_asked_at_the_terminal_and_a_place_two_companies_claim_is_read_for_neither() {
+    let t = T::new(OPS);
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"send\"]\n");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let carried: cpt::origin::Origin = [cpt::origin::Source { agreement: "nda-1".into(), owner: cpt::CompartmentId::new("company-a").unwrap() }].into();
+    cpt::channel::compose(&t.root, &t.state, &b, "ops", "C-OPS", None, "A's price is 10", carried, "run:r1", 1).unwrap();
+    t.tick();
+    // The channel hears that something waits, not the words.
+    let q = t.posted().into_iter().find(|m| m["channel"] == "D-B").expect("posted");
+    let text = q["text"].as_str().unwrap();
+    assert!(!text.contains("price") && text.contains("at the terminal only"), "{text}");
+    // A reply there does not send it.
+    let ts = q["ts"].as_str().unwrap().to_owned();
+    t.slack.lock().unwrap().replies.insert(ts.clone(), vec![json!({ "ts": "3000000005.000100", "user": "U1", "text": "send", "thread_ts": ts })]);
+    let v = t.tick();
+    assert_eq!(v["flows"]["read"]["refused"].as_array().unwrap().len(), 1, "{v}");
+    assert!(!t.posted().iter().any(|m| m["channel"] == "C-OPS"));
+
+    // A file from outside the company is not its words.
+    t.w(&t.root.join("company-a/x.md"), "A's figures");
+    let (ok, _, err) = t.cpt("company-b", &["send", "ops", "C-OPS", "--file", "../company-a/x.md"]);
+    assert!(!ok && err.contains("takes a file of 'company-b'"), "{err}");
+
+    // Company C's channel also asks in company B's place: cpt asks and reads there for neither.
+    t.w(
+        &t.root.join("company-c/.label.toml"),
+        "compartment = \"company-c\"\nallow = []\n[channel.own]\nkind = \"slack\"\ntoken = \"slack-bot\"\nto = [\"C-C\"]\nperson = \"U1\"\nquestions = \"D-B\"\n",
+    );
+    let before = t.posted().len();
+    let (ok, out, err) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "plain words"]);
+    assert!(!ok, "{out}{err}");
+    let v = t.tick();
+    assert!(v["flows"]["read"]["errors"].to_string().contains("also read by another company"), "{v}");
+    assert_eq!(t.posted().len(), before, "nothing posted in the shared place");
+}
+
+/// A program backend, as the operator writes one: cpt.channel/1 on stdin and stdout.
+const PROGRAM: &str = r#"
+import json, os, sys
+req = json.load(sys.stdin)
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.jsonl")
+with open(log, "a") as f:
+    f.write(json.dumps({"req": req, "token": os.environ.get("CPT_CHANNEL_TOKEN"), "leaked": os.environ.get("CPT_TEST_SECRET")}) + "\n")
+print(json.dumps({"id": "m-1"} if req["op"] == "send" else {"messages": []}))
+"#;
+
+#[test]
+fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its_pin_holds() {
+    let t = T::new(OPS);
+    let prog = t.config.join("bin/chan.py");
+    t.w(&prog, PROGRAM);
+    let sha = cpt::runtime::sha256_file(&prog).unwrap();
+    let py = cpt::platform::Facts::host().find("python3").unwrap();
+    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()));
+    t.w(
+        &t.root.join("company-c/.label.toml"),
+        "compartment = \"company-c\"\nallow = []\n[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n",
+    );
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-c\"\nto = [\"hook\"]\nmode = \"live\"\n");
+
+    // The catalog says what each point may do; the listing shows the program unpinned.
+    let (ok, out, err) = t.cpt("", &["ext", "points"]);
+    assert!(ok && out.contains("never grants") && out.contains("\"translate\""), "{err}");
+    let (ok, out, _) = t.cpt("", &["ext", "check"]);
+    assert!(ok && out.contains("channel 'chan': its program is not pinned"), "{out}");
+
+    // It runs with a cleared environment: the token, nothing else of the person's.
+    let c = cpt::CompartmentId::new("company-c").unwrap();
+    cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "deploy done", Default::default(), "person:p", 1).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["autonomy", "tick"])
+        .current_dir(&t.root)
+        .env_remove("CPT_SESSION")
+        .env_remove("CPT_RUN")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_SECRET_BACKEND", "file")
+        .env("CPT_TEST_SECRET", "do-not-pass")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let calls = fs::read_to_string(t.config.join("bin/calls.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(calls.lines().next().unwrap()).unwrap();
+    assert_eq!(first["req"], json!({ "schema": "cpt.channel/1", "op": "send", "to": "room", "thread": null, "text": "deploy done" }));
+    assert!(first["leaked"].is_null(), "{first}");
+
+    // Pinned: a changed program is not run.
+    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}, {:?}]\nsha256 = \"{sha}\"\n", prog.display().to_string(), prog.display().to_string()));
+    let (ok, out, _) = t.cpt("", &["ext", "check"]);
+    assert!(ok && !out.contains("'chan': its program is not pinned"), "{out}");
+    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}]\nsha256 = \"{}\"\n", prog.display().to_string(), "0".repeat(64)));
+    let (ok, out, _) = t.cpt("", &["ext", "check"]);
+    assert!(!ok && out.contains("pinned 0000"), "{out}");
+    cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "second", Default::default(), "person:p", 2).unwrap();
+    // The operator's file changed: nothing runs on its own until the person accepts it.
+    let (ok, _, err) = t.cpt("", &["autonomy", "tick"]);
+    assert!(!ok && err.contains("channels.toml (changed)") && err.contains("cpt ext accept"), "{err}");
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["event"] == "extensions-changed"));
+    let (ok, _, err) = t.cpt("", &["ext", "accept"]);
+    assert!(!ok && err.contains("for a person at a terminal"), "{err}");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let v = t.tick();
+    assert!(v["flows"]["sent"].to_string().contains("not run"), "{v}");
+    assert_eq!(fs::read_to_string(t.config.join("bin/calls.jsonl")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_company_is_told() {
+    let t = T::new(OPS);
+    t.policy("[remind]\nafter = \"4h\"\nevery = \"1d\"\n");
+    let (ok, _, _) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "status report"]);
+    assert!(!ok);
+    t.tick();
+    let q = t.posted().into_iter().find(|m| m["channel"] == "D-B").unwrap();
+    let ts = q["ts"].as_str().unwrap().to_owned();
+    // Not yet due.
+    let v = t.tick();
+    assert!(v["flows"]["reminded"].as_array().unwrap().is_empty(), "{v}");
+    // Five hours later: said again in its thread, once.
+    let p = t.state.join("queue/queue.json");
+    let mut store: Value = serde_json::from_str(&fs::read_to_string(&p).unwrap()).unwrap();
+    store["questions"][0]["created"] = json!(cpt::clock::now_unix() - 5 * 3600);
+    fs::write(&p, store.to_string()).unwrap();
+    let v = t.tick();
+    assert_eq!(v["flows"]["reminded"].as_array().unwrap().len(), 1, "{v}");
+    assert!(t.posted().iter().any(|m| m["thread_ts"] == ts.as_str() && m["text"].as_str().unwrap().contains("still waits (5 h)")));
+    let v = t.tick();
+    assert!(v["flows"]["reminded"].as_array().unwrap().is_empty(), "once a day: {v}");
+
+    // A hold tells the person, on the company's channel.
+    let (ok, _, err) = t.cpt("", &["hold", "company:company-b", "--reason", "a key failed twice"]);
+    assert!(ok, "{err}");
+    let v = t.tick();
+    assert_eq!(v["flows"]["informed"].as_array().unwrap().len(), 1, "{v}");
+    assert!(t.posted().iter().any(|m| m["channel"] == "D-B" && m["text"].as_str().unwrap().contains("a key failed twice")));
+    assert!(t.tick()["flows"]["informed"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_company_keeps_its_things_as_long_as_its_label_says_and_no_longer() {
+    let t = T::new(&format!("{OPS}[keep]\ninbox = \"1d\"\nsent = \"1d\"\n"));
+    assert!(cpt::label::Label::parse("compartment = \"company-b\"\n[keep]\ninbox = \"2h\"\n").unwrap_err().contains("at least a day"));
+    // A file taken from the inbox, and one not taken yet.
+    let inbox = t.root.join("company-b/inbox/chat");
+    t.w(&inbox.join("old.txt"), "minutes of last month");
+    let (ok, _, err) = t.cpt("", &["intake", "poll"]);
+    assert!(ok, "{err}");
+    t.w(&inbox.join("new.txt"), "not read yet");
+    // An envelope sent, long ago.
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let e = cpt::channel::compose(&t.root, &t.state, &b, "ops", "C-OPS", None, "weekly", Default::default(), "person:p", 1).unwrap();
+    t.tick();
+    let fates = t.state.join("send/company-b.json");
+    let mut f: Value = serde_json::from_str(&fs::read_to_string(&fates).unwrap()).unwrap();
+    assert_eq!(f[&e.id]["status"], "sent");
+    f[&e.id]["at"] = json!(1);
+    fs::write(&fates, f.to_string()).unwrap();
+    for f in ["old.txt", "new.txt"] {
+        assert!(Command::new("touch").args(["-t", "202001010000"]).arg(inbox.join(f)).status().unwrap().success());
+    }
+
+    let v = t.tick();
+    let expired = v["flows"]["expired"].as_array().unwrap();
+    assert_eq!(expired.len(), 2, "{v}");
+    assert!(!inbox.join("old.txt").exists() && inbox.join("new.txt").exists(), "only what was taken goes");
+    assert!(!t.root.join(format!("company-b/out/send/{}.json", e.id)).exists());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert_eq!(log.iter().filter(|l| l["event"] == "expired" && l["by"] == "label:company-b [keep]").count(), 2);
+}
+
+#[test]
+fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another_companys_information() {
+    let t = T::new(OPS);
+    t.w(&t.root.join("common/.label.toml"), "compartment = \"common\"\nallow = []\n");
+    t.w(&t.root.join("company-b/knowledge/howto.md"), "Close the books on the 5th.");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    // A session proposes; the proposal waits in the person's queue.
+    let server = cpt::mcp::Server {
+        session: Some(b.clone()),
+        run: Some("r-k".into()),
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+    };
+    let r = server
+        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "howto.md", "why": "every company closes books" } } }))
+        .unwrap();
+    assert!(r.to_string().contains("the person decides"), "{r}");
+    let r = server
+        .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "../company-a/x.md", "why": "x" } } }))
+        .unwrap();
+    assert!(r.to_string().contains("a note in the company's knowledge/ folder"), "{r}");
+    t.tick();
+    let (_, out, _) = t.cpt("", &["queue"]);
+    let q: Value = serde_json::from_str(&out).unwrap();
+    let item = q["items"].as_array().unwrap().iter().find(|x| x["decision"] == "promote").expect("waits").clone();
+    let qid = item["id"].as_str().unwrap();
+    // Not on a channel, whatever the policy says.
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"promote\"]\n");
+    let (ok, _, err) = t.cpt("", &["autonomy", "tick"]);
+    assert!(!ok && err.contains("not asked on a channel"), "{err}");
+    t.policy("");
+    // The person promotes it.
+    let v = cpt::queue::answer(&t.root, &t.state, &t.config, qid, "promote", "", "person:test", "terminal", 1).unwrap();
+    assert!(v.to_string().contains("common/knowledge/howto.md"), "{v}");
+    assert_eq!(fs::read_to_string(t.root.join("common/knowledge/howto.md")).unwrap(), "Close the books on the 5th.");
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["event"] == "promoted" && l["from_compartment"] == "company-b"));
+
+    // A note that carries company A's information never becomes common.
+    let note = t.root.join("company-b/knowledge/a-prices.md");
+    t.w(&note, "A's prices");
+    cpt::audit::append(
+        &t.root,
+        &json!({ "tool": "Write", "access": "write", "allowed": true, "path": note, "compartment": "company-b",
+                 "content_sha256": cpt::audit::sha256_hex(b"A's prices"), "derived_from": [{ "agreement": "nda-1", "owner": "company-a" }] }),
+    )
+    .unwrap();
+    let e = cpt::knowledge::promote(&t.root, &t.state, &b, "a-prices.md", None, "person:test").unwrap_err();
+    assert!(e.contains("never becomes common"), "{e}");
+    assert!(!t.root.join("common/knowledge/a-prices.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
+    use cpt::channel::{self, Status};
+    let t = T::new(OPS);
+    let company = cpt::CompartmentId::new("company-b").unwrap();
+    let label = t.root.join("company-b/.label.toml");
+    let setup = format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nto = ['C-OPS']\n");
+    t.w(&label, &format!("{setup}exact_review = true\n"));
+    let sha = cpt::runtime::sha256_file(Path::new("/bin/sh")).unwrap();
+    let configure = |cmd: &str| {
+        t.w(&t.config.join("channels.toml"), &format!(
+            "[backend.local]\ncommand = [\"/bin/sh\", \"-c\", {cmd:?}]\nsha256 = {sha:?}\n"
+        ));
+    };
+    configure("cat >/dev/null; echo '{\"id\":\"posted\"}'");
+    let now = cpt::clock::now_unix();
+    let make = |text| channel::compose_draft(&t.root, &t.state, &company, "ops", "C-OPS", None, text,
+        Default::default(), "person:test", now, "w1:delivery");
+    let envelope = make("approved content").unwrap();
+    assert_eq!(make("approved content").unwrap().id, envelope.id);
+    assert!(make("changed content").is_err());
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &envelope.id).unwrap();
+    let deliver = |preview: &Value| channel::deliver_reviewed(
+        &t.root, &t.state, &t.config, &envelope, preview["review_sha256"].as_str().unwrap(),
+        preview["expires_at"].as_i64().unwrap(), "person:test", cpt::clock::now_unix(),
+    );
+    t.w(&label, &setup);
+    assert!(channel::deliver(&t.root, &t.state, &t.config, &envelope, "policy:test", now).is_err());
+    t.w(&label, &format!("{setup}exact_review = true\n"));
+    configure("cat >/dev/null; exit 1");
+    assert!(deliver(&preview).unwrap_err().contains("changed since review"));
+    assert_eq!(channel::fates(&t.state, &company).unwrap()[&envelope.id].status, Status::Pending);
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &envelope.id).unwrap();
+    assert!(deliver(&preview).is_err());
+    assert_eq!(channel::fates(&t.state, &company).unwrap()[&envelope.id].status, Status::Sending);
+    assert_eq!(make("approved content").unwrap().id, envelope.id);
+    assert!(deliver(&preview).unwrap_err().contains("not pending"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_accepted_again() {
+    use cpt::{channel, work};
+    let t = T::new(OPS);
+    let company = cpt::CompartmentId::new("company-b").unwrap();
+    let dir = t.root.join("company-b");
+    let place = work::Place { root: t.root.clone(), dir: dir.clone(), compartment: company.clone() };
+    t.w(&dir.join(".label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nexact_review = true\nto = ['C-OPS']\n"));
+    let pin = cpt::runtime::sha256_file(Path::new("/bin/sh")).unwrap();
+    let command = "cat >/dev/null; echo '{\"id\":\"posted\"}'";
+    t.w(&t.config.join("channels.toml"), &format!(
+        "[backend.local]\ncommand = [\"/bin/sh\", \"-c\", {command:?}]\nsha256 = {pin:?}\n"
+    ));
+    let path = dir.join("work/summary.md");
+    t.w(&path, "approved text");
+    let id = work::open(&place, "Summarize", vec![work::Criterion::Artifact(path)], "person:test").unwrap();
+    let now = cpt::clock::now_unix();
+    let draft = || channel::draft_work(&place, &t.state, "ops", "C-OPS", &id, 0, "person:test", now);
+    assert!(draft().is_err());
+    work::evidence(&place, &id, 0, "", "person:test").unwrap();
+    work::deliver(&place, &id, "", "person:test").unwrap();
+    let output = work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap().remove(0);
+    let original = draft().unwrap();
+    assert_eq!(draft().unwrap().id, original.id);
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &original.id).unwrap();
+    let deliver = |envelope: &channel::Envelope, preview: &Value| channel::deliver_reviewed(
+        &t.root, &t.state, &t.config, envelope, preview["review_sha256"].as_str().unwrap(),
+        preview["expires_at"].as_i64().unwrap(), "person:test", cpt::clock::now_unix(),
+    );
+    t.w(&output, "changed output");
+    let refused = deliver(&original, &preview).unwrap_err();
+    assert!(refused.contains("differs from its evidence"), "{refused}");
+    t.w(&output, "approved text");
+    work::retract(&place, &id, "take back the artifact", "person:test").unwrap();
+    assert!(deliver(&original, &preview).is_err());
+    work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap();
+    assert!(deliver(&original, &preview).unwrap_err().contains("no longer matches"));
+    let fresh = draft().unwrap();
+    assert_ne!(original.id, fresh.id);
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &fresh.id).unwrap();
+    assert_eq!(deliver(&fresh, &preview).unwrap(), "posted");
+    let audit = cpt::audit::read(&t.root, None, None).unwrap();
+    let sends: Vec<_> = audit.iter().filter(|e| e["event"] == "sending").collect();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0]["artifact"]["work"], id);
+}

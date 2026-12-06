@@ -1,0 +1,297 @@
+//! Knowledge: what a company's sessions learn and keep, and what becomes everyone's.
+//!
+//! * A company's knowledge is notes in its own `knowledge/` folder: its sessions read and
+//!   write them like any file of the company; no other company sees them.
+//! * Common knowledge is `common/knowledge/`: every company reads it, none writes it.
+//! * A note becomes common only when the person promotes it (`cpt knowledge promote`,
+//!   at a terminal): the person reads it and judges that it holds nothing of the company
+//!   that others must not know. A session may only propose (the cpt tool
+//!   `propose_knowledge`); the proposal waits in the person's queue. A note that carries
+//!   another company's information (by an agreement) is never promoted.
+//!
+//! Every promotion is in the audit log with the note's hash and where it came from.
+
+use crate::label::CompartmentId;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The folder of knowledge in a compartment.
+pub const DIR: &str = "knowledge";
+
+/// A session's proposal to make a note common.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub compartment: CompartmentId,
+    /// The note, relative to the compartment's `knowledge/`.
+    pub note: String,
+    pub why: String,
+    pub by: String,
+    pub at: i64,
+}
+
+fn proposals_path(state: &Path) -> PathBuf {
+    state.join("knowledge").join("proposed.json")
+}
+
+pub fn proposals(state: &Path) -> Result<Vec<Proposal>, String> {
+    match fs::read(proposals_path(state)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", proposals_path(state).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn save(state: &Path, p: &[Proposal]) -> Result<(), String> {
+    crate::channel::write_json(&proposals_path(state), &json!(p))
+}
+
+fn clean(note: &str) -> Result<String, String> {
+    let n = note.trim().trim_start_matches("knowledge/").to_owned();
+    if n.is_empty() || n.starts_with('/') || n.split('/').any(|x| x == ".." || x.is_empty() || x.starts_with('.')) || n.len() > 200 {
+        return Err(format!("{note:?}: a note in the company's knowledge/ folder"));
+    }
+    Ok(n)
+}
+
+fn company_dir(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
+    crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))
+}
+
+fn common_dir(root: &Path) -> Result<PathBuf, String> {
+    crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c.is_common())
+        .map(|(_, d)| d)
+        .ok_or_else(|| "this tree has no common compartment (common/.label.toml, compartment = \"common\")".into())
+}
+
+/// The notes of `c` (or of every company), with what they carry, and the common ones.
+pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Value, String> {
+    let mut notes = Vec::new();
+    for (id, dir) in crate::run::compartments(root)? {
+        if c.is_some_and(|c| c != &id) {
+            continue;
+        }
+        let k = dir.join(DIR);
+        let mut files = Vec::new();
+        walk(&k, &k, &mut files);
+        for rel in files {
+            let p = k.join(&rel);
+            let carries: Vec<_> = crate::origin::of_path(root, &p)?.into_iter().filter(|s| s.owner != id).collect();
+            notes.push(json!({ "compartment": id, "note": rel, "path": p, "carries": carries, "common": id.is_common() }));
+        }
+    }
+    Ok(json!({ "notes": notes }))
+}
+
+fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => walk(base, &p, out),
+            Ok(m) if m.is_file() => {
+                if let Ok(r) = p.strip_prefix(base) {
+                    out.push(r.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A session proposes that a note of its company become common; it waits for the person.
+pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
+    let note = clean(note)?;
+    let p = company_dir(root, c)?.join(DIR).join(&note);
+    if !p.is_file() {
+        return Err(format!("no note {note} in {}'s knowledge/", c));
+    }
+    let mut all = proposals(state)?;
+    if !all.iter().any(|x| &x.compartment == c && x.note == note) {
+        all.push(Proposal { compartment: c.clone(), note: note.clone(), why: why.chars().take(500).collect(), by: by.into(), at: now });
+        save(state, &all)?;
+    }
+    Ok(format!("proposed: the person decides whether {c}/knowledge/{note} becomes common (it waits in their queue)"))
+}
+
+/// Drop a proposal (kept, not promoted).
+pub fn keep(state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
+    let note = clean(note)?;
+    let mut all = proposals(state)?;
+    all.retain(|x| !(&x.compartment == c && x.note == note));
+    save(state, &all)
+}
+
+/// The person makes a note of `c` common: copied to `common/knowledge/<as>`. Refused when
+/// it carries another company's information.
+pub fn promote(root: &Path, state: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, String> {
+    let note = clean(note)?;
+    if c.is_common() {
+        return Err("the note is common already".into());
+    }
+    let src = company_dir(root, c)?.join(DIR).join(&note);
+    let bytes = fs::read(&src).map_err(|_| format!("no note {note} in {c}'s knowledge/"))?;
+    let carries: Vec<String> = crate::origin::of_path(root, &src)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
+    if !carries.is_empty() {
+        return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
+    }
+    let to_name = clean(name.unwrap_or(&note))?;
+    let dst = common_dir(root)?.join(DIR).join(&to_name);
+    if dst.exists() {
+        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)"));
+    }
+    if let Some(d) = dst.parent() {
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let sha = crate::audit::sha256_hex(&bytes);
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt knowledge", "access": "write", "allowed": true, "event": "promoted", "path": dst, "from": src,
+                 "compartment": "common", "from_compartment": c, "content_sha256": sha, "derived_from": [], "by": by }),
+    )?;
+    fs::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+    keep(state, c, &note)?;
+    Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "by": by }))
+}
+
+/// Export current UTF-8 knowledge notes to an operator process in its selected compartment.
+/// Restrict enumeration to that compartment and common. Apply policy on the resolved file,
+/// including the common provenance rule, before opening it.
+pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut(Value) -> Result<(), String>) -> Result<(), String> {
+    use crate::access::{decide, Access, Context};
+    use crate::locate::{locate, Location};
+    use std::io::Read;
+
+    const MAX_NOTE_BYTES: u64 = 1024 * 1024;
+    let Location::Compartment { label, label_dir, root } = locate(cwd, cwd)?.location else {
+        return Err("run the snapshot from the intended compartment".into());
+    };
+    if label.status != crate::label::Status::Active {
+        return Err("knowledge snapshot requires an active compartment".into());
+    }
+    let viewer = label.compartment;
+    if let Some((owner, note)) = selected {
+        if owner != viewer.as_str() && owner != "common" {
+            return Err("the requested note is unavailable in this scope".into());
+        }
+        if note.is_empty() || note.contains('\\') || note.split('/').any(|part| part.is_empty() || part.starts_with('.'))
+            || Path::new(note).components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("expected a relative knowledge note name".into());
+        }
+    }
+    let index = crate::index::load(&root)?;
+    let today = crate::clock::today(&root)?;
+    let dirs = crate::run::compartments(&root)?;
+    crate::audit::append(&root, &json!({
+        "tool": "cpt knowledge snapshot", "access": "read", "event": "snapshot",
+        "compartment": viewer, "allowed": true
+    }))?;
+    emit(json!({ "schema": "cpt.knowledge-snapshot/1", "kind": "scope", "compartment": viewer }))?;
+
+    for (owner, dir) in dirs.into_iter().filter(|(id, _)| *id == viewer || id.is_common()) {
+        if selected.is_some_and(|(selected_owner, _)| selected_owner != owner.as_str()) {
+            continue;
+        }
+        if owner == viewer && dir != label_dir {
+            return Err("snapshot compartment changed".into());
+        }
+        let folder = dir.join(DIR);
+        if !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let mut files = Vec::new();
+        if let Some((_, note)) = selected {
+            let path = folder.join(note);
+            if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                files.push(note.to_owned());
+            }
+        } else {
+            walk(&folder, &folder, &mut files);
+        }
+        for note in files {
+            let path = folder.join(&note);
+            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt")
+            }) {
+                continue;
+            }
+            let Ok(target) = locate(&path, cwd) else { continue };
+            if target.path != path || target.location.root() != Some(root.as_path())
+                || target.location.compartment() != Some(&owner)
+            {
+                continue;
+            }
+            let origin = crate::origin::of_path_in(&index, &target.path)?;
+            let context = Context { agreements: &[], today: &today, origin: &origin };
+            if !decide(Some(&viewer), Access::Read, &target, &context).allowed {
+                continue;
+            }
+            let file = crate::work::open_artifact(&target.path)?;
+            let mut bytes = Vec::new();
+            file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+            if bytes.len() as u64 > MAX_NOTE_BYTES {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else { continue };
+            emit(json!({
+                "schema": "cpt.knowledge-snapshot/1", "kind": "note",
+                "compartment": owner, "note": note, "sha256": crate::audit::sha256_hex(text.as_bytes()),
+                "derived_from": origin, "text": text
+            }))?;
+        }
+    }
+    Ok(())
+}
+
+/// Record the terminal operator's attestation that an accepted artifact used this exact note.
+/// A receipt names an acceptance event and two verified content hashes.
+pub fn record_use(
+    place: &crate::work::Place,
+    work_id: &str,
+    criterion: usize,
+    owner: &str,
+    note: &str,
+    note_hash: &str,
+    by: &str,
+) -> Result<Value, String> {
+    use crate::work;
+    let _acceptance = work::lock_acceptance(place, work_id)?;
+    let artifact = work::accepted_artifact(place, work_id, criterion)?;
+    let mut source = None;
+    snapshot(&place.dir, Some((owner, note)), |row| {
+        if row["kind"] == "note" && row["sha256"] == note_hash {
+            source = Some(json!({
+                "compartment": row["compartment"], "note": row["note"], "sha256": row["sha256"],
+                "derived_from": row["derived_from"]
+            }));
+        }
+        Ok(())
+    })?;
+    let source = source.ok_or("the specified note version is unavailable in this scope")?;
+    let events = crate::index::load(&place.root)?.works(place.compartment.as_str())?;
+    let receipt_core = json!({
+        "compartment": place.compartment, "work": work_id, "acceptance_seq": artifact.acceptance_seq,
+        "criterion": criterion, "source": source, "artifact": { "path": artifact.path, "sha256": artifact.sha256 },
+    });
+    let id = format!("use-{}", audit_hash(&receipt_core)?);
+    if let Some(existing) = events.iter().find(|row| row["event"] == "knowledge-used" && row["receipt"]["id"] == id) {
+        return Ok(existing["receipt"].clone());
+    }
+    let mut receipt = receipt_core;
+    receipt["id"] = json!(id);
+    receipt["attested_by"] = json!(by);
+    work::event(place, work_id, "knowledge-used", by, json!({ "receipt": receipt }))?;
+    Ok(receipt)
+}
+
+fn audit_hash(value: &Value) -> Result<String, String> {
+    Ok(crate::audit::sha256_hex(&serde_json::to_vec(value).map_err(|err| err.to_string())?))
+}

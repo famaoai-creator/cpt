@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.error/1",
+  "title": "A cpt error, the line after `cpt: <message>` on stderr (exit 2)",
+  "type": "object",
+  "required": ["schema", "error", "kind"],
+  "properties": {
+    "schema": { "const": "cpt.error/1" },
+    "error": { "type": "string", "description": "the message, as on the line before" },
+    "kind": { "enum": ["usage", "budget", "gate", "people_only", "audit_log", "not_found", "refused", "error"] }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,39 @@
+# An example control pack: copy it to <config>/controls/financial.toml and name it in
+# autonomy.toml (packs = ["financial"]). A pack only tightens the person's rules.
+#
+# It is a starting point, not a legal mapping: check each line against the guidance your
+# companies follow (for example the FSA's AI discussion paper and the AI Guidelines for
+# Business) and write the sections you rely on in `basis`.
+title = "Financial services: human oversight of delegated decisions"
+basis = [
+  "accountability: a named person answers for each rule (owner in autonomy.toml)",
+  "human oversight: new rules prove themselves in the shadow; live decisions are sampled",
+  "records: every delegated decision is in the audit log, so no early prune",
+]
+
+# Decisions no rule may take while this pack applies.
+forbid = ["close", "new"]
+
+# Disclosures need two read-only reviewers (keys) that both say OK.
+keys_min = { share = 2, release = 2 }
+
+# The log is kept at least this many days, whatever a prune rule says. Set it to the
+# retention period your companies are bound to; this number is only a placeholder.
+keep_days_min = 3650
+
+# true: rules may go live; false keeps every rule in the shadow.
+live = true
+
+# A rule goes live only after this many shadow decisions in a row the person agreed with.
+shadow_agreed_min = 20
+
+# At least this share of live decisions goes to the person afterwards.
+sample_min = 0.1
+
+# At most this many delegated decisions per rule per day, and only in these hours.
+daily_max = 30
+hours = "08:00-20:00"
+
+[breaker]
+failures = 2
+disagreements = 1

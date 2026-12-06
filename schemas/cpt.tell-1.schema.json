@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.tell/1",
+  "title": "cpt tell result",
+  "type": "object",
+  "required": [
+    "schema",
+    "run",
+    "message",
+    "carries"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.tell/1"
+    },
+    "run": {
+      "type": "string"
+    },
+    "message": {
+      "type": "string"
+    },
+    "carries": {
+      "$ref": "#/$defs/origin"
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": [
+        "agreement",
+        "owner"
+      ],
+      "properties": {
+        "agreement": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "description": "Other companies' information, by the agreement it came under. Empty: none."
+    }
+  }
+}

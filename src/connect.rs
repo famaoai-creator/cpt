@@ -1,0 +1,507 @@
+//! Connections: every place a compartment's data may go outside its folder, by name.
+//!
+//! A label lists the names it allows (`allow = [...]`); the operator's `connections.toml`
+//! says what each name is and how to reach it. A name a label allows but nobody defines is
+//! an error, so a typo never opens anything.
+//!
+//! ```toml
+//! # ~/.config/cpt/connections.toml
+//! [a-bedrock]                      # an LLM contract: company A's own AWS account
+//! kind = "llm"
+//! env = { CLAUDE_CODE_USE_BEDROCK = "1", AWS_PROFILE = "company-a" }
+//!
+//! [a-azure-openai]                 # an LLM run by Codex instead of Claude Code
+//! kind = "llm"
+//! agent = "codex"
+//! settings = { model_provider = "azure" }   # Codex config.toml keys
+//! model = "gpt-6-sol"                       # the default (cpt run --model picks another)
+//! models = ["gpt-6-sol", "gpt-6-luna"]      # the only ones this contract may use
+//! effort = "medium"                         # cpt run --effort; the agent says which exist
+//!
+//! [b-gemini]                       # an agent cpt has no adapter for built in: a
+//! kind = "llm"                     # WebAssembly adapter, pinned by its hash
+//! adapter = "adapters/gemini.wasm"   # relative to this folder
+//! adapter_sha256 = "<64 hex digits>"
+//!
+//! [gmail]                          # a connector (an MCP server), started per company
+//! kind = "connector"
+//! command = "npx"
+//! args = ["-y", "@example/gmail-mcp"]
+//! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<company>
+//!
+//! [cloud-ocr]                      # a perception engine that sends data off this machine
+//! kind = "engine"
+//! verb = "read"
+//! exts = ["png", "jpg"]
+//! command = ["my-ocr", "{in}"]
+//! ```
+//!
+//! Names that need no definition:
+//! * `claude`: Claude Code's own sign-in. Each compartment has its own config folder, so
+//!   this is the account signed in for that company.
+//! * `codex`: the same for Codex (its own `CODEX_HOME` per compartment).
+//! * `devin`: the same for Devin CLI (its own config and data folders per compartment).
+//! * `claude-ai`: the connectors of that claude.ai account.
+//! * `web`: WebFetch and WebSearch.
+//! * a name with a dot (`github.com`, `*.example.co.jp`): a host shell commands may reach.
+//!
+//! The built-in perception engines run on this machine and need no name.
+
+use crate::label::{CompartmentId, Label};
+use crate::perceive::Engine;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const CONNECTIONS_FILE: &str = "connections.toml";
+pub const SECRETS_DIR: &str = "secrets";
+pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
+pub const DEVIN: &str = "devin";
+pub const GROK: &str = "grok";
+pub const AGY: &str = "agy";
+pub const CLAUDE_AI: &str = "claude-ai";
+/// The ChatGPT sign-in's connectors (Codex's apps), all of them; `chatgpt:<app>` one.
+pub const CHATGPT: &str = "chatgpt";
+pub const WEB: &str = "web";
+
+
+/// The agent program `cpt run` starts for an LLM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Agent {
+    /// Claude Code.
+    #[default]
+    Claude,
+    /// OpenAI Codex (its TUI, `exec`, or `app-server`).
+    Codex,
+    /// Cognition's Devin CLI, run on this machine (never its cloud sessions).
+    Devin,
+    /// xAI's Grok Build, its shell refused (see the adapter).
+    Grok,
+    /// Google's Antigravity CLI, its shell refused (see the adapter).
+    Agy,
+    /// An LLM's API, with cpt's own agent (`cpt agent`; see the `api` adapter).
+    Api,
+    /// An agent whose adapter is a WebAssembly module the connection pins.
+    Wasm,
+}
+
+impl std::fmt::Display for Agent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Devin => "Devin",
+            Agent::Grok => "Grok Build",
+            Agent::Agy => "Antigravity CLI",
+            Agent::Api => "API",
+            Agent::Wasm => "a WebAssembly adapter's agent",
+        })
+    }
+}
+
+/// What a name is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    /// An LLM contract: the agent that runs it, its environment, and its settings (Claude
+    /// Code's settings, or Codex's `config.toml` keys).
+    Llm { agent: Agent, env: BTreeMap<String, String>, settings: Map<String, Value>, wasm: Option<WasmRef>, choice: Choice },
+    /// An MCP server definition, as in Claude Code's `mcpServers`.
+    Connector(Map<String, Value>),
+    /// A perception engine (see [`crate::perceive`]).
+    Engine(Engine),
+    Web,
+    ClaudeAi,
+    /// The ChatGPT sign-in's connectors (Codex's apps).
+    ChatGpt,
+    Host,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Connections {
+    pub defs: BTreeMap<String, Kind>,
+    /// The tools of each connection a session may call itself: those that only read
+    /// (patterns of the tool's own name, `*` at the end or the start). Every other tool of a
+    /// connector may change something outside, so a session writes an envelope instead
+    /// (`send`). From a connector's `reads`, and from `[reads]` for the built-in sign-ins'
+    /// connectors (`"claude-ai:Gmail" = ["search_*", "read_*"]`).
+    pub reads: BTreeMap<String, Vec<String>>,
+}
+
+/// Whether the tool `tool` (its own name) is among `patterns`.
+pub fn reads_tool(patterns: &[String], tool: &str) -> bool {
+    patterns.iter().any(|p| match (p.strip_suffix('*'), p.strip_prefix('*')) {
+        (Some(pre), _) => tool.starts_with(pre),
+        (_, Some(suf)) => tool.ends_with(suf),
+        _ => p == tool,
+    })
+}
+
+/// A WebAssembly adapter: its module (relative to cpt's config folder) and the module's
+/// sha256, without which it is not loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WasmRef {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// The models of an LLM contract: its default model and effort, and the models it may use
+/// (empty: any the agent takes).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub model: Option<String>,
+    pub models: Vec<String>,
+    pub effort: Option<String>,
+}
+
+impl Choice {
+    /// The model and effort of a launch: the person's, or the contract's default.
+    pub fn pick(&self, model: Option<&str>, effort: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
+        let m = model.map(str::to_owned).or_else(|| self.model.clone());
+        if let Some(m) = &m {
+            if !self.models.is_empty() && !self.models.contains(m) {
+                return Err(format!("model '{m}' is not one this LLM may use: {}", self.models.join(", ")));
+            }
+        }
+        Ok((m, effort.map(str::to_owned).or_else(|| self.effort.clone())))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LlmDef {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    models: Vec<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    adapter: Option<String>,
+    #[serde(default)]
+    adapter_sha256: Option<String>,
+    #[serde(default)]
+    agent: Agent,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    settings: toml::Table,
+}
+
+fn valid_name(n: &str) -> bool {
+    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl Connections {
+    /// `<dir>/connections.toml`; a missing file defines nothing.
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let path = dir.join(CONNECTIONS_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut defs = BTreeMap::new();
+        let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut table = table;
+        if let Some(r) = table.remove("reads") {
+            let toml::Value::Table(r) = r else { return Err("reads is a table of tool patterns per connection".into()) };
+            for (k, v) in r {
+                let list: Vec<String> = v.try_into().map_err(|_| format!("reads.{k}: a list of tool names or patterns"))?;
+                reads.insert(k, list);
+            }
+        }
+        for (name, v) in table {
+            if !valid_name(&name) || [CLAUDE, CODEX, DEVIN, GROK, AGY, CLAUDE_AI, CHATGPT, WEB, "cpt"].contains(&name.as_str()) {
+                return Err(format!("'{name}' cannot be defined: use letters, digits, '-' and '_', and not a built-in name"));
+            }
+            let toml::Value::Table(mut t) = v else { return Err(format!("'{name}' must be a table")) };
+            let kind = t.remove("kind").and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
+            let bad = |e: toml::de::Error| format!("'{name}': {e}");
+            let k = match kind.as_str() {
+                "llm" => {
+                    let d: LlmDef = t.try_into().map_err(bad)?;
+                    let (agent, wasm) = match (d.adapter, d.adapter_sha256) {
+                        (None, None) => (d.agent, None),
+                        (Some(path), Some(sha256)) => {
+                            if d.agent != Agent::Claude {
+                                return Err(format!("'{name}': an adapter replaces agent; give one of them"));
+                            }
+                            let p = Path::new(&path);
+                            if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                                return Err(format!("'{name}': the adapter lives in cpt's config folder (a relative path without ..)"));
+                            }
+                            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+                                return Err(format!("'{name}': adapter_sha256 must be 64 hex digits"));
+                            }
+                            (Agent::Wasm, Some(WasmRef { path, sha256: sha256.to_ascii_lowercase() }))
+                        }
+                        _ => return Err(format!("'{name}': an adapter needs both adapter and adapter_sha256")),
+                    };
+                    // Settings that carry the compartment's own controls belong to cpt (a
+                    // loaded adapter's are checked when it is loaded).
+                    if let Some(a) = crate::adapter::for_agent(agent) {
+                        let reserved = a.describe().reserved_settings;
+                        if let Some(r) = d.settings.keys().find(|k| reserved.contains(k)) {
+                            let hint = if r.starts_with("model") || r == "effortLevel" { " (give model, models and effort beside settings)" } else { "" };
+                            return Err(format!("'{name}' may not set '{r}'; cpt run owns it{hint}"));
+                        }
+                    }
+                    let settings = match serde_json::to_value(&d.settings).map_err(|e| e.to_string())? {
+                        Value::Object(m) => m,
+                        _ => Map::new(),
+                    };
+                    let choice = Choice { model: d.model, models: d.models, effort: d.effort };
+                    choice.pick(None, None).map_err(|e| format!("'{name}': its default {e}"))?;
+                    Kind::Llm { agent, env: d.env, settings, wasm, choice }
+                }
+                "connector" => {
+                    if let Some(r) = t.remove("reads") {
+                        let list: Vec<String> = r.try_into().map_err(|_| format!("'{name}': reads is a list of tool names or patterns"))?;
+                        reads.insert(name.clone(), list);
+                    }
+                    if !t.contains_key("command") && !t.contains_key("url") {
+                        return Err(format!("connector '{name}' needs a command or a url"));
+                    }
+                    match serde_json::to_value(&t).map_err(|e| e.to_string())? {
+                        Value::Object(m) => Kind::Connector(m),
+                        _ => unreachable!("a table serializes to an object"),
+                    }
+                }
+                "engine" => {
+                    t.insert("name".into(), toml::Value::String(name.clone()));
+                    let e: Engine = t.try_into().map_err(bad)?;
+                    e.check()?;
+                    Kind::Engine(e)
+                }
+                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine")),
+            };
+            defs.insert(name, k);
+        }
+        Ok(Self { defs, reads })
+    }
+
+    /// What `name` is, or `None` if nobody defines it.
+    pub fn kind(&self, name: &str) -> Option<Kind> {
+        match name {
+            CLAUDE => Some(Kind::Llm { agent: Agent::Claude, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            CODEX => Some(Kind::Llm { agent: Agent::Codex, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            DEVIN => Some(Kind::Llm { agent: Agent::Devin, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            GROK => Some(Kind::Llm { agent: Agent::Grok, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            AGY => Some(Kind::Llm { agent: Agent::Agy, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            CLAUDE_AI => Some(Kind::ClaudeAi),
+            CHATGPT => Some(Kind::ChatGpt),
+            // One app of the ChatGPT sign-in (`chatgpt:gmail`).
+            n if n.strip_prefix("chatgpt:").is_some_and(|c| !crate::label::connector_key(c).is_empty() && !c.chars().any(char::is_control)) => Some(Kind::ChatGpt),
+            // One connector of the claude.ai account (`claude-ai:Gmail`, `claude-ai:Monday.com`),
+            // before the rule that makes a name with a dot a host.
+            n if n.strip_prefix("claude-ai:").is_some_and(|c| !crate::label::connector_key(c).is_empty() && !c.chars().any(char::is_control)) => Some(Kind::ClaudeAi),
+            WEB => Some(Kind::Web),
+            n if n.contains('.') => Some(Kind::Host),
+            n => self.defs.get(n).cloned(),
+        }
+    }
+
+    /// The operator's engines.
+    pub fn engines(&self) -> Vec<Engine> {
+        self.defs.values().filter_map(|k| if let Kind::Engine(e) = k { Some(e.clone()) } else { None }).collect()
+    }
+
+    /// Every name a label allows, resolved; an undefined name is an error.
+    pub fn resolve(&self, label: &Label) -> Result<Vec<(String, Kind)>, String> {
+        label
+            .allow
+            .iter()
+            .map(|n| match self.kind(n) {
+                Some(k) => Ok((n.clone(), k)),
+                None => Err(format!(
+                    "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \
+                     $CPT_CONFIG_DIR) does not define{}: add it there (`cpt llms` prints entries for LLMs, `cpt connectors` \
+                     for the MCP servers your LLMs use), or remove '{n}' from the label's allow",
+                    label.compartment,
+                    near_miss(n).map(|b| format!(" (did you mean the built-in '{b}'?)")).unwrap_or_default()
+                )),
+            })
+            .collect()
+    }
+}
+
+impl Connections {
+    /// Whether `connections.toml` itself defines `name` (not a built-in name).
+    pub fn defines(&self, name: &str) -> bool {
+        self.defs.contains_key(name)
+    }
+
+    /// The names `connections.toml` defines.
+    pub fn names(&self) -> Vec<String> {
+        self.defs.keys().cloned().collect()
+    }
+
+    /// Every secret the definitions name (`{secret:<name>}`, an LLM's `key_secret`), with the
+    /// definitions that name it.
+    pub fn secret_uses(raw: &str) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let Ok(table) = toml::from_str::<toml::Table>(raw) else { return out };
+        for (name, v) in table {
+            let text = serde_json::to_string(&v).unwrap_or_default();
+            let mut names = crate::secrets::references(&text);
+            if let Some(k) = v.get("key_secret").and_then(|k| k.as_str()) {
+                names.push(k.to_owned());
+            }
+            for s in names {
+                let users = out.entry(s).or_default();
+                if !users.contains(&name) {
+                    users.push(name.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A built-in name `n` was probably meant to be (`claude_ai:Gmail` → `claude-ai:Gmail`,
+/// `Claude` → `claude`).
+pub fn near_miss(n: &str) -> Option<String> {
+    let (head, tail) = match n.split_once(':') {
+        Some((h, t)) => (h, Some(t)),
+        None => (n, None),
+    };
+    let key = crate::label::connector_key(head);
+    let built: &[&str] = match tail {
+        Some(_) => &[CLAUDE_AI, CHATGPT],
+        None => &[CLAUDE, CODEX, DEVIN, GROK, AGY, CLAUDE_AI, CHATGPT, WEB],
+    };
+    let b = built.iter().find(|b| crate::label::connector_key(b) == key || (key == "openai" && **b == CHATGPT) || (key == "anthropic" && **b == CLAUDE))?;
+    Some(match tail {
+        Some(t) => format!("{b}:{t}"),
+        None => (*b).to_owned(),
+    })
+}
+
+/// The folder of `me`'s credentials: `<config>/secrets/<compartment>`.
+pub fn secrets_dir(config_dir: &Path, me: &CompartmentId) -> PathBuf {
+    config_dir.join(SECRETS_DIR).join(me.as_str())
+}
+
+/// A connector definition with `{secrets}` filled in.
+pub fn with_secrets(def: &Map<String, Value>, secrets: &Path) -> Value {
+    let mut v = Value::Object(def.clone());
+    fill(&mut v, &secrets.to_string_lossy());
+    v
+}
+
+/// A connector's definition for a session of `me`: `{secrets}` filled in, and when its
+/// environment names `{secret:<name>}`, started through `cpt __with-secrets <me> --`, which
+/// puts the values (from the OS's store) in its environment: they never reach a file the
+/// agent could read. `{secret:` anywhere else is refused.
+pub fn for_session(
+    name: &str,
+    def: &Map<String, Value>,
+    secrets: &Path,
+    me: &CompartmentId,
+    cpt_exe: &Path,
+    pass_env: &[(String, String)],
+) -> Result<Value, String> {
+    let mut v = with_secrets(def, secrets);
+    // A remote connector without a type is streamable HTTP (as `cpt connectors` writes it);
+    // Claude Code would otherwise take it for a program to start.
+    if let Some(m) = v.as_object_mut().filter(|m| m.contains_key("url") && !m.contains_key("type") && !m.contains_key("command")) {
+        m.insert("type".into(), Value::from("http"));
+    }
+    if let Some(bridged) = bridge(name, &v, me, cpt_exe, pass_env)? {
+        return Ok(bridged);
+    }
+    let in_env = v.get("env").and_then(Value::as_object).is_some_and(|e| e.values().any(|x| x.as_str().is_some_and(|s| s.contains("{secret:"))));
+    let mut elsewhere = v.clone();
+    if let Some(m) = elsewhere.as_object_mut() {
+        m.remove("env");
+    }
+    if elsewhere.to_string().contains("{secret:") {
+        return Err(format!("connector '{name}': {{secret:<name>}} goes in its env, where cpt fills it in when the connector starts"));
+    }
+    if !in_env {
+        return Ok(v);
+    }
+    let m = v.as_object_mut().ok_or("a connector is a table")?;
+    let command = m.get("command").and_then(Value::as_str).ok_or_else(|| format!("connector '{name}': {{secret:<name>}} needs a command to start"))?.to_owned();
+    let mut args = vec![Value::from("__with-secrets"), Value::from(me.as_str()), Value::from("--"), Value::from(command)];
+    args.extend(m.get("args").and_then(Value::as_array).cloned().unwrap_or_default());
+    m.insert("command".into(), Value::from(cpt_exe.to_string_lossy().into_owned()));
+    m.insert("args".into(), Value::Array(args));
+    if let Some(Value::Object(env)) = m.get_mut("env") {
+        env.insert("CPT_SESSION".into(), Value::from(me.as_str()));
+        // Where cpt finds the store (Claude Code starts a server with a bare environment).
+        for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
+            env.insert(k.clone(), Value::from(val.as_str()));
+        }
+    }
+    Ok(v)
+}
+
+/// The `{secret:<name>}` names a connector uses: in its env, and for a remote one in its
+/// URL and headers.
+pub fn secret_names(def: &Map<String, Value>) -> Vec<String> {
+    let mut out: Vec<String> = ["env", "headers"]
+        .iter()
+        .filter_map(|k| def.get(*k).and_then(Value::as_object))
+        .flat_map(|e| e.values().filter_map(Value::as_str).flat_map(crate::secrets::references))
+        .collect();
+    out.extend(def.get("url").and_then(Value::as_str).map(crate::secrets::references).unwrap_or_default());
+    out
+}
+
+/// The environment cpt passes on so that it finds the store where the session's cpt does.
+const STORE_ENV: [&str; 3] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"];
+
+/// A remote connector (`url`) whose URL or headers use a secret, as a stdio server:
+/// `cpt __mcp-bridge <company>`, which fills them in its own memory. `None`: not one.
+fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, pass_env: &[(String, String)]) -> Result<Option<Value>, String> {
+    let Some(m) = v.as_object() else { return Ok(None) };
+    let Some(url) = m.get("url").and_then(Value::as_str) else { return Ok(None) };
+    let headers = m.get("headers").cloned().unwrap_or_else(|| json!({}));
+    if !url.contains("{secret:") && !headers.to_string().contains("{secret:") {
+        return Ok(None);
+    }
+    let Value::Object(h) = &headers else { return Err(format!("connector '{name}': headers is a table of names and values")) };
+    if h.values().any(|x| !x.is_string()) {
+        return Err(format!("connector '{name}': each header is text"));
+    }
+    let mut rest = m.clone();
+    for k in ["url", "headers", "type", "env"] {
+        rest.remove(k);
+    }
+    if Value::Object(rest).to_string().contains("{secret:") {
+        return Err(format!("connector '{name}': {{secret:<name>}} goes in its url, headers or env"));
+    }
+    let kind = m.get("type").and_then(Value::as_str).unwrap_or("http");
+    crate::mcp_bridge::Transport::parse(kind).map_err(|e| format!("connector '{name}': {e}"))?;
+    let mut env = Map::new();
+    env.insert("CPT_SESSION".into(), json!(me.as_str()));
+    env.insert("CPT_MCP_URL".into(), json!(url));
+    env.insert("CPT_MCP_TYPE".into(), json!(kind));
+    env.insert("CPT_MCP_HEADERS".into(), json!(headers.to_string()));
+    for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
+        env.insert(k.clone(), json!(val));
+    }
+    Ok(Some(json!({
+        "command": cpt_exe.to_string_lossy(),
+        "args": ["__mcp-bridge", me.as_str()],
+        "env": env,
+    })))
+}
+
+fn fill(v: &mut Value, secrets: &str) {
+    match v {
+        Value::String(s) => *s = s.replace("{secrets}", secrets),
+        Value::Array(a) => a.iter_mut().for_each(|x| fill(x, secrets)),
+        Value::Object(m) => m.values_mut().for_each(|x| fill(x, secrets)),
+        _ => {}
+    }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.act/1",
+  "type": "object",
+  "required": ["schema", "verb", "strategy", "input", "compartment", "derived_from", "results"],
+  "properties": {
+    "schema": { "const": "cpt.act/1" },
+    "verb": { "enum": ["read", "listen", "speak", "image", "video", "music"] },
+    "strategy": { "enum": ["first", "chain", "all"] },
+    "input": { "type": "string" },
+    "compartment": { "type": ["string", "null"] },
+    "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } },
+    "results": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["engine", "builtin", "text"],
+        "properties": {
+          "engine": { "type": "string" },
+          "builtin": { "type": "boolean" },
+          "text": { "type": "string" },
+          "out": { "type": "string" },
+          "tools": { "type": "array" }
+        }
+      }
+    },
+    "failed": { "type": "array" },
+    "excluded": { "type": "array" }
+  }
+}

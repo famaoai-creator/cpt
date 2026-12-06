@@ -1,0 +1,34 @@
+// cpt's Cedar schema for the gate (<config>/gate.cedar): asked before a launch and before
+// each tool call the compartment's rules allow. Forbid policies only; it sees where a call
+// reaches (paths, a connection), never contents. A policy that errors refuses.
+namespace Cpt {
+  // The session's compartment: principal and resource alike.
+  entity Compartment;
+
+  type Launch = {
+    run: String,
+    llm: String,
+    agent: String,
+    model?: String,
+    effort?: String,
+    role?: String,
+    ref?: String,
+    peer_of?: String,
+  };
+  // The gate before a session starts: principal and resource are its compartment.
+  action "launch" appliesTo { principal: [Compartment], resource: [Compartment], context: Launch };
+
+  type Tool = {
+    run: String,
+    llm: String,
+    tool: String,
+    reads: Set<String>,        // paths it reads
+    writes: Set<String>,       // paths it writes or deletes
+    shell: Bool,
+    role?: String,
+    ref?: String,
+    connection?: String,       // a connection or MCP server it reaches
+  };
+  // The gate before each tool call the compartment's rules allow.
+  action "tool" appliesTo { principal: [Compartment], resource: [Compartment], context: Tool };
+}

@@ -1,0 +1,26 @@
+# cpt's built-in engine drivers as WebAssembly modules: the same source, through the wire
+# protocol, one module per feature.
+# Build one: cargo build --release --target wasm32-unknown-unknown --features whisper
+[package]
+name = "builtin-drivers-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+whisper = []
+
+[dependencies]
+cpt-adapter = { path = "../../crates/cpt-adapter" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+
+# Not part of cpt's workspace: it builds for another target.
+[workspace]

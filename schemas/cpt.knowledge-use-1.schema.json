@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-use/1",
+  "type": "object",
+  "required": ["schema", "id", "compartment", "work", "acceptance_seq", "criterion", "source", "artifact", "attested_by"],
+  "properties": {
+    "schema": { "const": "cpt.knowledge-use/1" },
+    "id": { "type": "string", "pattern": "^use-[0-9a-f]{64}$" },
+    "compartment": { "type": "string" },
+    "work": { "type": "string" },
+    "acceptance_seq": { "type": "integer", "minimum": 0 },
+    "criterion": { "type": "integer", "minimum": 0 },
+    "source": {
+      "type": "object",
+      "required": ["compartment", "note", "sha256", "derived_from"],
+      "properties": {
+        "compartment": { "type": "string" },
+        "note": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "attested_by": { "type": "string" }
+  },
+  "$defs": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+}

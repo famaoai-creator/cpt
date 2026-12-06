@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-snapshot/1",
+  "type": "object",
+  "required": ["schema", "kind", "compartment"],
+  "properties": {
+    "schema": { "const": "cpt.knowledge-snapshot/1" },
+    "kind": { "enum": ["scope", "note"] },
+    "compartment": { "type": "string", "minLength": 1 },
+    "note": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } },
+    "text": { "type": "string" }
+  },
+  "if": { "properties": { "kind": { "const": "note" } } },
+  "then": { "required": ["note", "sha256", "derived_from", "text"] },
+  "additionalProperties": false
+}

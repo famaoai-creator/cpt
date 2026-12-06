@@ -1,0 +1,124 @@
+//! The device seam: backends chosen per system and by the operator; the rules of who may
+//! use a device stay outside it.
+use cpt::platform::{FrontWindow, Os, Shot};
+use cpt::seam::{Config, Req};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+
+fn pick(c: &Config, os: Os, device: &str, have: &[&str], env: &[&str]) -> Result<String, String> {
+    c.choose(os, device, &|p| have.contains(&p), &|e| env.contains(&e)).map(|b| b.id)
+}
+
+#[test]
+fn each_system_has_its_backends_and_the_one_that_can_run_is_chosen() {
+    let c = Config::default();
+    assert_eq!(pick(&c, Os::Darwin, "screen", &["screencapture"], &[]).unwrap(), "macos-screencapture");
+    assert_eq!(pick(&c, Os::Linux, "screen", &["import", "grim"], &["DISPLAY"]).unwrap(), "x11-import");
+    assert_eq!(pick(&c, Os::Linux, "screen", &["import", "grim"], &["DISPLAY", "WAYLAND_DISPLAY"]).unwrap(), "wayland-grim", "Wayland first");
+    let e = pick(&c, Os::Linux, "screen", &[], &[]).unwrap_err();
+    assert!(e.contains("wayland-grim needs grim") && e.contains("x11-import needs import"), "{e}");
+    assert_eq!(pick(&c, Os::Win32, "speaker", &["powershell"], &[]).unwrap(), "windows-sapi");
+    assert!(pick(&c, Os::Win32, "window", &["powershell"], &[]).unwrap_err().contains("devices.toml can add one"));
+    let mac = c.choose(Os::Darwin, "window", &|_| true, &|_| true).unwrap();
+    assert_eq!(mac.plan(&Req::Probe, Path::new("/o.png")).unwrap()[0], "osascript");
+    let w = FrontWindow { app: "a".into(), title: "t".into(), bounds: Some((1, 2, 3, 4)), id: None };
+    assert!(mac.plan(&Req::Shot(&Shot::Window(w)), Path::new("/o.png")).unwrap().contains(&"-R1,2,3,4".to_owned()));
+}
+
+const OPS: &str = r#"
+[use]
+camera = "imagesnap"
+
+[backend.imagesnap]
+device = "camera"
+os = ["darwin"]
+command = ["imagesnap", "-q", "-d", "{input}", "{out}"]
+
+[backend.sox]
+device = "microphone"
+os = ["darwin", "linux"]
+command = ["rec", "-q", "{out}", "trim", "0", "{seconds}"]
+ext = "wav"
+
+[backend.wl-window]
+device = "window"
+os = ["linux"]
+probe = ["wl-front"]
+command = ["grim", "-g", "{x},{y} {w}x{h}", "{out}"]
+"#;
+
+#[test]
+fn an_operator_adds_backends_and_chooses_among_them() {
+    let c = Config::parse(OPS).unwrap();
+    // Named under [use]: that one, or why it cannot run.
+    assert_eq!(pick(&c, Os::Darwin, "camera", &["imagesnap", "ffmpeg"], &[]).unwrap(), "imagesnap");
+    assert!(pick(&c, Os::Darwin, "camera", &["ffmpeg"], &[]).unwrap_err().contains("'imagesnap' needs imagesnap"));
+    // Defined, not named: before the built-in ones when it can run.
+    assert_eq!(pick(&c, Os::Linux, "microphone", &["rec", "ffmpeg"], &[]).unwrap(), "sox");
+    assert_eq!(pick(&c, Os::Linux, "microphone", &["ffmpeg"], &[]).unwrap(), "ffmpeg-alsa");
+    let sox = c.choose(Os::Darwin, "microphone", &|_| true, &|_| true).unwrap();
+    assert_eq!(sox.plan(&Req::Record { input: None, seconds: 99 }, Path::new("/r.wav")).unwrap().join(" "), "rec -q /r.wav trim 0 60");
+    let cam = c.choose(Os::Darwin, "camera", &|_| true, &|_| true).unwrap();
+    assert!(cam.plan(&Req::Record { input: None, seconds: 0 }, Path::new("/p.jpg")).unwrap_err().contains("{input}"));
+    assert_eq!(cam.plan(&Req::Record { input: Some("FaceTime HD; rm -rf ~"), seconds: 0 }, Path::new("/p.jpg")).unwrap()[3], "FaceTime HD; rm -rf ~", "one argument: no shell");
+    let wl = c.choose(Os::Linux, "window", &|_| true, &|_| true).unwrap();
+    let w = FrontWindow { app: "a".into(), title: "t".into(), bounds: Some((5, 6, 70, 80)), id: None };
+    assert_eq!(wl.plan(&Req::Shot(&Shot::Window(w)), Path::new("/w.png")).unwrap()[2], "5,6 70x80");
+}
+
+#[test]
+fn a_backend_definition_says_only_what_its_device_takes() {
+    let bad = |t: &str| Config::parse(t).unwrap_err();
+    let one = |extra: &str| format!("[backend.x]\ndevice = \"screen\"\nos = [\"linux\"]\n{extra}");
+    assert!(bad(&one("command = [\"grim\", \"{seconds}\", \"{out}\"]")).contains("placeholders are {out}"));
+    assert!(bad(&one("command = [\"{out}\"]")).contains("plain name"));
+    assert!(bad(&one("command = [\"grim\"]")).contains("writes {out}"));
+    assert!(bad(&one("command = [\"grim\", \"{out}\"]\nprobe = [\"p\"]")).contains("probe"));
+    assert!(bad(&one("command = [\"grim\", \"{out}\"]\next = \"jpg\"")).contains("writes png"));
+    assert!(bad("[backend.x]\ndevice = \"window\"\nos = [\"linux\"]\ncommand = [\"grim\", \"{out}\"]\n").contains("probe"));
+    assert!(bad("[backend.x]\ndevice = \"keyboard\"\nos = [\"linux\"]\ncommand = [\"k\"]\n").contains("device"));
+    assert!(bad("[backend.macos-say]\ndevice = \"speaker\"\nos = [\"darwin\"]\ncommand = [\"say\", \"{file}\"]\n").contains("built-in"));
+    assert!(bad("[use]\nscreen = \"nope\"\n").contains("no screen backend"));
+    assert!(bad(&one("command = [\"grim\", \"{out}\"]\nos2 = 1")).contains("unknown field"));
+    assert!(bad(&one("command = [\"grim\", \"{out}\"]").replace("linux", "beos")).contains("os"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("tree");
+    for (c, l) in [("self", "personal = true\n[lend]\nspeaker = [\"company-b\"]\n"), ("company-b", "devices = [\"speaker\"]\n")] {
+        fs::create_dir_all(root.join(c)).unwrap();
+        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{l}")).unwrap();
+    }
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    let cfg = base.join("cfg");
+    fs::create_dir_all(&cfg).unwrap();
+    let said = base.join("said.txt");
+    fs::write(
+        cfg.join("devices.toml"),
+        format!("[use]\nspeaker = \"copy\"\n[backend.copy]\ndevice = \"speaker\"\nos = [\"darwin\", \"linux\"]\ncommand = [\"cp\", \"{{file}}\", \"{}\"]\n", said.display()),
+    )
+    .unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+    cmd.arg("mcp").current_dir(root.join("company-b")).env("PATH", "/usr/bin:/bin");
+    cmd.env("CPT_SESSION", "company-b").env("CPT_RUN", "r1").env("CPT_STATE_DIR", base.join("state")).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_ROLE");
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "device_speak", "arguments": { "text": "via the operator's backend" } } })).unwrap();
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    let r: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().next().unwrap()).unwrap();
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    assert_eq!(fs::read_to_string(&said).unwrap(), "via the operator's backend");
+    // cpt device list shows the choice.
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["device", "list"]).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_SESSION").output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let speaker = v["items"].as_array().unwrap().iter().find(|d| d["device"] == "speaker").unwrap().clone();
+    assert_eq!(speaker["backend"], "copy");
+}

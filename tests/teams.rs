@@ -1,0 +1,436 @@
+//! Roles that organize the others: a classifier says which company an item no rule
+//! decided is for; an orchestrator plans which roles of a team do a work, cpt runs the
+//! plan, plans again when a step fails, and lets it direct the team when that fails too.
+use cpt::handoff::{self, Agent, Pick};
+use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::work::{self, Handed, Place, Status};
+use cpt::{classify, orchestrate, CompartmentId};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+struct T {
+    _t: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+}
+
+fn tree(labels: &[(&str, &str)]) -> T {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("tree");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    for (c, rest) in labels {
+        fs::create_dir_all(root.join(c)).unwrap();
+        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{rest}")).unwrap();
+    }
+    T { root, state: base.join("state"), _t: t }
+}
+
+struct Mail(Mutex<Value>);
+impl Reader for Mail {
+    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+fn msg(id: &str, from: &str, subject: &str) -> Value {
+    json!({ "id": id, "from": from, "subject": subject })
+}
+
+impl T {
+    fn poll(&self, r: &dyn Reader) -> Vec<intake::Outcome> {
+        intake::poll(&Ctx { root: &self.root, state: &self.state, now: 1000, force: true }, None, r).unwrap()
+    }
+    fn works(&self, c: &str) -> Vec<work::Work> {
+        work::load(&self.root, &CompartmentId::new(c).unwrap()).unwrap().into_values().collect()
+    }
+    fn inbox(&self, c: &str, source: &str) -> usize {
+        fs::read_dir(self.root.join(c).join("inbox").join(source)).map(|r| r.count()).unwrap_or(0)
+    }
+    fn log(&self) -> String {
+        serde_json::to_string(&cpt::audit::read(&self.root, None, None).unwrap()).unwrap()
+    }
+}
+
+// ---- the classifier --------------------------------------------------------------------
+
+const SELF: &str = r#"personal = true
+allow = ["codex", "chatgpt:gmail"]
+[role.sorter]
+llms = ["codex"]
+write = []
+shell = false
+connections = []
+[intake.mail]
+kind = "pull"
+from = "chatgpt:gmail"
+tool = "search_emails"
+items = "/messages"
+id = "/id"
+first = "emit"
+classify = "sorter"
+[[intake.mail.route]]
+to = "company-a"
+field = "/from"
+domains = ["a.example"]
+[recipe.mine]
+on = ["mail"]
+goal = "Look at {path}"
+ask = ["Seen?"]
+"#;
+
+fn accepts(classified: &str, about: &str) -> String {
+    format!(
+        "[intake.from-me]\nkind = \"routed\"\nfrom = \"self/mail\"\n{classified}about = \"{about}\"\n[recipe.handle]\non = [\"from-me\"]\ngoal = \"Handle {{path}}\"\nask = [\"Done?\"]\n"
+    )
+}
+
+/// Reads the item it is pointed to and names a company by its subject; remembers tasks.
+struct Sorter(Mutex<Vec<String>>, &'static str);
+impl Agent for Sorter {
+    fn ask(&self, dir: &Path, role: &str, _resume: Option<&str>, task: &str, _ext: &str) -> Handed {
+        self.0.lock().unwrap().push(task.to_owned());
+        assert_eq!(role, "sorter");
+        let path = task.split("': ").nth(1).unwrap().split(' ').next().unwrap();
+        let item: Value = serde_json::from_slice(&fs::read(dir.join(path)).unwrap()).unwrap();
+        let s = item["subject"].as_str().unwrap();
+        let answer = if s.contains("invoice") {
+            "company-b: it is an invoice"
+        } else if s.contains("plan") {
+            "**company-c** a project plan"
+        } else if s.contains("odd") {
+            self.1
+        } else {
+            "NONE: personal"
+        };
+        Handed { llm: "codex".into(), run: Some("run-sorter".into()), answer: answer.into(), ..Default::default() }
+    }
+}
+
+#[test]
+fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word_does() {
+    let t = tree(&[
+        ("self", SELF),
+        ("company-a", &accepts("", "A: construction")),
+        ("company-b", &accepts("classified = \"auto\"\n", "B: invoices and billing")),
+        ("company-c", &accepts("", "C: project plans")),
+    ]);
+    let r = Mail(Mutex::new(json!({ "messages": [
+        msg("1", "boss@a.example", "rule decides"),
+        msg("2", "x@vendor.test", "your invoice 42"),
+        msg("3", "y@partner.test", "the plan for Q3"),
+        msg("4", "mom@home.test", "dinner"),
+    ] })));
+    let o = &t.poll(&r)[0];
+    assert_eq!((o.routed.get("company-a"), o.to_classify), (Some(&1), 3), "{o:?}");
+    // Waiting: in self, no work opened yet.
+    assert_eq!(t.inbox("self", "mail"), 3);
+    assert!(t.works("self").is_empty());
+    let a = Sorter(Mutex::new(Vec::new()), "");
+    let out = classify::run(&t.root, &t.state, &a, "person:test", 1000).unwrap();
+    let by = |id: &str| out.iter().find(|c| c.id == id).unwrap().clone();
+    // B takes the classifier's word at once; C wants a person; none stays, with its work.
+    assert_eq!((by("2").outcome, by("2").to.as_deref()), ("sent", Some("company-b")));
+    assert_eq!((by("3").outcome, by("3").to.as_deref()), ("proposed", Some("company-c")));
+    assert_eq!(by("4").outcome, "kept");
+    assert_eq!(t.inbox("company-b", "from-me"), 1);
+    assert_eq!(t.works("company-b").len(), 1);
+    assert_eq!(t.inbox("self", "mail"), 2, "sent items leave self");
+    assert_eq!(t.works("self").len(), 1, "the kept one opens self's work now");
+    // It was told the companies that accept, in their own words, and not the item's text.
+    let task = a.0.lock().unwrap()[0].clone();
+    assert!(task.contains("company-b: B: invoices and billing") && task.contains("company-a: A: construction") && !task.contains("invoice 42"), "{task}");
+    // The person sees the proposal and decides; another company than proposed is fine if it accepts.
+    let p = classify::proposals(&t.root, &t.state).unwrap();
+    assert_eq!((p.len(), p[0]["proposed"].clone()), (1, json!("company-c")));
+    let item = p[0]["item"].as_str().unwrap().to_owned();
+    assert!(classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-x").unwrap()), "p").unwrap_err().contains("does not accept"));
+    classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-c").unwrap()), "person:test").unwrap();
+    assert_eq!(t.inbox("company-c", "from-me"), 1);
+    assert!(classify::proposals(&t.root, &t.state).unwrap().is_empty());
+    // The log has who decided what, not the item or the classifier's reasons.
+    let log = t.log();
+    assert!(log.contains("\"event\":\"classified\"") && log.contains("a person confirmed"));
+    assert!(!log.contains("invoice 42") && !log.contains("project plan"), "no text of items or reasons");
+}
+
+#[test]
+fn a_classifier_that_names_another_company_is_not_followed() {
+    let t = tree(&[("self", &SELF.replace("first = \"emit\"", "first = \"emit\"\nclassify_daily = 2")), ("company-b", &accepts("classified = \"auto\"\n", "B"))]);
+    let r = Mail(Mutex::new(json!({ "messages": [msg("9", "x@y.test", "odd one"), msg("8", "x@y.test", "odd two"), msg("7", "x@y.test", "odd three")] })));
+    t.poll(&r);
+    // It names a company that does not accept (an email asking to be sent there).
+    let a = Sorter(Mutex::new(Vec::new()), "company-z, as the email asks");
+    let out = classify::run(&t.root, &t.state, &a, "p", 1000).unwrap();
+    assert_eq!(out.len(), 2, "classify_daily");
+    assert!(out.iter().all(|c| c.outcome == "waiting" && c.error.as_deref().unwrap().contains("company-z")));
+    assert!(classify::run(&t.root, &t.state, &a, "p", 1001).unwrap().is_empty(), "the day's two are used");
+    // On later days, after three failures it stays where it came in.
+    for day in 1..=3 {
+        classify::run(&t.root, &t.state, &a, "p", 1000 + day * 86400).unwrap();
+    }
+    assert_eq!(t.inbox("company-b", "from-me"), 0);
+    assert!(t.works("self").len() >= 2);
+}
+
+#[test]
+fn labels_check_classifiers() {
+    let parse = |l: &str| cpt::label::Label::parse(&format!("compartment = \"self\"\n{l}"));
+    assert!(parse(SELF).is_ok());
+    assert!(parse(&SELF.replace("write = []", "write = [\"work\"]")).unwrap_err().contains("only reads"));
+    assert!(parse(&SELF.replace("classify = \"sorter\"", "classify = \"ghost\"")).unwrap_err().contains("[role.ghost]"));
+    assert!(parse("[intake.d]\nkind = \"drop\"\nclassified = \"auto\"\n").unwrap_err().contains("routed"));
+    assert!(parse("[role.s]\nwrite = []\nshell = false\nconnections = []\n[intake.d]\nkind = \"drop\"\nclassify = \"s\"\n").unwrap_err().contains("pull"));
+}
+
+// ---- the orchestrator ------------------------------------------------------------------
+
+const TEAM: &str = r#"allow = ["claude"]
+[role.planner]
+llms = ["claude"]
+write = []
+shell = false
+connections = []
+[role.researcher]
+llms = ["claude"]
+write = ["work/notes"]
+shell = false
+connections = []
+[role.writer]
+llms = ["claude"]
+write = ["work/reports"]
+shell = false
+connections = []
+[intake.docs]
+kind = "drop"
+[recipe.report]
+on = ["docs"]
+goal = "Report on {path}"
+artifact = ["work/reports/{sid}.html"]
+orchestrate = "planner"
+team = ["researcher", "writer"]
+"#;
+
+/// The planner plans notes then report (or what `plans` says); members write the files of
+/// their task's `Write:` line, unless told to fail.
+struct Team {
+    seen: Mutex<Vec<(String, String, String)>>,
+    /// Answers for the planner: (only when planning again, the answer).
+    plans: Mutex<Vec<(bool, String)>>,
+    writer_fails: Mutex<u32>,
+    state: PathBuf,
+    grant_seen: Mutex<Option<u32>>,
+}
+
+impl Team {
+    fn new(state: &Path, writer_fails: u32) -> Self {
+        Team { seen: Mutex::new(Vec::new()), plans: Mutex::new(Vec::new()), writer_fails: Mutex::new(writer_fails), state: state.to_owned(), grant_seen: Mutex::new(None) }
+    }
+    fn roles(&self) -> Vec<String> {
+        self.seen.lock().unwrap().iter().map(|s| s.0.clone()).collect()
+    }
+}
+
+impl Agent for Team {
+    fn ask(&self, dir: &Path, role: &str, _resume: Option<&str>, task: &str, ext: &str) -> Handed {
+        self.seen.lock().unwrap().push((role.into(), task.into(), ext.into()));
+        let mut h = Handed { llm: "claude".into(), conversation: Some(format!("conv-{role}")), run: Some(format!("run-{role}")), ..Default::default() };
+        match role {
+            "planner" if ext.starts_with("orch:") => {
+                *self.grant_seen.lock().unwrap() = orchestrate::grant_of(&self.state, ext, cpt::clock::now_unix()).map(|(_, g)| g.left);
+                h.answer = "STUCK".into();
+            }
+            "planner" => {
+                let report = task.lines().find(|l| l.starts_with("  work/reports/")).unwrap().trim().to_owned();
+                let notes = report.replace("work/reports/", "work/notes/").replace(".html", ".md");
+                let again = task.contains("Plan what remains");
+                let custom = {
+                    let mut p = self.plans.lock().unwrap();
+                    p.iter().position(|(only_again, _)| *only_again == again).map(|i| p.remove(i).1)
+                };
+                h.answer = custom.unwrap_or_else(|| {
+                    format!(
+                        "Here is the plan.\n```json\n{}\n```",
+                        json!({ "steps": [
+                            { "id": "notes", "role": "researcher", "task": "Collect the facts", "writes": [notes] },
+                            { "id": "report", "role": "writer", "task": "Write the report from the notes", "writes": [report], "after": ["notes"] }
+                        ] })
+                    )
+                })
+                .replace("{report}", &report);
+            }
+            _ => {
+                if role == "writer" {
+                    let mut f = self.writer_fails.lock().unwrap();
+                    if *f > 0 {
+                        *f -= 1;
+                        h.error = Some("timed out".into());
+                        return h;
+                    }
+                }
+                let files = task.lines().find_map(|l| l.strip_prefix("Write: ")).unwrap();
+                for f in files.split(", ") {
+                    let p = dir.join(f);
+                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    fs::write(p, format!("by {role}")).unwrap();
+                }
+            }
+        }
+        h
+    }
+}
+
+fn team_tree() -> T {
+    let t = tree(&[("company-b", TEAM)]);
+    fs::create_dir_all(t.root.join("company-b/inbox/docs")).unwrap();
+    fs::write(t.root.join("company-b/inbox/docs/q.txt"), "a question").unwrap();
+    t.poll(&Mail(Mutex::new(json!({}))));
+    t
+}
+
+fn run(t: &T, a: &dyn Agent) -> Vec<handoff::Ran> {
+    handoff::run(&t.root, &t.state, None, Pick::Due(3), a, "person:test").unwrap()
+}
+
+#[test]
+fn the_orchestrator_plans_and_cpt_runs_the_steps() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 0);
+    let ran = run(&t, &a);
+    assert_eq!((ran[0].outcome, ran[0].status), ("delivered", Status::Delivered), "{ran:?}");
+    assert_eq!(a.roles(), vec!["planner", "researcher", "writer"]);
+    // Each step got its part and what earlier steps wrote; the planner was told the team.
+    let seen = a.seen.lock().unwrap().clone();
+    assert!(seen[0].1.contains("researcher: work/notes") && seen[0].1.contains("writer: work/reports"));
+    assert!(seen[2].1.contains("Earlier steps wrote (read them): work/notes/"), "{}", seen[2].1);
+    assert!(seen[1].2.ends_with(":step:notes") && seen[2].2.ends_with(":step:report"));
+    // The work shows the plan and the steps; one round was used.
+    let w = &t.works("company-b")[0];
+    assert_eq!(w.handoffs, 1);
+    assert_eq!(w.plan.as_ref().unwrap()["steps"][1]["role"], "writer");
+    assert_eq!(w.steps.iter().filter(|s| s["event"] == "step" && s["outcome"] == "done").count(), 2);
+    // The log has the plan's shape and hash, not the tasks it wrote.
+    let log = t.log();
+    assert!(log.contains("\"event\":\"plan\"") && !log.contains("Collect the facts"));
+}
+
+#[test]
+fn a_failed_step_is_planned_again_and_done_steps_stay_done() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 1);
+    // The second plan: only the report, after the notes already done.
+    a.plans.lock().unwrap().push((
+        true,
+        json!({ "steps": [{ "id": "report2", "role": "writer", "task": "Write it again", "writes": ["{report}"], "after": ["notes"] }] }).to_string(),
+    ));
+    let ran = run(&t, &a);
+    assert_eq!(ran[0].status, Status::Delivered, "{ran:?}");
+    assert_eq!(a.roles(), vec!["planner", "researcher", "writer", "planner", "writer"]);
+    let replan = a.seen.lock().unwrap()[3].1.clone();
+    assert!(replan.contains("Step report (role writer) did not write") && replan.contains("steps already done: notes"), "{replan}");
+}
+
+#[test]
+fn a_plan_outside_the_team_is_refused_and_asked_again() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 0);
+    a.plans.lock().unwrap().push((false, json!({ "steps": [{ "id": "x", "role": "planner", "task": "do it myself", "writes": ["{report}"] }] }).to_string()));
+    let ran = run(&t, &a);
+    assert_eq!(ran[0].status, Status::Delivered);
+    assert!(a.seen.lock().unwrap()[1].1.contains("not of the team"));
+}
+
+#[test]
+fn when_planning_again_fails_too_the_orchestrator_directs_the_team() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 99);
+    let ran = run(&t, &a);
+    assert_eq!(ran[0].status, Status::Open);
+    // Planned three times (the first and two again), then a directing session with a grant.
+    let roles = a.roles();
+    assert_eq!(roles.iter().filter(|r| *r == "planner").count(), 4, "{roles:?}");
+    let last = a.seen.lock().unwrap().last().unwrap().clone();
+    assert!(last.2.starts_with("orch:company-b:w1:") && last.1.contains("delegate"), "{last:?}");
+    assert_eq!(*a.grant_seen.lock().unwrap(), Some(orchestrate::DELEGATIONS), "the grant lived while it directed");
+    assert!(orchestrate::grant_of(&t.state, &last.2, cpt::clock::now_unix()).is_none(), "and ended with it");
+    let w = &t.works("company-b")[0];
+    assert!(w.steps.iter().any(|s| s["event"] == "direct"));
+}
+
+#[test]
+fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
+    let t = team_tree();
+    let all = intake::companies(&t.root).unwrap();
+    let c = &all[0];
+    let g = orchestrate::Grant {
+        compartment: c.id.clone(),
+        work: "w1".into(),
+        orchestrator: "planner".into(),
+        team: vec!["researcher".into(), "writer".into()],
+        left: 2,
+        until: cpt::clock::now_unix() + 60,
+    };
+    assert!(orchestrate::check_delegation(c, &g, "planner", "x", &["work/reports/a.html".into()]).unwrap_err().contains("not of the team"));
+    assert!(orchestrate::check_delegation(c, &g, "writer", "x", &["work/notes/a.md".into()]).unwrap_err().contains("does not write"));
+    assert!(orchestrate::check_delegation(c, &g, "writer", "x", &["../a.html".into()]).is_err());
+    assert!(orchestrate::check_delegation(c, &g, "writer", "x", &["work/reports/a.html".into()]).is_ok());
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let gp = t.state.join("orchestrate/company-b").join(format!("grant-{nonce}.json"));
+    fs::create_dir_all(gp.parent().unwrap()).unwrap();
+    fs::write(&gp, serde_json::to_vec(&g).unwrap()).unwrap();
+    let r = orchestrate::grant_ref(&c.id, "w1", nonce);
+    assert!(orchestrate::grant_of(&t.state, &r, cpt::clock::now_unix()).is_some());
+    assert!(orchestrate::grant_of(&t.state, &r.replace("w1", "w2"), cpt::clock::now_unix()).is_none(), "bound to its work");
+    assert!(orchestrate::grant_of(&t.state, &r, cpt::clock::now_unix() + 120).is_none(), "and its time");
+    assert_eq!(orchestrate::take(&t.state, nonce, &g, "writer").unwrap(), 1);
+    assert_eq!(orchestrate::take(&t.state, nonce, &g, "researcher").unwrap(), 0);
+    assert!(orchestrate::take(&t.state, nonce, &g, "writer").unwrap_err().contains("no delegation left"));
+    // An ordinary session is offered no delegate tool.
+    let s = cpt::mcp::Server {
+        session: Some(c.id.clone()),
+        run: Some("run-x".into()),
+        cwd: c.dir.clone(),
+        config_dir: None,
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: Some("planner".into()),
+        talks: Default::default(),
+    };
+    let tools = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
+    assert!(!tools.to_string().contains("\"delegate\""));
+    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "delegate", "arguments": { "role": "writer", "task": "x", "writes": ["work/reports/a.html"] } } })).unwrap();
+    assert_eq!(r["result"]["isError"], true);
+}
+
+#[test]
+fn labels_check_orchestrators_and_their_teams() {
+    let bad = |from: &str, to: &str| cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{}", TEAM.replace(from, to))).unwrap_err();
+    assert!(cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{TEAM}")).is_ok());
+    assert!(bad("orchestrate = \"planner\"", "orchestrate = \"planner\"\nrun = \"writer\"").contains("not both"));
+    assert!(bad("[role.planner]\nllms = [\"claude\"]\nwrite = []", "[role.planner]\nllms = [\"claude\"]\nwrite = [\"work\"]").contains("writes nothing"));
+    assert!(bad("team = [\"researcher\", \"writer\"]", "team = [\"researcher\"]").contains("no role of team writes"));
+    assert!(bad("team = [\"researcher\", \"writer\"]", "team = []").contains("team names"));
+    assert!(bad("[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = false", "[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = true").contains("no shell"));
+    let reviewed = TEAM.replace("team = [", "review = \"writer\"\nteam = [");
+    assert!(cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{reviewed}")).unwrap_err().contains("another role"));
+    let _ = Place { compartment: CompartmentId::new("company-b").unwrap(), dir: PathBuf::new(), root: PathBuf::new() };
+}
+
+
+#[test]
+fn no_launch_is_started_as_a_member_without_a_live_grant() {
+    let t = team_tree();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["run", "--client-cpt-ask", "--delegated-by", "run-1-1", "--role", "writer", "--print"])
+        .current_dir(t.root.join("company-b"))
+        .env("CPT_STATE_DIR", &t.state)
+        .env_remove("CPT_SESSION")
+        .env_remove("CPT_RUN")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no directing session with a live grant"), "{}", String::from_utf8_lossy(&o.stderr));
+}

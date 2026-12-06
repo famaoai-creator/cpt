@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.send-review/1",
+  "type": "object",
+  "required": ["schema", "envelope", "review_sha256", "expires_at", "fate", "text_sha256", "transport", "refusal"],
+  "properties": {
+    "schema": { "const": "cpt.send-review/1" },
+    "envelope": {
+      "type": "object",
+      "required": ["id", "compartment", "channel", "to", "thread", "text", "derived_from"],
+      "properties": {
+        "id": { "type": "string" },
+        "compartment": { "type": "string" },
+        "channel": { "type": "string" },
+        "to": { "type": "string" },
+        "thread": { "type": ["string", "null"] },
+        "text": { "type": "string", "maxLength": 8000 },
+        "artifact": {
+          "type": "object",
+          "required": ["work", "criterion", "acceptance_seq", "path", "sha256"],
+          "properties": {
+            "work": { "type": "string" },
+            "criterion": { "type": "integer", "minimum": 0 },
+            "acceptance_seq": { "type": "integer", "minimum": 0 },
+            "path": { "type": "string" },
+            "sha256": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } }
+      }
+    },
+    "review_sha256": { "$ref": "#/$defs/digest" },
+    "expires_at": { "type": "integer", "minimum": 0 },
+    "text_sha256": { "$ref": "#/$defs/digest" },
+    "fate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pending", "sending", "sent", "withdrawn"] },
+        "posted": { "type": ["string", "null"] }
+      }
+    },
+    "transport": {
+      "type": "object",
+      "required": ["backend", "command", "program_sha256"],
+      "properties": {
+        "backend": { "type": "string" },
+        "command": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "program_sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+      }
+    },
+    "refusal": { "type": ["string", "null"] }
+  },
+  "$defs": { "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+}

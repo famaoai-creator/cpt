@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-show/1",
+  "title": "cpt audit show: one line of the audit log per output line",
+  "type": "object",
+  "required": [
+    "schema",
+    "line",
+    "event"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.audit-show/1"
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "event": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}

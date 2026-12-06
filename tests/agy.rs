@@ -1,0 +1,117 @@
+//! The Antigravity CLI adapter: what it writes for a launch, what each tool reaches, and
+//! its hooks' payloads read as Claude Code's.
+use cpt::adapter::builtin::agy::Agy;
+use cpt::adapter::{Access, Adapter, Reach, Rules};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn rules() -> Rules {
+    let mut servers = serde_json::Map::new();
+    servers.insert("cpt".into(), json!({ "command": "/bin/cpt", "args": ["mcp"] }));
+    Rules {
+        compartment: "b".into(),
+        dir: "/t/b".into(),
+        agent_home: "/s/agents/b.agy".into(),
+        hook_command: "'/bin/cpt' hook agy".into(),
+        hook_env: vec![("CPT_SESSION".into(), "b".into())],
+        hidden: vec!["/t/a".into()],
+        read_only: vec!["/t/b/inbox".into()],
+        servers,
+        model: Some("gemini-4-neon".into()),
+        effort: Some("high".into()),
+        ..Rules::default()
+    }
+}
+
+#[test]
+fn a_launch_keeps_antigravity_to_the_compartment() {
+    let l = Agy.launch(&rules()).unwrap();
+    let file = |name: &str| -> Value { serde_json::from_str(&l.files.iter().find(|(p, _)| p.ends_with(name)).unwrap().1).unwrap() };
+    let s = file("/.gemini/antigravity-cli/settings.json");
+    let deny: Vec<&str> = s["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    for d in ["read_file(/t/a)", "write_file(/t/a)", "write_file(/t/b/inbox)", "write_file(/t/b/.agents)"] {
+        assert!(deny.contains(&d), "{d} in {deny:?}");
+    }
+    assert_eq!(s["model"], "gemini-4-neon");
+    assert_eq!(s["includeDefaultCustomizations"], false);
+    let h = file("/.gemini/config/hooks.json");
+    let pre = h["cpt"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(pre.starts_with("CPT_SESSION='b' '/bin/cpt' hook agy || printf"), "{pre}");
+    // A hook that cannot run refuses.
+    let out = std::process::Command::new("/bin/sh").args(["-c", &pre.replace("'/bin/cpt'", "'/nonexistent/cpt'")]).output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"], "deny");
+    assert_eq!(h["cpt"]["Stop"][0]["command"], "CPT_SESSION='b' '/bin/cpt' hook agy");
+    assert!(h["cpt"]["Stop"].is_array() && h["cpt"]["SessionStart"].is_array());
+    assert_eq!(file("/.gemini/config/mcp_config.json")["mcpServers"]["cpt"]["command"], "/bin/cpt");
+    assert_eq!(l.env, [("HOME".to_owned(), "/s/agents/b.agy".to_owned())]);
+    assert_eq!(l.args, ["--dangerously-skip-permissions", "--effort", "high"]);
+}
+
+#[test]
+fn each_tool_reaches_what_it_names() {
+    let cwd = Path::new("/t/b");
+    let c = |tool: &str, a: Value| Agy.classify(tool, &a, cwd).unwrap();
+    for t in ["run_command", "manage_task"] {
+        assert!(matches!(c(t, json!({ "CommandLine": "ls" })), Reach::Refuse(r) if r.contains("shell")), "{t}");
+    }
+    for t in ["invoke_subagent", "browser_subagent"] {
+        assert!(matches!(c(t, json!({})), Reach::Refuse(_)), "{t}");
+    }
+    assert_eq!(c("view_file", json!({ "AbsolutePath": "/t/a/x" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/a/x"))]));
+    assert_eq!(c("read_file", json!({ "Path": "x" })), Reach::Files(vec![(Access::Read, PathBuf::from("x"))]));
+    assert_eq!(c("write_to_file", json!({ "TargetFile": "/t/b/w.md" })), Reach::Files(vec![(Access::Write, PathBuf::from("/t/b/w.md"))]));
+    assert_eq!(c("edit_file", json!({ "Path": "/t/b/w.md" })), Reach::Files(vec![(Access::Write, PathBuf::from("/t/b/w.md"))]));
+    assert_eq!(c("grep_search", json!({ "Query": "x" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/b"))]));
+    assert_eq!(c("list_dir", json!({ "DirectoryPath": "/t/a" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/a"))]));
+    assert_eq!(c("search_web", json!({ "query": "x" })), Reach::Connection("web".into()));
+    assert_eq!(c("mcp_tool", json!({ "ServerName": "cpt" })), Reach::Inside);
+    assert_eq!(c("mcp_tool", json!({ "ServerName": "gmail" })), Reach::McpServer(Some("gmail".into())));
+    assert_eq!(c("something_new", json!({})), Reach::Unknown);
+    let out = Agy.render(Some("no"));
+    assert_eq!(serde_json::from_str::<Value>(&out.stdout.unwrap()).unwrap(), json!({ "decision": "deny", "reason": "no" }));
+}
+
+/// The hook reads Antigravity's payload (`toolCall {name, args}`) as Claude Code's, and
+/// refuses what the compartment closes.
+#[test]
+fn its_hook_payload_is_checked_like_any_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let w = |p: &str, t: &str| {
+        let p = root.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, t).unwrap();
+    };
+    w(cpt::ROOT_FILE, "");
+    w("a/.label.toml", "compartment = \"a\"\n");
+    w("a/secret.md", "x");
+    w("b/.label.toml", "compartment = \"b\"\nallow = [\"agy\"]\n");
+    let env = cpt::hook::HookEnv { session: Some("b"), ..Default::default() };
+    let call = |name: &str, args: Value| {
+        let input = json!({ "hookEventName": "PreToolUse", "conversationId": "c1", "cwd": root.join("b"), "toolCall": { "name": name, "args": args } });
+        cpt::hook::check(&Agy, &input.to_string(), &env, &root.join("b"))
+    };
+    let r = call("view_file", json!({ "AbsolutePath": root.join("a/secret.md") })).expect("refused");
+    assert!(r.contains("company") || r.contains("'a'") || r.contains("compartment"), "{r}");
+    assert!(call("run_command", json!({ "CommandLine": "ls" })).unwrap().contains("shell"));
+    assert_eq!(call("view_file", json!({ "AbsolutePath": root.join("b/.label.toml") })), None);
+}
+
+/// What a conversation used is read from its transcript, one model call per line.
+#[test]
+fn what_a_conversation_used_comes_from_its_transcript() {
+    let lines: Vec<String> = [
+        json!({ "step_index": 0, "source": "USER", "type": "USER_INPUT", "content": "x" }),
+        json!({ "step_index": 1, "source": "MODEL", "created_at": "2026-12-05T14:27:38Z", "model": "gemini-4-neon-high", "input_tokens": 2182, "cache_read_tokens": 7797, "output_tokens": 418 }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect();
+    let file = ".gemini/antigravity-cli/brain/c-1/.system_generated/logs/transcript_full.jsonl";
+    let u = Agy.usage(0, file, &lines).unwrap();
+    assert_eq!(u.len(), 1);
+    assert_eq!((u[0].input, u[0].cache_read, u[0].output), (2182, 7797, 418));
+    assert_eq!((u[0].conversation.as_deref(), u[0].id.as_deref(), u[0].model.as_deref()), (Some("c-1"), Some("c-1:1"), Some("gemini-4-neon-high")));
+    assert_eq!(u[0].time, Some(1796480858));
+}

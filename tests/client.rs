@@ -1,0 +1,290 @@
+//! A program built on cpt, through crates/cpt-client: its state (cpt.store/1) is kept per
+//! company where the person registered it, its SQL cannot reach past its own tables, a
+//! one-time approval is consumed once; its questions (cpt.dialog/1) wait in the person's
+//! queue, a surface carries answers but never the person's own or another company's.
+use cpt_client::{Asked, Cpt, Question, Sql, Statement, OPERATOR};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+struct T {
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+fn w(p: &Path, text: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+impl T {
+    fn new() -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let t = T { root: base.join("tree"), state: base.join("state"), config: base.join("config"), _tmp: tmp };
+        w(&t.root.join(cpt::ROOT_FILE), "");
+        for c in ["company-a", "company-b"] {
+            w(&t.root.join(c).join(".label.toml"), &format!("compartment = \"{c}\"\nallow = []\n"));
+        }
+        fs::create_dir_all(&t.state).unwrap();
+        w(&t.config.join("ext/workflow.toml"), "retries = 2\n\n[cpt]\nscopes = [\"company-a\", \"operator\"]\n");
+        w(&t.config.join("ext/web.toml"), "[cpt]\nscopes = [\"company-a\"]\nsurface = true\n");
+        w(&t.config.join("ext/wide.toml"), "[cpt]\nscopes = [\"*\"]\n");
+        t
+    }
+    fn cpt(&self) -> Cpt {
+        Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(self.root.join("company-a")).env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", &self.config)
+    }
+    fn raw(&self, args: &[&str]) -> (bool, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(&self.root)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+#[test]
+fn a_programs_state_is_kept_per_company_and_its_sql_stays_in_its_own_tables() {
+    let t = T::new();
+    let cpt = t.cpt();
+    assert_eq!(cpt.settings("workflow").unwrap()["settings"]["retries"], 2);
+    let a = cpt.store("workflow", "company-a");
+    assert_eq!(a.dialect().unwrap(), "sqlite");
+    let v1 = Sql::per("CREATE TABLE attempts (ref TEXT PRIMARY KEY, phase TEXT NOT NULL)", "CREATE TABLE attempts (ref TEXT PRIMARY KEY, phase TEXT NOT NULL)");
+    assert_eq!(a.migrate(&[(1, v1.clone())]).unwrap(), vec![1]);
+    assert!(a.migrate(&[(1, v1.clone())]).unwrap().is_empty(), "applied once");
+    // A step that ran may not change.
+    let e = a.migrate(&[(1, Sql::same("CREATE TABLE attempts (ref TEXT)"))]).unwrap_err();
+    assert!(e.message.contains("changed since it ran"), "{e}");
+    assert_eq!(a.exec(Sql::sqlite("INSERT INTO attempts VALUES (?1, 'planned')"), &[json!("w1:1")]).unwrap(), 1);
+
+    // A one-time approval: consumed once.
+    let launch = || {
+        a.tx(&[Statement::new(Sql::per("UPDATE attempts SET phase = 'launching' WHERE ref = ?1 AND phase = 'planned'", "UPDATE attempts SET phase = 'launching' WHERE ref = $1 AND phase = 'planned'"))
+            .param("w1:1")
+            .changed(1)])
+        .unwrap()
+    };
+    assert!(launch().committed);
+    let again = launch();
+    assert!(!again.committed && again.failed.is_some());
+    // Several statements, all or nothing.
+    let both = a
+        .tx(&[
+            Statement::new(Sql::sqlite("INSERT INTO attempts VALUES ('w2:1', 'planned')")),
+            Statement::new(Sql::sqlite("SELECT 1 FROM attempts WHERE ref = 'w9'")).rows(true),
+        ])
+        .unwrap();
+    assert!(!both.committed);
+    assert!(a.query(Sql::sqlite("SELECT * FROM attempts WHERE ref = 'w2:1'"), &[]).unwrap().is_empty(), "rolled back");
+    let rows = a.query(Sql::sqlite("WITH RECURSIVE n(x) AS (SELECT 1 UNION SELECT x + 1 FROM n WHERE x < 3) SELECT count(*) AS c FROM n"), &[]).unwrap();
+    assert_eq!(rows[0]["c"], 3);
+
+    // Its SQL stays in its own tables.
+    for bad in ["ATTACH DATABASE 'x.db' AS x", "PRAGMA journal_mode = DELETE", "DELETE FROM cpt_migrations", "CREATE VIRTUAL TABLE v USING fts5(x)", "BEGIN"] {
+        let e = a.exec(Sql::same(bad), &[]).unwrap_err();
+        assert_eq!(e.kind, "refused", "{bad}: {e}");
+    }
+    assert!(a.query(Sql::same("DELETE FROM attempts"), &[]).is_err(), "a query only reads");
+    assert!(a.query(Sql::same("SELECT * FROM cpt_kv"), &[]).is_err());
+    // No SQL for the backend: refused by name (a postgres-only statement on sqlite).
+    let e = a.exec(Sql::postgres("SELECT 1"), &[]);
+    assert!(e.unwrap_err().message.contains("no SQL for the sqlite backend"));
+
+    // Another company's state is another database: company-a's tables are not there.
+    let e = cpt.store("workflow", "company-b").query(Sql::same("SELECT 1"), &[]).unwrap_err();
+    assert!(e.message.contains("may not keep state for 'company-b'"), "{e}");
+    let wide = |scope: &str| cpt.store("wide", scope);
+    wide("company-a").migrate(&[(1, v1)]).unwrap();
+    assert!(wide("company-b").query(Sql::same("SELECT * FROM attempts"), &[]).unwrap_err().message.contains("no such table"));
+    assert!(wide("company-c").query(Sql::same("SELECT 1"), &[]).unwrap_err().message.contains("no compartment 'company-c'"));
+    // Not registered: nothing.
+    assert_eq!(t.cpt().store("other", "company-a").query(Sql::same("SELECT 1"), &[]).unwrap_err().kind, "not_found");
+    // "*" is every compartment, not the operator's scope.
+    assert!(wide(OPERATOR).get("k").unwrap_err().message.contains("may not keep state for the operator"));
+
+    // Writes are in the audit log, without their values.
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert!(log.contains("\"tool\":\"cpt store\"") && !log.contains("w1:1"));
+}
+
+#[test]
+fn the_key_value_table_and_compare_and_swap() {
+    let t = T::new();
+    let s = t.cpt().store("workflow", OPERATOR);
+    assert_eq!(s.cas("lease/w1", &json!({ "by": "x" }), 0).unwrap(), Some(1));
+    assert_eq!(s.cas("lease/w1", &json!({ "by": "y" }), 0).unwrap(), None, "taken");
+    let kv = s.get("lease/w1").unwrap();
+    assert_eq!((kv.value.unwrap()["by"].clone(), kv.version), (json!("x"), 1));
+    assert_eq!(s.cas("lease/w1", &json!({ "by": "y" }), 1).unwrap(), Some(2));
+    s.put("lease/w2", &json!(true)).unwrap();
+    s.put("other", &json!(1)).unwrap();
+    let keys: Vec<String> = s.list("lease/").unwrap().into_iter().map(|x| x.0).collect();
+    assert_eq!(keys, vec!["lease/w1", "lease/w2"]);
+    assert!(s.delete("lease/w1").unwrap());
+    assert_eq!(s.get("lease/w1").unwrap().version, 0);
+}
+
+#[test]
+fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
+    let t = T::new();
+    let d = t.cpt().dialog("workflow");
+    let Asked::Queued { id: q1 } = d.ask("company-a", &Question::confirm("Run w1 now?")).unwrap() else { panic!() };
+    let Asked::Queued { id: q2 } = d.ask("company-a", &Question::choose("Which plan?", &["A", "B"]).person_only()).unwrap() else { panic!() };
+    let Asked::Queued { id: q3 } = d.ask("company-a", &Question::text("What does company-b's draft say?").carries()).unwrap() else { panic!() };
+    let Asked::Queued { id: q4 } = d.ask("company-a", &Question::text("Why?")).unwrap() else { panic!() };
+    assert!(d.ask("company-b", &Question::confirm("x")).is_err(), "not its scope");
+    assert!(d.ask("company-a", &Question::choose("x", &["only"])).is_err());
+
+    // The person's queue has them.
+    let (ok, out) = t.raw(&["queue"]);
+    assert!(ok && out.contains("Run w1 now?") && out.contains("ext:workflow"), "{out}");
+
+    // A surface shows them, without another company's information.
+    let web = t.cpt().dialog("web");
+    let items = web.pending().unwrap();
+    assert_eq!(items.len(), 4);
+    let of = |id: &str| items.iter().find(|x| x["id"] == id).unwrap().clone();
+    assert_eq!(of(&q1)["kind"], "confirm");
+    assert_eq!(of(&q2)["answerable"], false);
+    assert!(of(&q3)["prompt"].is_null() && of(&q3)["answerable"] == false);
+
+    assert_eq!(web.answer(&q1, "maybe", "").unwrap_err().kind, "usage");
+    assert!(matches!(web.answer(&q1, "YES", "").unwrap(), Asked::Answered { value, via, .. } if value == "yes" && via == "ext:web"));
+    assert_eq!(web.answer(&q2, "a", "").unwrap_err().kind, "refused");
+    assert_eq!(web.answer(&q3, "x", "").unwrap_err().kind, "refused");
+    assert!(matches!(web.answer(&q4, "Because", "it is due").unwrap(), Asked::Answered { value, .. } if value == "Because it is due"));
+    // The asker reads the answer.
+    assert!(matches!(d.status(&q1).unwrap(), Asked::Answered { value, .. } if value == "yes"));
+    assert!(matches!(d.status(&q2).unwrap(), Asked::Queued { .. }));
+    // Not a surface; not someone else's question.
+    assert_eq!(d.pending().unwrap_err().kind, "refused");
+    assert_eq!(web.status(&q1).unwrap_err().kind, "not_found");
+}
+
+#[test]
+fn a_session_has_no_store_and_a_changed_registration_stops_unattended_use() {
+    let t = T::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["store"])
+        .current_dir(&t.root)
+        .env("CPT_RUN", "r1")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not for a session"));
+    // First use accepts the registrations as they are; a change afterwards stops it.
+    let s = t.cpt().store("workflow", "company-a");
+    s.put("k", &json!(1)).unwrap();
+    w(&t.config.join("ext/workflow.toml"), "[cpt]\nscopes = [\"*\", \"operator\"]\n");
+    let e = s.put("k", &json!(2)).unwrap_err();
+    assert!(e.message.contains("cpt ext accept"), "{e}");
+    let (ok, out) = t.raw(&["ext", "list"]);
+    assert!(ok && out.contains("\"client\"") && out.contains("\"surface\""), "{out}");
+}
+
+#[test]
+fn the_person_at_a_terminal_answers_at_once() {
+    // The library side of a terminal answer (cpt reads the person's line).
+    let t = T::new();
+    let reg = cpt::store::registered(&t.config, "workflow").unwrap();
+    let r: cpt::dialog::Request =
+        serde_json::from_value(json!({ "schema": "cpt.dialog/1", "op": "ask", "ext": "workflow", "scope": "company-a", "kind": "choose", "options": ["a", "b"], "prompt": "Which?", "person_only": true }))
+            .unwrap();
+    let q = cpt::dialog::put(&t.root, &t.state, &reg, &r, 1).unwrap();
+    let mut out = Vec::new();
+    let v = cpt::dialog::at_terminal(&t.root, &t.state, &t.config, &q, "P", &mut "c\nB\n".as_bytes(), &mut out, 1).unwrap().unwrap();
+    assert_eq!((v["value"].clone(), v["answer"]["via"].clone()), (json!("b"), json!("terminal")));
+    assert!(String::from_utf8_lossy(&out).contains("one of: a, b"));
+    // No line: it stays queued.
+    let q = cpt::dialog::put(&t.root, &t.state, &reg, &r, 1).unwrap();
+    assert!(cpt::dialog::at_terminal(&t.root, &t.state, &t.config, &q, "P", &mut "".as_bytes(), &mut Vec::new(), 1).unwrap().is_none());
+}
+
+#[test]
+fn a_compartments_state_is_its_trees_and_the_operators_is_shared_unless_asked() {
+    let t = T::new();
+    let second = t.root.with_file_name("second-tree");
+    w(&second.join(cpt::ROOT_FILE), "");
+    w(&second.join("company-a/.label.toml"), "compartment = \"company-a\"\n");
+    let first_client = t.cpt();
+    let second_client = t.cpt().in_dir(second.join("company-a"));
+    // A compartment: per tree, asked or not.
+    let first = first_client.store("workflow", "company-a");
+    let second = second_client.store("workflow", "company-a");
+    first.put("entry", &json!("first")).unwrap();
+    assert_eq!(second.get("entry").unwrap().value, None);
+    second.put("entry", &json!("second")).unwrap();
+    assert_eq!(first.get("entry").unwrap().value, Some(json!("first")));
+    assert_eq!(first_client.store("workflow", "company-a").tree_local().get("entry").unwrap().value, Some(json!("first")));
+    // The operator's: one for the machine, unless the program keeps it per tree.
+    first_client.store("workflow", OPERATOR).put("o", &json!(1)).unwrap();
+    assert_eq!(second_client.store("workflow", OPERATOR).get("o").unwrap().value, Some(json!(1)));
+    assert_eq!(second_client.store("workflow", OPERATOR).tree_local().get("o").unwrap().value, None);
+}
+
+#[test]
+fn referenced_notices_are_retried_once_and_stay_in_their_tree() {
+    let t = T::new();
+    let first = t.cpt();
+    let second = t.root.with_file_name("second-tree");
+    w(&second.join(cpt::ROOT_FILE), "");
+    w(&second.join("company-a/.label.toml"), "compartment = \"company-a\"\n");
+    let second = t.cpt().in_dir(second.join("company-a"));
+
+    let notice = first.dialog("workflow").inform_once("company-a", "review:w1", "Review w1").unwrap();
+    assert_eq!(first.dialog("workflow").inform_once("company-a", "review:w1", "Review w1").unwrap(), notice);
+    assert!(first.dialog("workflow").inform_once("company-a", "review:w1", "Other content").is_err());
+    assert_eq!(first.dialog("web").pending().unwrap().len(), 1);
+    assert!(second.dialog("web").pending().unwrap().is_empty());
+    let Asked::Queued { id } = notice else { panic!("expected queued notice") };
+    assert!(second.dialog("workflow").status(&id).is_err());
+    assert!(first.dialog("web").answer(&id, "yes", "").is_err());
+    // A question without a reference is its tree's too, and each ask is a new question.
+    let Asked::Queued { id: q } = first.dialog("workflow").ask("company-a", &Question::confirm("Go?")).unwrap() else { panic!() };
+    let Asked::Queued { id: q2 } = first.dialog("workflow").ask("company-a", &Question::confirm("Go?")).unwrap() else { panic!() };
+    assert_ne!(q, q2);
+    assert!(second.dialog("web").pending().unwrap().is_empty());
+    assert!(second.dialog("web").answer(&q, "yes", "").is_err());
+    assert!(second.dialog("workflow").status(&q).is_err());
+    assert!(matches!(first.dialog("web").answer(&q, "yes", "").unwrap(), Asked::Answered { .. }));
+}
+
+#[test]
+fn the_clients_layout_rule_is_cpts() {
+    // cpt-client's layout (used where cpt cannot be called, as in a gate) against `cpt which`.
+    let t = T::new();
+    let outside = t.root.with_file_name("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let loose = t.root.with_file_name("loose");
+    w(&loose.join(".label.toml"), "compartment = \"loose\"\nallow = []\n");
+    w(&t.root.join("company-a/sub/.cpt-root.toml"), "");
+    fs::create_dir_all(t.root.join("unlabeled")).unwrap();
+    for dir in [t.root.join("company-a"), t.root.join("company-a/sub"), t.root.join("unlabeled"), t.root.clone(), outside.clone()] {
+        let out = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["which"]).arg(&dir).current_dir(&t.root).output().unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let cpt_root = v["root"].as_str().map(PathBuf::from);
+        assert_eq!(cpt_client::layout::managed_root(&dir).unwrap(), cpt_root, "{}", dir.display());
+        assert_eq!(cpt_client::layout::ruled_by_cpt(&dir).unwrap(), cpt_root.is_some(), "{}", dir.display());
+    }
+    // A root file further down is an ordinary file; the tree's root is the outermost.
+    assert!(cpt_client::layout::is_managed_root(&t.root).unwrap());
+    assert!(!cpt_client::layout::is_managed_root(&t.root.join("company-a/sub")).unwrap());
+    // A label outside every tree: an error to cpt, and still no operator's folder.
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["which"]).arg(&loose).output().unwrap();
+    assert!(!out.status.success());
+    assert!(cpt_client::layout::ruled_by_cpt(&loose).unwrap());
+    assert_eq!(cpt_client::layout::managed_root(&loose).unwrap(), None);
+}

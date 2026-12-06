@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.stop/1",
+  "title": "cpt stop result",
+  "type": "object",
+  "required": [
+    "schema",
+    "run",
+    "stopped",
+    "signalled"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.stop/1"
+    },
+    "run": {
+      "type": "string"
+    },
+    "stopped": {
+      "type": "boolean",
+      "description": "false when the run had ended already"
+    },
+    "signalled": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "ended",
+        "aborted"
+      ],
+      "description": "with stopped false: how the run had ended"
+    }
+  }
+}

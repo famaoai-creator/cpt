@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ask/1",
+  "title": "cpt ask report",
+  "type": "object",
+  "required": [
+    "schema",
+    "llm",
+    "conversation",
+    "run",
+    "turns",
+    "facts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ask/1"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "llm": {
+      "type": "string"
+    },
+    "conversation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "run": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "turns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "answer",
+          "seconds"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "number"
+          },
+          "error": {
+            "type": "string",
+            "description": "why the turn failed (the exit is then 1)"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "facts": {
+      "type": "object",
+      "required": [
+        "written",
+        "denied",
+        "read_from_others",
+        "derived_from"
+      ],
+      "properties": {
+        "written": {
+          "type": "array"
+        },
+        "denied": {
+          "type": "array"
+        },
+        "read_from_others": {
+          "type": "array"
+        },
+        "derived_from": {
+          "$ref": "#/$defs/origin",
+          "description": "Everything of other companies the launch took in; its answers may carry it."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": [
+        "agreement",
+        "owner"
+      ],
+      "properties": {
+        "agreement": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "description": "Other companies' information, by the agreement it came under. Empty: none."
+    }
+  }
+}

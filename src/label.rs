@@ -1,0 +1,300 @@
+//! The label a compartment folder carries in `.label.toml`.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// File that marks a folder (and everything below it) as one compartment.
+pub const LABEL_FILE: &str = ".label.toml";
+/// File that marks a managed tree: below it, every path must be labeled.
+pub const ROOT_FILE: &str = ".cpt-root.toml";
+/// Whether a file name is one of cpt's markers, in any letter case (a disk that ignores
+/// case reads `.LABEL.toml` as `.label.toml`).
+pub fn is_marker(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == LABEL_FILE || n == ROOT_FILE || n == crate::agreement::AGREEMENTS_FILE
+}
+
+/// The one compartment every session may read but none may write into from outside.
+pub const COMMON: &str = "common";
+
+/// Contents of `.label.toml`.
+///
+/// ```toml
+/// compartment = "company-a"
+/// allow = ["a-bedrock", "gmail", "web", "github.com"]
+///
+/// [talk]                     # optional: sessions may talk with each other
+/// messages = 20
+/// ```
+///
+/// `status` is set by `cpt new` and `cpt close` (see [`crate::life`]); `active` by default.
+///
+/// `allow` is every place this company's data may go outside its folder: the LLM
+/// contract, connectors, perception engines that are not built in, the web, and hosts
+/// for shell commands (names with a dot). Each name is defined in the operator's
+/// `connections.toml` (see [`crate::connect`]). Nothing is allowed by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Label {
+    pub compartment: CompartmentId,
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// The person's own compartment (`self`): the devices (screen, microphone, camera)
+    /// are the person's, so what they capture is collected here and routed on to the
+    /// companies. One per tree.
+    #[serde(default)]
+    pub personal: bool,
+    /// The person's devices this compartment's sessions may use (`["speaker"]`), when the
+    /// personal compartment lends them.
+    #[serde(default)]
+    pub devices: Vec<String>,
+    /// In the personal compartment: who may borrow each device (`speaker = ["company-b"]`).
+    #[serde(default)]
+    pub lend: std::collections::BTreeMap<String, Vec<CompartmentId>>,
+    #[serde(default)]
+    pub status: Status,
+    /// Whether its sessions may talk with each other on their own (see [`crate::mail`]),
+    /// and how much. Absent: they may not.
+    #[serde(default)]
+    pub talk: Option<TalkRules>,
+    /// Roles a session may be started as (`cpt run --role <name>`): each narrows what the
+    /// label allows, never widens it.
+    #[serde(default)]
+    pub role: std::collections::BTreeMap<String, Role>,
+    /// Folders inside this one that are other compartments, placed there by a person
+    /// (`inner = ["shared-with-b"]`, relative to this folder). A label below this folder
+    /// that is not named here is not a compartment: what it covers is refused to everyone,
+    /// so a session cannot hand part of its folder to another company by writing a label.
+    #[serde(default)]
+    pub inner: Vec<String>,
+    /// What comes into the compartment from outside (see [`crate::intake`]).
+    #[serde(default)]
+    pub intake: std::collections::BTreeMap<String, crate::intake::Source>,
+    /// The work each new or changed item of an intake source opens.
+    #[serde(default)]
+    pub recipe: std::collections::BTreeMap<String, crate::intake::Recipe>,
+    /// How this company's words reach people and theirs come back (see [`crate::channel`]).
+    #[serde(default)]
+    pub channel: std::collections::BTreeMap<String, crate::channel::Channel>,
+    /// How long its things are kept (see [`crate::keep`]).
+    #[serde(default)]
+    pub keep: Option<crate::keep::Keep>,
+}
+
+/// The variable that names the role a session was started as.
+pub const ROLE_ENV: &str = "CPT_ROLE";
+
+/// `[role.<name>]` in a label: what a session started as that role may do, within what
+/// the label allows. Absent keys narrow nothing.
+///
+/// ```toml
+/// [role.reviewer]
+/// llms = ["claude"]            # the LLMs of allow it may use
+/// connections = []             # the other names of allow it may use (connectors, web, hosts)
+/// write = ["work/review"]      # the only folders of the compartment it writes; [] reads only
+/// shell = false                # no shell (a role that limits writing has none: see below)
+/// instructions = "roles/reviewer.md"   # given to the session at its start
+/// ```
+///
+/// A role with `write` has no shell: the sandboxes cpt drives hold the shell to the
+/// compartment's folder, not to some folders of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    #[serde(default)]
+    pub llms: Option<Vec<String>>,
+    #[serde(default)]
+    pub connections: Option<Vec<String>>,
+    #[serde(default)]
+    pub write: Option<Vec<String>>,
+    #[serde(default)]
+    pub shell: Option<bool>,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The label's devices it may use; absent: all of them.
+    #[serde(default)]
+    pub devices: Option<Vec<String>>,
+}
+
+impl Role {
+    pub fn uses_device(&self, d: &str) -> bool {
+        self.devices.as_ref().is_none_or(|v| v.iter().any(|x| x == d))
+    }
+
+    pub fn shell(&self) -> bool {
+        self.shell.unwrap_or(true)
+    }
+
+    /// Whether the role may use `name` of the label's allow list.
+    pub fn allows(&self, name: &str, is_llm: bool) -> bool {
+        let list = if is_llm { &self.llms } else { &self.connections };
+        list.as_ref().is_none_or(|l| l.iter().any(|n| narrows_to(n, name)))
+    }
+
+    /// Whether the role writes `path`, a path in the compartment's folder `dir`.
+    pub fn writes(&self, dir: &std::path::Path, path: &std::path::Path) -> bool {
+        self.write.as_ref().is_none_or(|w| w.iter().any(|f| path.starts_with(dir.join(f))))
+    }
+}
+
+/// Whether the allow entry `entry` covers the connection `name`: the same name, or
+/// `claude-ai` (every connector of the claude.ai account) for `claude-ai:<connector>`, or
+/// `chatgpt` (every app of the ChatGPT sign-in) for `chatgpt:<app>`. One connector is
+/// matched exactly, comparing only its letters and digits, without case
+/// (`claude-ai:google-drive` covers `claude-ai:Google_Drive`, `claude-ai:Monday.com`
+/// covers `claude-ai:Monday_com`); `chatgpt:google` does not cover `chatgpt:google_drive`.
+pub fn covers(entry: &str, name: &str) -> bool {
+    if entry == name {
+        return true;
+    }
+    for whole in ["claude-ai", "chatgpt"] {
+        let prefix = format!("{whole}:");
+        if let Some(n) = name.strip_prefix(&prefix) {
+            return entry == whole || entry.strip_prefix(&prefix).is_some_and(|e| !connector_key(e).is_empty() && connector_key(e) == connector_key(n));
+        }
+    }
+    false
+}
+
+/// A connector's name as compared: its letters and digits, in lower case.
+pub fn connector_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// For a role: whether `role_entry` narrows the label's `label_entry` (a role that uses
+/// `claude-ai:Gmail` keeps the label's `claude-ai` for the launch; the hook narrows each call).
+pub fn narrows_to(role_entry: &str, label_entry: &str) -> bool {
+    covers(role_entry, label_entry) || ["claude-ai", "chatgpt"].iter().any(|w| label_entry == *w && role_entry.starts_with(&format!("{w}:")))
+}
+
+fn clean_relative(p: &str) -> bool {
+    let path = std::path::Path::new(p);
+    !p.is_empty() && !path.is_absolute() && path.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// `[talk]` in a label: sessions of the compartment may message each other, and start
+/// sessions to talk with.
+///
+/// ```toml
+/// [talk]
+/// messages = 20   # messages one session may send (default 20)
+/// peers = 1       # sessions one session may start to talk with (default 0)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TalkRules {
+    #[serde(default = "twenty")]
+    pub messages: u32,
+    #[serde(default)]
+    pub peers: u32,
+}
+
+fn twenty() -> u32 {
+    20
+}
+
+/// Where a compartment is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Sessions run; agreements apply.
+    #[default]
+    Active,
+    /// `cpt close` started and did not finish; running it again resumes. Nothing runs.
+    Closing,
+    /// Memory and credentials are gone; the label stays as a record. Nothing runs.
+    Closed,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Status::Active => "active",
+            Status::Closing => "closing",
+            Status::Closed => "closed",
+        })
+    }
+}
+
+impl Label {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(bad) = l.allow.iter().find(|n| n.trim().is_empty() || n.contains(char::is_whitespace)) {
+            return Err(format!("allow has an invalid name {bad:?}"));
+        }
+        if let Some(bad) = l.inner.iter().find(|f| !clean_relative(f)) {
+            return Err(format!("inner {bad:?}: a folder inside the compartment's folder, without '..'"));
+        }
+        for (name, r) in &l.role {
+            let bad = |why: String| Err(format!("role '{name}': {why}"));
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+                return bad("use lowercase letters, digits, '-' and '_' in its name".into());
+            }
+            for n in r.llms.iter().chain(&r.connections).flatten() {
+                if !l.allow.iter().any(|a| covers(a, n)) {
+                    return bad(format!("'{n}' is not in allow; a role narrows the label, never widens it"));
+                }
+            }
+            if let Some(f) = r.write.iter().flatten().chain(&r.instructions).find(|f| !clean_relative(f)) {
+                return bad(format!("{f:?}: a path inside the compartment's folder, without '..'"));
+            }
+            if r.write.is_some() && r.shell != Some(false) {
+                return bad("a role that limits writing has no shell; say shell = false".into());
+            }
+        }
+        crate::intake::check(&l)?;
+        crate::channel::check(&l)?;
+        crate::keep::check(&l)?;
+        Ok(l)
+    }
+
+    /// The role `name` of this label.
+    pub fn role(&self, name: &str) -> Result<&Role, String> {
+        self.role.get(name).ok_or_else(|| {
+            let known: Vec<&str> = self.role.keys().map(String::as_str).collect();
+            format!("compartment '{}' has no role '{name}' (roles: {})", self.compartment, if known.is_empty() { "none".into() } else { known.join(", ") })
+        })
+    }
+}
+
+/// A compartment name: lowercase ASCII letters, digits and `-`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CompartmentId(String);
+
+impl CompartmentId {
+    pub fn new(s: &str) -> Result<Self, String> {
+        let ok = !s.is_empty()
+            && s.len() <= 64
+            && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if ok {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(format!("invalid compartment id {s:?}: use lowercase letters, digits and '-'"))
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn is_common(&self) -> bool {
+        self.0 == COMMON
+    }
+}
+
+impl TryFrom<String> for CompartmentId {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::new(&s)
+    }
+}
+impl From<CompartmentId> for String {
+    fn from(c: CompartmentId) -> String {
+        c.0
+    }
+}
+impl fmt::Display for CompartmentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}

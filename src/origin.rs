@@ -1,0 +1,114 @@
+//! Where information came from, so that what a company was shown under an agreement
+//! keeps its owner after it is copied or rewritten.
+//!
+//! The audit log is the record. A read allowed by an agreement brings the owner's data
+//! into the session; every file that session later writes carries the agreement and the
+//! owner as `derived_from`, and so does every file written by a session that read such a
+//! file. Nothing is stored besides the log, so the same hash chain protects it.
+//!
+//! Only accesses that pass through the hook are seen. A shell command that copies data
+//! leaves no trace here; `cpt run` therefore keeps agreement folders closed to the shell.
+
+use crate::audit;
+use crate::label::CompartmentId;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+/// One origin: another company's information, seen under an agreement.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Source {
+    pub agreement: String,
+    pub owner: CompartmentId,
+}
+
+pub type Origin = BTreeSet<Source>;
+
+/// Origins of `path`, or of anything below it when it is a folder: the union of
+/// `derived_from` over every allowed write at or under it. Once tagged, a file stays
+/// tagged, even if a later write replaces it: overwriting is not proof of a clean copy.
+/// Only a person's [`release`] clears a file, and only while the file still holds the
+/// exact content that was reviewed; any later write, or any change to the content, brings
+/// every tag back.
+pub fn of_path(root: &Path, path: &Path) -> Result<Origin, String> {
+    // From the index of the log (see crate::index), which verifies what it reads.
+    of_path_in(&*crate::index::load(root)?, path)
+}
+
+/// [`of_path`] with an index already loaded.
+pub fn of_path_in(index: &crate::index::Index, path: &Path) -> Result<Origin, String> {
+    // Per file: the tags so far, and the content hash of a release still in effect. The
+    // files at or below `path` sit together in the sorted table, from its name on.
+    let key = path.to_string_lossy().into_owned();
+    let mut out = Origin::new();
+    for (p, origin, released) in index.files_under(&key)? {
+        if !Path::new(p.as_str()).starts_with(path) {
+            continue;
+        }
+        let still_reviewed = match released {
+            Some(h) => fs::read(&p).is_ok_and(|bytes| audit::sha256_hex(&bytes) == h),
+            None => false,
+        };
+        if !still_reviewed {
+            out.extend(origin.iter().cloned());
+        }
+    }
+    Ok(out)
+}
+
+/// The `access` of a release line in the audit log.
+pub const RELEASE: &str = "release";
+
+#[derive(Serialize)]
+struct ReleaseEvent<'a> {
+    tool: &'a str,
+    access: &'a str,
+    allowed: bool,
+    path: &'a Path,
+    compartment: &'a CompartmentId,
+    /// The tags a person cleared.
+    released: &'a Origin,
+    /// The content that was reviewed. The release holds only while the file is unchanged.
+    content_sha256: String,
+    reviewer: &'a str,
+    reason: &'a str,
+}
+
+/// A person has checked `path` and found none of the tagged information in it: record
+/// that, with who and why, so the file may be passed on again. Files only, and only
+/// files that carry a tag. Agent sessions must not reach this: the CLI refuses inside
+/// `cpt run` and without a terminal, and the sandbox keeps the log out of their reach.
+pub fn release(root: &Path, path: &Path, compartment: &CompartmentId, reviewer: &str, reason: &str) -> Result<Origin, String> {
+    if reason.trim().is_empty() {
+        return Err("give the reason for the release".into());
+    }
+    if !path.is_file() {
+        return Err(format!("{} is not a file; release files one by one", path.display()));
+    }
+    let tags = of_path(root, path)?;
+    if tags.is_empty() {
+        return Err(format!("{} carries no tag; nothing to release", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let event = ReleaseEvent {
+        tool: "cpt release",
+        access: RELEASE,
+        allowed: true,
+        path,
+        compartment,
+        released: &tags,
+        content_sha256: audit::sha256_hex(&bytes),
+        reviewer,
+        reason,
+    };
+    audit::append(root, &event)?;
+    Ok(tags)
+}
+
+/// What a session has taken in so far: the agreement and owner of every cross-company
+/// read it was allowed, plus the origins of everything it read. `key` is a `cpt run`
+/// launch (`run`) or a Claude Code `session_id`.
+pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {
+    crate::index::load(root)?.session(key)
+}

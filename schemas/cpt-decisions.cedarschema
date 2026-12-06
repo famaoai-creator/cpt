@@ -1,0 +1,36 @@
+// cpt's Cedar schema for control packs (<config>/controls/<name>.cedar): the decisions a
+// person's policy delegates. Packs hold forbid policies only; cpt adds one permit-all, so
+// they can only take away. A policy that errors when evaluated refuses.
+namespace Cpt {
+  // Who asks for a delegated decision: "program" (Kyberion, a schedule, a watcher), or
+  // "cpt" (what cpt does on its own, cpt autonomy tick and handoffs).
+  entity Actor;
+  // A compartment; "*" is the whole tree (prune, tools, schedule).
+  entity Compartment;
+
+  type Decision = {
+    decision: String,          // accept, rework, dispatch, share, release, ...
+    subject: String,           // what it is about: company-b:w3, a file, an agreement id
+    what: String,              // what would be decided: accept, rework, the company sent to, ...
+    rule: String,              // the rule's id (r-...)
+    mode: String,              // the rule's mode: shadow or live
+    keys_named: Long,          // keys the rule names
+    sample_permille: Long,     // the rule's sample, in thousandths
+    minute: Long,              // minute of the day in the policy's time zone (0..1439)
+    weekday: Long,             // 0 Sunday .. 6 Saturday, in the policy's time zone
+    decided_today: Long,       // live decisions of this rule today
+    agreed_in_a_row: Long,     // shadow/sampled decisions the person agreed with, in a row
+    owners: Set<String>,       // release: whose tags are cleared
+    delete_data: Bool,         // close: the data goes too
+    recipe?: String,
+    source?: String,
+    advice?: String,           // the reviewer's word: ok, concerns, none
+    to?: String,               // share: the company it goes to; send: the channel
+    age_days?: Long,           // prune: how old the newest line removed is
+    tool?: String,             // tools: the tool id
+  };
+
+  action "accept", "rework", "dispatch", "share", "release", "dispose", "prune",
+         "tools", "schedule", "new", "close", "secret-remove", "capture", "send"
+    appliesTo { principal: [Actor], resource: [Compartment], context: Decision };
+}

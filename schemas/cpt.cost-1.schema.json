@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.cost/1",
+  "title": "cpt cost report",
+  "type": "object",
+  "required": [
+    "schema",
+    "rows",
+    "total"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.cost/1"
+    },
+    "rows": {
+      "type": "array"
+    },
+    "total": {
+      "type": "object",
+      "required": [
+        "tokens",
+        "cost",
+        "unpriced",
+        "complete"
+      ]
+    },
+    "currency": {},
+    "prices": {},
+    "basis": {
+      "type": "string",
+      "description": "what the price is: list price of recorded tokens, not a bill"
+    },
+    "budgets": {
+      "type": "array",
+      "description": "per compartment with a monthly limit: the limit, what was spent this month and what is left",
+      "items": {
+        "type": "object"
+      }
+    },
+    "settled_now": {
+      "type": "integer",
+      "description": "launches whose usage was recorded by this call"
+    }
+  }
+}

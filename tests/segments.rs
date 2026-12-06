@@ -1,0 +1,214 @@
+//! The audit log over a long life: sealed segments, a broken end mended, old segments
+//! removed, the index rebuilt from what is kept.
+use cpt::*;
+use serde_json::json;
+use std::fs;
+use std::path::PathBuf;
+
+fn tree() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("work");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(ROOT_FILE), "").unwrap();
+    (tmp, root)
+}
+
+fn note(root: &std::path::Path, i: usize) {
+    audit::append(root, &json!({ "tool": "test", "access": "note", "i": i })).unwrap();
+}
+
+#[test]
+fn the_chain_runs_on_across_sealed_segments() {
+    let (_t, root) = tree();
+    for i in 0..5 {
+        note(&root, i);
+    }
+    let s = index::seal(&root, true).unwrap().expect("sealed");
+    assert_eq!((s.first, s.last), (0, 4));
+    assert!(audit::segment_path(&root, &s).exists());
+    assert!(!audit::log_path(&root).exists() || fs::metadata(audit::log_path(&root)).unwrap().len() == 0);
+    for i in 5..8 {
+        note(&root, i);
+    }
+    let v = audit::verify(&root).unwrap();
+    assert_eq!((v.lines, v.segments, v.kept), (8, 1, 1));
+    assert_eq!(audit::verify_open(&root).unwrap().lines, 8);
+    // The first line of the open segment follows the sealed head.
+    let open = audit::read(&root, None, None).unwrap();
+    assert_eq!(open.len(), 8);
+    assert_eq!(open[5]["prev"], json!(s.head));
+    assert_eq!(audit::read(&root, None, Some(2)).unwrap().iter().map(|l| l["i"].as_u64().unwrap()).collect::<Vec<_>>(), [6, 7]);
+    // A reader that stopped in the sealed segment goes on into the open one.
+    let mut out = Vec::new();
+    audit::follow_while(&root, Some(4), &mut out, &mut |_| false).unwrap();
+    let lines: Vec<serde_json::Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.iter().map(|l| l["line"].as_u64().unwrap()).collect::<Vec<_>>(), [4, 5, 6, 7, 8]);
+    assert_eq!(index::load(&root).unwrap().lines(), 8);
+}
+
+#[test]
+fn a_sealed_segment_changed_is_found() {
+    let (_t, root) = tree();
+    for i in 0..4 {
+        note(&root, i);
+    }
+    let s = index::seal(&root, true).unwrap().unwrap();
+    note(&root, 9);
+    let p = audit::segment_path(&root, &s);
+    let text = fs::read_to_string(&p).unwrap().replace("\"i\":1", "\"i\":7");
+    fs::write(&p, text).unwrap();
+    // Same length: only the full check finds it.
+    assert!(audit::verify_open(&root).is_ok());
+    let e = audit::verify(&root).unwrap_err();
+    assert!(e.contains("does not match its seal"), "{e}");
+    // Another length: the check before each launch finds it.
+    fs::write(&p, "{}\n").unwrap();
+    assert!(audit::verify_open(&root).unwrap_err().contains("its seal says"));
+}
+
+#[test]
+fn a_broken_end_is_mended_and_recorded() {
+    let (_t, root) = tree();
+    note(&root, 0);
+    note(&root, 1);
+    // A crash in the middle of a line.
+    let log = audit::log_path(&root);
+    let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    use std::io::Write;
+    f.write_all(b"{\"tool\":\"half").unwrap();
+    assert!(audit::verify(&root).unwrap_err().contains("middle of a line"));
+    note(&root, 2);
+    let v = audit::verify(&root).unwrap();
+    assert_eq!(v.lines, 4, "two notes, the recovery, the third note");
+    let lines = audit::read(&root, None, None).unwrap();
+    assert_eq!(lines[2]["event"], "recovered");
+    let kept = std::path::PathBuf::from(lines[2]["kept_as"].as_str().unwrap());
+    assert_eq!(fs::read(kept).unwrap(), b"{\"tool\":\"half");
+}
+
+#[test]
+fn a_line_longer_than_any_tail_still_chains() {
+    let (_t, root) = tree();
+    let big = "x".repeat(300_000);
+    audit::append(&root, &json!({ "tool": "test", "access": "note", "big": big })).unwrap();
+    note(&root, 1);
+    assert_eq!(audit::verify(&root).unwrap().lines, 2);
+}
+
+#[test]
+fn removing_old_segments_keeps_what_the_index_knows() {
+    let (_t, root) = tree();
+    fs::create_dir_all(root.join("b")).unwrap();
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\n").unwrap();
+    let file = root.join("b/x.md");
+    // A tagged write in the first segment.
+    audit::append(&root, &json!({ "tool": "Write", "access": "write", "allowed": true, "path": file, "run": "r1",
+        "derived_from": [{ "agreement": "nda-ab", "owner": "company-a" }] })).unwrap();
+    let first = index::seal(&root, true).unwrap().unwrap();
+    note(&root, 1);
+    let second = index::seal(&root, true).unwrap().unwrap();
+    note(&root, 2);
+    assert!(second.first == first.last + 1);
+    // The person removes the first segment (its last line is from today, so: before tomorrow).
+    let tomorrow = clock::date(clock::now_unix() + 86_400);
+    let gone = audit::prune(&root, &tomorrow, "person:test", &mut |s| index::ensure_checkpoint(&root, s)).unwrap();
+    assert_eq!(gone.len(), 2, "both sealed segments end before tomorrow");
+    assert!(!audit::segment_path(&root, &first).exists());
+    let v = audit::verify(&root).unwrap();
+    assert_eq!((v.segments, v.kept), (2, 0));
+    assert_eq!(audit::read(&root, None, None).unwrap().last().unwrap()["event"], "pruned");
+    // The tag outlives the lines that gave it, also through a rebuild of a lost index.
+    let tags = |r: &std::path::Path| origin::of_path(r, &file).unwrap().len();
+    assert_eq!(tags(&root), 1);
+    for x in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!(".cpt/index.db{x}")));
+    }
+    index::forget(&root);
+    assert_eq!(tags(&root), 1);
+    index::rebuild(&root).unwrap();
+    assert_eq!(tags(&root), 1);
+}
+
+#[test]
+fn concurrent_readers_take_each_line_in_once_and_agree() {
+    let (_t, root) = tree();
+    for i in 0..50 {
+        note(&root, i);
+    }
+    // Many processes' worth of loads at once: one takes the lines in, the rest wait or read.
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                for i in 0..20 {
+                    note(&root, 100 + i);
+                    index::load(&root).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(index::load(&root).unwrap().lines(), 50 + 8 * 20);
+    assert!(!index::rebuild(&root).unwrap(), "what the threads took in agrees with the log");
+}
+
+#[test]
+fn a_seal_cut_short_is_finished_before_anything_follows_it() {
+    let (_t, root) = tree();
+    for i in 0..4 {
+        note(&root, i);
+    }
+    // Sealed, but stopped before the segment was moved.
+    let s = index::seal(&root, true).unwrap().unwrap();
+    fs::rename(audit::segment_path(&root, &s), audit::log_path(&root)).unwrap();
+    note(&root, 4);
+    assert!(audit::segment_path(&root, &s).exists(), "moved before the next line");
+    let v = audit::verify(&root).unwrap();
+    assert_eq!(v.lines, 5);
+    index::forget(&root);
+    assert_eq!(index::load(&root).unwrap().lines(), 5, "the index sees the line after the seal");
+
+    // A seal line written halfway: no seal, cut off at the next append.
+    for i in 5..7 {
+        note(&root, i);
+    }
+    let sp = s_path(&root);
+    let mut text = fs::read_to_string(&sp).unwrap();
+    text.push_str("{\"first\":5,\"la");
+    fs::write(&sp, text).unwrap();
+    assert_eq!(audit::seals(&root).unwrap().len(), 1, "the cut line is no seal");
+    note(&root, 7);
+    assert!(fs::read_to_string(&sp).unwrap().ends_with('\n'));
+    assert_eq!(audit::verify(&root).unwrap().lines, 8);
+}
+
+fn s_path(root: &std::path::Path) -> PathBuf {
+    root.join(".cpt/audit/seals.jsonl")
+}
+
+#[test]
+fn a_prune_cut_short_leaves_a_log_that_still_rebuilds() {
+    let (_t, root) = tree();
+    let mut seals = Vec::new();
+    for k in 0..3 {
+        for i in 0..3 {
+            note(&root, k * 3 + i);
+        }
+        seals.push(index::seal(&root, true).unwrap().unwrap());
+    }
+    note(&root, 9);
+    // The prune kept its copy at the last segment it meant to remove, removed only the first.
+    index::ensure_checkpoint(&root, &seals[1]).unwrap();
+    fs::remove_file(audit::segment_path(&root, &seals[0])).unwrap();
+    assert!(index::rebuild(&root).is_ok(), "rebuilds from the copy that is there");
+    note(&root, 10);
+    index::seal(&root, true).unwrap().unwrap();
+    index::forget(&root);
+    for x in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!(".cpt/index.db{x}")));
+    }
+    assert!(index::rebuild(&root).is_ok(), "a later seal kept the copy a rebuild needs");
+    assert_eq!(index::load(&root).unwrap().lines(), 11);
+}

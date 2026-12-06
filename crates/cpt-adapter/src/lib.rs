@@ -1,0 +1,403 @@
+//! The seam between cpt and the agent programs it runs.
+//!
+//! cpt decides what a compartment may do; an adapter says how one agent program is made
+//! to do exactly that. Everything that differs between Claude Code, Codex and Devin lives
+//! behind [`Adapter`]:
+//! * [`Adapter::describe`]: the adapter's name, the agent's folder and program, the
+//!   settings cpt owns, the launches it refuses ([`Describe`]);
+//! * [`Adapter::launch`]: the compartment's rules ([`Rules`], worked out by cpt) in the
+//!   agent's own terms: its config files, environment and arguments ([`Launch`]);
+//! * [`Adapter::classify`]: what one of its tool calls reaches ([`Reach`]), for the hook;
+//! * [`Adapter::render`]: how the hook tells it a call is refused;
+//! * [`Adapter::ask`]: how `cpt ask` talks to it, if it can;
+//! * [`Adapter::usage`]: the tokens its sessions used, read from the records it keeps in
+//!   its own folder ([`Describe::usage`] says where; cpt reads the files).
+//!
+//! An adapter does no I/O: it reads no file, starts nothing and writes nothing. cpt does
+//! those, with what the adapter returns. Everything crossing the seam serializes, so an
+//! adapter can also be a WebAssembly module (see [`wire`]): the built-in ones compile to
+//! one unchanged.
+//!
+//! An adapter is still trusted: one that called `read` harmless, or left the sandbox out
+//! of a config file, would open the compartment. cpt keeps the decisions (what a path may
+//! do, what is recorded), refuses tools no adapter claims, and checks what an adapter
+//! returns; the eval suite (`cpt-eval`) is how an adapter earns its place.
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+
+pub mod builtin;
+pub mod driver;
+pub mod wire;
+
+/// The `allow` name of WebFetch, WebSearch and their kin.
+pub const WEB: &str = "web";
+/// The `allow` name of claude.ai's connectors.
+pub const CLAUDE_AI: &str = "claude-ai";
+/// The `allow` name of the ChatGPT sign-in's connectors (Codex's apps).
+pub const CHATGPT: &str = "chatgpt";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Read,
+    Write,
+}
+
+impl std::str::FromStr for Access {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "read" => Ok(Access::Read),
+            "write" => Ok(Access::Write),
+            _ => Err(format!("access must be 'read' or 'write', not {s:?}")),
+        }
+    }
+}
+
+/// What a session of one compartment may do, as cpt works it out. Paths are absolute.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Rules {
+    pub compartment: String,
+    /// The `cpt run` launch.
+    pub run: String,
+    pub root: String,
+    /// The compartment's folder: the session's to read and write.
+    pub dir: String,
+    /// The agent's own folder (memory, sign-in); `agent_home_forms` adds its resolved path
+    /// when a symlink leads elsewhere.
+    pub agent_home: String,
+    pub agent_home_forms: Vec<String>,
+    /// The command the agent runs as its hook (it reads the event on stdin).
+    pub hook_command: String,
+    /// What a hook started by the agent must have in its environment when the agent does
+    /// not pass its own on (to put before `hook_command`).
+    pub hook_env: Vec<(String, String)>,
+    /// For sandboxes where a more specific path wins: closed places (the whole tree, the
+    /// nested compartments, the private places), and the places reopened inside them
+    /// (the compartment's folder, common, the agent's own folder).
+    pub closed: Vec<String>,
+    pub reopened: Vec<String>,
+    /// For sandboxes that only hide: every place to hide, item by item, so that nothing
+    /// open sits inside it.
+    pub hidden: Vec<String>,
+    /// Inside the compartment, not written: its label and its fixed areas.
+    pub read_only: Vec<String>,
+    /// Folders agreements open to the session (for the file tools; never the shell).
+    pub granted: Vec<String>,
+    /// Closed to the file tools whatever the sandbox says: folders, and single files.
+    pub tool_closed_dirs: Vec<String>,
+    pub tool_closed_files: Vec<String>,
+    /// Hosts shell commands may reach.
+    pub hosts: Vec<String>,
+    /// The label allows `web` / `claude-ai`.
+    pub web: bool,
+    pub claude_ai: bool,
+    /// The label allows `chatgpt` or `chatgpt:<app>`: Codex's apps (the ChatGPT sign-in's
+    /// connectors) stay on, each call judged by the hook.
+    #[serde(default)]
+    pub chatgpt: bool,
+    /// MCP servers to start, by name, `cpt` among them.
+    pub servers: Map<String, Value>,
+    /// The LLM contract's settings, in the agent's own terms.
+    pub llm_settings: Map<String, Value>,
+    /// Where cpt keeps files of the launch outside the agent's folder.
+    pub run_dir: String,
+    /// The model and the reasoning effort the person chose (an effort among
+    /// [`Describe::efforts`]); `None`: the agent's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// How the agent is started for those rules.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Launch {
+    /// Files to write first: (absolute path, text), in the agent's folder or `run_dir`.
+    pub files: Vec<(String, String)>,
+    /// Environment added to cpt's own (`CPT_SESSION`, `CPT_RUN`, ...) and the contract's.
+    pub env: Vec<(String, String)>,
+    /// Arguments before the person's.
+    pub args: Vec<String>,
+    /// Lines for the person, after cpt's own.
+    pub notes: Vec<String>,
+    /// For `cpt run --print`: the settings and MCP servers as the agent sees them.
+    pub settings: Value,
+    pub mcp: Value,
+}
+
+/// What a tool call reaches.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reach", content = "what", rename_all = "snake_case")]
+pub enum Reach {
+    /// Files, read or written (a relative path is relative to the session's directory).
+    Files(Vec<(Access, PathBuf)>),
+    /// A connection by its `allow` name (`web`, a connector, `claude-ai`).
+    Connection(String),
+    /// An MCP call that names its server in its input (`None`: it names none).
+    McpServer(Option<String>),
+    /// Nothing outside the session (plans, questions, subagents).
+    Inside,
+    /// The shell, in its sandbox: nothing outside the session either, but a role may go
+    /// without it.
+    Shell,
+    /// Refused, whatever the compartment.
+    Refuse(String),
+    /// Not a tool this adapter knows: refused, since cpt cannot say where it reaches.
+    Unknown,
+}
+
+/// What a hook returns to the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HookOut {
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub exit: u8,
+}
+
+/// Launches an adapter refuses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusals {
+    /// First arguments (subcommands) that leave the rules.
+    pub subcommands: Vec<String>,
+    /// Options that leave the rules (before a `--`), also as `--opt=value`.
+    pub flags: Vec<String>,
+    /// Subcommands only `cpt ask` may start.
+    pub ask_only: Vec<String>,
+    /// Files the agent reads from the working directory up whose settings sit above
+    /// cpt's (relative paths): their presence between the working directory and the root
+    /// stops a launch.
+    pub project_files: Vec<String>,
+    /// Why, for the person.
+    pub why: String,
+}
+
+/// How `cpt ask` talks to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AskProtocol {
+    /// Claude Code's `--input-format stream-json`.
+    ClaudeStreamJson,
+    /// The Agent Client Protocol (JSON-RPC on stdio): `session/new` or `session/load`,
+    /// then `session/prompt` per turn. The client serves no files and no terminal.
+    Acp,
+    /// Codex's `app-server` JSON-RPC.
+    CodexAppServer,
+}
+
+/// What an adapter is, before any launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Describe {
+    /// Its name: the built-in `allow` name, and `cpt hook <name>`.
+    pub name: String,
+    /// The agent as the person knows it.
+    pub display: String,
+    /// The agent's folder is `<state>/agents/<compartment><suffix>`. Compartment ids have
+    /// no dots, so a suffix that starts with one never names another compartment.
+    pub home_suffix: String,
+    /// The program, unless the variable `program_var` names another.
+    pub program: String,
+    pub program_var: String,
+    /// Settings an LLM contract may not set: cpt owns them.
+    pub reserved_settings: Vec<String>,
+    pub refusals: Refusals,
+    /// The variable that names the session's directory when the hook payload does not.
+    pub cwd_env: Option<String>,
+    /// The reasoning efforts the agent takes, lowest first; empty: it takes none.
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// Where the agent records what its sessions used, in its own folder.
+    #[serde(default)]
+    pub usage: Vec<UsageSource>,
+    /// Files in the agent's folder that the agent reads as settings (hooks, permissions,
+    /// plugins), relative to it; a trailing `/` names a folder. Sessions may not write
+    /// them, nor the files cpt writes at launch: a session must not loosen its own rules.
+    #[serde(default)]
+    pub protected: Vec<String>,
+}
+
+/// Records of use the agent keeps: files matching `glob` (relative to the agent's
+/// folder; `*` within a name, `**` for any folders), read line by line, or, with `sqlite`,
+/// SQLite databases read with that query (one text column per row). cpt reads them; the
+/// adapter reads the lines (see [`Adapter::usage`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSource {
+    pub glob: String,
+    #[serde(default)]
+    pub sqlite: Option<String>,
+}
+
+/// Tokens of one model call (or, `cumulative`, a conversation's running total so far).
+/// Token buckets are disjoint: `input` is the input not read from or written to a cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// The agent's conversation id (what its hooks call `session_id`).
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// The same call recorded twice has the same id; cpt keeps the last.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Unix seconds.
+    #[serde(default)]
+    pub time: Option<i64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    /// Cache writes kept five minutes, and an hour.
+    #[serde(default)]
+    pub cache_write: u64,
+    #[serde(default)]
+    pub cache_write_1h: u64,
+    /// Web searches the call made (priced apart from tokens).
+    #[serde(default)]
+    pub web_searches: u64,
+    /// How the call ran, where that changes its price: Claude's `speed` (`fast`) and
+    /// `inference_geo` (`us`).
+    #[serde(default)]
+    pub speed: Option<String>,
+    #[serde(default)]
+    pub geo: Option<String>,
+    /// A running total of the conversation, not one call's.
+    #[serde(default)]
+    pub cumulative: bool,
+    /// The `cpt run` launch that made the call, when the agent knows it: a launch counts
+    /// only its own calls, however close in time another launch of the conversation is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+pub trait Adapter: Send + Sync + std::fmt::Debug {
+    fn describe(&self) -> Describe;
+    fn launch(&self, rules: &Rules) -> Result<Launch, String>;
+    /// What a tool call reaches. `cwd` is the session's directory.
+    fn classify(&self, tool: &str, input: &Value, cwd: &Path) -> Result<Reach, String>;
+    /// The hook's answer: `None` lets the call go on, `Some(reason)` refuses it.
+    fn render(&self, deny: Option<&str>) -> HookOut;
+    /// Arguments that start the agent for `cpt ask`, and how to talk to it then.
+    fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
+        None
+    }
+    /// The use recorded in `records`: the lines (or rows) of one file of `usage[source]`,
+    /// `file` its path relative to the agent's folder.
+    fn usage(&self, _source: usize, _file: &str, _records: &[String]) -> Result<Vec<Usage>, String> {
+        Ok(Vec::new())
+    }
+}
+
+// ---- helpers for adapters ------------------------------------------------------------------
+
+/// Strings, owned.
+pub fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// The directory a glob pattern can reach: its components before the first wildcard.
+pub fn static_prefix(base: &Path, pattern: &str) -> PathBuf {
+    let mut out = if Path::new(pattern).is_absolute() { PathBuf::from("/") } else { base.to_path_buf() };
+    for part in pattern.split('/').filter(|p| !p.is_empty()) {
+        if part.contains(['*', '?', '[', '{']) {
+            break;
+        }
+        out.push(part);
+    }
+    out
+}
+
+/// The first non-empty string among `keys` of a tool input, as a path.
+pub fn path_in(input: &Value, keys: &[&str]) -> Option<PathBuf> {
+    keys.iter().find_map(|k| input[*k].as_str().filter(|s| !s.is_empty()).map(PathBuf::from))
+}
+
+/// A Glob-like call: its base and, when the pattern climbs out of it, where it climbs to.
+pub fn glob_reach(base: PathBuf, pattern: Option<&str>) -> Reach {
+    let mut c = vec![(Access::Read, base.clone())];
+    if let Some(p) = pattern {
+        // A pattern may itself climb out of the base (`../other/**` or an absolute path).
+        c.push((Access::Read, static_prefix(&base, p)));
+    }
+    Reach::Files(c)
+}
+
+/// The JSON a Claude-style hook prints to refuse a call.
+pub fn claude_deny(reason: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    })
+    .to_string()
+}
+
+/// `mcp__<server>__<tool>`: the server.
+pub fn mcp_server_of(tool: &str) -> Option<&str> {
+    tool.strip_prefix("mcp__").map(|t| t.split("__").next().unwrap_or_default())
+}
+
+pub use builtin::codex::patch_files;
+
+/// Unix seconds of an RFC 3339 time (`2026-12-05T12:34:56.789Z`, or with an offset).
+pub fn unix_of_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut rest = &s[19..];
+    if let Some(r) = rest.strip_prefix('.') {
+        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let offset = match rest {
+        "Z" | "z" | "" => 0,
+        o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && &o[3..4] == ":" => {
+            let v = o[1..3].parse::<i64>().ok()? * 3600 + o[4..6].parse::<i64>().ok()? * 60;
+            if o.starts_with('+') { v } else { -v }
+        }
+        _ => return None,
+    };
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
+/// A non-negative integer in a JSON value.
+pub fn tokens(v: &Value) -> u64 {
+    v.as_u64().unwrap_or(0)
+}
+
+/// JSON for a file cpt writes: pretty, with every object's keys in sorted order, whatever
+/// order the value was built in (a dependency can turn on serde_json's preserve_order; the
+/// built-in adapters and their WebAssembly builds must write the same bytes).
+pub fn pretty(v: &serde_json::Value) -> String {
+    fn sorted(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                serde_json::Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&m[k]))).collect())
+            }
+            serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
+            x => x.clone(),
+        }
+    }
+    serde_json::to_string_pretty(&sorted(v)).unwrap_or_default()
+}

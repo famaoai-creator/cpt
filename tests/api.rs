@@ -1,0 +1,314 @@
+//! cpt's own agent for an LLM's API, end to end: `cpt ask` starts `cpt run`, which starts
+//! `cpt agent`; a stand-in API on localhost answers with tool calls, and every one of them
+//! goes through cpt's hook.
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+type Seen = Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>;
+
+/// A stand-in API: each request's body goes to `answer`; every request is kept.
+fn serve(answer: fn(&Value) -> Value) -> (u16, Seen) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Seen = Arc::default();
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut headers, mut len) = (Vec::new(), 0usize);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            loop {
+                line.clear();
+                r.read_line(&mut line).unwrap();
+                let l = line.trim_end();
+                if l.is_empty() {
+                    break;
+                }
+                let (k, v) = l.split_once(':').unwrap();
+                let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                if k == "content-length" {
+                    len = v.parse().unwrap();
+                }
+                headers.push((k, v));
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let out = answer(&body).to_string();
+            kept.lock().unwrap().push((headers, body));
+            let mut s = s;
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len()).unwrap();
+        }
+    });
+    (port, seen)
+}
+
+struct T {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl T {
+    fn new(llm: &str) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("work");
+        let w = |p: &Path, text: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        w(&root.join(cpt::ROOT_FILE), "");
+        w(&root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"share/company-b\"\n");
+        w(&root.join("company-a/.label.toml"), "compartment = \"company-a\"\n");
+        w(&root.join("company-a/secret.md"), "SECRET-1\n");
+        w(&root.join("company-a/share/company-b/price.md"), "printing 42 yen, ref SHARED-7\n");
+        w(&root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = [\"b-api\"]\n");
+        let (state, config) = (base.join("state"), base.join("config"));
+        fs::create_dir_all(&state).unwrap();
+        w(&config.join("connections.toml"), llm);
+        T { _tmp: tmp, root, state, config }
+    }
+
+    fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(self.root.join("company-b"))
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .env("CPT_SECRET_BACKEND", "file")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), stderr)
+    }
+
+    fn tags(&self, rel: &str) -> Vec<String> {
+        cpt::origin::of_path(&self.root, &self.root.join(rel)).unwrap().into_iter().map(|s| s.owner.to_string()).collect()
+    }
+}
+
+fn last(body: &Value) -> &Value {
+    body["messages"].as_array().unwrap().last().unwrap()
+}
+
+/// The Messages API: read the other company's secret (refused), read the shared file
+/// through cpt, write what it said, then answer.
+fn anthropic(body: &Value) -> Value {
+    let usage = json!({ "input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 30,
+                        "cache_creation": { "ephemeral_5m_input_tokens": 30, "ephemeral_1h_input_tokens": 0 } });
+    let m = last(body);
+    let results: Vec<&Value> = m["content"].as_array().map(|a| a.iter().filter(|b| b["type"] == "tool_result").collect()).unwrap_or_default();
+    let n = body["messages"].as_array().unwrap().len();
+    let content = if m["content"] == "go" {
+        json!([
+            { "type": "thinking", "thinking": "", "signature": "sig-1" },
+            { "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "../company-a/secret.md" } },
+            { "type": "tool_use", "id": "t2", "name": "mcp__cpt__read", "input": { "path": "../company-a/share/company-b/price.md" } },
+        ])
+    } else if results.iter().any(|r| r["tool_use_id"] == "t2") {
+        let heard = results.iter().find(|r| r["tool_use_id"] == "t2").unwrap()["content"].as_str().unwrap().to_owned();
+        json!([{ "type": "tool_use", "id": "t3", "name": "Write", "input": { "file_path": "work/offer.md", "content": heard } },
+               { "type": "tool_use", "id": "t4", "name": "Write", "input": { "file_path": "inbox/x.md", "content": "x" } }])
+    } else if !results.is_empty() {
+        json!([{ "type": "text", "text": "done" }])
+    } else {
+        json!([{ "type": "text", "text": format!("history {n}") }])
+    };
+    let stop = if content.as_array().unwrap().iter().any(|b| b["type"] == "tool_use") { "tool_use" } else { "end_turn" };
+    json!({ "id": format!("msg-{n}"), "model": body["model"], "content": content, "stop_reason": stop, "usage": usage })
+}
+
+#[test]
+fn an_api_agent_works_through_the_hook() {
+    let (port, seen) = serve(anthropic);
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"claude-opus-5-5\"\neffort = \"low\"\n\
+         settings = {{ protocol = \"anthropic\", url = \"http://127.0.0.1:{port}\", key_command = [\"echo\", \"k-123\"] }}\n"
+    ));
+    let (ok, out, err) = t.cpt(&["ask", "--llm", "b-api", "go"]);
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(out["turns"][0]["answer"], "done", "{out}");
+
+    let reqs = seen.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3, "three model calls");
+    let (h, first) = &reqs[0];
+    let header = |k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    assert_eq!(header("x-api-key"), Some("k-123"), "the key from key_command");
+    assert_eq!(header("anthropic-version"), Some("2026-10-21"));
+    assert_eq!(first["output_config"]["effort"], "low");
+    assert_eq!(first["cache_control"]["type"], "ephemeral");
+    let names: Vec<&str> = first["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for n in ["Read", "Write", "Edit", "List", "Grep", "mcp__cpt__read"] {
+        assert!(names.contains(&n), "{n} in {names:?}");
+    }
+    assert!(!names.iter().any(|n| n.contains("Bash") || n.contains("shell")));
+
+    // The secret was refused by the hook; the shared file came through cpt.
+    let results = last(&reqs[1].1)["content"].as_array().unwrap().clone();
+    let r1 = results.iter().find(|r| r["tool_use_id"] == "t1").unwrap();
+    assert_eq!(r1["is_error"], true);
+    assert!(r1["content"].as_str().unwrap().starts_with("refused"), "{r1}");
+    assert!(!r1["content"].as_str().unwrap().contains("SECRET-1"));
+    let r2 = results.iter().find(|r| r["tool_use_id"] == "t2").unwrap();
+    assert!(r2["content"].as_str().unwrap().contains("SHARED-7"), "{r2}");
+    // The assistant's message went back as it came (its thinking block included).
+    assert_eq!(reqs[1].1["messages"][1]["content"][0]["signature"], "sig-1");
+
+    // What it wrote carries what it read; inbox/ is not written.
+    assert!(fs::read_to_string(t.root.join("company-b/work/offer.md")).unwrap().contains("SHARED-7"));
+    assert_eq!(t.tags("company-b/work/offer.md"), ["company-a"]);
+    assert!(!t.root.join("company-b/inbox/x.md").exists());
+    let r4 = last(&reqs[2].1)["content"].as_array().unwrap().iter().find(|r| r["tool_use_id"] == "t4").unwrap().clone();
+    assert!(r4["content"].as_str().unwrap().contains("inbox"), "{r4}");
+    let facts = &out["facts"];
+    assert!(facts["denied"].as_array().unwrap().len() >= 2, "{facts}");
+    assert_eq!(facts["read_from_others"][0]["owner"], "company-a");
+
+    // The conversation goes on in a new launch, with its history and what it had read.
+    let conv = out["conversation"].as_str().unwrap().to_owned();
+    let (ok, again, err) = t.cpt(&["ask", "--llm", "b-api", "--resume", &conv, "and now?"]);
+    assert!(ok, "{err}");
+    assert_eq!(again["conversation"], conv.as_str());
+    assert_eq!(again["turns"][0]["answer"], "history 7", "{again}");
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    let ends = audit.lines().filter(|l| l.contains("\"event\":\"end\"")).count();
+    assert_eq!(ends, 2, "each launch's end is recorded");
+
+    // What it used is counted, by the API's own numbers.
+    let (ok, cost, err) = t.cpt(&["cost", "--by", "llm,model"]);
+    assert!(ok, "{err}");
+    let row = &cost["rows"][0];
+    assert_eq!((row["key"]["llm"].as_str(), row["key"]["model"].as_str()), (Some("b-api"), Some("claude-opus-5-5")), "{cost}");
+    assert_eq!(row["launches"], 2, "{cost}");
+    assert_eq!(row["tokens"]["input"], 400, "{cost}");
+    assert_eq!(row["tokens"]["cache_read"], 200);
+}
+
+#[test]
+fn an_api_agent_uses_its_own_companys_key() {
+    let (port, seen) = serve(anthropic);
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"claude-opus-5-5\"\n\
+         settings = {{ protocol = \"anthropic\", url = \"http://127.0.0.1:{port}\", key_secret = \"anthropic-api\" }}\n"
+    ));
+    // None stored yet: it does not start, and says what a person does.
+    let (ok, _, err) = t.cpt(&["ask", "--llm", "b-api", "go"]);
+    assert!(!ok && err.contains("cpt secret set company-b anthropic-api"), "{err}");
+    let store = cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File);
+    store.set(&cpt::CompartmentId::new("company-a").unwrap(), "anthropic-api", "k-of-A").unwrap();
+    store.set(&cpt::CompartmentId::new("company-b").unwrap(), "anthropic-api", "k-of-B").unwrap();
+    let (ok, out, err) = t.cpt(&["ask", "--llm", "b-api", "go"]);
+    assert!(ok, "{err}\n{out}");
+    let reqs = seen.lock().unwrap().clone();
+    let key = reqs[0].0.iter().find(|(n, _)| n == "x-api-key").map(|(_, v)| v.clone());
+    assert_eq!(key.as_deref(), Some("k-of-B"), "company-b's key, not company-a's");
+    // The key is in no file the launch wrote.
+    let launch = fs::read_to_string(t.state.join("agents/company-b.api/agent.json")).unwrap();
+    assert!(!launch.contains("k-of-B"));
+    assert_eq!(serde_json::from_str::<Value>(&launch).unwrap()["key_secret"], "anthropic-api");
+}
+
+/// Chat Completions: one write, then the answer.
+fn openai(body: &Value) -> Value {
+    let m = last(body);
+    let message = if m["role"] == "tool" {
+        json!({ "role": "assistant", "content": "written" })
+    } else {
+        json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function",
+                "function": { "name": "Write", "arguments": "{\"file_path\":\"work/note.md\",\"content\":\"hello\"}" } }] })
+    };
+    let finish = if message["tool_calls"].is_null() { "stop" } else { "tool_calls" };
+    json!({ "id": "chat-1", "model": body["model"], "choices": [{ "index": 0, "message": message, "finish_reason": finish }],
+            "usage": { "prompt_tokens": 90, "completion_tokens": 10, "prompt_tokens_details": { "cached_tokens": 40 } } })
+}
+
+#[test]
+fn an_openai_style_api_works_the_same_way() {
+    let (port, seen) = serve(openai);
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"local-1\"\nsettings = {{ protocol = \"openai\", url = \"http://localhost:{port}/v1\" }}\n"
+    ));
+    let (ok, out, err) = t.cpt(&["ask", "--llm", "b-api", "write a note"]);
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(out["turns"][0]["answer"], "written");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/work/note.md")).unwrap(), "hello");
+    let reqs = seen.lock().unwrap().clone();
+    assert!(reqs[0].0.iter().all(|(k, _)| k != "authorization"), "no key, no header");
+    assert_eq!(reqs[0].1["messages"][0]["role"], "system");
+    assert_eq!(reqs[1].1["messages"].as_array().unwrap().last().unwrap()["tool_call_id"], "c1");
+    assert_eq!(out["facts"]["written"][0]["path"].as_str().map(|p| p.ends_with("work/note.md")), Some(true), "{out}");
+}
+
+#[test]
+fn an_api_connection_is_checked_before_it_starts() {
+    use cpt::adapter::{builtin::api::Api, Adapter, Rules};
+    let mut r = Rules { agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
+    let launch = |r: &Rules| Api.launch(r);
+    assert!(launch(&r).unwrap_err().contains("protocol"));
+    r.llm_settings.insert("protocol".into(), json!("anthropic"));
+    let l = launch(&r).unwrap();
+    assert_eq!(l.args, ["agent", "--config", "/s/b.api/agent.json"]);
+    let c: Value = serde_json::from_str(&l.files[0].1).unwrap();
+    assert_eq!((c["url"].as_str(), c["auth"].as_str()), (Some("https://api.anthropic.com"), Some("x-api-key")));
+    for (k, v) in [("url", json!("http://example.com")), ("headers", json!({ "Authorization": "Bearer x" })), ("auth", json!("basic")), ("key_command", json!("cat key"))] {
+        let mut bad = r.clone();
+        bad.llm_settings.insert(k.into(), v);
+        assert!(launch(&bad).is_err(), "{k}");
+    }
+    r.model = None;
+    assert!(launch(&r).unwrap_err().contains("model"));
+    // No shell, no unknown tool.
+    let cwd = Path::new("/t/b");
+    assert_eq!(Api.classify("Bash", &json!({ "command": "ls" }), cwd).unwrap(), cpt::adapter::Reach::Unknown);
+    assert_eq!(Api.classify("mcp__gmail__send", &json!({}), cwd).unwrap(), cpt::adapter::Reach::Connection("gmail".into()));
+}
+
+/// cpt's own agent runs only with the settings cpt run wrote for a running launch.
+#[test]
+fn the_agent_will_not_run_with_settings_cpt_run_did_not_write() {
+    let (port, _) = serve(openai);
+    let t = T::new(&format!("[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"m\"\nsettings = {{ protocol = \"openai\", url = \"http://localhost:{port}/v1\" }}\n"));
+    let (ok, _, err) = t.cpt(&["ask", "--llm", "b-api", "write a note"]);
+    assert!(ok, "{err}");
+    let home = t.state.join("agents/company-b.api");
+    let real = fs::read_to_string(home.join("agent.json")).unwrap();
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    let run = audit.lines().find(|l| l.contains("\"event\":\"start\"")).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap()["run"].as_str().unwrap().to_owned();
+    // A copy with no hook in it, written elsewhere; and the launch, which has ended.
+    let fake = t.root.join("company-b/work/x/agent.json");
+    fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    fs::write(&fake, real.replace("hook api", "hook api; true")).unwrap();
+    for (path, why) in [(fake.as_path(), "a copy"), (home.join("agent.json").as_path(), "an ended launch")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(["agent", "--config", path.to_str().unwrap(), "-p", "hi"])
+            .env("CPT_RUN", &run)
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{why}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("only as cpt run starts it"), "{why}");
+    }
+}
+
+#[test]
+fn web_fetch_reaches_public_addresses_only() {
+    use cpt::adapter::{builtin::api::Api, Adapter, Reach};
+    assert_eq!(Api.classify("WebFetch", &json!({ "url": "https://example.com" }), Path::new("/t")).unwrap(), Reach::Connection("web".into()));
+    for ip in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.4", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
+        assert!(cpt::agent::private_address(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["93.184.216.34", "2606:2800:220:1::1"] {
+        assert!(!cpt::agent::private_address(ip.parse().unwrap()), "{ip}");
+    }
+}

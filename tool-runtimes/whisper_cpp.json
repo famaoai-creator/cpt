@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "default_tool_id": "whisper_cpp",
+  "tools": [
+    {
+      "tool_id": "whisper_cpp",
+      "toolsets": ["stt"],
+      "display_name": "whisper.cpp STT CLI",
+      "ecosystem": "system",
+      "status": "active",
+      "platforms": ["darwin", "linux"],
+      "supported_modes": ["trial", "approved_install", "installed", "pinned"],
+      "trial_backend": {
+        "kind": "system",
+        "command": "whisper-cli",
+        "args": ["--help"],
+        "description": "Probe whisper-cli availability without loading a model."
+      },
+      "install_backend": {
+        "kind": "brew",
+        "command": "brew",
+        "args": ["install", "whisper-cpp"],
+        "description": "Install whisper.cpp (whisper-cli) through Homebrew."
+      },
+      "managed_env_subpath": "tool-runtimes/whisper-cpp",
+      "notes": "cpt's built-in listen engine; the model file is named by CPT_WHISPER_MODEL."
+    }
+  ]
+}

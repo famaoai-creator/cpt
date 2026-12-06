@@ -1,0 +1,42 @@
+[package]
+name = "cpt"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal compartment model: per-folder labels decide who may read or write what"
+license = "MIT"
+
+[workspace]
+members = [".", "crates/cpt-adapter", "crates/cpt-client", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections"]
+
+[dependencies]
+cpt-adapter = { path = "crates/cpt-adapter" }
+wasmi = { version = "0.40", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+toml = "0.8"
+rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
+ureq = { version = "3", features = ["json"] }
+# The OS's credential stores: the macOS keychain and the Windows Credential Manager,
+# called directly (a value is never a program's argument). Linux: cpt's own file, opt-in.
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
+rpassword = "7"
+# Control packs and the gate as Cedar policies (forbid only), checked against cpt's schema.
+cedar-policy = "=4.15.0"
+# Proofs about those policies (cpt autonomy verify --prove): Cedar's symbolic compiler, with
+# an SMT solver (cvc5, or z3) run as a separate process.
+cedar-policy-symcc = "=0.9.1"
+tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+cpt-client = { path = "crates/cpt-client" }
+tempfile = "3"
+wat = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

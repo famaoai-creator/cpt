@@ -1,0 +1,20 @@
+# CPT Documents
+
+CPT のローカル文書抽出を、Rust CLI の版付き JSON で利用します。
+
+```sh
+cargo build --locked --release -p cpt -p cpt-documents --bins
+cpt-documents /absolute/path/to/cpt /path/to/compartment work/input.md
+```
+
+運用者のプロセスから呼び出します。CPT がコンパートメント、管理ツリー、契約を判定し、組み込みの抽出エンジンを選びます。利用できるエンジンや形式は OS とインストール済みツールに依存します。出力には本文、抽出本文の SHA-256、抽出エンジン、入力の所有コンパートメントと由来が含まれます。CPT が許可した共有文書の由来も呼出元に渡します。抽出結果を業務成果物として配置する場合は、CPT の作業・共有手続きを使います。
+
+## 抽出結果を Work の成果物にする
+
+```sh
+cpt-documents "$CPT" "$COMPARTMENT_DIR" work/input.md --into work/extracted.txt
+```
+
+CPT は既存の `work/` の下に新しいファイルを公開し、出力パス、本文の SHA-256、バイト数、抽出エンジン、入力の所有者と由来を返します。本文はファイルに書かれます。同名ファイルへの上書き、別コンパートメントや `out/` への書き出し、出力先のシンボリックリンク経由の移動は拒否します。Work を開くときに出力パスを成果物として指定しておけば、従来の `cpt work evidence` と `deliver` に渡せます。
+
+ファイルの公開には Unix のディレクトリハンドルと、CPT の監査ディレクトリと出力先が同じファイルシステムにあることが必要です。macOS で検証済みです。抽出結果の上限は16 MiBです。

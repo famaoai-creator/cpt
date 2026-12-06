@@ -1,0 +1,569 @@
+//! The parts ported from Kyberion: LLM routing, network, perception, the work loop, MCP.
+use cpt::perceive::{self, Engine, Verb};
+use cpt::work::{self, Criterion, Status, Verdict};
+use cpt::*;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+struct Tree {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+}
+
+impl Tree {
+    /// a: company-a (local only, OCR local only), shares a/to-b with b.
+    /// b: company-b (contract b-api, OCR may go to zero-retention engines, network github.com).
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let t = Tree { root: base.join("work"), state: base.join("state"), _tmp: tmp };
+        t.w(ROOT_FILE, "");
+        t.w("a/.label.toml", "compartment = \"company-a\"\nallow = [\"a-llm\"]\n");
+        t.w("a/to-b/price.md", "A price 42");
+        t.w("a/secret.md", "A secret");
+        t.w(
+            "b/.label.toml",
+            "compartment = \"company-b\"\nallow = [\"b-api\", \"cloud-md\", \"gmail\", \"github.com\"]\n",
+        );
+        t.w("b/notes.txt", "B notes");
+        t.w(
+            AGREEMENTS_FILE,
+            "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n",
+        );
+        t
+    }
+    fn w(&self, rel: &str, text: &str) {
+        let p = self.root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+    fn b() -> CompartmentId {
+        CompartmentId::new("company-b").unwrap()
+    }
+    fn place(&self) -> work::Place {
+        work::place(Some(&Self::b()), &self.p("b")).unwrap()
+    }
+    fn mcp(&self, session: Option<&str>, run: &str) -> mcp::Server {
+        mcp::Server {
+            session: session.map(|s| CompartmentId::new(s).unwrap()),
+            run: Some(run.into()),
+            cwd: self.p("b"),
+            config_dir: None,
+            state_dir: self.state.clone(),
+            peer_of: None,
+            role: None,
+            talks: Default::default(),
+        }
+    }
+}
+
+fn call(s: &mcp::Server, name: &str, args: Value) -> (bool, String) {
+    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
+    let res = &r["result"];
+    (!res["isError"].as_bool().unwrap(), res["content"][0]["text"].as_str().unwrap().to_owned())
+}
+
+// ---- connections ---------------------------------------------------------------------
+
+const CONNECTIONS: &str = "\
+[b-api]\nkind = \"llm\"\nenv = { AWS_PROFILE = \"b\" }\nmodel = \"m\"\n\
+[gmail]\nkind = \"connector\"\ncommand = \"gm\"\nenv = { CRED = \"{secrets}/g.json\" }\n\
+[slack]\nkind = \"connector\"\ncommand = \"sl\"\n\
+[cloud-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = [\"internal:text\"]\n";
+
+#[test]
+fn connections_are_defined_once_and_checked() {
+    let c = connect::Connections::parse(CONNECTIONS).unwrap();
+    assert!(matches!(c.kind("b-api"), Some(connect::Kind::Llm { .. })));
+    assert!(matches!(c.kind("gmail"), Some(connect::Kind::Connector(_))));
+    assert_eq!(c.engines().len(), 1);
+    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Claude, wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default() }));
+    assert_eq!(c.kind("web"), Some(connect::Kind::Web));
+    assert_eq!(c.kind("*.example.co.jp"), Some(connect::Kind::Host));
+    assert_eq!(c.kind("nobody"), None);
+
+    let label = Label::parse("compartment = \"company-b\"\nallow = [\"claude\", \"gmial\"]\n").unwrap();
+    assert!(c.resolve(&label).unwrap_err().contains("'gmial'"), "a typo opens nothing");
+
+    let bad = |s: &str| connect::Connections::parse(s).unwrap_err();
+    assert!(bad("[x]\nkind = \"llm\"\nsettings = { sandbox = { enabled = false } }\n").contains("sandbox"));
+    assert!(bad("[web]\nkind = \"llm\"\n").contains("built-in"));
+    assert!(bad("[cpt]\nkind = \"connector\"\ncommand = \"x\"\n").contains("built-in"));
+    assert!(bad("[mail]\nkind = \"connector\"\nargs = []\n").contains("command or a url"));
+    assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = []\ncommand = []\nsends = \"any\"\n").contains("sends"));
+    assert!(bad("[x]\nkind = \"magic\"\n").contains("magic"));
+}
+
+#[test]
+fn run_passes_route_network_run_id_and_the_mcp_server() {
+    let t = Tree::new();
+    let dir = tempfile::tempdir().unwrap();
+    let c = connect::Connections::parse(CONNECTIONS).unwrap();
+    // ~/.claude is a symlink, as it often is.
+    fs::create_dir_all(t.state.join("real-claude")).unwrap();
+    std::os::unix::fs::symlink(t.state.join("real-claude"), t.state.join(".claude")).unwrap();
+    let cwd = t.p("b");
+    let pass = vec![("CPT_STATE_DIR".to_string(), t.state.display().to_string())];
+    let input = run::Input {
+        role: None,
+        cwd: &cwd,
+        cpt_exe: Path::new("/bin/cpt"),
+        home: &t.state,
+        today: "2026-12-05",
+        run_id: "run-7",
+        connections: &c,
+        llm: None,
+        model: None,
+        effort: None,
+        pass_env: &pass,
+        agents: &t.state.join("agents"),
+        config_dir: dir.path(),
+    };
+    let p = run::plan(&input).unwrap();
+    assert_eq!(p.settings["sandbox"]["network"]["allowedDomains"], json!(["github.com"]));
+    assert_eq!(p.model.as_deref(), Some("m"));
+    assert!(p.args.windows(2).any(|w| w == ["--model", "m"]), "{:?}", p.args);
+    assert!(p.env.contains(&("AWS_PROFILE".into(), "b".into())));
+    assert!(p.env.contains(&("CPT_RUN".into(), "run-7".into())));
+    assert_eq!(p.mcp["mcpServers"]["cpt"]["env"]["CPT_SESSION"], "company-b");
+    assert_eq!(p.mcp["mcpServers"]["cpt"]["env"]["CPT_RUN"], "run-7");
+
+    // B's memory is B's own; A's is closed; B's connectors only, with B's credentials.
+    let agents = t.state.join("agents");
+    let b_home = agents.join("company-b").display().to_string();
+    assert!(p.env.contains(&("CLAUDE_CONFIG_DIR".into(), b_home.clone())));
+    assert!(p.env.contains(&("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into())));
+    let deny = p.settings["permissions"]["deny"].to_string();
+    assert!(deny.contains(&format!("{}/company-a/**", agents.display())), "{deny}");
+    assert!(!deny.contains("company-b/**"), "{deny}");
+    assert!(p.settings["sandbox"]["filesystem"]["allowRead"].to_string().contains(&b_home));
+    let fsdeny = p.settings["sandbox"]["filesystem"]["denyRead"].to_string();
+    assert!(fsdeny.contains(&dir.path().display().to_string()) && fsdeny.contains(".claude.json"), "{fsdeny}");
+    assert!(fsdeny.contains("real-claude") && deny.contains("real-claude/**"), "the resolved ~/.claude is closed too: {fsdeny}");
+    let servers = p.mcp["mcpServers"].as_object().unwrap();
+    let mut names: Vec<&String> = servers.keys().collect();
+    names.sort();
+    assert_eq!(names, ["cpt", "gmail"]);
+    let cred = format!("{}/secrets/company-b/g.json", dir.path().display());
+    assert_eq!(p.mcp["mcpServers"]["gmail"]["env"]["CRED"], cred.as_str());
+    assert!(deny.contains("\"WebFetch\"") && deny.contains("\"WebSearch\""), "B does not allow web: {deny}");
+    assert_eq!(p.settings["hooks"]["PreToolUse"][0]["matcher"], "*", "the hook sees every tool");
+
+    // company-a's label allows a connection nobody defines.
+    let cwd = t.p("a");
+    let err = run::plan(&run::Input { cwd: &cwd, ..input }).unwrap_err();
+    assert!(err.contains("'a-llm'"), "{err}");
+}
+
+// ---- perception ----------------------------------------------------------------------
+
+fn fake(name: &str, builtin: bool) -> Engine {
+    Engine {
+        name: name.into(),
+        verb: Verb::Read,
+        exts: vec!["png".into()],
+        command: vec!["internal:text".into()],
+        needs: vec![],
+        tools: vec![],
+        platforms: vec![],
+        driver: None,
+        driver_sha256: None,
+        options: Default::default(),
+        network: false,
+        builtin,
+    }
+}
+
+#[test]
+fn an_added_engine_needs_the_datas_permission() {
+    let t = Tree::new();
+    let all = vec![fake("cloud", false), fake("local", true)];
+    let rule = |rel: &str| merge(&[locate(&t.p(rel), &t.root).unwrap()]).unwrap();
+    t.w("b/x.png", "");
+    t.w("a/x.png", "");
+    // B allows cloud-md, not "cloud": the built-in engine is used.
+    assert_eq!(perceive::choose(&all, Verb::Read, "png", &rule("b/x.png")).unwrap().name, "local");
+    let only_cloud = vec![fake("cloud", false)];
+    let err = perceive::choose(&only_cloud, Verb::Read, "png", &rule("a/x.png")).unwrap_err();
+    assert!(err.contains("cloud (not in the data's allow list)"), "{err}");
+    assert!(perceive::choose(&all, Verb::Read, "xyz", &rule("b/x.png")).is_err());
+}
+
+#[test]
+fn the_permission_includes_where_the_data_came_from() {
+    let t = Tree::new();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("connections.toml"), CONNECTIONS).unwrap();
+    let env = perceive::Env { config_dir: Some(dir.path()), state_dir: &t.state };
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    // B's own file: B allows cloud-md, and the operator's engine comes first.
+    t.w("b/own.md", "B own");
+    let p = perceive::perceive(Verb::Read, &t.p("b/own.md"), None, &t.p("b"), &who, &env).unwrap();
+    assert_eq!((p.engine.as_str(), p.builtin), ("cloud-md", false));
+    // A's shared file: A does not allow cloud-md, so the built-in reader is used.
+    let p = perceive::perceive(Verb::Read, &t.p("a/to-b/price.md"), None, &t.p("b"), &who, &env).unwrap();
+    assert_eq!((p.engine.as_str(), p.builtin), ("text", true));
+    assert_eq!(p.text, "A price 42");
+}
+
+#[test]
+fn perception_obeys_the_compartments_and_is_logged() {
+    let t = Tree::new();
+    let env = perceive::Env { config_dir: None, state_dir: &t.state };
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let err = perceive::perceive(Verb::Read, &t.p("a/secret.md"), None, &t.p("b"), &who, &env).unwrap_err();
+    assert!(err.contains("may not read"), "{err}");
+    perceive::perceive(Verb::Read, &t.p("a/to-b/price.md"), None, &t.p("b"), &who, &env).unwrap();
+    let log = audit::read(&t.root, None, None).unwrap();
+    assert_eq!(log[0]["tool"], "cpt read");
+    assert_eq!(log[0]["allowed"], false);
+    assert_eq!((log[1]["agreement"].as_str(), log[1]["run"].as_str()), (Some("nda-ab"), Some("r1")));
+}
+
+#[test]
+fn office_files_are_read_without_extra_tools() {
+    let t = Tree::new();
+    if !Path::new("/usr/bin/zip").exists() {
+        return;
+    }
+    let src = t.state.join("pptx");
+    fs::create_dir_all(src.join("ppt/slides")).unwrap();
+    fs::write(src.join("ppt/slides/slide2.xml"), "<p:sld><a:p><a:r><a:t>第二</a:t></a:r></a:p></p:sld>").unwrap();
+    fs::write(
+        src.join("ppt/slides/slide1.xml"),
+        "<p:sld><a:p><a:r><a:t>売上 &amp; 利益</a:t></a:r><a:r><a:t> 計画</a:t></a:r></a:p><a:p><a:r><a:t>次</a:t></a:r></a:p></p:sld>",
+    )
+    .unwrap();
+    let out = t.p("b/deck.pptx");
+    let ok = std::process::Command::new("zip").arg("-qr").arg(&out).arg("ppt").current_dir(&src).status().unwrap();
+    assert!(ok.success());
+    let env = perceive::Env { config_dir: None, state_dir: &t.state };
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
+    assert_eq!(p.text, "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n");
+}
+
+#[test]
+fn speak_writes_only_into_the_own_compartment() {
+    let t = Tree::new();
+    let env = perceive::Env { config_dir: None, state_dir: &t.state };
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let err = perceive::perceive(Verb::Speak, &t.p("b/notes.txt"), Some(&t.p("a/out.aiff")), &t.p("b"), &who, &env).unwrap_err();
+    assert!(err.contains("may not write"), "{err}");
+}
+
+// ---- the work loop -----------------------------------------------------------------
+
+#[test]
+fn work_needs_evidence_to_be_delivered_and_a_person_to_be_done() {
+    let t = Tree::new();
+    let p = t.place();
+    let id = work::open(
+        &p,
+        "cost proposal",
+        vec![Criterion::Artifact("proposal.md".into()), Criterion::Ask("tone ok?".into())],
+        "agent:r1",
+    )
+    .unwrap();
+    assert_eq!(id, "w1");
+    assert!(work::deliver(&p, &id, "", "agent:r1").unwrap_err().contains("no evidence"));
+
+    assert!(!work::evidence(&p, &id, 0, "", "agent:r1").unwrap().ok, "the file does not exist yet");
+    t.w("b/proposal.md", "v1");
+    assert!(work::evidence(&p, &id, 0, "first draft", "agent:r1").unwrap().ok);
+    assert!(work::evidence(&p, &id, 1, "", "agent:r1").is_err(), "questions are for the reviewer");
+
+    t.w("b/proposal.md", "v2 changed after the evidence");
+    assert!(work::deliver(&p, &id, "", "agent:r1").unwrap_err().contains("changed"));
+    work::evidence(&p, &id, 0, "", "agent:r1").unwrap();
+    work::deliver(&p, &id, "ready", "agent:r1").unwrap();
+
+    // Not accepted while the question is unanswered.
+    assert!(work::verdict(&p, &id, Verdict::Accept, "", "person:x").unwrap_err().contains("criterion 1"));
+    work::check_result(&p, &id, 1, true, "answer: y", "person:x").unwrap();
+    work::verdict(&p, &id, Verdict::Accept, "good", "person:x").unwrap();
+    let w = work::show(&p, &id).unwrap();
+    assert_eq!(w.status, Status::Accepted);
+    assert!(w.notes.iter().any(|n| n.contains("first draft")));
+    assert!(audit::verify(&t.root).is_ok());
+}
+
+#[test]
+fn rework_reopens_and_works_stay_in_their_compartment() {
+    let t = Tree::new();
+    let p = t.place();
+    t.w("b/x.md", "x");
+    let id = work::open(&p, "x", vec![Criterion::Artifact("x.md".into())], "person:x").unwrap();
+    work::evidence(&p, &id, 0, "", "a").unwrap();
+    work::deliver(&p, &id, "", "a").unwrap();
+    work::verdict(&p, &id, Verdict::Rework, "shorter", "person:x").unwrap();
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Open);
+
+    assert!(work::open(&p, "y", vec![Criterion::Artifact(t.p("a/out.md"))], "a").unwrap_err().contains("outside"));
+    let a = CompartmentId::new("company-a").unwrap();
+    assert!(work::load(&t.root, &a).unwrap().is_empty(), "company-a sees none of company-b's works");
+    assert!(work::place(Some(&a), &t.p("b")).is_err());
+}
+
+#[test]
+fn the_cli_keeps_review_for_people() {
+    let t = Tree::new();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["work", "review", "w1"])
+        .current_dir(t.p("b"))
+        .env("CPT_SESSION", "company-b")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("for a person"));
+}
+
+// ---- MCP -------------------------------------------------------------------------------
+
+#[test]
+fn mcp_speaks_the_protocol() {
+    let t = Tree::new();
+    let s = t.mcp(Some("company-b"), "r1");
+    let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], "cpt");
+    assert!(s.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+    let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"read") && names.contains(&"work_deliver") && !names.iter().any(|n| n.contains("verdict")));
+    let bad = s.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" })).unwrap();
+    assert_eq!(bad["error"]["code"], -32601);
+}
+
+#[test]
+fn mcp_needs_a_compartment_and_checks_it() {
+    let t = Tree::new();
+    let (ok, text) = call(&t.mcp(None, "r1"), "read", json!({ "path": "notes.txt" }));
+    assert!(!ok && text.contains("CPT_SESSION"));
+    let s = t.mcp(Some("company-b"), "r1");
+    let (ok, text) = call(&s, "read", json!({ "path": "notes.txt" }));
+    assert!(ok && text.contains("B notes"), "{text}");
+    let (ok, text) = call(&s, "read", json!({ "path": "../a/secret.md" }));
+    assert!(!ok && text.contains("may not read"), "{text}");
+}
+
+#[test]
+fn what_mcp_reads_tags_what_the_same_run_writes() {
+    let t = Tree::new();
+    let s = t.mcp(Some("company-b"), "run-9");
+    assert!(call(&s, "read", json!({ "path": "../a/to-b/price.md" })).0);
+    // The same launch writes through Claude Code's Write tool.
+    let payload = json!({
+        "cwd": t.p("b"), "session_id": "claude-1", "hook_event_name": "PreToolUse",
+        "tool_name": "Write", "tool_input": { "file_path": t.p("b/summary.md") },
+    });
+    let env = hook::HookEnv { session: Some("company-b"), state_dir: None, run: Some("run-9"), ..Default::default() };
+    assert_eq!(hook::claude(&payload.to_string(), &env), None);
+    let last = audit::read(&t.root, None, Some(1)).unwrap().remove(0);
+    assert_eq!(last["derived_from"][0]["owner"], "company-a");
+}
+
+#[test]
+fn mcp_runs_the_work_loop_up_to_delivery() {
+    let t = Tree::new();
+    let s = t.mcp(Some("company-b"), "r1");
+    let (ok, text) = call(&s, "work_open", json!({ "goal": "summary", "artifacts": ["summary.md"], "asks": ["clear?"] }));
+    assert!(ok && text == "opened w1", "{text}");
+    t.w("b/summary.md", "s");
+    assert!(call(&s, "work_evidence", json!({ "id": "w1", "criterion": 0 })).0);
+    let (ok, text) = call(&s, "work_deliver", json!({ "id": "w1" }));
+    assert!(ok && text.contains("cpt work review w1"), "{text}");
+    let (_, shown) = call(&s, "work_show", json!({ "id": "w1" }));
+    assert!(shown.contains("\"delivered\"") && shown.contains("agent:r1"), "{shown}");
+}
+
+#[test]
+fn a_rework_clears_the_reviewers_answers() {
+    let t = Tree::new();
+    let p = t.place();
+    t.w("b/x.md", "x");
+    let id = work::open(&p, "x", vec![Criterion::Artifact("x.md".into()), Criterion::Ask("ok?".into())], "a").unwrap();
+    work::evidence(&p, &id, 0, "", "a").unwrap();
+    work::deliver(&p, &id, "", "a").unwrap();
+    work::check_result(&p, &id, 1, true, "answer: y", "person:x").unwrap();
+    work::verdict(&p, &id, Verdict::Rework, "", "person:x").unwrap();
+    let w = work::show(&p, &id).unwrap();
+    assert!(w.evidence.contains_key(&0) && !w.evidence.contains_key(&1));
+    work::deliver(&p, &id, "", "a").unwrap();
+    assert!(work::verdict(&p, &id, Verdict::Accept, "", "person:x").unwrap_err().contains("criterion 1"));
+}
+
+#[test]
+fn every_tool_is_judged_by_what_it_reaches() {
+    let t = Tree::new();
+    let reads = json!({ "gmail": ["search*"], "claude-ai": ["search*"] });
+    let env = hook::HookEnv { session: Some("company-b"), reads: Some(&reads), ..Default::default() };
+    let call = |tool: &str| {
+        let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
+                              "tool_name": tool, "tool_input": { "x": 1 } });
+        hook::claude(&payload.to_string(), &env)
+    };
+    for inside in ["Bash", "Task", "TodoWrite", "mcp__cpt__read"] {
+        assert_eq!(call(inside), None, "{inside}");
+    }
+    assert_eq!(call("mcp__gmail__search"), None, "B allows gmail");
+    let why = call("mcp__gmail__send_email").expect("a tool not among the reads changes something outside");
+    assert!(why.contains("'send_email' is not among the tools of 'gmail'") && why.contains("`send`") && why.contains("next cpt run"), "{why}");
+    let why = call("mcp__slack__post").expect("slack is defined but B does not allow it");
+    assert!(why.contains("compartment 'company-b' does not allow the connection 'slack'"), "{why}");
+    assert!(call("WebFetch").expect("B does not allow web").contains("'web'"));
+    assert!(call("mcp__claude_ai_Gmail__search").expect("claude.ai connectors are off").contains("'claude-ai:Gmail'"));
+    let why = call("SomeNewTool").expect("unknown tools are refused");
+    assert!(why.contains("does not know where the tool 'SomeNewTool' reaches"), "{why}");
+
+    // Every connection call is recorded, allowed or not.
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let names: Vec<_> = log.iter().filter(|l| l["access"] == "connect").map(|l| (l["connection"].clone(), l["allowed"].clone())).collect();
+    assert_eq!(names.len(), 5);
+    assert!(names.contains(&(json!("gmail"), json!(true))) && names.contains(&(json!("web"), json!(false))));
+
+    // A session with no compartment keeps Claude Code's own behavior.
+    let free = hook::HookEnv::default();
+    let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": "/tmp",
+                          "tool_name": "SomeNewTool", "tool_input": {} });
+    assert_eq!(hook::claude(&payload.to_string(), &free), None);
+}
+
+#[test]
+fn a_session_keeps_its_own_memory_and_cannot_see_others() {
+    let t = Tree::new();
+    let agents = t.state.join("agents");
+    let own = agents.join("company-b");
+    let other = agents.join("company-a");
+    let dot_claude = t.state.join("home/.claude");
+    for d in [&own, &other, &dot_claude] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(other.join("memory.md"), "A's secrets").unwrap();
+    fs::write(dot_claude.join("CLAUDE.md"), "everything").unwrap();
+    let private = vec![dot_claude.clone(), agents.clone()];
+    let reads = json!({ "gmail": ["search*"] });
+    let env = hook::HookEnv { session: Some("company-b"), agent_home: Some(&own), private: &private, reads: Some(&reads), ..Default::default() };
+    let call = |tool: &str, input: serde_json::Value| {
+        let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
+                              "tool_name": tool, "tool_input": input });
+        hook::claude(&payload.to_string(), &env)
+    };
+    let denied = |o: Option<String>| o.is_some_and(|s| s.contains("\"deny\""));
+    assert!(!denied(call("Write", json!({ "file_path": own.join("memory.md") }))));
+    assert!(!denied(call("Read", json!({ "file_path": own.join("memory.md") }))));
+    assert!(denied(call("Read", json!({ "file_path": other.join("memory.md") }))));
+    assert!(denied(call("Read", json!({ "file_path": dot_claude.join("CLAUDE.md") }))));
+    assert!(denied(call("Write", json!({ "file_path": other.join("x.md") }))));
+
+    // Connector calls are recorded, by hash; cpt's own calls are left to cpt.
+    assert!(!denied(call("mcp__gmail__search", json!({ "q": "invoice" }))));
+    assert!(!denied(call("mcp__cpt__read", json!({ "path": "x" }))));
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let conn: Vec<_> = log.iter().filter(|l| l["access"] == "connect").collect();
+    assert_eq!(conn.len(), 1);
+    assert_eq!(conn[0]["tool"], "mcp__gmail__search");
+    assert_eq!(conn[0]["compartment"], "company-b");
+    assert!(!conn[0].to_string().contains("invoice"));
+}
+
+// ---- LLM detection -----------------------------------------------------------------------
+
+#[test]
+fn detection_suggests_connections_without_revealing_secrets() {
+    use cpt::detect;
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".aws")).unwrap();
+    fs::write(home.path().join(".aws/config"), "[default]\nregion = x\n[profile Company A]\nregion = ap-northeast-1\n[sso-session s]\n").unwrap();
+    assert_eq!(detect::aws_profiles(&fs::read_to_string(home.path().join(".aws/config")).unwrap()), ["default", "Company A"]);
+
+    let env = |k: &str| match k {
+        "ANTHROPIC_API_KEY" => Some("sk-secret-value".to_owned()),
+        "OPENAI_API_KEY" => Some("sk-other".to_owned()),
+        _ => None,
+    };
+    let found = detect::cloud(&env, home.path());
+    let all = serde_json::to_string(&found).unwrap();
+    assert!(!all.contains("sk-secret-value") && !all.contains("sk-other"), "no key values: {all}");
+    let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["anthropic-api", "bedrock-default", "bedrock-company-a", "openai"]);
+    let bedrock = found.iter().find(|f| f.name == "bedrock-company-a").unwrap();
+    let c = connect::Connections::parse(bedrock.connection.as_ref().unwrap()).unwrap();
+    assert!(matches!(c.kind("bedrock-company-a"), Some(connect::Kind::Llm { .. })), "the suggestion is a valid connection");
+    assert!(!found.iter().find(|f| f.name == "openai").unwrap().usable_by_cpt_run);
+
+    // Local servers: Ollama's model list becomes one connection per model.
+    let get = |port: u16, _: &str| (port == 11434).then(|| r#"{"models":[{"name":"qwen3-coder:30b"},{"name":"gpt-oss:20b"}]}"#.to_owned());
+    let local = detect::local_servers(&get);
+    assert_eq!(local.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ollama-qwen3-coder-30b", "ollama-gpt-oss-20b"]);
+    let c = connect::Connections::parse(local[0].connection.as_ref().unwrap()).unwrap();
+    assert!(matches!(c.kind("ollama-qwen3-coder-30b"), Some(connect::Kind::Llm { .. })));
+    assert_eq!(detect::model_names(r#"{"data":[{"id":"m1"}]}"#), ["m1"]);
+
+    // Agent CLIs by --version, with Claude Code's own install place as a fallback.
+    let bin = home.path().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("claude");
+    fs::write(&fake, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let found = detect::agents(home.path(), Some(std::ffi::OsStr::new("/nonexistent")));
+    assert_eq!(found.len(), 1);
+    assert!(found[0].detail.starts_with("9.9.9 (Claude Code)") && found[0].usable_by_cpt_run);
+    assert_eq!(found[0].allow_name.as_deref(), Some("claude"));
+}
+
+#[test]
+fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
+    let t = Tree::new();
+    let reads = json!({ "claude-ai": ["search*"] });
+    let env = hook::HookEnv { session: Some("company-b"), reads: Some(&reads), ..Default::default() };
+    let call = |tool: &str| {
+        let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
+                              "tool_name": tool, "tool_input": { "q": 1 } });
+        hook::claude(&payload.to_string(), &env)
+    };
+    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai:Gmail\", \"claude-ai:google-drive\"]\n");
+    assert_eq!(call("mcp__claude_ai_Gmail__search_threads"), None);
+    assert_eq!(call("mcp__claude_ai_Google_Drive__search"), None, "names compare without case, spaces, - and _");
+    let why = call("mcp__claude_ai_Slack__post").expect("Slack is not named");
+    assert!(why.contains("'claude-ai:Slack'"), "{why}");
+    // Recorded connector by connector.
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let seen: Vec<_> = log.iter().filter(|l| l["access"] == "connect").map(|l| (l["connection"].as_str().unwrap().to_owned(), l["allowed"] == true)).collect();
+    assert!(seen.contains(&("claude-ai:Gmail".into(), true)) && seen.contains(&("claude-ai:Slack".into(), false)), "{seen:?}");
+    // `claude-ai` is every connector.
+    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai\"]\n");
+    assert_eq!(call("mcp__claude_ai_Slack__search_messages"), None);
+    // A role narrows to one connector, never widens.
+    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai\"]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\n");
+    let role_env = hook::HookEnv { session: Some("company-b"), role: Some("mail"), reads: Some(&reads), ..Default::default() };
+    let as_role = |tool: &str| {
+        let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": t.p("b"), "tool_name": tool, "tool_input": {} });
+        hook::claude(&payload.to_string(), &role_env)
+    };
+    assert_eq!(as_role("mcp__claude_ai_Gmail__search"), None);
+    assert!(as_role("mcp__claude_ai_Slack__post").is_some());
+    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai:Gmail\"]\n[role.wide]\nconnections = [\"claude-ai\"]\n");
+    assert!(cpt::label::Label::parse(&std::fs::read_to_string(t.root.join("b/.label.toml")).unwrap()).is_err(), "a role cannot widen one connector to all");
+    // The role keeps the label's `claude-ai` for the launch (connectors on); the hook narrows.
+    let l = cpt::label::Label::parse("compartment = \"company-b\"\nallow = [\"claude-ai\", \"chatgpt\"]\n[role.mail]\nconnections = [\"claude-ai:Gmail\", \"chatgpt:gmail\"]\n").unwrap();
+    let r = l.role("mail").unwrap();
+    assert!(r.allows("claude-ai", false) && r.allows("chatgpt", false) && r.allows("claude-ai:Gmail", false));
+    assert!(!r.allows("claude-ai:Slack", false) && !r.allows("chatgpt:google_drive", false));
+    // Names with dots or other signs are connectors, not hosts; compared by letters and digits.
+    let c = cpt::connect::Connections::parse("").unwrap();
+    assert!(matches!(c.kind("claude-ai:Monday.com"), Some(cpt::connect::Kind::ClaudeAi)));
+    assert!(cpt::label::covers("claude-ai:Monday.com", "claude-ai:Monday_com") && !cpt::label::covers("claude-ai:Gmail", "claude-ai:Gmail2"));
+    use cpt::label::covers;
+    assert!(covers("claude-ai", "claude-ai:X") && covers("claude-ai:x", "claude-ai:X") && !covers("claude-ai:X", "claude-ai"));
+    assert!(!covers("claude-ai:", "claude-ai:X") && !covers("gmail", "claude-ai:gmail"));
+}

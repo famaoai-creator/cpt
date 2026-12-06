@@ -1,0 +1,731 @@
+//! `cpt ask`: give tasks to an agent in a compartment, from a program, and get back its
+//! answers and what cpt recorded it doing.
+//!
+//! The agent is started by `cpt run`, so it runs with every rule of the compartment; this
+//! module only talks to it, turn by turn, over the agent's own machine protocol:
+//! * Claude Code: `-p --input-format stream-json --output-format stream-json`, one user
+//!   message per turn, a `result` message closes the turn;
+//! * Codex: `app-server` (JSON-RPC): `thread/start` or `thread/resume`, then `turn/start`
+//!   per task, `turn/completed` closes the turn;
+//! * agents that speak the Agent Client Protocol (Devin's `acp`): `session/new` or
+//!   `session/load`, then `session/prompt` per task, whose response closes the turn. The
+//!   client offers no file system and no terminal, so the agent uses its own tools, which
+//!   its hooks see.
+//!
+//! A conversation continues across calls with `--resume <id>` (Claude Code's session id,
+//! Codex's thread id); each call is a new `cpt run` launch.
+//!
+//! Requests the agent makes of its client are refused: Codex's approvals (the session runs
+//! with `approvalPolicy = never`, so a command the sandbox stops simply fails), ACP
+//! permission requests, and MCP elicitations. cpt never answers a question meant for a person. The client sends no
+//! sandbox settings either: the compartment's own stand.
+//!
+//! The report's `facts` come from the audit log of the launch, not from the agent.
+
+use crate::adapter::AskProtocol;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Turn {
+    pub task: String,
+    pub answer: String,
+    pub seconds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Facts {
+    /// Files the launch wrote, with the companies whose information they carry.
+    pub written: Vec<Value>,
+    /// Accesses cpt refused.
+    pub denied: Vec<Value>,
+    /// Other companies' files the launch read (under agreements).
+    pub read_from_others: Vec<Value>,
+    /// Everything of other companies the launch took in: its answers may carry it, as
+    /// what it writes does. Whoever passes the answers on decides what to do with that.
+    pub derived_from: crate::origin::Origin,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Asked {
+    pub llm: String,
+    /// The id to continue the conversation with (`--resume`).
+    pub conversation: Option<String>,
+    /// The `cpt run` launch.
+    pub run: Option<String>,
+    pub turns: Vec<Turn>,
+    pub facts: Facts,
+}
+
+/// What [`ask`] needs.
+pub struct Request<'a> {
+    pub cpt_exe: &'a Path,
+    pub cwd: &'a Path,
+    /// The LLM name; `None` for the label's first.
+    pub llm: Option<&'a str>,
+    /// The model and effort (`None`: the contract's default).
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// The role of the label to run as.
+    pub role: Option<&'a str>,
+    /// The caller's own id for the launch (a Kyberion task), kept in its record.
+    pub ext_ref: Option<&'a str>,
+    /// What the tasks carry of other companies' information: `<owner>:<agreement>`.
+    pub carries: &'a [String],
+    /// The agent's adapter: how to start it for `cpt ask`, and how to talk to it.
+    pub adapter: &'a dyn crate::adapter::Adapter,
+    pub resume: Option<&'a str>,
+    pub tasks: &'a [String],
+    /// Longest wait for one turn.
+    pub turn_timeout: Duration,
+    /// cpt's state folder, for the last look at what shell commands wrote.
+    pub state_dir: Option<&'a Path>,
+    /// The launch that starts this one to talk with (a session's cpt MCP server, see
+    /// [`crate::mail`]); such a launch may not start others in turn.
+    pub peer_of: Option<&'a str>,
+    /// The directing session that starts this one as a member of its team (see
+    /// [`crate::orchestrate`]).
+    pub delegated_by: Option<&'a str>,
+}
+
+/// Lines from the agent, read on a thread so a turn can time out.
+fn lines_of(child: &mut Child) -> Result<Receiver<String>, String> {
+    let out = child.stdout.take().ok_or("agent has no stdout")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            let Ok(l) = line else { break };
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(rx)
+}
+
+fn send(stdin: &mut ChildStdin, v: &Value) -> Result<(), String> {
+    writeln!(stdin, "{v}").and_then(|_| stdin.flush()).map_err(|e| format!("cannot write to the agent: {e}"))
+}
+
+fn next(rx: &Receiver<String>, deadline: Instant) -> Result<Value, String> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = rx.recv_timeout(left).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => "the agent did not answer in time".to_owned(),
+            mpsc::RecvTimeoutError::Disconnected => "the agent stopped".to_owned(),
+        })?;
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            return Ok(v);
+        }
+    }
+}
+
+/// The error of a session that did not open, with what `cpt run` said on its way out
+/// when it ended by itself (a refusal before the agent started: a missing secret, a role).
+fn failed_to_open(child: &mut Child, said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, e: String) -> String {
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut gone = child.try_wait().ok().flatten().is_some();
+    while !gone && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        gone = child.try_wait().ok().flatten().is_some();
+    }
+    if !gone {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let text = || said.lock().map(|s| s.join("; ")).unwrap_or_default();
+    let drained = Instant::now() + Duration::from_millis(500);
+    while gone && text().is_empty() && Instant::now() < drained {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let why = text();
+    if gone && !why.is_empty() {
+        format!("{e}: {why}")
+    } else {
+        e
+    }
+}
+
+/// Collect what `cpt run` says on its standard error about refusing to start (its own
+/// lines, not its notes; the agent's are dropped), draining the pipe all along.
+fn cpt_said(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    if let Some(err) = child.stderr.take() {
+        let keep = said.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines() {
+                let Ok(l) = line else { break };
+                if let Some(m) = l.strip_prefix("cpt: ") {
+                    if !m.starts_with(' ') && !m.starts_with("starting ") {
+                        if let Ok(mut k) = keep.lock() {
+                            k.push(m.to_owned());
+                            let n = k.len();
+                            k.drain(..n.saturating_sub(3));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    said
+}
+
+/// Start the agent through `cpt run`.
+fn start(r: &Request, agent_args: &[&str]) -> Result<Child, String> {
+    let mut cmd = Command::new(r.cpt_exe);
+    cmd.arg("run").arg("--client-cpt-ask");
+    if let [task] = r.tasks {
+        if r.resume.is_none() && r.carries.is_empty() && r.peer_of.is_none() && r.delegated_by.is_none() {
+            cmd.arg("--ask-task-sha256").arg(crate::audit::sha256_hex(task.as_bytes()));
+        }
+    }
+    if let Some(p) = r.peer_of {
+        // Started by a session's cpt server, not inside the session: not as the session.
+        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").arg("--talk-peer-of").arg(p);
+    }
+    if let Some(d) = r.delegated_by {
+        // Started by a directing session's cpt server: as a member of its team.
+        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").env_remove("CPT_ROLE").arg("--delegated-by").arg(d);
+    }
+    if let Some(l) = r.llm {
+        cmd.arg("--llm").arg(l);
+    }
+    if let Some(m) = r.model {
+        cmd.arg("--model").arg(m);
+    }
+    if let Some(e) = r.effort {
+        cmd.arg("--effort").arg(e);
+    }
+    if let Some(role) = r.role {
+        cmd.arg("--role").arg(role);
+    }
+    if let Some(x) = r.ext_ref {
+        cmd.arg("--ref").arg(x);
+    }
+    for c in r.carries {
+        cmd.arg("--carries").arg(c);
+    }
+    cmd.arg("--").args(agent_args).current_dir(r.cwd);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.spawn().map_err(|e| format!("cannot start cpt run: {e}"))
+}
+
+/// One JSON-RPC exchange with Codex: send `method`, answer what Codex asks meanwhile,
+/// collect the turn's text, and return the response (or, with `until_turn_done`, wait
+/// for `turn/completed` too).
+struct Rpc {
+    stdin: ChildStdin,
+    id: u64,
+    acp: bool,
+}
+
+impl Rpc {
+    fn call(&mut self, rx: &Receiver<String>, method: &str, params: Value, deadline: Instant, text: &mut String, until_turn_done: bool) -> Result<Value, String> {
+        self.id += 1;
+        let id = self.id;
+        send(&mut self.stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let mut response = None;
+        loop {
+            let v = next(rx, deadline)?;
+            match (v.get("id"), v.get("method")) {
+                // A request from Codex: nobody here may answer for a person.
+                (Some(rid), Some(m)) => {
+                    let reply = match m.as_str().unwrap_or_default() {
+                        // ACP: the reject option the agent offers, else no choice at all.
+                        "session/request_permission" => {
+                            let reject = v["params"]["options"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")))
+                                .and_then(|o| o["optionId"].as_str());
+                            let outcome = match reject {
+                                Some(o) => json!({ "outcome": "selected", "optionId": o }),
+                                None => json!({ "outcome": "cancelled" }),
+                            };
+                            json!({ "jsonrpc": "2.0", "id": rid, "result": { "outcome": outcome } })
+                        }
+                        "mcpServer/elicitation/request" => json!({ "jsonrpc": "2.0", "id": rid, "result": { "action": "decline" } }),
+                        m if m.ends_with("requestApproval") => json!({ "jsonrpc": "2.0", "id": rid, "result": { "decision": "decline" } }),
+                        _ => json!({ "jsonrpc": "2.0", "id": rid, "error": { "code": -32601, "message": "cpt ask answers no requests" } }),
+                    };
+                    send(&mut self.stdin, &reply)?;
+                }
+                (Some(rid), None) if rid == &json!(id) => {
+                    if let Some(e) = v.get("error") {
+                        return Err(format!("{method}: {e}"));
+                    }
+                    response = Some(v["result"].clone());
+                    if !until_turn_done {
+                        return Ok(v["result"].clone());
+                    }
+                }
+                (None, Some(m)) if self.acp => {
+                    let u = &v["params"]["update"];
+                    if m == "session/update" && u["sessionUpdate"] == "agent_message_chunk" {
+                        text.push_str(u["content"]["text"].as_str().unwrap_or_default());
+                    }
+                }
+                (None, Some(m)) => match m.as_str().unwrap_or_default() {
+                    "item/agentMessage/delta" => text.push_str(v["params"]["delta"].as_str().unwrap_or_default()),
+                    "turn/completed" if until_turn_done => {
+                        let turn = &v["params"]["turn"];
+                        if turn["status"] == "failed" {
+                            return Err(turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
+                        }
+                        return Ok(response.unwrap_or(Value::Null));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Codex runs only hooks someone trusted, and its app-server does not take the
+/// command-line flag that trusts them. cpt wrote these hooks itself (into the
+/// compartment's own `CODEX_HOME`), so it trusts exactly those, by their current hash, and
+/// checks: a session whose cpt hooks would not run does not start.
+fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: Instant) -> Result<(), String> {
+    let mut sink = String::new();
+    let cpt_hooks = |list: &Value| -> Vec<Value> {
+        list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|d| d["hooks"].as_array().cloned().unwrap_or_default())
+            .filter(|h| h["source"] == "user" && h["command"].as_str().is_some_and(is_cpt_hook))
+            .collect()
+    };
+    let list = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, &mut sink, false)?;
+    let hooks = cpt_hooks(&list);
+    if hooks.is_empty() {
+        return Err("Codex lists none of cpt's hooks; the session does not start".into());
+    }
+    let mut state = serde_json::Map::new();
+    for h in hooks.iter().filter(|h| h["trustStatus"] != "trusted") {
+        let (Some(key), Some(hash)) = (h["key"].as_str(), h["currentHash"].as_str()) else { continue };
+        state.insert(key.to_owned(), json!({ "trusted_hash": hash }));
+    }
+    if !state.is_empty() {
+        let edit = json!({ "keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert" });
+        rpc.call(rx, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, &mut sink, false)?;
+    }
+    let after = cpt_hooks(&rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, &mut sink, false)?);
+    if let Some(h) = after.iter().find(|h| h["trustStatus"] != "trusted") {
+        return Err(format!("Codex does not trust cpt's hook {} ({}); the session does not start", h["key"], h["trustStatus"]));
+    }
+    Ok(())
+}
+
+/// A hook command cpt writes for Codex: its built-in adapter's, or a loaded one's
+/// (`cpt hook llm <name>`).
+fn is_cpt_hook(c: &str) -> bool {
+    c.ends_with(" hook codex") || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-'))
+}
+
+/// The launch's records, from the audit log of the tree.
+pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
+    let mut f = Facts::default();
+    // From the launch's start on: the log before it says nothing of it.
+    let from = crate::index::load(root)?.launch(run)?.and_then(|e| e.start["seq"].as_u64()).unwrap_or(0);
+    let mut lines = Vec::new();
+    let needle = format!("\"run\":\"{run}\"");
+    crate::audit::scan(root, from, &mut |_, l| {
+        if l.contains(&needle) {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                lines.push(v);
+            }
+        }
+        Ok(true)
+    })?;
+    for e in lines.into_iter().filter(|e| e["run"] == run) {
+        let owners: Vec<Value> = e["derived_from"].as_array().map(|a| a.iter().map(|s| s["owner"].clone()).collect()).unwrap_or_default();
+        if e["allowed"] == false {
+            f.denied.push(json!({ "tool": e["tool"], "path": e["path"], "connection": e["connection"], "reason": e["reason"] }));
+        } else if e["access"] == "write" {
+            if let Some(files) = e["files"].as_array() {
+                for p in files {
+                    f.written.push(json!({ "path": p["path"].as_str().or(p.as_str()), "carries": owners, "seen_by": e["seen_by"] }));
+                }
+            } else {
+                f.written.push(json!({ "path": e["path"], "carries": owners, "seen_by": e["seen_by"] }));
+            }
+        } else if e["access"] == "read" && e["agreement"].is_string() {
+            f.read_from_others.push(json!({ "path": e["path"], "owner": e["compartment"], "agreement": e["agreement"] }));
+        }
+    }
+    f.derived_from = crate::origin::of_session(root, run)?;
+    Ok(f)
+}
+
+/// How a session talks to its agent.
+enum Wire {
+    Claude { stdin: Option<ChildStdin>, conversation: Option<String> },
+    Codex { rpc: Rpc, thread: String },
+    Acp { rpc: Rpc, session: String },
+}
+
+/// One agent in one `cpt run` launch, spoken to a turn at a time.
+pub struct Session {
+    child: Child,
+    rx: Receiver<String>,
+    wire: Wire,
+    root: PathBuf,
+    state_dir: Option<PathBuf>,
+    timeout: Duration,
+    pub llm: String,
+    /// The agent as the person knows it.
+    pub display: String,
+    pub turns: Vec<Turn>,
+    run: Option<String>,
+    failed: bool,
+    /// What `cpt run` said of why it stopped (its refusals: a role, the operator's gate).
+    said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Session {
+    /// Start the agent (through `cpt run`) and open its conversation. `r.tasks` is not used.
+    pub fn open(r: &Request) -> Result<Self, String> {
+        let root = crate::locate::find_root(r.cwd).ok_or("not inside a managed tree")?;
+        let described = r.adapter.describe();
+        let llm = r.llm.unwrap_or(&described.name).to_owned();
+        let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
+        let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
+        let mut child = start(r, &agent_args)?;
+        let rx = lines_of(&mut child)?;
+        let said = cpt_said(&mut child);
+        let wire = match protocol {
+            AskProtocol::ClaudeStreamJson => {
+                Wire::Claude { stdin: Some(child.stdin.take().ok_or("agent has no stdin")?), conversation: r.resume.map(str::to_owned) }
+            }
+            AskProtocol::CodexAppServer => {
+                let stdin = child.stdin.take().ok_or("agent has no stdin")?;
+                let mut rpc = Rpc { stdin, id: 0, acp: false };
+                let opened = (|| {
+                    let boot = Instant::now() + Duration::from_secs(60);
+                    let mut sink = String::new();
+                    rpc.call(&rx, "initialize", json!({ "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } }), boot, &mut sink, false)?;
+                    let cwd = r.cwd.to_string_lossy();
+                    trust_cpt_hooks(&mut rpc, &rx, &cwd, boot)?;
+                    let thread = match r.resume {
+                        Some(id) => rpc.call(&rx, "thread/resume", json!({ "threadId": id, "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
+                        None => rpc.call(&rx, "thread/start", json!({ "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
+                    };
+                    thread["thread"]["id"].as_str().or_else(|| thread["threadId"].as_str()).map(str::to_owned).ok_or_else(|| "Codex gave no thread id".to_owned())
+                })();
+                match opened {
+                    Ok(thread) => Wire::Codex { rpc, thread },
+                    Err(e) => return Err(failed_to_open(&mut child, &said, e)),
+                }
+            }
+            AskProtocol::Acp => {
+                let stdin = child.stdin.take().ok_or("agent has no stdin")?;
+                let mut rpc = Rpc { stdin, id: 0, acp: true };
+                let opened = (|| {
+                    let boot = Instant::now() + Duration::from_secs(90);
+                    // What a session/load replays is history, not this call's answer.
+                    let mut sink = String::new();
+                    let caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false });
+                    let init = rpc.call(
+                        &rx,
+                        "initialize",
+                        json!({ "protocolVersion": 1, "clientCapabilities": caps, "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } }),
+                        boot,
+                        &mut sink,
+                        false,
+                    )?;
+                    let cwd = r.cwd.to_string_lossy();
+                    match r.resume {
+                        Some(id) => {
+                            if init["agentCapabilities"]["loadSession"] != true {
+                                return Err(format!("{} cannot resume a session over ACP", described.display));
+                            }
+                            rpc.call(&rx, "session/load", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), boot, &mut sink, false)?;
+                            Ok(id.to_owned())
+                        }
+                        None => {
+                            let s = rpc.call(&rx, "session/new", json!({ "cwd": cwd, "mcpServers": [] }), boot, &mut sink, false)?;
+                            s["sessionId"].as_str().map(str::to_owned).ok_or_else(|| "the agent gave no session id".to_owned())
+                        }
+                    }
+                })();
+                match opened {
+                    Ok(session) => Wire::Acp { rpc, session },
+                    Err(e) => return Err(failed_to_open(&mut child, &said, e)),
+                }
+            }
+        };
+        Ok(Session {
+            child,
+            rx,
+            wire,
+            root,
+            state_dir: r.state_dir.map(Path::to_path_buf),
+            timeout: r.turn_timeout,
+            llm,
+            display: described.display,
+            turns: Vec::new(),
+            run: None,
+            failed: false,
+            said,
+        })
+    }
+
+    /// The `cpt run` launch the agent runs in (its start is recorded before the agent
+    /// starts; this waits a little for it).
+    pub fn run(&mut self) -> Option<String> {
+        if self.run.is_none() {
+            let pid = self.child.id();
+            let until = Instant::now() + Duration::from_secs(15);
+            while self.run.is_none() && Instant::now() < until {
+                self.run = crate::life::runs(&self.root).ok().and_then(|rs| rs.into_iter().rev().find(|x| x.pid == pid)).map(|x| x.run);
+                if self.run.is_none() {
+                    if self.child.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        self.run.clone()
+    }
+
+    /// What `cpt run` said of why it stopped, if it did (its last few lines).
+    pub fn said(&self) -> String {
+        self.said.lock().map(|s| s.join("; ")).unwrap_or_default()
+    }
+
+    /// Whether a turn has failed: the session takes no more.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// One turn: `task` in, the agent's answer out.
+    pub fn turn(&mut self, task: &str) -> Turn {
+        let started = Instant::now();
+        let deadline = started + self.timeout;
+        let result = if self.failed {
+            Err("the session stopped after an earlier error".to_owned())
+        } else {
+            match &mut self.wire {
+                Wire::Claude { stdin, conversation } => (|| {
+                    let s = stdin.as_mut().ok_or("the session is closed")?;
+                    send(s, &json!({ "type": "user", "message": { "role": "user", "content": task } }))?;
+                    loop {
+                        let v = next(&self.rx, deadline)?;
+                        if let Some(id) = v["session_id"].as_str() {
+                            *conversation = Some(id.to_owned());
+                        }
+                        if v["type"] == "result" {
+                            let answer = v["result"].as_str().unwrap_or_default().to_owned();
+                            return if v["is_error"] == true { Err(v["subtype"].as_str().unwrap_or("error").to_owned()) } else { Ok(answer) };
+                        }
+                    }
+                })(),
+                Wire::Codex { rpc, thread } => {
+                    let mut text = String::new();
+                    let params = json!({ "threadId": thread, "input": [{ "type": "text", "text": task, "text_elements": [] }] });
+                    rpc.call(&self.rx, "turn/start", params, deadline, &mut text, true).map(|_| text)
+                }
+                Wire::Acp { rpc, session } => {
+                    let mut text = String::new();
+                    let params = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": task }] });
+                    rpc.call(&self.rx, "session/prompt", params, deadline, &mut text, false).and_then(|r| match r["stopReason"].as_str() {
+                        Some("refusal") => Err("the agent refused".to_owned()),
+                        Some("cancelled") => Err("the turn was cancelled".to_owned()),
+                        _ => Ok(text),
+                    })
+                }
+            }
+        };
+        let (answer, error) = match result {
+            Ok(a) => (a, None),
+            Err(e) => {
+                // The output closes a moment before the process ends; what it said on its
+                // way out is read after it ended (and its error stream was drained).
+                let until = Instant::now() + Duration::from_secs(3);
+                let mut gone = false;
+                while !gone && Instant::now() < until {
+                    gone = self.child.try_wait().ok().flatten().is_some();
+                    if !gone {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                let said = || self.said.lock().map(|s| s.join("; ")).unwrap_or_default();
+                let drained = Instant::now() + Duration::from_millis(500);
+                while gone && said().is_empty() && Instant::now() < drained {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let mut why = said();
+                if gone {
+                    let stopped = self.run().and_then(|r| crate::life::launch(&self.root, &r).ok().flatten()).and_then(|l| l.stopped);
+                    if let Some(s) = stopped {
+                        why = format!("stopped from outside: {s}");
+                    }
+                }
+                (String::new(), Some(if gone && !why.is_empty() { format!("{e}: {why}") } else { e }))
+            }
+        };
+        self.failed |= error.is_some();
+        let t = Turn { task: task.to_owned(), answer, seconds: started.elapsed().as_secs_f64(), error };
+        self.turns.push(t.clone());
+        t
+    }
+
+    /// The id to continue the conversation with.
+    pub fn conversation(&self) -> Option<String> {
+        match &self.wire {
+            Wire::Claude { conversation, .. } => conversation.clone(),
+            Wire::Codex { thread, .. } => Some(thread.clone()),
+            Wire::Acp { session, .. } => Some(session.clone()),
+        }
+    }
+
+    /// End the session: let the agent close (its SessionEnd), record the end, and report.
+    pub fn close(mut self) -> Result<Asked, String> {
+        let conversation = self.conversation();
+        let pid = self.child.id();
+        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped.
+        match std::mem::replace(&mut self.wire, Wire::Claude { stdin: None, conversation: None }) {
+            Wire::Claude { stdin, .. } => drop(stdin),
+            Wire::Codex { rpc, .. } | Wire::Acp { rpc, .. } => drop(rpc.stdin),
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && self.child.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let launch = crate::life::runs(&self.root)?.into_iter().rev().find(|x| x.pid == pid);
+        // Codex's app-server ends without its SessionEnd hook when its client goes; the
+        // client knows the session ended as planned, so it records the end (after the last
+        // look at what shell commands wrote).
+        if let Some(l) = launch.as_ref().filter(|l| l.status == crate::life::RunStatus::Running) {
+            if let Some(state) = &self.state_dir {
+                crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
+            }
+            crate::life::end(&self.root, &l.run, "cpt ask finished")?;
+        }
+        let run = launch.map(|x| x.run);
+        let facts = match &run {
+            Some(id) => facts(&self.root, id)?,
+            None => Facts::default(),
+        };
+        Ok(Asked { llm: self.llm, conversation, run, turns: self.turns, facts })
+    }
+}
+
+/// Run the tasks, one turn each, in one launch.
+pub fn ask(r: &Request) -> Result<Asked, String> {
+    let mut s = Session::open(r)?;
+    for task in r.tasks {
+        if s.turn(task).error.is_some() {
+            break;
+        }
+    }
+    s.close()
+}
+
+/// Where `cpt ask` finds the cpt binary: itself.
+pub fn exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))
+}
+
+/// The LLM a launch in `cwd` runs, and its adapter: the label's first LLM (that `role`
+/// allows), or `llm` when given.
+pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), String> {
+    // The agent that runs the LLM: from the label's allow list and connections.toml.
+    let connections = crate::connect::Connections::load(config)?;
+    let here = crate::locate::locate(cwd, cwd)?;
+    let crate::locate::Location::Compartment { label, .. } = here.location else {
+        return Err(format!("{} is not inside a compartment", cwd.display()));
+    };
+    let allowed = connections.resolve(&label)?;
+    let by_role = match role {
+        Some(r) => Some(label.role(r)?.clone()),
+        None => None,
+    };
+    let chosen = allowed
+        .iter()
+        .find(|(n, k)| {
+            matches!(k, crate::connect::Kind::Llm { .. }) && llm.is_none_or(|w| w == n) && by_role.as_ref().is_none_or(|r| r.allows(n, true))
+        })
+        .ok_or_else(|| {
+            let names: Vec<&str> = allowed
+                .iter()
+                .filter(|(n, k)| matches!(k, crate::connect::Kind::Llm { .. }) && by_role.as_ref().is_none_or(|r| r.allows(n, true)))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            let me = &label.compartment;
+            match (llm, names.is_empty()) {
+                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this company's own sign-in) or an llm connection to allow", crate::connect::CLAUDE),
+                (Some(w), false) => format!("compartment '{me}' does not allow the LLM '{w}' (it allows: {})", names.join(", ")),
+                (None, false) => format!("compartment '{me}' allows no LLM"),
+            }
+        })?;
+    let adapter = crate::adapter::resolve(&chosen.1, config)?;
+    if adapter.ask(None).is_none() {
+        return Err(format!(
+            "cpt ask does not drive {} yet; use cpt run --llm {} -- <its own arguments>",
+            adapter.describe().display,
+            chosen.0
+        ));
+    }
+    Ok((chosen.0.clone(), adapter))
+}
+
+
+/// Hands tasks to agents through `cpt ask`: what `cpt work run`, the classifier and a
+/// directing session's `delegate` use.
+pub struct Launcher {
+    pub config: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+    /// Set for a member started by a directing session.
+    pub delegated_by: Option<String>,
+}
+
+impl crate::handoff::Agent for Launcher {
+    fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext_ref: &str) -> crate::work::Handed {
+        let mut h = crate::work::Handed { role: role.to_owned(), ..Default::default() };
+        let go = || -> Result<Asked, String> {
+            let config = self.config.as_deref().ok_or("cpt's config folder is not set (HOME)")?;
+            let (name, adapter) = agent_for(dir, config, None, Some(role))?;
+            let exe = exe()?;
+            ask(&Request {
+                cpt_exe: &exe,
+                cwd: dir,
+                llm: Some(&name),
+                model: None,
+                effort: None,
+                role: Some(role),
+                ext_ref: Some(ext_ref),
+                carries: &[],
+                adapter: &*adapter,
+                resume,
+                tasks: &[task.to_owned()],
+                turn_timeout: Duration::from_secs(1800),
+                state_dir: self.state.as_deref(),
+                peer_of: None,
+                delegated_by: self.delegated_by.as_deref(),
+            })
+        };
+        match go() {
+            Ok(a) => {
+                h.error = a.turns.iter().find_map(|t| t.error.clone()).or_else(|| a.turns.is_empty().then(|| "the agent took no turn".to_owned()));
+                h.answer = a.turns.iter().map(|t| t.answer.as_str()).collect::<Vec<_>>().join("\n");
+                (h.llm, h.conversation, h.run) = (a.llm, a.conversation, a.run);
+            }
+            Err(e) => h.error = Some(e),
+        }
+        h
+    }
+}

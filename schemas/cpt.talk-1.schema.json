@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.talk/1",
+  "title": "cpt talk report",
+  "type": "object",
+  "required": [
+    "schema",
+    "talk",
+    "topic",
+    "members",
+    "said",
+    "derived_from"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.talk/1"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "talk": {
+      "type": "string"
+    },
+    "topic": {
+      "type": "string"
+    },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "agent",
+          "facts"
+        ],
+        "properties": {
+          "facts": {
+            "type": "object",
+            "required": [
+              "written",
+              "denied",
+              "read_from_others",
+              "derived_from"
+            ],
+            "properties": {
+              "written": {
+                "type": "array"
+              },
+              "denied": {
+                "type": "array"
+              },
+              "read_from_others": {
+                "type": "array"
+              },
+              "derived_from": {
+                "$ref": "#/$defs/origin",
+                "description": "Everything of other companies the launch took in; its answers may carry it."
+              }
+            }
+          }
+        }
+      }
+    },
+    "said": {
+      "type": "array"
+    },
+    "stopped": {},
+    "derived_from": {
+      "$ref": "#/$defs/origin"
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": [
+        "agreement",
+        "owner"
+      ],
+      "properties": {
+        "agreement": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "description": "Other companies' information, by the agreement it came under. Empty: none."
+    }
+  }
+}

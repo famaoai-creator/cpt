@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.channel/1",
+  "title": "cpt channel program backend (cpt.channel/1)",
+  "description": "A channel backend that is a program (<config>/channels.toml [backend.<id>] command = [...], sha256 = \"...\"). cpt runs it once per call with a cleared environment (PATH, HOME, LANG, TMPDIR only), writes one request as JSON on stdin and reads one answer as JSON on stdout; exit 0 means the answer is good. The channel's token, if any, is in CPT_CHANNEL_TOKEN, never an argument. The program only carries: it never decides what is sent (cpt has decided before it is called) and what it reads is checked by cpt (whose words count, which thread).",
+  "oneOf": [
+    {
+      "title": "send request",
+      "type": "object",
+      "required": ["schema", "op", "to", "text"],
+      "properties": {
+        "schema": { "const": "cpt.channel/1" },
+        "op": { "const": "send" },
+        "to": { "type": "string", "description": "the destination, one the label's channel lists" },
+        "thread": { "type": ["string", "null"], "description": "the message id to answer in its thread" },
+        "text": { "type": "string", "maxLength": 8000 },
+        "delivery_id": { "type": "string", "description": "CPT envelope identifier included on exact-review deliveries for reconciliation" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "read request",
+      "type": "object",
+      "required": ["schema", "op", "from"],
+      "properties": {
+        "schema": { "const": "cpt.channel/1" },
+        "op": { "const": "read" },
+        "from": { "type": "string", "description": "the place to read" },
+        "thread": { "type": ["string", "null"], "description": "read only this thread's replies" },
+        "since": { "type": ["string", "null"], "description": "only messages after this id" }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "send answer": {
+      "type": "object",
+      "properties": { "id": { "type": "string", "description": "the posted message's id" } }
+    },
+    "read answer": {
+      "type": "object",
+      "required": ["messages"],
+      "properties": {
+        "messages": {
+          "type": "array",
+          "description": "oldest first",
+          "items": {
+            "type": "object",
+            "required": ["id", "user", "text"],
+            "properties": {
+              "id": { "type": "string", "description": "increasing in time within the place" },
+              "user": { "type": "string" },
+              "text": { "type": "string" },
+              "thread": { "type": ["string", "null"], "description": "the thread's first message id, if a reply" },
+              "bot": { "type": "boolean", "description": "written by a program (cpt's own posts among them): never taken as anyone's words" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

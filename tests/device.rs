@@ -1,0 +1,367 @@
+//! The person's devices: captured into the personal compartment and routed on to the
+//! company the person's focus and rules agree on; the whole screen stays.
+use cpt::intake::{self, Capture, Company, Ctx, Reader, Source};
+use cpt::platform::{capture_argv, front_window_probe, parse_front_window, FrontWindow, Os, Shot};
+use cpt::CompartmentId;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
+
+const SELF: &str = r#"personal = true
+[intake.screen]
+kind = "device"
+device = "screen"
+[intake.win]
+kind = "device"
+device = "window"
+[[intake.win.route]]
+to = "company-a"
+field = "/app"
+any = ["Figma"]
+"#;
+
+const ACCEPTS: &str = r#"[intake.screen-in]
+kind = "routed"
+from = "self/win"
+[recipe.notes]
+on = ["screen-in"]
+goal = "Write down what {path} shows"
+artifact = ["work/notes/{sid}.md"]
+"#;
+
+struct T {
+    _t: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+}
+
+fn tree(labels: &[(&str, &str)]) -> T {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("tree");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    for (c, rest) in labels {
+        fs::create_dir_all(root.join(c)).unwrap();
+        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{rest}")).unwrap();
+    }
+    T { root, state: base.join("state"), _t: t }
+}
+
+/// A screen whose front window is `app`.
+struct Screen(&'static str);
+
+impl Reader for Screen {
+    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+        Err("no".into())
+    }
+    fn capture(&self, s: &Source) -> Result<Capture, String> {
+        let device = s.device.as_deref().unwrap();
+        let window = (device == "window").then(|| FrontWindow { app: self.0.into(), title: "Q3 plan — secret".into(), bounds: Some((0, 0, 10, 10)), id: None });
+        let (bytes, ext) = match device {
+            "microphone" => (b"RIFF\0\0\0\0WAVEfmt ".to_vec(), "wav"),
+            "camera" => (vec![0xFF, 0xD8, 0xFF, 0xE0], "jpg"),
+            _ => (PNG.to_vec(), "png"),
+        };
+        Ok(Capture { bytes, ext, window })
+    }
+}
+
+impl T {
+    fn capture(&self, source: &str, now: i64, app: &'static str) -> intake::Outcome {
+        let ctx = Ctx { root: &self.root, state: &self.state, now, force: true };
+        intake::capture_now(&ctx, source, &Screen(app)).unwrap()
+    }
+    fn focus(&self, c: Option<&str>) {
+        intake::set_focus(&self.root, &self.state, c.map(|c| CompartmentId::new(c).unwrap()).as_ref(), 1, 7200, "person:test").unwrap();
+    }
+    fn pngs(&self, c: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        let Ok(rd) = fs::read_dir(self.root.join(c).join("inbox")) else { return v };
+        for d in rd.flatten() {
+            for f in fs::read_dir(d.path()).unwrap().flatten() {
+                let n = f.file_name().to_string_lossy().into_owned();
+                if [".png", ".wav", ".jpg"].iter().any(|e| n.ends_with(e)) {
+                    v.push(format!("{}/{n}", d.file_name().to_string_lossy()));
+                }
+            }
+        }
+        v
+    }
+}
+
+#[test]
+fn a_window_goes_to_the_focused_company_that_accepts_it_and_nowhere_else() {
+    let t = tree(&[("self", SELF), ("company-a", ACCEPTS), ("company-b", ACCEPTS), ("company-c", "")]);
+    // No focus, no rule: it stays with the person.
+    assert_eq!(t.capture("win", 100, "Mail").landed, 1);
+    assert_eq!(t.pngs("self").len(), 1);
+    // Focus on B: B's inbox, not self's; B's recipe opens a work.
+    t.focus(Some("company-b"));
+    let o = t.capture("win", 101, "Mail");
+    assert_eq!(o.routed.get("company-b"), Some(&1), "{o:?}");
+    assert_eq!(t.pngs("company-b").len(), 1);
+    assert_eq!(t.pngs("self").len(), 1);
+    let w = cpt::work::load(&t.root, &CompartmentId::new("company-b").unwrap()).unwrap();
+    assert!(w.values().next().unwrap().goal.starts_with("Write down what inbox/screen-in/"));
+    // Beside the picture, what the system said of the window.
+    let side = fs::read_dir(t.root.join("company-b/inbox/screen-in")).unwrap().flatten().find(|f| f.path().extension().is_some_and(|e| e == "json")).unwrap();
+    let meta: Value = serde_json::from_slice(&fs::read(side.path()).unwrap()).unwrap();
+    assert_eq!((meta["app"].clone(), meta["focus"].clone()), (json!("Mail"), json!("company-b")));
+    // The focus on B, a rule for A (Figma): they disagree, it stays.
+    let o = t.capture("win", 102, "Figma");
+    assert_eq!(o.ambiguous, 1);
+    assert_eq!(t.pngs("company-a").len(), 0);
+    // The rule alone: A.
+    t.focus(None);
+    assert_eq!(t.capture("win", 103, "Figma").routed.get("company-a"), Some(&1));
+    // Focus on C, which does not accept: it stays.
+    t.focus(Some("company-c"));
+    assert_eq!(t.capture("win", 104, "Mail").refused_routes.get("company-c"), Some(&1));
+    assert!(!t.root.join("company-c/inbox").exists());
+    // The audit log has where it landed and its hash, not the window's title.
+    let all = serde_json::to_string(&cpt::audit::read(&t.root, None, None).unwrap()).unwrap();
+    assert!(all.contains("\"event\":\"routed\"") && !all.contains("Q3 plan"));
+}
+
+#[test]
+fn the_whole_screen_stays_with_the_person_whatever_the_focus() {
+    let t = tree(&[("self", SELF), ("company-b", ACCEPTS)]);
+    t.focus(Some("company-b"));
+    let o = t.capture("screen", 100, "Mail");
+    assert!(o.ok && o.landed == 1 && o.routed.is_empty(), "{o:?}");
+    assert_eq!(t.pngs("self").len(), 1);
+    assert!(t.pngs("company-b").is_empty());
+}
+
+#[test]
+fn devices_are_captured_on_a_poll_only_when_the_label_says_how_often() {
+    let t = tree(&[("self", &SELF.replace("device = \"screen\"", "device = \"screen\"\nevery = \"5m\""))]);
+    let poll = |now| intake::poll(&Ctx { root: &t.root, state: &t.state, now, force: false }, None, &Screen("Mail")).unwrap();
+    let out = poll(1000);
+    assert_eq!(out.len(), 1, "win has no every: not on a poll");
+    assert_eq!(out[0].landed, 1);
+    assert_eq!(poll(1100)[0].landed, 0, "not due");
+    assert_eq!(poll(1300)[0].landed, 1);
+}
+
+#[test]
+fn focus_and_labels_keep_devices_with_one_person() {
+    let t = tree(&[("self", SELF), ("company-b", ACCEPTS)]);
+    assert!(intake::set_focus(&t.root, &t.state, Some(&CompartmentId::new("self").unwrap()), 1, 7200, "p").is_err());
+    assert!(intake::set_focus(&t.root, &t.state, Some(&CompartmentId::new("nobody").unwrap()), 1, 7200, "p").is_err());
+    let parse = |l: &str| cpt::label::Label::parse(&format!("compartment = \"x\"\n{l}"));
+    assert!(parse(&SELF.replace("personal = true", "")).unwrap_err().contains("personal compartment"));
+    assert!(parse(&SELF.replace("device = \"window\"", "device = \"camera\"")).is_err());
+    assert!(parse(&SELF.replace("[intake.win]\nkind = \"device\"\ndevice = \"window\"", "[intake.win]\nkind = \"device\"\ndevice = \"screen\"")).unwrap_err().contains("whole screen"));
+    assert!(parse("[intake.d]\nkind = \"drop\"\ndevice = \"screen\"\n").is_err());
+    // Two personal compartments: captures fail rather than pick one.
+    fs::write(t.root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\npersonal = true\n{ACCEPTS}")).unwrap();
+    let ctx = Ctx { root: &t.root, state: &t.state, now: 1, force: true };
+    let all = intake::companies(&t.root).unwrap();
+    assert_eq!(all.iter().filter(|c| c.label.personal).count(), 2);
+    let o = intake::poll(&ctx, Some(&CompartmentId::new("self").unwrap()), &Screen("Mail")).unwrap();
+    assert!(o.iter().all(|o| o.error.as_deref().is_some_and(|e| e.contains("one compartment collects"))), "{o:?}");
+}
+
+#[test]
+fn each_os_sees_its_screen_its_own_way() {
+    let mac = parse_front_window(Os::Darwin, "Google Chrome\tB社 — Inbox\t-20,25,1440,900\n").unwrap();
+    assert_eq!((mac.app.as_str(), mac.title.as_str(), mac.bounds), ("Google Chrome", "B社 — Inbox", Some((-20, 25, 1440, 900))));
+    assert!(parse_front_window(Os::Darwin, "Finder\t\t0,0,0,0").is_err());
+    assert!(parse_front_window(Os::Darwin, "").is_err());
+    let x = parse_front_window(Os::Linux, "firefox\ta\ttab\t41943047\n").unwrap();
+    assert_eq!((x.app.as_str(), x.title.as_str(), x.id.as_deref()), ("firefox", "a\ttab", Some("41943047")));
+    assert!(parse_front_window(Os::Linux, "x\ty\t1; rm -rf ~").is_err());
+    let out = Path::new("/tmp/c.png");
+    assert_eq!(capture_argv(Os::Darwin, &Shot::Window(mac), out).unwrap(), vec!["screencapture", "-x", "-t", "png", "-R-20,25,1440,900", "/tmp/c.png"]);
+    assert_eq!(capture_argv(Os::Linux, &Shot::Window(x), out).unwrap(), vec!["import", "-window", "41943047", "/tmp/c.png"]);
+    assert_eq!(capture_argv(Os::Linux, &Shot::Screen, out).unwrap(), vec!["import", "-window", "root", "/tmp/c.png"]);
+    assert!(capture_argv(Os::Win32, &Shot::Screen, out).unwrap()[4].contains("CopyFromScreen"));
+    assert!(capture_argv(Os::Win32, &Shot::Screen, Path::new("C:/it's.png")).is_err());
+    assert!(front_window_probe(Os::Win32).is_err() && front_window_probe(Os::Unknown).is_err());
+    assert_eq!(front_window_probe(Os::Darwin).unwrap()[0], "osascript");
+}
+
+#[test]
+fn the_commands_are_the_persons() {
+    let t = tree(&[("self", SELF), ("company-b", ACCEPTS)]);
+    let cpt = |args: &[&str], session: Option<&str>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(args).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        if let Some(s) = session {
+            c.env("CPT_SESSION", s);
+        }
+        c.output().unwrap()
+    };
+    assert!(!cpt(&["focus", "company-b"], Some("company-b")).status.success());
+    assert!(!cpt(&["device", "capture", "win"], Some("self")).status.success());
+    // Without a terminal, capturing is refused too (a person asks for it).
+    assert!(String::from_utf8_lossy(&cpt(&["device", "capture", "win"], None).stderr).contains("for a person"));
+    let o = cpt(&["focus", "company-b"], None);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&cpt(&["device", "status"], None).stdout).unwrap();
+    assert_eq!((v["personal"].clone(), v["focus"]["compartment"].clone()), (json!(["self"]), json!("company-b")));
+    assert!(v["sources"].as_array().unwrap().iter().any(|s| s["source"] == "screen-in" && s["armed"] == true));
+    let v: Value = serde_json::from_slice(&cpt(&["device", "list"], None).stdout).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 5);
+}
+
+const MIC: &str = r#"personal = true
+[intake.mic]
+kind = "device"
+device = "microphone"
+seconds = 5
+[intake.cam]
+kind = "device"
+device = "camera"
+input = "1"
+[lend]
+speaker = ["company-b"]
+"#;
+
+const MIC_IN: &str = r#"devices = ["speaker"]
+[intake.voice]
+kind = "routed"
+from = "self/mic"
+[intake.photo]
+kind = "routed"
+from = "self/cam"
+"#;
+
+#[test]
+fn a_recording_and_a_photo_go_where_the_person_focuses() {
+    let t = tree(&[("self", MIC), ("company-b", MIC_IN)]);
+    assert_eq!(t.capture("mic", 100, "-").landed, 1);
+    let got = t.pngs("self");
+    assert!(got.len() == 1 && got[0].starts_with("mic/mic-100-") && got[0].ends_with(".wav"), "{got:?}");
+    t.focus(Some("company-b"));
+    assert_eq!(t.capture("mic", 101, "-").routed.get("company-b"), Some(&1));
+    assert_eq!(t.capture("cam", 102, "-").routed.get("company-b"), Some(&1));
+    let mut got = t.pngs("company-b");
+    got.sort();
+    assert!(got.len() == 2 && got[0].starts_with("photo/cam-102-") && got[0].ends_with(".jpg") && got[1].starts_with("voice/mic-101-"), "{got:?}");
+    let side_path = t.root.join("company-b/inbox").join(got[1].replace(".wav", ".json"));
+    let side: Value = serde_json::from_slice(&fs::read(side_path).unwrap()).unwrap();
+    assert_eq!(side["seconds"], 5);
+    // Never on a poll: a person asks.
+    assert!(intake::poll(&Ctx { root: &t.root, state: &t.state, now: 9999, force: false }, None, &Screen("-")).unwrap().is_empty());
+    let parse = |l: &str| cpt::label::Label::parse(&format!("compartment = \"self\"\n{l}"));
+    assert!(parse(&MIC.replace("seconds = 5", "seconds = 5\nevery = \"5m\"")).unwrap_err().contains("only when a person asks"));
+    assert!(parse(&MIC.replace("seconds = 5", "seconds = 90")).is_err());
+    assert!(parse(&MIC.replace("input = \"1\"", "input = \"-f lavfi\"")).is_err());
+    assert!(parse(&MIC.replace("input = \"1\"", "seconds = 3")).unwrap_err().contains("for a microphone"));
+    assert!(parse(&format!("{MIC}[[intake.mic.route]]\nto = \"company-b\"\nfield = \"/at\"\nany = [\"1\"]\n")).unwrap_err().contains("focus"));
+}
+
+#[test]
+fn the_speaker_is_lent_by_the_person_and_taken_by_the_company_one_at_a_time() {
+    use cpt::device::{holder, lock, may_use, speak};
+    let t = tree(&[("self", MIC), ("company-b", MIC_IN), ("company-a", "devices = [\"speaker\"]\n[role.quiet]\ndevices = []\n"), ("company-c", "")]);
+    let id = |c: &str| CompartmentId::new(c).unwrap();
+    assert!(may_use(&t.root, &id("company-b"), None, "speaker").is_ok());
+    assert!(may_use(&t.root, &id("company-a"), None, "speaker").unwrap_err().contains("does not lend"));
+    assert!(may_use(&t.root, &id("company-c"), None, "speaker").unwrap_err().contains("does not take"));
+    assert!(may_use(&t.root, &id("self"), None, "speaker").is_err(), "self takes it too, by its devices");
+    // Refused uses are recorded too, with the text's length and hash, not the text.
+    assert!(speak(&t.root, &t.state, &id("company-a"), None, "the merger closes friday", "agent:r1").is_err());
+    let log = serde_json::to_string(&cpt::audit::read(&t.root, None, None).unwrap()).unwrap();
+    assert!(log.contains("\"device\":\"speaker\"") && !log.contains("merger"));
+    // One at a time: while B holds it, nobody else speaks.
+    let held = lock(&t.state, "speaker", &id("company-b")).unwrap();
+    assert_eq!(holder(&t.state, "speaker").as_deref(), Some("company-b"));
+    assert!(lock(&t.state, "speaker", &id("self")).unwrap_err().contains("in use (company-b)"));
+    drop(held);
+    assert_eq!(holder(&t.state, "speaker"), None);
+    let parse = |c: &str, l: &str| cpt::label::Label::parse(&format!("compartment = \"{c}\"\n{l}"));
+    assert!(parse("x", "[lend]\nspeaker = [\"company-b\"]\n").unwrap_err().contains("personal"));
+    assert!(parse("x", "devices = [\"camera\"]\n").is_err(), "inputs are collected, not lent");
+    assert!(parse("x", "devices = []\n[role.r]\ndevices = [\"speaker\"]\n").unwrap_err().contains("does not"));
+    let a = std::fs::read_to_string(t.root.join("company-a/.label.toml")).unwrap();
+    assert!(parse("company-a", a.trim_start_matches("compartment = \"company-a\"\n")).is_ok());
+    assert!(may_use(&t.root, &id("company-a"), Some("quiet"), "speaker").unwrap_err().contains("role"));
+}
+
+#[test]
+fn each_os_records_and_speaks_its_own_way() {
+    use cpt::platform::{record_argv, speak_argv};
+    let out = Path::new("/tmp/r.wav");
+    assert_eq!(record_argv(Os::Darwin, "microphone", None, 5, out).unwrap().join(" "), "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -i :0 -t 5 -y /tmp/r.wav");
+    assert_eq!(record_argv(Os::Darwin, "camera", Some("1"), 0, Path::new("/tmp/p.jpg")).unwrap().join(" "), "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -framerate 30 -i 1 -frames:v 1 -y /tmp/p.jpg");
+    assert!(record_argv(Os::Linux, "microphone", None, 600, out).unwrap().join(" ").contains("-f alsa -i default -t 60"));
+    assert!(record_argv(Os::Linux, "camera", None, 0, out).unwrap().join(" ").contains("-f v4l2 -i /dev/video0"));
+    assert!(record_argv(Os::Win32, "microphone", None, 5, out).is_err(), "Windows needs the device's name");
+    assert!(record_argv(Os::Win32, "camera", Some("USB Camera"), 0, out).unwrap().contains(&"video=USB Camera".to_owned()));
+    assert!(record_argv(Os::Darwin, "microphone", Some("-i x"), 5, out).is_err());
+    let f = Path::new("/tmp/t.txt");
+    assert_eq!(speak_argv(Os::Darwin, f).unwrap(), vec!["say", "-f", "/tmp/t.txt"]);
+    assert_eq!(speak_argv(Os::Linux, f).unwrap(), vec!["espeak-ng", "-f", "/tmp/t.txt"]);
+    assert!(speak_argv(Os::Win32, f).unwrap()[4].contains("SpeechSynthesizer"));
+    assert!(speak_argv(Os::Unknown, f).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_says_things_only_where_the_speaker_is_lent() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let t = tree(&[("self", MIC), ("company-b", MIC_IN), ("company-a", "")]);
+    let bin = t.root.parent().unwrap().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in ["say", "espeak-ng"] {
+        fs::write(bin.join(name), "#!/bin/sh\ncat \"$2\" > \"$(dirname \"$0\")/said\"\n").unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mcp = |c: &str, calls: &[Value]| -> Vec<Value> {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        cmd.arg("mcp").current_dir(t.root.join(c)).env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        cmd.env("CPT_SESSION", c).env("CPT_RUN", "r1").env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", t.state.join("cfg")).env_remove("CPT_ROLE");
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for m in calls {
+            writeln!(stdin, "{m}").unwrap();
+        }
+        drop(stdin);
+        let o = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    };
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let say = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "device_speak", "arguments": { "text": "Build finished" } } });
+    let names = |r: &Value| r["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let b = mcp("company-b", &[list.clone(), say.clone()]);
+    assert!(names(&b[0]).contains(&"device_speak".to_owned()));
+    assert_ne!(b[1]["result"]["isError"], true, "{}", b[1]);
+    assert_eq!(fs::read_to_string(bin.join("said")).unwrap(), "Build finished");
+    let a = mcp("company-a", &[list, say]);
+    assert!(!names(&a[0]).contains(&"device_speak".to_owned()));
+    assert_eq!(a[1]["result"]["isError"], true);
+}
+
+#[test]
+fn a_focus_ends_by_itself_and_alone_routes_only_what_a_person_captures() {
+    let periodic = SELF.replace("device = \"window\"", "device = \"window\"\nevery = \"5m\"");
+    let t = tree(&[("self", &periodic), ("company-b", ACCEPTS)]);
+    t.focus(Some("company-b"));
+    assert!(intake::focus(&t.state, &t.root, 100).is_some());
+    // A periodic capture with no rule for the window: the focus alone does not send it.
+    let out = intake::poll(&Ctx { root: &t.root, state: &t.state, now: 100, force: false }, None, &Screen("Mail")).unwrap();
+    let win = out.iter().find(|o| o.source == "win").unwrap();
+    assert!(win.landed == 1 && win.routed.is_empty(), "{win:?}");
+    assert!(t.pngs("company-b").is_empty());
+    // Asked by the person: it goes.
+    assert_eq!(t.capture("win", 101, "Mail").routed.get("company-b"), Some(&1));
+    // Two hours on, the focus is over: it stays with the person.
+    assert!(intake::focus(&t.state, &t.root, 7201).is_none());
+    assert!(t.capture("win", 7201, "Mail").routed.is_empty());
+    // No focus lasts past 12 hours.
+    assert!(intake::set_focus(&t.root, &t.state, Some(&CompartmentId::new("company-b").unwrap()), 1, 13 * 3600, "p").is_err());
+    // Two captures in one second are two items.
+    assert_eq!(t.capture("screen", 9000, "-").landed, 1);
+    assert_eq!(t.capture("win", 9000, "Other").landed, 1);
+    // A poll, even forced, never records the microphone or the camera.
+    let t = tree(&[("self", MIC)]);
+    assert!(intake::poll(&Ctx { root: &t.root, state: &t.state, now: 1, force: true }, None, &Screen("-")).unwrap().is_empty());
+}

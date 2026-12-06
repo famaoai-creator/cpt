@@ -1,0 +1,1135 @@
+//! Perception: `read` (documents and images to text), `listen` (audio or video to text),
+//! `speak` (text to audio). Kyberion's read / listen / watch / speak, kept to the part
+//! that matters here: **which engine may see the data**.
+//!
+//! The built-in engines are existing tools on this machine (pdftotext, textutil, Apple
+//! Vision, whisper.cpp, say): data stays here, so they need no permission. An engine the
+//! operator adds in `connections.toml` (`kind = "engine"`, see [`crate::connect`]) may send
+//! data elsewhere, so it is a connection: it is used only when the data's label, and the
+//! labels of every company the data was derived from, allow its name. The access itself
+//! is checked and logged like a file tool's.
+
+use crate::access::{judge, Access};
+use crate::hook::{self, Who};
+use crate::label::LABEL_FILE;
+use crate::origin::{self, Origin, Source};
+use crate::policy::{merge_traced, Merged};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use crate::runtime::{Registry, Used};
+use cpt_adapter::driver::{Driver, Host, Job, Plan, ToolView};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verb {
+    Read,
+    Listen,
+    Speak,
+    /// Kyberion's generate_image, generate_video, generate_music: a prompt (a text file)
+    /// in, a file out. No engine ships with cpt; the operator adds them in
+    /// `connections.toml` (`kind = "engine"`, `verb = "image"`).
+    Image,
+    Video,
+    Music,
+}
+
+impl Verb {
+    /// It writes a file (`-o`), rather than giving text.
+    pub fn writes(self) -> bool {
+        matches!(self, Verb::Speak | Verb::Image | Verb::Video | Verb::Music)
+    }
+
+    pub fn generates(self) -> bool {
+        matches!(self, Verb::Image | Verb::Video | Verb::Music)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Verb::Read => "read",
+            Verb::Listen => "listen",
+            Verb::Speak => "speak",
+            Verb::Image => "image",
+            Verb::Video => "video",
+            Verb::Music => "music",
+        }
+    }
+}
+
+/// How the engines of one action are used, when several could do it (Kyberion's seam
+/// selection: the one named, any one, one after another, all of them).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    /// The first usable engine (in the order given, else the operator's then the built-in
+    /// ones). Its failure is the answer.
+    #[default]
+    First,
+    /// The usable engines in order until one succeeds.
+    Chain,
+    /// Every usable engine; each result is kept (`<name>.<engine>.<ext>` for files).
+    All,
+}
+
+impl std::str::FromStr for Strategy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "first" | "any" => Ok(Strategy::First),
+            "chain" | "fallback" => Ok(Strategy::Chain),
+            "all" => Ok(Strategy::All),
+            _ => Err(format!("--try is first, chain or all; not {s:?}")),
+        }
+    }
+}
+
+/// Which engines, in what order, and how they are used.
+#[derive(Debug, Clone, Default)]
+pub struct Pick {
+    /// Engines by name, in this order (only these); empty: every engine of the verb.
+    pub engines: Vec<String>,
+    pub strategy: Strategy,
+}
+
+impl Pick {
+    /// `--engine a,b` and `--try <strategy>` as given.
+    pub fn parse(engines: Option<&str>, strategy: Option<&str>) -> Result<Self, String> {
+        let engines: Vec<String> = engines.map(|e| e.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+        let strategy = match strategy {
+            Some(t) => t.parse()?,
+            None => Strategy::First,
+        };
+        Ok(Pick { engines, strategy })
+    }
+}
+
+impl std::str::FromStr for Verb {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "read" => Ok(Verb::Read),
+            // A video is listened to: its sound track is transcribed.
+            "listen" | "watch" => Ok(Verb::Listen),
+            "speak" => Ok(Verb::Speak),
+            "image" | "generate_image" => Ok(Verb::Image),
+            "video" | "movie" | "generate_video" | "generate_movie" => Ok(Verb::Video),
+            "music" | "generate_music" => Ok(Verb::Music),
+            _ => Err(format!("unknown verb {s:?}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engine {
+    pub name: String,
+    pub verb: Verb,
+    pub exts: Vec<String>,
+    /// Program and arguments; `internal:<name>` runs code in cpt. Empty with a `driver`.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Programs that must be on PATH (default: the command's program, unless `tools` is given).
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// Tool runtimes it runs (`cpt tools`): found in their managed folders first, then on
+    /// PATH, and recorded with each use (which program, its hash).
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// Where it runs (`darwin`, `linux`, `win32`); none: everywhere.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// What says how to call its tools and read their output, instead of `command`:
+    /// `builtin:<name>`, or a WebAssembly module in cpt's config folder (with
+    /// `driver_sha256`). See [`cpt_adapter::driver`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver_sha256: Option<String>,
+    /// Values for the driver (a model file, a language), set by the operator.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+    /// Its programs reach the network (an engine that sends data to a service). Every
+    /// engine runs in a box; this one's box leaves the network open. Never a built-in's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
+    /// Ships with cpt and runs on this machine; otherwise a connection.
+    #[serde(skip)]
+    pub builtin: bool,
+}
+
+const AUDIO_VIDEO: &[&str] = &[
+    "wav", "aiff", "aif", "caf", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "m4v", "mkv", "webm",
+];
+
+fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) -> Engine {
+    Engine {
+        name: name.into(),
+        verb,
+        exts: exts.iter().map(|s| (*s).into()).collect(),
+        builtin: true,
+        command: command.iter().map(|s| (*s).into()).collect(),
+        needs: needs.iter().map(|s| (*s).into()).collect(),
+        tools: Vec::new(),
+        platforms: Vec::new(),
+        driver: None,
+        driver_sha256: None,
+        options: BTreeMap::new(),
+        network: false,
+    }
+}
+
+impl Engine {
+    fn tools(mut self, t: &[&str]) -> Self {
+        self.tools = t.iter().map(|s| (*s).into()).collect();
+        self
+    }
+    fn on(mut self, p: &[&str]) -> Self {
+        self.platforms = p.iter().map(|s| (*s).into()).collect();
+        self
+    }
+    pub fn runs_on(&self, os: crate::platform::Os) -> bool {
+        self.platforms.is_empty() || self.platforms.iter().any(|p| crate::platform::Os::parse(p) == os)
+    }
+
+    /// An operator's definition makes sense: a command or a driver, and a driver module
+    /// that lives in the config folder and is pinned.
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        match (&self.driver, self.command.is_empty()) {
+            (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
+            (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
+            _ => {}
+        }
+        if let Some(d) = &self.driver {
+            if let Some(b) = d.strip_prefix("builtin:") {
+                if cpt_adapter::driver::builtin::by_name(b).is_none() {
+                    return Err(format!("engine '{name}': no built-in driver {d:?}"));
+                }
+            } else {
+                let p = Path::new(d);
+                if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                    return Err(format!("engine '{name}': the driver lives in cpt's config folder (a relative path without ..)"));
+                }
+                match &self.driver_sha256 {
+                    Some(h) if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) => {}
+                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 hex digits)")),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "bmp"];
+
+/// The engines that ship with cpt. All of them run on this machine.
+pub fn builtin() -> Vec<Engine> {
+    use Verb::*;
+    vec![
+        e("text", Read, &["txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log"], &["internal:text"], &[]),
+        e("pdftotext", Read, &["pdf"], &["pdftotext", "-layout", "-enc", "UTF-8", "{in}", "-"], &[]).tools(&["poppler"]),
+        e(
+            "textutil",
+            Read,
+            &["doc", "docx", "rtf", "rtfd", "html", "htm", "odt", "webarchive"],
+            &["textutil", "-convert", "txt", "-stdout", "{in}"],
+            &[],
+        )
+        .on(&["darwin"]),
+        e("ooxml", Read, &["pptx", "xlsx"], &["internal:ooxml"], &[crate::platform::zip_list_argv(crate::platform::Os::host(), Path::new(""))[0].as_str()]),
+        e("apple-vision", Read, IMAGES, &["{helper:ocr}", "{in}"], &["swiftc"]).on(&["darwin"]),
+        e("tesseract", Read, IMAGES, &["tesseract", "{in}", "stdout", "-l", "jpn+eng"], &[]).tools(&["tesseract"]),
+        Engine {
+            driver: Some("builtin:whisper.cpp".into()),
+            command: Vec::new(),
+            // The model file: CPT_WHISPER_MODEL (cpt run passes it to the MCP server).
+            options: std::env::var("CPT_WHISPER_MODEL").ok().map(|m| BTreeMap::from([("model".to_owned(), m)])).unwrap_or_default(),
+            ..e("whisper.cpp", Listen, AUDIO_VIDEO, &[], &[])
+        }
+        .tools(&["ffmpeg", "whisper_cpp"]),
+        e("say", Speak, &["txt", "md"], &["say", "-f", "{in}", "-o", "{out}"], &[]).on(&["darwin"]),
+        e("espeak-ng", Speak, &["txt", "md"], &["espeak-ng", "-f", "{in}", "-w", "{out}"], &[]).tools(&["espeak_ng"]),
+    ]
+}
+
+/// The operator's engines first, then the built-in ones.
+pub fn engines(config_dir: Option<&Path>) -> Result<Vec<Engine>, String> {
+    let mut out = match config_dir {
+        Some(dir) => crate::connect::Connections::load(dir)?.engines(),
+        None => Vec::new(),
+    };
+    out.extend(builtin());
+    Ok(out)
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Whether `e` can run here: its platform, its tools (through `tools`, when given), the
+/// programs it needs on PATH. `Err` says why not.
+pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
+    let os = crate::platform::Os::host();
+    if !e.runs_on(os) {
+        return Err(format!("runs on {}, not {}", e.platforms.join(", "), os.name()));
+    }
+    if !e.tools.is_empty() {
+        if let Some(reg) = tools {
+            reg.ready(&e.tools)?;
+        }
+    }
+    let needs: Vec<&str> = if !e.needs.is_empty() {
+        e.needs.iter().map(String::as_str).collect()
+    } else if e.tools.is_empty() || tools.is_none() {
+        e.command.first().map(String::as_str).into_iter().filter(|p| !p.starts_with("internal:")).collect()
+    } else {
+        Vec::new()
+    };
+    match needs.iter().find(|p| !on_path(p)) {
+        Some(p) => Err(format!("'{p}' is not installed")),
+        None => Ok(()),
+    }
+}
+
+/// The first installed engine for `verb` and `ext` that `rule` lets the data go to.
+pub fn choose<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged) -> Result<&'a Engine, String> {
+    choose_with(all, verb, ext, rule, None)
+}
+
+/// [`choose`], with tools found through the managed runtimes.
+pub fn choose_with<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, tools: Option<&Registry>) -> Result<&'a Engine, String> {
+    Ok(candidates(all, verb, ext, rule, tools, &[])?.usable[0])
+}
+
+/// The engines that may do one action, in order, and those that may not, with why.
+pub struct Candidates<'a> {
+    /// Never empty.
+    pub usable: Vec<&'a Engine>,
+    pub excluded: Vec<Failed>,
+}
+
+/// An engine left out or failed, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Failed {
+    pub engine: String,
+    pub why: String,
+}
+
+/// The engines for `verb` and `ext` that are installed and that `rule` lets the data go
+/// to: those `named`, in that order, or else all of them (the operator's first).
+pub fn candidates<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, tools: Option<&Registry>, named: &[String]) -> Result<Candidates<'a>, String> {
+    let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
+    let fits: Vec<&Engine> = if named.is_empty() {
+        all.iter().filter(fits_verb).collect()
+    } else {
+        let mut v = Vec::new();
+        for n in named {
+            let e = all.iter().filter(fits_verb).find(|e| &e.name == n).ok_or_else(|| {
+                let can: Vec<&str> = all.iter().filter(fits_verb).map(|e| e.name.as_str()).collect();
+                format!("no engine '{n}' can {} .{ext} files (those that can: {})", verb.name(), if can.is_empty() { "none".into() } else { can.join(", ") })
+            })?;
+            if !v.iter().any(|x: &&Engine| x.name == e.name) {
+                v.push(e);
+            }
+        }
+        v
+    };
+    if fits.is_empty() {
+        return Err(if verb.generates() {
+            format!(
+                "no engine makes {} from .{ext} files: the operator adds one in connections.toml (kind = \"engine\", verb = \"{}\", exts = [\"txt\"], command = [..., \"{{in}}\", \"{{out}}\"])",
+                match verb {
+                    Verb::Image => "an image",
+                    Verb::Video => "a video",
+                    _ => "music",
+                },
+                verb.name()
+            )
+        } else {
+            format!("no engine can {verb:?} .{ext} files").to_lowercase()
+        });
+    }
+    let permitted = |e: &Engine| e.builtin || rule.allows(&e.name);
+    let (mut ok, mut excluded) = (Vec::new(), Vec::new());
+    for e in fits {
+        if !permitted(e) {
+            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
+        } else if let Err(why) = usable(e, tools) {
+            excluded.push(Failed { engine: e.name.clone(), why });
+        } else {
+            ok.push(e);
+        }
+    }
+    if ok.is_empty() {
+        let names: Vec<String> = excluded.iter().map(|f| format!("{} ({})", f.engine, f.why)).collect();
+        return Err(format!("no usable engine for .{ext}: {}", names.join(", ")));
+    }
+    Ok(Candidates { usable: ok, excluded })
+}
+
+/// What one action did: each engine's result, those that failed, those left out.
+#[derive(Debug, Clone, Serialize)]
+pub struct Acted {
+    pub verb: Verb,
+    pub strategy: Strategy,
+    pub input: PathBuf,
+    pub compartment: Option<crate::CompartmentId>,
+    pub derived_from: Origin,
+    pub results: Vec<Perceived>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<Failed>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<Failed>,
+}
+
+/// Where engine `name`'s file goes when every engine writes one: beside `out`.
+pub fn beside(out: &Path, name: &str) -> PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "out".into());
+    let name = match out.extension() {
+        Some(x) => format!("{stem}.{safe}.{}", x.to_string_lossy()),
+        None => format!("{stem}.{safe}"),
+    };
+    out.with_file_name(name)
+}
+
+/// What one perception call did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Perceived {
+    pub engine: String,
+    /// The engine ships with cpt and ran on this machine.
+    pub builtin: bool,
+    /// Text for read and listen; the audio file for speak.
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out: Option<PathBuf>,
+    /// The tool runtimes that ran: which program, its hash.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Used>,
+}
+
+/// Where helper scripts and temporary files go.
+pub struct Env<'a> {
+    pub config_dir: Option<&'a Path>,
+    pub state_dir: &'a Path,
+}
+
+/// Check, log, choose an engine, and run it. `out` is required for verbs that write.
+pub fn perceive(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who, env: &Env) -> Result<Perceived, String> {
+    let mut a = act(verb, input, out, cwd, who, env, &Pick::default())?;
+    Ok(a.results.remove(0))
+}
+
+/// One action (read, listen, speak, image, video, music) with the engines `pick` says:
+/// the input's read is checked and logged once; each file written is checked, tagged
+/// and logged before any engine runs; each engine is recorded before it runs.
+pub fn act(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who, env: &Env, pick: &Pick) -> Result<Acted, String> {
+    act_with(verb, input, out, cwd, who, env, ActPolicy { pick, local_only: false })
+}
+
+/// A read restricted to built-in engines and the caller's managed tree.
+pub fn read_local(input: &Path, cwd: &Path, who: &Who, env: &Env, pick: &Pick) -> Result<Acted, String> {
+    act_with(Verb::Read, input, None, cwd, who, env, ActPolicy { pick, local_only: true })
+}
+
+/// Extract text into a new work artifact, preserving source custody in the CPT audit.
+pub fn read_local_into(input: &Path, output: &Path, cwd: &Path, who: &Who, env: &Env, pick: &Pick, by: &str) -> Result<serde_json::Value, String> {
+    use crate::locate::{locate, Location};
+    use serde_json::json;
+    use std::path::Component;
+
+    if !crate::platform::supports_work_file_publish() {
+        return Err("creating a new extraction artifact is unavailable on this platform".into());
+    }
+    if pick.strategy == Strategy::All {
+        return Err("artifact extraction needs a single selected result".into());
+    }
+    let Location::Compartment { label, label_dir, root } = locate(cwd, cwd)?.location else {
+        return Err("artifact extraction requires a compartment".into());
+    };
+    let nominal = cwd.join(output);
+    let check_target = || -> Result<PathBuf, String> {
+        let (target, decision) = judge(who.session, Access::Write, output, cwd)?;
+        let work = label_dir.join(crate::life::WORK);
+        if nominal.components().any(|part| part == Component::ParentDir)
+            || target.path != nominal
+            || target.location.root() != Some(root.as_path())
+            || target.location.compartment() != Some(&label.compartment)
+            || !target.path.starts_with(&work) || target.path == work
+            || target.path.symlink_metadata().is_ok()
+            || !target.path.parent().is_some_and(Path::is_dir)
+        {
+            return Err("choose a new file under the compartment's work/ directory".into());
+        }
+        if !decision.allowed {
+            return Err(decision.reason);
+        }
+        Ok(target.path)
+    };
+    let target = check_target()?;
+    let read = read_local(input, cwd, who, env, pick)?;
+    let result = read.results.first().ok_or("extraction produced no result")?;
+    let bytes = result.text.as_bytes();
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("extracted artifact exceeds 16 MiB".into());
+    }
+    if check_target()? != target {
+        return Err("artifact destination changed during extraction".into());
+    }
+    let hash = crate::audit::sha256_hex(bytes);
+    crate::audit::append(&root, &json!({
+        "tool": "cpt read --into", "access": "write", "allowed": true, "event": "document-extraction",
+        "path": target, "compartment": label.compartment, "content_sha256": hash,
+        "derived_from": read.derived_from, "input": read.input, "engine": result.engine, "by": by,
+    }))?;
+    crate::platform::publish_new_work_file(&root, &target, bytes).map_err(|err| err.to_string())?;
+    Ok(json!({
+        "artifact": { "path": target, "sha256": hash, "bytes": bytes.len(), "compartment": label.compartment },
+        "source": { "path": read.input, "compartment": read.compartment, "derived_from": read.derived_from },
+        "engine": result.engine, "lines": result.text.lines().count(), "words": result.text.split_whitespace().count(),
+    }))
+}
+
+struct ActPolicy<'a> {
+    pick: &'a Pick,
+    local_only: bool,
+}
+
+fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who, env: &Env, policy: ActPolicy<'_>) -> Result<Acted, String> {
+    let ActPolicy { pick, local_only } = policy;
+    let tool = format!("cpt {}", verb.name());
+    let (target, d) = judge(who.session, Access::Read, input, cwd)?;
+    if local_only {
+        use crate::locate::{locate, Location};
+        let Location::Compartment { label, root, .. } = locate(cwd, cwd)?.location else {
+            return Err("local document reading requires a compartment".into());
+        };
+        if who.session != Some(&label.compartment) || label.status != crate::label::Status::Active
+            || target.location.root() != Some(root.as_path())
+        {
+            return Err("local document reading requires an active scope in the same managed tree".into());
+        }
+    }
+    hook::record(&tool, who, Access::Read, &target, &d, cwd)?;
+    if !d.allowed {
+        return Err(d.reason);
+    }
+    // cpt's MCP server runs outside the agent's sandbox: for a session it reads only what the
+    // managed trees hold (whose rules are above), never other places on the machine (other
+    // companies' agent memory, credentials).
+    if who.session.is_some() && matches!(target.location, crate::locate::Location::Unmanaged) {
+        let d = crate::access::Decision::deny(format!(
+            "{} is outside the managed tree; a compartment's session perceives only files in the tree (put a copy in your work/ folder)",
+            target.path.display()
+        ));
+        hook::record(&tool, who, Access::Read, &target, &d, cwd)?;
+        return Err(d.reason);
+    }
+    if target.path.file_name().and_then(|n| n.to_str()) == Some(LABEL_FILE) || !target.path.is_file() {
+        return Err(format!("{} is not a file to {tool}", target.path.display()));
+    }
+    let merged = merge_traced(std::slice::from_ref(&target))?;
+    let ext = target.path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    let all = if local_only { builtin() } else { engines(env.config_dir)? };
+    let registry = Registry::load(env.config_dir, env.state_dir)?;
+    let c = candidates(&all, verb, &ext, &merged, Some(&registry), &pick.engines)?;
+    let chosen: Vec<&Engine> = match pick.strategy {
+        Strategy::First => vec![c.usable[0]],
+        Strategy::Chain | Strategy::All => c.usable.clone(),
+    };
+
+    // What it writes is a write by this session, tagged like any other: every file is
+    // checked before an engine runs (nothing is spent on a file that may not be written).
+    let outs: Vec<Option<PathBuf>> = match (verb.writes(), out) {
+        (true, None) => return Err(format!("{} needs an output file (-o)", verb.name())),
+        (false, _) => vec![None; chosen.len()],
+        (true, Some(o)) => {
+            let paths: Vec<PathBuf> = match pick.strategy {
+                Strategy::All if chosen.len() > 1 => chosen.iter().map(|e| beside(o, &e.name)).collect(),
+                _ => vec![o.to_path_buf()],
+            };
+            let mut ok = Vec::new();
+            for p in &paths {
+                let (ot, mut od) = judge(who.session, Access::Write, p, cwd)?;
+                if od.allowed {
+                    let mut tags: Origin = d.origin.clone();
+                    if let (Some(a), Some(owner)) = (&d.agreement, target.location.compartment()) {
+                        tags.insert(Source { agreement: a.clone(), owner: owner.clone() });
+                    }
+                    if let (Some(key), Some(root)) = (who.run.or(who.claude_session), ot.location.root()) {
+                        tags.extend(origin::of_session(root, key)?);
+                    }
+                    od.origin = tags;
+                }
+                hook::record(&tool, who, Access::Write, &ot, &od, cwd)?;
+                if !od.allowed {
+                    return Err(od.reason);
+                }
+                ok.push(Some(ot.path));
+            }
+            if ok.len() == 1 {
+                vec![ok[0].clone(); chosen.len()]
+            } else {
+                ok
+            }
+        }
+    };
+
+    let (mut results, mut failed) = (Vec::new(), Vec::new());
+    for (engine, o) in chosen.iter().zip(&outs) {
+        match run_one(engine, &tool, &target, o.as_deref(), who, env, &registry) {
+            Ok(p) => {
+                results.push(p);
+                if pick.strategy != Strategy::All {
+                    break;
+                }
+            }
+            Err(e) if pick.strategy == Strategy::First => return Err(e),
+            Err(e) => failed.push(Failed { engine: engine.name.clone(), why: e }),
+        }
+    }
+    if results.is_empty() {
+        let names: Vec<String> = failed.iter().map(|f| format!("{}: {}", f.engine, f.why)).collect();
+        return Err(format!("every engine failed: {}", names.join("; ")));
+    }
+    let mut derived_from = d.origin;
+    let compartment = target.location.compartment().cloned();
+    if let (Some(agreement), Some(owner)) = (d.agreement, &compartment) {
+        derived_from.insert(Source { agreement, owner: owner.clone() });
+    }
+    Ok(Acted {
+        verb, strategy: pick.strategy, input: target.path, compartment, derived_from,
+        results, failed, excluded: c.excluded,
+    })
+}
+
+/// Run one engine on the input, recorded before it runs.
+fn run_one(engine: &Engine, tool: &str, target: &crate::locate::Resolved, out: Option<&Path>, who: &Who, env: &Env, registry: &Registry) -> Result<Perceived, String> {
+    let used = registry.ready(&engine.tools)?;
+    let prepared = match &engine.driver {
+        Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
+        None => None,
+    };
+    let root = target.location.root().map(Path::to_path_buf);
+    let program = if prepared.is_some() { None } else { program_of(engine, registry) };
+    // Which programs saw the data: recorded before they run. An engine of the operator's
+    // (it may send the data elsewhere) always is.
+    if let Some(root) = target.location.root() {
+        if !used.is_empty() || prepared.is_some() || !engine.builtin {
+            crate::audit::append(
+                root,
+                &serde_json::json!({ "tool": tool, "access": "engine", "event": "engine", "engine": engine.name, "builtin": engine.builtin,
+                    "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "tools": used,
+                    "program": program, "program_sha256": program.as_deref().and_then(|p| crate::runtime::sha256_file(p).ok()),
+                    "driver": prepared.as_ref().map(|p| &p.driver_id), "steps": prepared.as_ref().map(|p| &p.ran),
+                    "box": if engine.command.first().is_some_and(|c| c.starts_with("internal:")) { "in cpt" } else { "native" },
+                    "network": engine.network }),
+            )?;
+        }
+    }
+    let text = match prepared {
+        Some(p) => execute(p, registry, engine, root.as_deref(), env)?,
+        None => run_engine(engine, &target.path, out, env, registry, root.as_deref())?,
+    };
+    let text = match out {
+        Some(o) => format!("wrote {}", o.display()),
+        None => text,
+    };
+    Ok(Perceived { engine: engine.name.clone(), builtin: engine.builtin, text, out: out.map(Path::to_path_buf), tools: used })
+}
+
+const OCR_SWIFT: &str = r#"import Foundation
+import Vision
+import ImageIO
+import CoreGraphics
+// Flatten onto white at 2x: transparent backgrounds and small text defeat recognition.
+let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
+guard let src = CGImageSourceCreateWithURL(url, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+    FileHandle.standardError.write("cannot open image\n".data(using: .utf8)!); exit(1)
+}
+let w = img.width * 2, h = img.height * 2
+let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+ctx.interpolationQuality = .high
+ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+let req = VNRecognizeTextRequest()
+req.recognitionLevel = .accurate
+req.recognitionLanguages = ["ja-JP", "en-US"]
+req.usesLanguageCorrection = true
+do { try VNImageRequestHandler(cgImage: ctx.makeImage()!).perform([req]) } catch {
+    FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1)
+}
+for o in req.results ?? [] { if let t = o.topCandidates(1).first { print(t.string) } }
+"#;
+
+/// A driver, built in or a module of the operator's.
+fn load_driver(engine: &Engine, config_dir: Option<&Path>) -> Result<(Box<dyn Driver>, String), String> {
+    let d = engine.driver.as_deref().ok_or("no driver")?;
+    if let Some(name) = d.strip_prefix("builtin:") {
+        let drv = cpt_adapter::driver::builtin::by_name(name).ok_or_else(|| format!("no built-in driver {d:?}"))?;
+        return Ok((drv, d.to_owned()));
+    }
+    engine.check()?;
+    let dir = config_dir.ok_or("a driver module is read from cpt's config folder, which is not set")?;
+    let sha = engine.driver_sha256.as_deref().unwrap_or_default();
+    let m = crate::adapter::wasm::WasmDriver::load(&dir.join(d), sha)?;
+    let id = format!("{d} sha256:{}", m.sha256());
+    Ok((Box::new(m), id))
+}
+
+/// A driver's plan, checked, with what it will run.
+pub struct Prepared {
+    driver: Box<dyn Driver>,
+    pub driver_id: String,
+    job: Job,
+    plan: Plan,
+    programs: Vec<PathBuf>,
+    pub ran: Vec<serde_json::Value>,
+    scratch: PathBuf,
+    /// The file the programs write in the scratch folder, and where it goes afterwards.
+    deliver: Option<(PathBuf, PathBuf)>,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.scratch);
+    }
+}
+
+/// Ask the engine's driver for its plan, and check it: each step runs a program of a tool
+/// the engine declares, found as cpt finds that tool; every path it names is the input,
+/// the output, its scratch folder, a tool's managed folder or one of the engine's options.
+pub fn prepare(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry) -> Result<Prepared, String> {
+    let (driver, driver_id) = load_driver(engine, env.config_dir)?;
+    prepare_with(driver, driver_id, engine, input, out, env, reg)
+}
+
+/// [`prepare`] with a driver already in hand.
+pub fn prepare_with(
+    driver: Box<dyn Driver>,
+    driver_id: String,
+    engine: &Engine,
+    input: &Path,
+    out: Option<&Path>,
+    env: &Env,
+    reg: &Registry,
+) -> Result<Prepared, String> {
+    let described = driver.describe();
+    let verb = format!("{:?}", engine.verb).to_lowercase();
+    if !described.verbs.contains(&verb) {
+        return Err(format!("engine '{}': its driver does not {verb}", engine.name));
+    }
+    if let Some(t) = described.tools.iter().find(|t| !engine.tools.contains(t)) {
+        return Err(format!("engine '{}': its driver calls tool '{t}', which the engine does not declare in tools", engine.name));
+    }
+    let scratch = new_scratch(env)?;
+    // The programs write only in the scratch folder: the output is moved out afterwards.
+    let deliver = out.map(|o| (scratch.join(format!("out.{}", o.extension().and_then(|x| x.to_str()).unwrap_or("out"))), o.to_path_buf()));
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let mut tools = BTreeMap::new();
+    for id in &engine.tools {
+        let r = reg.get(id)?;
+        tools.insert(id.clone(), ToolView { stage: reg.status(r).stage, env: s(&reg.env_dir(r)), python: reg.python(r).map(|p| s(&p)) });
+    }
+    let job = Job {
+        verb,
+        input: s(input),
+        out: deliver.as_ref().map(|(o, _)| s(o)),
+        scratch: s(&scratch),
+        host: Host {
+            os: reg.facts.os.name().into(),
+            arch: reg.arch.clone(),
+            sep: std::path::MAIN_SEPARATOR.to_string(),
+            lossless_audio: reg.facts.lossless_audio.into(),
+        },
+        tools,
+        options: engine.options.clone(),
+    };
+    let mut p = Prepared { driver, driver_id, plan: Plan::default(), job, programs: Vec::new(), ran: Vec::new(), scratch, deliver };
+    p.plan = p.driver.plan(&p.job).map_err(|e| format!("engine '{}': {e}", engine.name))?;
+    if p.plan.steps.is_empty() {
+        return Err(format!("engine '{}': its driver planned nothing", engine.name));
+    }
+    let mut roots: Vec<PathBuf> = vec![input.to_path_buf(), p.scratch.clone()];
+    roots.extend(p.job.tools.values().map(|t| PathBuf::from(&t.env)));
+    roots.extend(engine.options.values().map(PathBuf::from).filter(|p| p.is_absolute()));
+    let check_text = |what: &str, text: &str| -> Result<(), String> {
+        for piece in text.split(['=', ',']) {
+            let path = Path::new(piece);
+            if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                return Err(format!("engine '{}': {what} {text:?} climbs out with '..'", engine.name));
+            }
+            if path.is_absolute() && !roots.iter().any(|r| path.starts_with(r)) {
+                return Err(format!(
+                    "engine '{}': {what} {text:?} names a place outside the input, the output, the scratch folder and the tools' folders",
+                    engine.name
+                ));
+            }
+        }
+        Ok(())
+    };
+    for step in &p.plan.steps {
+        if !engine.tools.contains(&step.tool) {
+            return Err(format!("engine '{}': a step runs tool '{}', which the engine does not declare", engine.name, step.tool));
+        }
+        if step.program.is_empty() || step.program.contains(['/', '\\']) || step.program.starts_with('.') {
+            return Err(format!("engine '{}': a step names program {:?}; a driver names a program, cpt finds it", engine.name, step.program));
+        }
+        let program = reg.tool_program(reg.get(&step.tool)?, &step.program).ok_or_else(|| {
+            format!("engine '{}': '{}' is no program of tool '{}' (not in its managed folder, nor its own program)", engine.name, step.program, step.tool)
+        })?;
+        for a in &step.args {
+            check_text("an argument", a)?;
+        }
+        for (k, v) in &step.env {
+            let up = k.to_ascii_uppercase();
+            let moved = crate::platform::job_env_moved(reg.facts.os).iter().any(|(m, _)| m.eq_ignore_ascii_case(&up));
+            if moved || up == "PATH" || up.starts_with("LD_") || up.starts_with("DYLD_") || up.starts_with("CPT_") || up == "PYTHONPATH" || up.starts_with("XDG_") {
+                return Err(format!("engine '{}': a step may not set {k}", engine.name));
+            }
+            check_text("an environment value", v)?;
+        }
+        p.ran.push(serde_json::json!({ "tool": step.tool, "program": program, "sha256": crate::runtime::sha256_file(&program).ok() }));
+        p.programs.push(program);
+    }
+    if p.plan.result != cpt_adapter::driver::STDOUT && !Path::new(&p.plan.result).starts_with(&p.scratch) {
+        return Err(format!("engine '{}': the result must be stdout or a file in the scratch folder", engine.name));
+    }
+    Ok(p)
+}
+
+/// Run a prepared plan, step by step, each program in a box, and read its result through
+/// the driver.
+fn execute(p: Prepared, reg: &Registry, engine: &Engine, root: Option<&Path>, env: &Env) -> Result<String, String> {
+    let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
+    let c = job_box(engine, &p.job.input, &p.scratch, &p.programs, root, env, reg);
+    let vars = crate::platform::job_env(reg.facts.os, &p.scratch, path.as_deref()).map_err(|e| e.to_string())?;
+    let mut last = Vec::new();
+    for (step, program) in p.plan.steps.iter().zip(&p.programs) {
+        let mut inner = vec![program.to_string_lossy().into_owned()];
+        inner.extend(step.args.iter().cloned());
+        let mut c = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
+        c.env_clear().envs(vars.iter().map(|(k, v)| (k, v))).envs(&step.env).current_dir(&p.scratch);
+        let o = crate::runtime::output_within(c, std::time::Duration::from_secs(1800))?;
+        if !o.status.success() {
+            return Err(format!("{} ({}) failed ({}): {}", step.program, step.tool, o.status, stderr_tail(&o.stderr)));
+        }
+        last = o.stdout;
+    }
+    if let Some((from, to)) = &p.deliver {
+        deliver(from, to)?;
+    }
+    let raw = if p.plan.result == cpt_adapter::driver::STDOUT {
+        String::from_utf8_lossy(&last).into_owned()
+    } else {
+        let f = Path::new(&p.plan.result);
+        let size = std::fs::metadata(f).map_err(|e| format!("{}: {e}", f.display()))?.len();
+        if size > 64 << 20 {
+            return Err(format!("{} is larger than 64 MiB", f.display()));
+        }
+        std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?
+    };
+    p.driver.read(&p.job, &raw)
+}
+
+fn stderr_tail(err: &[u8]) -> String {
+    let err = String::from_utf8_lossy(err);
+    let tail: String = err.chars().rev().take(500).collect::<Vec<_>>().into_iter().rev().collect();
+    tail.trim().to_owned()
+}
+
+/// A program of cpt's own (Swift source in cpt), compiled once into cpt's state and run
+/// as a program in the job's box: compiling needs the person's caches, running does not.
+/// Named by the source's hash, so a new cpt compiles its own.
+fn helper(env: &Env, name: &str, source: &str) -> Result<PathBuf, String> {
+    let dir = env.state_dir.join("helpers");
+    let bin = dir.join(format!("{name}-{}", &crate::audit::sha256_hex(source.as_bytes())[..16]));
+    if bin.is_file() {
+        return Ok(bin);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = dir.join(format!(".{name}-{}", std::process::id()));
+    let src = tmp.with_extension("swift");
+    std::fs::write(&src, source).map_err(|e| e.to_string())?;
+    let o = Command::new("swiftc").args(["-O", "-o"]).arg(&tmp).arg(&src).output().map_err(|e| format!("cannot run swiftc: {e}"));
+    let _ = std::fs::remove_file(&src);
+    let o = o?;
+    if !o.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot compile cpt's {name} helper: {}", stderr_tail(&o.stderr)));
+    }
+    std::fs::rename(&tmp, &bin).map_err(|e| e.to_string())?;
+    Ok(bin)
+}
+
+/// A folder of cpt's for one job, removed when dropped.
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn new_scratch(env: &Env) -> Result<PathBuf, String> {
+    let work = env.state_dir.join("engines");
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let d = work.join(format!(
+        "job-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    ));
+    std::fs::create_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))
+}
+
+/// Move what the programs wrote in the scratch folder to where it was asked for (the
+/// person's folder may be on another disk: copied, then the copy is what stays).
+fn deliver(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.is_file() {
+        return Err(format!("the engine wrote nothing ({} is missing)", from.display()));
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// How this process's box probe tries the network: `cpt __netprobe`, when this is cpt.
+fn net_client() -> Option<Vec<String>> {
+    let exe = std::env::current_exe().ok()?;
+    (exe.file_stem()? == "cpt").then(|| vec![exe.display().to_string(), "__netprobe".into()])
+}
+
+/// The box of one job. Closed: every place people keep data on this OS, the home folder,
+/// the tree, cpt's configuration and state. Reopened for reading: the input, the engine's
+/// tools' managed folders, the installations of the programs it runs (and of their python),
+/// and the files the operator named in its options (a model). Writable: the scratch
+/// folder only. No network unless the engine says so.
+pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf], root: Option<&Path>, env: &Env, reg: &Registry) -> crate::platform::Confine {
+    let real = |p: &Path| p.canonicalize().ok();
+    let home = reg.facts.home_vars.iter().find_map(std::env::var_os).map(PathBuf::from);
+    let mut hide: Vec<PathBuf> = crate::platform::data_roots(reg.facts.os).iter().filter_map(|d| real(Path::new(d))).collect();
+    hide.extend([home.clone(), root.map(Path::to_path_buf), env.config_dir.map(Path::to_path_buf), Some(env.state_dir.to_path_buf())].into_iter().flatten().filter_map(|p| real(&p)));
+    hide.sort();
+    hide.dedup();
+    // A folder is too wide to reopen if it holds a closed place (or is one).
+    let too_wide = |d: &Path| hide.iter().any(|h| h.starts_with(d));
+    let install = |prog: &Path| -> Option<PathBuf> {
+        let p = real(prog)?;
+        let wide = [p.parent().and_then(Path::parent), p.parent()].into_iter().flatten().find(|d| !too_wide(d)).map(Path::to_path_buf);
+        Some(wide.unwrap_or(p))
+    };
+    let mut read: Vec<PathBuf> = real(Path::new(input)).into_iter().collect();
+    for r in engine.tools.iter().filter_map(|t| reg.records.get(t)) {
+        read.extend(real(&reg.env_dir(r)));
+        read.extend(reg.python(r).and_then(|py| install(&py)));
+    }
+    read.extend(programs.iter().filter_map(|p| install(p)));
+    read.extend(engine.options.values().map(Path::new).filter(|p| p.is_absolute()).filter_map(real));
+    read.sort();
+    read.dedup();
+    crate::platform::Confine { hide, read, write: vec![scratch.to_path_buf()], private: Vec::new(), network: engine.network, workdir: Some(scratch.to_path_buf()) }
+}
+
+/// The program an engine runs: from its tools' managed folders first, then PATH. The
+/// programs it runs in turn are found the same way (their folders lead PATH).
+fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
+    let first = engine.command.first().filter(|c| !c.starts_with("internal:") && !c.starts_with('{'))?;
+    engine
+        .tools
+        .iter()
+        .filter_map(|t| reg.records.get(t))
+        .find_map(|r| reg.find(r, first).filter(|p| p.starts_with(&reg.root)))
+        .or_else(|| reg.facts.find(first))
+}
+
+fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry, root: Option<&Path>) -> Result<String, String> {
+    match engine.command.first().map(String::as_str) {
+        Some("internal:text") => {
+            return std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", input.display()))
+        }
+        Some("internal:ooxml") => return ooxml(input),
+        _ => {}
+    }
+    let scratch = Scratch(new_scratch(env)?);
+    let tmp = scratch.0.join("tmp-file");
+    // The programs write only in the scratch folder: the output is moved out afterwards.
+    let made = out.map(|o| scratch.0.join(format!("out.{}", o.extension().and_then(|x| x.to_str()).unwrap_or("out"))));
+    let mut argv = Vec::new();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    for a in &engine.command {
+        let v = match a.as_str() {
+            "{python}" => {
+                let py = engine
+                    .tools
+                    .iter()
+                    .filter_map(|t| reg.records.get(t))
+                    .find_map(|r| reg.python(r))
+                    .ok_or_else(|| format!("{}: none of its tools has a Python environment", engine.name))?;
+                extra.push(py.clone());
+                py.to_string_lossy().into_owned()
+            }
+            "{helper:ocr}" => helper(env, "ocr", OCR_SWIFT)?.to_string_lossy().into_owned(),
+            _ => a
+                .replace("{in}", &input.to_string_lossy())
+                .replace("{out}", &made.as_ref().map(|o| o.to_string_lossy().into_owned()).unwrap_or_default())
+                .replace("{tmp}", &tmp.to_string_lossy()),
+        };
+        argv.push(v);
+    }
+    let program = match engine.command.first().map(String::as_str) {
+        Some(h) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
+        _ => program_of(engine, reg).or_else(|| reg.facts.find(&argv[0])).ok_or_else(|| format!("cannot find {}", argv[0]))?,
+    };
+    extra.push(program.clone());
+    let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
+    let c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, root, env, reg);
+    let mut inner = vec![program.to_string_lossy().into_owned()];
+    inner.extend(argv[1..].iter().cloned());
+    let mut cmd = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
+    let vars = crate::platform::job_env(reg.facts.os, &scratch.0, path.as_deref()).map_err(|e| e.to_string())?;
+    cmd.env_clear().envs(vars.iter().map(|(k, v)| (k, v))).current_dir(&scratch.0);
+    let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(1800))?;
+    if !o.status.success() {
+        return Err(format!("{} failed ({}): {}", engine.name, o.status, stderr_tail(&o.stderr)));
+    }
+    if let (Some(from), Some(to)) = (&made, out) {
+        deliver(from, to)?;
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Text of a .pptx (slide by slide) or .xlsx (sheet by sheet, tab-separated).
+fn ooxml(path: &Path) -> Result<String, String> {
+    let os = crate::platform::Os::host();
+    let list = || -> Result<String, String> {
+        let argv = crate::platform::zip_list_argv(os, path);
+        let o = Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+        if !o.status.success() {
+            return Err(format!("{} is not a readable Office file", path.display()));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let entry = |name: &str| -> Result<String, String> {
+        let argv = crate::platform::zip_entry_argv(os, path, name);
+        let o = Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let numbered = |prefix: &str| -> Result<Vec<String>, String> {
+        let mut v: Vec<(u32, String)> = list()?
+            .lines()
+            .filter_map(|l| {
+                let n = l.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()?;
+                Some((n, l.to_owned()))
+            })
+            .collect();
+        v.sort();
+        Ok(v.into_iter().map(|(_, l)| l).collect())
+    };
+    let mut out = String::new();
+    let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "pptx" {
+        for (i, slide) in numbered("ppt/slides/slide")?.iter().enumerate() {
+            out.push_str(&format!("## slide {}\n", i + 1));
+            for para in entry(slide)?.split("</a:p>") {
+                let line: String = elements(para, "a:t").concat();
+                if !line.trim().is_empty() {
+                    out.push_str(line.trim());
+                    out.push('\n');
+                }
+            }
+        }
+    } else {
+        let shared: Vec<String> = entry("xl/sharedStrings.xml")?
+            .split("</si>")
+            .map(|si| elements(si, "t").concat())
+            .collect();
+        for (i, sheet) in numbered("xl/worksheets/sheet")?.iter().enumerate() {
+            out.push_str(&format!("## sheet {}\n", i + 1));
+            for row in entry(sheet)?.split("</row>") {
+                let mut cells = Vec::new();
+                for c in row.split("<c ").skip(1) {
+                    let head = &c[..c.find('>').unwrap_or(c.len())];
+                    let v = elements(c, "v").concat();
+                    let text = if head.contains("t=\"s\"") {
+                        v.parse::<usize>().ok().and_then(|n| shared.get(n).cloned()).unwrap_or_default()
+                    } else if head.contains("t=\"inlineStr\"") {
+                        elements(c, "t").concat()
+                    } else {
+                        v
+                    };
+                    cells.push(text);
+                }
+                if cells.iter().any(|c| !c.is_empty()) {
+                    out.push_str(&cells.join("\t"));
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The unescaped text of every `<tag ...>text</tag>` in `xml`.
+fn elements(xml: &str, tag: &str) -> Vec<String> {
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i + open.len()..];
+        // `<a:t>` or `<t xml:space=...>`, but not `<tc>` or `<a:tab/>`.
+        if !after.starts_with('>') && !after.starts_with(' ') {
+            rest = after;
+            continue;
+        }
+        let Some(gt) = after.find('>') else { break };
+        if after[..gt].ends_with('/') {
+            rest = &after[gt..];
+            continue;
+        }
+        let body = &after[gt + 1..];
+        let Some(end) = body.find(&close) else { break };
+        out.push(unescape(&body[..end]));
+        rest = &body[end..];
+    }
+    out
+}
+
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let Some(semi) = tail.find(';') else {
+            out.push_str(tail);
+            return out;
+        };
+        let ent = &tail[1..semi];
+        let ch = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => {
+                out.push(c);
+                rest = &tail[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}

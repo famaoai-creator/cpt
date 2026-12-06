@@ -1,0 +1,9 @@
+[package]
+name = "cpt-client"
+version = "0.1.0"
+edition = "2021"
+description = "For programs built on cpt: call cpt by its versioned JSON (cpt.*/1), keep state (cpt.store/1), ask the person (cpt.dialog/1), read settings. No dependency on cpt's internals."
+license = "MIT"
+
+[dependencies]
+serde_json = "1"

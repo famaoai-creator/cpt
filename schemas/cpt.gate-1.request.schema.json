@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.gate/1#request",
+  "title": "What cpt asks the operator's gate",
+  "type": "object",
+  "required": [
+    "schema",
+    "point",
+    "compartment"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.gate/1"
+    },
+    "point": {
+      "enum": [
+        "launch",
+        "tool"
+      ]
+    },
+    "run": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "managed_root": {
+      "type": "string",
+      "description": "Canonical path of the tree whose gate is consulted."
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "llm": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agent": {
+      "type": "string"
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "effort": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "role": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "task_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the task for a fresh, single-task ask without declared carry."
+    },
+    "peer_of": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tool": {
+      "type": "string"
+    },
+    "reach": {
+      "type": "object",
+      "description": "Where the call reaches: files (access, path), a connection, the shell, or nothing outside. Never contents."
+    }
+  }
+}

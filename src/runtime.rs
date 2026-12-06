@@ -1,0 +1,896 @@
+//! Managed tool runtimes: Kyberion's tool-runtime registry, kept to what cpt needs.
+//!
+//! A tool (ffmpeg, whisper.cpp, an mlx-whisper Python environment) is described by a
+//! record in Kyberion's format (`tool-runtimes/<id>.json`): which platforms it runs on,
+//! how to probe it, how to install it per platform, and where its managed environment
+//! lives. cpt ships some records and reads the operator's from `<config>/tool-runtimes/`
+//! (same `tool_id`: the operator's wins), so a record written for Kyberion works here as is.
+//!
+//! What differs between operating systems is read from [`crate::platform::Facts`] and
+//! from the record (`platforms`, `install_backend_platform_overrides`, the `{os}-{arch}`
+//! artifacts of a `managed_binary`): the code that uses a tool asks for it by id and gets
+//! the program for this machine.
+//!
+//! The lifecycle is Kyberion's, with its approvals made concrete:
+//! * **trial**: the tool is found on PATH; nothing was installed.
+//! * **installed**: `cpt tools install` (a person, at a terminal) put it in the managed
+//!   environment under cpt's state folder (sessions cannot write there).
+//! * **pinned**: `cpt tools pin` (a person) recorded the program's hash (and, for a Python
+//!   environment, the installed packages); a pinned tool that has changed is not used.
+//!
+//! Engines name the tools they need ([`crate::perceive::Engine::tools`]); every use records
+//! which program (and hash) ran on the data.
+
+use crate::platform::{host_arch, Facts, Os};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// The records cpt ships (Kyberion's, plus whisper.cpp for cpt's own listen engine).
+const BUNDLED: &[&str] = &[
+    include_str!("../tool-runtimes/ffmpeg.json"),
+    include_str!("../tool-runtimes/poppler.json"),
+    include_str!("../tool-runtimes/tesseract.json"),
+    include_str!("../tool-runtimes/espeak_ng.json"),
+    include_str!("../tool-runtimes/mlx_whisper.json"),
+    include_str!("../tool-runtimes/faster_whisper.json"),
+    include_str!("../tool-runtimes/whisper_cpp.json"),
+    include_str!("../tool-runtimes/apple_container.json"),
+];
+
+pub const DIR: &str = "tool-runtimes";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backend {
+    pub kind: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedBinary {
+    pub version: String,
+    pub relative_path: String,
+    /// tar.gz or zip (Kyberion's); `pkg` (cpt's): a signed macOS installer package, kept in
+    /// the managed folder and installed by the system installer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
+    /// For `pkg` (cpt's): text the package's first signing certificate must contain (the
+    /// signer's team ID, say); the package must also be notarized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+    /// Keyed `{os}-{arch}`: `darwin-arm64`, `linux-x64`, `win32-x64`.
+    pub artifacts: BTreeMap<String, Artifact>,
+}
+
+/// One tool, in Kyberion's record format.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub tool_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub toolsets: Vec<String>,
+    /// python, node or system.
+    pub ecosystem: String,
+    /// active, shadow or disabled.
+    pub status: String,
+    /// `any`, `darwin`, `linux`, `win32`.
+    pub platforms: Vec<String>,
+    pub supported_modes: Vec<String>,
+    pub trial_backend: Backend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_backend: Option<Backend>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub install_backend_platform_overrides: BTreeMap<String, Backend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_backend: Option<Backend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthcheck_backend: Option<Backend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_tool_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_env_subpath: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_binary: Option<ManagedBinary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// cpt's: run before installing, if they can (stop a service an upgrade replaces).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_install: Vec<Backend>,
+    /// cpt's: run after installing, at the person's terminal (start a service).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_install: Vec<Backend>,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    tools: Vec<Record>,
+}
+
+impl Record {
+    pub fn runs_on(&self, os: Os) -> bool {
+        self.platforms.iter().any(|p| p == "any" || Os::parse(p) == os && os != Os::Unknown)
+    }
+
+    pub fn disabled(&self) -> bool {
+        self.status == "disabled"
+    }
+
+    /// How this platform installs it: its override, the `any` override, or the default.
+    pub fn install_backend_for(&self, os: Os) -> Option<&Backend> {
+        self.install_backend_platform_overrides
+            .get(os.name())
+            .or_else(|| self.install_backend_platform_overrides.get("any"))
+            .or(self.install_backend.as_ref())
+    }
+
+    /// The managed binary for this OS and processor, if the record has one.
+    pub fn artifact_for(&self, os: Os, arch: &str) -> Option<(&ManagedBinary, &Artifact)> {
+        let mb = self.managed_binary.as_ref()?;
+        mb.artifacts.get(&format!("{}-{arch}", os.name())).map(|a| (mb, a))
+    }
+
+    /// The probe that reads, never writes: the healthcheck if declared, else the trial.
+    pub fn probe(&self) -> &Backend {
+        self.healthcheck_backend.as_ref().or(self.installed_backend.as_ref()).unwrap_or(&self.trial_backend)
+    }
+
+    /// The program this tool is about: the probe's program, unless that is python or uv.
+    pub fn program(&self) -> &str {
+        let p = self.probe();
+        p.command.as_str()
+    }
+
+    /// Whether a probe's answer is of the version the record pins (any version when it pins
+    /// none): an older copy on the machine is no reason to skip installing.
+    pub fn is_this_version(&self, probe_answer: &str) -> bool {
+        self.managed_binary.as_ref().is_none_or(|m| {
+            probe_answer.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',').any(|w| w.trim_start_matches('v') == m.version)
+        })
+    }
+
+    fn subpath(&self) -> String {
+        self.managed_env_subpath.clone().unwrap_or_else(|| format!("{DIR}/{}", self.tool_id))
+    }
+}
+
+/// A relative path that stays where it is put: no root, no `..`.
+fn inside(rel: &str) -> Result<&Path, String> {
+    let p = Path::new(rel);
+    if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(format!("{rel:?} must be a relative path without '..'"));
+    }
+    Ok(p)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
+    let env: Envelope = serde_json::from_str(text).map_err(|e| format!("{from}: {e}"))?;
+    for r in &env.tools {
+        if !valid_id(&r.tool_id) {
+            return Err(format!("{from}: tool_id {:?}: use letters, digits, '_' and '-'", r.tool_id));
+        }
+        inside(&r.subpath()).map_err(|e| format!("{from}: managed_env_subpath {e}"))?;
+        if let Some(mb) = &r.managed_binary {
+            inside(&mb.relative_path).map_err(|e| format!("{from}: relative_path {e}"))?;
+            match (mb.archive.as_deref(), mb.signer.as_deref()) {
+                (None | Some("tar.gz" | "zip"), _) => {}
+                (Some("pkg"), Some(s)) if !s.trim().is_empty() => {}
+                (Some("pkg"), _) => return Err(format!("{from}: a pkg installs as the administrator, so it names its signer")),
+                (Some(other), _) => return Err(format!("{from}: archive {other:?}: use tar.gz, zip or pkg")),
+            }
+            for (k, a) in &mb.artifacts {
+                if !a.url.starts_with("https://") {
+                    return Err(format!("{from}: artifact {k} must be fetched over https"));
+                }
+                if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit()) || a.sha256.bytes().all(|b| b == b'0') {
+                    return Err(format!("{from}: artifact {k} has no real sha256 pin"));
+                }
+                if let Some(rp) = &a.relative_path {
+                    inside(rp).map_err(|e| format!("{from}: artifact {k} relative_path {e}"))?;
+                }
+            }
+        }
+    }
+    Ok(env.tools)
+}
+
+/// What a tool's state file says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub tool_id: String,
+    /// installed or pinned.
+    pub status: String,
+    pub installed_at: i64,
+    /// managed_binary, managed_python, uv_tool, external_installer, existing_runtime.
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<i64>,
+    /// The program pinned, and its sha256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// For a Python environment: a hash of the installed packages and their versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packages_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// The tools of this machine: records, the managed root, the platform.
+pub struct Registry {
+    pub records: BTreeMap<String, Record>,
+    /// `<state>/runtime`, as Kyberion's `active/shared/runtime`: managed environments (`tool-runtimes/<id>`) and their state files.
+    pub root: PathBuf,
+    pub facts: Facts,
+    pub arch: String,
+}
+
+/// Where a tool stands on this machine.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub tool_id: String,
+    pub display_name: String,
+    pub toolsets: Vec<String>,
+    pub ecosystem: String,
+    /// unsupported, disabled, missing, trial, installed, pinned, changed.
+    pub stage: String,
+    /// The program that would run, if found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    pub managed_env: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One tool as an engine uses it: what ran, for the audit log.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Used {
+    pub tool_id: String,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+pub fn sha256_file(p: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+impl Registry {
+    /// The bundled records, then the operator's (`<config>/tool-runtimes/*.json`).
+    pub fn load(config_dir: Option<&Path>, state_dir: &Path) -> Result<Registry, String> {
+        Self::load_for(config_dir, state_dir, Facts::host(), host_arch())
+    }
+
+    pub fn load_for(config_dir: Option<&Path>, state_dir: &Path, facts: Facts, arch: &str) -> Result<Registry, String> {
+        let mut records = BTreeMap::new();
+        for (i, text) in BUNDLED.iter().enumerate() {
+            for r in parse(text, &format!("bundled record {i}"))? {
+                records.insert(r.tool_id.clone(), r);
+            }
+        }
+        if let Some(dir) = config_dir.map(|d| d.join(DIR)).filter(|d| d.is_dir()) {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|e| format!("{}: {e}", dir.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .filter(|p| p.file_name().is_some_and(|n| n != "index.json"))
+                .collect();
+            files.sort();
+            for f in files {
+                let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+                for r in parse(&text, &f.display().to_string())? {
+                    records.insert(r.tool_id.clone(), r);
+                }
+            }
+        }
+        Ok(Registry { records, root: state_dir.join("runtime"), facts, arch: arch.to_owned() })
+    }
+
+    pub fn get(&self, id: &str) -> Result<&Record, String> {
+        self.records.get(id).ok_or_else(|| {
+            format!("no tool runtime '{id}' (cpt tools lists them; add a record to <config>/{DIR}/{id}.json)")
+        })
+    }
+
+    pub fn env_dir(&self, r: &Record) -> PathBuf {
+        // `parse` checked the subpath has no root and no `..`.
+        self.root.join(r.subpath())
+    }
+
+    fn state_path(&self, r: &Record) -> PathBuf {
+        self.env_dir(r).join("state.json")
+    }
+
+    pub fn state(&self, r: &Record) -> Option<State> {
+        let text = std::fs::read_to_string(self.state_path(r)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn write_state(&self, r: &Record, s: &State) -> Result<(), String> {
+        let p = self.state_path(r);
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+    }
+
+    /// The folders a tool's programs are in, managed ones first: the managed binary's
+    /// folder, the virtual environment's `bin`/`Scripts`, the uv tool `bin`.
+    pub fn bin_dirs(&self, r: &Record) -> Vec<PathBuf> {
+        let env = self.env_dir(r);
+        let mut out = Vec::new();
+        if let Some(p) = self.managed_binary_path(r) {
+            if let Some(d) = p.parent() {
+                out.push(d.to_path_buf());
+            }
+        }
+        out.push(self.facts.venv_bin(&env));
+        if !out.contains(&env.join("bin")) {
+            out.push(env.join("bin"));
+        }
+        out.retain(|d| d.is_dir());
+        out
+    }
+
+    pub fn managed_binary_path(&self, r: &Record) -> Option<PathBuf> {
+        let (mb, a) = r.artifact_for(self.facts.os, &self.arch)?;
+        let rel = a.relative_path.as_deref().unwrap_or(&mb.relative_path);
+        Some(self.env_dir(r).join(rel))
+    }
+
+    /// The managed environment's python, if there is one.
+    pub fn python(&self, r: &Record) -> Option<PathBuf> {
+        self.facts.venv_pythons(&self.env_dir(r)).into_iter().find(|p| p.is_file())
+    }
+
+    /// Program `name` for tool `r`: in its managed folders first, then on PATH.
+    pub fn find(&self, r: &Record, name: &str) -> Option<PathBuf> {
+        if matches!(name, "python" | "python3") {
+            if let Some(p) = self.python(r) {
+                return Some(p);
+            }
+        }
+        let exe = self.facts.exe(name);
+        for d in self.bin_dirs(r) {
+            let c = d.join(&exe);
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+        if let Some(p) = self.managed_binary_path(r).filter(|p| p.is_file()) {
+            if p.file_stem().and_then(|s| s.to_str()) == Some(name) {
+                return Some(p);
+            }
+        }
+        self.facts.find(name)
+    }
+
+    /// Program `name` as a program *of tool `r`*, for a step a driver planned: in the tool's
+    /// managed folders, or on PATH only if it is the tool's own program (its probe's). A
+    /// name that is merely somewhere on PATH (`sh`) is no program of the tool.
+    pub fn tool_program(&self, r: &Record, name: &str) -> Option<PathBuf> {
+        if matches!(name, "python" | "python3") {
+            return self.python(r);
+        }
+        let exe = self.facts.exe(name);
+        if let Some(p) = self.bin_dirs(r).into_iter().map(|d| d.join(&exe)).find(|p| p.is_file()) {
+            return Some(p);
+        }
+        if let Some(p) = self.managed_binary_path(r).filter(|p| p.is_file() && p.file_stem().and_then(|s| s.to_str()) == Some(name)) {
+            return Some(p);
+        }
+        (name == r.program()).then(|| self.facts.find(name)).flatten()
+    }
+
+    /// A hash of a Python environment's packages: the names of its `.dist-info` folders,
+    /// which carry each package's version.
+    pub fn packages_digest(&self, r: &Record) -> Option<String> {
+        let env = self.env_dir(r);
+        let mut names = Vec::new();
+        for lib in ["lib", "Lib"] {
+            let Ok(rd) = std::fs::read_dir(env.join(lib)) else { continue };
+            for py in rd.flatten() {
+                // lib/python3.11/site-packages (POSIX) or Lib/site-packages (Windows).
+                let site = if py.file_name() == "site-packages" { py.path() } else { py.path().join("site-packages") };
+                if let Ok(rd) = std::fs::read_dir(site) {
+                    names.extend(
+                        rd.flatten()
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .filter(|n| n.ends_with(".dist-info")),
+                    );
+                }
+            }
+        }
+        if names.is_empty() {
+            return None;
+        }
+        names.sort();
+        Some(crate::audit::sha256_hex(names.join("\n").as_bytes()))
+    }
+
+    /// Where `r` stands, without running anything.
+    pub fn status(&self, r: &Record) -> Status {
+        let mut s = Status {
+            tool_id: r.tool_id.clone(),
+            display_name: r.display_name.clone(),
+            toolsets: r.toolsets.clone(),
+            ecosystem: r.ecosystem.clone(),
+            stage: String::new(),
+            path: None,
+            managed_env: self.env_dir(r),
+            reason: None,
+        };
+        if r.disabled() {
+            s.stage = "disabled".into();
+            s.reason = Some("disabled in its record".into());
+            return s;
+        }
+        if !r.runs_on(self.facts.os) {
+            s.stage = "unsupported".into();
+            s.reason = Some(format!("runs on {}, not {}", r.platforms.join(", "), self.facts.os.name()));
+            return s;
+        }
+        let state = self.state(r);
+        // A Python tool runs only in its own environment: the system python may lack the
+        // package, or have another version of it.
+        if r.ecosystem == "python" && self.python(r).is_none() {
+            s.stage = "missing".into();
+            s.reason = Some(format!("no managed Python environment; a person runs cpt tools install {}", r.tool_id));
+            return s;
+        }
+        s.path = self.find(r, r.program());
+        match (&state, &s.path) {
+            (_, None) => {
+                s.stage = "missing".into();
+                s.reason = Some(format!("'{}' is not installed; cpt tools plan {} says how", r.program(), r.tool_id));
+            }
+            (Some(st), Some(p)) if st.status == "pinned" => match self.pin_differs(r, st, p) {
+                Some(why) => {
+                    s.stage = "changed".into();
+                    s.reason = Some(format!("{why} since it was pinned; a person runs cpt tools pin {} again if the change is wanted", r.tool_id));
+                }
+                None => s.stage = "pinned".into(),
+            },
+            (Some(_), Some(_)) => s.stage = "installed".into(),
+            (None, Some(_)) => s.stage = "trial".into(),
+        }
+        s
+    }
+
+    fn pin_differs(&self, r: &Record, st: &State, p: &Path) -> Option<String> {
+        let p = &p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if st.program.as_deref() != Some(p) {
+            return Some(format!("the program is now {} (pinned: {})", p.display(), st.program.as_deref().map(|x| x.display().to_string()).unwrap_or_default()));
+        }
+        if st.sha256.as_deref() != sha256_file(p).ok().as_deref() {
+            return Some(format!("{} has changed", p.display()));
+        }
+        if st.packages_sha256.is_some() && st.packages_sha256 != self.packages_digest(r) {
+            return Some("its Python packages have changed".into());
+        }
+        None
+    }
+
+    /// The tools an engine needs, ready to run, or why not.
+    pub fn ready(&self, ids: &[String]) -> Result<Vec<Used>, String> {
+        ids.iter()
+            .map(|id| {
+                let r = self.get(id)?;
+                let s = self.status(r);
+                match s.stage.as_str() {
+                    "trial" | "installed" | "pinned" => {
+                        let sha256 = s.path.as_deref().and_then(|p| sha256_file(p).ok());
+                        Ok(Used { tool_id: s.tool_id, stage: s.stage, path: s.path, sha256 })
+                    }
+                    _ => Err(format!("tool '{id}' is {}: {}", s.stage, s.reason.unwrap_or_default())),
+                }
+            })
+            .collect()
+    }
+
+    /// PATH for a program that uses `ids`: their managed folders, then the PATH given.
+    pub fn path_for(&self, ids: &[String], path: Option<&std::ffi::OsStr>) -> Option<std::ffi::OsString> {
+        let mut dirs: Vec<PathBuf> = ids.iter().filter_map(|i| self.records.get(i)).flat_map(|r| self.bin_dirs(r)).collect();
+        if dirs.is_empty() {
+            return path.map(|p| p.to_os_string());
+        }
+        dirs.extend(path.map(std::env::split_paths).into_iter().flatten());
+        std::env::join_paths(dirs).ok()
+    }
+
+    /// Run `r`'s read-only probe (with its program resolved for this machine).
+    pub fn check(&self, r: &Record) -> Result<String, String> {
+        let s = self.status(r);
+        if !matches!(s.stage.as_str(), "trial" | "installed" | "pinned") {
+            return Err(format!("{} is {}: {}", r.tool_id, s.stage, s.reason.unwrap_or_default()));
+        }
+        self.run_probe(r)
+    }
+
+    fn run_probe(&self, r: &Record) -> Result<String, String> {
+        let b = r.probe();
+        let program = self.find(r, &b.command).ok_or_else(|| format!("'{}' is not found", b.command))?;
+        let mut c = Command::new(&program);
+        c.args(&b.args);
+        if let Some(p) = self.path_for(std::slice::from_ref(&r.tool_id), std::env::var_os("PATH").as_deref()) {
+            c.env("PATH", p);
+        }
+        let o = output_within(c, Duration::from_secs(20))?;
+        let text = String::from_utf8_lossy(if o.stdout.is_empty() { &o.stderr } else { &o.stdout }).into_owned();
+        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
+        if !o.status.success() {
+            return Err(format!("{} {} failed ({}): {first}", program.display(), b.args.join(" "), o.status));
+        }
+        Ok(first)
+    }
+
+    /// What `cpt tools install` would do on this machine, as argv lists, without doing it.
+    pub fn plan(&self, r: &Record) -> Result<Plan, String> {
+        let s = self.status(r);
+        if matches!(s.stage.as_str(), "disabled" | "unsupported") {
+            return Err(format!("{} is {}: {}", r.tool_id, s.stage, s.reason.unwrap_or_default()));
+        }
+        if !r.supported_modes.iter().any(|m| m == "approved_install" || m == "installed") {
+            return Err(format!("{}'s record does not allow installing it", r.tool_id));
+        }
+        let env = self.env_dir(r);
+        if let Some((mb, a)) = r.artifact_for(self.facts.os, &self.arch) {
+            let target = self.managed_binary_path(r).ok_or("no target")?;
+            if mb.archive.as_deref() == Some("pkg") {
+                let mut steps: Vec<Vec<String>> = r.before_install.iter().map(argv).collect();
+                steps.push(vec!["download".into(), a.url.clone(), format!("sha256={}", a.sha256)]);
+                steps.push(vec!["check-signature".into(), target.display().to_string(), format!("signer contains {:?}, notarized", mb.signer.as_deref().unwrap_or_default())]);
+                steps.push(crate::platform::package_install_argv(self.facts.os, &target).ok_or("this OS installs no pkg")?);
+                steps.extend(r.after_install.iter().map(argv));
+                return Ok(Plan {
+                    origin: "signed_package".into(),
+                    steps,
+                    target: Some(target),
+                    env: BTreeMap::new(),
+                    note: Some(format!("{} {} (asks for the administrator password)", r.display_name, mb.version)),
+                });
+            }
+            return Ok(Plan {
+                origin: "managed_binary".into(),
+                steps: vec![vec!["download".into(), a.url.clone(), format!("sha256={}", a.sha256)]],
+                target: self.managed_binary_path(r),
+                env: BTreeMap::new(),
+                note: Some(format!("{} {} for {}-{}", r.display_name, mb.version, self.facts.os.name(), self.arch)),
+            });
+        }
+        let b = r.install_backend_for(self.facts.os).ok_or_else(|| {
+            format!("{}'s record says nothing about installing it on {}", r.tool_id, self.facts.os.name())
+        })?;
+        let mut cmd = vec![b.command.clone()];
+        cmd.extend(b.args.iter().cloned());
+        let mut env_vars = BTreeMap::new();
+        let cache = self.root.join("cache");
+        if b.command == "uv" && b.args.first().map(String::as_str) == Some("pip") && b.args.get(1).map(String::as_str) == Some("install") {
+            let py = self.facts.venv_pythons(&env)[0].clone();
+            let version = std::env::var("CPT_MANAGED_PYTHON_VERSION").unwrap_or_else(|_| "3.11".into());
+            env_vars.insert("UV_CACHE_DIR".into(), cache.join("uv").display().to_string());
+            let mut install = vec!["uv".into(), "pip".into(), "install".into(), "--python".into(), py.display().to_string()];
+            install.extend(b.args[2..].iter().cloned());
+            let mut steps = Vec::new();
+            if self.python(r).is_none() {
+                steps.push(vec!["uv".into(), "venv".into(), "--python".into(), version, env.display().to_string()]);
+            }
+            steps.push(install);
+            return Ok(Plan { origin: "managed_python".into(), steps, target: Some(py), env: env_vars, note: b.description.clone() });
+        }
+        if b.command == "uv" && b.args.first().map(String::as_str) == Some("tool") {
+            env_vars.insert("UV_TOOL_DIR".into(), env.join("tools").display().to_string());
+            env_vars.insert("UV_TOOL_BIN_DIR".into(), env.join("bin").display().to_string());
+            env_vars.insert("UV_CACHE_DIR".into(), cache.join("uv").display().to_string());
+            return Ok(Plan { origin: "uv_tool".into(), steps: vec![cmd], target: Some(env.join("bin")), env: env_vars, note: b.description.clone() });
+        }
+        // brew, winget, apt...: the tool lands on the host; the managed folder keeps the record.
+        Ok(Plan { origin: "external_installer".into(), steps: vec![cmd], target: None, env: env_vars, note: b.description.clone() })
+    }
+
+    /// Install `r` as its plan says (a person runs this), then record it.
+    pub fn install(&self, r: &Record) -> Result<State, String> {
+        let before = self.status(r);
+        let present = matches!(before.stage.as_str(), "trial" | "installed" | "pinned") && self.check(r).is_ok_and(|out| r.is_this_version(&out));
+        let (origin, command) = if present {
+            ("existing_runtime".to_owned(), Vec::new())
+        } else {
+            let plan = self.plan(r)?;
+            std::fs::create_dir_all(self.env_dir(r)).map_err(|e| e.to_string())?;
+            if plan.origin == "signed_package" {
+                self.install_package(r)?;
+            } else if plan.origin == "managed_binary" {
+                self.fetch_binary(r)?;
+            } else {
+                for step in &plan.steps {
+                    let program = self.facts.find(&step[0]).ok_or_else(|| format!("'{}' is not installed on this machine; install it first", step[0]))?;
+                    let mut c = Command::new(program);
+                    c.args(&step[1..]).envs(&plan.env);
+                    let o = output_within(c, Duration::from_secs(1800))?;
+                    if !o.status.success() {
+                        let err = String::from_utf8_lossy(&o.stderr);
+                        return Err(format!("{} failed ({}): {}", step.join(" "), o.status, tail(&err, 600)));
+                    }
+                }
+            }
+            self.check(r).map_err(|e| format!("installed, but the probe still fails: {e}"))?;
+            (plan.origin, plan.steps.into_iter().flatten().collect())
+        };
+        let st = State {
+            tool_id: r.tool_id.clone(),
+            status: "installed".into(),
+            installed_at: crate::clock::now_unix(),
+            origin,
+            command,
+            pinned_at: None,
+            program: None,
+            sha256: None,
+            packages_sha256: None,
+            version: r.managed_binary.as_ref().map(|m| m.version.clone()),
+        };
+        self.write_state(r, &st)?;
+        Ok(st)
+    }
+
+    /// A signed package: stop what it replaces, fetch it (sha256), check its signer and
+    /// notarization, install it with the system installer at the person's terminal, then
+    /// what follows (a service start).
+    fn install_package(&self, r: &Record) -> Result<(), String> {
+        let (mb, _) = r.artifact_for(self.facts.os, &self.arch).ok_or("no package for this machine")?;
+        for b in &r.before_install {
+            // Best effort: nothing to stop on a first install.
+            if let Some(p) = self.facts.find(&b.command) {
+                let mut c = Command::new(p);
+                c.args(&b.args);
+                let _ = output_within(c, Duration::from_secs(120));
+            }
+        }
+        self.fetch_binary(r)?;
+        let pkg = self.managed_binary_path(r).ok_or("no package path")?;
+        let argv = crate::platform::package_signature_argv(self.facts.os, &pkg).ok_or("this OS checks no package signature")?;
+        let o = Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+        let text = String::from_utf8_lossy(&o.stdout);
+        crate::platform::package_signed_by(&text, mb.signer.as_deref().unwrap_or_default())
+            .map_err(|e| format!("{}: {e}; nothing was installed", pkg.display()))?;
+        let argv = crate::platform::package_install_argv(self.facts.os, &pkg).ok_or("this OS installs no pkg")?;
+        eprintln!("cpt: {} (the system asks for the administrator password)", argv.join(" "));
+        let st = Command::new(&argv[0]).args(&argv[1..]).status().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+        if !st.success() {
+            return Err(format!("{} failed ({st})", argv.join(" ")));
+        }
+        for b in &r.after_install {
+            let p = self.facts.find(&b.command).ok_or_else(|| format!("'{}' is not found after installing", b.command))?;
+            eprintln!("cpt: {} {}", b.command, b.args.join(" "));
+            let st = Command::new(p).args(&b.args).status().map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err(format!("{} {} failed ({st})", b.command, b.args.join(" ")));
+            }
+        }
+        Ok(())
+    }
+
+    fn fetch_binary(&self, r: &Record) -> Result<(), String> {
+        let (mb, a) = r.artifact_for(self.facts.os, &self.arch).ok_or("no artifact for this machine")?;
+        let target = self.managed_binary_path(r).ok_or("no target")?;
+        let dir = target.parent().ok_or("no target folder")?.to_path_buf();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut body = ureq::get(&a.url).call().map_err(|e| format!("{}: {e}", a.url))?.into_body();
+        let data = body.with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{}: {e}", a.url))?;
+        let digest = crate::audit::sha256_hex(&data);
+        if !digest.eq_ignore_ascii_case(&a.sha256) {
+            return Err(format!("{} has sha256 {digest}, but the record pins {}; nothing was installed", a.url, a.sha256));
+        }
+        let staging = dir.join(format!(".download.{}", std::process::id()));
+        std::fs::write(&staging, &data).map_err(|e| e.to_string())?;
+        let result = match mb.archive.as_deref() {
+            None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
+            Some(kind) => extract(kind, &staging, &dir),
+        };
+        let _ = std::fs::remove_file(&staging);
+        result?;
+        if mb.archive.as_deref() != Some("pkg") {
+            crate::platform::make_executable(&target).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Record the program's hash (and the packages of a Python environment): from now on a
+    /// changed one is not used.
+    pub fn pin(&self, r: &Record) -> Result<State, String> {
+        // A changed pinned tool may be pinned again: that is how a person accepts the change.
+        let s = self.status(r);
+        if !matches!(s.stage.as_str(), "trial" | "installed" | "pinned" | "changed") {
+            return Err(format!("{} is {}: {}", r.tool_id, s.stage, s.reason.unwrap_or_default()));
+        }
+        self.run_probe(r)?;
+        let program = self.find(r, r.program()).ok_or("the program is not found")?;
+        let program = program.canonicalize().unwrap_or(program);
+        let now = crate::clock::now_unix();
+        let mut st = self.state(r).unwrap_or(State {
+            tool_id: r.tool_id.clone(),
+            status: "installed".into(),
+            installed_at: now,
+            origin: "existing_runtime".into(),
+            command: Vec::new(),
+            pinned_at: None,
+            program: None,
+            sha256: None,
+            packages_sha256: None,
+            version: None,
+        });
+        st.status = "pinned".into();
+        st.pinned_at = Some(now);
+        st.sha256 = Some(sha256_file(&program)?);
+        st.program = Some(program);
+        st.packages_sha256 = if r.ecosystem == "python" { self.packages_digest(r) } else { None };
+        self.write_state(r, &st)?;
+        Ok(st)
+    }
+
+    /// Forget `r`: its managed folder (environment, binary, state) goes.
+    pub fn remove(&self, r: &Record) -> Result<bool, String> {
+        let env = self.env_dir(r);
+        if !env.exists() {
+            return Ok(false);
+        }
+        std::fs::remove_dir_all(&env).map_err(|e| format!("{}: {e}", env.display()))?;
+        Ok(true)
+    }
+}
+
+/// What an install would run.
+#[derive(Debug, Clone, Serialize)]
+pub struct Plan {
+    pub origin: String,
+    pub steps: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+fn argv(b: &Backend) -> Vec<String> {
+    let mut v = vec![b.command.clone()];
+    v.extend(b.args.iter().cloned());
+    v
+}
+
+fn tail(s: &str, n: usize) -> String {
+    let t: Vec<char> = s.chars().collect();
+    t[t.len().saturating_sub(n)..].iter().collect::<String>().trim().to_owned()
+}
+
+/// An archive's entries are checked to stay in `dir` before anything is extracted.
+fn extract(kind: &str, archive: &Path, dir: &Path) -> Result<(), String> {
+    let os = Os::host();
+    let a = archive.display().to_string();
+    let (list, unpack): (Vec<String>, Vec<String>) = match kind {
+        "tar.gz" => (vec!["tar".into(), "-tzf".into(), a.clone()], vec!["tar".into(), "-xzf".into(), a, "-C".into(), dir.display().to_string()]),
+        "zip" => (crate::platform::zip_list_argv(os, archive), crate::platform::zip_extract_argv(os, archive, dir)),
+        other => return Err(format!("unknown archive kind {other:?}")),
+    };
+    let o = Command::new(&list[0]).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
+    if !o.status.success() {
+        return Err(format!("cannot list {}", archive.display()));
+    }
+    for entry in String::from_utf8_lossy(&o.stdout).lines() {
+        let e = entry.trim_end_matches('/');
+        if !e.is_empty() && e != "." && inside(e.trim_start_matches("./")).is_err() {
+            return Err(format!("the archive has an entry outside its folder: {entry:?}; nothing was extracted"));
+        }
+    }
+    let o = Command::new(&unpack[0]).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
+    if !o.status.success() {
+        return Err(format!("extracting {} failed: {}", archive.display(), tail(&String::from_utf8_lossy(&o.stderr), 400)));
+    }
+    Ok(())
+}
+
+/// The most of a program's output [`output_within`] keeps (per stream); the rest is read
+/// and dropped.
+pub const OUTPUT_LIMIT: usize = 64 << 20;
+
+/// Run `c`, stopping it and what it started if it takes longer than `limit`. Each stream
+/// keeps at most [`OUTPUT_LIMIT`] bytes.
+pub fn output_within(mut c: Command, limit: Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::platform::isolate(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
+    let pid = child.id();
+    let read = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            if let Some(mut r) = r {
+                let mut buf = [0u8; 64 * 1024];
+                while let Ok(n) = r.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let room = OUTPUT_LIMIT.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+            kept
+        })
+    };
+    let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                crate::platform::stop(pid, crate::platform::Stop::Tree);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{:?} took longer than {}s and was stopped", c.get_program(), limit.as_secs()));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    // Something it started may still hold the pipes: after a grace period, end its group
+    // (a group with members keeps its id, so the pid is not someone else's yet).
+    let grace = std::time::Instant::now();
+    while !(out.is_finished() && err.is_finished()) && grace.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !(out.is_finished() && err.is_finished()) {
+        crate::platform::stop(pid, crate::platform::Stop::Tree);
+    }
+    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bundled_records_parse_and_pick_their_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let win = Registry::load_for(None, dir.path(), Facts::of(Os::Win32), "x64").unwrap();
+        let ff = win.get("ffmpeg").unwrap();
+        assert_eq!(ff.install_backend_for(Os::Win32).unwrap().command, "winget");
+        assert_eq!(ff.install_backend_for(Os::Darwin).unwrap().command, "brew");
+        assert!(!win.get("mlx_whisper").unwrap().runs_on(Os::Win32));
+        assert!(win.get("faster_whisper").unwrap().runs_on(Os::Win32));
+        let plan = win.plan(win.get("faster_whisper").unwrap()).unwrap();
+        assert_eq!(plan.origin, "managed_python");
+        assert!(plan.target.unwrap().ends_with(Path::new("Scripts").join("python.exe")));
+    }
+}

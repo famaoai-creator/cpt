@@ -1,0 +1,224 @@
+//! Claude Code: its own `CLAUDE_CONFIG_DIR` per compartment, cpt's settings file
+//! (`--settings`: hooks, permission rules, sandbox) and MCP file (`--mcp-config`).
+//!
+//! Claude Code's sandbox (Seatbelt on macOS, bubblewrap on Linux) covers `Bash` and every
+//! process it starts; the hook covers the file tools, which run outside it.
+
+use crate::{
+    claude_deny, glob_reach, mcp_server_of, path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut,
+    Launch, Reach, Refusals, Rules, Usage, UsageSource,
+};
+use serde_json::{json, Value};
+use std::path::Path;
+
+#[derive(Debug)]
+pub struct Claude;
+
+/// Settings an LLM contract may not set.
+const RESERVED: &[&str] =
+    &["hooks", "permissions", "sandbox", "mcpServers", "enabledMcpjsonServers", "disableAllHooks", "model", "effortLevel"];
+
+/// Tools that reach nothing outside the session: the shell (confined by the sandbox),
+/// subagents (they run as the same session, through the hook), plans, to-dos and
+/// questions to the person.
+/// The shell: its sandbox holds it (see Reach::Shell).
+const SHELL: &[&str] = &["Bash", "BashOutput", "KillShell"];
+
+const INSIDE: &[&str] = &[
+    "Task", "Agent", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
+    "TaskOutput", "TaskStop", "TodoWrite", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "ToolSearch", "Skill",
+];
+
+/// The usage on one transcript line of Claude Code (also Claude Code's `result` events).
+pub fn claude_usage(v: &Value) -> Option<Usage> {
+    let m = &v["message"];
+    let u = m.get("usage").filter(|u| u.is_object())?;
+    let hour = tokens(&u["cache_creation"]["ephemeral_1h_input_tokens"]);
+    let written = tokens(&u["cache_creation_input_tokens"]);
+    let id = match (m["id"].as_str(), v["requestId"].as_str()) {
+        (None, None) => v["uuid"].as_str().map(str::to_owned),
+        (a, b) => Some(format!("{}:{}", a.unwrap_or_default(), b.unwrap_or_default())),
+    };
+    Some(Usage {
+        conversation: v["sessionId"].as_str().map(str::to_owned),
+        id,
+        time: v["timestamp"].as_str().and_then(unix_of_rfc3339),
+        model: m["model"].as_str().filter(|m| !m.starts_with('<')).map(str::to_owned),
+        input: tokens(&u["input_tokens"]),
+        output: tokens(&u["output_tokens"]),
+        cache_read: tokens(&u["cache_read_input_tokens"]),
+        cache_write: written.saturating_sub(hour),
+        cache_write_1h: hour,
+        web_searches: tokens(&u["server_tool_use"]["web_search_requests"]),
+        speed: u["speed"].as_str().map(str::to_owned),
+        geo: u["inference_geo"].as_str().map(str::to_owned),
+        cumulative: false,
+        run: None,
+    })
+}
+
+impl Adapter for Claude {
+    fn describe(&self) -> Describe {
+        Describe {
+            name: "claude".into(),
+            display: "Claude Code".into(),
+            // Claude Code's folders came first: `<state>/agents/<compartment>`.
+            home_suffix: String::new(),
+            program: "claude".into(),
+            program_var: "CPT_CLAUDE".into(),
+            reserved_settings: strings(RESERVED),
+            refusals: Refusals {
+                subcommands: strings(&["mcp", "gateway", "install", "update", "upgrade", "ultrareview", "attach", "respawn"]),
+                flags: strings(&[
+                    "--settings", "--setting-sources", "--mcp-config", "--dangerously-skip-permissions",
+                    "--allow-dangerously-skip-permissions", "--add-dir", "--bare", "--safe-mode", "--plugin-dir", "--plugin-url",
+                    "--chrome", "--ide", "--cloud", "--teleport", "--remote-control", "--desktop", "--bg", "--background",
+                    "--environment", "--model", "--effort", "--fallback-model",
+                ]),
+                why: "cpt sets it from the compartment's rules, or it would leave them (other settings or MCP \
+                      servers, no hooks or permissions, more folders, the browser, the IDE, cloud or background \
+                      sessions); choose a model with cpt run --model / --effort"
+                    .into(),
+                ..Refusals::default()
+            },
+            efforts: strings(&["low", "medium", "high", "xhigh", "max"]),
+            // Transcripts too: what a session used is counted from them.
+            protected: crate::strings(&["settings.json", "settings.local.json", ".claude.json", "plugins/", "projects/*/*.jsonl"]),
+            usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
+            ..Describe::default()
+        }
+    }
+
+    fn launch(&self, r: &Rules) -> Result<Launch, String> {
+        let notes = vec![
+            format!("claude.ai:  {}", if r.claude_ai { "connectors kept" } else { "connectors off" }),
+            format!("web:        {}", if r.web { "WebFetch and WebSearch" } else { "closed" }),
+            "tools:      file tools, shell, cpt, allowed connectors and web; any other tool is refused".to_owned(),
+        ];
+        let hook = json!([{ "type": "command", "command": r.hook_command }]);
+        // Claude Code writes an absolute path in a rule with a leading `//`.
+        let mut deny: Vec<String> = r.tool_closed_dirs.iter().map(|p| format!("Read(/{p}/**)")).collect();
+        deny.extend(r.tool_closed_files.iter().map(|p| format!("Read(/{p})")));
+        if !r.web {
+            deny.extend(["WebFetch".to_owned(), "WebSearch".to_owned()]);
+        }
+        // The cpt MCP tools check the compartment themselves. Folders an agreement opens
+        // are read with the file tools without asking (the hook still decides and
+        // records), so a headless session can use them too.
+        let mut allow = vec!["mcp__cpt".to_owned()];
+        for g in &r.granted {
+            allow.extend(["Read", "Grep", "Glob"].iter().map(|t| format!("{t}(/{g}/**)")));
+        }
+        let mut settings = json!({
+            "hooks": {
+                "SessionStart": [{ "hooks": hook }],
+                // Records the session's end; a session without one was aborted.
+                "SessionEnd": [{ "hooks": hook }],
+                // Every tool: the hook refuses the ones whose reach it does not know.
+                "PreToolUse": [{ "matcher": "*", "hooks": hook }],
+                // After a shell command: tag the files it wrote (see crate::diff).
+                "PostToolUse": [{ "matcher": "Bash", "hooks": hook }],
+                // Before it stops: messages other sessions sent it (see cpt's mail).
+                "Stop": [{ "hooks": hook }],
+            },
+            // Project settings sit below these: they cannot turn the hooks or the permission
+            // checks off.
+            "disableAllHooks": false,
+            "permissions": { "deny": deny, "allow": allow, "disableBypassPermissionsMode": "disable" },
+            "sandbox": {
+                "enabled": true,
+                "failIfUnavailable": true,
+                "allowUnsandboxedCommands": false,
+                "filesystem": {
+                    "denyRead": r.closed,
+                    "allowRead": r.reopened,
+                    "denyWrite": r.read_only,
+                },
+                "network": { "allowedDomains": r.hosts },
+            },
+        });
+        if let Value::Object(m) = &mut settings {
+            m.extend(r.llm_settings.clone());
+        }
+        let mut env = vec![("CLAUDE_CONFIG_DIR".to_owned(), r.agent_home.clone())];
+        if r.claude_ai {
+            // claude.ai connectors connect in the background; without waiting, a session's
+            // first turn (cpt ask) does not see them.
+            env.push(("MCP_CONNECTION_NONBLOCKING".into(), "false".into()));
+        }
+        if !r.claude_ai {
+            env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into()));
+        }
+        let mcp = json!({ "mcpServers": r.servers });
+        let settings_file = format!("{}/{}.json", r.run_dir, r.compartment);
+        let mcp_file = format!("{}/{}.mcp.json", r.run_dir, r.compartment);
+        let pretty = |v: &Value| crate::pretty(v);
+        let files = vec![(settings_file.clone(), pretty(&settings)), (mcp_file.clone(), pretty(&mcp))];
+        // Only the compartment's own user settings (in its agent folder, which sessions do
+        // not write) and cpt's: settings files in the project folders, which a session can
+        // write, would otherwise be merged in at the next start (hooks, env, sandbox paths).
+        let mut args = vec![
+            "--settings".into(), settings_file, "--setting-sources".into(), "user".into(),
+            "--mcp-config".into(), mcp_file,
+        ];
+        // Only cpt's servers: --strict-mcp-config. It also drops the claude.ai connectors
+        // (verified with Claude Code 2.1.337), so when the label keeps them it is left out
+        // and cpt run refuses to start while other server definitions are there (a
+        // .mcp.json in the folders, servers in the company's .claude.json).
+        if !r.claude_ai {
+            args.push("--strict-mcp-config".into());
+        }
+        if let Some(m) = &r.model {
+            args.extend(["--model".to_owned(), m.clone()]);
+        }
+        if let Some(e) = &r.effort {
+            args.extend(["--effort".to_owned(), e.clone()]);
+        }
+        Ok(Launch { files, env, args, notes, settings, mcp })
+    }
+
+    fn classify(&self, tool: &str, ti: &Value, cwd: &Path) -> Result<Reach, String> {
+        Ok(match tool {
+            "Read" => Reach::Files(vec![(Access::Read, path_in(ti, &["file_path"]).ok_or("Read without file_path")?)]),
+            "Write" | "Edit" | "MultiEdit" => {
+                Reach::Files(vec![(Access::Write, path_in(ti, &["file_path"]).ok_or("write tool without file_path")?)])
+            }
+            "NotebookEdit" => {
+                Reach::Files(vec![(Access::Write, path_in(ti, &["notebook_path"]).ok_or("NotebookEdit without notebook_path")?)])
+            }
+            "Grep" => Reach::Files(vec![(Access::Read, path_in(ti, &["path"]).unwrap_or_else(|| cwd.to_path_buf()))]),
+            "Glob" => glob_reach(path_in(ti, &["path"]).unwrap_or_else(|| cwd.to_path_buf()), ti["pattern"].as_str()),
+            "WebFetch" | "WebSearch" => Reach::Connection(crate::WEB.into()),
+            t if t.starts_with("mcp__") => match mcp_server_of(t).unwrap_or_default() {
+                "cpt" => Reach::Inside,
+                // Each claude.ai connector is its own connection (`claude-ai:Gmail`).
+                s if s.starts_with("claude_ai_") => Reach::Connection(format!("{}:{}", crate::CLAUDE_AI, &s["claude_ai_".len()..])),
+                s => Reach::Connection(s.into()),
+            },
+            t if SHELL.contains(&t) => Reach::Shell,
+            t if INSIDE.contains(&t) => Reach::Inside,
+            _ => Reach::Unknown,
+        })
+    }
+
+    fn render(&self, deny: Option<&str>) -> HookOut {
+        // Exit 0 either way: the decision travels in the JSON.
+        HookOut { stdout: deny.map(claude_deny), stderr: None, exit: 0 }
+    }
+
+    fn ask(&self, resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
+        let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits"]
+            .map(str::to_owned)
+            .to_vec();
+        if let Some(id) = resume {
+            a.extend(["--resume".to_owned(), id.to_owned()]);
+        }
+        Some((a, AskProtocol::ClaudeStreamJson))
+    }
+
+    /// A transcript line per message part; each assistant message carries its model's
+    /// usage, repeated on every part of it.
+    fn usage(&self, _source: usize, _file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
+        Ok(records.iter().filter_map(|l| claude_usage(&serde_json::from_str(l).ok()?)).collect())
+    }
+}

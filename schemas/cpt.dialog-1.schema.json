@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.dialog/1",
+  "title": "cpt dialog request (cpt.dialog/1)",
+  "description": "An extension's questions to the person, and surfaces that carry them. `cpt dialog` reads one request (stdin, or --in <file>) and prints one answer. ask/inform: when the request is given as --in <file> and standard input is the person's terminal, cpt asks there and answers at once; otherwise the question waits in the person's queue (status queued) and is asked for again with op status. A surface (an extension with [cpt] surface = true) lists questions with pending and brings back answers with answer: only extensions' questions of its scopes, never cpt's decisions, never person_only or carries questions.",
+  "type": "object",
+  "required": ["schema", "op", "ext"],
+  "properties": {
+    "reference": { "type": "string", "pattern": "^[a-zA-Z0-9._:/-]{1,128}$", "description": "Optional retry identity for ask and inform within the tree, extension and scope." },
+    "schema": { "const": "cpt.dialog/1" },
+    "op": { "enum": ["ask", "inform", "status", "pending", "answer"] },
+    "ext": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "the registered extension asking, or the surface" },
+    "scope": { "type": "string", "description": "ask, inform: the compartment the question is about, or \"operator\"" },
+    "kind": { "enum": ["confirm", "choose", "text"], "description": "ask: confirm (yes/no), choose (one of options), text (free words)" },
+    "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "options": { "type": "array", "description": "choose: 2 to 20 single words (compared lowercased)", "items": { "type": "string", "maxLength": 64 } },
+    "person_only": { "type": "boolean", "description": "only the person answers it, at the terminal" },
+    "carries": { "type": "boolean", "description": "it holds another company's information: shown and answered at the terminal only" },
+    "id": { "type": "string", "description": "status, answer: the question" },
+    "word": { "type": "string", "description": "answer: the chosen option, or the text" },
+    "note": { "type": "string" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "question answer": {
+      "type": "object",
+      "required": ["id", "status"],
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "enum": ["queued", "answered", "closed"] },
+        "scope": { "type": "string" },
+        "kind": { "enum": ["confirm", "choose", "text", "inform"] },
+        "value": { "description": "the chosen option, or the text; null while queued" },
+        "answer": { "type": ["object", "null"], "properties": { "word": { "type": "string" }, "note": { "type": "string" }, "by": { "type": "string" }, "via": { "type": "string", "description": "terminal, <compartment>/<channel>, or ext:<surface>" }, "at": { "type": "integer" } } }
+      }
+    },
+    "pending answer": {
+      "type": "object",
+      "properties": { "items": { "type": "array", "items": { "type": "object", "properties": { "id": {}, "scope": {}, "from": {}, "kind": {}, "prompt": { "description": "null when carries" }, "options": {}, "answerable": { "type": "boolean" }, "person_only": {}, "carries": {}, "created": {} } } } }
+    }
+  }
+}

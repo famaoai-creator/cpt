@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.sessions/1",
+  "title": "cpt sessions: the launches of the tree, oldest first",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.sessions/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run",
+          "compartment",
+          "llm",
+          "pid",
+          "started",
+          "status"
+        ],
+        "properties": {
+          "run": {
+            "type": "string",
+            "description": "the run id cpt stop and cpt tell take"
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "llm": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "pid_started": {
+            "type": "string"
+          },
+          "started": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "ended",
+              "aborted"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

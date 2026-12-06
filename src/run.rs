@@ -1,0 +1,615 @@
+//! `cpt run`: start an agent (Claude Code, or Codex) as one compartment, with the hook and
+//! an OS sandbox.
+//!
+//! Codex gets the same rules in its own terms (see [`codex_config`]): its own `CODEX_HOME`,
+//! hooks in that home's `config.toml`, a permission profile for the sandbox of its
+//! commands, the MCP servers the label allows, web search only with `web`. Codex has no
+//! file-reading tool of its own: its reads are shell commands, which its sandbox confines.
+//!
+//! The hook covers Claude Code's file tools. Claude Code's own sandbox (Seatbelt on
+//! macOS, bubblewrap on Linux) covers `Bash` and every process it starts, so
+//! `cat ../company-b/x` or `python -c "open(...)"` fail at the OS level. This module
+//! turns the labels and agreements into that sandbox's settings and attaches the cpt MCP
+//! server (perception and work tools) for the same compartment.
+//!
+//! The label's `allow` list decides every connection (see [`crate::connect`]): the LLM
+//! contract (the first `llm` name), the connectors started, the hosts shell commands may
+//! reach, whether WebFetch and WebSearch work (`web`) and whether claude.ai connectors stay
+//! (`claude-ai`). A name nobody defines stops the launch. The hook sees every tool call
+//! and refuses tools whose reach cpt does not know.
+//!
+//! Claude Code's own memory is split too: each compartment gets its own config folder
+//! (`CLAUDE_CONFIG_DIR` = `<state>/agents/<compartment>`), so memory, history, sign-in,
+//! plugins and user-level CLAUDE.md never cross companies. The session reads and writes
+//! its own folder (auto memory works); `~/.claude`, the other compartments' folders and
+//! cpt's config (connections and their credentials) are closed to it.
+
+use crate::agreement::{self, Agreement};
+use crate::connect::{self, Agent, Connections, Kind};
+use crate::label::{CompartmentId, Label, LABEL_FILE};
+use crate::locate::{locate, Location};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// What `cpt run` will start.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub compartment: CompartmentId,
+    /// The compartment's folder.
+    pub dir: PathBuf,
+    pub root: PathBuf,
+    /// Passed to `claude --settings`.
+    pub settings: Value,
+    /// Passed to `claude --mcp-config`.
+    pub mcp: Value,
+    /// Environment for `claude`: the contract's, plus `CPT_SESSION` and `CPT_RUN`.
+    pub env: Vec<(String, String)>,
+    /// The LLM this session uses.
+    pub llm: String,
+    /// The program that runs it.
+    pub agent: Agent,
+    /// Its adapter (see [`crate::adapter`]), and the agent as the person knows it.
+    pub adapter: crate::adapter::Handle,
+    pub agent_display: String,
+    /// The model and effort chosen (`None`: the agent's default).
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The role of the label it runs as (`cpt run --role`).
+    pub role: Option<String>,
+    /// Settings in the agent's folder sessions may not write (see
+    /// [`crate::adapter::Describe::protected`]), with the files cpt writes there.
+    pub protected: Vec<PathBuf>,
+    /// The agent's own folder (memory, sign-in): `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
+    pub agent_home: PathBuf,
+    /// Files to write before starting the agent.
+    pub files: Vec<(PathBuf, String)>,
+    /// Arguments for the agent, before the ones the person adds after `--`.
+    pub args: Vec<String>,
+    /// Human-readable summary of what is open and closed.
+    pub notes: Vec<String>,
+}
+
+/// A Claude launch that keeps the claude.ai connectors cannot use `--strict-mcp-config`
+/// (it drops them too), so it refuses while other MCP servers are defined where Claude
+/// Code would load them: `.mcp.json` from the working directory up to the root (a session
+/// can write one) and the company's `.claude.json` (user and project scope).
+pub fn other_mcp_servers(cwd: &Path, root: &Path, agent_home: &Path) -> Result<(), String> {
+    let _ = root;
+    let why = "the label keeps claude.ai connectors (claude-ai...), and Claude Code then runs without --strict-mcp-config, which would drop them";
+    for d in cwd.ancestors() {
+        let f = d.join(".mcp.json");
+        if f.exists() {
+            return Err(format!(
+                "cannot start Claude Code here: {} defines MCP servers that Claude Code would load, because {why}. Move the file \
+                 out of the way, turn its servers into cpt connectors (cpt connectors prints entries), or drop claude-ai from the label",
+                f.display()
+            ));
+        }
+    }
+    own_mcp_servers(agent_home).map_err(|e| format!("{e} ({why})"))
+}
+
+/// Refuse while the company's Claude folder defines MCP servers or turns on plugins
+/// (`claude mcp add`, `enabledPlugins`): without --strict-mcp-config Claude Code would start
+/// them, outside every sandbox.
+pub fn own_mcp_servers(agent_home: &Path) -> Result<(), String> {
+    let f = agent_home.join(".claude.json");
+    if let Ok(text) = fs::read_to_string(&f) {
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+        let has = |m: &serde_json::Value| m["mcpServers"].as_object().is_some_and(|o| !o.is_empty());
+        let in_projects = v["projects"].as_object().is_some_and(|p| p.values().any(has));
+        if has(&v) || in_projects {
+            return Err(format!(
+                "{} lists MCP servers (claude mcp add) that Claude Code would start outside cpt's rules: a person removes them \
+                 (CLAUDE_CONFIG_DIR={} claude mcp remove <name>) or turns them into cpt connectors (cpt connectors prints entries)",
+                f.display(),
+                agent_home.display()
+            ));
+        }
+    }
+    let s = agent_home.join("settings.json");
+    if let Ok(text) = fs::read_to_string(&s) {
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        if v["enabledPlugins"].as_object().is_some_and(|p| p.values().any(|x| x != false)) {
+            return Err(format!(
+                "{} turns on Claude Code plugins, which can bring MCP servers Claude Code would start outside cpt's rules: a person turns them off there",
+                s.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The role `name` of compartment `session`'s label, with the compartment's folder.
+pub fn role_in(root: &Path, session: &CompartmentId, name: &str) -> Result<(PathBuf, crate::label::Role), String> {
+    let (_, dir) = compartments(root)?
+        .into_iter()
+        .find(|(id, _)| id == session)
+        .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
+    let text = fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
+    let role = Label::parse(&text)?.role(name)?.clone();
+    Ok((dir, role))
+}
+
+/// The instructions file of a role, if it has one: its path and text (at most 64 KiB).
+pub fn role_instructions(root: &Path, session: &CompartmentId, name: &str) -> Result<Option<(PathBuf, String)>, String> {
+    let (dir, role) = role_in(root, session, name)?;
+    let Some(f) = role.instructions else { return Ok(None) };
+    let path = dir.join(f);
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("role '{name}': cannot read {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return Err(format!("role '{name}': {} is not a plain file of at most 64 KiB", path.display()));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("role '{name}': cannot read {}: {e}", path.display()))?;
+    Ok(Some((path, text)))
+}
+
+/// The content hashes of the files at `paths` (folders: the files in them, to a depth of
+/// 4), by path. Missing files are left out.
+pub fn fingerprint(paths: &[PathBuf]) -> std::collections::BTreeMap<String, String> {
+    fn add(p: &Path, depth: usize, out: &mut std::collections::BTreeMap<String, String>) {
+        let Ok(m) = fs::symlink_metadata(p) else { return };
+        if m.is_file() {
+            if let Ok(b) = fs::read(p) {
+                out.insert(s(p), crate::audit::sha256_hex(&b));
+            }
+        } else if m.is_dir() && depth < 4 {
+            for e in fs::read_dir(p).into_iter().flatten().flatten() {
+                add(&e.path(), depth + 1, out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for p in paths {
+        add(p, 0, &mut out);
+    }
+    out
+}
+
+/// Every compartment under `root` (symlinks are not followed): its labeled folders, but
+/// those inside another compartment that its label does not name (see `inner`). An id
+/// found in two folders is an error.
+pub fn compartments(root: &Path) -> Result<Vec<(CompartmentId, PathBuf)>, String> {
+    let mut out: Vec<(CompartmentId, PathBuf)> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if dir.join(LABEL_FILE).is_file() {
+            if let Ok(Location::Compartment { label, label_dir, .. }) = locate(&dir, &dir).map(|r| r.location) {
+                if dir.canonicalize().is_ok_and(|d| d == label_dir) {
+                    if let Some((_, other)) = out.iter().find(|(id, _)| id == &label.compartment) {
+                        return Err(format!(
+                            "compartment '{}' is labeled in two folders, {} and {}; a person removes one",
+                            label.compartment,
+                            other.display(),
+                            dir.display()
+                        ));
+                    }
+                    out.push((label.compartment, dir.clone()));
+                }
+            }
+        }
+        let entries = fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() && !ft.is_symlink() && entry.file_name() != crate::audit::AUDIT_DIR {
+                stack.push(entry.path());
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The folder an agreement opens, if it exists and is reached without symlinks.
+fn granted_dir(a: &Agreement, owner_dir: &Path) -> Option<PathBuf> {
+    let mut p = owner_dir.to_path_buf();
+    for c in a.path.components() {
+        if let Component::Normal(n) = c {
+            p.push(n);
+        }
+    }
+    (p.canonicalize().ok()? == p).then_some(p)
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// What [`plan`] needs.
+pub struct Input<'a> {
+    pub cwd: &'a Path,
+    pub cpt_exe: &'a Path,
+    pub home: &'a Path,
+    pub today: &'a str,
+    /// Names this launch; see `CPT_RUN`.
+    pub run_id: &'a str,
+    pub connections: &'a Connections,
+    /// The LLM to use, one the label allows; `None` for the first it allows.
+    pub llm: Option<&'a str>,
+    /// The model and effort the person asks for (`cpt run --model / --effort`); `None`:
+    /// the LLM contract's default, if it has one.
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// The role of the label to run as (see [`crate::label::Role`]); `None`: none.
+    pub role: Option<&'a str>,
+    /// cpt's own settings (`CPT_STATE_DIR`, `CPT_CONFIG_DIR`, `CPT_WHISPER_MODEL`) to pass on
+    /// to the MCP server, which Claude Code starts with a bare environment.
+    pub pass_env: &'a [(String, String)],
+    /// Where the compartments' Claude Code config folders live (`<state>/agents`).
+    pub agents: &'a Path,
+    /// cpt's config folder: connections and their credentials, closed to sessions.
+    pub config_dir: &'a Path,
+}
+
+/// Places a session must not read: other sessions' memory, cpt's config. Passed to the
+/// hook as `CPT_PRIVATE` (separated by newlines), with the session's own folder as
+/// `CPT_AGENT_HOME`.
+pub const PRIVATE_ENV: &str = "CPT_PRIVATE";
+
+/// Variables of the starting shell an agent does not inherit: agent sessions' own
+/// (Claude Code's messaging socket and session ids, Codex's) and LLM credentials. An LLM
+/// contract sets what its sessions need in `env`.
+pub const INHERITED_PREFIXES: &[&str] = &[
+    "CLAUDECODE", "CLAUDE_", "CODEX_", "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX", "XAI_", "OPENROUTER_", "DEVIN_", "WINDSURF_", "CODEIUM_",
+];
+pub const AGENT_HOME_ENV: &str = "CPT_AGENT_HOME";
+
+/// Plan a session for the compartment that contains `cwd`.
+pub fn plan(i: &Input) -> Result<Plan, String> {
+    let (cwd, cpt_exe, home, today) = (i.cwd, i.cpt_exe, i.home, i.today);
+    let here = locate(cwd, cwd)?;
+    let Location::Compartment { label, label_dir, root } = here.location else {
+        return Err(format!("{} is not inside a compartment; cd into one first", cwd.display()));
+    };
+    let me = label.compartment.clone();
+    if label.status != crate::label::Status::Active {
+        return Err(format!("compartment '{me}' is {}; sessions run only in active compartments", label.status));
+    }
+    let mut allowed = i.connections.resolve(&label)?;
+    // A role uses part of what the label allows.
+    let role = match i.role {
+        Some(r) => Some(label.role(r)?.clone()),
+        None => None,
+    };
+    if let Some(r) = &role {
+        allowed.retain(|(n, k)| r.allows(n, matches!(k, Kind::Llm { .. })));
+    }
+    let llms: Vec<&(String, Kind)> = allowed.iter().filter(|(_, k)| matches!(k, Kind::Llm { .. })).collect();
+    let chosen = match i.llm {
+        Some(want) => llms.iter().find(|(n, _)| n == want).ok_or_else(|| {
+            let names: Vec<&str> = llms.iter().map(|(n, _)| n.as_str()).collect();
+            let as_role = i.role.map(|r| format!(" as the role '{r}'")).unwrap_or_default();
+            format!("compartment '{me}' does not allow the LLM '{want}'{as_role} (it allows: {})", names.join(", "))
+        })?,
+        None => llms.first().ok_or_else(|| {
+            format!(
+                "compartment '{me}' allows no LLM: add '{}' (this company's own sign-in) or an llm connection to allow",
+                connect::CLAUDE
+            )
+        })?,
+    };
+    let (llm_name, kind) = (*chosen).clone();
+    let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, .. } = kind.clone() else { unreachable!("filtered") };
+    let adapter = crate::adapter::resolve(&kind, i.config_dir)?;
+    let described = adapter.describe();
+    let (model, effort) = choice.pick(i.model, i.effort).map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+    if let Some(e) = &effort {
+        if described.efforts.is_empty() {
+            return Err(format!("{} takes no effort", described.display));
+        }
+        if !described.efforts.contains(e) {
+            return Err(format!("{} takes the efforts {}, not '{e}'", described.display, described.efforts.join(", ")));
+        }
+    }
+    if let Some(m) = &model {
+        let ok = !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c));
+        if !ok {
+            return Err(format!("'{m}' is no model name"));
+        }
+    }
+    // The company's key, when the contract names one: stored before anything starts.
+    if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
+        let stored = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?;
+        if !stored.iter().any(|s| s.name == name) {
+            return Err(format!("{llm_name} takes its key from the secret '{name}' of '{me}', which is not stored: a person stores it with: cpt secret set {me} {name}"));
+        }
+    }
+    if let Some(r) = llm_settings.keys().find(|k| described.reserved_settings.contains(k)) {
+        return Err(format!("the LLM '{llm_name}' may not set '{r}'; cpt run owns it"));
+    }
+    let display = described.display.clone();
+    let has = |k: &Kind| allowed.iter().any(|(_, x)| x == k);
+    let hosts: Vec<String> = allowed.iter().filter(|(_, k)| *k == Kind::Host).map(|(n, _)| n.clone()).collect();
+    let all = compartments(&root)?;
+    let agreements = agreement::load(&root)?;
+
+    // Reads: close the whole managed tree, then reopen our own folder and common. Folders
+    // that agreements grant stay closed to the shell: they are read with the Read tool
+    // only, so every disclosure passes the hook, lands in the ledger, and tags what the
+    // session writes next. A shell `cp` of shared data would do neither.
+    // Writes are already limited to the working directory.
+    let mut deny_read = vec![s(&root)];
+    let mut allow_read = vec![s(&label_dir)];
+    let mut deny_write = vec![s(&label_dir.join(LABEL_FILE))];
+    // Originals, accepted results and what is shown to others: people move data there.
+    deny_write.extend([crate::life::INBOX, crate::life::OUT, crate::life::SHARE].iter().map(|a| s(&label_dir.join(a))));
+    let mut notes = vec![match (&role, i.role) {
+        (Some(r), Some(name)) => match r.write.as_deref() {
+            None => format!("read+write: {} (role {name})", label_dir.display()),
+            Some([]) => format!("read only:  {} (role {name}: reads only)", label_dir.display()),
+            Some(w) => format!("read+write: {} (role {name}: writes only in {})", label_dir.display(), w.join(", ")),
+        },
+        _ => format!("read+write: {}", label_dir.display()),
+    }];
+    if let (Some(r), Some(name)) = (&role, i.role) {
+        if !r.shell() {
+            notes.push(format!("shell:      none (role {name})"));
+        }
+        if let Some(f) = &r.instructions {
+            notes.push(format!("role:       {name}; instructions {} (given through cpt's MCP server)", label_dir.join(f).display()));
+        }
+    }
+
+    for (id, dir) in &all {
+        if id.is_common() {
+            allow_read.push(s(dir));
+            notes.push(format!("read only:  {} (common)", dir.display()));
+        } else if id != &me && dir.starts_with(&label_dir) {
+            // Another compartment nested inside ours stays closed.
+            deny_read.push(s(dir));
+            deny_write.push(s(dir));
+            notes.push(format!("closed:     {} ({id}, nested)", dir.display()));
+        }
+    }
+    let mut granted = Vec::new();
+    for a in agreements.iter().filter(|a| a.reader == me && a.in_force(today)) {
+        for (_, owner_dir) in all.iter().filter(|(id, _)| id == &a.owner) {
+            match granted_dir(a, owner_dir) {
+                Some(g) => {
+                    notes.push(format!("read only:  {} (agreement {}; Read tool only, not the shell)", g.display(), a.id));
+                    granted.push(g);
+                }
+                None => notes.push(format!("skipped:    agreement {} (folder missing or a symlink)", a.id)),
+            }
+        }
+    }
+
+    // The agent's memory: this compartment's own folder, and nobody else's.
+    let agent_home = i.agents.join(format!("{me}{}", described.home_suffix));
+    let private = [
+        home.join(".claude"),
+        home.join(".claude.json"),
+        home.join(".codex"),
+        home.join(".config/devin"),
+        home.join(".local/share/devin"),
+        // cpt's state: the agents' folders (each session's own is reopened), the settings
+        // of each launch, the snapshots and pins of other sessions.
+        i.agents.parent().unwrap_or(i.agents).to_path_buf(),
+        i.config_dir.to_path_buf(),
+    ];
+    // Each place as written and, when a symlink leads elsewhere (`~/.claude` often does),
+    // as resolved: the sandbox and the permission rules match the path they are given.
+    let both = |p: &Path| -> Vec<PathBuf> {
+        let mut v = vec![p.to_path_buf()];
+        if let Ok(c) = p.canonicalize() {
+            if c != p {
+                v.push(c);
+            }
+        }
+        v
+    };
+    let private: Vec<PathBuf> = private.into_iter().chain(crate::platform::credential_stores(crate::platform::Os::host(), home)).collect();
+    deny_read.extend(private.iter().flat_map(|p| both(p)).map(|p| s(&p)));
+    allow_read.extend(both(&agent_home).iter().map(|p| s(p)));
+    // The agent's settings in its folder: readable, never written by the session. (A
+    // pattern is for the hook only: the shell does not write the agent folder at all.)
+    let protected: Vec<PathBuf> = described.protected.iter().map(|p| agent_home.join(p.trim_end_matches('/'))).collect();
+    deny_write.extend(protected.iter().filter(|p| !p.to_string_lossy().contains('*')).map(|p| s(p)));
+    notes.push(format!("memory:     {} (this compartment's {display} config)", agent_home.display()));
+    notes.push(format!(
+        "closed:     ~/.claude, ~/.claude.json, ~/.codex, Devin's folders, other compartments' memory, {} (cpt config)",
+        i.config_dir.display()
+    ));
+    // The file tools: the hook closes `private` except `agent_home`; these rules repeat it
+    // for every place that has no exception.
+    let mut tool_closed_dirs: Vec<String> = [home.join(".claude"), i.config_dir.to_path_buf()].iter().flat_map(|p| both(p)).map(|p| s(&p)).collect();
+    let tool_closed_files: Vec<String> = both(&home.join(".claude.json")).iter().map(|p| s(p)).collect();
+    let mut others: Vec<String> = all.iter().map(|(id, _)| id.to_string()).collect();
+    if let Ok(entries) = fs::read_dir(i.agents) {
+        others.extend(entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)));
+    }
+    others.sort();
+    others.dedup();
+    for o in others.iter().filter(|o| o.as_str() != me.as_str()) {
+        tool_closed_dirs.extend(both(&i.agents.join(o)).iter().map(|p| s(p)));
+    }
+    // The rest of cpt's state folder, beside the agents' folders.
+    let state = i.agents.parent().unwrap_or(i.agents);
+    let mut state_parts: Vec<String> = ["run", "snapshots", "sessions", "broken"].iter().map(|n| (*n).to_owned()).collect();
+    if let Ok(entries) = fs::read_dir(state) {
+        state_parts.extend(entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)));
+    }
+    state_parts.sort();
+    state_parts.dedup();
+    for n in state_parts.iter().filter(|n| Some(n.as_str()) != i.agents.file_name().and_then(|f| f.to_str())) {
+        tool_closed_dirs.extend(both(&state.join(n)).iter().map(|p| s(p)));
+    }
+    // For sandboxes that only hide: everything under the root but the session's own
+    // folder and common, item by item, the nested companies and the private places.
+    let open: Vec<PathBuf> = std::iter::once(label_dir.clone()).chain(all.iter().filter(|(id, _)| id.is_common()).map(|(_, d)| d.clone())).collect();
+    let mut hidden = closed_except(&root, &open);
+    hidden.extend(all.iter().filter(|(id, d)| id != &me && d.starts_with(&label_dir)).map(|(_, d)| d.clone()));
+    hidden.extend(private.iter().flat_map(|p| both(p)));
+    hidden.sort();
+    hidden.dedup();
+
+    // Connectors: the ones this compartment allows, started with its own credentials.
+    let secrets = connect::secrets_dir(i.config_dir, &me);
+    let mut servers = serde_json::Map::new();
+    for (name, k) in &allowed {
+        if let Kind::Connector(def) = k {
+            servers.insert(name.clone(), connect::for_session(name, def, &secrets, &me, cpt_exe, i.pass_env)?);
+            // Which secrets it starts with, and whether a person has stored them.
+            let names = connect::secret_names(def);
+            if !names.is_empty() {
+                let stored: Vec<String> = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?.into_iter().map(|i| i.name).collect();
+                let state: Vec<String> = names.iter().map(|n| if stored.contains(n) { n.clone() } else { format!("{n} (missing: cpt secret set {me} {n})") }).collect();
+                notes.push(format!("connector:  {name} starts with the secrets {}", state.join(", ")));
+            }
+        }
+    }
+    notes.push(format!("llm:        {llm_name} ({display})"));
+    // Another sign-in's connectors: in the LLM's own session (claude.ai in Claude Code,
+    // ChatGPT apps in Codex), else through cpt's tools (read-only, through the sign-in).
+    let named = |n: &str| allowed.iter().any(|(a, _)| a == n);
+    for (whole, llm, own, tool) in [
+        (crate::connect::CLAUDE_AI, crate::connect::CLAUDE, "claude.ai: ", "claude_ai_call"),
+        (crate::connect::CHATGPT, crate::connect::CODEX, "chatgpt:   ", "chatgpt_call"),
+    ] {
+        let prefix = format!("{whole}:");
+        let some: Vec<&str> = allowed.iter().filter_map(|(n, _)| n.strip_prefix(prefix.as_str())).collect();
+        if some.is_empty() && !named(whole) {
+            continue;
+        }
+        let which = if named(whole) { "every connector".to_owned() } else { format!("only {}", some.join(", ")) };
+        if llm_name == llm {
+            notes.push(format!("{own} {which} (each call checked by the hook)"));
+        } else if named(llm) {
+            notes.push(format!("{own} {which}, through cpt's {tool} (tools that only read; data passes through the {llm} sign-in)"));
+        } else {
+            notes.push(format!("{own} not usable: the label allows {whole} connectors but not '{llm}', the sign-in they run through"));
+        }
+    }
+    let list = |v: Vec<&str>| if v.is_empty() { "none".to_owned() } else { v.join(", ") };
+    notes.push(format!(
+        "connectors: {}{}",
+        list(servers.keys().map(String::as_str).collect()),
+        if servers.is_empty() { String::new() } else { format!(" (credentials in {})", secrets.display()) }
+    ));
+    notes.push(format!("hosts:      {} (shell commands)", list(hosts.iter().map(String::as_str).collect())));
+
+    let exe = s(cpt_exe);
+    if exe.contains('\'') {
+        return Err("the cpt binary path contains a single quote".into());
+    }
+    let mut mcp_env = json!({ "CPT_SESSION": me.as_str(), "CPT_RUN": i.run_id });
+    if let Some(r) = i.role {
+        mcp_env[crate::label::ROLE_ENV] = json!(r);
+    }
+    for (k, v) in i.pass_env {
+        mcp_env[k] = json!(v);
+    }
+    servers.insert("cpt".into(), json!({ "command": &exe, "args": ["mcp"], "env": mcp_env }));
+    let private_text = private.iter().map(|p| s(p)).collect::<Vec<_>>().join("\n");
+    let mut hook_env = vec![
+        ("CPT_SESSION".to_owned(), me.to_string()),
+        ("CPT_RUN".to_owned(), i.run_id.to_owned()),
+        (AGENT_HOME_ENV.to_owned(), s(&agent_home)),
+        (PRIVATE_ENV.to_owned(), private_text),
+        (crate::hook::ROOT_ENV.to_owned(), s(&root)),
+    ];
+    if let Some(r) = i.role {
+        hook_env.push((crate::label::ROLE_ENV.to_owned(), r.to_owned()));
+    }
+    // cpt's own settings, for the hook (the shell's are not inherited; see INHERITED_PREFIXES).
+    hook_env.extend(i.pass_env.iter().cloned());
+    let mut env: Vec<(String, String)> = llm_env.into_iter().collect();
+    env.extend(hook_env.iter().cloned());
+
+    // Settings the agent reads from the working directory up that would sit above cpt's.
+    let found = described.refusals.project_files.iter().find_map(|f| {
+        cwd.ancestors().take_while(|d| d.starts_with(&root)).map(|d| d.join(f)).find(|p| p.exists())
+    });
+    if let Some(f) = found {
+        return Err(format!(
+            "{} is {display} project settings, which could widen the compartment's rules; move it out of the tree to run {display} here",
+            f.display()
+        ));
+    }
+
+    let rules = crate::adapter::Rules {
+        compartment: me.to_string(),
+        run: i.run_id.to_owned(),
+        root: s(&root),
+        dir: s(&label_dir),
+        agent_home: s(&agent_home),
+        agent_home_forms: both(&agent_home).iter().map(|p| s(p)).collect(),
+        // A built-in adapter's hook is named on the command line; a loaded one's is found
+        // through its connection (names are letters, digits, '-' and '_').
+        hook_command: match agent {
+            Agent::Wasm => format!("'{exe}' hook llm {llm_name}"),
+            _ => format!("'{exe}' hook {}", described.name),
+        },
+        closed: deny_read,
+        reopened: allow_read,
+        hidden: hidden.iter().map(|p| s(p)).collect(),
+        read_only: deny_write,
+        granted: granted.iter().map(|p| s(p)).collect(),
+        tool_closed_dirs,
+        tool_closed_files,
+        hosts,
+        web: has(&Kind::Web),
+        claude_ai: has(&Kind::ClaudeAi),
+        chatgpt: has(&Kind::ChatGpt),
+        servers,
+        hook_env,
+        llm_settings,
+        run_dir: s(&i.agents.parent().unwrap_or(i.agents).join("run")),
+        model: model.clone(),
+        effort: effort.clone(),
+    };
+    let launch = adapter.launch(&rules)?;
+    crate::adapter::check_launch(&launch, &rules)?;
+    if launch.args.iter().any(|a| a == "--mcp-config") && !launch.args.iter().any(|a| a == "--strict-mcp-config") {
+        other_mcp_servers(cwd, &root, &agent_home)?;
+    }
+    // The adapter's own lines on connectors of other sign-ins are said above, once.
+    notes.extend(launch.notes.into_iter().filter(|n| !n.starts_with("claude.ai:") && !n.starts_with("chatgpt:")));
+    env.extend(launch.env);
+    let files: Vec<(PathBuf, String)> = launch.files.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
+    let mut protected = protected;
+    protected.extend(files.iter().filter(|(p, _)| p.starts_with(&agent_home)).map(|(p, _)| p.clone()));
+    protected.sort();
+    protected.dedup();
+    Ok(Plan {
+        compartment: me,
+        dir: label_dir,
+        root,
+        settings: launch.settings,
+        mcp: launch.mcp,
+        env,
+        llm: llm_name,
+        agent,
+        adapter,
+        agent_display: display,
+        model,
+        effort,
+        role: i.role.map(str::to_owned),
+        protected,
+        agent_home,
+        files,
+        args: launch.args,
+        notes,
+    })
+}
+
+/// Everything under `dir` but the folders in `open` (and the folders on the way to them).
+fn closed_except(dir: &Path, open: &[PathBuf]) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return vec![dir.to_path_buf()] };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if open.iter().any(|o| o == &p) {
+            continue;
+        }
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && open.iter().any(|o| o.starts_with(&p)) {
+            out.extend(closed_except(&p, open));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}

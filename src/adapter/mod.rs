@@ -1,0 +1,117 @@
+//! The seam between cpt and the agents it runs: the [`cpt_adapter`] crate (the trait, its
+//! data, the built-in adapters), the adapters an operator adds as WebAssembly modules
+//! (see [`wasm`]), and what cpt checks of every adapter before it trusts its answers.
+
+pub use cpt_adapter::*;
+
+use crate::connect::{Agent, Kind};
+use std::path::{Component, Path};
+use std::sync::Arc;
+
+pub mod wasm;
+
+/// An adapter, built in or loaded.
+pub type Handle = Arc<dyn Adapter>;
+
+/// The built-in adapters.
+pub fn all() -> [&'static dyn Adapter; 6] {
+    builtin::all()
+}
+
+/// The built-in adapter of an agent; `None` for an agent cpt loads (WebAssembly).
+pub fn for_agent(agent: Agent) -> Option<&'static dyn Adapter> {
+    let name = match agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::Devin => "devin",
+        Agent::Grok => "grok",
+        Agent::Agy => "agy",
+        Agent::Api => "api",
+        Agent::Wasm => return None,
+    };
+    by_name(name)
+}
+
+/// The built-in adapter named on a hook's command line (`cpt hook <name>`).
+pub fn by_name(name: &str) -> Option<&'static dyn Adapter> {
+    all().into_iter().find(|a| a.describe().name == name)
+}
+
+/// A built-in adapter by its name, as a handle.
+pub fn handle_by_name(name: &str) -> Option<Handle> {
+    [Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Agy, Agent::Api]
+        .into_iter()
+        .filter_map(builtin_handle)
+        .find(|h| h.describe().name == name)
+}
+
+fn builtin_handle(agent: Agent) -> Option<Handle> {
+    Some(match agent {
+        Agent::Claude => Arc::new(builtin::claude::Claude),
+        Agent::Codex => Arc::new(builtin::codex::Codex),
+        Agent::Devin => Arc::new(builtin::devin::Devin),
+        Agent::Grok => Arc::new(builtin::grok::Grok),
+        Agent::Agy => Arc::new(builtin::agy::Agy),
+        Agent::Api => Arc::new(builtin::api::Api),
+        Agent::Wasm => return None,
+    })
+}
+
+/// The adapter of an LLM connection: built in, or the module its definition pins (a
+/// path relative to cpt's config folder, and its sha256).
+pub fn resolve(kind: &Kind, config_dir: &Path) -> Result<Handle, String> {
+    let Kind::Llm { agent, wasm, .. } = kind else { return Err("not an LLM".into()) };
+    if let Some(h) = builtin_handle(*agent) {
+        return Ok(h);
+    }
+    let w = wasm.as_ref().ok_or("a WebAssembly agent needs its module")?;
+    let a = wasm::WasmAdapter::load(&config_dir.join(&w.path), &w.sha256)?;
+    check_describe(&a.describe(), false)?;
+    Ok(Arc::new(a))
+}
+
+/// What cpt requires of an adapter's description. A loaded adapter may not reuse a
+/// built-in name nor share the folders of the compartments or of another agent.
+pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
+    let ok_name = !d.name.is_empty() && d.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok_name {
+        return Err(format!("adapter name {:?}: use lower-case letters, digits and '-'", d.name));
+    }
+    if !builtin && (by_name(&d.name).is_some() || ["cpt", "llm", "web", "claude-ai"].contains(&d.name.as_str())) {
+        return Err(format!("adapter name '{}' is taken", d.name));
+    }
+    let suffix_ok = d.home_suffix.strip_prefix('.').is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+    if !(suffix_ok || builtin && d.home_suffix.is_empty()) {
+        return Err(format!("adapter '{}': its folder suffix must be '.' and a name, not {:?}", d.name, d.home_suffix));
+    }
+    if !builtin && all().iter().any(|a| a.describe().home_suffix == d.home_suffix) {
+        return Err(format!("adapter '{}': the folder suffix {} is another agent's", d.name, d.home_suffix));
+    }
+    let var_ok = d.program_var.starts_with("CPT_") && d.program_var.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if !var_ok || d.program.is_empty() {
+        return Err(format!("adapter '{}': needs a program and a CPT_ variable to override it", d.name));
+    }
+    if !d.reserved_settings.iter().any(|s| s == "hooks") {
+        return Err(format!("adapter '{}': hooks must be among the settings cpt owns", d.name));
+    }
+    Ok(())
+}
+
+/// What cpt requires of a launch, whoever wrote it: files only in the agent's folder or
+/// cpt's run folder, and none of cpt's own variables or the hook's set by the adapter.
+pub fn check_launch(l: &Launch, rules: &Rules) -> Result<(), String> {
+    for (path, _) in &l.files {
+        let p = Path::new(path);
+        let clean = p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir));
+        let inside = [&rules.agent_home, &rules.run_dir].iter().any(|d| p.starts_with(d.as_str()));
+        if !clean || !inside {
+            return Err(format!("the adapter would write {path}, outside the agent's folder and cpt's run folder"));
+        }
+    }
+    for (k, _) in &l.env {
+        if k.starts_with("CPT_") || rules.hook_env.iter().any(|(h, _)| h == k) {
+            return Err(format!("the adapter may not set {k}: cpt sets it"));
+        }
+    }
+    Ok(())
+}

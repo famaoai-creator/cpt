@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator-board/1",
+  "type": "object",
+  "required": ["schema", "project", "compartment", "items", "stale_bindings"],
+  "properties": {
+    "schema": { "const": "cpt.operator-board/1" },
+    "project": { "type": "string" },
+    "compartment": { "type": "string" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["work", "status", "revision"],
+        "properties": {
+          "work": { "type": "string", "pattern": "^w[0-9]+$" },
+          "status": { "enum": ["open", "delivered", "accepted", "rejected"] },
+          "revision": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "stale_bindings": { "type": "integer", "minimum": 0 }
+  },
+  "additionalProperties": false
+}

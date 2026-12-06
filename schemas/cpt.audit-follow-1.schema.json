@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-follow/1",
+  "title": "One line of cpt audit follow",
+  "type": "object",
+  "required": [
+    "schema",
+    "line",
+    "event"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.audit-follow/1"
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The event's line in the log, from 1; pass it to --from to resume after it (line + 1)."
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "seq",
+        "time",
+        "prev",
+        "hash"
+      ],
+      "description": "The audit event as logged, with its place in the hash chain."
+    }
+  }
+}

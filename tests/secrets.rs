@@ -1,0 +1,176 @@
+//! Each company's secrets: kept in a store, named per company, handed only to what its own
+//! launch needs, gone when it closes.
+use cpt::secrets::{self, Backend, Store};
+use cpt::CompartmentId;
+use serde_json::{json, Map, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn id(s: &str) -> CompartmentId {
+    CompartmentId::new(s).unwrap()
+}
+
+#[test]
+fn a_secret_is_kept_per_company_and_listed_without_its_value() {
+    let t = tempfile::tempdir().unwrap();
+    let store = Store::new(t.path(), Backend::File);
+    let (a, b) = (id("company-a"), id("company-b"));
+    store.set(&b, "anthropic-api", "sk-b-123").unwrap();
+    store.set(&a, "anthropic-api", "sk-a-999").unwrap();
+    assert_eq!(store.get(&b, "anthropic-api").unwrap(), "sk-b-123");
+    assert_eq!(store.get(&a, "anthropic-api").unwrap(), "sk-a-999", "same name, each company its own");
+    let e = store.get(&b, "gmail").unwrap_err();
+    assert!(e.contains("cpt secret set company-b gmail"), "{e}");
+    // The listing names it; no value anywhere in it.
+    let listed = fs::read_to_string(t.path().join("secrets/company-b/secrets.json")).unwrap();
+    assert!(listed.contains("anthropic-api") && !listed.contains("sk-b-123"));
+    assert_eq!(store.list(&b).unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&t.path().join("secrets/company-b")), 0o700);
+        assert_eq!(mode(&t.path().join("secrets/company-b/.values.json")), 0o600);
+        assert_eq!(mode(&t.path().join("secrets/company-b/secrets.json")), 0o600);
+    }
+    // Replacing, removing, bad names, empty values.
+    store.set(&b, "anthropic-api", "sk-b-456").unwrap();
+    assert_eq!(store.get(&b, "anthropic-api").unwrap(), "sk-b-456");
+    assert!(store.remove(&b, "anthropic-api").unwrap());
+    assert!(!store.remove(&b, "anthropic-api").unwrap());
+    assert!(store.get(&b, "anthropic-api").is_err());
+    for bad in ["", "a b", "../x", "x/y", &"n".repeat(65)] {
+        assert!(store.set(&b, bad, "v").is_err(), "{bad:?}");
+    }
+    assert!(store.set(&b, "x", "").is_err());
+    assert_eq!(secrets::references("a {secret:x} b {secret:y-2} {secret:"), ["x", "y-2"]);
+}
+
+fn connector(env: Value) -> Map<String, Value> {
+    json!({ "command": "npx", "args": ["-y", "mail-mcp"], "env": env }).as_object().unwrap().clone()
+}
+
+#[test]
+fn a_connector_gets_its_secrets_through_cpt_never_through_a_file() {
+    let me = id("company-b");
+    let exe = Path::new("/bin/cpt");
+    let pass = [("CPT_CONFIG_DIR".to_owned(), "/cfg".to_owned()), ("CPT_STATE_DIR".to_owned(), "/st".to_owned())];
+    let def = connector(json!({ "MAIL_TOKEN": "{secret:mail}", "MAIL_FILE": "{secrets}/mail.json" }));
+    let v = cpt::connect::for_session("mail", &def, Path::new("/cfg/secrets/company-b"), &me, exe, &pass).unwrap();
+    assert_eq!(v["command"], "/bin/cpt");
+    assert_eq!(v["args"], json!(["__with-secrets", "company-b", "--", "npx", "-y", "mail-mcp"]));
+    assert_eq!(v["env"]["MAIL_TOKEN"], "{secret:mail}", "the reference, not the value, is what is written");
+    assert_eq!(v["env"]["MAIL_FILE"], "/cfg/secrets/company-b/mail.json");
+    assert_eq!(v["env"]["CPT_SESSION"], "company-b");
+    assert_eq!(v["env"]["CPT_CONFIG_DIR"], "/cfg");
+    assert!(v["env"].get("CPT_STATE_DIR").is_none());
+    // Without a reference, as it was.
+    let plain = connector(json!({ "X": "1" }));
+    assert_eq!(cpt::connect::for_session("p", &plain, Path::new("/s"), &me, exe, &pass).unwrap()["command"], "npx");
+    // A reference outside env would be written as it is: refused.
+    let mut bad = connector(json!({}));
+    bad.insert("args".into(), json!(["--token", "{secret:mail}"]));
+    assert!(cpt::connect::for_session("m", &bad, Path::new("/s"), &me, exe, &pass).unwrap_err().contains("goes in its env"));
+}
+
+fn cpt(config: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    c.args(args).current_dir(cwd).env("CPT_CONFIG_DIR", config).env("CPT_SECRET_BACKEND", "file").env_remove("CPT_SESSION").env_remove("CPT_RUN");
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().unwrap()
+}
+
+struct Tree {
+    _t: tempfile::TempDir,
+    config: PathBuf,
+    root: PathBuf,
+}
+
+fn tree() -> Tree {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("tree");
+    for c in ["company-a", "company-b"] {
+        fs::create_dir_all(root.join(c)).unwrap();
+        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n")).unwrap();
+    }
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    Tree { config: base.join("config"), root, _t: t }
+}
+
+#[test]
+fn only_its_own_sessions_connector_gets_a_companys_secret() {
+    let t = tree();
+    Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
+    let run = |session: &str| {
+        cpt(&t.config, &t.root, &["__with-secrets", "company-b", "--", "/bin/sh", "-c", "echo \"$MAIL_TOKEN\""], &[("MAIL_TOKEN", "Bearer {secret:mail}"), ("CPT_SESSION", session)])
+    };
+    let o = run("company-b");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "Bearer tok-B");
+    let o = run("company-a");
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("for a connector of its own session"));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("tok-B"));
+}
+
+#[test]
+fn a_person_stores_and_removes_and_a_program_lists_names_only() {
+    let t = tree();
+    // No terminal here: storing and removing are refused.
+    for args in [["secret", "set", "company-b", "mail"], ["secret", "remove", "company-b", "mail"]] {
+        let o = cpt(&t.config, &t.root, &args, &[]);
+        assert!(!o.status.success());
+        assert!(String::from_utf8_lossy(&o.stderr).contains("for a person"), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
+    let o = cpt(&t.config, &t.root, &["secret", "list"], &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("\"mail\"") && out.contains("cpt:company-b") && !out.contains("tok-B"), "{out}");
+    // What the connections a label allows still need is named, with the command to store it.
+    fs::write(t.config.join("connections.toml"), "[linear]\nkind = \"connector\"\nurl = \"https://mcp.linear.app/mcp\"\nheaders = { Authorization = \"Bearer {secret:linear-token}\" }\n").unwrap();
+    fs::write(t.root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = [\"linear\"]\n").unwrap();
+    let o = cpt(&t.config, &t.root, &["secret", "list"], &[]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["missing"], serde_json::json!([{ "compartment": "company-b", "name": "linear-token", "used_by": ["linear"], "set_with": "cpt secret set company-b linear-token" }]));
+    assert_eq!(v["items"][0]["used_by"], serde_json::json!([]), "mail is used by nothing");
+    // A typo is no company; a session sees only its own company's names.
+    assert!(!cpt(&t.config, &t.root, &["secret", "list", "company-x"], &[]).status.success());
+    let o = cpt(&t.config, &t.root.join("company-a"), &["secret", "list", "company-b"], &[("CPT_SESSION", "company-a")]);
+    assert!(!o.status.success());
+}
+
+#[test]
+fn closing_a_company_removes_its_secrets() {
+    let t = tree();
+    let store = Store::new(&t.config, Backend::File);
+    store.set(&id("company-b"), "mail", "tok-B").unwrap();
+    store.set(&id("company-a"), "mail", "tok-A").unwrap();
+    let agents = t.config.parent().unwrap().join("state/agents");
+    let r = cpt::life::close(&t.root, &id("company-b"), &agents, &t.config, false, "test").unwrap();
+    assert_eq!(r.secrets, ["mail"]);
+    assert!(store.get(&id("company-b"), "mail").is_err());
+    assert_eq!(store.get(&id("company-a"), "mail").unwrap(), "tok-A", "the other company's stays");
+}
+
+#[test]
+fn an_api_connection_takes_its_key_from_the_companys_secret() {
+    use cpt::adapter::{builtin::api::Api, Adapter, Rules};
+    let mut r = Rules { compartment: "company-b".into(), agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
+    r.llm_settings.insert("protocol".into(), json!("anthropic"));
+    r.llm_settings.insert("key_secret".into(), json!("anthropic-api"));
+    let l = Api.launch(&r).unwrap();
+    let c: Value = serde_json::from_str(&l.files[0].1).unwrap();
+    assert_eq!((c["key_secret"].as_str(), c["compartment"].as_str()), (Some("anthropic-api"), Some("company-b")));
+    assert!(l.notes.iter().any(|n| n.contains("secret anthropic-api of company-b")), "{:?}", l.notes);
+    let mut both = r.clone();
+    both.llm_settings.insert("key_command".into(), json!(["echo", "k"]));
+    assert!(Api.launch(&both).unwrap_err().contains("not both"));
+    let mut bad = r.clone();
+    bad.llm_settings.insert("key_secret".into(), json!("../x"));
+    assert!(Api.launch(&bad).is_err());
+}

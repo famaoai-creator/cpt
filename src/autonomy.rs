@@ -1,0 +1,1443 @@
+//! Human on the loop: decisions a person delegates by policy, and the controls that keep
+//! the person in charge while agents decide.
+//!
+//! The person writes `<config>/autonomy.toml` (a session never can: the config folder is
+//! closed to agents). Nothing is delegated unless a rule names it, and a new rule runs in
+//! the shadow: cpt records what it would have decided while the person still decides, so
+//! the person can see how often they agree before turning it live.
+//!
+//! ```toml
+//! owner = "Taro Yamada"      # the person accountable for what the rules decide (required)
+//! tz = "+09:00"              # for `hours`; default +00:00
+//! packs = ["financial"]      # control packs in <config>/controls/<name>.toml: they only tighten
+//!
+//! [[rule]]
+//! decision = "accept"        # accept | rework | dispatch | share | release | dispose | prune
+//!                            # | tools | schedule | new | close | secret-remove | capture
+//! compartment = "company-b"  # or "*"
+//! recipe = "digest"          # accept/rework: only works of this recipe
+//! mode = "live"              # shadow (the default) | live
+//! advice = "ok"              # accept: the reviewer's word it needs: ok (the default; the
+//!                            # recipe needs a reviewer) or any (even without one)
+//! hours = "09:00-19:00"      # only then
+//! daily = 20                 # at most this many a day
+//! sample = 0.05              # this share of live decisions goes to the person afterwards
+//!
+//! [breaker]
+//! failures = 3               # handoffs of one recipe failing in a row: hold the recipe
+//! disagreements = 1          # sampled decisions the person disagreed with: hold the rule
+//! ```
+//!
+//! Controls:
+//! * Holds (`cpt hold <scope>`): anyone may hold, a person lifts. A hold stops the
+//!   delegated decisions and the automatic handoffs in its scope; the person decides there.
+//! * Breakers hold on their own when failures or disagreements pass their limits.
+//! * Every delegated decision is a `decided` row in the audit log, by
+//!   `policy:<rule> (owner <owner>)`, and a line in `<state>/autonomy/decided.json`.
+//! * Samples: a share of live decisions waits for the person's agree/disagree.
+//! * Control packs (`<config>/controls/<name>.toml`) let a guideline impose controls: forbid
+//!   a decision, keep everything in the shadow, require samples, cap counts and hours, or
+//!   require a number of agreed shadow decisions before a rule may go live.
+
+use crate::audit;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const POLICY_FILE: &str = "autonomy.toml";
+/// Rules written in Cedar: permits are rules, forbids apply to every rule (like a pack).
+pub const CEDAR_FILE: &str = "autonomy.cedar";
+pub const CONTROLS_DIR: &str = "controls";
+
+/// The decisions a rule may delegate.
+pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send"];
+/// Decisions planned for delegation: a rule naming one is reported, not used.
+pub const PLANNED: &[&str] = &[];
+/// Decisions whose rule may need keys (agents of read-only roles that must say OK).
+pub const KEYED: &[&str] = &["share", "release", "send"];
+/// What a policy never delegates: the person answers for these.
+pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin"];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Shadow,
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub decision: String,
+    #[serde(default = "any")]
+    pub compartment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// dispatch: only items of this source (`<compartment>/<source>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<u32>,
+    #[serde(default)]
+    pub sample: f64,
+    /// share/release: the read-only roles whose agents must each say OK first (two keys:
+    /// two roles). release needs one at least.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+    /// share: only to these companies (empty: any the core allows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// release: only tags of these owners (empty: any).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+    /// prune: only segments older than this many days (required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u32>,
+    /// close: may delete the data too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_data: bool,
+    /// tools: only these tool ids (empty: any whose install is pinned by hash).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+}
+
+fn any() -> String {
+    "*".into()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Breaker {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failures: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disagreements: Option<u32>,
+}
+
+impl Breaker {
+    pub fn failures(&self) -> u32 {
+        self.failures.unwrap_or(3)
+    }
+    pub fn disagreements(&self) -> u32 {
+        self.disagreements.unwrap_or(1)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyFile {
+    owner: Option<String>,
+    tz: Option<String>,
+    #[serde(default)]
+    packs: Vec<String>,
+    #[serde(default)]
+    rule: Vec<Rule>,
+    #[serde(default)]
+    breaker: Breaker,
+    #[serde(default)]
+    via: Vec<Via>,
+    #[serde(default)]
+    remind: Option<RemindFile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemindFile {
+    after: Option<String>,
+    every: Option<String>,
+}
+
+/// `[remind]`: when a question that waits is said again (in its thread, on the channels it
+/// was posted on). Without it: after a day, then once a day. `after = "0"` never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Remind {
+    pub after_secs: i64,
+    pub every_secs: i64,
+}
+
+impl Default for Remind {
+    fn default() -> Self {
+        Remind { after_secs: 86_400, every_secs: 86_400 }
+    }
+}
+
+/// `[[via]]`: a channel whose replies, from the person's id there, the person accepts as
+/// their own answers, for these decisions (`answer` for sessions' questions). Without one,
+/// only the terminal answers. What the person answers for alone is never answered there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Via {
+    /// `<compartment>/<channel>`.
+    pub channel: String,
+    pub decisions: Vec<String>,
+}
+
+/// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
+pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];
+
+/// What a policy names that the tree does not have: a send rule's `to` that is not a
+/// channel, a `[[via]]` channel that is not there or takes no questions. Not errors of the
+/// policy itself (a label may come later), but a rule that never applies is a mistake.
+pub fn unmatched(p: &Policy, companies: &[crate::intake::Company]) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in &p.rules {
+        if !e.covers("send") || e.rule.to.is_empty() {
+            continue;
+        }
+        let scope: Vec<&crate::intake::Company> = companies.iter().filter(|c| e.rule.compartment.is_empty() || c.id.as_str() == e.rule.compartment).collect();
+        for t in &e.rule.to {
+            if !scope.iter().any(|c| c.label.channel.contains_key(t)) {
+                out.push(format!(
+                    "rule {}: to = {t:?} is not a channel of {}: a send rule's `to` names the channel ([channel.<name>] in the label), not a destination there",
+                    e.id,
+                    if e.rule.compartment.is_empty() { "any compartment".to_owned() } else { e.rule.compartment.clone() }
+                ));
+            }
+        }
+    }
+    for v in &p.via {
+        let Some((c, name)) = v.channel.split_once('/') else { continue };
+        match companies.iter().find(|x| x.id.as_str() == c).map(|x| x.label.channel.get(name)) {
+            None => out.push(format!("via {:?}: '{c}' is not an active compartment", v.channel)),
+            Some(None) => out.push(format!("via {:?}: '{c}' has no channel '{name}'", v.channel)),
+            Some(Some(ch)) if ch.questions.is_none() || ch.person.is_none() => {
+                out.push(format!("via {:?}: the channel takes no questions (give it questions and person)", v.channel))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A control pack: what a guideline requires of delegated decisions. It only tightens.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pack {
+    #[serde(default)]
+    pub title: String,
+    /// Where the requirements come from (a document, a section): for the person reading.
+    #[serde(default)]
+    pub basis: Vec<String>,
+    /// Decisions that may not be delegated at all.
+    #[serde(default)]
+    pub forbid: Vec<String>,
+    /// false: every rule stays in the shadow.
+    #[serde(default = "yes")]
+    pub live: bool,
+    /// The least share of live decisions sampled for the person.
+    #[serde(default)]
+    pub sample_min: f64,
+    /// The most delegated decisions per rule per day.
+    #[serde(default)]
+    pub daily_max: Option<u32>,
+    /// Hours delegated decisions may be taken in (every pack's and the rule's must hold).
+    #[serde(default)]
+    pub hours: Option<String>,
+    /// Shadow decisions the person agreed with, in a row, before a rule may go live.
+    #[serde(default)]
+    pub shadow_agreed_min: Option<u32>,
+    /// The tightest breaker limits.
+    #[serde(default)]
+    pub breaker: Breaker,
+    /// The least number of keys a decision's rule must name (`share = 2`).
+    #[serde(default)]
+    pub keys_min: BTreeMap<String, u32>,
+    /// prune: the least age, in days, of what a rule may remove.
+    #[serde(default)]
+    pub keep_days_min: Option<u32>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A rule as it applies: the packs' requirements folded in.
+#[derive(Debug, Clone, Serialize)]
+pub struct Effective {
+    pub id: String,
+    #[serde(flatten)]
+    pub rule: Rule,
+    /// The decisions it takes (one for a TOML rule; a Cedar rule's scope may name several).
+    pub decisions: Vec<String>,
+    /// Where it is written: autonomy.toml, or autonomy.cedar (with its name there).
+    pub written_in: String,
+    /// A Cedar rule's permit, with cpt's values bound in: what decides whether it applies.
+    #[serde(skip)]
+    pub bound: Option<std::sync::Arc<crate::cedar::Bound>>,
+    /// Every hours window that must hold.
+    pub windows: Vec<String>,
+    /// Live as written, but held in the shadow by a pack (and why).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadowed_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_agreed_min: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Policy {
+    pub owner: Option<String>,
+    pub tz: String,
+    #[serde(skip)]
+    tz_minutes: i64,
+    pub packs: BTreeMap<String, Pack>,
+    pub rules: Vec<Effective>,
+    /// Rules not used, and why.
+    pub dropped: Vec<Value>,
+    pub breaker: Breaker,
+    /// The policy file's sha256: what every decision names.
+    pub sha256: Option<String>,
+    /// Packs written in Cedar (`<config>/controls/<name>.cedar`): forbid policies, by pack.
+    #[serde(skip)]
+    pub cedar: Vec<(String, std::sync::Arc<crate::cedar::Forbids>)>,
+    /// Their policies' names, for the person reading `cpt autonomy show`.
+    pub cedar_policies: BTreeMap<String, Vec<String>>,
+    /// The channels the person answers on, and for what.
+    pub via: Vec<Via>,
+    pub remind: Remind,
+}
+
+impl Policy {
+    /// Whether the person's reply on `channel` (`<compartment>/<name>`) answers `decision`.
+    pub fn answers_via(&self, channel: &str, decision: &str) -> bool {
+        self.via.iter().any(|v| v.channel == channel && v.decisions.iter().any(|d| d == decision))
+    }
+}
+
+/// The rule's id: a hash of what it says, so a changed rule is a new rule (with its own
+/// counts and its own shadow record).
+pub fn rule_id(r: &Rule) -> String {
+    let text = serde_json::to_string(r).unwrap_or_default();
+    format!("r-{}", &audit::sha256_hex(text.as_bytes())[..12])
+}
+
+fn parse_tz(tz: &str) -> Result<i64, String> {
+    let bad = || format!("tz is like +09:00 or -05:00; not {tz:?}");
+    let (sign, rest) = match tz.as_bytes().first() {
+        Some(b'+') => (1, &tz[1..]),
+        Some(b'-') => (-1, &tz[1..]),
+        _ => return Err(bad()),
+    };
+    let (h, m) = rest.split_once(':').ok_or_else(bad)?;
+    let (h, m): (i64, i64) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if h > 14 || m > 59 {
+        return Err(bad());
+    }
+    Ok(sign * (h * 60 + m))
+}
+
+/// `HH:MM-HH:MM` in minutes of the day; a window past midnight wraps (22:00-06:00).
+fn parse_hours(h: &str) -> Result<(u32, u32), String> {
+    let bad = || format!("hours are like 09:00-18:00; not {h:?}");
+    let min = |s: &str| -> Result<u32, String> {
+        let (a, b) = s.trim().split_once(':').ok_or_else(bad)?;
+        let (a, b): (u32, u32) = (a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?);
+        if a > 24 || b > 59 || (a == 24 && b > 0) {
+            return Err(bad());
+        }
+        Ok(a * 60 + b)
+    };
+    let (a, b) = h.split_once('-').ok_or_else(bad)?;
+    let (a, b) = (min(a)?, min(b)?);
+    if a == b {
+        return Err(bad());
+    }
+    Ok((a, b))
+}
+
+fn in_window(h: &str, minute: u32) -> bool {
+    match parse_hours(h) {
+        Ok((a, b)) if a < b => minute >= a && minute < b,
+        Ok((a, b)) => minute >= a || minute < b,
+        Err(_) => false,
+    }
+}
+
+fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read_to_string(path) {
+        Ok(t) => toml::from_str(&t).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Read the policy and its packs. No file: nothing is delegated. A policy that cannot be
+/// read is an error, never "nothing delegated" silently.
+pub fn load(config_dir: &Path) -> Result<Policy, String> {
+    let path = config_dir.join(POLICY_FILE);
+    let cedar_path = config_dir.join(CEDAR_FILE);
+    let cedar_text = match fs::read_to_string(&cedar_path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", cedar_path.display())),
+    };
+    let f = match read_toml::<PolicyFile>(&path)? {
+        Some(f) => f,
+        None if cedar_text.is_none() => return Ok(Policy { tz: "+00:00".into(), ..Default::default() }),
+        None => PolicyFile::default(),
+    };
+    // What every decision names: both files' text.
+    let sha256 = Some(audit::sha256_hex(format!("{}\n--\n{}", fs::read_to_string(&path).unwrap_or_default(), cedar_text.clone().unwrap_or_default()).as_bytes()));
+    let tz = f.tz.clone().unwrap_or_else(|| "+00:00".into());
+    let tz_minutes = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
+    let cedar_rules = match &cedar_text {
+        Some(t) => Some(crate::cedar::parse_rules(t, &cedar_path.display().to_string(), DELEGABLE)?),
+        None => None,
+    };
+    let any_rule = !f.rule.is_empty() || cedar_rules.as_ref().is_some_and(|(r, _)| !r.is_empty());
+    if any_rule && f.owner.as_deref().is_none_or(|o| o.trim().is_empty()) {
+        return Err(format!("{}: name the accountable person: owner = \"...\" (rules decide in their name)", path.display()));
+    }
+    let mut packs = BTreeMap::new();
+    let mut cedar = Vec::new();
+    let mut cedar_policies = BTreeMap::new();
+    for name in &f.packs {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
+            return Err(format!("{}: pack name {name:?}: letters, digits, - and _", path.display()));
+        }
+        let p = config_dir.join(CONTROLS_DIR).join(format!("{name}.toml"));
+        let cp = config_dir.join(CONTROLS_DIR).join(format!("{name}.cedar"));
+        // A pack is a .toml, a .cedar, or both.
+        match fs::read_to_string(&cp) {
+            Ok(text) => {
+                let f = crate::cedar::Forbids::parse(crate::cedar::Kind::Pack, &text, &cp.display().to_string())?;
+                cedar_policies.insert(name.clone(), f.names.clone());
+                cedar.push((name.clone(), std::sync::Arc::new(f)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", cp.display())),
+        }
+        let pack: Pack = match read_toml(&p)? {
+            Some(x) => x,
+            None if cedar.iter().any(|(n, _)| n == name) => Pack { live: true, ..Default::default() },
+            None => return Err(format!("{}: pack '{name}' is not there ({} or {})", path.display(), p.display(), cp.display())),
+        };
+        for h in pack.hours.iter() {
+            parse_hours(h).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        if !(0.0..=1.0).contains(&pack.sample_min) {
+            return Err(format!("{}: sample_min is between 0 and 1", p.display()));
+        }
+        packs.insert(name.clone(), pack);
+    }
+    let mut breaker = f.breaker.clone();
+    for p in packs.values() {
+        if let Some(n) = p.breaker.failures {
+            breaker.failures = Some(breaker.failures.map_or(n, |m| m.min(n)));
+        }
+        if let Some(n) = p.breaker.disagreements {
+            breaker.disagreements = Some(breaker.disagreements.map_or(n, |m| m.min(n)));
+        }
+    }
+    let mut rules = Vec::new();
+    let mut dropped = Vec::new();
+    for r in f.rule {
+        let id = rule_id(&r);
+        let say = |why: String| json!({ "id": id, "decision": r.decision, "why": why });
+        if NEVER.contains(&r.decision.as_str()) {
+            return Err(format!("{}: '{}' is never delegated: the person answers for it", path.display(), r.decision));
+        }
+        if PLANNED.contains(&r.decision.as_str()) {
+            dropped.push(say("not delegable yet in this cpt".into()));
+            continue;
+        }
+        if !DELEGABLE.contains(&r.decision.as_str()) {
+            return Err(format!("{}: no decision {:?} (delegable: {})", path.display(), r.decision, DELEGABLE.join(", ")));
+        }
+        if r.compartment != "*" {
+            crate::label::CompartmentId::new(&r.compartment).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if !(0.0..=1.0).contains(&r.sample) {
+            return Err(format!("{}: sample is between 0 and 1", path.display()));
+        }
+        if let Some(h) = &r.hours {
+            parse_hours(h).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        match (r.decision.as_str(), r.advice.as_deref()) {
+            ("accept", None | Some("ok") | Some("any")) | ("rework", None | Some("concerns")) => {}
+            (d, Some(a)) => return Err(format!("{}: advice = {a:?} does not apply to {d}", path.display())),
+            (_, None) => {}
+        }
+        let d = r.decision.as_str();
+        let misplaced = [
+            ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
+            ("source", r.source.is_some(), &["dispatch", "capture"][..]),
+            ("keys", !r.keys.is_empty(), KEYED),
+            ("to", !r.to.is_empty(), &["share", "send"][..]),
+            ("from", !r.from.is_empty(), &["release"][..]),
+            ("keep_days", r.keep_days.is_some(), &["prune"][..]),
+            ("delete_data", r.delete_data, &["close"][..]),
+            ("tools", !r.tools.is_empty(), &["tools"][..]),
+        ];
+        if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
+            return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
+        }
+        if d == "release" && r.keys.is_empty() {
+            return Err(format!("{}: a release rule names keys: roles whose agents read the file first (nobody reading it is no release)", path.display()));
+        }
+        if d == "prune" && (r.keep_days.is_none() || r.compartment != "*") {
+            return Err(format!("{}: a prune rule names keep_days, and is for the whole tree (compartment = \"*\")", path.display()));
+        }
+        if let Some((name, _)) = packs.iter().find(|(_, p)| p.forbid.contains(&r.decision)) {
+            dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
+            continue;
+        }
+        if let Some((name, n)) = packs.iter().find_map(|(name, p)| p.keys_min.get(&r.decision).filter(|n| (r.keys.len() as u32) < **n).map(|n| (name, n))) {
+            dropped.push(say(format!("pack '{name}' needs {n} key(s) for {}; the rule names {}", r.decision, r.keys.len())));
+            continue;
+        }
+        let decisions = vec![r.decision.clone()];
+        rules.push(fold(&packs, id, r, decisions, POLICY_FILE.into(), None));
+    }
+    // The Cedar rules, after the TOML ones (the first rule that takes a request decides).
+    if let Some((specs, forbids)) = cedar_rules {
+        let origin = cedar_path.display().to_string();
+        if !forbids.trim().is_empty() {
+            let fb = crate::cedar::Forbids::parse(crate::cedar::Kind::Pack, &forbids, &origin)?;
+            cedar_policies.insert(CEDAR_FILE.into(), fb.names.clone());
+            cedar.insert(0, (CEDAR_FILE.into(), std::sync::Arc::new(fb)));
+        }
+        for spec in specs {
+            let id = format!("r-{}", &audit::sha256_hex(spec.text.as_bytes())[..12]);
+            let num = |k: &str| -> Result<Option<f64>, String> {
+                spec.annotations.get(k).map(|v| v.parse::<f64>().map_err(|_| format!("{origin}: rule {}: @{k} is a number, not {v:?}", spec.name))).transpose()
+            };
+            let mode = match spec.annotations.get("mode").map(String::as_str) {
+                None | Some("shadow") => Mode::Shadow,
+                Some("live") => Mode::Live,
+                Some(m) => return Err(format!("{origin}: rule {}: @mode is shadow or live, not {m:?}", spec.name)),
+            };
+            let keys: Vec<String> = spec.annotations.get("keys").map(|k| k.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+            let rule = Rule {
+                decision: spec.actions.join(","),
+                compartment: spec.compartment.clone(),
+                recipe: None,
+                source: None,
+                mode,
+                advice: None,
+                hours: None,
+                daily: num("daily")?.map(|d| d as u32),
+                sample: num("sample")?.unwrap_or(0.0),
+                keys,
+                to: Vec::new(),
+                from: Vec::new(),
+                keep_days: num("keep_days")?.map(|d| d as u32),
+                delete_data: false,
+                tools: Vec::new(),
+            };
+            if !(0.0..=1.0).contains(&rule.sample) {
+                return Err(format!("{origin}: rule {}: @sample is between 0 and 1", spec.name));
+            }
+            let say = |why: String| json!({ "id": id, "decision": rule.decision, "why": why });
+            if !rule.keys.is_empty() && spec.actions.iter().any(|a| !KEYED.contains(&a.as_str())) {
+                return Err(format!("{origin}: rule {}: @keys is for share, release and send only", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "release") && rule.keys.is_empty() {
+                return Err(format!("{origin}: rule {}: a release rule names @keys (roles whose agents read the file first)", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "prune") && rule.keep_days.is_none() {
+                return Err(format!("{origin}: rule {}: a prune rule names @keep_days", spec.name));
+            }
+            // What the TOML packs take away, per decision.
+            let mut decisions = spec.actions.clone();
+            decisions.retain(|d| !packs.values().any(|p| p.forbid.contains(d)));
+            decisions.retain(|d| !packs.values().any(|p| p.keys_min.get(d).is_some_and(|n| (rule.keys.len() as u32) < *n)));
+            if decisions.is_empty() {
+                dropped.push(say("the packs forbid every decision it names (or need more keys)".into()));
+                continue;
+            }
+            let written_in = format!("{CEDAR_FILE} ({})", spec.name);
+            let mut e = fold(&packs, id, rule, decisions, written_in, None);
+            let bound_text = crate::cedar::bind(&spec.text, &binding(&e, false));
+            e.bound = Some(std::sync::Arc::new(crate::cedar::Bound::new(&bound_text, &origin)?));
+            rules.push(e);
+        }
+    }
+    for v in &f.via {
+        let bad = |why: String| Err(format!("{}: via {:?}: {why}", path.display(), v.channel));
+        if v.channel.split('/').count() != 2 || v.channel.split('/').any(|x| x.is_empty()) {
+            return bad("name the channel as <compartment>/<channel>".into());
+        }
+        if let Some(d) = v.decisions.iter().find(|d| NEVER.contains(&d.as_str())) {
+            return bad(format!("'{d}' is the person's alone and is answered only at a terminal"));
+        }
+        if let Some(d) = v.decisions.iter().find(|d| !ASKED.contains(&d.as_str())) {
+            return bad(format!("'{d}' is not asked on a channel (these are: {})", ASKED.join(", ")));
+        }
+    }
+    let remind = match &f.remind {
+        None => Remind::default(),
+        Some(r) => {
+            let d = Remind::default();
+            let after = r.after.as_deref().map(|x| if x.trim() == "0" { Ok(0) } else { crate::intake::duration(x) }).transpose()
+                .map_err(|e| format!("{}: remind.after: {e}", path.display()))?.unwrap_or(d.after_secs);
+            let every = r.every.as_deref().map(crate::intake::duration).transpose().map_err(|e| format!("{}: remind.every: {e}", path.display()))?.unwrap_or(d.every_secs);
+            if every < 3600 {
+                return Err(format!("{}: remind.every: at least 1h", path.display()));
+            }
+            Remind { after_secs: after, every_secs: every }
+        }
+    };
+    Ok(Policy { owner: f.owner, tz, tz_minutes, packs, rules, dropped, breaker, sha256, cedar, cedar_policies, via: f.via, remind })
+}
+
+/// A rule with the TOML packs folded in.
+fn fold(packs: &BTreeMap<String, Pack>, id: String, r: Rule, decisions: Vec<String>, written_in: String, bound: Option<std::sync::Arc<crate::cedar::Bound>>) -> Effective {
+    let mut rule = r.clone();
+    let mut windows: Vec<String> = r.hours.iter().cloned().collect();
+    let mut shadowed_by = None;
+    let mut agreed_min: Option<u32> = None;
+    for (name, p) in packs {
+        if let (Some(min), Some(k)) = (p.keep_days_min, rule.keep_days) {
+            rule.keep_days = Some(k.max(min));
+        }
+        rule.sample = rule.sample.max(p.sample_min);
+        if let Some(m) = p.daily_max {
+            rule.daily = Some(rule.daily.map_or(m, |d| d.min(m)));
+        }
+        windows.extend(p.hours.iter().cloned());
+        if !p.live && rule.mode == Mode::Live {
+            shadowed_by = Some(format!("pack '{name}' keeps delegated decisions in the shadow"));
+        }
+        if let Some(n) = p.shadow_agreed_min {
+            agreed_min = Some(agreed_min.map_or(n, |m| m.max(n)));
+        }
+    }
+    Effective { id, rule, decisions, written_in, bound, windows, shadowed_by, shadow_agreed_min: agreed_min }
+}
+
+fn cedar_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn minutes_of(h: &str) -> Option<(u32, u32)> {
+    parse_hours(h).ok()
+}
+
+/// What cpt decided of a rule, as a Cedar condition: its id, mode, keys and sample (and,
+/// for an analysis, its daily cap and hours, which cpt checks itself at run time).
+pub fn binding(e: &Effective, for_analysis: bool) -> String {
+    let mut c = vec![
+        format!("context.rule == {}", cedar_str(&e.id)),
+        format!("context.mode == {}", cedar_str(if e.rule.mode == Mode::Live { "live" } else { "shadow" })),
+        format!("context.keys_named == {}", e.rule.keys.len()),
+        format!("context.sample_permille == {}", (e.rule.sample * 1000.0).round() as i64),
+    ];
+    if for_analysis {
+        if let Some(d) = e.rule.daily {
+            c.push(format!("context.decided_today < {d}"));
+        }
+        for w in &e.windows {
+            if let Some((a, b)) = minutes_of(w) {
+                c.push(if a < b { format!("(context.minute >= {a} && context.minute < {b})") } else { format!("(context.minute >= {a} || context.minute < {b})") });
+            }
+        }
+    }
+    c.join(" && ")
+}
+
+/// A rule as one Cedar permit, as it runs: a Cedar rule's own permit, or a TOML rule
+/// written the same way. What `cpt autonomy show` prints and what an analysis reads.
+pub fn as_cedar(e: &Effective) -> String {
+    if let Some(b) = &e.bound {
+        // The run-time permit, plus what cpt checks outside it.
+        return crate::cedar::bind(&b.text, &binding(e, true));
+    }
+    let r = &e.rule;
+    let resource = if r.compartment == "*" { "resource".to_owned() } else { format!("resource == Cpt::Compartment::{}", cedar_str(&r.compartment)) };
+    let mut c = vec![binding(e, true)];
+    let list = |v: &[String]| format!("[{}]", v.iter().map(|x| cedar_str(x)).collect::<Vec<_>>().join(", "));
+    if let Some(x) = &r.recipe {
+        c.push(format!("(context has recipe && context.recipe == {})", cedar_str(x)));
+    }
+    if let Some(x) = &r.source {
+        c.push(format!("(context has source && context.source == {})", cedar_str(x)));
+    }
+    match (r.decision.as_str(), r.advice.as_deref()) {
+        ("accept", Some("any")) => {}
+        ("accept", _) => c.push("(context has advice && context.advice == \"ok\")".into()),
+        ("rework", _) => c.push("(context has advice && context.advice == \"concerns\")".into()),
+        _ => {}
+    }
+    if !r.to.is_empty() {
+        c.push(format!("(context has to && {}.contains(context.to))", list(&r.to)));
+    }
+    if !r.from.is_empty() {
+        c.push(format!("{}.containsAll(context.owners)", list(&r.from)));
+    }
+    if !r.delete_data {
+        c.push("!context.delete_data".into());
+    }
+    if let Some(k) = r.keep_days {
+        c.push(format!("(context has age_days && context.age_days >= {k})"));
+    }
+    if !r.tools.is_empty() {
+        c.push(format!("(context has tool && {}.contains(context.tool))", list(&r.tools)));
+    }
+    format!(
+        "@id({}) permit (principal, action == Cpt::Action::{}, {resource})\nwhen {{ {} }};",
+        cedar_str(&e.id),
+        cedar_str(&r.decision),
+        c.join(" && ")
+    )
+}
+
+impl Effective {
+    pub fn covers(&self, decision: &str) -> bool {
+        self.decisions.iter().any(|d| d == decision)
+    }
+}
+
+// ---- holds ----
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    pub scope: String,
+    pub reason: String,
+    pub by: String,
+    pub at: String,
+}
+
+fn dir(state: &Path) -> PathBuf {
+    state.join("autonomy")
+}
+
+fn holds_path(state: &Path) -> PathBuf {
+    dir(state).join("holds.json")
+}
+
+/// A scope: `all`, `company:<c>`, `recipe:<c>/<recipe>`, `decision:<d>`, `rule:<id>`,
+/// `source:<c>/<source>`.
+pub fn check_scope(scope: &str) -> Result<(), String> {
+    let ok = match scope.split_once(':') {
+        None => scope == "all",
+        Some(("company", c)) => crate::label::CompartmentId::new(c).is_ok(),
+        Some(("recipe" | "source", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
+        Some(("decision", d)) => DELEGABLE.contains(&d) || PLANNED.contains(&d),
+        Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("scope {scope:?}: all, company:<c>, recipe:<c>/<recipe>, source:<c>/<source>, decision:<d> or rule:<id>"))
+    }
+}
+
+pub fn holds(state: &Path) -> Result<Vec<Hold>, String> {
+    match fs::read(holds_path(state)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", holds_path(state).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", holds_path(state).display())),
+    }
+}
+
+fn write_json(path: &Path, v: &impl Serialize) -> Result<(), String> {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+    }
+    crate::channel::write_json(path, &serde_json::to_value(v).map_err(|e| e.to_string())?)
+}
+
+/// Hold a scope. Holding only narrows, so anyone may: a person, a program, a breaker.
+/// Returns false when the scope was already held.
+pub fn hold(root: &Path, state: &Path, scope: &str, reason: &str, by: &str) -> Result<bool, String> {
+    check_scope(scope)?;
+    if reason.trim().is_empty() {
+        return Err("give a reason".into());
+    }
+    let _l = lock(state)?;
+    let mut h = holds(state)?;
+    if h.iter().any(|x| x.scope == scope) {
+        return Ok(false);
+    }
+    let at = crate::clock::rfc3339(crate::clock::now_unix());
+    h.push(Hold { scope: scope.into(), reason: reason.chars().take(500).collect(), by: by.into(), at });
+    write_json(&holds_path(state), &h)?;
+    audit::append(root, &json!({ "tool": "cpt hold", "access": "autonomy", "event": "hold", "scope": scope, "reason": reason, "by": by }))?;
+    Ok(true)
+}
+
+/// Lift a hold: the person's alone (the caller checks).
+pub fn unhold(root: &Path, state: &Path, scope: &str, by: &str) -> Result<bool, String> {
+    let _l = lock(state)?;
+    let mut h = holds(state)?;
+    let n = h.len();
+    h.retain(|x| x.scope != scope);
+    if h.len() == n {
+        return Ok(false);
+    }
+    write_json(&holds_path(state), &h)?;
+    audit::append(root, &json!({ "tool": "cpt unhold", "access": "autonomy", "event": "unhold", "scope": scope, "by": by }))?;
+    Ok(true)
+}
+
+/// The hold that covers any of `scopes`, if one does.
+pub fn held(state: &Path, scopes: &[String]) -> Result<Option<Hold>, String> {
+    Ok(holds(state)?.into_iter().find(|h| h.scope == "all" || scopes.contains(&h.scope)))
+}
+
+fn lock(state: &Path) -> Result<fs::File, String> {
+    let d = dir(state);
+    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".lock")).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| format!("cannot lock {}: {e}", d.display()))?;
+    Ok(f)
+}
+
+// ---- decisions ----
+
+/// What is to be decided.
+#[derive(Debug, Clone, Default)]
+pub struct Ask<'a> {
+    pub decision: &'a str,
+    pub compartment: &'a str,
+    pub recipe: Option<&'a str>,
+    pub source: Option<&'a str>,
+    /// What it is about: `company-b:w3`, an intake item.
+    pub subject: &'a str,
+    /// What would be decided: `accept`, the company to send to.
+    pub what: &'a str,
+    /// The reviewer's word, for accept/rework.
+    pub advice: Option<&'a str>,
+    /// share: the company it goes to.
+    pub to: Option<&'a str>,
+    /// release: the owners whose tags are cleared.
+    pub owners: Vec<String>,
+    /// close: the data is deleted too.
+    pub delete_data: bool,
+    /// prune: how old, in days, the newest line removed is.
+    pub age_days: Option<u32>,
+    /// tools: the tool's id.
+    pub tool: Option<&'a str>,
+    /// Who asks: "program" (outside sessions), or None for cpt itself ("cpt").
+    pub actor: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "as", rename_all = "lowercase")]
+pub enum Outcome {
+    /// Decide it now, in the rule's name.
+    Live { rule: String, by: String, sampled: bool },
+    /// The person decides; what the rule would have decided is recorded.
+    Shadow { rule: String, why: String },
+    /// No rule decides: the person does.
+    Person { why: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Decided {
+    pub n: u64,
+    pub at: String,
+    /// The day in the policy's time zone: what `daily` counts.
+    #[serde(default)]
+    pub day: String,
+    pub rule: String,
+    pub decision: String,
+    pub compartment: String,
+    pub subject: String,
+    pub what: String,
+    pub mode: Mode,
+    #[serde(default)]
+    pub sampled: bool,
+    /// The person's check: agreed or not (shadow: what the person decided matched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+fn ledger_path(state: &Path) -> PathBuf {
+    dir(state).join("decided.json")
+}
+
+pub fn ledger(state: &Path) -> Result<Vec<Decided>, String> {
+    match fs::read(ledger_path(state)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", ledger_path(state).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", ledger_path(state).display())),
+    }
+}
+
+fn matches(r: &Rule, a: &Ask) -> bool {
+    r.decision == a.decision
+        && (r.compartment == "*" || r.compartment == a.compartment)
+        && r.recipe.as_deref().is_none_or(|x| Some(x) == a.recipe)
+        && r.source.as_deref().is_none_or(|x| Some(x) == a.source)
+        && match (a.decision, r.advice.as_deref()) {
+            ("accept", Some("any")) => true,
+            // The default needs the recipe's reviewer to have said ok.
+            ("accept", _) => a.advice == Some("ok"),
+            ("rework", _) => a.advice == Some("concerns"),
+            _ => true,
+        }
+        && (r.to.is_empty() || a.to.is_some_and(|t| r.to.iter().any(|x| x == t)))
+        && (r.from.is_empty() || a.owners.iter().all(|o| r.from.contains(o)))
+        && (!a.delete_data || r.delete_data)
+        && r.keep_days.is_none_or(|k| a.age_days.is_some_and(|d| d >= k))
+        && (r.tools.is_empty() || a.tool.is_some_and(|t| r.tools.iter().any(|x| x == t)))
+}
+
+/// The scopes a decision falls under, for holds.
+pub fn scopes_of(a: &Ask) -> Vec<String> {
+    let mut s = vec![format!("company:{}", a.compartment), format!("decision:{}", a.decision)];
+    if let Some(r) = a.recipe {
+        s.push(format!("recipe:{}/{}", a.compartment, r));
+    }
+    if let Some(x) = a.source {
+        s.push(format!("source:{x}"));
+    }
+    s
+}
+
+/// Agreements in a row, newest back, of a rule's shadow and sampled decisions.
+fn agreed_in_a_row(l: &[Decided], rule: &str) -> u32 {
+    let mut n = 0;
+    for d in l.iter().rev().filter(|d| d.rule == rule && d.agreed.is_some()) {
+        if d.agreed == Some(true) {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+/// Decide whether `a` is decided by a rule now, and record it. `now` is unix seconds.
+pub fn decide(root: &Path, state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Outcome, String> {
+    match consider(state, p, a, now)? {
+        Considered::Person(why) => Ok(Outcome::Person { why }),
+        Considered::Rule(r) => record(root, state, p, a, &r, now),
+    }
+}
+
+/// A rule's answer before it is recorded: what keys are checked against.
+#[derive(Debug, Clone)]
+pub struct Ready {
+    pub rule: String,
+    pub mode: Mode,
+    pub why: String,
+    pub keys: Vec<String>,
+    sample: f64,
+    daily: Option<u32>,
+    scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Considered {
+    Person(String),
+    Rule(Ready),
+}
+
+/// Whether a rule decides `a` now (holds, hours, counts, shadow), recording nothing.
+pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considered, String> {
+    let local = now + p.tz_minutes * 60;
+    let minute = (local.rem_euclid(86_400) / 60) as u32;
+    let today = crate::clock::date(local);
+    let l = ledger(state)?;
+    let live_today_of = |id: &str| l.iter().filter(|d| d.rule == id && d.mode == Mode::Live && d.day == today).count() as u32;
+    let actor = a.actor.unwrap_or("cpt");
+    let resource = if a.compartment.is_empty() { "*" } else { a.compartment };
+    let ctx_of = |e: &Effective| decision_context(a, e, minute, local, live_today_of(&e.id), agreed_in_a_row(&l, &e.id));
+    let takes = |e: &Effective| match &e.bound {
+        None => matches(&e.rule, a),
+        Some(b) => e.covers(a.decision) && b.allows(actor, a.decision, resource, ctx_of(e)),
+    };
+    let Some(e) = p.rules.iter().find(|e| takes(e)) else {
+        return Ok(Considered::Person("no rule delegates it".into()));
+    };
+    let mut scopes = scopes_of(a);
+    scopes.push(format!("rule:{}", e.id));
+    if let Some(h) = held(state, &scopes)? {
+        return Ok(Considered::Person(format!("held ({}): {}", h.scope, h.reason)));
+    }
+    if let Some(w) = e.windows.iter().find(|w| !in_window(w, minute)) {
+        return Ok(Considered::Person(format!("outside the hours {w}")));
+    }
+    let live_today = live_today_of(&e.id);
+    if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
+        return Ok(Considered::Person(format!("{cap} decided today already (daily)")));
+    }
+    let agreed = agreed_in_a_row(&l, &e.id);
+    let mut mode = e.rule.mode;
+    let mut why = String::from("the rule runs in the shadow");
+    // The Cedar packs: each may forbid it, or keep it in the shadow (@then("shadow")).
+    if !p.cedar.is_empty() {
+        let ctx = ctx_of(e);
+        for (name, f) in &p.cedar {
+            match f.check(("Cpt::Actor", actor), a.decision, ("Cpt::Compartment", resource), ctx.clone()) {
+                Err(err) => return Ok(Considered::Person(format!("pack '{name}': {err}"))),
+                Ok(Some(x)) if x.shadow_only => {
+                    if mode == Mode::Live {
+                        (mode, why) = (Mode::Shadow, format!("pack '{name}' ({}): {}", x.by.join(", "), x.reason));
+                    }
+                }
+                Ok(Some(x)) => return Ok(Considered::Person(format!("pack '{name}' forbids it ({}): {}", x.by.join(", "), x.reason))),
+                Ok(None) => {}
+            }
+        }
+    }
+    if mode == Mode::Live {
+        if let Some(s) = &e.shadowed_by {
+            (mode, why) = (Mode::Shadow, s.clone());
+        } else if let Some(min) = e.shadow_agreed_min {
+            let got = agreed;
+            if got < min {
+                (mode, why) = (Mode::Shadow, format!("{got} of {min} agreed shadow decisions in a row before it goes live"));
+            }
+        }
+    }
+    Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), sample: e.rule.sample, daily: e.rule.daily, scopes }))
+}
+
+/// The context of a decision for Cedar (see `schemas/cpt-decisions.cedarschema`).
+fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today: u32, agreed: u32) -> Value {
+    let mut ctx = json!({
+        "decision": a.decision, "subject": a.subject, "what": a.what, "rule": e.id,
+        "mode": if e.rule.mode == Mode::Live { "live" } else { "shadow" },
+        "keys_named": e.rule.keys.len() as i64, "sample_permille": (e.rule.sample * 1000.0).round() as i64,
+        "minute": minute as i64, "weekday": (local.div_euclid(86_400) + 4).rem_euclid(7),
+        "decided_today": live_today as i64, "agreed_in_a_row": agreed as i64,
+        "owners": a.owners, "delete_data": a.delete_data,
+    });
+    for (k, v) in [("recipe", a.recipe), ("source", a.source), ("advice", a.advice), ("to", a.to), ("tool", a.tool)] {
+        if let Some(v) = v {
+            ctx[k] = json!(v);
+        }
+    }
+    if let Some(d) = a.age_days {
+        ctx["age_days"] = json!(d);
+    }
+    ctx
+}
+
+/// Record a rule's decision on `a` (after its keys, if it has any, said OK).
+pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<Outcome, String> {
+    let _l = lock(state)?;
+    let mut l = ledger(state)?;
+    let mode = r.mode;
+    let today = crate::clock::date(now + p.tz_minutes * 60);
+    // Again under the lock: another process may have decided, or someone held, since
+    // `consider` (keys take minutes).
+    if mode == Mode::Live {
+        if let Some(h) = held(state, &r.scopes)? {
+            return Ok(Outcome::Person { why: format!("held ({}): {}", h.scope, h.reason) });
+        }
+        let live_today = l.iter().filter(|d| d.rule == r.rule && d.mode == Mode::Live && d.day == today).count() as u32;
+        if let Some(cap) = r.daily.filter(|c| live_today >= *c) {
+            return Ok(Outcome::Person { why: format!("{cap} decided today already (daily)") });
+        }
+    }
+    // What a rule in the shadow would do is recorded once per subject, not once a round.
+    if mode == Mode::Shadow && l.iter().any(|d| d.rule == r.rule && d.subject == a.subject && d.decision == a.decision && d.mode == Mode::Shadow && d.agreed.is_none()) {
+        return Ok(Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() });
+    }
+    // The share sampled: decided by a hash, not by the agent or the time of day.
+    let sampled = mode == Mode::Live && r.sample > 0.0 && {
+        let h = audit::sha256_hex(format!("{}|{}|{}|{now}", r.rule, a.subject, l.len()).as_bytes());
+        (u32::from_str_radix(&h[..8], 16).unwrap_or(u32::MAX) as f64 / u32::MAX as f64) < r.sample
+    };
+    let n = l.last().map_or(1, |d| d.n + 1);
+    let owner = p.owner.clone().unwrap_or_default();
+    let by = format!("policy:{} (owner {owner})", r.rule);
+    l.push(Decided {
+        n,
+        at: crate::clock::rfc3339(now),
+        day: today,
+        rule: r.rule.clone(),
+        decision: a.decision.into(),
+        compartment: a.compartment.into(),
+        subject: a.subject.into(),
+        what: a.what.into(),
+        mode,
+        sampled,
+        agreed: None,
+        checked_by: None,
+        note: None,
+    });
+    write_json(&ledger_path(state), &l)?;
+    audit::append(
+        root,
+        &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "decided", "decision": a.decision, "compartment": a.compartment,
+                 "subject": a.subject, "what": a.what, "rule": r.rule, "mode": mode, "sampled": sampled, "owner": owner,
+                 "keys": r.keys, "policy_sha256": p.sha256, "n": n, "by": by }),
+    )?;
+    Ok(match mode {
+        Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled },
+        Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() },
+    })
+}
+
+/// The first word of an agent's answer, past markdown (`**OK.**`): ok, concerns, or none.
+pub fn word_of(answer: &str) -> &'static str {
+    let first = answer.trim_start_matches(|c: char| !c.is_alphabetic()).split(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_lowercase();
+    match first.as_str() {
+        "ok" => "ok",
+        "concerns" => "concerns",
+        _ => "none",
+    }
+}
+
+/// Days from 1970-01-01 to a `YYYY-MM-DD` date.
+pub fn days_of(date: &str) -> Option<i64> {
+    let mut it = date.get(..10)?.split('-');
+    let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// The person decided `subject` (`decision` covers accept/rework/reject as "verdict"):
+/// mark the shadow decisions on it agreed or not.
+pub fn person_decided(state: &Path, decisions: &[&str], subject: &str, what: &str, by: &str) -> Result<(), String> {
+    let _l = lock(state)?;
+    let mut l = ledger(state)?;
+    let mut changed = false;
+    for d in l.iter_mut().filter(|d| d.mode == Mode::Shadow && d.agreed.is_none() && d.subject == subject && decisions.contains(&d.decision.as_str())) {
+        d.agreed = Some(d.what == what);
+        d.checked_by = Some(by.into());
+        changed = true;
+    }
+    if changed {
+        write_json(&ledger_path(state), &l)?;
+    }
+    Ok(())
+}
+
+/// The sampled live decisions still waiting for the person.
+pub fn samples(state: &Path) -> Result<Vec<Decided>, String> {
+    Ok(ledger(state)?.into_iter().filter(|d| d.sampled && d.agreed.is_none()).collect())
+}
+
+/// The person's check of sampled decision `n`. Disagreements past the breaker's limit hold
+/// the rule. Returns the hold's scope when one was set.
+pub fn check(root: &Path, state: &Path, p: &Policy, n: u64, agree: bool, note: &str, by: &str) -> Result<Option<String>, String> {
+    let rule = {
+        let _l = lock(state)?;
+        let mut l = ledger(state)?;
+        let d = l.iter_mut().find(|d| d.n == n && d.sampled).ok_or_else(|| format!("no sampled decision {n}"))?;
+        if d.agreed.is_some() {
+            return Err(format!("decision {n} was checked already"));
+        }
+        (d.agreed, d.checked_by, d.note) = (Some(agree), Some(by.into()), Some(note.chars().take(1000).collect()));
+        let rule = d.rule.clone();
+        audit::append(
+            root,
+            &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "checked", "n": n, "rule": rule, "agreed": agree,
+                     "subject": d.subject, "note": note, "by": by }),
+        )?;
+        write_json(&ledger_path(state), &l)?;
+        let wrong = l.iter().filter(|d| d.rule == rule && d.sampled && d.agreed == Some(false)).count() as u32;
+        if agree || wrong < p.breaker.disagreements() {
+            return Ok(None);
+        }
+        rule
+    };
+    let scope = format!("rule:{rule}");
+    hold(root, state, &scope, &format!("breaker: the person disagreed with sampled decision {n}"), "breaker")?;
+    Ok(Some(scope))
+}
+
+/// After a handoff of a recipe's work: count failures in a row, and hold the recipe when
+/// they reach the breaker's limit. Returns the hold's scope when one was set.
+pub fn handoff_outcome(root: &Path, state: &Path, p: &Policy, compartment: &str, recipe: &str, delivered: bool) -> Result<Option<String>, String> {
+    let path = dir(state).join("failures.json");
+    let key = format!("{compartment}/{recipe}");
+    let n = {
+        let _l = lock(state)?;
+        let mut m: BTreeMap<String, u32> = match fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(_) => BTreeMap::new(),
+        };
+        let n = if delivered { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
+        if n == 0 {
+            m.remove(&key);
+        } else {
+            m.insert(key.clone(), n);
+        }
+        write_json(&path, &m)?;
+        n
+    };
+    if n == 0 || n < p.breaker.failures() {
+        return Ok(None);
+    }
+    let scope = format!("recipe:{key}");
+    let set = hold(root, state, &scope, &format!("breaker: {n} handoffs failed in a row"), "breaker")?;
+    Ok(set.then_some(scope))
+}
+
+/// What happened since `since` (a date or time; default the last 24 hours): for the person
+/// watching from the loop.
+pub fn digest(state: &Path, p: &Policy, since: &str) -> Result<Value, String> {
+    let l = ledger(state)?;
+    let recent: Vec<&Decided> = l.iter().filter(|d| d.at.as_str() >= since).collect();
+    let mut by_rule: BTreeMap<String, Value> = BTreeMap::new();
+    for e in &p.rules {
+        let mine: Vec<&Decided> = l.iter().filter(|d| d.rule == e.id).collect();
+        let count = |f: &dyn Fn(&&Decided) -> bool| mine.iter().filter(|d| f(d)).count();
+        by_rule.insert(
+            e.id.clone(),
+            json!({
+                "decision": e.rule.decision, "compartment": e.rule.compartment, "mode": e.rule.mode, "shadowed_by": e.shadowed_by,
+                "live": count(&|d| d.mode == Mode::Live), "shadow": count(&|d| d.mode == Mode::Shadow),
+                "shadow_agreed": count(&|d| d.mode == Mode::Shadow && d.agreed == Some(true)),
+                "shadow_disagreed": count(&|d| d.mode == Mode::Shadow && d.agreed == Some(false)),
+                "sampled_agreed": count(&|d| d.sampled && d.agreed == Some(true)),
+                "sampled_disagreed": count(&|d| d.sampled && d.agreed == Some(false)),
+                "agreed_in_a_row": agreed_in_a_row(&l, &e.id),
+            }),
+        );
+    }
+    Ok(json!({
+        "since": since, "owner": p.owner, "decided": recent, "rules": by_rule, "holds": holds(state)?,
+        "samples_waiting": samples(state)?.len(), "dropped": p.dropped,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        fs::create_dir_all(dir.join(Path::new(name).parent().unwrap())).unwrap();
+        fs::write(dir.join(name), text).unwrap();
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cpt-autonomy-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn hours_wrap_and_check() {
+        assert!(in_window("09:00-18:00", 9 * 60));
+        assert!(!in_window("09:00-18:00", 18 * 60));
+        assert!(in_window("22:00-06:00", 23 * 60));
+        assert!(in_window("22:00-06:00", 60));
+        assert!(!in_window("22:00-06:00", 12 * 60));
+        assert!(parse_hours("9-18").is_err());
+        assert_eq!(parse_tz("+09:00").unwrap(), 540);
+        assert_eq!(parse_tz("-05:30").unwrap(), -330);
+        assert!(parse_tz("09:00").is_err());
+    }
+
+    #[test]
+    fn no_file_delegates_nothing_and_rules_need_an_owner() {
+        let d = tmp("owner");
+        assert!(load(&d).unwrap().rules.is_empty());
+        write(&d, POLICY_FILE, "[[rule]]\ndecision = \"accept\"\n");
+        assert!(load(&d).unwrap_err().contains("owner"));
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"policy\"\n");
+        assert!(load(&d).unwrap_err().contains("never delegated"));
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"release\"\n");
+        assert!(load(&d).unwrap_err().contains("keys"), "a release nobody reads is no release");
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"prune\"\n");
+        assert!(load(&d).unwrap_err().contains("keep_days"));
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nkeys = [\"x\"]\n");
+        assert!(load(&d).unwrap_err().contains("keys is for"));
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"share\"\n[[rule]]\ndecision = \"accept\"\n");
+        let p = load(&d).unwrap();
+        assert_eq!(p.rules.len(), 2);
+        assert_eq!(p.rules[0].rule.mode, Mode::Shadow, "a new rule starts in the shadow");
+    }
+
+    #[test]
+    fn packs_only_tighten() {
+        let d = tmp("packs");
+        write(&d, "controls/strict.toml", "title = \"t\"\nforbid = [\"dispatch\"]\nsample_min = 0.2\ndaily_max = 5\nhours = \"09:00-17:00\"\nshadow_agreed_min = 3\n[breaker]\nfailures = 2\n");
+        write(
+            &d,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"strict\"]\n[breaker]\nfailures = 5\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\nsample = 0.05\ndaily = 50\n[[rule]]\ndecision = \"dispatch\"\n",
+        );
+        let p = load(&d).unwrap();
+        assert_eq!(p.rules.len(), 1);
+        let r = &p.rules[0];
+        assert_eq!(r.rule.sample, 0.2);
+        assert_eq!(r.rule.daily, Some(5));
+        assert_eq!(r.windows, vec!["09:00-17:00".to_string()]);
+        assert_eq!(r.shadow_agreed_min, Some(3));
+        assert_eq!(p.breaker.failures(), 2);
+        assert!(p.dropped[0]["why"].as_str().unwrap().contains("forbids"));
+        write(&d, "controls/strict.toml", "live = false\n");
+        assert!(load(&d).unwrap().rules[0].shadowed_by.is_some());
+    }
+
+    #[test]
+    fn packs_count_keys_and_rules_check_the_facts() {
+        let d = tmp("keys");
+        write(&d, "controls/k.toml", "keys_min = { share = 2 }\nkeep_days_min = 400\n");
+        write(
+            &d,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\n[[rule]]\ndecision = \"prune\"\nkeep_days = 30\n[[rule]]\ndecision = \"close\"\n",
+        );
+        let p = load(&d).unwrap();
+        assert!(p.dropped[0]["why"].as_str().unwrap().contains("2 key"));
+        let prune = p.rules.iter().find(|e| e.rule.decision == "prune").unwrap();
+        assert_eq!(prune.rule.keep_days, Some(400));
+        let young = Ask { decision: "prune", compartment: "*", age_days: Some(100), ..Default::default() };
+        assert!(!matches(&prune.rule, &young));
+        let close = &p.rules.iter().find(|e| e.rule.decision == "close").unwrap().rule;
+        assert!(matches(close, &Ask { decision: "close", compartment: "c", ..Default::default() }));
+        assert!(!matches(close, &Ask { decision: "close", compartment: "c", delete_data: true, ..Default::default() }));
+        assert_eq!(days_of("1970-01-02"), Some(1));
+        assert_eq!(days_of("2026-12-06").unwrap() - days_of("2025-12-06").unwrap(), 365);
+        assert_eq!(word_of("**OK.** fine"), "ok");
+    }
+
+    #[test]
+    fn a_cedar_pack_forbids_or_keeps_in_the_shadow() {
+        let d = tmp("cedar");
+        let (cfg, state) = (d.join("cfg"), d.join("state"));
+        write(
+            &cfg,
+            "controls/g.cedar",
+            "@id(\"b-only-by-day\") @then(\"shadow\")\nforbid (principal, action, resource == Cpt::Compartment::\"company-b\") when { context.minute < 540 };\n\
+             @id(\"no-concerns\")\nforbid (principal, action == Cpt::Action::\"accept\", resource) when { context has advice && context.advice != \"ok\" };\n",
+        );
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\nadvice = \"any\"\n");
+        let p = load(&cfg).unwrap();
+        assert_eq!(p.cedar_policies["g"], vec!["b-only-by-day", "no-concerns"]);
+        let noon = 1_765_022_400; // 12:00 UTC
+        assert!(matches!(consider(&state, &p, &ask("company-b:w1"), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Live, .. })));
+        let early = noon - 6 * 3600;
+        let r = consider(&state, &p, &ask("company-b:w1"), early).unwrap();
+        assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why.contains("b-only-by-day")), "{r:?}");
+        let mut c = ask("company-b:w2");
+        c.advice = Some("concerns");
+        let r = consider(&state, &p, &c, noon).unwrap();
+        assert!(matches!(&r, Considered::Person(why) if why.contains("no-concerns")), "{r:?}");
+        write(&cfg, "controls/g.cedar", "permit (principal, action, resource);\n");
+        assert!(load(&cfg).unwrap_err().contains("only forbid"));
+    }
+
+    #[test]
+    fn rules_written_in_cedar_decide_like_toml_ones() {
+        let d = tmp("cedar-rules");
+        let (cfg, state) = (d.join("cfg"), d.join("state"));
+        write(&cfg, POLICY_FILE, "owner = \"P\"\n");
+        write(
+            &cfg,
+            CEDAR_FILE,
+            r#"@id("b-accept") @mode("live") @sample("0.1")
+               permit (principal, action == Cpt::Action::"accept", resource == Cpt::Compartment::"company-b")
+               when { context has advice && context.advice == "ok" && context.minute >= 540 };
+               @id("share-to-c") @mode("live") @keys("checker,second")
+               permit (principal, action == Cpt::Action::"share", resource) when { context has to && context.to == "company-c" };
+               @id("no-friday") forbid (principal, action, resource) when { context.weekday == 5 };"#,
+        );
+        let p = load(&cfg).unwrap();
+        assert_eq!(p.rules.len(), 2);
+        assert!(p.rules[0].written_in.contains("b-accept"));
+        assert_eq!(p.cedar_policies[CEDAR_FILE], vec!["no-friday"]);
+        let sat_noon = 1_765_022_400; // Saturday 2025-12-06 12:00 UTC
+        let r = consider(&state, &p, &ask("company-b:w1"), sat_noon).unwrap();
+        assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Live, .. })), "{r:?}");
+        assert!(matches!(consider(&state, &p, &ask("company-b:w1"), sat_noon - 4 * 3600).unwrap(), Considered::Person(_)), "before 09:00");
+        let fri = consider(&state, &p, &ask("company-b:w1"), sat_noon - 86_400).unwrap();
+        assert!(matches!(&fri, Considered::Person(why) if why.contains("no-friday")), "{fri:?}");
+        let share = |to| Ask { decision: "share", compartment: "company-b", subject: "s", what: "share", to: Some(to), ..Default::default() };
+        let r = consider(&state, &p, &share("company-c"), sat_noon).unwrap();
+        assert!(matches!(&r, Considered::Rule(Ready { keys, .. }) if keys.len() == 2), "{r:?}");
+        assert!(matches!(consider(&state, &p, &share("company-a"), sat_noon).unwrap(), Considered::Person(_)));
+        // Typos and missing keys are errors, not silent misses.
+        write(&cfg, CEDAR_FILE, "@modee(\"live\") permit (principal, action == Cpt::Action::\"new\", resource);");
+        assert!(load(&cfg).unwrap_err().contains("no annotation @modee"));
+        write(&cfg, CEDAR_FILE, "permit (principal, action == Cpt::Action::\"release\", resource);");
+        assert!(load(&cfg).unwrap_err().contains("@keys"));
+    }
+
+    #[test]
+    fn every_toml_rule_reads_as_valid_cedar() {
+        let d = tmp("as-cedar");
+        write(
+            &d,
+            POLICY_FILE,
+            "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nrecipe = \"r\"\nhours = \"22:00-06:00\"\ndaily = 3\n\
+             [[rule]]\ndecision = \"share\"\nto = [\"company-c\"]\nkeys = [\"k\"]\n[[rule]]\ndecision = \"release\"\nfrom = [\"company-a\"]\nkeys = [\"k\"]\n\
+             [[rule]]\ndecision = \"prune\"\nkeep_days = 30\n[[rule]]\ndecision = \"close\"\ncompartment = \"company-x\"\n[[rule]]\ndecision = \"tools\"\ntools = [\"ffmpeg\"]\n",
+        );
+        let p = load(&d).unwrap();
+        for e in &p.rules {
+            let text = as_cedar(e);
+            crate::cedar::Bound::new(&text, &e.id).unwrap_or_else(|err| panic!("{text}\n{err}"));
+        }
+    }
+
+    fn ask<'a>(subject: &'a str) -> Ask<'a> {
+        Ask { decision: "accept", compartment: "company-b", recipe: Some("r"), source: None, subject, what: "accept", advice: Some("ok"), ..Default::default() }
+    }
+
+    #[test]
+    fn decide_respects_holds_caps_shadow_and_concerns() {
+        let d = tmp("decide");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\ncompartment = \"company-b\"\nmode = \"live\"\ndaily = 2\nhours = \"00:00-24:00\"\n");
+        let p = load(&cfg).unwrap();
+        let now = 1_765_000_000;
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w1"), now).unwrap(), Outcome::Live { .. }));
+        let mut concerned = ask("company-b:w2");
+        concerned.advice = Some("concerns");
+        assert!(matches!(decide(&root, &state, &p, &concerned, now).unwrap(), Outcome::Person { .. }), "concerns are not accepted by default");
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w3"), now).unwrap(), Outcome::Live { .. }));
+        let capped = decide(&root, &state, &p, &ask("company-b:w4"), now).unwrap();
+        assert!(matches!(&capped, Outcome::Person { why } if why.contains("daily")), "{capped:?}");
+        hold(&root, &state, "company:company-b", "looking into it", "test").unwrap();
+        let o = decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap();
+        assert!(matches!(&o, Outcome::Person { why } if why.contains("held")), "{o:?}");
+        assert!(unhold(&root, &state, "company:company-b", "test").unwrap());
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap(), Outcome::Live { .. }));
+        assert!(check_scope("company:Nope/x").is_err());
+    }
+
+    #[test]
+    fn shadow_agreement_opens_the_way_live() {
+        let d = tmp("shadow");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, "controls/g.toml", "shadow_agreed_min = 2\n");
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n");
+        let p = load(&cfg).unwrap();
+        let now = 1_765_000_000;
+        for i in 1..=2 {
+            let s = format!("company-b:w{i}");
+            assert!(matches!(decide(&root, &state, &p, &ask(&s), now).unwrap(), Outcome::Shadow { .. }));
+            person_decided(&state, &["accept", "rework"], &s, "accept", "person").unwrap();
+        }
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w3"), now).unwrap(), Outcome::Live { .. }));
+    }
+
+    #[test]
+    fn disagreeing_with_a_sample_holds_the_rule_and_failures_hold_the_recipe() {
+        let d = tmp("breaker");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, "owner = \"P\"\n[breaker]\nfailures = 2\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\nsample = 1.0\n");
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &ask("company-b:w1"), 1_765_000_000).unwrap();
+        assert!(matches!(o, Outcome::Live { sampled: true, .. }));
+        let n = samples(&state).unwrap()[0].n;
+        let scope = check(&root, &state, &p, n, false, "wrong", "person").unwrap().unwrap();
+        assert!(scope.starts_with("rule:"));
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w2"), 1_765_000_000).unwrap(), Outcome::Person { .. }));
+        assert_eq!(handoff_outcome(&root, &state, &p, "company-b", "r", false).unwrap(), None);
+        assert_eq!(handoff_outcome(&root, &state, &p, "company-b", "r", false).unwrap().as_deref(), Some("recipe:company-b/r"));
+    }
+}

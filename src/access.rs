@@ -1,0 +1,210 @@
+//! Decide whether a session may read or write a path.
+
+use crate::agreement::Agreement;
+use crate::label::CompartmentId;
+use crate::locate::{Location, Resolved};
+use crate::origin::{Origin, Source};
+use serde::Serialize;
+
+pub use cpt_adapter::Access;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Decision {
+    pub allowed: bool,
+    pub reason: String,
+    /// The agreement that allowed a read across compartments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<String>,
+    /// Other companies' information the data carries (see [`crate::origin`]): for a read,
+    /// what the target was derived from; for a write, what the writing session had seen.
+    #[serde(rename = "derived_from", skip_serializing_if = "Origin::is_empty")]
+    pub origin: Origin,
+}
+
+impl Decision {
+    pub fn allow(reason: impl Into<String>) -> Self {
+        Self { allowed: true, reason: reason.into(), agreement: None, origin: Origin::new() }
+    }
+    pub fn deny(reason: impl Into<String>) -> Self {
+        Self { allowed: false, reason: reason.into(), agreement: None, origin: Origin::new() }
+    }
+}
+
+/// What the rules need besides the session and the target: the agreements of the
+/// target's managed tree, today's date (`YYYY-MM-DD`, UTC), and what the target was
+/// derived from.
+pub struct Context<'a> {
+    pub agreements: &'a [Agreement],
+    pub today: &'a str,
+    pub origin: &'a Origin,
+}
+
+static NO_ORIGIN: Origin = Origin::new();
+
+impl Context<'_> {
+    pub const NONE: Context<'static> = Context { agreements: &[], today: "1970-01-01", origin: &NO_ORIGIN };
+}
+
+/// Resolve `path`, load the agreements of its managed tree, and decide as of today.
+pub fn judge(
+    session: Option<&CompartmentId>,
+    access: Access,
+    path: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<(Resolved, Decision), String> {
+    let target = crate::locate::locate(path, cwd)?;
+    let (agreements, origin, today) = match target.location.root() {
+        Some(root) => (crate::agreement::load(root)?, crate::origin::of_path(root, &target.path)?, crate::clock::today(root)?),
+        None => (Vec::new(), Origin::new(), crate::clock::date(crate::clock::now_unix())),
+    };
+    let d = decide(session, access, &target, &Context { agreements: &agreements, today: &today, origin: &origin });
+    Ok((target, d))
+}
+
+/// The rules, in full:
+///
+/// * Nobody writes a `.label.toml` or `.cpt-root.toml` through a session: a label that a
+///   session could change would not bound that session.
+/// * A session reads its own compartment, `common`, and unmanaged paths.
+/// * A session also reads another compartment's folder that an agreement in force grants it,
+///   except data derived from a third company's information: what B was shown by A under
+///   an agreement is not passed on to C through an agreement between B and C.
+/// * Nothing uses a compartment that is not active (closing or closed).
+/// * A session does not write its compartment's `inbox/` (originals), `out/` (accepted
+///   results) or `share/` (what is shown to others): people move data there.
+/// * A session writes only its own compartment. `common` is written only by a `common` session.
+/// * Inside a managed tree, an unlabeled path is neither read nor written.
+/// * A session with no compartment (`None`) reads `common` and unmanaged paths, writes
+///   unmanaged paths, and writes nothing managed.
+pub fn decide(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx: &Context) -> Decision {
+    let mut d = rule(session, access, target, ctx);
+    if d.allowed && access == Access::Read {
+        d.origin = ctx.origin.clone();
+    }
+    d
+}
+
+fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx: &Context) -> Decision {
+    let name = target.path.file_name().and_then(|n| n.to_str());
+    if access == Access::Write && name.is_some_and(crate::label::is_marker) {
+        return Decision::deny(format!(
+            "{} is a compartment marker; only a person edits it. Tell the person what change you need",
+            target.path.display()
+        ));
+    }
+    let who = session.map_or_else(|| "a session with no compartment".to_owned(), |s| format!("compartment '{s}'"));
+
+    match (&target.location, access) {
+        (Location::Unmanaged, Access::Read) => Decision::allow("unmanaged path"),
+        // A session outside every compartment has read nothing but common and unmanaged
+        // files, so its writes outside the managed trees leak nothing: ordinary projects
+        // keep working when the hook is installed for every Claude Code session.
+        (Location::Unmanaged, Access::Write) if session.is_none() => Decision::allow("unmanaged path, no compartment"),
+        (Location::Unmanaged, Access::Write) => Decision::deny(format!(
+            "{} is outside every managed tree; {who} writes only inside its own compartment. Write it under your \
+             compartment's work/ folder instead",
+            target.path.display()
+        )),
+        (Location::Unlabeled { root }, _) => Decision::deny(format!(
+            "{} is inside the managed tree {} but in no compartment, so no session uses it. Work in your own \
+             compartment's folder; only a person adds compartments",
+            target.path.display(),
+            root.display()
+        )),
+        (Location::Compartment { label, label_dir, .. }, access) => {
+            let owner = &label.compartment;
+            let own = session == Some(owner);
+            if label.status != crate::label::Status::Active {
+                return Decision::deny(format!("compartment '{owner}' is {}; no session uses it", label.status));
+            }
+            if access == Access::Write && own {
+                if let Some(area) = crate::life::fixed_area(label_dir, &target.path) {
+                    return Decision::deny(format!(
+                        "{}/ holds {}; sessions do not write there. Work in work/; a person moves results on",
+                        area.0,
+                        area.1
+                    ));
+                }
+            }
+            let grant = (access == Access::Read && !own)
+                .then(|| {
+                    ctx.agreements.iter().find(|a| {
+                        Some(&a.reader) == session
+                            && &a.owner == owner
+                            && a.in_force(ctx.today)
+                            && a.covers(label_dir, &target.path)
+                    })
+                })
+                .flatten();
+            match access {
+                _ if own => Decision::allow(format!("own compartment '{owner}'")),
+                Access::Read if owner.is_common() => {
+                    // Common is shared knowledge: a file in it that carries a company's
+                    // information (put there by hand) is not passed to the others.
+                    if ctx.origin.iter().any(|s| Some(&s.owner) != session) {
+                        return Decision::deny(format!(
+                            "{} in common holds information from a company's compartment; it is not shared through common. \
+                             Ask the person for a version without it",
+                            target.path.display()
+                        ));
+                    }
+                    Decision::allow("common is readable by every compartment")
+                }
+                Access::Read if grant.is_some() => {
+                    let a = grant.expect("checked");
+                    let foreign: Vec<&Source> = ctx.origin.iter().filter(|s| Some(&s.owner) != session).collect();
+                    if !foreign.is_empty() {
+                        // Who that other company is, and under which agreement, is theirs to
+                        // keep: the log records it, the session is not told.
+                        return Decision::deny(format!(
+                            "{} holds information '{owner}' received from another company, and agreement '{}' \
+                             does not pass that on to {who}. Do not try to read it another way; ask '{owner}' \
+                             for a version without it",
+                            target.path.display(),
+                            a.id
+                        ));
+                    }
+                    Decision {
+                        allowed: true,
+                        reason: format!("agreement '{}' lets '{}' read this part of '{owner}'", a.id, a.reader),
+                        agreement: Some(a.id.clone()),
+                        origin: Origin::new(),
+                    }
+                }
+                Access::Write if owner.is_common() => Decision::deny(format!(
+                    "{who} may not write to common; move knowledge there by hand after review"
+                )),
+                _ => {
+                    // Which company it is stays unsaid unless the session has a tie to it (an
+                    // agreement naming both): the folder's name is all the session sees.
+                    let tied = ctx.agreements.iter().any(|a| Some(&a.reader) == session && &a.owner == owner);
+                    let whose = if tied { format!("compartment '{owner}'") } else { "another compartment".to_owned() };
+                    let mut reason = format!(
+                        "{} belongs to {whose}; {who} may not {} it",
+                        target.path.display(),
+                        if access == Access::Read { "read" } else { "write" }
+                    );
+                    // Say why an agreement that would cover the read does not.
+                    let lapsed = ctx.agreements.iter().find(|a| {
+                        access == Access::Read
+                            && Some(&a.reader) == session
+                            && &a.owner == owner
+                            && a.covers(label_dir, &target.path)
+                    });
+                    if let Some(a) = lapsed {
+                        match &a.until {
+                            Some(until) => reason.push_str(&format!(" (agreement '{}' ended on {until})", a.id)),
+                            None => reason.push_str(&format!(" (agreement '{}' is not in force)", a.id)),
+                        }
+                    }
+                    if access == Access::Write && ctx.agreements.iter().any(|a| Some(&a.reader) == session && &a.owner == owner) {
+                        reason.push_str("; agreements allow reading only. To answer, write in your own folder and let the owner read it under an agreement in the other direction");
+                    } else {
+                        reason.push_str(". You may read your own folder, common, and folders an agreement opens to you");
+                    }
+                    Decision::deny(reason)
+                }
+            }
+        }
+    }
+}

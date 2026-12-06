@@ -1,0 +1,41 @@
+{
+  "version": "1.0.0",
+  "default_tool_id": "apple_container",
+  "tools": [
+    {
+      "tool_id": "apple_container",
+      "toolsets": ["sandbox"],
+      "display_name": "Apple container (Linux containers in lightweight VMs)",
+      "ecosystem": "system",
+      "status": "active",
+      "platforms": ["darwin"],
+      "supported_modes": ["trial", "approved_install", "installed", "pinned"],
+      "trial_backend": {
+        "kind": "system",
+        "command": "container",
+        "args": ["--version"],
+        "description": "Print the installed container CLI version."
+      },
+      "managed_env_subpath": "tool-runtimes/apple-container",
+      "managed_binary": {
+        "version": "1.7.1",
+        "relative_path": "container-1.7.1-installer-signed.pkg",
+        "archive": "pkg",
+        "signer": "(UPBK2H6LZM)",
+        "artifacts": {
+          "darwin-arm64": {
+            "url": "https://github.com/apple/container/releases/download/1.7.1/container-1.7.1-installer-signed.pkg",
+            "sha256": "b6739caf3d47ca53a78f1a7edf32521420a75c7941838c3cefa75f30b80f5a97"
+          }
+        }
+      },
+      "before_install": [
+        { "kind": "system", "command": "container", "args": ["system", "stop"], "description": "An upgrade needs the running service stopped (skipped when there is none)." }
+      ],
+      "after_install": [
+        { "kind": "system", "command": "container", "args": ["system", "start"], "description": "Start the service (the first start may offer to install the default kernel)." }
+      ],
+      "notes": "Apple's signed and notarized installer package, pinned by sha256 and by its signer's team ID; installs under /usr/local (administrator password). cpt's check box needs 1.7 or later."
+    }
+  ]
+}

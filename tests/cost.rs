@@ -1,0 +1,407 @@
+//! Models, efforts, what sessions used and what it costs at list price.
+use cpt::adapter::{self, Usage};
+use cpt::prices::{Mode, Prices, Tokens};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A managed tree with company-b allowing `allow`, cpt's state and config beside it.
+struct T {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl T {
+    fn new(allow: &str, connections: &str) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
+        for (p, text) in [
+            (root.join(cpt::ROOT_FILE), String::new()),
+            (root.join("b/.label.toml"), format!("compartment = \"company-b\"\nallow = [{allow}]\n")),
+            (config.join("connections.toml"), connections.to_owned()),
+        ] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        fs::create_dir_all(&state).unwrap();
+        T { _tmp: tmp, root, state, config }
+    }
+
+    fn cpt(&self, args: &[&str]) -> (bool, String, String) {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(self.root.join("b"))
+            .env_remove("CPT_SESSION")
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    fn plan(&self, args: &[&str]) -> serde_json::Value {
+        let mut a = vec!["run", "--print"];
+        a.extend_from_slice(args);
+        let (ok, out, err) = self.cpt(&a);
+        assert!(ok, "{err}");
+        serde_json::from_str(&out).unwrap()
+    }
+}
+
+const CONTRACTS: &str = "[b-sonnet]\nkind = \"llm\"\nmodel = \"claude-sonnet-5-5\"\nmodels = [\"claude-sonnet-5-5\", \"claude-haiku-5-5\"]\neffort = \"medium\"\n\
+                         [b-gpt]\nkind = \"llm\"\nagent = \"codex\"\nmodel = \"gpt-6-sol\"\n";
+
+#[test]
+fn a_model_and_an_effort_reach_each_agent_in_its_own_terms() {
+    let t = T::new("\"b-sonnet\", \"b-gpt\", \"devin\"", CONTRACTS);
+    // Claude Code: the contract's default, on its command line.
+    let p = t.plan(&["--llm", "b-sonnet"]);
+    let args: Vec<String> = serde_json::from_value(p["args"].clone()).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--model", "claude-sonnet-5-5"]), "{args:?}");
+    assert!(args.windows(2).any(|w| w == ["--effort", "medium"]), "{args:?}");
+    // The notes cpt run prints come with the plan too.
+    assert!(p["notes"].as_array().is_some_and(|n| n.iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("llm:")))), "{}", p["notes"]);
+    // The person picks another the contract allows; not one it does not.
+    let p = t.plan(&["--llm", "b-sonnet", "--model", "claude-haiku-5-5", "--effort", "max"]);
+    assert_eq!((p["model"].as_str(), p["effort"].as_str()), (Some("claude-haiku-5-5"), Some("max")));
+    let (ok, _, err) = t.cpt(&["run", "--print", "--llm", "b-sonnet", "--model", "claude-opus-5-5"]);
+    assert!(!ok && err.contains("not one this LLM may use"), "{err}");
+    let (ok, _, err) = t.cpt(&["run", "--print", "--llm", "b-sonnet", "--effort", "ultra"]);
+    assert!(!ok && err.contains("low, medium, high, xhigh, max"), "{err}");
+    // Codex: in its config.toml.
+    let p = t.plan(&["--llm", "b-gpt", "--effort", "xhigh"]);
+    let config = p["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("config.toml")).unwrap()["text"].as_str().unwrap().to_owned();
+    let c: toml::Table = toml::from_str(&config).unwrap();
+    assert_eq!((c["model"].as_str(), c["model_reasoning_effort"].as_str()), (Some("gpt-6-sol"), Some("xhigh")));
+    assert_eq!(c["default_permissions"].as_str(), Some("cpt"), "cpt's rules stay");
+    // Devin: a model, and no effort.
+    let p = t.plan(&["--llm", "devin", "--model", "swe-2-high"]);
+    assert!(p["args"].to_string().contains("\"--model\",\"swe-2-high\""));
+    let (ok, _, err) = t.cpt(&["run", "--print", "--llm", "devin", "--effort", "high"]);
+    assert!(!ok && err.contains("takes no effort"), "{err}");
+    let (ok, _, err) = t.cpt(&["run", "--print", "--llm", "devin", "--model", "--bare"]);
+    assert!(!ok && err.contains("no model name"), "{err}");
+}
+
+#[test]
+fn arguments_that_would_leave_the_rules_are_refused_for_every_agent() {
+    let t = T::new("\"claude\", \"codex\", \"devin\"", "");
+    for (llm, arg) in [
+        ("claude", "--settings"),
+        ("claude", "--bare"),
+        ("claude", "--dangerously-skip-permissions"),
+        ("claude", "--add-dir=/"),
+        ("claude", "--model"),
+        ("codex", "-c"),
+        ("codex", "-csandbox_mode=\"danger-full-access\""),
+        ("codex", "--config=default_permissions=x"),
+        ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+        ("codex", "--disable"),
+        ("codex", "-m"),
+        ("devin", "--model"),
+    ] {
+        let (ok, _, err) = t.cpt(&["run", "--print", "--llm", llm, "--", arg, "x"]);
+        assert!(!ok && err.contains("is not run as a compartment"), "{llm} {arg}: {err}");
+    }
+    for (llm, sub) in [("claude", "mcp"), ("codex", "sandbox"), ("codex", "cloud"), ("codex", "apply")] {
+        let (ok, _, err) = t.cpt(&["run", "--print", "--llm", llm, "--", sub]);
+        assert!(!ok && err.contains("is not run as a compartment"), "{llm} {sub}: {err}");
+    }
+    // What leaves nothing still goes through, and a prompt after `--` is the agent's.
+    for (llm, args) in [("claude", vec!["-c"]), ("codex", vec!["exec", "--skip-git-repo-check", "hi"]), ("claude", vec!["-p", "--", "--settings"])] {
+        let mut a = vec!["run", "--print", "--llm", llm, "--"];
+        a.extend(args.iter().copied());
+        let (ok, _, err) = t.cpt(&a);
+        assert!(ok, "{llm} {args:?}: {err}");
+    }
+}
+
+#[test]
+fn claude_settings_keep_hooks_and_permission_checks_on() {
+    let t = T::new("\"claude\"", "");
+    let p = t.plan(&[]);
+    assert_eq!(p["settings"]["disableAllHooks"], false);
+    assert_eq!(p["settings"]["permissions"]["disableBypassPermissionsMode"], "disable");
+}
+
+// ---- prices ------------------------------------------------------------------------------
+
+const PRICES: &str = r#"{ "version": "1.0.0", "currency": "USD", "unit": "per_1k_tokens",
+  "models": {
+    "claude-opus-5-5": { "prompt": 0.004, "completion": 0.02, "cache_read": 0.0002, "cache_write": 0.005, "cache_write_1h": 0.008 },
+    "claude-sonnet-5-5": { "prompt": 0.002, "completion": 0.01 },
+    "claude-haiku-5-5": { "prompt": 0.0001, "completion": 0.0005, "cache_read": 0.00001, "cache_write": 0.000125 },
+    "claude-fable-5-2": { "prompt": 0.008, "completion": 0.04 },
+    "gpt-6-sol": { "prompt": 0.002, "completion": 0.01, "cache_read": 0.0002 },
+    "gpt-6-luna": { "prompt": 0.0001, "completion": 0.0005 },
+    "grok-4.7": { "prompt": 0.002, "completion": 0.006, "tiers": [{ "input_tokens_above": 200000, "prompt": 0.004, "completion": 0.012 }] }
+  },
+  "aliases": { "opus": "claude-opus-5-5" },
+  "default": { "prompt": 0, "completion": 0 } }"#;
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn models_are_found_as_kyberion_finds_them() {
+    let p = Prices::parse(PRICES).unwrap();
+    assert_eq!(p.find("claude-opus-5-5"), Some("claude-opus-5-5"));
+    assert_eq!(p.find("opus"), Some("claude-opus-5-5"));
+    assert_eq!(p.find("claude-opus-5-5-20261101"), Some("claude-opus-5-5"));
+    assert_eq!(p.find("Claude Opus 5.5"), Some("claude-opus-5-5"));
+    assert_eq!(p.find("swe-2-high"), None, "no price is no price");
+}
+
+#[test]
+fn every_token_is_priced_by_its_kind() {
+    let p = Prices::parse(PRICES).unwrap();
+    let call = Mode { per_call: true, ..Mode::default() };
+    // The file's own rates: 1M of each kind.
+    let m = 1_000_000;
+    let t = Tokens { input: m, output: m, cache_read: m, cache_write: m, cache_write_1h: m, web_searches: 0 };
+    let x = p.cost("claude-opus-5-5", &t, call).unwrap();
+    assert!(close(x.cost, 4.0 + 20.0 + 0.2 + 5.0 + 8.0) && x.derived.is_empty(), "{x:?}");
+    // Rates the file lacks follow Anthropic's published multipliers, and say so.
+    let x = p.cost("claude-sonnet-5-5", &t, call).unwrap();
+    assert!(close(x.cost, 2.0 + 10.0 + 0.10 + 2.5 + 4.0), "Sonnet 5.5 reads at 0.05x: {x:?}");
+    assert_eq!(x.derived.len(), 3);
+    let x = p.cost("claude-fable-5-2", &Tokens { cache_read: m, ..Tokens::default() }, call).unwrap();
+    assert!(close(x.cost, 0.20), "Fable 5.2 reads at 0.025x: {x:?}");
+    // Fast mode doubles everything; US-only inference adds a tenth; web search is apart.
+    let x = p.cost("claude-opus-5-5", &Tokens { input: m, output: m, ..Tokens::default() }, Mode { speed: Some("fast"), ..call }).unwrap();
+    assert!(close(x.cost, 8.0 + 40.0), "{x:?}");
+    let x = p.cost("claude-opus-5-5", &Tokens { input: m, web_searches: 1000, ..Tokens::default() }, Mode { geo: Some("us"), ..call }).unwrap();
+    assert!(close(x.cost, 4.4 + 10.0), "{x:?}");
+    // Haiku 5.5 over 100,000 input tokens: five times, for that call alone.
+    let long = Tokens { input: 1000, cache_read: 100_000, output: 1000, ..Tokens::default() };
+    let x = p.cost("claude-haiku-5-5", &long, call).unwrap();
+    assert!(close(x.cost, (1000.0 * 0.0005 + 100_000.0 * 0.00005 + 1000.0 * 0.0025) / 1000.0), "{x:?}");
+    let x = p.cost("claude-haiku-5-5", &Tokens { input: 1000, output: 1000, ..Tokens::default() }, call).unwrap();
+    assert!(close(x.cost, (1000.0 * 0.0001 + 1000.0 * 0.0005) / 1000.0), "{x:?}");
+    // A long-context tier from the file.
+    let x = p.cost("grok-4.7", &Tokens { input: 200_000, ..Tokens::default() }, call).unwrap();
+    assert!(close(x.cost, 0.8), "{x:?}");
+    // Codex's cache writes cost what input costs, unless the file says more.
+    let x = p.cost("gpt-6-sol", &Tokens { input: m, cache_read: m, cache_write: m, ..Tokens::default() }, call).unwrap();
+    assert!(close(x.cost, 2.0 + 0.2 + 2.0), "{x:?}");
+    // A cache read without a rate, or an unknown model: no price rather than a guess.
+    assert!(p.cost("gpt-6-luna", &Tokens { cache_read: 1, ..Tokens::default() }, call).is_none());
+    assert!(p.cost("gpt-6-luna", &Tokens { input: 1, ..Tokens::default() }, call).is_some());
+    assert!(p.cost("swe-2-high", &Tokens { input: 1, ..Tokens::default() }, call).is_none());
+}
+
+// ---- usage -------------------------------------------------------------------------------
+
+fn write(p: &Path, lines: &[serde_json::Value]) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn claude_line(session: &str, msg: &str, time: &str, input: u64, out: u64, read: u64, w5: u64, w1h: u64, speed: &str) -> serde_json::Value {
+    json!({ "type": "assistant", "sessionId": session, "timestamp": time, "requestId": format!("req-{msg}"),
+            "message": { "id": msg, "model": "claude-opus-5-5", "usage": {
+                "input_tokens": input, "output_tokens": out, "cache_read_input_tokens": read,
+                "cache_creation_input_tokens": w5 + w1h,
+                "cache_creation": { "ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1h },
+                "speed": speed, "inference_geo": "global", "server_tool_use": { "web_search_requests": 0 } } } })
+}
+
+#[test]
+fn claude_transcripts_give_each_call_once() {
+    let home = tempfile::tempdir().unwrap();
+    let f = home.path().join("projects/-w-b/s1.jsonl");
+    write(&f, &[
+        json!({ "type": "user", "sessionId": "s1", "timestamp": "2026-12-05T10:00:00Z", "message": { "role": "user", "content": "hi" } }),
+        // One message in two parts: the same usage twice.
+        claude_line("s1", "m1", "2026-12-05T10:00:01Z", 2, 100, 1000, 0, 5000, "standard"),
+        claude_line("s1", "m1", "2026-12-05T10:00:02Z", 2, 150, 1000, 0, 5000, "standard"),
+        claude_line("s1", "m2", "2026-12-05T10:00:03Z", 3, 50, 6000, 10, 0, "fast"),
+        // Another conversation, and a call before the launch.
+        claude_line("s2", "m3", "2026-12-05T10:00:04Z", 9, 9, 9, 0, 0, "standard"),
+        claude_line("s1", "m0", "2026-12-05T09:00:00Z", 7, 7, 7, 0, 0, "standard"),
+    ]);
+    let a = adapter::for_agent(cpt::connect::Agent::Claude).unwrap();
+    let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
+    let convs: BTreeSet<String> = ["s1".to_owned()].into();
+    let mut u = cpt::usage::collect(a, home.path(), start, start + 60, &convs).unwrap();
+    u.sort_by(|x, y| x.id.cmp(&y.id));
+    assert_eq!(u.len(), 2, "{u:?}");
+    assert_eq!((u[0].output, u[0].cache_write_1h, u[0].cache_write), (150, 5000, 0), "the last part of m1");
+    assert_eq!(u[1].speed.as_deref(), Some("fast"));
+    let p = Prices::parse(PRICES).unwrap();
+    let v = cpt::usage::by_model(&u, Some(&p));
+    let rows = v.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "standard and fast apart: {v}");
+    let standard = (2.0 * 0.004 + 150.0 * 0.02 + 1000.0 * 0.0002 + 5000.0 * 0.008) / 1000.0;
+    let fast = 2.0 * (3.0 * 0.004 + 50.0 * 0.02 + 6000.0 * 0.0002 + 10.0 * 0.005) / 1000.0;
+    let total: f64 = rows.iter().map(|r| r["cost"].as_f64().unwrap()).sum();
+    assert!(close(total, standard + fast), "{v}");
+    // Without the conversations, the time alone decides.
+    assert_eq!(cpt::usage::collect(a, home.path(), start, start + 60, &BTreeSet::new()).unwrap().len(), 3);
+}
+
+#[test]
+fn codex_rollouts_give_each_call_once() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "01a24604-6086-7900-b453-232d92e148c0";
+    let tc = |time: &str, total: u64, input: u64, cached: u64, out: u64| {
+        json!({ "timestamp": time, "type": "event_msg", "payload": { "type": "token_count", "info": {
+            "total_token_usage": { "input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total },
+            "last_token_usage": { "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": out, "total_tokens": input + out } } } })
+    };
+    write(&home.path().join(format!("sessions/2026/12/05/rollout-2026-12-05T10-00-00-{id}.jsonl")), &[
+        json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "session_meta", "payload": { "id": id } }),
+        json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "turn_context", "payload": { "model": "gpt-6-sol" } }),
+        tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
+        tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
+        tc("2026-12-05T10:00:02Z", 2500, 1500, 1200, 30),
+    ]);
+    let a = adapter::for_agent(cpt::connect::Agent::Codex).unwrap();
+    let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
+    let u = cpt::usage::collect(a, home.path(), start, start + 60, &BTreeSet::new()).unwrap();
+    assert_eq!(u.len(), 2, "the repeated event is one call: {u:?}");
+    let sum = u.iter().fold(Usage::default(), |mut s, x| {
+        s.input += x.input;
+        s.cache_read += x.cache_read;
+        s.output += x.output;
+        s
+    });
+    assert_eq!((sum.input, sum.cache_read, sum.output), (500, 2000, 50));
+    assert_eq!(u[0].conversation.as_deref(), Some(id));
+    assert_eq!(u[0].model.as_deref(), Some("gpt-6-sol"));
+}
+
+#[test]
+fn devin_answers_carry_their_metrics() {
+    let a = adapter::for_agent(cpt::connect::Agent::Devin).unwrap();
+    let row = json!({ "conversation": "spiny-dirigible", "id": "m1", "time": 1_796_474_174_i64, "model": "swe-2-high",
+                      "metrics": { "input_tokens": 137, "output_tokens": 117, "cache_read_tokens": 12160, "cache_creation_tokens": null } });
+    let u = a.usage(0, "data/devin/cli/sessions.db", &[row.to_string()]).unwrap();
+    assert_eq!((u[0].input, u[0].output, u[0].cache_read, u[0].cache_write), (137, 117, 12160, 0));
+    let d = a.describe();
+    assert!(d.usage[0].sqlite.as_deref().unwrap().starts_with("select"));
+}
+
+#[test]
+fn a_launch_is_settled_once_and_summed_by_company_and_model() {
+    let t = T::new("\"claude\"", "");
+    fs::write(t.config.join(cpt::prices::PRICES_FILE), PRICES).unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let home = t.state.join("agents/company-b");
+    let now = cpt::clock::now_unix();
+    let at = |d: i64| cpt::clock::rfc3339(now + d);
+    write(&home.join("projects/-w-b/s1.jsonl"), &[claude_line("s1", "m1", &at(1), 1000, 1000, 0, 0, 0, "standard")]);
+    let mut more = serde_json::Map::new();
+    more.insert("agent_home".into(), json!(home));
+    cpt::life::start_with(&t.root, &b, "r1", "claude", 1, more).unwrap();
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    // The record ends after the call: let the end be later than it.
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    let settled = cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap();
+    assert_eq!(settled, ["r1"]);
+    assert!(cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap().is_empty(), "once");
+    assert!(cpt::audit::verify(&t.root).is_ok());
+    let rows = cpt::usage::report(&t.root, Prices::load(&t.config).unwrap().as_ref(), &["compartment", "model"], None, None).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].key["compartment"].as_str(), rows[0].key["model"].as_str(), rows[0].launches), ("company-b", "claude-opus-5-5", 1));
+    assert!(close(rows[0].cost.unwrap(), (1000.0 * 0.004 + 1000.0 * 0.02) / 1000.0));
+    // And from the command line, which a session may not run.
+    let (ok, out, err) = t.cpt(&["cost", "--by", "llm"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.024), "{v}");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["cost"]).current_dir(t.root.join("b")).env("CPT_SESSION", "company-b").output().unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn a_database_whose_new_rows_sit_in_its_wal_is_read() {
+    // Devin's database in WAL mode: the main file keeps an old time, its `-wal` the new one.
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("data/devin/cli");
+    fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("sessions.db");
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("create table message_nodes (session_id text, chat_message text, created_at integer)").unwrap();
+        let msg = json!({ "message_id": "m1", "metadata": { "generation_model": "swe-2-high", "metrics": { "input_tokens": 5, "output_tokens": 7 } } });
+        c.execute("insert into message_nodes values ('c1', ?1, ?2)", rusqlite::params![msg.to_string(), cpt::clock::now_unix()]).unwrap();
+    }
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(&db).unwrap().set_modified(old).unwrap();
+    fs::write(dir.join("sessions.db-wal"), "").unwrap();
+    let a = adapter::for_agent(cpt::connect::Agent::Devin).unwrap();
+    let now = cpt::clock::now_unix();
+    let u = cpt::usage::collect(a, home.path(), now - 10, now + 10, &BTreeSet::new()).unwrap();
+    assert_eq!(u.iter().map(|x| (x.input, x.output)).collect::<Vec<_>>(), [(5, 7)]);
+}
+
+/// A cost goes into the audit log as a float; the log must verify after it (a float that
+/// does not read back as written would break the chain).
+#[test]
+fn a_cost_in_the_log_reads_back_as_written() {
+    for x in [0.14818759999999997_f64, 0.1 + 0.2, 1e-7 * 3.0, 0.025024000000000005] {
+        let s = serde_json::json!({ "cost": x }).to_string();
+        let back: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.to_string(), s, "{x}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join(cpt::ROOT_FILE), "").unwrap();
+    for x in [0.14818759999999997_f64, 0.025024000000000005, 0.1 + 0.2] {
+        cpt::audit::append(tmp.path(), &serde_json::json!({ "access": "usage", "cost": x })).unwrap();
+    }
+    cpt::audit::verify(tmp.path()).unwrap();
+}
+
+#[test]
+fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
+    let t = T::new("\"claude\"", "");
+    fs::write(t.config.join(cpt::prices::PRICES_FILE), PRICES).unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::life::start(&t.root, &b, "r1", "claude", 1).unwrap();
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    cpt::audit::append(&t.root, &json!({ "tool": "cpt run", "access": "usage", "event": "usage", "compartment": "company-b", "run": "r1", "llm": "claude",
+        "models": [{ "model": "claude-opus-5-5", "tokens": { "input": 1000, "output": 1000 }, "cost": 30.0 }] })).unwrap();
+    let today = cpt::clock::date(cpt::clock::now_unix());
+
+    // No budget: nothing to say.
+    assert!(cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap().is_none());
+    fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 50.0\n").unwrap();
+    let s = cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap().unwrap();
+    assert!(close(s.spent, 30.0) && close(s.left, 20.0), "{s:?}");
+    // Last month's spending is last month's.
+    let next_month = if &today[5..7] == "12" { format!("{}-01-15", today[..4].parse::<u32>().unwrap() + 1) } else { format!("{}-{:02}-15", &today[..4], today[5..7].parse::<u32>().unwrap() + 1) };
+    assert!(close(cpt::budget::standing(&t.root, &t.config, "company-b", &next_month).unwrap().unwrap().spent, 0.0));
+
+    fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 25.0\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["run"])
+        .current_dir(t.root.join("b"))
+        .env_remove("CPT_SESSION")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_CLAUDE", "/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("has spent its budget"), "{err}");
+    let (ok, out, err) = t.cpt(&["cost"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(close(v["budgets"][0]["left"].as_f64().unwrap(), -5.0), "{v}");
+
+    // A budget without a price list cannot be kept: refused, not guessed.
+    fs::remove_file(t.config.join(cpt::prices::PRICES_FILE)).unwrap();
+    assert!(cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap_err().contains("no price list"));
+    assert!(cpt::budget::load(&t.config).is_ok());
+    fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = -1\n").unwrap();
+    assert!(cpt::budget::load(&t.config).is_err());
+}

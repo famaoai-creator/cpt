@@ -1,0 +1,107 @@
+# CPT Workflow
+
+Rust 製の業務進行 CLI。CPT の内部ライブラリへの依存はなく、既存の CPT CLI と版付き JSON を使います。CPT は Work、成果物の証跡、提出と人による受理を管理します。Workflow は CPT の Work の版と実行試行を SQLite で関連付けます。
+
+## 実行
+
+```sh
+cargo build --locked --release -p cpt -p cpt-workflow --bins
+
+# 運用者が用意するもの
+# - CPT のコンパートメントと、許可済みの writer 役割
+# - エージェントから書き込めない運用者用ディレクトリ
+cd /path/to/compartment
+/path/to/cpt work open --goal "資料の要約を作成" --artifact work/summary.md
+/path/to/cpt-workflow /path/to/cpt "$PWD" /path/to/operator/workflow.sqlite run w1 writer
+/path/to/cpt work review w1
+```
+
+`run` は人が開いた Work を対象とし、レシピで管理する Work は既存の `cpt work run` で扱います。受理・差し戻し・却下は CPT のレビューで行います。差し戻した場合は同じ Work ID を `run` に渡すと、新しい版として実行されます。
+
+- `status w1` は CPT の Work の状態、試行の参照、判明している run ID、`ask` の所要時間を返します。
+- `stop w1` は試行の参照から監査上の起動を一意に特定し、CPT の停止処理を呼びます。
+- `submit w1` は起動成功が記録済みの試行で提出を再開します。実行直後に取得した指紋と照合し、提出までの変更を検知します。
+- 起動結果が不明な場合は同じ版を再送しません。`status` で監査上の起動を確認します。運用者は必要に応じて停止してから、別の Work を開いてやり直せます。
+
+各運用環境で同じジャーナルを使ってください。Work の本文、モデル応答、成果物本体は Workflow の SQLite に保存せず、CPT 側の管理下に置きます。CPT コマンドは運用者が指定した信頼済みバイナリの絶対パスで実行します。
+
+## 性能
+
+試行のキーはコンパートメントのパス、Work ID、版です。起動中に SQLite の書き込みトランザクションを保持しません。成果物の指紋は CPT がストリーミングで計算します。起動応答を失った場合は、`cpt sessions --ref` でコンパートメントと参照に一致する起動を監査索引から取得します。状態と停止記録は監査上の情報です。起動が見つからない場合も、元の試行を自動で再送しません。
+
+## 業務承認が必要な実行
+
+`plan <work-id> <role>` は起動前に試行の参照と依頼の SHA-256 を返します。計画後の `run` は、役割と依頼が保存済みの計画と一致する場合にその試行を使います。[CPT Control](../control/README.md) に承認を登録すると、CPT の gate が起動時にも照合します。
+
+## Kyberion の既存 WorkItem の引き継ぎ
+
+`cpt-kyberion-migrate` はこのパッケージの独立バイナリです。Kyberion の `pnpm work list-items` と `list-leases` を読み、CPT 側には Work を登録します。旧案件を終了する判断は、Kyberion の所有者が行います。
+
+```json
+{
+  "source_instance": "kyberion-pilot",
+  "kyberion_root": "/path/to/kyberion",
+  "pnpm": "/absolute/bin/pnpm",
+  "cpt": "/absolute/bin/cpt",
+  "managed_root": "/path/to/cpt/tree",
+  "compartment_folder": "/path/to/cpt/tree/company-a",
+  "compartment": "company-a",
+  "scope": {
+    "tenant_slug": "tenant-a",
+    "organization_id": "organization-a",
+    "project_id": "project-a"
+  },
+  "items": [
+    {
+      "item_id": "WI-example",
+      "artifact": "work/report.md",
+      "acceptance": ["数値の根拠が記載されているか"]
+    }
+  ]
+}
+```
+
+```sh
+cpt-kyberion-migrate preview mapping.json
+cpt-kyberion-migrate apply mapping.json "$PLAN_SHA256"
+```
+
+対象は入力した WorkItem に限定します。移行できるのは、元のテナント・組織・プロジェクトを確認でき、Kyberion 側で archive 済みで、未解放のリースや実行の所有権、Mission・Task や他の WorkItem との依存関係が見つからない案件です。子や依存関係がある案件は Kyberion 側で扱います。
+
+`apply` は元の一覧とリースを再取得し、配布先・元の版・受理条件を含む計画の SHA-256 が一致する場合に登録します。CPT は元の ID と版のハッシュを Work の開設イベントに残します。同じ計画を再実行すると既存の Work ID を返し、同じ管理ツリーの別コンパートメントや違う版への重複登録は拒否します。登録後の起動と受理は通常の CPT 手続きを通ります。移行済みの参照を他の管理ツリーに再登録しない運用と、元案件を再開する場合の調整は案件所有者が担います。
+
+受理されたテキスト成果物は、[Connections の `draft-work`](../connections/README.md) から受理イベントに結び付けて送信下書きにできます。
+
+## 前工程の成果物を引き継ぐ
+
+```sh
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" depend w2 w1 0
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" status w2
+```
+
+`depend` は w2 が w1 の成果物 criterion 0 を必要とすることを記録します。依存関係は同じコンパートメント内で、後続 Work を計画する前に設定します。循環は登録できません。CPT が最大128件の前工程の証跡を一括で照合します。
+
+後続 Work の計画と起動では、CPT が前工程の受理イベントと成果物の SHA-256 を検証します。後続の依頼ハッシュには、その入力の受理イベントと版が含まれます。前工程が再受理されたら、未起動の後続 Work を `plan` し直すことで新しい試行参照を得られます。旧参照の承認は新しい試行に引き継がれません。後続 Work の実行後、提出前にも入力を再照合します。
+
+移行と同時に Operator の作業一覧へ登録するには、`mapping.json` に次の項目を加えます。先に Control で移行先プロジェクトを登録してください。プロジェクト ID の変更は明示的に指定でき、テナント・組織・CPT 管理ツリー・コンパートメントが一致することを確認します。
+
+```json
+{
+  "control": {
+    "executable": "/absolute/bin/cpt-control",
+    "database": "/operator/control.sqlite",
+    "project": "target-project",
+    "actor": "operator"
+  }
+}
+```
+
+移行計画は登録先もハッシュに含めます。CPT が Work を開いた後に Control への登録に失敗した場合は、同じ計画を再適用すると既存の Work ID と開設ハッシュを使って登録を続けます。別プロジェクトへの既存の紐付けは、登録先の競合として報告されます。
+
+Kyberion のコードとデータが別ディレクトリにある場合は、`source_data_root` にデータルートの絶対パスを指定します。省略時は `kyberion_root` を使います。Work Coordination の台帳に名前空間がある場合は `source_namespace` を指定します。移行 CLI は設定されたデータルートと名前空間を読み取りに使い、両方をプレビューとそのハッシュに含めます。
+
+`source_instance` は台帳ごとに異なる値を指定し、同じ台帳の配置を変えても維持します。CPT はこの値と WorkItem ID の組み合わせで移行済みの項目を特定します。登録済みの項目について成果物パスや受理条件を変えた計画は、再プレビューしても既存登録への上書きとして拒否されます。
+
+## レビュー通知
+
+`cpt-workflow --settings "$CPT" request-review w1` は、提出済み Work の通知を `cpt dialog` に登録します。同じ Work の版で再試行すると、キューに残っている通知の ID を返します。運用者は `ext/workflow.toml` の `[cpt].scopes` に対象コンパートメントを登録します。通知の表示には Operator の `questions` を、Work の判定には従来の `review` を使います。
