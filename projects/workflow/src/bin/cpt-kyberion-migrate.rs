@@ -118,8 +118,16 @@ fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
+    // Read stderr apart (bounded) so a full pipe never blocks the child.
+    let mut err_pipe = child.stderr.take().ok_or("missing command error output")?;
+    let errors = std::thread::spawn(move || {
+        let mut e = Vec::new();
+        let _ = (&mut err_pipe).take(64 * 1024).read_to_end(&mut e);
+        let _ = std::io::copy(&mut err_pipe, &mut std::io::sink());
+        e
+    });
     let mut out = Vec::new();
     let result = child
         .stdout
@@ -135,14 +143,30 @@ fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {
     if out.len() as u64 > MAX_RESPONSE {
         return Err("scoped command response exceeds 32 MiB".into());
     }
+    let errors = errors.join().unwrap_or_default();
     if !status.success() {
         return Err(format!(
-            "{} failed while reading or registering scoped data",
-            command.get_program().to_string_lossy()
+            "{} failed while reading or registering scoped data: {}",
+            command.get_program().to_string_lossy(),
+            why_failed(&errors)
         )
         .into());
     }
     Ok(out)
+}
+
+/// The reason a command gave: CPT's `cpt.error/1` line when there is one, else the last
+/// line it wrote to standard error.
+fn why_failed(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let from_cpt = lines.iter().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        (v["schema"] == "cpt.error/1").then(|| format!("{} ({})", v["error"].as_str().unwrap_or("error"), v["kind"].as_str().unwrap_or("error")))
+    });
+    from_cpt
+        .or_else(|| lines.last().map(|l| l.chars().take(500).collect()))
+        .unwrap_or_else(|| "no reason given".into())
 }
 
 fn validate(mapping: &Mapping) -> Result<PathBuf> {
@@ -352,16 +376,123 @@ fn plan<'a>(
         .collect()
 }
 
+/// One Kyberion tenant as a CPT compartment.
+#[derive(Serialize)]
+struct TenantRow {
+    tenant: String,
+    display_name: String,
+    /// What the tenant's attestations allow: LLMs whose provider attested no training use.
+    allow: Vec<String>,
+    basis: Option<String>,
+    /// new | exists | skipped
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+/// Kyberion provider names and the CPT allow names they become.
+const LLM_NAMES: &[(&str, &str)] = &[("claude", "claude")];
+
+/// `tenants preview|apply`: Kyberion's tenant profiles (knowledge/personal/tenants) as CPT
+/// compartments. `cpt new` makes each (a person at a terminal, or a live `new` rule for a
+/// program). Writing what a label allows is the person's: done only when a person runs it at
+/// a terminal, and only in a label `cpt new` just made; otherwise left as a comment.
+fn tenants(args: &[String]) -> Result<()> {
+    let (_, kyberion, root, cpt, expected) = match args {
+        [a, k, r, c] if a == "preview" => (a, k, r, c, None),
+        [a, k, r, c, h] if a == "apply" => (a, k, r, c, Some(h)),
+        _ => return Err("usage: cpt-kyberion-migrate tenants preview <kyberion_root> <managed_root> <cpt> | tenants apply <kyberion_root> <managed_root> <cpt> <plan-sha256>".into()),
+    };
+    let (kyberion, root, cpt) = (PathBuf::from(kyberion), PathBuf::from(root), PathBuf::from(cpt));
+    if ![&kyberion, &root, &cpt].iter().all(|p| p.is_absolute()) {
+        return Err("tenants: paths must be absolute".into());
+    }
+    if !cpt_client::layout::is_managed_root(&root)? {
+        return Err(format!("{} is not a CPT managed tree: make it with `touch {}/{}`", root.display(), root.display(), cpt_client::layout::ROOT_FILE).into());
+    }
+    let dir = kyberion.join("knowledge/personal/tenants");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    let mut rows = Vec::new();
+    for f in files {
+        let t: Value = serde_json::from_slice(&std::fs::read(&f)?)?;
+        let slug = t["tenant_slug"].as_str().unwrap_or_default().to_owned();
+        let mut row = TenantRow {
+            tenant: slug.clone(),
+            display_name: t["display_name"].as_str().unwrap_or(&slug).to_owned(),
+            allow: LLM_NAMES
+                .iter()
+                .filter(|(p, _)| t["provider_attestations"][*p]["training_use"] == "none")
+                .map(|(_, a)| a.to_string())
+                .collect(),
+            basis: t["provider_attestations"]["claude"]["basis"].as_str().map(str::to_owned),
+            state: "new",
+            why: None,
+        };
+        if slug == "default" || t["status"] != "active" || !token(&slug) || slug.contains(['.', ':']) {
+            row.state = "skipped";
+            row.why = Some("default, inactive or not a compartment name".into());
+        } else if root.join(&slug).join(cpt_client::layout::LABEL_FILE).exists() {
+            row.state = "exists";
+        }
+        rows.push(row);
+    }
+    let snapshot = json!({ "schema": "cpt.kyberion-tenants/1", "kyberion_root": kyberion, "managed_root": root, "tenants": rows });
+    let digest = sha(&serde_json::to_vec(&snapshot)?);
+    let mut output = snapshot;
+    output["plan_sha256"] = json!(digest);
+    if let Some(expected) = expected {
+        if expected != &digest {
+            return Err("tenant plan changed; review a new preview".into());
+        }
+        use std::io::IsTerminal;
+        let person = std::io::stdin().is_terminal();
+        let mut done = Vec::new();
+        for row in rows.iter().filter(|r| r.state == "new") {
+            scoped_out(Command::new(&cpt).current_dir(&root).args(["new", &row.tenant]))?;
+            let label = root.join(&row.tenant).join(cpt_client::layout::LABEL_FILE);
+            let made = std::fs::read_to_string(&label)?;
+            // Only a label exactly as `cpt new` left it: allow = [] and nothing else set.
+            let untouched = made.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).count() == 2
+                && made.contains("allow = []");
+            let head = format!(
+                "compartment = \"{}\"\n# {} — from Kyberion tenant {}\n# attested: {}\n",
+                row.tenant,
+                row.display_name,
+                row.tenant,
+                row.basis.as_deref().unwrap_or("-")
+            );
+            let wrote = if !untouched {
+                "kept (the label was already edited)"
+            } else if person && !row.allow.is_empty() {
+                let llms = serde_json::to_string(&row.allow)?;
+                std::fs::write(
+                    &label,
+                    format!("{head}allow = {llms}\n\n[role.writer]\nllms = {llms}\nconnections = []\nwrite = [\"work\"]\nshell = false\n"),
+                )?;
+                "allow and a writer role written (a person ran this)"
+            } else {
+                std::fs::write(
+                    &label,
+                    format!("{head}# proposed by the attestation: allow = {} (a person writes it)\nallow = []\n", serde_json::to_string(&row.allow)?),
+                )?;
+                "allow left empty: proposed in a comment for a person"
+            };
+            done.push(json!({ "tenant": row.tenant, "label": wrote }));
+        }
+        output["imported"] = json!(done);
+    }
+    println!("{output}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [action, file, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-kyberion-migrate preview <mapping.json> | apply <mapping.json> <plan-sha256>".into());
-    };
-    let expected = match (action.as_str(), rest) {
-        ("preview", []) => None,
-        ("apply", [hash]) => Some(hash),
-        _ => return Err("invalid migration command".into()),
-    };
     if [
         "CPT_SESSION",
         "CPT_RUN",
@@ -374,6 +505,17 @@ fn main() -> Result<()> {
     {
         return Err("migration requires an operator process".into());
     }
+    if args.first().map(String::as_str) == Some("tenants") {
+        return tenants(&args[1..]);
+    }
+    let [action, file, rest @ ..] = args.as_slice() else {
+        return Err("usage: cpt-kyberion-migrate preview <mapping.json> | apply <mapping.json> <plan-sha256> | tenants (preview|apply) ...".into());
+    };
+    let expected = match (action.as_str(), rest) {
+        ("preview", []) => None,
+        ("apply", [hash]) => Some(hash),
+        _ => return Err("invalid migration command".into()),
+    };
     let mapping: Mapping = serde_json::from_reader(std::fs::File::open(file)?)?;
     let folder = validate(&mapping)?;
     let control = mapping
@@ -397,6 +539,18 @@ fn main() -> Result<()> {
     let data_root = configured_root.canonicalize()?;
     if !data_root.is_dir() {
         return Err("source data root must be a directory".into());
+    }
+    // Kyberion takes KYBERION_ROOT only where it finds a package.json, and otherwise reads
+    // the checkout's own data without saying so: the preview would name one root and read
+    // another.
+    if data_root != checkout && !data_root.join("package.json").is_file() {
+        return Err(format!(
+            "source data root {} has no package.json, so Kyberion would ignore it and read {} instead; \
+             add one (an empty {{}} will do) or leave source_data_root out",
+            data_root.display(),
+            checkout.display()
+        )
+        .into());
     }
     let (source, active) = live_source(&mapping, &checkout, &data_root)?;
     let rows = plan(&mapping, &source, &active)?;

@@ -144,6 +144,9 @@ pub fn call_argv(tool: &str, args: &Value) -> Vec<String> {
     let mut a = vec!["-p".to_owned(), prompt];
     // ToolSearch loads a deferred tool; parse_call ignores its calls.
     a.extend(hardening(&[tool, "ToolSearch"], 4));
+    // The session is kept until the run ends, so an answer saved to a file is still there to
+    // read back; `run` then removes what the run left.
+    a.retain(|x| x != "--no-session-persistence");
     a
 }
 
@@ -280,6 +283,41 @@ pub fn connectors(claude: &Path, agent_home: &Path) -> Result<Vec<crate::mcp_fin
 
 /// Run the company's Claude (`agent_home`, its `CLAUDE_CONFIG_DIR`) with `argv` in an
 /// empty folder, without the environment's LLM settings. Its stdout.
+/// The run's output with each tool answer the agent spilled to a file (as its adapter
+/// tells) put back in place of the agent's note.
+fn unspill(stdout: &str, agent_home: &Path) -> String {
+    let Some(adapter) = crate::adapter::for_agent(crate::connect::Agent::Claude) else { return stdout.to_owned() };
+    stdout
+        .lines()
+        .map(|line| {
+            let Ok(mut r) = serde_json::from_str::<Value>(line) else { return line.to_owned() };
+            let mut changed = false;
+            if let Some(blocks) = r["message"]["content"].as_array_mut() {
+                for b in blocks.iter_mut().filter(|b| b["type"] == "tool_result") {
+                    if let Ok(Some(body)) = crate::adapter::read_spilled(adapter, &text_of(&b["content"]), agent_home) {
+                        b["content"] = json!([{ "type": "text", "text": body }]);
+                        changed = true;
+                    }
+                }
+            }
+            if changed { r.to_string() } else { line.to_owned() }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a run in `cwd` left in the sign-in's folder: its project folder (its transcript and
+/// saved answers), named after the run's own temporary folder.
+fn forget_run(agent_home: &Path, cwd: &Path) {
+    let Some(mark) = cwd.file_name().and_then(|n| n.to_str()) else { return };
+    let Ok(dirs) = std::fs::read_dir(agent_home.join("projects")) else { return };
+    for d in dirs.flatten() {
+        if d.file_name().to_str().is_some_and(|n| n.ends_with(mark)) {
+            let _ = std::fs::remove_dir_all(d.path());
+        }
+    }
+}
+
 pub fn run(claude: &Path, agent_home: &Path, argv: &[String]) -> Result<String, String> {
     let empty = start_checks(agent_home)?;
     let mut c = std::process::Command::new(claude);
@@ -291,9 +329,14 @@ pub fn run(claude: &Path, agent_home: &Path, argv: &[String]) -> Result<String, 
     }
     c.env("CLAUDE_CONFIG_DIR", agent_home).env("MCP_CONNECTION_NONBLOCKING", "false");
     let o = crate::runtime::output_within(c, LIMIT);
+    let o = o.map(|o| (String::from_utf8_lossy(&o.stdout).into_owned(), o));
+    // Answers the agent saved to files (too large to pass on) are read back into the run's
+    // output, then everything the run left in the sign-in's folder goes: the company's data
+    // does not stay behind there.
+    let o = o.map(|(out, o)| (unspill(&out, agent_home), o));
+    forget_run(agent_home, &empty);
     let _ = std::fs::remove_dir_all(&empty);
-    let o = o?;
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let (out, o) = o?;
     if out.trim().is_empty() && !o.status.success() {
         return Err(format!("claude stopped ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).trim().chars().take(500).collect::<String>()));
     }

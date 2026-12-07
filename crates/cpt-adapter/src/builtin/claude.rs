@@ -221,4 +221,26 @@ impl Adapter for Claude {
     fn usage(&self, _source: usize, _file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
         Ok(records.iter().filter_map(|l| claude_usage(&serde_json::from_str(l).ok()?)).collect())
     }
+
+    /// Claude Code says "Not logged in · Please run /login" when the company's folder has no
+    /// sign-in: the turn ends at once with an empty answer.
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        (error.contains("Not logged in") || error.contains("/login")).then(|| {
+            format!("{error} (this company's Claude Code has no sign-in yet: a person runs `cpt run` in the company's folder and signs in with /login)")
+        })
+    }
+
+    /// Claude Code puts a note in place of an MCP answer over its limit: "Error: result
+    /// (266,927 characters) exceeds maximum allowed tokens. Output has been saved to
+    /// <path>.txt. Format: ...".
+    fn spilled_result(&self, text: &str) -> Option<String> {
+        let t = text.trim_start();
+        if !t.starts_with("Error: result (") {
+            return None;
+        }
+        let rest = &t[t.find("has been saved to ")? + "has been saved to ".len()..];
+        let end = [".txt", ".json"].iter().filter_map(|x| rest.find(x).map(|i| i + x.len())).min()?;
+        let path = &rest[..end];
+        (path.starts_with('/') || path.get(1..3) == Some(":\\")).then(|| path.to_owned())
+    }
 }

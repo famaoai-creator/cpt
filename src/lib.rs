@@ -59,6 +59,8 @@ pub mod platform;
 pub mod policy;
 pub mod prices;
 pub mod process_evidence;
+pub mod proposal;
+pub mod triage;
 pub mod queue;
 pub mod run;
 pub mod runtime;

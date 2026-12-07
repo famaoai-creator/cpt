@@ -64,5 +64,5 @@ fn projects_reach_cpt_only_through_its_commands() {
             }
         }
     }
-    assert!(found.is_empty(), "projects reach into cpt (use its commands, cpt_client::layout for the tree):\n{}", found.join("\n"));
+    assert!(found.is_empty(), "projects reach into cpt: go through what the core provides (its commands, cpt_client, MCP tools, adapter/WASM/seam ABIs, schemas):\n{}", found.join("\n"));
 }

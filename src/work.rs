@@ -401,6 +401,16 @@ fn open_record(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from: 
             return Ok(existing.id.clone());
         }
     }
+    // One artifact, one Work under way: an agent asked to do Work w1 does not open w2 for
+    // the same files, which would leave the person two reviews of one thing.
+    if let Some((w, path)) = works.values().filter(|_| by.starts_with("agent:")).filter(|w| matches!(w.status, Status::Open | Status::Delivered)).find_map(|w| {
+        checked.iter().find_map(|c| match c {
+            Criterion::Artifact(path) if w.criteria.contains(c) => Some((w.id.clone(), path.clone())),
+            _ => None,
+        })
+    }) {
+        return Err(format!("{} is already an artifact of Work {w}, which is under way: work on {w}, not a new Work", path.display()));
+    }
     let id = format!("w{}", works.len() + 1);
     let mut row = json!({ "goal": goal, "criteria": checked });
     if let Some(source) = source {

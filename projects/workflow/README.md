@@ -21,7 +21,8 @@ cd /path/to/compartment
 - `status w1` は CPT の Work の状態、試行の参照、判明している run ID、`ask` の所要時間を返します。
 - `stop w1` は試行の参照から監査上の起動を一意に特定し、CPT の停止処理を呼びます。
 - `submit w1` は起動成功が記録済みの試行で提出を再開します。実行直後に取得した指紋と照合し、提出までの変更を検知します。
-- 起動結果が不明な場合は同じ版を再送しません。`status` で監査上の起動を確認します。運用者は必要に応じて停止してから、別の Work を開いてやり直せます。
+- 起動結果が不明な場合は同じ版を再送しません。`status` で監査上の起動を確認します。
+- `retry w1` は、成功が確認されないまま終わった試行（起動が落ちた、成果物が揃わなかった）を退役させ、同じ版をもう一度 `run` できるようにします。監査に起動が1件以上あり、すべて終了（`ended` か `aborted`）している場合だけです。実行中かもしれない起動や、監査に見つからない起動は退役させません。退役した試行は `retired_attempts` に run ID ごと残ります。
 
 各運用環境で同じジャーナルを使ってください。Work の本文、モデル応答、成果物本体は Workflow の SQLite に保存せず、CPT 側の管理下に置きます。CPT コマンドは運用者が指定した信頼済みバイナリの絶対パスで実行します。
 
@@ -100,8 +101,23 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" status w2
 
 Kyberion のコードとデータが別ディレクトリにある場合は、`source_data_root` にデータルートの絶対パスを指定します。省略時は `kyberion_root` を使います。Work Coordination の台帳に名前空間がある場合は `source_namespace` を指定します。移行 CLI は設定されたデータルートと名前空間を読み取りに使い、両方をプレビューとそのハッシュに含めます。
 
+データルートを指定するときは、そこに `package.json` が必要です（中身は `{}` でかまいません）。Kyberion は `package.json` の無い `KYBERION_ROOT` を黙って無視し、コードのチェックアウト側のデータを読むためです。移行 CLI はこの場合、読む前に断ります。CPT や Kyberion のコマンドが失敗したときは、CPT の `cpt.error/1`（無ければ標準エラーの最後の行）を理由として表示します。
+
 `source_instance` は台帳ごとに異なる値を指定し、同じ台帳の配置を変えても維持します。CPT はこの値と WorkItem ID の組み合わせで移行済みの項目を特定します。登録済みの項目について成果物パスや受理条件を変えた計画は、再プレビューしても既存登録への上書きとして拒否されます。
 
 ## レビュー通知
 
 `cpt-workflow --settings "$CPT" request-review w1` は、提出済み Work の通知を `cpt dialog` に登録します。同じ Work の版で再試行すると、キューに残っている通知の ID を返します。運用者は `ext/workflow.toml` の `[cpt].scopes` に対象コンパートメントを登録します。通知の表示には Operator の `questions` を、Work の判定には従来の `review` を使います。
+
+## Kyberion のテナントをコンパートメントにする
+
+```sh
+cpt-kyberion-migrate tenants preview /path/to/kyberion /path/to/cpt/tree /absolute/bin/cpt
+cpt-kyberion-migrate tenants apply   /path/to/kyberion /path/to/cpt/tree /absolute/bin/cpt "$PLAN_SHA256"
+```
+
+`knowledge/personal/tenants/*.json` の有効なテナント（`default` を除く）を、同じ名前のコンパートメントとして `cpt new` で作ります。計画は preview の SHA-256 で固定し、既にあるコンパートメントは触りません。
+
+- **作る：** `cpt new` と同じく、端末の人か、方針の `new` の live な規則があるプログラムだけが作れます。
+- **出してよい先（allow）：** テナントの `provider_attestations` で学習利用なし（`training_use = "none"`）と証明された LLM（いまは `claude`）を、`cpt new` が作ったばかりのラベルに書きます。ラベルの `allow` を広げるのは方針を書くことなので、**端末の人が実行したときだけ**書き、あわせて `writer` 役割（シェルなし・接続なし・`work/` だけ書く）を足します。プログラムから実行したときは、証明から出した `allow` をコメントとして残し、`allow = []` のままにします。
+- 証明の根拠（`basis`）と表示名は、ラベルのコメントに残ります。

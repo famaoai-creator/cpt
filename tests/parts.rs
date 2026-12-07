@@ -531,6 +531,41 @@ fn pptx_filter_removes_slides_as_a_governed_operation() {
 }
 
 #[test]
+fn pptx_filter_remove_names_the_slides_that_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    fs::write(base.join("d.md"), "# One\n\nfirst\n\n---\n\n# Two\n\nsecond\n").unwrap();
+    let cpt = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(&base)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .env("CPT_STATE_DIR", base.join("state"))
+            .env("CPT_CONFIG_DIR", base.join("config"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (ok, err) = cpt(&["document", "render", "d.md", "--to", "pptx", "-o", "d.pptx"]);
+    assert!(ok, "{err}");
+    let read = |p: &str| cpt_document::read_path(&base.join(p)).unwrap().markdown;
+
+    // --remove 1 drops slide 1 and keeps slide 2; --slides is the same flag.
+    for (flag, out) in [("--remove", "a.pptx"), ("--slides", "b.pptx")] {
+        let (ok, err) = cpt(&["document", "pptx", "filter", "d.pptx", flag, "1", "-o", out]);
+        assert!(ok, "{err}");
+        let text = read(out);
+        assert!(!text.contains("first") && text.contains("second"), "{flag}: {text}");
+    }
+    // Without the slides to remove the command says which flag names them.
+    let (ok, err) = cpt(&["document", "pptx", "filter", "d.pptx", "-o", "c.pptx"]);
+    assert!(!ok && err.contains("--remove 2,4 names the slides to remove"), "{err}");
+    assert!(!base.join("c.pptx").exists());
+}
+
+#[test]
 fn speak_writes_only_into_the_own_compartment() {
     let t = Tree::new();
     let env = perceive::Env { config_dir: None, state_dir: &t.state };

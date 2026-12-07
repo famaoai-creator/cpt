@@ -52,11 +52,12 @@ pub const CEDAR_FILE: &str = "autonomy.cedar";
 pub const CONTROLS_DIR: &str = "controls";
 
 /// The decisions a rule may delegate.
-pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send"];
+pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "answer", "agenda", "knowledge", "label"];
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
-/// Decisions whose rule may need keys (agents of read-only roles that must say OK).
-pub const KEYED: &[&str] = &["share", "release", "send"];
+/// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
+/// `answer`, the keys are the roles that answer a session's question from the company's files.
+pub const KEYED: &[&str] = &["share", "release", "send", "answer", "knowledge"];
 /// What a policy never delegates: the person answers for these.
 pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin"];
 
@@ -483,6 +484,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         if d == "release" && r.keys.is_empty() {
             return Err(format!("{}: a release rule names keys: roles whose agents read the file first (nobody reading it is no release)", path.display()));
         }
+        if d == "answer" && r.keys.is_empty() {
+            return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the company's files", path.display()));
+        }
         if d == "prune" && (r.keep_days.is_none() || r.compartment != "*") {
             return Err(format!("{}: a prune rule names keep_days, and is for the whole tree (compartment = \"*\")", path.display()));
         }
@@ -538,7 +542,10 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             let say = |why: String| json!({ "id": id, "decision": rule.decision, "why": why });
             if !rule.keys.is_empty() && spec.actions.iter().any(|a| !KEYED.contains(&a.as_str())) {
-                return Err(format!("{origin}: rule {}: @keys is for share, release and send only", spec.name));
+                return Err(format!("{origin}: rule {}: @keys is for share, release, send, answer and knowledge only", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "answer") && rule.keys.is_empty() {
+                return Err(format!("{origin}: rule {}: an answer rule names @keys (the read-only roles that answer)", spec.name));
             }
             if spec.actions.iter().any(|a| a == "release") && rule.keys.is_empty() {
                 return Err(format!("{origin}: rule {}: a release rule names @keys (roles whose agents read the file first)", spec.name));

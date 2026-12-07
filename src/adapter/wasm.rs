@@ -157,6 +157,12 @@ impl Adapter for WasmAdapter {
     fn usage(&self, source: usize, file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
         self.call(&Request::Usage { source, file: file.to_owned(), records: records.to_vec() })
     }
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        self.call(&Request::ExplainFailure { error: error.to_owned() }).ok().flatten()
+    }
+    fn spilled_result(&self, text: &str) -> Option<String> {
+        self.call(&Request::SpilledResult { text: text.to_owned() }).ok().flatten()
+    }
 }
 
 /// An engine's driver as a WebAssembly module (see [`cpt_adapter::driver`]).

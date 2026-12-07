@@ -264,7 +264,7 @@ pub fn read_pdf_with(path: &Path, mut ocr: Option<OcrCallback>) -> Result<ReadOu
         }
     }
 
-    let ocr_note = if ocr.is_some() { "OCR yielded no text" } else { "document OCR is not enabled yet" };
+    let ocr_note = if ocr.is_some() { "OCR yielded no text" } else { crate::OCR_NOT_REQUESTED };
     if !unmappable_pages.is_empty() {
         result.warnings.push(format!(
             "page {}: unmappable text layer (embedded fonts may lack a Unicode cmap) — {ocr_note}",
@@ -282,7 +282,7 @@ pub fn read_pdf_with(path: &Path, mut ocr: Option<OcrCallback>) -> Result<ReadOu
         result.warnings.push(format!("only the first {MAX_OCR_IMAGES} pages were OCR'd"));
     }
     if pages_with_images > 0 && ocr.is_none() {
-        result.warnings.push("page images were not OCR'd — document OCR is not enabled yet".into());
+        result.warnings.push(format!("page images were not OCR'd — {}", crate::OCR_NOT_REQUESTED));
     }
 
     match editor.get_form_fields() {

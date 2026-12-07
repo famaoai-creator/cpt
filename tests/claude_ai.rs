@@ -124,9 +124,14 @@ fn another_llm_calls_one_allowed_connector_through_the_companys_claude() {
     let (ok, out) = text(&r[0]);
     assert!(ok && out == "3 threads from ACME", "{out}");
     let args = t.ran().unwrap();
-    for want in ["--allowedTools\nmcp__claude_ai_Gmail__search_threads\n", "--setting-sources\nproject", "--disallowedTools\nBash", "--no-session-persistence"] {
+    for want in ["--allowedTools\nmcp__claude_ai_Gmail__search_threads\n", "--setting-sources\nproject", "--disallowedTools\nBash"] {
         assert!(args.contains(want), "{want} in {args}");
     }
+    // The call keeps its session until it ends (an answer saved to a file is read back from
+    // it), and cpt removes what the run left in the sign-in's folder.
+    assert!(!args.contains("--no-session-persistence"), "{args}");
+    let projects = t.state.join("agents/company-b/projects");
+    assert!(fs::read_dir(&projects).map(|d| d.flatten().all(|e| !e.file_name().to_string_lossy().contains("cpt-claude-ai"))).unwrap_or(true));
     let env = fs::read_to_string(t.bin.join("env")).unwrap();
     assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", t.state.join("agents/company-b").display())), "the company's own sign-in");
     assert!(!env.contains("sk-from-the-shell") && !env.contains("CPT_SESSION"), "no LLM settings of the shell: {env}");

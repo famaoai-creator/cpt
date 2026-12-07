@@ -151,7 +151,7 @@ fn read_pptx(doc: &Document, ir: &office_oxide::ir::DocumentIR, result: &mut Doc
         });
     }
     if image_count > 0 {
-        result.warnings.push("slide images were not OCR'd — document OCR is not enabled yet".into());
+        result.warnings.push(format!("slide images were not OCR'd — {}", crate::OCR_NOT_REQUESTED));
     }
     for (part, why) in &pptx.unreadable_parts {
         result.warnings.push(format!("unreadable part {part}: {why}"));

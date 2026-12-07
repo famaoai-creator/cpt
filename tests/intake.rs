@@ -15,6 +15,8 @@ struct T {
 }
 
 fn tree(labels: &[(&str, &str)]) -> T {
+    // Never the person's own policy (~/.config/cpt): one empty place for every test here.
+    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-test-no-config"));
     let t = tempfile::tempdir().unwrap();
     let base = t.path().canonicalize().unwrap();
     let root = base.join("tree");
@@ -520,4 +522,12 @@ fn a_calendar_proposes_what_it_changes_on_the_agenda_and_a_person_decides() {
     // A device brings no calendar, and a bad mapping is an error of the label.
     assert!(Label::parse("compartment = \"x\"\n[intake.d]\nkind = \"drop\"\n[intake.d.agenda]\nkind = \"party\"\n").is_err());
     assert!(Label::parse("compartment = \"x\"\n[intake.d]\nkind = \"drop\"\n[intake.d.agenda]\nzone = \"JST\"\n").is_err());
+}
+
+#[test]
+fn an_empty_answer_is_no_items_and_any_other_without_the_list_is_an_error() {
+    assert_eq!(intake::items_of(&json!({}), "/threads", "/id").unwrap().0.len(), 0);
+    assert!(intake::items_of(&json!({ "error": "x" }), "/threads", "/id").is_err());
+    let (items, _) = intake::items_of(&json!({ "threads": [{ "id": "a" }] }), "/threads", "/id").unwrap();
+    assert_eq!(items[0].0, "a");
 }
