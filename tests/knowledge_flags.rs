@@ -103,3 +103,61 @@ fn the_knowledge_factory_kit_installs_its_curator_skill_and_its_label_request_is
     fs::write(t.root.join("b/.label.toml"), text).unwrap();
     knowledge::flag(&t.root, &b(), "r", "missing", "missing", "no note on ARR", None, None, 1).expect("the kit's label takes flags");
 }
+
+/// B's run `run` was given common's fix-ci at its current version; its work `goal` is accepted.
+fn accepted_work_with_skill(t: &T, run: &str, goal: &str) {
+    let sha = skills::fingerprint(&t.root.join("common/knowledge/skills/fix-ci")).unwrap().1;
+    let more = json!({ "skills": { "fix-ci": { "from": "common", "sha256": sha } } });
+    let serde_json::Value::Object(m) = more else { panic!() };
+    life::start_with(&t.root, &b(), run, "claude", 0, m).unwrap();
+    let place = work::Place { compartment: b(), dir: t.root.join("b"), root: t.root.clone() };
+    let out = t.root.join(format!("b/work/{run}.md"));
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    fs::write(&out, "done").unwrap();
+    let id = work::open(&place, goal, vec![work::Criterion::Artifact(out)], "person:test").unwrap();
+    work::handoff(&place, &id, &work::Handed { role: "worker".into(), llm: "claude".into(), conversation: None, run: Some(run.into()), error: None, answer: String::new() }, "cpt").unwrap();
+    work::evidence(&place, &id, 0, "", "person:test").unwrap();
+    work::deliver(&place, &id, "", "person:test").unwrap();
+    work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap();
+}
+
+#[test]
+fn health_says_whether_knowledge_reached_a_session_was_used_and_was_flagged() {
+    let t = tree(TAKES_FLAGS);
+    fs::create_dir_all(t.root.join("common/knowledge/skills/fix-ci")).unwrap();
+    fs::write(t.root.join("common/.label.toml"), "compartment = \"common\"\n").unwrap();
+    fs::write(t.root.join("common/knowledge/skills/fix-ci/SKILL.md"), "Fix CI (common).").unwrap();
+    fs::write(t.root.join("common/knowledge/arr.md"), "ARR is ...").unwrap();
+    fs::remove_dir_all(t.root.join("b/knowledge/skills/fix-ci")).unwrap();
+    let item = |v: &serde_json::Value, c: &str, i: &str| v["items"].as_array().unwrap().iter().find(|x| x["compartment"] == c && x["item"] == i).cloned().unwrap();
+
+    let v = knowledge::health(&t.root, &[b()]).unwrap();
+    assert_eq!(item(&v, "common", "skills/fix-ci")["state"], "unverified");
+    assert_eq!(v["common"], json!({ "items": 2, "delivered": 0, "used": 0 }), "promoted, never delivered: the loop is open");
+
+    accepted_work_with_skill(&t, "run-1", "fix the build");
+    let v = knowledge::health(&t.root, &[b()]).unwrap();
+    let fix = item(&v, "common", "skills/fix-ci");
+    assert_eq!((fix["delivered"].as_u64(), fix["delivered_now"].as_u64(), fix["state"].as_str()), (Some(1), Some(1), Some("verified")));
+    assert_eq!(v["common"]["delivered"], 1);
+    assert_eq!(item(&v, "common", "arr.md")["state"], "unverified");
+
+    // B flags it (B has no fix-ci of its own, so the flag is about common's).
+    knowledge::flag(&t.root, &b(), "run-1", "skills/fix-ci", "stale", "the job moved", None, None, i64::MAX / 2).unwrap();
+    assert_eq!(item(&knowledge::health(&t.root, &[b()]).unwrap(), "common", "skills/fix-ci")["state"], "reported_problem");
+
+    // A flag that names the version it read closes when the skill changes.
+    let sha = item(&knowledge::health(&t.root, &[b()]).unwrap(), "common", "skills/fix-ci")["sha256"].as_str().unwrap().to_owned();
+    for f in fs::read_dir(t.root.join("b/inbox/flags")).unwrap().flatten() {
+        fs::remove_file(f.path()).unwrap();
+    }
+    knowledge::flag(&t.root, &b(), "run-1", "skills/fix-ci", "wrong", "wrong step", None, Some(&sha), 1).unwrap();
+    assert_eq!(item(&knowledge::health(&t.root, &[b()]).unwrap(), "common", "skills/fix-ci")["state"], "reported_problem");
+    fs::write(t.root.join("common/knowledge/skills/fix-ci/SKILL.md"), "Fix CI (common), fixed.").unwrap();
+    let fix = item(&knowledge::health(&t.root, &[b()]).unwrap(), "common", "skills/fix-ci");
+    assert_eq!((fix["flags"].as_u64(), fix["state"].as_str()), (Some(0), Some("changed_since_verified")), "the flag was about the old version");
+
+    // Another compartment's use is not counted for B.
+    let a = CompartmentId::new("company-a").unwrap();
+    assert_eq!(item(&knowledge::health(&t.root, &[a]).unwrap(), "common", "skills/fix-ci")["delivered"], 0);
+}

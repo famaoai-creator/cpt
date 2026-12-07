@@ -88,7 +88,8 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            a fact declared from = person (at a terminal) or any
 
 Knowledge (each compartment's knowledge/ folder; common/knowledge/ is read by every compartment):
-  cpt knowledge [list] | promote <compartment> <note> [--as <name>]
+  cpt knowledge [list] | promote <compartment> <note|skills/<name>> [--as <name>]
+  cpt knowledge health [--compartment <c>]  given, used, flagged and state per note and skill
   cpt knowledge snapshot [--note <owner> <note>]  scoped JSON lines for an operator integration
   cpt knowledge used <work> <criterion> <owner> <note> <sha256>  attest use in an accepted artifact
   cpt knowledge recipe-observations <recipe@version> <start> [<cutoff>]
@@ -1261,6 +1262,23 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     }
                     v["proposed"] = json!(cpt::knowledge::proposals(&state)?.into_iter().filter(|p| own.as_ref().is_none_or(|o| o == &p.compartment)).collect::<Vec<_>>());
                     print_json("cpt.knowledge/1", &v);
+                }
+                ["health", more @ ..] => {
+                    // A session counts its own compartment's use only; the person, every
+                    // compartment's or the one named.
+                    let own = env_session.as_deref().map(cpt::CompartmentId::new).transpose()?;
+                    let named = match more {
+                        [] => None,
+                        ["--compartment", c] => Some(cpt::CompartmentId::new(c)?),
+                        _ => return Err(usage_of(&["knowledge"])),
+                    };
+                    let scope: Vec<cpt::CompartmentId> = match (own, named) {
+                        (Some(o), Some(n)) if o != n => return Err(format!("a session of '{o}' counts only its own compartment's use")),
+                        (Some(o), _) => vec![o],
+                        (None, Some(n)) => vec![n],
+                        (None, None) => cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).filter(|c| !c.is_common()).collect(),
+                    };
+                    print_json("cpt.knowledge-health/1", &cpt::knowledge::health(&root, &scope)?);
                 }
                 ["promote", c, note, more @ ..] => {
                     let name = match more {

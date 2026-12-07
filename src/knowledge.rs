@@ -185,6 +185,148 @@ pub fn flag(
     Ok(format!("flagged ({kind}, {target}): it waits for this compartment's curator in inbox/{FLAGS}/"))
 }
 
+/// How the knowledge loop runs, item by item (a note, or a skill folder), for the works and
+/// launches of `scope` (the compartments whose use is counted: a session's own only, since
+/// another compartment's activity is its own business; all of them for the person):
+///
+/// * `delivered`: launches that were given the skill (any version), `delivered_now` at its
+///   current version.
+/// * `used`: knowledge-used receipts (a person confirmed an accepted work used the note).
+/// * `flags`: open flags on it (`inbox/flags/`): ones about the current version, or, without
+///   a version, newer than its last change.
+/// * `state`: `reported_problem` (open flags), `verified` (the current version was in an
+///   accepted work: given to its run, or confirmed used), `changed_since_verified` (an older
+///   one was), or `unverified`. Time alone never makes knowledge stale: only flags do.
+///
+/// The totals say whether the loop closes: what is common, what reached a session, what
+/// was used.
+pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    /// A launch and the skills it was given: name → (from, sha256).
+    type Given = (String, BTreeMap<String, (String, String)>);
+    let all = crate::run::compartments(root)?;
+    let index = crate::index::load(root)?;
+    // Skills given to launches of the scope, and the runs of accepted works.
+    let mut given: Vec<Given> = Vec::new();
+    for (run, e) in index.launches()? {
+        let Some(c) = e.start["compartment"].as_str() else { continue };
+        if !scope.iter().any(|s| s.as_str() == c) {
+            continue;
+        }
+        if let Some(m) = e.start["skills"].as_object() {
+            let skills = m.iter().map(|(n, v)| (n.clone(), (v["from"].as_str().unwrap_or_default().to_owned(), v["sha256"].as_str().unwrap_or_default().to_owned()))).collect();
+            given.push((run, skills));
+        }
+    }
+    let mut accepted_runs: BTreeSet<String> = BTreeSet::new();
+    let mut receipts: Vec<(String, String, String)> = Vec::new();
+    for c in scope {
+        let accepted: BTreeSet<String> = crate::work::load(root, c)?.into_iter().filter(|(_, w)| w.status == crate::work::Status::Accepted).map(|(id, _)| id).collect();
+        for row in index.works(c.as_str())? {
+            let work = row["work"].as_str().unwrap_or_default();
+            match row["event"].as_str() {
+                Some("handoff") if accepted.contains(work) => {
+                    if let Some(r) = row["run"].as_str() {
+                        accepted_runs.insert(r.to_owned());
+                    }
+                }
+                Some("knowledge-used") => {
+                    let s = &row["receipt"]["source"];
+                    receipts.push((s["compartment"].as_str().unwrap_or_default().to_owned(), s["note"].as_str().unwrap_or_default().to_owned(), s["sha256"].as_str().unwrap_or_default().to_owned()));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Open flags of the scope, by target.
+    let mut flags: Vec<(String, Option<String>, i64)> = Vec::new();
+    for (id, dir) in all.iter().filter(|(id, _)| scope.contains(id)) {
+        let folder = dir.join(crate::life::INBOX).join(FLAGS);
+        let mut files = Vec::new();
+        walk(&folder, &folder, &mut files);
+        for rel in files {
+            let Ok(t) = fs::read_to_string(folder.join(&rel)) else { continue };
+            let head: Vec<&str> = t.lines().skip(1).take_while(|l| *l != "---").collect();
+            let get = |k: &str| head.iter().find_map(|l| l.strip_prefix(&format!("{k}: ")).map(str::to_owned));
+            if let Some(target) = get("target") {
+                flags.push((format!("{id}\u{0}{target}"), get("sha256"), get("at").and_then(|a| a.parse().ok()).unwrap_or(0)));
+            }
+        }
+    }
+    let mut items = Vec::new();
+    let (mut common_items, mut common_delivered, mut common_used) = (0, 0, 0);
+    for (owner, dir) in all.iter().filter(|(id, _)| id.is_common() || scope.contains(id)) {
+        let k = dir.join(DIR);
+        let mut files = Vec::new();
+        walk(&k, &k, &mut files);
+        let mut seen_skills = BTreeSet::new();
+        for rel in files {
+            let first = rel.split('/').next().unwrap_or_default();
+            let is_skill_dir = first == crate::skills::DIR || first.starts_with(&format!("{}-", crate::skills::DIR));
+            let (key, kind, path) = if is_skill_dir {
+                let Some(name) = rel.split('/').nth(1) else { continue };
+                let key = format!("{first}/{name}");
+                if !seen_skills.insert(key.clone()) {
+                    continue;
+                }
+                (key.clone(), "skill", k.join(&key))
+            } else {
+                (rel.clone(), "note", k.join(&rel))
+            };
+            let sha = if kind == "skill" {
+                match crate::skills::fingerprint(&path) {
+                    Ok((_, h)) => h,
+                    Err(_) => continue,
+                }
+            } else {
+                fs::read(&path).map(|b| crate::audit::sha256_hex(&b)).map_err(|e| e.to_string())?
+            };
+            let changed_at = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            let skill_name = key.split('/').nth(1).unwrap_or_default();
+            let runs_given: Vec<&Given> = if kind == "skill" {
+                given.iter().filter(|(_, m)| m.get(skill_name).is_some_and(|(from, _)| from == owner.as_str())).collect()
+            } else {
+                Vec::new()
+            };
+            let delivered = runs_given.len();
+            let delivered_now = runs_given.iter().filter(|(_, m)| m[skill_name].1 == sha).count();
+            let in_item = |note: &str| if kind == "skill" { note.starts_with(&format!("{key}/")) } else { note == key };
+            let used: Vec<&(String, String, String)> = receipts.iter().filter(|(c, n, _)| c == owner.as_str() && in_item(n)).collect();
+            let verified_now = runs_given.iter().any(|(r, m)| m[skill_name].1 == sha && accepted_runs.contains(r))
+                || (kind == "note" && used.iter().any(|(_, _, h)| h == &sha));
+            let verified_before = runs_given.iter().any(|(r, _)| accepted_runs.contains(r)) || !used.is_empty();
+            // A flag names a path under knowledge/: its own compartment's first, else common's.
+            let open: Vec<_> = flags
+                .iter()
+                .filter(|(t, h, at)| {
+                    let (fc, target) = t.split_once('\u{0}').unwrap_or_default();
+                    let mine = target == key || (kind == "note" && target == rel);
+                    let whose = if fc == owner.as_str() { true } else { owner.is_common() && !all.iter().any(|(id, d)| id.as_str() == fc && d.join(DIR).join(target).exists()) };
+                    mine && whose && match h { Some(h) => h == &sha, None => *at >= changed_at }
+                })
+                .collect();
+            let state = if !open.is_empty() {
+                "reported_problem"
+            } else if verified_now {
+                "verified"
+            } else if verified_before {
+                "changed_since_verified"
+            } else {
+                "unverified"
+            };
+            if owner.is_common() {
+                common_items += 1;
+                common_delivered += usize::from(delivered > 0);
+                common_used += usize::from(verified_before);
+            }
+            items.push(json!({ "compartment": owner, "kind": kind, "item": key, "sha256": sha, "delivered": delivered,
+                               "delivered_now": delivered_now, "used": used.len(), "flags": open.len(), "state": state }));
+        }
+    }
+    Ok(json!({ "items": items, "common": { "items": common_items, "delivered": common_delivered, "used": common_used },
+               "scope": scope }))
+}
+
 /// A session proposes that a note of its compartment become common; it waits for the person.
 pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
     let note = clean(note)?;

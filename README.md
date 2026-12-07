@@ -1879,6 +1879,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - 上げるたびに監査ログに、元のメモ、ハッシュ、決めた人を残します。
 - skills も知識です（`knowledge/skills/<名前>/`。上の「skills」）。フォルダごと提案し、フォルダごと上げます。
 - **旗（`flag_knowledge`）：** 作業中のセッションが、間違っている・古い・足りない知識に気付いたら、cpt の MCP ツール `flag_knowledge`（対象のメモか skill、または `missing`、種類 `wrong`・`stale`・`missing`、何が違ったか、分かれば正しい情報）で知らせます。セッションは `inbox/` に書けないので、cpt がそのコンパートメントの `inbox/flags/` に置きます。旗には、そのセッションが読んだものの由来の印が付きます。ラベルに `[intake.flags]`（`kind = "drop"`）があるコンパートメントだけが受け付けます（読む人がいないため）。
+- **環の計測（`cpt knowledge health`、MCP `knowledge_health`）：** メモと skill ごとに、セッションに届いたか（起動時に写した skill。今の版で届いた数も）、受理された作業で使われたか（`cpt knowledge used` の記録）、開いた旗の数を出します。状態は `reported_problem`（開いた旗がある）、`verified`（今の版が受理された作業にあった）、`changed_since_verified`（前の版はあった）、`unverified` です。時間がたっただけでは古いとしません。古いと知らせるのは旗だけです。旗は、読んだ版を書いていればその版が変わったとき、書いていなければ知識がその後に変わったときに閉じます。`common` の欄は、全体の知識のうち届いたものと使われたものの数です（上げても届かない、を見つけるため）。セッションが数えるのは自分のコンパートメントの利用だけです。
 - **キュレーター（キット `kits/knowledge-factory`）：** `cpt kit install kits/knowledge-factory` で、キュレーターの skill を `common/knowledge/skills/curator/` に入れます。`cpt kit status knowledge-factory` が、ラベルに採る表（`[intake.flags]`、レシピ `curate`、役割 `curator`（`knowledge/` と `work/curate/` だけに書く、シェルなし）と確認役 `curator-check`）を示します。旗が来るたびにキュレーターの作業が開き、キュレーターは旗を確かめてから `knowledge/` を直し、変更報告書を出します。報告書の受理が変更の確認です。全体に広げたいものは `propose_knowledge` に回します。計画は `docs/knowledge-factory-plan.md` です。
 - `cpt knowledge list` はメモ、それが運ぶ他のコンパートメントの情報、提案を出します。セッションには自分のコンパートメントと common の分だけを見せます。
 

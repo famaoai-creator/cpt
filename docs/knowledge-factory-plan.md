@@ -50,6 +50,8 @@
 
 段階 1 は済みです（`kits/knowledge-factory`、テスト `tests/knowledge_flags.rs`）。
 
+段階 2 も済みです。計測は監査ログの索引を読むので、`projects/knowledge` ではなく中核の連携機能 `cpt knowledge health`（MCP `knowledge_health`）として足しました。新しさ（freshness）も同じ答えの `state` に含めています。
+
 ### 段階 0：確認（コード変更なし）
 
 Devin が挙げた4つの問いを確かめます。

@@ -401,6 +401,12 @@ impl Server {
                 &["note", "why"],
             ));
             list.push(tool(
+                "knowledge_health",
+                "How this compartment's knowledge (and common's) is doing, item by item: whether sessions of this compartment were given it, used it in accepted works, and flagged it; state verified, changed_since_verified, reported_problem or unverified. A curator reads it to choose what to fix first and what nobody uses.",
+                json!({}),
+                &[],
+            ));
+            list.push(tool(
                 "flag_knowledge",
                 "Report knowledge you found wrong, stale or missing while working (a note or skill of knowledge/, yours or common's, or `missing` for knowledge that should exist): what was wrong and, if you found it, what is right. This compartment's curator reads the flags and fixes its knowledge; do not fix shared or common knowledge yourself. Only compartments that take flags accept them.",
                 json!({ "target": { "type": "string", "description": "the note or skill folder relative to knowledge/ (e.g. skills/fix-ci, terms/arr.md), or missing" },
@@ -1112,6 +1118,11 @@ impl Server {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("propose_knowledge needs a cpt run launch")?;
                 crate::knowledge::propose(&self.root()?, &self.state_dir, me, s("note")?, s("why")?, &format!("run:{run}"), crate::clock::now_unix())
+            }
+            "knowledge_health" => {
+                let me = self.session.as_ref().expect("checked");
+                let v = crate::knowledge::health(&self.root()?, std::slice::from_ref(me))?;
+                serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
             }
             "flag_knowledge" => {
                 let me = self.session.as_ref().expect("checked");
