@@ -1,0 +1,981 @@
+//! Matters (案件): one run of a declared process (see [`crate::process`]) in one
+//! compartment — an issue taken from coming in to done.
+//!
+//! cpt keeps a matter's state and passes its edges **itself**, when a cause is recorded
+//! that the declaration waits for; an engine outside does the work of each state (runs a
+//! step, calls a service) and so makes causes happen, but cannot move a matter. A cause is
+//! a record of cpt's own, used once, recorded after the matter entered its state:
+//! * a work the matter opened reached `accepted` or `rejected` (by a person or a rule);
+//! * a fact, recorded only by whom the declaration names: a pinned source program cpt runs
+//!   in its box (`observed` when it reaches hosts through cpt's door, `computed` when it
+//!   reaches nothing), a person at a terminal (`person`), or any program outside sessions
+//!   (`asserted`, which may only end a matter);
+//! * a person at a terminal, along an edge declared for a person.
+//!
+//! What cpt does on entering a state touches its own things only: it opens the state's
+//! work (the label's recipe; the recipe's `run` role is handed it as for any work), and
+//! holds the matter when a state is entered more than `max_visits` times or kept longer
+//! than its `timeout`. Holds (`matter:<c>/<id>`, `process:<c>/<name>`, the company, all)
+//! stop everything here; lifting one is the person's.
+//!
+//! Every event is a line of the audit log (`access = "matter"`), folded per compartment
+//! from the index; the log keeps facts' values (small, flat) and never what came in.
+
+use crate::audit;
+use crate::intake::Company;
+use crate::label::CompartmentId;
+use crate::process::{Edge, From, Kind, Process, WorkEnd};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const ACCESS: &str = "matter";
+/// The operator's source programs: `<config>/sources.toml`.
+pub const SOURCES_FILE: &str = "sources.toml";
+const MOVES_PER_TICK: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Active,
+    Done,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FactRec {
+    pub id: String,
+    pub name: String,
+    pub level: String,
+    pub by: String,
+    pub value: Map<String, Value>,
+    #[serde(skip)]
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActRec {
+    pub act: String,
+    /// `<connection>:<tool>`.
+    pub action: String,
+    /// ok, error (the connector said no) or unknown (the call was cut off).
+    pub outcome: String,
+    /// The plain values of its answer (for `is` and `binds`).
+    pub value: Map<String, Value>,
+    /// The state the matter was in when the write was asked: it moves that state only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<String>,
+    #[serde(skip)]
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Matter {
+    pub id: String,
+    pub compartment: String,
+    pub process: String,
+    pub version: u32,
+    pub process_sha256: String,
+    pub source: String,
+    pub item: String,
+    pub state: String,
+    pub status: Status,
+    pub entered_at: String,
+    #[serde(skip)]
+    pub entered_seq: u64,
+    pub visits: BTreeMap<String, u32>,
+    pub vars: BTreeMap<String, String>,
+    /// The work opened in the current state, if any.
+    pub work: Option<String>,
+    pub works: Vec<Value>,
+    pub facts: Vec<FactRec>,
+    /// The writes it asked for that were done (see [`crate::act`]).
+    pub acts: Vec<ActRec>,
+    /// The way it came: every move, with its cause.
+    pub path: Vec<Value>,
+    #[serde(skip)]
+    pub used: BTreeSet<String>,
+}
+
+fn seq(l: &Value) -> u64 {
+    l["seq"].as_u64().unwrap_or(0)
+}
+
+/// Fold the matter lines of a compartment.
+pub fn fold(lines: &[Value]) -> BTreeMap<String, Matter> {
+    let mut out: BTreeMap<String, Matter> = BTreeMap::new();
+    for l in lines.iter().filter(|l| l["access"] == ACCESS && l["allowed"] == true) {
+        let id = l["matter"].as_str().unwrap_or_default().to_owned();
+        let s = |k: &str| l[k].as_str().unwrap_or_default().to_owned();
+        match l["event"].as_str().unwrap_or_default() {
+            "open" if !out.contains_key(&id) => {
+                let state = s("state");
+                out.insert(
+                    id.clone(),
+                    Matter {
+                        id: id.clone(),
+                        compartment: s("compartment"),
+                        process: s("process"),
+                        version: l["version"].as_u64().unwrap_or(0) as u32,
+                        process_sha256: s("process_sha256"),
+                        source: s("source"),
+                        item: s("item"),
+                        state: state.clone(),
+                        status: Status::Active,
+                        entered_at: s("time"),
+                        entered_seq: seq(l),
+                        visits: [(state, 1)].into(),
+                        vars: BTreeMap::new(),
+                        work: None,
+                        works: Vec::new(),
+                        facts: Vec::new(),
+                        acts: Vec::new(),
+                        path: vec![json!({ "to": l["state"], "cause": l["cause"], "time": l["time"] })],
+                        used: [s("cause")].into(),
+                    },
+                );
+            }
+            "move" => {
+                let Some(m) = out.get_mut(&id) else { continue };
+                let to = s("to");
+                m.state = to.clone();
+                m.entered_at = s("time");
+                m.entered_seq = seq(l);
+                *m.visits.entry(to).or_insert(0) += 1;
+                m.work = None;
+                if let Some(v) = l["vars"].as_object() {
+                    for (k, x) in v {
+                        if let Some(x) = x.as_str() {
+                            m.vars.insert(k.clone(), x.to_owned());
+                        }
+                    }
+                }
+                m.used.insert(s("cause"));
+                if l["final"] == true {
+                    m.status = Status::Done;
+                }
+                m.path.push(json!({ "from": l["from"], "to": l["to"], "edge": l["edge"], "cause": l["cause"], "by": l["by"], "time": l["time"] }));
+            }
+            "work" => {
+                let Some(m) = out.get_mut(&id) else { continue };
+                m.work = Some(s("work"));
+                m.works.push(json!({ "state": l["state"], "work": l["work"], "time": l["time"] }));
+            }
+            "fact" => {
+                let Some(m) = out.get_mut(&id) else { continue };
+                m.facts.push(FactRec {
+                    id: s("fact"),
+                    name: s("name"),
+                    level: s("level"),
+                    by: s("by"),
+                    value: l["value"].as_object().cloned().unwrap_or_default(),
+                    seq: seq(l),
+                });
+            }
+            "act" => {
+                let Some(m) = out.get_mut(&id) else { continue };
+                m.acts.push(ActRec {
+                    act: s("act"),
+                    action: s("action"),
+                    outcome: s("outcome"),
+                    value: l["value"].as_object().cloned().unwrap_or_default(),
+                    asked_in: l["asked_in"].as_str().map(str::to_owned),
+                    seq: seq(l),
+                });
+            }
+            "abandon" => {
+                let Some(m) = out.get_mut(&id) else { continue };
+                m.status = Status::Abandoned;
+                m.state = crate::process::ABANDONED.into();
+                m.path.push(json!({ "from": l["from"], "to": crate::process::ABANDONED, "by": l["by"], "reason": l["reason"], "time": l["time"] }));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn load(root: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Matter>, String> {
+    Ok(fold(&crate::index::load(root)?.matters(c.as_str())?))
+}
+
+fn record(root: &Path, c: &CompartmentId, matter: &str, event: &str, mut row: Value) -> Result<(), String> {
+    row["tool"] = json!("cpt matter");
+    row["access"] = json!(ACCESS);
+    row["allowed"] = json!(true);
+    row["compartment"] = json!(c.as_str());
+    row["matter"] = json!(matter);
+    row["event"] = json!(event);
+    audit::append(root, &row).map(|_| ())
+}
+
+/// Note that a write the matter asked for was done (by [`crate::act`]). `value`: the plain
+/// values of its answer, kept for edges that look at them.
+#[allow(clippy::too_many_arguments)]
+pub fn record_act(root: &Path, c: &CompartmentId, matter: &str, act: &str, action: &str, outcome: &str, value: &Value, asked_in: Option<&str>) -> Result<(), String> {
+    let value = plain_values(value);
+    record(root, c, matter, "act", json!({ "act": act, "action": action, "outcome": outcome, "value": value, "asked_in": asked_in }))
+}
+
+/// The state matter `matter` of `c` is in now, if there is that matter.
+pub fn state_of(root: &Path, c: &CompartmentId, matter: &str) -> Option<String> {
+    load(root, c).ok()?.remove(matter).map(|m| m.state)
+}
+
+/// The plain values at the top of `v` (text of one line up to 256 characters, numbers,
+/// true/false), at most 32: what an edge may look at of a connector's answer.
+pub fn plain_values(v: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(o) = v.as_object() {
+        for (k, x) in o.iter().filter(|(k, _)| crate::process::name_ok(k)) {
+            let ok = match x {
+                Value::String(s) => s.chars().count() <= 256 && !s.chars().any(char::is_control),
+                Value::Bool(_) | Value::Number(_) => true,
+                _ => false,
+            };
+            if ok && out.len() < 32 {
+                out.insert(k.clone(), x.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The matter a launch works for: its record's `ref` names a work (`work:<c>/<id>`, as
+/// handoffs launch), and that work was opened by a matter (`matter:<id>`).
+pub fn of_launch(root: &Path, start: &Value) -> Option<(CompartmentId, String)> {
+    let r = start["ref"].as_str()?.strip_prefix("work:")?;
+    let (c, w) = r.split_once('/')?;
+    let c = CompartmentId::new(c).ok()?;
+    let works = crate::work::load(root, &c).ok()?;
+    let m = works.get(w)?.opened_by.strip_prefix("matter:")?.to_owned();
+    Some((c, m))
+}
+
+/// The scopes a hold may cover a matter by.
+pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
+    vec![format!("company:{c}"), format!("process:{c}/{process}"), format!("matter:{c}/{matter}")]
+}
+
+/// A per-compartment lock: one writer of matters at a time.
+fn lock(state: &Path, c: &CompartmentId) -> Result<fs::File, String> {
+    let d = state.join("matter");
+    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| format!("cannot lock matters of {c}: {e}"))?;
+    Ok(f)
+}
+
+// ---- sources ------------------------------------------------------------------------
+
+/// `[source.<id>]` in `<config>/sources.toml`: a program cpt runs in its box to observe
+/// facts. It gets one argument, a request file (`cpt.fact/1`), and answers on stdout.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// An absolute path, then its arguments.
+    pub command: Vec<String>,
+    /// The program's sha256: cpt runs it only while it matches.
+    pub sha256: String,
+    /// Hosts it may reach through cpt's door (macOS for now); none: no network at all.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// The company's secret put in its environment as `CPT_SOURCE_TOKEN`.
+    #[serde(default)]
+    pub secret: Option<String>,
+    /// How often one matter asks it (default 5m).
+    #[serde(default)]
+    pub every: Option<String>,
+    /// An intake of the company whose items are events pushed from outside (a CI's
+    /// webhook, dropped by a receiver): the source reads them in its box, and is asked at
+    /// once when a new one arrives. Facts read from them only are `received`.
+    #[serde(default)]
+    pub events: Option<String>,
+}
+
+/// The newest modification time (unix) of the items of `c`'s intake `name`.
+fn newest_event(c: &Company, name: &str) -> Option<i64> {
+    items(c, name)
+        .iter()
+        .filter_map(|i| fs::metadata(c.dir.join(i)).ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .max()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourcesFile {
+    #[serde(default)]
+    source: BTreeMap<String, Source>,
+}
+
+pub fn sources(config: &Path) -> Result<BTreeMap<String, Source>, String> {
+    let p = config.join(SOURCES_FILE);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("{}: {e}", p.display())),
+    };
+    let f: SourcesFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    for (id, s) in &f.source {
+        let bad = |why: &str| Err(format!("source '{id}': {why}"));
+        if !crate::process::name_ok(id) {
+            return bad("lowercase letters, digits, '-', '_' and '.' in its name");
+        }
+        if s.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
+            return bad("command starts with the program's absolute path");
+        }
+        if s.sha256.len() != 64 || !s.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return bad("sha256 pins the program (64 hex digits)");
+        }
+        for h in &s.hosts {
+            crate::egress::check_host(h).map_err(|e| format!("source '{id}': {e}"))?;
+        }
+        if let Some(e) = &s.every {
+            crate::intake::duration(e).map_err(|e| format!("source '{id}': every {e}"))?;
+        }
+    }
+    Ok(f.source)
+}
+
+/// A fact's value: a flat object of plain values, small.
+pub fn check_value(v: &Value) -> Result<Map<String, Value>, String> {
+    let o = v.as_object().ok_or("a fact's value is an object")?;
+    if o.len() > 32 {
+        return Err("a fact has at most 32 values".into());
+    }
+    for (k, x) in o {
+        if !crate::process::name_ok(k) {
+            return Err(format!("value name {k:?}: lowercase letters, digits, '-', '_' and '.'"));
+        }
+        let ok = match x {
+            Value::String(s) => s.chars().count() <= 256 && !s.chars().any(char::is_control),
+            Value::Bool(_) | Value::Number(_) => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("value {k:?}: text of at most 256 characters on one line, a number or true/false"));
+        }
+    }
+    Ok(o.clone())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_fact(root: &Path, c: &CompartmentId, m: &Matter, name: &str, level: &str, by: &str, value: Map<String, Value>, extra: Value) -> Result<String, String> {
+    let n = m.facts.len() + 1;
+    let id = format!("f{n}");
+    let mut row = json!({ "fact": id, "name": name, "level": level, "by": by, "value": value,
+                          "value_sha256": audit::sha256_hex(serde_json::to_string(&value).unwrap_or_default().as_bytes()) });
+    if let (Value::Object(r), Value::Object(e)) = (&mut row, extra) {
+        r.extend(e);
+    }
+    record(root, c, &m.id, "fact", row)?;
+    Ok(id)
+}
+
+/// Who records a fact from outside cpt's sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorder {
+    Person,
+    Program,
+}
+
+/// Record a fact a person or a program gives (`cpt fact record`): a person only facts
+/// declared `person` or `any`, a program only `any` (asserted). A source's facts come only
+/// from cpt running the source.
+#[allow(clippy::too_many_arguments)]
+pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Company, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, String> {
+    let _l = lock(state, &c.id)?;
+    let ms = load(root, &c.id)?;
+    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;
+    if m.status != Status::Active {
+        return Err(format!("matter {matter} is {:?}", m.status).to_lowercase());
+    }
+    let (p, _) = declaration(config, c, &m.process)?;
+    let decl = p.fact.get(name).ok_or_else(|| format!("process '{}' declares no fact {name:?}", p.name))?;
+    let level = match (decl.origin()?, who) {
+        (From::Person, Recorder::Person) => "person",
+        (From::Any, Recorder::Person) => "person",
+        (From::Any, Recorder::Program) => "asserted",
+        (From::Person, Recorder::Program) => return Err(format!("fact {name:?} is a person's: given at a terminal")),
+        (From::Source(s), _) => return Err(format!("fact {name:?} comes from source '{s}' only: cpt runs it (cpt matter tick)")),
+    };
+    let value = check_value(value)?;
+    record_fact(root, &c.id, m, name, level, by, value, json!({}))
+}
+
+/// The pulled-at times: `<state>/matter/<c>/pulled.json` ("<matter>/<source>" -> unix).
+fn pulled_path(state: &Path, c: &CompartmentId) -> PathBuf {
+    state.join("matter").join(c.as_str()).join("pulled.json")
+}
+
+/// A source's own folder for one run, outside the tree, removed after.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(state: &Path, name: &str) -> Result<Self, String> {
+        let d = state.join("matter").join("scratch").join(name);
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        Ok(Scratch(d.canonicalize().map_err(|e| e.to_string())?))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Run a source for a matter, in cpt's box, and record what it answers.
+#[allow(clippy::too_many_arguments)]
+fn pull(root: &Path, config: &Path, state: &Path, c: &Company, m: &Matter, id: &str, src: &Source, wanted: &[String]) -> Result<usize, String> {
+    let program = PathBuf::from(&src.command[0]);
+    let actual = crate::runtime::sha256_file(&program).map_err(|e| format!("source '{id}': {e}"))?;
+    if !actual.eq_ignore_ascii_case(&src.sha256) {
+        return Err(format!("source '{id}': {} is not the pinned program (sha256 {actual})", program.display()));
+    }
+    let scratch = Scratch::new(state, &format!("{}-{}-{}", m.id, id, crate::clock::now_unix()))?;
+    let scratch_dir = scratch.0.clone();
+    let item = c.dir.join(&m.item);
+    let events: Vec<PathBuf> = match &src.events {
+        Some(e) if !c.label.intake.contains_key(e) => return Err(format!("source '{id}': {} has no intake '{e}' for its events", c.id)),
+        Some(e) => items(c, e).into_iter().map(|i| c.dir.join(i)).collect(),
+        None => Vec::new(),
+    };
+    let request = json!({
+        "schema": "cpt.fact/1", "op": "observe", "compartment": c.id.as_str(), "matter": m.id, "process": m.process,
+        "state": m.state, "vars": m.vars, "facts": wanted, "item": item, "events": events,
+    });
+    let req_path = scratch_dir.join("request.json");
+    fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let real = |p: &Path| p.canonicalize().ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut hide: Vec<PathBuf> = [Some(root.to_path_buf()), Some(config.to_path_buf()), Some(state.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
+    hide.sort();
+    hide.dedup();
+    let mut read: Vec<PathBuf> = [program.parent().map(Path::to_path_buf), Some(item.clone())].into_iter().flatten().filter_map(|p| real(&p)).collect();
+    read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
+    read.extend(events.iter().filter_map(|p| real(p)));
+    let mut confine = crate::platform::Confine { hide, read, write: vec![scratch_dir.clone()], private: Vec::new(), network: false, egress_proxy: None, workdir: Some(scratch_dir.clone()), writes_only: true };
+    let mut vars: Vec<(String, std::ffi::OsString)> = vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("HOME".into(), scratch_dir.clone().into()),
+        ("TMPDIR".into(), scratch_dir.clone().into()),
+        ("LANG".into(), "C.UTF-8".into()),
+    ];
+    let run = format!("source:{id}:{}:{}", m.id, crate::clock::now_unix());
+    let door = if src.hosts.is_empty() { None } else { Some(crate::egress::Door::open(&src.hosts, root, &run)?) };
+    if let Some(d) = &door {
+        confine.egress_proxy = Some(d.port);
+        vars.extend(d.env());
+    }
+    if let Some(name) = &src.secret {
+        let store = crate::secrets::Store::host(config).unwrap_or_else(|_| crate::secrets::Store::new(config, crate::secrets::Backend::File));
+        vars.push(("CPT_SOURCE_TOKEN".into(), store.get(&c.id, name)?.into()));
+    }
+    let mut inner = src.command.clone();
+    inner.push(req_path.display().to_string());
+    let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);
+    let mut cmd = crate::platform::confine_native(&confine, &inner, probe.as_deref())?;
+    cmd.env_clear().envs(vars.iter().map(|(k, v)| (k, v))).current_dir(&scratch_dir);
+    let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(120))?;
+    drop(door);
+    if !o.status.success() {
+        return Err(format!("source '{id}' failed ({})", o.status));
+    }
+    if o.stdout.len() > 64 << 10 {
+        return Err(format!("source '{id}': its answer is larger than 64 KiB"));
+    }
+    let answer: Value = serde_json::from_slice(&o.stdout).map_err(|e| format!("source '{id}': not a cpt.fact/1 answer: {e}"))?;
+    // What the answer is: a filter may keep its facts out (hold, refuse) or mark them.
+    let filtered = crate::filter::check(root, config, state, &c.id, "fact", &o.stdout, json!({ "source": id, "matter": m.id }))?;
+    if filtered.effective() >= crate::filter::Verdict::Hold {
+        return Err(format!("source '{id}': a filter keeps its answer out ({}); nothing recorded", filtered.flags().join(", ")));
+    }
+    let flags = filtered.flags();
+    let facts = answer["facts"].as_array().ok_or_else(|| format!("source '{id}': the answer has no facts list"))?;
+    let level = match (src.hosts.is_empty(), events.is_empty()) {
+        (false, _) => "observed",
+        (true, false) => "received",
+        (true, true) => "computed",
+    };
+    let mut fresh = m.clone();
+    let mut n = 0;
+    for f in facts.iter().take(16) {
+        let name = f["name"].as_str().unwrap_or_default();
+        if !wanted.iter().any(|w| w == name) {
+            return Err(format!("source '{id}' answered a fact it was not asked for ({name:?})"));
+        }
+        let value = check_value(&f["value"]).map_err(|e| format!("source '{id}', fact {name:?}: {e}"))?;
+        let fid = record_fact(root, &c.id, &fresh, name, level, &format!("source:{id}"), value.clone(),
+            json!({ "source": id, "program": program, "program_sha256": actual, "run": run, "flags": flags }))?;
+        fresh.facts.push(FactRec { id: fid, name: name.into(), level: level.into(), by: format!("source:{id}"), value, seq: 0 });
+        n += 1;
+    }
+    Ok(n)
+}
+
+// ---- the tick -------------------------------------------------------------------------
+
+/// The declaration a compartment uses under `name`, checked against its label.
+pub fn declaration(config: &Path, c: &Company, name: &str) -> Result<(Process, String), String> {
+    let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
+    let (p, sha) = u.load(config, name)?;
+    let text = fs::read_to_string(u.path(config)).map_err(|e| e.to_string())?;
+    let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
+    let r = crate::process::check(&text, Some(&recipes))?;
+    if !r.ok {
+        return Err(format!("process '{name}' does not pass its check: {}", r.failed.join("; ")));
+    }
+    if !c.label.intake.contains_key(&p.open_on.inbox) {
+        return Err(format!("process '{name}': {} has no intake source '{}'", c.id, p.open_on.inbox));
+    }
+    Ok((p, sha))
+}
+
+/// The items waiting in a source's inbox folder: plain files, by their path in the folder.
+fn items(c: &Company, source: &str) -> Vec<String> {
+    let dir = c.dir.join(crate::life::INBOX).join(source);
+    let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
+    let mut v: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && n.len() <= 150 && !n.chars().any(char::is_control))
+        .map(|n| format!("{}/{source}/{n}", crate::life::INBOX))
+        .collect();
+    v.sort();
+    v
+}
+
+/// `{matter.<var>}` in `s` filled with the matter's value; `None` when it has none.
+fn subst(m: &Matter, s: &str) -> Option<String> {
+    match s.strip_prefix("{matter.").and_then(|v| v.strip_suffix('}')) {
+        Some(var) => m.vars.get(var).cloned(),
+        None => Some(s.to_owned()),
+    }
+}
+
+fn matches(m: &Matter, is: &BTreeMap<String, Value>, value: &Map<String, Value>) -> bool {
+    is.iter().all(|(k, want)| {
+        let want = match want.as_str().and_then(|s| s.strip_prefix("{matter.")).and_then(|s| s.strip_suffix('}')) {
+            Some(var) => match m.vars.get(var) {
+                Some(v) => Value::String(v.clone()),
+                None => return false,
+            },
+            None => want.clone(),
+        };
+        value.get(k).is_some_and(|got| got == &want || (got.is_number() && want.as_str() == Some(&got.to_string())))
+    })
+}
+
+/// An edge (its index and itself), the key of the cause that passes it, and the fact's
+/// value when the cause is a fact.
+type Passing<'a> = (usize, &'a Edge, String, Option<Map<String, Value>>);
+
+/// The cause that passes one of the edges leaving the matter's state, if one is recorded.
+fn cause_for<'a>(root: &Path, p: &'a Process, m: &'a Matter, works: &BTreeMap<String, crate::work::Work>) -> Option<Passing<'a>> {
+    for (i, e) in p.leaving(&m.state) {
+        match e.cause.kind().ok()? {
+            Kind::Person => continue,
+            Kind::Work => {
+                let Some(w) = m.work.as_ref().and_then(|w| works.get(w)) else { continue };
+                let end = match w.status {
+                    crate::work::Status::Accepted => WorkEnd::Accepted,
+                    crate::work::Status::Rejected => WorkEnd::Rejected,
+                    _ => continue,
+                };
+                let key = format!("work:{}:{end:?}", w.id).to_lowercase();
+                if e.cause.work == Some(end) && !m.used.contains(&key) {
+                    return Some((i, e, key, None));
+                }
+            }
+            Kind::Act => {
+                let name = e.cause.act.as_deref()?;
+                // A write asked in an earlier state, answered late, does not move this one.
+                for a in m.acts.iter().filter(|a| a.seq > m.entered_seq && a.action == name && a.outcome == "ok" && a.asked_in.as_deref().is_none_or(|s| s == m.state)) {
+                    let key = format!("act:{}", a.act);
+                    if !m.used.contains(&key) && matches(m, &e.cause.is, &a.value) {
+                        return Some((i, e, key, Some(a.value.clone())));
+                    }
+                }
+            }
+            Kind::Decision => {
+                let (case, issue) = e.cause.decision.as_deref()?.split_once('/')?;
+                let issue = subst(m, issue)?;
+                let c = CompartmentId::new(&m.compartment).ok()?;
+                let lines = crate::ledger::lines(root, &c, Some(case)).ok()?;
+                for l in lines.iter().filter(|l| l["event"] == "decided" && l["issue"] == issue.as_str() && seq(l) > m.entered_seq) {
+                    let id = l["id"].as_str().unwrap_or_default();
+                    let reference = format!("{case}/{id}");
+                    let key = format!("decision:{reference}");
+                    if !m.used.contains(&key) && matches!(crate::ledger::stands(root, &c, &reference), Ok(Ok(()))) {
+                        return Some((i, e, key, None));
+                    }
+                }
+            }
+            Kind::Fact => {
+                let name = e.cause.fact.as_deref()?;
+                for f in m.facts.iter().filter(|f| f.seq > m.entered_seq && f.name == name) {
+                    let key = format!("fact:{}", f.id);
+                    if !m.used.contains(&key) && matches(m, &e.cause.is, &f.value) {
+                        return Some((i, e, key, Some(f.value.clone())));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Where `candidate` would have sent each move a matter made: walk the recorded path, and at
+/// every step ask which of the candidate's edges the recorded cause passes. Nothing is done;
+/// the answer is per matter of the compartment that runs a process of the candidate's name.
+pub fn replay(root: &Path, c: &CompartmentId, candidate: &Process) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for m in load(root, c)?.into_values().filter(|m| m.process == candidate.name) {
+        let mut steps = Vec::new();
+        let mut first: Option<usize> = None;
+        let start = m.path.first().and_then(|p| p["to"].as_str()).unwrap_or_default();
+        if start != candidate.start {
+            first = Some(0);
+        }
+        for (n, step) in m.path.iter().enumerate().skip(1) {
+            let from = step["from"].as_str().unwrap_or_default();
+            let to = step["to"].as_str().unwrap_or_default();
+            let cause = step["cause"].as_str().unwrap_or_default();
+            let would = would_pass(root, candidate, &m, from, to, cause);
+            let same = would.as_deref() == Some(to);
+            if !same && first.is_none() {
+                first = Some(n);
+            }
+            steps.push(json!({ "from": from, "to": to, "cause": cause, "candidate": would, "same": same }));
+        }
+        let here = m.status != Status::Active || candidate.names().contains(m.state.as_str());
+        out.push(json!({
+            "matter": m.id, "status": m.status, "state": m.state, "version": m.version,
+            "same": first.is_none() && here, "diverges_at": first, "state_in_candidate": here, "steps": steps,
+        }));
+    }
+    Ok(out)
+}
+
+/// The state the candidate's edges send a recorded cause to, from `from`; `None` when none
+/// of them would pass (the matter would have waited there).
+fn would_pass(root: &Path, p: &Process, m: &Matter, from: &str, to: &str, cause: &str) -> Option<String> {
+    if !p.names().contains(from) {
+        return None;
+    }
+    let (kind, rest) = cause.split_once(':')?;
+    for (_, e) in p.leaving(from) {
+        let passes = match kind {
+            "person" => e.cause.person && e.to == to,
+            "work" => {
+                let end = rest.rsplit(':').next()?;
+                e.cause.work.is_some_and(|w| format!("{w:?}").eq_ignore_ascii_case(end))
+            }
+            "fact" => m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value)),
+            "act" => m.acts.iter().find(|a| a.act == rest).is_some_and(|a| e.cause.act.as_deref() == Some(a.action.as_str()) && matches(m, &e.cause.is, &a.value)),
+            "decision" => {
+                let (case, id) = rest.split_once('/')?;
+                let issue = CompartmentId::new(&m.compartment)
+                    .ok()
+                    .and_then(|c| crate::ledger::lines(root, &c, Some(case)).ok())
+                    .and_then(|ls| ls.into_iter().find(|l| l["id"] == id).and_then(|l| l["issue"].as_str().map(str::to_owned)));
+                e.cause.decision.as_deref().and_then(|d| d.split_once('/')).is_some_and(|(dc, di)| dc == case && subst(m, di) == issue)
+            }
+            _ => false,
+        };
+        if passes {
+            return Some(e.to.clone());
+        }
+    }
+    None
+}
+
+fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
+    state.join("matter").join(format!("{c}.shadow.json"))
+}
+
+/// Replay the label's shadow candidate of `name`, and record (once each) the moves where it
+/// would have gone another way.
+fn shadow(root: &Path, config: &Path, state: &Path, c: &Company, name: &str) -> Result<Value, String> {
+    let Some(pin) = c.label.process.get(name).and_then(|u| u.shadow.clone()) else { return Ok(Value::Null) };
+    let (cand, sha) = pin.as_use().load(config, name)?;
+    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| e.to_string())?;
+    let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
+    let r = crate::process::check(&text, Some(&recipes))?;
+    if !r.ok {
+        return Err(format!("the shadow of '{name}' does not pass its check: {}", r.failed.join("; ")));
+    }
+    let file = shadow_path(state, &c.id);
+    let mut seen: BTreeSet<String> = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut new = Vec::new();
+    let replayed = replay(root, &c.id, &cand)?;
+    for m in &replayed {
+        let id = m["matter"].as_str().unwrap_or_default();
+        for (n, s) in m["steps"].as_array().into_iter().flatten().enumerate().filter(|(_, s)| s["same"] == false) {
+            let key = format!("{sha}:{id}:{n}");
+            if seen.insert(key) {
+                crate::audit::append(root, &json!({ "tool": "cpt matter", "access": "process-shadow", "allowed": true, "compartment": c.id.as_str(),
+                    "process": name, "candidate_sha256": sha, "candidate_version": cand.version, "matter": id,
+                    "from": s["from"], "to": s["to"], "cause": s["cause"], "candidate": s["candidate"] }))?;
+                new.push(json!({ "matter": id, "from": s["from"], "to": s["to"], "candidate": s["candidate"] }));
+            }
+        }
+    }
+    crate::channel::write_json(&file, &json!(seen))?;
+    let agree = replayed.iter().filter(|m| m["same"] == true).count();
+    Ok(json!({ "candidate_version": cand.version, "matters": replayed.len(), "agree": agree, "new_divergences": new }))
+}
+
+/// What entering a state does: open its work.
+fn enter(root: &Path, c: &Company, p: &Process, m: &Matter, note: Option<&str>) -> Result<Option<String>, String> {
+    let Some(recipe) = p.state.get(&m.state).and_then(|s| s.work.as_deref()) else { return Ok(None) };
+    let mut fill: Vec<(String, String)> = vec![("{matter}".into(), m.id.clone()), ("{why}".into(), note.unwrap_or("").to_owned())];
+    fill.extend(m.vars.iter().map(|(k, v)| (format!("{{matter.{k}}}"), v.clone())));
+    let w = crate::intake::open_recipe_work(root, c, recipe, &m.source, &m.item, &fill, &format!("matter:{}", m.id))?;
+    record(root, &c.id, &m.id, "work", json!({ "state": m.state, "work": w, "recipe": recipe }))?;
+    Ok(Some(w))
+}
+
+/// What entering a state does besides its work: the write it declares (`do`), asked for
+/// by cpt through the same decision as any write (inline under a live rule, else waiting).
+fn on_enter(root: &Path, config: &Path, state: &Path, c: &Company, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
+    let Some(s) = p.state.get(&m.state) else { return Ok(None) };
+    let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
+    let a = s.action(tool).ok_or("do names no action")?;
+    let args = crate::process::args_filled(&a.args, &m.vars)?;
+    let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
+    let effect = crate::act::declared(config, conn, t)?;
+    let derived_from = crate::origin::of_path(root, &c.dir.join(&m.item)).unwrap_or_default();
+    let v = crate::act::request_now(crate::act::Request {
+        root,
+        config,
+        state,
+        compartment: &c.id,
+        run: None,
+        connection: conn,
+        tool: t,
+        args: &args,
+        effect,
+        matter: Some(&m.id),
+        derived_from,
+        by: &format!("matter:{}", m.id),
+        now: crate::clock::now_unix(),
+    })?;
+    Ok(Some(v))
+}
+
+fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> Result<(), String> {
+    crate::autonomy::hold(root, state, &format!("matter:{c}/{m}"), reason, "matter").map(|_| ())
+}
+
+/// One pass over every compartment's matters: open matters for new items, ask sources,
+/// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
+pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value, String> {
+    let mut out = Vec::new();
+    let srcs = sources(config);
+    for c in crate::intake::companies(root)? {
+        for name in c.label.process.keys() {
+            let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now);
+            out.push(match r {
+                Ok(v) => v,
+                Err(e) => json!({ "compartment": c.id.as_str(), "process": name, "error": e }),
+            });
+        }
+    }
+    Ok(json!(out))
+}
+
+fn tick_one(root: &Path, config: &Path, state: &Path, c: &Company, name: &str, srcs: Result<&BTreeMap<String, Source>, String>, now: i64) -> Result<Value, String> {
+    let (p, sha) = declaration(config, c, name)?;
+    if let Some(h) = crate::autonomy::held(state, &[format!("company:{}", c.id), format!("process:{}/{name}", c.id)])? {
+        return Ok(json!({ "compartment": c.id.as_str(), "process": name, "held": h.scope }));
+    }
+    let _l = lock(state, &c.id)?;
+    let mut opened = Vec::new();
+    let mut did = Vec::new();
+    let mut moved = Vec::new();
+    let mut errors = Vec::new();
+    // Open: one matter per item path of the source, ever.
+    let ms = load(root, &c.id)?;
+    let taken: BTreeSet<String> = ms.values().filter(|m| m.process == name).map(|m| m.item.clone()).collect();
+    let mut count = ms.len();
+    for item in items(c, &p.open_on.inbox).into_iter().filter(|i| !taken.contains(i)) {
+        count += 1;
+        let id = format!("m{count}");
+        record(root, &c.id, &id, "open", json!({ "process": name, "version": p.version, "process_sha256": sha, "state": p.start,
+                                                 "source": p.open_on.inbox, "item": item, "cause": format!("item:{item}"), "by": "cpt" }))?;
+        let m = load(root, &c.id)?.remove(&id).ok_or("the matter just opened is not in the log")?;
+        if let Err(e) = enter(root, c, &p, &m, None) {
+            errors.push(json!({ "matter": id, "error": e }));
+        }
+        match on_enter(root, config, state, c, &p, &m) {
+            Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
+            Ok(None) => {}
+            Err(e) => {
+                hold(root, state, &c.id, &id, &format!("its state's write (do) cannot be asked for: {e}"))?;
+                errors.push(json!({ "matter": id, "error": e }));
+            }
+        }
+        opened.push(id);
+    }
+    // Advance.
+    let pulled_file = pulled_path(state, &c.id);
+    let mut pulled: BTreeMap<String, i64> = fs::read(&pulled_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let actives: Vec<String> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status == Status::Active).map(|m| m.id).collect();
+    for id in actives {
+        if crate::autonomy::held(state, &scopes(&c.id, name, &id))?.is_some() {
+            continue;
+        }
+        // Ask the sources the leaving edges wait on, when due.
+        let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
+        let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (_, e) in p.leaving(&m.state) {
+            if let Some(f) = &e.cause.fact {
+                if let Some(Ok(From::Source(s))) = p.fact.get(f).map(crate::process::FactDecl::origin) {
+                    let v = by_source.entry(s).or_default();
+                    if !v.contains(f) {
+                        v.push(f.clone());
+                    }
+                }
+            }
+        }
+        for (sid, wanted) in by_source {
+            let key = format!("{id}/{sid}");
+            let r = srcs.clone().and_then(|all| all.get(&sid).cloned().ok_or_else(|| format!("no source '{sid}' in {}", config.join(SOURCES_FILE).display())));
+            let src = match r {
+                Ok(s) => s,
+                Err(e) => {
+                    errors.push(json!({ "matter": id, "error": e }));
+                    continue;
+                }
+            };
+            let every = src.every.as_deref().map(crate::intake::duration).transpose()?.unwrap_or(300);
+            let pushed = src.events.as_deref().and_then(|e| newest_event(c, e));
+            if pulled.get(&key).is_some_and(|t| now - t < every && pushed.is_none_or(|p| p < *t)) {
+                continue;
+            }
+            pulled.insert(key, now);
+            let r = pull(root, config, state, c, &m, &sid, &src, &wanted);
+            audit::append(root, &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
+                                         "matter": id, "source": sid, "facts": r.as_ref().ok(), "error": r.as_ref().err().map(|e| crate::intake::error_class(e)) }))?;
+            if let Err(e) = r {
+                errors.push(json!({ "matter": id, "source": sid, "error": e }));
+            }
+        }
+        for _ in 0..MOVES_PER_TICK {
+            let all = load(root, &c.id)?;
+            let m = all.get(&id).cloned().ok_or("a matter left the log")?;
+            if m.status != Status::Active {
+                break;
+            }
+            let works = crate::work::load(root, &c.id)?;
+            let Some((i, e, cause, value)) = cause_for(root, &p, &m, &works) else {
+                // Overstayed?
+                if let Some(t) = p.state.get(&m.state).and_then(|s| s.timeout.as_deref()) {
+                    let limit = crate::intake::duration(t)?;
+                    let since = crate::clock::parse(&m.entered_at).unwrap_or(now);
+                    if now - since > limit {
+                        hold(root, state, &c.id, &id, &format!("in state {} longer than {t}", m.state))?;
+                    }
+                }
+                break;
+            };
+            let target = p.state.get(&e.to).cloned().unwrap_or_default();
+            if let Some(max) = target.max_visits {
+                if m.visits.get(&e.to).copied().unwrap_or(0) >= max {
+                    hold(root, state, &c.id, &id, &format!("state {} would be entered more than {max} times", e.to))?;
+                    break;
+                }
+            }
+            if let Some(k) = &target.exclusive {
+                let busy = all.values().any(|o| {
+                    o.id != id && o.status == Status::Active && o.process == name && p.state.get(&o.state).and_then(|s| s.exclusive.as_ref()) == Some(k)
+                });
+                if busy {
+                    break;
+                }
+            }
+            let mut vars = Map::new();
+            let mut bad_bind = None;
+            for (var, key) in &e.binds {
+                let v = value.as_ref().and_then(|v| v.get(key)).map(|x| x.as_str().map(str::to_owned).unwrap_or_else(|| x.to_string()));
+                match v {
+                    Some(v) if crate::process::var_ok(&v) => {
+                        vars.insert(var.clone(), json!(v));
+                    }
+                    _ => bad_bind = Some(format!("the fact that would move it has no plain {key:?} to keep as {var}")),
+                }
+            }
+            if let Some(why) = bad_bind {
+                hold(root, state, &c.id, &id, &why)?;
+                break;
+            }
+            record(root, &c.id, &id, "move", json!({ "from": m.state, "to": e.to, "edge": i + 1, "cause": cause, "vars": vars,
+                                                     "final": p.is_final(&e.to), "by": "cpt", "process_sha256": sha }))?;
+            moved.push(json!({ "matter": id, "from": m.state, "to": e.to, "cause": cause }));
+            let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
+            if let Err(err) = enter(root, c, &p, &m, e.note.as_deref()) {
+                errors.push(json!({ "matter": id, "error": err }));
+                break;
+            }
+            match on_enter(root, config, state, c, &p, &m) {
+                Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
+                Ok(None) => {}
+                Err(err) => {
+                    hold(root, state, &c.id, &id, &format!("its state's write (do) cannot be asked for: {err}"))?;
+                    errors.push(json!({ "matter": id, "error": err }));
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(d) = pulled_file.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    crate::channel::write_json(&pulled_file, &json!(pulled))?;
+    let shadowed = shadow(root, config, state, c, name).unwrap_or_else(|e| json!({ "error": e }));
+    Ok(json!({ "compartment": c.id.as_str(), "process": name, "opened": opened, "moved": moved, "did": did, "errors": errors, "shadow": shadowed }))
+}
+
+/// A person moves a matter along an edge declared for a person.
+#[allow(clippy::too_many_arguments)]
+pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Company, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), String> {
+    let _l = lock(state, &c.id)?;
+    let ms = load(root, &c.id)?;
+    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;
+    if m.status != Status::Active {
+        return Err(format!("matter {matter} is not active"));
+    }
+    let (p, sha) = declaration(config, c, &m.process)?;
+    let (i, e) = p.leaving(&m.state).find(|(_, e)| e.cause.person && e.to == to).ok_or_else(|| {
+        let can: Vec<&str> = p.leaving(&m.state).filter(|(_, e)| e.cause.person).map(|(_, e)| e.to.as_str()).collect();
+        format!("no edge for a person from {} to {to} (a person may go to: {})", m.state, if can.is_empty() { "nowhere".into() } else { can.join(", ") })
+    })?;
+    record(root, &c.id, matter, "move", json!({ "from": m.state, "to": to, "edge": i + 1, "cause": format!("person:{by}:{}", crate::clock::now_unix()),
+                                                "reason": reason, "vars": {}, "final": p.is_final(to), "by": by, "process_sha256": sha }))?;
+    let m = load(root, &c.id)?.remove(matter).ok_or("a matter left the log")?;
+    enter(root, c, &p, &m, e.note.as_deref())?;
+    on_enter(root, config, state, c, &p, &m)?;
+    Ok(())
+}
+
+/// Anyone outside sessions may end a matter: it only narrows.
+pub fn abandon(root: &Path, state: &Path, c: &CompartmentId, matter: &str, reason: &str, by: &str) -> Result<(), String> {
+    if reason.trim().is_empty() {
+        return Err("give a reason".into());
+    }
+    let _l = lock(state, c)?;
+    let ms = load(root, c)?;
+    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {c}"))?;
+    if m.status != Status::Active {
+        return Err(format!("matter {matter} is not active"));
+    }
+    record(root, c, matter, "abandon", json!({ "from": m.state, "reason": reason.chars().take(500).collect::<String>(), "by": by }))
+}

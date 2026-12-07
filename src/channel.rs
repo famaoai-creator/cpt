@@ -450,6 +450,27 @@ pub struct Envelope {
     /// What its words may carry from other companies (the writer's, when it was written).
     #[serde(default)]
     pub derived_from: Origin,
+    /// The matter whose work wrote it: its delivery is an `act` cause (`send:<channel>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<String>,
+    /// The matter's state when it was written: its delivery moves that state only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_state: Option<String>,
+    /// What cpt's filters found in its text (nothing: not kept).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered: Vec<crate::filter::Outcome>,
+}
+
+impl Envelope {
+    /// What the filters found that still counts, for the decision's context.
+    pub fn flags(&self, state: &Path) -> Vec<String> {
+        crate::filter::strongest(&crate::filter::now(state, &self.compartment, &self.filtered)).1
+    }
+
+    /// Why a filter keeps it until the person lets it through, if one does.
+    pub fn held(&self, state: &Path) -> Option<String> {
+        crate::filter::person_only_any(&crate::filter::now(state, &self.compartment, &self.filtered))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,8 +563,14 @@ pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
 /// Write an envelope: what `by` wants said on `channel` to `to`. Nothing is sent yet.
 #[allow(clippy::too_many_arguments)]
 pub fn compose(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64) -> Result<Envelope, String> {
+    compose_for(root, state, c, channel, to, thread, text, derived_from, by, now, None)
+}
+
+/// [`compose`] for a matter's work: the matter learns when it was delivered.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_for(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, matter: Option<&str>) -> Result<Envelope, String> {
     compose_inner(root, state, c, ComposeRequest {
-        channel, to, thread, text, derived_from, by, now, reference: None, artifact: None,
+        channel, to, thread, text, derived_from, by, now, reference: None, artifact: None, matter,
     })
 }
 
@@ -555,7 +582,7 @@ pub fn compose_draft(root: &Path, state: &Path, c: &CompartmentId, channel: &str
         return Err("draft requires a stable reference of up to 128 identifier characters".into());
     }
     compose_inner(root, state, c, ComposeRequest {
-        channel, to, thread, text, derived_from, by, now, reference: Some(reference), artifact: None,
+        channel, to, thread, text, derived_from, by, now, reference: Some(reference), artifact: None, matter: None,
     })
 }
 
@@ -577,7 +604,7 @@ pub fn draft_work(place: &crate::work::Place, state: &Path, channel: &str, to: &
     let reference = format!("{work_id}:{criterion}:{}:{}", binding.acceptance_seq, &route[..24]);
     compose_inner(&place.root, state, &place.compartment, ComposeRequest {
         channel, to, thread: None, text: &text, derived_from: origin, by, now,
-        reference: Some(&reference), artifact: Some(binding),
+        reference: Some(&reference), artifact: Some(binding), matter: None,
     })
 }
 
@@ -591,10 +618,11 @@ struct ComposeRequest<'a> {
     now: i64,
     reference: Option<&'a str>,
     artifact: Option<crate::work::AcceptedArtifact>,
+    matter: Option<&'a str>,
 }
 
 fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeRequest<'_>) -> Result<Envelope, String> {
-    let ComposeRequest { channel, to, thread, text, derived_from, by, now, reference, artifact } = request;
+    let ComposeRequest { channel, to, thread, text, derived_from, by, now, reference, artifact, matter } = request;
     let (dir, ch) = channel_of(root, c, channel)?;
     if !ch.sends_to(to) {
         return Err(format!("channel '{channel}' of '{c}' does not send to {to:?} (it sends to: {})", ch.to.iter().chain(&ch.listen).collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect::<Vec<_>>().join(", ")));
@@ -604,6 +632,17 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
     }
     if thread.is_some_and(|t| !plain(t)) {
         return Err("thread is a message id".into());
+    }
+    // What the words are: a filter may refuse them, hold them for the person, or flag them.
+    let mut filtered = Vec::new();
+    if let Some(config) = crate::secrets::config_dir_from_env() {
+        let o = crate::filter::check(root, &config, state, c, "send", text.as_bytes(), json!({ "channel": channel, "to": to }))?;
+        if o.effective() == crate::filter::Verdict::Refuse {
+            return Err(format!("a filter refuses these words ({}): nothing is written", o.flags().join(", ")));
+        }
+        if o.verdict != crate::filter::Verdict::Pass {
+            filtered.push(o);
+        }
     }
     let id = if let Some(reference) = reference {
         if !ch.exact_review {
@@ -615,7 +654,7 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
         let seed = format!("{c}\n{channel}\n{to}\n{text}\n{now}\n{by}\n{}", std::process::id());
         format!("s-{}", &audit::sha256_hex(seed.as_bytes())[..10])
     };
-    let mut e = Envelope { id: id.clone(), compartment: c.clone(), channel: channel.into(), to: to.into(), thread: thread.map(str::to_owned), text: text.into(), created: now, exact_review: ch.exact_review, artifact, by: by.into(), derived_from };
+    let mut e = Envelope { id: id.clone(), compartment: c.clone(), channel: channel.into(), to: to.into(), thread: thread.map(str::to_owned), text: text.into(), created: now, exact_review: ch.exact_review, artifact, by: by.into(), derived_from, matter: matter.map(str::to_owned), matter_state: matter.and_then(|m| crate::matter::state_of(root, c, m)), filtered };
     let path = envelope_path(&dir, &id);
     with_fates(state, c, |f| {
         if f.contains_key(&id) || path.symlink_metadata().is_ok() {
@@ -765,6 +804,11 @@ pub fn deliver_reviewed(root: &Path, state: &Path, config: &Path, e: &Envelope, 
 }
 
 fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, review: Option<(&str, i64)>, by: &str, now: i64) -> Result<String, String> {
+    // What a filter holds is let through by the person first (cpt filter pass); a delivery,
+    // whoever decides it, does not step over it.
+    if let Some(why) = e.held(state) {
+        return Err(format!("envelope {}: {why}", e.id));
+    }
     let (_, current) = load_envelope(root, &e.compartment, &e.id)?;
     if &current != e {
         return Err("envelope changed before delivery".into());
@@ -834,6 +878,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
             }
             Ok(())
         })?;
+        tell_matter(root, e, id)?;
     }
     // Transport errors are ambiguous, including failed/malformed replies after posting.
     // Keep the durable Sending state rather than issuing another request.
@@ -846,10 +891,10 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
         return Err("receipt must be a nonempty message identifier".into());
     }
     let (_, envelope) = load_envelope(root, c, id)?;
-    with_fates(state, c, |f| {
+    let changed = with_fates(state, c, |f| {
         let fate = f.get_mut(id).ok_or("unknown envelope")?;
         if fate.status == Status::Sent && fate.posted.as_deref() == Some(receipt) {
-            return Ok(());
+            return Ok(false);
         }
         if fate.status != Status::Sending {
             return Err("only an in-flight envelope can be reconciled".into());
@@ -861,8 +906,20 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
             "text_sha256": audit::sha256_hex(envelope.text.as_bytes()),
         }))?;
         *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(receipt.into()), shadowed: fate.shadowed };
-        Ok(())
-    })
+        Ok(true)
+    })?;
+    if changed {
+        tell_matter(root, &envelope, receipt)?;
+    }
+    Ok(())
+}
+
+/// A delivered envelope of a matter's work is the matter's `send:<channel>` act.
+fn tell_matter(root: &Path, e: &Envelope, posted: &str) -> Result<(), String> {
+    match &e.matter {
+        Some(m) => crate::matter::record_act(root, &e.compartment, m, &e.id, &format!("send:{}", e.channel), "ok", &json!({ "posted": posted, "to": e.to }), e.matter_state.as_deref()),
+        None => Ok(()),
+    }
 }
 
 /// Withdraw a pending envelope: it will never be sent.

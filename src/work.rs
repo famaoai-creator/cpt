@@ -135,6 +135,10 @@ pub struct FromRecipe {
     /// The role whose agent plans the work and directs the team (instead of run).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub orchestrate: Option<String>,
+    /// The item it was opened for (`inbox/<source>/<file>`, in the compartment's folder):
+    /// what cpt's filters look at before an agent reads it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub item: Option<String>,
 }
 
 /// Who acts: a person at a terminal, or an agent (named by its run).
@@ -454,7 +458,14 @@ pub fn advise(p: &Place, state: &Path, id: &str, h: &Handed, by: &str) -> Result
     row["verdict"] = json!(verdict);
     row["advice"] = json!({ "file": file, "sha256": audit::sha256_hex(text.as_bytes()), "chars": text.chars().count() });
     row["note"] = json!(format!("advice from role {} ({}): cpt work review shows it", h.role, verdict.as_deref().unwrap_or("no verdict")));
-    append(&p.root, &p.compartment, id, "advice", by, row)
+    append(&p.root, &p.compartment, id, "advice", by, row)?;
+    // The advice as a judgment on the work's acceptance, settled by the person's verdict.
+    let word = match (&h.error, verdict.as_deref()) {
+        (None, Some(v)) => v,
+        _ => "none",
+    };
+    let j = crate::judgment::of_word(&h.role, word, &text, h.run.clone(), h.error.clone());
+    crate::judgment::record(&p.root, &p.compartment, "accept", &format!("{}:{id}", p.compartment), None, &j)
 }
 
 /// Where a compartment's advice texts are kept.

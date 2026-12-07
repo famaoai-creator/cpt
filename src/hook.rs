@@ -910,6 +910,14 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
     if crate::connect::reads_tool(&patterns, own) {
         return None;
     }
+    // A write the operator declared (`effects`) goes on to cpt's bridge, which stands on the
+    // data path and decides it: inline, deferred or refused (see `crate::act`).
+    let declared = crate::secrets::config_dir_from_env()
+        .and_then(|c| crate::connect::Connections::load(&c).ok())
+        .is_some_and(|c| c.effects.get(name).is_some_and(|t| crate::act::effect_of(t, own).is_some()));
+    if declared {
+        return None;
+    }
     let listed = if patterns.is_empty() {
         format!("no tool of '{name}' is listed as one that only reads")
     } else {

@@ -55,6 +55,8 @@ pub struct Plan {
     /// The model and effort chosen (`None`: the agent's default).
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// What the service does with what it is sent (the contract's `retention`/`routing`).
+    pub contract: connect::Contract,
     /// The role of the label it runs as (`cpt run --role`).
     pub role: Option<String>,
     /// Settings in the agent's folder sessions may not write (see
@@ -291,7 +293,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         })?,
     };
     let (llm_name, kind) = (*chosen).clone();
-    let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, .. } = kind.clone() else { unreachable!("filtered") };
+    let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, contract, .. } = kind.clone() else { unreachable!("filtered") };
     let adapter = crate::adapter::resolve(&kind, i.config_dir)?;
     let described = adapter.describe();
     let (model, effort) = choice.pick(i.model, i.effort).map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
@@ -450,7 +452,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     let mut servers = serde_json::Map::new();
     for (name, k) in &allowed {
         if let Kind::Connector(def) = k {
-            servers.insert(name.clone(), connect::for_session(name, def, &secrets, &me, cpt_exe, i.pass_env)?);
+            servers.insert(name.clone(), connect::for_session(name, def, &secrets, &me, cpt_exe, i.pass_env, i.run_id, &root)?);
             // Which secrets it starts with, and whether a person has stored them.
             let names = connect::secret_names(def);
             if !names.is_empty() {
@@ -461,6 +463,12 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         }
     }
     notes.push(format!("llm:        {llm_name} ({display})"));
+    if let Some(r) = contract.retention {
+        notes.push(format!("retention:  {r} (what is sent to {llm_name})"));
+    }
+    if contract.routing {
+        notes.push("routing:    the service chooses the model inside the family (smart routing)".to_owned());
+    }
     // Another sign-in's connectors: in the LLM's own session (claude.ai in Claude Code,
     // ChatGPT apps in Codex), else through cpt's tools (read-only, through the sign-in).
     let named = |n: &str| allowed.iter().any(|(a, _)| a == n);
@@ -586,6 +594,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         agent_display: display,
         model,
         effort,
+        contract,
         role: i.role.map(str::to_owned),
         protected,
         agent_home,

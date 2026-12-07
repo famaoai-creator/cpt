@@ -1,0 +1,282 @@
+//! Kits: a way of working, packaged (a "software factory": issue → PR → CI → merge).
+//!
+//! A kit is a folder with `kit.toml` (`cpt.kit/1`). It brings two kinds of things:
+//!
+//! * **What cannot grant**, which `cpt kit install` puts in place: process declarations
+//!   (they only narrow) and pinned sources (programs that compute facts in cpt's box). They
+//!   land in governed places (`processes/`, `sources.toml`, `kits/`), so nothing runs on its
+//!   own until the person accepts the change (`cpt ext accept`).
+//! * **What would grant**, which it only *requests*: label tables (recipes, intakes, the
+//!   process pins), connection settings (a connector's `effects`) and autonomy rules. cpt
+//!   never writes them; `cpt kit status` shows each request, whether the person's files
+//!   already say it, and the exact text to adopt. A kit never grants.
+
+use crate::audit;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+pub const SCHEMA: &str = "cpt.kit/1";
+pub const DIR: &str = "kits";
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kit {
+    pub schema: String,
+    pub name: String,
+    pub version: u32,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Process declarations in the kit's folder (relative paths).
+    #[serde(default)]
+    pub processes: Vec<String>,
+    /// Sources: as in sources.toml, with `command[0]` a program in the kit's folder.
+    #[serde(default)]
+    pub source: BTreeMap<String, toml::Table>,
+    #[serde(default)]
+    pub request: Request,
+}
+
+/// What the kit asks the person to grant, as the text of each file.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Tables of a company's label (`[recipe.fix]`, `[intake.issues]`).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Tables of connections.toml (`[github] effects = {...}`).
+    #[serde(default)]
+    pub connections: Option<String>,
+    /// Rules of autonomy.toml (`[[rule]] decision = "act" ...`).
+    #[serde(default)]
+    pub autonomy: Option<String>,
+}
+
+fn rel_ok(p: &str) -> bool {
+    let p = Path::new(p);
+    !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The kit in `dir`, checked: its declarations pass `cpt process check`, its programs are
+/// in its folder, its requests are TOML.
+pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
+    let text = fs::read_to_string(dir.join("kit.toml")).map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
+    let k: Kit = toml::from_str(&text).map_err(|e| format!("kit.toml: {e}"))?;
+    if k.schema != SCHEMA {
+        return Err(format!("kit.toml: schema is {SCHEMA:?}"));
+    }
+    if !crate::process::name_ok(&k.name) {
+        return Err("kit.toml: name is lowercase letters, digits, '-', '_' and '.'".into());
+    }
+    let mut processes = Vec::new();
+    for f in &k.processes {
+        if !rel_ok(f) {
+            return Err(format!("kit.toml: process {f:?} is a path in the kit's folder, without '..'"));
+        }
+        let t = fs::read_to_string(dir.join(f)).map_err(|e| format!("{f}: {e}"))?;
+        let r = crate::process::check(&t, None)?;
+        if !r.ok {
+            return Err(format!("{f}: {}", r.failed.join("; ")));
+        }
+        processes.push(json!({ "file": f, "process": r.process, "version": r.version, "sha256": r.sha256 }));
+    }
+    let mut sources = Vec::new();
+    for (id, s) in &k.source {
+        if !crate::process::name_ok(id) {
+            return Err(format!("kit.toml: source {id:?}: a name of lowercase letters, digits, '-', '_' and '.'"));
+        }
+        let prog = s.get("command").and_then(|c| c.as_array()).and_then(|c| c.first()).and_then(|p| p.as_str()).ok_or_else(|| format!("source '{id}': command = [\"<program in the kit>\", ...]"))?;
+        if !rel_ok(prog) {
+            return Err(format!("source '{id}': its program {prog:?} is a path in the kit's folder"));
+        }
+        if s.contains_key("sha256") {
+            return Err(format!("source '{id}': cpt pins the program when it installs it; give no sha256"));
+        }
+        let sha = crate::runtime::sha256_file(&dir.join(prog)).map_err(|e| format!("source '{id}': {e}"))?;
+        sources.push(json!({ "source": id, "program": prog, "sha256": sha }));
+    }
+    for (what, t) in [("label", &k.request.label), ("connections", &k.request.connections), ("autonomy", &k.request.autonomy)] {
+        if let Some(t) = t {
+            toml::from_str::<toml::Table>(t).map_err(|e| format!("kit.toml: request.{what} is not TOML: {e}"))?;
+        }
+    }
+    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources });
+    Ok((k, info))
+}
+
+fn installed_dir(config: &Path, name: &str) -> PathBuf {
+    config.join(DIR).join(name)
+}
+
+/// Install the kit in `dir`: its declarations into `<config>/processes/`, its programs into
+/// `<config>/kits/<name>/`, its sources (pinned) into sources.toml. What would grant is not
+/// written. A file of the same name with other content is not overwritten.
+pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Result<Value, String> {
+    let (k, info) = load(dir)?;
+    let home = installed_dir(config, &k.name);
+    let pdir = config.join(crate::process::DIR);
+    fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
+    // Check everything before writing anything.
+    for f in &k.processes {
+        let base = Path::new(f).file_name().ok_or("a process file has no name")?;
+        let target = pdir.join(base);
+        let new = fs::read(dir.join(f)).map_err(|e| e.to_string())?;
+        if target.exists() && fs::read(&target).ok().as_deref() != Some(&new[..]) {
+            return Err(format!("{} exists with other content: cpt does not overwrite the operator's declaration", target.display()));
+        }
+    }
+    let sources_path = config.join(crate::matter::SOURCES_FILE);
+    let sources_text = fs::read_to_string(&sources_path).unwrap_or_default();
+    let mut sources: toml::Table = toml::from_str(&sources_text).map_err(|e| format!("{}: {e}", sources_path.display()))?;
+    let mut entries = toml::Table::new();
+    for (id, s) in &k.source {
+        let prog = s["command"].as_array().and_then(|c| c.first()).and_then(|p| p.as_str()).unwrap_or_default();
+        let target = home.join(prog);
+        let mut e = s.clone();
+        let mut cmd = e["command"].as_array().cloned().unwrap_or_default();
+        cmd[0] = toml::Value::String(target.display().to_string());
+        e.insert("command".into(), toml::Value::Array(cmd));
+        e.insert("sha256".into(), toml::Value::String(crate::runtime::sha256_file(&dir.join(prog))?));
+        toml::Value::Table(e.clone()).try_into::<crate::matter::Source>().map_err(|x| format!("source '{id}': {x}"))?;
+        if let Some(old) = sources.get("source").and_then(|t| t.get(id)) {
+            if old != &toml::Value::Table(e.clone()) {
+                return Err(format!("source '{id}' is in sources.toml already, with other settings: cpt does not overwrite it"));
+            }
+        }
+        entries.insert(id.clone(), toml::Value::Table(e));
+    }
+    // Two processes of one kit under one file name would overwrite each other.
+    let mut names = std::collections::BTreeSet::new();
+    for f in &k.processes {
+        let base = Path::new(f).file_name().ok_or("a process file has no name")?;
+        if !names.insert(base.to_owned()) {
+            return Err(format!("two processes of the kit are named {}: give them different file names", base.to_string_lossy()));
+        }
+    }
+    // Write.
+    let mut wrote = Vec::new();
+    for f in &k.processes {
+        let base = Path::new(f).file_name().ok_or("a process file has no name")?;
+        let target = pdir.join(base);
+        fs::copy(dir.join(f), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        wrote.push(target.display().to_string());
+    }
+    for s in k.source.values() {
+        let prog = s["command"].as_array().and_then(|c| c.first()).and_then(|p| p.as_str()).unwrap_or_default();
+        let target = home.join(prog);
+        if let Some(p) = target.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::copy(dir.join(prog), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        wrote.push(target.display().to_string());
+    }
+    if !entries.is_empty() {
+        let table = sources.entry("source").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if let toml::Value::Table(t) = table {
+            t.extend(entries);
+        }
+        // Written whole, then put in place: a reader never sees half a file.
+        let tmp = sources_path.with_extension("toml.cpt-tmp");
+        fs::write(&tmp, toml::to_string(&sources).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &sources_path).map_err(|e| e.to_string())?;
+        wrote.push(sources_path.display().to_string());
+    }
+    fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let manifest = fs::read_to_string(dir.join("kit.toml")).map_err(|e| e.to_string())?;
+    fs::write(home.join("kit.toml"), &manifest).map_err(|e| e.to_string())?;
+    if let Some(root) = root {
+        audit::append(root, &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "install", "kit": k.name, "version": k.version,
+                                     "kit_sha256": audit::sha256_hex(manifest.as_bytes()), "wrote": wrote, "by": by }))?;
+    }
+    Ok(json!({ "installed": info, "wrote": wrote, "next": "cpt ext accept (a person), then adopt the requests: cpt kit status" }))
+}
+
+/// What a person may add to a requested rule and still have adopted it: what only narrows
+/// it. Anything else (`irreversible = true`, another `tools`) is a different rule.
+const NARROWING: &[&str] = &["keys", "key_record", "windows", "daily", "sample", "hours", "note", "id", "shadow_agreed", "via"];
+
+/// Whether `have` already says everything `want` says: tables key by key, arrays of tables
+/// element by element (each wanted element in `have`, with nothing added to it but what
+/// narrows), values equal.
+fn says(have: &toml::Value, want: &toml::Value) -> bool {
+    match (have, want) {
+        (toml::Value::Table(h), toml::Value::Table(w)) => w.iter().all(|(k, v)| h.get(k).is_some_and(|x| says(x, v))),
+        (toml::Value::Array(h), toml::Value::Array(w)) if w.iter().all(toml::Value::is_table) => w.iter().all(|v| {
+            h.iter().any(|x| {
+                says(x, v)
+                    && match (x, v) {
+                        (toml::Value::Table(xt), toml::Value::Table(vt)) => xt.keys().all(|k| vt.contains_key(k) || NARROWING.contains(&k.as_str())),
+                        _ => true,
+                    }
+            })
+        }),
+        _ => have == want,
+    }
+}
+
+/// The requests of an installed kit, each with whether it is adopted and the text to adopt.
+/// `company`: whose label to compare the label request with.
+pub fn status(root: &Path, config: &Path, name: &str, company: Option<&crate::intake::Company>) -> Result<Value, String> {
+    let home = installed_dir(config, name);
+    let (k, info) = load_installed(&home)?;
+    let file = |p: &Path| -> toml::Value { toml::Value::Table(fs::read_to_string(p).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()) };
+    let mut out = Vec::new();
+    // The label: the kit's own tables, and the pins of its declarations (cpt fills the hash).
+    let mut label: toml::Table = k.request.label.as_deref().map(toml::from_str).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    for p in info["processes"].as_array().into_iter().flatten() {
+        let mut pin = toml::Table::new();
+        let base = Path::new(p["file"].as_str().unwrap_or_default()).file_name().and_then(|b| b.to_str()).unwrap_or_default().to_owned();
+        pin.insert("file".into(), toml::Value::String(base));
+        pin.insert("sha256".into(), toml::Value::String(p["sha256"].as_str().unwrap_or_default().to_owned()));
+        let procs = label.entry("process").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        if let toml::Value::Table(t) = procs {
+            t.insert(p["process"].as_str().unwrap_or_default().to_owned(), toml::Value::Table(pin));
+        }
+    }
+    if !label.is_empty() {
+        let have = company.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
+        out.push(json!({ "file": company.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<company>/.label.toml (give --company)".into()),
+                         "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
+    }
+    for (what, path, text) in [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)] {
+        if let Some(t) = text {
+            let want: toml::Value = toml::Value::Table(toml::from_str(t).map_err(|e| e.to_string())?);
+            out.push(json!({ "request": what, "file": path.display().to_string(), "adopted": says(&file(&path), &want), "text": t }));
+        }
+    }
+    let _ = root;
+    let all = out.iter().all(|r| r["adopted"] == true);
+    Ok(json!({ "kit": k.name, "version": k.version, "installed": info, "requests": out, "all_adopted": all }))
+}
+
+fn load_installed(home: &Path) -> Result<(Kit, Value), String> {
+    let text = fs::read_to_string(home.join("kit.toml")).map_err(|_| format!("no kit installed at {}", home.display()))?;
+    let k: Kit = toml::from_str(&text).map_err(|e| format!("kit.toml: {e}"))?;
+    // Programs and declarations as installed.
+    let pdir = home.parent().and_then(Path::parent).map(|c| c.join(crate::process::DIR)).ok_or("no config folder")?;
+    let mut processes = Vec::new();
+    for f in &k.processes {
+        let base = Path::new(f).file_name().ok_or("a process file has no name")?;
+        let t = fs::read_to_string(pdir.join(base)).map_err(|e| format!("{}: {e}", pdir.join(base).display()))?;
+        let r = crate::process::check(&t, None)?;
+        processes.push(json!({ "file": f, "process": r.process, "version": r.version, "sha256": r.sha256 }));
+    }
+    Ok((k.clone(), json!({ "kit": k.name, "version": k.version, "processes": processes })))
+}
+
+/// The kits installed.
+pub fn list(config: &Path) -> Vec<Value> {
+    let Ok(rd) = fs::read_dir(config.join(DIR)) else { return Vec::new() };
+    let mut v: Vec<Value> = rd
+        .flatten()
+        .filter_map(|e| {
+            let text = fs::read_to_string(e.path().join("kit.toml")).ok()?;
+            let k: Kit = toml::from_str(&text).ok()?;
+            Some(json!({ "kit": k.name, "version": k.version, "description": k.description, "sha256": audit::sha256_hex(text.as_bytes()) }))
+        })
+        .collect();
+    v.sort_by(|a, b| a["kit"].as_str().cmp(&b["kit"].as_str()));
+    v
+}

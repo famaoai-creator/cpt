@@ -145,7 +145,12 @@ fn codex_gets_the_same_rules_in_its_own_config() {
     assert_eq!(t["web_search"].as_str(), Some("disabled"));
     assert_eq!(t["features"]["apps"].as_bool(), Some(false));
     assert_eq!(t["features"]["memories"].as_bool(), Some(false));
-    assert_eq!(t["mcp_servers"]["inbox"]["env"]["INBOX"].as_str(), Some("/config/secrets/company-b/inbox.txt"));
+    // Behind the bridge: the agent starts `cpt __mcp-bridge`, which starts the connector
+    // with its env (the secrets paths inside CPT_MCP_ENV, not the agent's own config).
+    let inbox = &t["mcp_servers"]["inbox"];
+    assert_eq!(inbox["env"]["CPT_MCP_COMMAND"].as_str(), Some("python3"));
+    let inner: serde_json::Value = serde_json::from_str(inbox["env"]["CPT_MCP_ENV"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["INBOX"].as_str(), Some("/config/secrets/company-b/inbox.txt"));
     assert_eq!(t["mcp_servers"]["cpt"]["command"].as_str(), Some("/bin/cpt"));
 }
 

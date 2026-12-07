@@ -49,7 +49,9 @@ fn a_container_box_shows_only_the_folders_it_may_use_without_network_or_privileg
         write: vec!["/w/b/work".into()],
         private: vec!["/cfg".into()],
         network: false,
+        egress_proxy: None,
         workdir: Some("/w/b".into()),
+        writes_only: false,
     };
     let v = platform::container_argv(std::path::Path::new("/usr/local/bin/container"), "alpine@sha256:abc", &c, &["/bin/sh".into(), "-c".into(), "make test".into()]).unwrap();
     let joined = v.join(" ");

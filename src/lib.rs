@@ -9,6 +9,10 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+pub mod act;
+pub mod filter;
+pub mod judgment;
+pub mod kit;
 pub mod adapter;
 pub mod agenda;
 pub mod agenda_in;
@@ -17,6 +21,8 @@ pub mod agreement;
 pub mod analyze;
 pub mod ask;
 pub mod audit;
+pub mod boxed;
+pub mod egress;
 pub mod autonomy;
 pub mod budget;
 pub mod cedar;
@@ -51,6 +57,7 @@ pub mod mail;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod mcp_find;
+pub mod matter;
 pub mod meeting_audio;
 pub mod orchestrate;
 pub mod origin;
@@ -58,6 +65,7 @@ pub mod perceive;
 pub mod platform;
 pub mod policy;
 pub mod prices;
+pub mod process;
 pub mod process_evidence;
 pub mod queue;
 pub mod run;

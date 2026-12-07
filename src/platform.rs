@@ -654,8 +654,14 @@ pub struct Confine {
     /// Closed whatever else says (cpt's configuration and state).
     pub private: Vec<PathBuf>,
     pub network: bool,
+    /// The loopback port of the session's egress proxy: with `network` closed, the one
+    /// opening that stays, so what may leave leaves through the proxy and is recorded.
+    pub egress_proxy: Option<u16>,
     /// Where the command starts (a box that is another machine needs to be told).
     pub workdir: Option<PathBuf>,
+    /// Writes land in `write` only: nothing else of the machine is written (no shared
+    /// `/tmp`, no home), so one box leaves nothing for another to find.
+    pub writes_only: bool,
 }
 
 /// Which box to use: the OS's own (sandbox-exec, bwrap), or a Linux VM (Apple's
@@ -713,8 +719,18 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
         Os::Darwin => {
             let q = |p: &Path| format!("{:?}", p.display().to_string());
             let mut prof = String::from("(version 1)(allow default)\n");
+            if c.writes_only {
+                // Later rules win: the write folders below reopen themselves.
+                prof.push_str("(deny file-write* (subpath \"/\"))\n(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\"))\n");
+            }
             if !c.network {
                 prof.push_str("(deny network*)\n");
+                if let Some(port) = c.egress_proxy {
+                    // Later rules win: the proxy's door is the one passage left.
+                    // Seatbelt names the loopback only as "localhost" ("127.0.0.1:<port>" is refused
+                    // when the profile is read: the box would not start at all).
+                    prof.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
+                }
             }
             for h in &c.hide {
                 // The closed folder itself: its metadata, not its listing (which names what is in it).
@@ -746,7 +762,11 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             // Later mounts cover earlier ones: the whole system, then the hidden places
             // emptied, then the reopened ones put back, then the private ones emptied.
             let s = |p: &Path| p.display().to_string();
-            let mut v: Vec<String> = vec![s(bwrap?), "--die-with-parent".into(), "--bind".into(), "/".into(), "/".into(), "--dev".into(), "/dev".into(), "--proc".into(), "/proc".into()];
+            let whole = if c.writes_only { "--ro-bind" } else { "--bind" };
+            let mut v: Vec<String> = vec![s(bwrap?), "--die-with-parent".into(), whole.into(), "/".into(), "/".into(), "--dev".into(), "/dev".into(), "--proc".into(), "/proc".into()];
+            if c.writes_only {
+                v.extend(["--tmpfs".into(), "/tmp".into()]);
+            }
             if !c.network {
                 v.push("--unshare-net".into());
             }
@@ -772,6 +792,12 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
 
 /// The argv of box `kind` on this machine, or why there is none.
 fn box_argv(kind: &BoxKind, c: &Confine, inner: &[String]) -> Result<Vec<String>, String> {
+    // A proxy door is a loopback port of this machine. bwrap's `--unshare-net` and a VM's
+    // `--network none` have loopbacks of their own, where the door is not: such a box would
+    // pass nothing and look like a broken service, so it is refused by name instead.
+    if c.egress_proxy.is_some() && (Os::host() != Os::Darwin || !matches!(kind, BoxKind::Native)) {
+        return Err("a box with an egress proxy runs on macOS's own box only, for now (on Linux and in a VM the box's loopback is not this machine's)".into());
+    }
     match kind {
         BoxKind::Native => {
             let os = Os::host();
@@ -803,12 +829,26 @@ fn box_argv(kind: &BoxKind, c: &Confine, inner: &[String]) -> Result<Vec<String>
 /// tried on a probe (see [`probe`]); a box that lets the probe read or write a closed
 /// place, or reach the network, is no box. `Err` says why there is none.
 pub fn confine(kind: &BoxKind, c: &Confine, inner: &[String], net_client: Option<&[String]>) -> Result<std::process::Command, String> {
-    probe(kind, net_client).map_err(|e| format!("the box does not hold: {e}"))?;
+    // The probe is the OS's box tried on a layout of its own: once it held, it is not
+    // tried again for ten minutes (a long-running server asks it often; the OS's box does
+    // not change between calls). A box that did not hold is tried every time.
+    static HELD: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{kind:?}|{}", net_client.is_some());
+    let fresh = HELD.lock().ok().is_some_and(|h| h.iter().any(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(600)));
+    if !fresh {
+        probe(kind, net_client).map_err(|e| format!("the box does not hold: {e}"))?;
+        if let Ok(mut h) = HELD.lock() {
+            h.retain(|(k, _)| *k != key);
+            h.push((key, std::time::Instant::now()));
+        }
+    }
     let argv = box_argv(kind, c, inner)?;
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     Ok(cmd)
 }
+
+static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Try box `kind` on a layout of its own: a closed folder with a secret in it, an open
 /// folder inside it, a writable folder inside that, and a private folder elsewhere. The
@@ -833,9 +873,11 @@ pub fn probe_with(
     net_client: Option<&[String]>,
 ) -> Result<(), String> {
     let base = std::env::temp_dir().join(format!(
-        "cpt-box-probe-{}-{}",
+        "cpt-box-probe-{}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0),
+        // Probes side by side in one process (the clock's resolution is coarser than they are).
+        PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let result = (|| -> Result<(), String> {
         for d in [base.join("closed/open/work"), base.join("private")] {
@@ -872,7 +914,7 @@ pub fn probe_with(
             os = q(&open.join("seen")),
             wo = q(&work.join("ok")),
         );
-        let c = Confine { hide: vec![hide.clone()], read: vec![open.clone()], write: vec![work.clone()], private: vec![private.clone()], network: false, workdir: Some(open.clone()) };
+        let c = Confine { hide: vec![hide.clone()], read: vec![open.clone()], write: vec![work.clone()], private: vec![private.clone()], network: false, egress_proxy: None, workdir: Some(open.clone()), writes_only: false };
         let argv = wrap(&c, &["/bin/sh".into(), "-c".into(), script])?;
         let o = std::process::Command::new(&argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
         drop(listener);
@@ -949,7 +991,9 @@ mod tests {
             write: vec!["/w/b/work".into()],
             private: vec!["/cfg".into()],
             network: false,
+            egress_proxy: None,
             workdir: None,
+            writes_only: false,
         };
         let inner = vec!["/bin/sh".to_owned(), "-c".into(), "make test".into()];
         let mac = confine_argv(Os::Darwin, &c, &inner, None).unwrap();
