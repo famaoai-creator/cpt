@@ -86,6 +86,10 @@ fn it_drives_the_installed_browser_by_references_and_saves_what_it_shows() {
     assert!(!call("browser_click", json!({ "ref": "e999" })).0, "a stale reference is refused");
     let (ok, tabs) = call("browser_tabs", json!({}));
     assert!(ok && tabs.contains("* 0: Order form"), "{tabs}");
+    if !cfg!(windows) {
+        // Over pipes: the browser opens no DevTools port another program could use.
+        assert!(!profile.join("DevToolsActivePort").exists(), "no DevTools port");
+    }
 
     drop(stdin);
     let status = child.wait().unwrap();

@@ -8,7 +8,8 @@
 //! cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
 //! ```
 //!
-//! It is a connector of cpt's personal compartment (`self`): cpt starts it behind its bridge
+//! It is a connector: cpt starts one per compartment (the person's own browser, `bridge`
+//! and `host`, only in `self`) behind its bridge
 //! (`cpt __mcp-bridge`), which decides each call and fills `{secrets}`, `{work}` and
 //! `{proxy}`. The tools work on references (`e12`) from the last snapshot, never on CSS
 //! selectors, and run no script a caller gives: what the page says is data, not orders.

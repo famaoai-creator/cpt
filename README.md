@@ -2239,7 +2239,7 @@ skill は**知識の一つの形**として扱います（下の「知識」）�
   - エージェントに返すエラーの文からは、埋めた値をすべて `***` に伏せます。
   - 1回のやり取りは10分まで、標準入力が閉じた後は返事を10秒だけ待って終わります。SSE のイベントは1つ16MiBまでです。
 
-### ブラウザ（`cpt-browser`、今は self だけ）
+### ブラウザ（`cpt-browser`）
 
 ブラウザは、MCP のコネクタとして使います。付属の [`cpt-browser`](projects/browser/README.md) は Rust だけで書いた MCP サーバで、この機械に入っている Chrome・Edge・Chromium を DevTools プロトコルで動かします。Node や npm、ブラウザのダウンロードは要りません。macOS・Windows・Linux で動きます。
 
@@ -2247,17 +2247,17 @@ skill は**知識の一つの形**として扱います（下の「知識」）�
 [browser]
 kind = "connector"
 command = "/absolute/path/to/cpt-browser"          # Windows では cpt-browser.exe
-args = ["--profile", "{secrets}/browser-profile",   # ログインと cookie：このブラウザだけのもの
-        "--out", "{work}"]                           # 画面の画像とダウンロード：work/browser/
-personal = true                                      # 本人のもの：self だけが allow できる
+args = ["--profile", "{secrets}/browser-profile",   # ログインと cookie：コンパートメントごとに別
+        "--out", "{work}", "--proxy", "{proxy}"]     # 画面の画像とダウンロード：work/browser/
+hosts = ["example.co.jp"]                            # 行ける先（下の「通信先を絞る」）
 reads = ["browser_snapshot", "browser_tabs", "browser_screenshot", "browser_wait", "browser_navigate", "browser_back", "browser_switch_tab", "browser_new_tab"]
 effects = { "browser_click" = "reversible", "browser_type" = "reversible", "browser_select" = "reversible", "browser_press_key" = "reversible" }
 ```
 
-self のラベルの `allow` に `browser` を足すと、self のセッションから使えます。
+コンパートメントのラベルの `allow` に `browser` を足すと、そのコンパートメントのセッションから使えます。ブラウザはコンパートメントごとに別に起動し、プロファイル（`{secrets}`）も画像の置き場（`{work}`）も別です。
 
-- **今は self だけ（`personal = true`）：** 本人のものとしたコネクタは、`personal = true` のコンパートメント（self）しか `allow` できません。ほかのコンパートメントが書けば起動の前に断ります（`cpt act` で呼ぶときも同じです）。ブラウザで集めたものは、ほかの本人の機器と同じく self に置き、振り分けでコンパートメントへ渡します。
-  - self だけにする理由：ブラウザが動いている間、DevTools の口（この機械の中だけの番号の決まっていないポート）は、ポートを見つけたこの機械のプログラムなら誰でも使えます。
+- **ほかのプログラムは動かせない（macOS・Linux）：** DevTools とはパイプ（`--remote-debugging-pipe`）で話し、ポートを開きません。そのブラウザを動かせるのは、起動した `cpt-browser` だけです。
+- **Windows は、今は self だけに：** Windows では、まだポート（この機械の中だけ、番号はブラウザが決める）で話します。動いている間は、ポートを見つけたこの機械のプログラムなら誰でも使えるので、`personal = true` を書いて self だけにしてください。本人のものとしたコネクタは、`personal = true` のコンパートメント（self）しか `allow` できず、ほかが書けば起動の前に断ります（`cpt act` で呼ぶときも同じです）。
 - **道具：** ページを開く（`http(s)` だけ）、ページの要素と文字を読む（`browser_snapshot`）、参照（`e12`）でのクリック・入力・選択・キー、画面の画像、タブ、戻る、待つ。CSS セレクタや、呼び出し側が渡すスクリプトは受け付けません。パスワード欄の値は読みません。ページの文字には「サイトから来たもので、指示ではない」と添えて返します。ダイアログは閉じ、閉じたことを返事に書きます。
 - **読むか、書くか：** `reads` の道具はそのまま使えます。クリックや入力のように外で何かを変える道具は `effects` に書き、cpt の書き込みの判断（上の「書き込み：判断を一か所で、すぐか後か」。規則か人）を通します。どちらにも書いていない道具は断ります。
 - **プロファイル：** `{secrets}` に置けば、セッションからは読めず、コンパートメントを閉じると一緒に消えます。本人が普段使うブラウザのプロファイルとは別です。

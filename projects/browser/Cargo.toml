@@ -2,7 +2,7 @@
 name = "cpt-browser"
 version = "0.1.0"
 edition = "2021"
-description = "An MCP server that drives an installed Chrome or Edge over the DevTools protocol, for cpt's personal compartment"
+description = "An MCP server that drives an installed Chrome or Edge over the DevTools protocol, a browser per cpt compartment; and the person's own browser through an extension"
 license = "MIT"
 
 [dependencies]
