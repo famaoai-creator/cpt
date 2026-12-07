@@ -255,6 +255,20 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
     if p.state != State::Proposed {
         return Err(format!("{id} is already {:?}", p.state).to_lowercase());
     }
+    // An answer on a channel is `person:<user>@<channel>`: whoever can write there. A rule of
+    // the policy, or a label that widens, is applied only at the terminal or the console.
+    if word == "apply" && by.contains('@') {
+        let widens = match p.what {
+            What::Policy => Some("a rule of the policy".to_owned()),
+            What::Label => {
+                let before = label_file(root, &p.compartment).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())))?;
+                crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
+            }
+        };
+        if let Some(what) = widens {
+            return Err(format!("{id} is {what}: applied at the terminal or the console (cpt queue answer), not on a channel"));
+        }
+    }
     let result = match word {
         "reject" => json!({ "proposal": id, "rejected": true }),
         "apply" => match p.what {

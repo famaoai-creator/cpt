@@ -3450,9 +3450,12 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
     if !policy.rules.iter().any(|r| r.covers("answer")) {
         return Ok(Vec::new());
     }
-    let tried = answers_tried(&state)?;
+    let all = cpt::queue::all(&state)?;
+    // Only open questions are tried: the others leave the record, which so stays small.
+    let open_ids: std::collections::BTreeSet<String> = all.iter().filter(|q| q.state == State::Open).map(|q| q.id.clone()).collect();
+    let tried = prune_answers_tried(&state, &open_ids)?;
     let mut done = Vec::new();
-    let open: Vec<cpt::queue::Question> = cpt::queue::all(&state)?
+    let open: Vec<cpt::queue::Question> = all
         .into_iter()
         .filter(|q| q.kind == Kind::Answer && q.state == State::Open && !q.carries && !q.person_only && q.from.starts_with("run:"))
         .filter(|q| only.is_none_or(|c| c == &q.compartment))
@@ -3536,19 +3539,33 @@ fn answers_tried(state: &Path) -> Result<std::collections::BTreeSet<String>, Str
     Ok(std::fs::read(answers_tried_file(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
 }
 
-/// Take question `id` for an answer rule: false when another process took it first.
-fn claim_answer(state: &Path, id: &str) -> Result<bool, String> {
+/// The record of questions tried, changed by `f` under its lock (and written if it changed).
+fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::collections::BTreeSet<String>) -> T) -> Result<T, String> {
     let file = answers_tried_file(state);
     let dir = file.parent().expect("in a folder");
     cpt::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".answers-tried.lock")).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| format!("cannot lock the answers tried: {e}"))?;
     let mut tried = answers_tried(state)?;
-    if !tried.insert(id.to_owned()) {
-        return Ok(false);
+    let before = tried.clone();
+    let out = f(&mut tried);
+    if tried != before {
+        cpt::channel::write_json(&file, &json!(tried))?;
     }
-    cpt::channel::write_json(&file, &json!(tried))?;
-    Ok(true)
+    Ok(out)
+}
+
+/// Take question `id` for an answer rule: false when another process took it first.
+fn claim_answer(state: &Path, id: &str) -> Result<bool, String> {
+    with_answers_tried(state, |tried| tried.insert(id.to_owned()))
+}
+
+/// Forget the questions that are no longer open; the rest, as they are.
+fn prune_answers_tried(state: &Path, open: &std::collections::BTreeSet<String>) -> Result<std::collections::BTreeSet<String>, String> {
+    with_answers_tried(state, |tried| {
+        tried.retain(|id| open.contains(id));
+        tried.clone()
+    })
 }
 
 /// The task of a key that answers a session's question.
@@ -3751,10 +3768,16 @@ fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Ex
     let by = if verb == "list" {
         caller()
     } else {
+        // The entry a change or a cancellation is about, and whether it is a meeting.
+        let mut a_meeting = false;
         let company = match (verb, words.as_slice()) {
             ("add", []) => one("company").ok_or("--company is needed")?,
             ("accept" | "decline", [pid]) => cpt::agenda_in::find(&state_dir().ok_or("HOME is not set")?, &root, pid)?.compartment,
-            (_, [id]) => agenda::find(&root, id)?.compartment,
+            (_, [id]) => {
+                let i = agenda::find(&root, id)?;
+                a_meeting = i.refs.iter().any(|r| r.starts_with("meeting:"));
+                i.compartment
+            }
             _ => return Err(usage_of(&["agenda", verb])),
         };
         let subject = format!("{company}:{}", words.first().copied().unwrap_or("new"));
@@ -3763,6 +3786,9 @@ fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Ex
         let (by, rule) = person_or_rule(&format!("cpt agenda {verb}"), &a, env_session, &root, None)?;
         if rule && spec().refs.iter().flatten().any(|r| r.starts_with("meeting:")) {
             return Err("a rule does not put a meeting (--ref meeting:...) on the agenda: what is recorded is the person's".into());
+        }
+        if rule && a_meeting {
+            return Err(format!("a rule does not {verb} a meeting on the agenda (it has a meeting: reference): what is recorded is the person's"));
         }
         by
     };

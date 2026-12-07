@@ -302,6 +302,18 @@ fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
     assert!(!ok && err.contains("meeting"), "{err}");
     // Another company's agenda is not this rule's.
     assert!(!t.cpt_in(".", &["agenda", "add", "--company", "company-c", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00"], None).0);
+    // A meeting the person put on the agenda is not cancelled by the rule.
+    let spec = cpt::agenda::Spec {
+        kind: Some("event".into()),
+        title: Some("weekly".into()),
+        at: Some("2026-12-09T10:00+09:00".into()),
+        end: Some("2026-12-09T11:00+09:00".into()),
+        refs: Some(vec!["meeting:weekly".into()]),
+        note: None,
+    };
+    let id = cpt::agenda::add(&t.root, "company-b", &spec, "person:me").unwrap();
+    let (ok, _, err) = t.cpt_in(".", &["agenda", "cancel", &id, "--reason", "moved"], None);
+    assert!(!ok && err.contains("meeting"), "{err}");
 }
 
 #[test]

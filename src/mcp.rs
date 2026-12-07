@@ -843,7 +843,7 @@ impl Server {
             return Err(format!("{} is not a folder: read it with read", top.path.display()));
         }
         let mut out: Vec<String> = Vec::new();
-        let (mut skipped, mut truncated) = (0usize, false);
+        let (mut skipped, mut hidden, mut truncated) = (0usize, 0usize, false);
         let mut stack = vec![(top.path.clone(), 0usize)];
         while let Some((dir, level)) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -870,7 +870,11 @@ impl Server {
                         stack.push((p, level + 1));
                     }
                 } else if meta.is_file() {
-                    out.push(format!("{rel}  ({} bytes)", meta.len()));
+                    // A file's name is shown only where reading it would be allowed.
+                    match crate::access::judge(Some(me), cpt_adapter::Access::Read, &p, &self.cwd) {
+                        Ok((_, d)) if d.allowed => out.push(format!("{rel}  ({} bytes)", meta.len())),
+                        _ => hidden += 1,
+                    }
                 }
                 if out.len() >= MAX_ENTRIES {
                     break;
@@ -891,6 +895,9 @@ impl Server {
         }
         if skipped > 0 {
             text.push_str(&format!("\n({skipped} folder(s) you may not read are left out)"));
+        }
+        if hidden > 0 {
+            text.push_str(&format!("\n({hidden} file(s) you may not read are left out)"));
         }
         Ok(text)
     }

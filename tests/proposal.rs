@@ -78,3 +78,19 @@ fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
     let rules = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n".repeat(11);
     assert!(proposal::propose_policy(&config, &state, &b, &rules, "many rules", "program", 3).is_err());
 }
+
+#[test]
+fn a_proposal_that_widens_is_not_applied_from_a_channel() {
+    let (_t, root, state, config) = tree();
+    let wider = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    let p = proposal::propose_label(&root, &state, "company-b", wider, "to read mail", "program", 1).unwrap();
+    let err = proposal::decide(&root, &state, &config, &p.id, "apply", "person:me@company-b/slack", &|_| true).unwrap_err();
+    assert!(err.contains("terminal"), "{err}");
+    // Rejecting it there is fine; so is applying one that only narrows.
+    proposal::decide(&root, &state, &config, &p.id, "reject", "person:me@company-b/slack", &|_| true).unwrap();
+    fs::write(root.join("company-b/.label.toml"), wider).unwrap();
+    let narrower = "compartment = \"company-b\"\nallow = []\n";
+    let n = proposal::propose_label(&root, &state, "company-b", narrower, "no LLM for now", "program", 2).unwrap();
+    proposal::decide(&root, &state, &config, &n.id, "apply", "person:me@company-b/slack", &|_| true).unwrap();
+    assert_eq!(fs::read_to_string(root.join("company-b/.label.toml")).unwrap(), narrower);
+}
