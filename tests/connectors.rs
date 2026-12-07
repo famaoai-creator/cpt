@@ -343,3 +343,15 @@ fn a_connectors_hosts_are_checked_and_reach_its_bridge() {
         assert!(e.contains(why), "{bad}: {e}");
     }
 }
+
+#[test]
+fn a_persons_own_connector_is_allowed_by_the_personal_compartment_only() {
+    use cpt::connect::Connections;
+    let c = Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"cpt-browser\"\npersonal = true\n").unwrap();
+    assert!(c.personal.contains("browser"));
+    let label = |t: &str| cpt::label::Label::parse(t).unwrap();
+    let e = c.resolve(&label("compartment = \"company-b\"\nallow = [\"browser\"]\n")).unwrap_err();
+    assert!(e.contains("person's own") && e.contains("self"), "{e}");
+    assert!(c.resolve(&label("compartment = \"self\"\npersonal = true\nallow = [\"browser\"]\n")).is_ok());
+    assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().contains("true or false"));
+}

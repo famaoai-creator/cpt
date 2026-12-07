@@ -563,6 +563,13 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
         Some(crate::connect::Kind::Connector(m)) => m.clone(),
         _ => return Err(format!("'{connection}' is not a connector of connections.toml")),
     };
+    if conns.personal.contains(connection) {
+        let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))?;
+        let label = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+        if !label.personal {
+            return Err(format!("'{connection}' is the person's own: only the personal compartment calls it"));
+        }
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if exe.file_stem().and_then(|s| s.to_str()) != Some("cpt") {
         return Err("only cpt makes connector calls (cpt __mcp-bridge)".into());

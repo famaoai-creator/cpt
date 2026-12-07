@@ -128,6 +128,10 @@ pub enum Kind {
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
     pub defs: BTreeMap<String, Kind>,
+    /// Connectors that are the person's own (`personal = true`: a browser with the person's
+    /// sign-ins, a device): only the personal compartment (`self`) may allow them; what they
+    /// bring in is routed on from there.
+    pub personal: std::collections::BTreeSet<String>,
     /// The tools of each connection a session may call itself: those that only read
     /// (patterns of the tool's own name, `*` at the end or the start). Every other tool of a
     /// connector may change something outside, so a session writes an envelope instead
@@ -287,6 +291,7 @@ impl Connections {
         let mut defs = BTreeMap::new();
         let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
+        let mut personal = std::collections::BTreeSet::new();
         let mut table = table;
         if let Some(r) = table.remove("reads") {
             let toml::Value::Table(r) = r else { return Err("reads is a table of tool patterns per connection".into()) };
@@ -358,6 +363,13 @@ impl Connections {
                         return Err(format!("connector '{name}' needs a command or a url"));
                     }
                     check_reach(&name, &t)?;
+                    match t.remove("personal") {
+                        None | Some(toml::Value::Boolean(false)) => {}
+                        Some(toml::Value::Boolean(true)) => {
+                            personal.insert(name.clone());
+                        }
+                        Some(_) => return Err(format!("connector '{name}': personal is true or false")),
+                    }
                     match serde_json::to_value(&t).map_err(|e| e.to_string())? {
                         Value::Object(m) => Kind::Connector(m),
                         _ => unreachable!("a table serializes to an object"),
@@ -373,7 +385,7 @@ impl Connections {
             };
             defs.insert(name, k);
         }
-        Ok(Self { defs, reads, effects })
+        Ok(Self { defs, personal, reads, effects })
     }
 
     /// What `name` is, or `None` if nobody defines it.
@@ -408,6 +420,10 @@ impl Connections {
             .allow
             .iter()
             .map(|n| match self.kind(n) {
+                Some(_) if self.personal.contains(n) && !label.personal => Err(format!(
+                    "compartment '{}' allows '{n}', which is the person's own (personal = true): only the personal compartment (self) uses it, and routes what it brings in",
+                    label.compartment
+                )),
                 Some(k) => Ok((n.clone(), k)),
                 None => Err(format!(
                     "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \

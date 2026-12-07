@@ -769,6 +769,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-browser"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "tungstenite",
+]
+
+[[package]]
 name = "cpt-client"
 version = "0.1.0"
 dependencies = [
