@@ -1569,6 +1569,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 peer_of: std::env::var(cpt::mail::PEER_OF_ENV).ok(),
                 role: std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty()),
                 talks: Default::default(),
+                terminals: Default::default(),
             };
             server.serve()?;
             Ok(ExitCode::SUCCESS)

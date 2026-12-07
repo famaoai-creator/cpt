@@ -31,6 +31,8 @@ pub struct Server {
     pub role: Option<String>,
     /// The sessions this one started to talk with.
     pub talks: Talks,
+    /// The terminals this session runs in cpt's box (agents whose shell cpt mediates).
+    pub terminals: crate::terminal::Terminals,
 }
 
 /// Sessions a session started to talk with (`talk_start`), each driven on its own thread.
@@ -271,7 +273,7 @@ impl Server {
         }
         if self.mediates_shell() {
             text.push_str(
-                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it.",
+                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it; what keeps running (a server, a REPL) goes in a terminal                  (terminal_start, terminal_write, terminal_read, terminal_stop), in the same box.",
             );
         }
         text
@@ -337,6 +339,24 @@ impl Server {
                         "timeout_seconds": { "type": "integer", "description": "at most 600, default 120" } }),
                 &["command"],
             ));
+            let wait = json!({ "type": "number", "description": "seconds to wait for output (default 2, at most 60)" });
+            let until = json!({ "type": "string", "description": "stop waiting once this text appears (a prompt, 'listening on')" });
+            let id = json!({ "type": "string", "description": "the terminal (t1, t2, ...)" });
+            list.push(tool(
+                "terminal_start",
+                "Start a command that keeps running (a dev server, a REPL, a watcher, a program that asks questions) in the same box as shell, on a terminal. Answers its id and the first output. At most 4 open; each lives an hour at most.",
+                json!({ "command": { "type": "string", "description": "run with sh -c in the compartment folder" }, "wait_seconds": wait, "until": until }),
+                &["command"],
+            ));
+            list.push(tool(
+                "terminal_write",
+                "Type into a terminal (Enter is added unless enter is false; \\u0003 is Ctrl-C). Answers the output that follows.",
+                json!({ "id": id, "text": { "type": "string" }, "enter": { "type": "boolean" }, "wait_seconds": wait, "until": until }),
+                &["id", "text"],
+            ));
+            list.push(tool("terminal_read", "The output of a terminal since the last read, and whether it still runs.", json!({ "id": id, "wait_seconds": wait, "until": until }), &["id"]));
+            list.push(tool("terminal_stop", "Stop a terminal and everything it started.", json!({ "id": id }), &["id"]));
+            list.push(tool("terminal_list", "The open terminals.", json!({}), &[]));
         }
         let talks = match (&self.session, self.root()) {
             (Some(s), Ok(root)) => crate::mail::rules(&root, s).is_ok(),
@@ -937,26 +957,38 @@ impl Server {
     /// it can read — then the box itself: the compartment and common to read, work/ to
     /// write, the compartment's hosts through the egress proxy, everything recorded.
     fn shell(&self, a: &Value) -> Result<String, String> {
-        let me = self.session.as_ref().expect("checked").clone();
-        if !self.mediates_shell() {
-            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
-        }
         let command = a["command"].as_str().ok_or("missing 'command'")?;
-        if command.len() > 32 * 1024 {
-            return Err("the command is too long".into());
-        }
         let secs = a["timeout_seconds"].as_u64().unwrap_or(120).min(600);
-        let root = self.root()?;
-        let all = crate::run::compartments(&root)?;
-        let dir = all.iter().find(|(id, _)| id == &me).map(|(_, d)| d.clone()).ok_or_else(|| format!("compartment '{me}' is not in the tree"))?;
-        // The role's rules hold for the box's shell as they do for a native one.
-        if let Some(r) = &self.role {
-            let (_, role) = crate::run::role_in(&root, &me, r)?;
-            if !role.shell() {
-                return Err(format!("the role '{r}' has no shell; use the file tools"));
+        let (root, dir, me) = self.shell_checks(command)?;
+        let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+        let run = self.run.as_deref().unwrap_or_default();
+        let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
+            .map_err(|e| format!("the box is not there, so the command does not run: {e}"))?;
+        let door = !prepared.hosts.is_empty();
+        // Recorded before it runs (a command that never ends is still in the log), and after.
+        crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
+        let o = prepared.output_within(Some(secs))?;
+        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
+        let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        if text.len() > 100 * 1024 {
+            let mut cut = 100 * 1024;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
             }
+            text.truncate(cut);
+            text.push_str("\n[... truncated at 100 kB]");
         }
-        // The operator's gate, asked as the hook would ask it of a shell command.
+        if text.is_empty() {
+            text = "(no output)".into();
+        }
+        let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
+        let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
+        Ok(format!("[exit {exit}; {net}]\n{text}"))
+    }
+
+    /// The operator's gate, asked of a command (or of what is typed into a terminal) as the
+    /// hook would ask it of a shell command.
+    fn shell_gate(&self, root: &Path, me: &CompartmentId, command: &str) -> Result<(), String> {
         if let Some(l) = self.launch() {
             // A gate that cannot be read refuses: it is never taken for no gate.
             let gate = match l.start["gate"].as_object() {
@@ -970,12 +1002,37 @@ impl Server {
                         "role": self.role, "ref": l.start["ref"], "tool": "shell", "reach": { "shell": true },
                         "task_sha256": crate::audit::sha256_hex(command.as_bytes()),
                     });
-                    if let Some(why) = crate::gate::consult(&root, &g, request) {
+                    if let Some(why) = crate::gate::consult(root, &g, request) {
                         return Err(why);
                     }
                 }
             }
         }
+        Ok(())
+    }
+
+    /// What holds before a command runs in the box (a one-shot `shell` or a terminal): the
+    /// agent's shell is cpt's to give, the role has one, the gate allows it, and the session
+    /// takes the tags of what a command can read. The tree's root, the compartment's folder.
+    fn shell_checks(&self, command: &str) -> Result<(PathBuf, PathBuf, CompartmentId), String> {
+        let me = self.session.as_ref().expect("checked").clone();
+        if !self.mediates_shell() {
+            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
+        }
+        if command.len() > 32 * 1024 {
+            return Err("the command is too long".into());
+        }
+        let root = self.root()?;
+        let all = crate::run::compartments(&root)?;
+        let dir = all.iter().find(|(id, _)| id == &me).map(|(_, d)| d.clone()).ok_or_else(|| format!("compartment '{me}' is not in the tree"))?;
+        // The role's rules hold for the box's shell as they do for a native one.
+        if let Some(r) = &self.role {
+            let (_, role) = crate::run::role_in(&root, &me, r)?;
+            if !role.shell() {
+                return Err(format!("the role '{r}' has no shell; use the file tools"));
+            }
+        }
+        self.shell_gate(&root, &me, command)?;
         // A command can read any file of the compartment, and no one sees which: the
         // session takes the tags of everything tagged there now (as the hook does).
         let key = self.run.as_deref();
@@ -997,32 +1054,66 @@ impl Server {
             }
         }
         crate::boxed::ensure_work(&dir)?;
-        let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+        Ok((root, dir, me))
+    }
+
+    /// The terminals: long-running commands in the same box as `shell` (see cpt::terminal).
+    /// Starting one passes the checks a command does; what is typed into one is asked of the
+    /// gate as a command is.
+    fn terminal(&self, name: &str, a: &Value) -> Result<String, String> {
+        if !self.mediates_shell() {
+            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
+        }
+        let me = self.session.as_ref().expect("checked").clone();
+        let root = self.root()?;
         let run = self.run.as_deref().unwrap_or_default();
-        let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
-            .map_err(|e| format!("the box is not there, so the command does not run: {e}"))?;
-        let door = !prepared.hosts.is_empty();
-        // Recorded before it runs (a command that never ends is still in the log), and after.
-        crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
-        let o = prepared.output_within(Some(secs))?;
-        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
-        let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-        if text.len() > 100 * 1024 {
-            let mut cut = 100 * 1024;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
+        let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
+        let id = a["id"].as_str().unwrap_or_default();
+        let wait = Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(2.0).clamp(0.0, 60.0));
+        let show = |r: crate::terminal::Seen, id: &str| {
+            let state = match (r.running, r.exit) {
+                (true, _) => "running".to_owned(),
+                (false, Some(c)) => format!("ended, exit {c}"),
+                (false, None) => "ended".to_owned(),
+            };
+            let dropped = if r.dropped > 0 { format!("; {} bytes of older output dropped", r.dropped) } else { String::new() };
+            let text = if r.text.is_empty() { "(nothing new)".to_owned() } else { r.text };
+            format!("[{id}: {state}{dropped}]\n{text}")
+        };
+        match name {
+            "terminal_start" => {
+                let command = a["command"].as_str().ok_or("missing 'command'")?;
+                let (root, dir, me) = self.shell_checks(command)?;
+                let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+                let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
+                    .map_err(|e| format!("the box is not there, so the terminal does not start: {e}"))?;
+                let net = if prepared.hosts.is_empty() { "network: closed" } else { "network: the compartment's hosts, recorded" };
+                let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
+                let id = self.terminals.start(&owner, prepared, command)?;
+                let r = self.terminals.read(&owner, &id, wait, a["until"].as_str())?;
+                Ok(format!("terminal {id} started ({net}; it lives an hour at most)\n{}", show(r, &id)))
             }
-            text.truncate(cut);
-            text.push_str("
-[... truncated at 100 kB]");
+            "terminal_write" => {
+                let mut text = a["text"].as_str().ok_or("missing 'text'")?.to_owned();
+                if text.len() > 32 * 1024 {
+                    return Err("the text is too long".into());
+                }
+                if a["enter"].as_bool().unwrap_or(true) {
+                    text.push('\r');
+                }
+                self.shell_gate(&root, &me, &text)?;
+                self.terminals.write(&owner, id, &text)?;
+                let r = self.terminals.read(&owner, id, Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(1.0).clamp(0.0, 60.0)), a["until"].as_str())?;
+                Ok(show(r, id))
+            }
+            "terminal_read" => Ok(show(self.terminals.read(&owner, id, wait, a["until"].as_str())?, id)),
+            "terminal_stop" => Ok(format!("[{id}: stopped]\n{}", self.terminals.stop(&owner, id)?)),
+            "terminal_list" => {
+                let l = self.terminals.list();
+                Ok(if l.is_empty() { "no terminals".into() } else { l.join("\n") })
+            }
+            other => Err(format!("no tool {other}")),
         }
-        if text.is_empty() {
-            text = "(no output)".into();
-        }
-        let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
-        let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
-        Ok(format!("[exit {exit}; {net}]
-{text}"))
     }
 
     fn call(&self, name: &str, a: &Value) -> Result<String, String> {
@@ -1040,6 +1131,9 @@ impl Server {
         }
         if name == "shell" {
             return self.shell(a);
+        }
+        if name.starts_with("terminal_") {
+            return self.terminal(name, a);
         }
         let s = |k: &str| a[k].as_str().ok_or(format!("missing '{k}'"));
         let strings = |k: &str| -> Vec<String> {

@@ -58,6 +58,7 @@ impl Tree {
             peer_of: None,
             role: None,
             talks: Default::default(),
+            terminals: Default::default(),
         }
     }
 }

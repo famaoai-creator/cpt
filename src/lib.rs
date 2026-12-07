@@ -77,6 +77,7 @@ pub mod secrets;
 pub mod skills;
 pub mod store;
 pub mod talk;
+pub mod terminal;
 pub mod usage;
 pub mod webread;
 pub mod work;

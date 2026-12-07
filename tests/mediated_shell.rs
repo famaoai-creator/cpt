@@ -37,6 +37,7 @@ fn server(t: &Tree) -> cpt::mcp::Server {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     }
 }
 
@@ -119,4 +120,89 @@ fn a_shell_command_times_out() {
     let (err, out) = call(&s, "shell", json!({"command": "sleep 30", "timeout_seconds": 1}));
     let _ = (err, out);
     assert!(started.elapsed() < std::time::Duration::from_secs(20), "the command was killed, not waited out");
+}
+
+#[test]
+fn a_terminal_keeps_running_asks_and_answers_in_the_box() {
+    if cpt::platform::Os::host() != cpt::platform::Os::Darwin {
+        return;
+    }
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let t = tree("agy");
+    let s = server(&t);
+    let names = list(&s);
+    for n in ["terminal_start", "terminal_write", "terminal_read", "terminal_stop", "terminal_list"] {
+        assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+    }
+    // A program that asks, on a terminal: it sees one, and answers what is typed.
+    let script = r#"[ -t 0 ] && echo on-a-terminal; while printf 'name? '; read n; do [ "$n" = quit ] && exit 3; echo "hello $n"; cat ../a/secret.txt 2>/dev/null || echo hidden; echo "$n" >> work/names.txt; done"#;
+    let (err, out) = call(&s, "terminal_start", json!({ "command": script, "until": "name?" }));
+    assert!(!err, "{out}");
+    assert!(out.contains("terminal t1 started") && out.contains("on-a-terminal") && out.contains("name?"), "{out}");
+    let (err, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "qzwalter", "until": "name?" }));
+    assert!(!err, "{out}");
+    assert!(out.contains("hello qzwalter") && out.contains("hidden") && !out.contains("company-a secret"), "the same box as shell: {out}");
+    assert!(!out.contains('\u{1b}') && !out.contains('\r'), "clean text: {out:?}");
+    assert_eq!(std::fs::read_to_string(t.root.join("b/work/names.txt")).unwrap(), "qzwalter\n");
+    let (_, out) = call(&s, "terminal_list", json!({}));
+    assert!(out.contains("t1: running"), "{out}");
+    let (_, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "quit", "wait_seconds": 3 }));
+    assert!(out.contains("ended, exit 3"), "{out}");
+    assert!(call(&s, "terminal_write", json!({ "id": "t1", "text": "again" })).0, "an ended terminal takes nothing");
+    call(&s, "terminal_stop", json!({ "id": "t1" }));
+    assert!(call(&s, "terminal_read", json!({ "id": "t1" })).0, "a stopped terminal is gone");
+
+    // Stopping ends what it started in the background too.
+    let marker = t.root.join("b/work/alive");
+    let (_, out) = call(&s, "terminal_start", json!({ "command": "(while true; do touch work/alive; sleep 0.1; done) & echo started; wait", "until": "started" }));
+    let id = if out.contains("terminal t2") { "t2" } else { panic!("{out}") };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(marker.exists());
+    call(&s, "terminal_stop", json!({ "id": id }));
+    std::fs::remove_file(&marker).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!marker.exists(), "the background loop ended with its terminal");
+
+    // At most four open.
+    for _ in 0..4 {
+        assert!(!call(&s, "terminal_start", json!({ "command": "sleep 60", "wait_seconds": 0 })).0);
+    }
+    let (err, out) = call(&s, "terminal_start", json!({ "command": "sleep 60", "wait_seconds": 0 }));
+    assert!(err && out.contains("4 terminals"), "{out}");
+
+    // Recorded by hash: start, each input, the end; never the text itself.
+    let log = std::fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
+    let events: Vec<&str> = log.lines().filter(|l| l.contains("\"tool\":\"terminal\"")).collect();
+    assert!(events.iter().any(|l| l.contains("\"started\"")) && events.iter().any(|l| l.contains("\"input\"")) && events.iter().any(|l| l.contains("\"stopped\"")), "{log}");
+    assert!(!log.contains("qzwalter"), "what is typed is recorded by hash only");
+}
+
+#[test]
+fn the_gate_is_asked_of_what_is_typed_into_a_terminal() {
+    if cpt::platform::Os::host() != cpt::platform::Os::Darwin {
+        return;
+    }
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let t = tree("agy");
+    let gate = cpt::gate::Gate {
+        command: Vec::new(),
+        timeout_ms: 5000,
+        points: vec!["tool".into()],
+        cedar: Some(r#"@id("no-shell") @reason("no shell this week")
+            forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#.into()),
+    };
+    let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate))].into_iter().collect();
+    cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "agy", 99999990, more).unwrap();
+    let s = server(&t);
+    let (err, out) = call(&s, "terminal_start", json!({ "command": "sh" }));
+    assert!(err && out.contains("no shell this week"), "{out}");
+    assert!(call(&s, "terminal_write", json!({ "id": "t1", "text": "ls" })).1.contains("no shell this week"));
+}
+
+#[test]
+fn claude_gets_no_terminal_either() {
+    let t = tree("claude");
+    let s = server(&t);
+    assert!(!list(&s).iter().any(|n| n.starts_with("terminal_")));
+    assert!(call(&s, "terminal_start", json!({ "command": "sh" })).0);
 }

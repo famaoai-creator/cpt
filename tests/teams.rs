@@ -400,6 +400,7 @@ fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
         peer_of: None,
         role: Some("planner".into()),
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let tools = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
     assert!(!tools.to_string().contains("\"delegate\""));

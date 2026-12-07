@@ -222,6 +222,7 @@ fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_compartm
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let tools = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
     assert!(tools.to_string().contains("\"send\""));
@@ -327,6 +328,7 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let call = |name: &str, args: Value| server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap().to_string();
     assert!(call("ask_person", json!({ "question": "Which client is the report for?" })).contains("asked as q1"));
@@ -544,6 +546,7 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let r = server
         .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "howto.md", "why": "every compartment closes books" } } }))
@@ -685,6 +688,7 @@ fn a_session_proposes_a_wider_label_for_its_own_compartment_and_the_person_appli
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let before = std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap();
     let wider = format!("{before}\n# widened\n[role.reader]\nllms = []\n");

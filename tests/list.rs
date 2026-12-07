@@ -32,6 +32,7 @@ fn a_session_lists_what_it_may_read_and_nothing_else() {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let call = |args: Value| -> Value { server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": args } })).unwrap() };
     let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();

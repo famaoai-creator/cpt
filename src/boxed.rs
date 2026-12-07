@@ -85,6 +85,30 @@ impl Prepared {
         Ok(std::process::Output { status: status?, stdout, stderr })
     }
 
+    /// Start the boxed command and leave it running (a terminal), in its own process group,
+    /// with `stdin`, `stdout` and `stderr`. The `Prepared` (its door, its scratch) must live
+    /// as long as the command: end both with [`Prepared::end`].
+    pub fn spawn(&mut self, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Result<Child, String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            self.cmd.process_group(0);
+        }
+        let child = self.cmd.stdin(stdin).stdout(stdout).stderr(stderr).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
+        // The command keeps what it was given until it is told otherwise: let go of the
+        // child's ends here, so its output ends when it does.
+        self.cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        Ok(child)
+    }
+
+    /// End a command started with [`Prepared::spawn`] and everything it started, then the
+    /// box (door and scratch).
+    pub fn end(&mut self, child: &mut Child) {
+        kill_group(child);
+        let _ = child.wait();
+        self.stop_proxy();
+    }
+
     fn stop_proxy(&mut self) {
         // Dropping the door stops the proxy.
         drop(self.proxy.take());

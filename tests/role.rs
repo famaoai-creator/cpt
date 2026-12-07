@@ -166,6 +166,7 @@ fn the_role_instructions_come_with_cpt_and_carry_their_origin() {
         peer_of: None,
         role: Some("reviewer".into()),
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let init = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
     let text = init["result"]["instructions"].as_str().unwrap();

@@ -156,6 +156,7 @@ fn the_command_and_a_session_ask_the_same_way() {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let r = s
         .handle(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "generate",
