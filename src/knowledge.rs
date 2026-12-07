@@ -109,6 +109,82 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// The intake source a compartment's knowledge flags land in: `inbox/flags/`, picked up by a
+/// `[intake.flags] kind = "drop"` source and the recipes it opens (a curator's).
+pub const FLAGS: &str = "flags";
+
+/// The kinds of knowledge flag.
+pub const FLAG_KINDS: &[&str] = &["wrong", "stale", "missing"];
+
+/// A session reports knowledge it found wrong, stale or missing (`target` is a note or a
+/// skill folder of its compartment's or common's `knowledge/`, or `missing`). Sessions do not
+/// write `inbox/`, so cpt writes the flag there for it, as an item of the compartment's
+/// `flags` drop source, with the tags of everything the session took in: a flag may repeat
+/// what it read. Only a compartment whose label takes flags (`[intake.flags]`, a drop
+/// source) gets them; one that does not has no one to read them.
+#[allow(clippy::too_many_arguments)]
+pub fn flag(
+    root: &Path,
+    c: &CompartmentId,
+    run: &str,
+    target: &str,
+    kind: &str,
+    what: &str,
+    suggestion: Option<&str>,
+    sha256: Option<&str>,
+    now: i64,
+) -> Result<String, String> {
+    let dir = compartment_dir(root, c)?;
+    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    if !label.intake.get(FLAGS).is_some_and(|s| s.kind == crate::intake::Kind::Drop) {
+        return Err(format!(
+            "compartment '{c}' takes no knowledge flags: its label has no [intake.{FLAGS}] drop source (a person adds one, with the recipe that reads them). Say what you found in your answer instead"
+        ));
+    }
+    if !FLAG_KINDS.contains(&kind) {
+        return Err(format!("kind {kind:?}: one of {}", FLAG_KINDS.join(", ")));
+    }
+    let target = if target.trim() == "missing" { "missing".to_owned() } else { clean(target)? };
+    if let Some(h) = sha256 {
+        if h.len() != 64 || !h.chars().all(|x| x.is_ascii_hexdigit()) {
+            return Err("sha256: the version read, 64 hex digits (or leave it out)".into());
+        }
+    }
+    let one_line = |s: &str| s.lines().next().unwrap_or_default().chars().take(300).collect::<String>();
+    let (what, suggestion) = (what.trim(), suggestion.map(str::trim).filter(|s| !s.is_empty()));
+    if what.is_empty() || what.len() > 8_000 || suggestion.is_some_and(|s| s.len() > 8_000) {
+        return Err("what (and suggestion): a short text, at most 8000 bytes each".into());
+    }
+    let mut text = format!("---\ntarget: {target}\nkind: {kind}\n");
+    if let Some(h) = sha256 {
+        text.push_str(&format!("sha256: {h}\n"));
+    }
+    text.push_str(&format!("run: {}\nat: {now}\n---\n\n{what}\n", one_line(run)));
+    if let Some(s) = suggestion {
+        text.push_str(&format!("\n## Suggestion\n\n{s}\n"));
+    }
+    let folder = dir.join(crate::life::INBOX).join(FLAGS);
+    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let stem: String = run.chars().filter(|x| x.is_ascii_alphanumeric()).take(12).collect();
+    let mut n = 0;
+    let path = loop {
+        let p = folder.join(format!("{now}-{stem}-{n}.md"));
+        if !p.exists() {
+            break p;
+        }
+        n += 1;
+    };
+    let carried = crate::origin::of_session(root, run)?;
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt flag_knowledge", "access": "write", "allowed": true, "path": path, "run": run,
+                 "session": c, "compartment": c, "derived_from": carried, "target": target, "kind": kind,
+                 "content_sha256": crate::audit::sha256_hex(text.as_bytes()) }),
+    )?;
+    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("flagged ({kind}, {target}): it waits for this compartment's curator in inbox/{FLAGS}/"))
+}
+
 /// A session proposes that a note of its compartment become common; it waits for the person.
 pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
     let note = clean(note)?;

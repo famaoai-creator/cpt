@@ -401,6 +401,16 @@ impl Server {
                 &["note", "why"],
             ));
             list.push(tool(
+                "flag_knowledge",
+                "Report knowledge you found wrong, stale or missing while working (a note or skill of knowledge/, yours or common's, or `missing` for knowledge that should exist): what was wrong and, if you found it, what is right. This compartment's curator reads the flags and fixes its knowledge; do not fix shared or common knowledge yourself. Only compartments that take flags accept them.",
+                json!({ "target": { "type": "string", "description": "the note or skill folder relative to knowledge/ (e.g. skills/fix-ci, terms/arr.md), or missing" },
+                        "kind": { "type": "string", "enum": ["wrong", "stale", "missing"] },
+                        "what": { "type": "string", "description": "what was wrong or missing, and where you noticed it" },
+                        "suggestion": { "type": "string", "description": "the right information, if you found it" },
+                        "sha256": { "type": "string", "description": "the version you read, if you know it" } }),
+                &["target", "kind", "what"],
+            ));
+            list.push(tool(
                 "propose_label_change",
                 "Propose a new label for this compartment (the whole new .label.toml text), when the work needs something it does not allow yet (a connection, a role). It waits in the person's queue with the lines it changes and your reason; the person applies or rejects it with one word. Do not wait for it: finish with what you can do now and say what the change would unblock.",
                 json!({ "text": { "type": "string", "description": "the whole new label" }, "why": { "type": "string" } }),
@@ -1102,6 +1112,12 @@ impl Server {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("propose_knowledge needs a cpt run launch")?;
                 crate::knowledge::propose(&self.root()?, &self.state_dir, me, s("note")?, s("why")?, &format!("run:{run}"), crate::clock::now_unix())
+            }
+            "flag_knowledge" => {
+                let me = self.session.as_ref().expect("checked");
+                let run = self.run.as_deref().ok_or("flag_knowledge needs a cpt run launch")?;
+                let opt = |k: &str| a[k].as_str().filter(|x| !x.is_empty());
+                crate::knowledge::flag(&self.root()?, me, run, s("target")?, s("kind")?, s("what")?, opt("suggestion"), opt("sha256"), crate::clock::now_unix())
             }
             "propose_label_change" => {
                 let me = self.session.as_ref().expect("checked");
