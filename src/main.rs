@@ -1497,6 +1497,22 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             print_json("cpt.box/1", &json!({ "box": name, "holds": r.is_ok(), "faults": r.err() }));
             Ok(ExitCode::SUCCESS)
         }
+        // The start of a boxed command, and its watcher (see cpt::boxed::sessioned).
+        #[cfg(unix)]
+        ["__session", rest @ ..] => {
+            let (tty, rest) = match rest {
+                ["--tty", "--", r @ ..] => (true, r),
+                ["--", r @ ..] => (false, r),
+                _ => return Err("cpt __session [--tty] -- <program> <args>".into()),
+            };
+            let argv: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+            Err(cpt::boxed::session_main(tty, &argv))
+        }
+        #[cfg(unix)]
+        ["__watch", pid, seconds] => {
+            cpt::boxed::watch_main(pid.parse().map_err(|_| "cpt __watch <pid> <seconds>")?, seconds.parse().map_err(|_| "cpt __watch <pid> <seconds>")?);
+            Ok(ExitCode::SUCCESS)
+        }
         // The box's probe: exit 0 if a connection to host:port can be made.
         ["__netprobe", addr] => {
             let ok = addr.parse::<std::net::SocketAddr>().ok().is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok());

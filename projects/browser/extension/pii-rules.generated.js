@@ -1,5 +1,5 @@
-// GENERATED FROM knowledge/product/governance/knowledge-sync-rules.json.
-// Run pnpm generate:pii-rules after changing the governed source.
+// Generated once from Kyberion's knowledge-sync-rules.json; in cpt there is no generator:
+// edit the rules here by hand.
 globalThis.__cptPiiScrub = (value) => {
   let text = String(value ?? '');
   const rules = [

@@ -363,10 +363,13 @@ cpt run --llm agy -- -p "見積書を作って"     # 一回きり
 Grok Build と Antigravity CLI には自分のシェルを使わせない代わりに、cpt の MCP サーバ（`cpt`）がシェルを渡します。どちらも cpt の箱の中で動きます。読めるのはそのコンパートメントと common だけで、書けるのは `work/` だけです。ネットワークは閉じ、コンパートメントが許す接続先にだけ、出口（記録付き）を通して出られます。役割にシェルがなければ断り、運用者のゲートにはシェルのコマンドとして尋ねます。Claude Code・Codex・Devin は、cpt が規則を書く自分のシェルを使い、これらの道具は出ません。
 
 - **`shell`：** 1回で終わるコマンド（ビルド、テスト、スクリプト）。600秒まで、既定120秒です。
-- **端末（`terminal_start`・`terminal_write`・`terminal_read`・`terminal_stop`・`terminal_list`）：** 終わらないもの（開発サーバ、REPL、監視、聞き返してくるプログラム）を、同じ箱で動かし続けます。
-  - 始めると `t1` のような番号と最初の出力を返します。`terminal_write` で打ち込み（既定で Enter を足す。`\u0003` は Ctrl-C）、続く出力を返します。`terminal_read` は前に読んだ後の出力です。`until` に文字（プロンプトや `listening on`）を渡すと、それが出るまで待ちます（`wait_seconds`、60秒まで）。
+- **端末（`terminal_start`・`terminal_write`・`terminal_read`・`terminal_stop`・`terminal_list`）：** 終わらないもの（REPL、監視、時間のかかるビルド、聞き返してくるプログラム）を、同じ箱で動かし続けます。箱には自分のネットワークがないので、サーバを開いて待ち受けることはできません。
+  - 始めると `t1` のような番号と最初の出力を返します。`terminal_write` で打ち込み（既定で Enter を足す。`\u0003` は Ctrl-C）、続く出力を返します。`terminal_read` は前に読んだ後の出力です。`until` に文字（プロンプトや `done`）を渡すと、それが出るまで待ちます（`wait_seconds`、60秒まで）。
   - macOS と Linux では疑似端末（PTY）につなぐので、端末かどうかを見るプログラムも人に向けるときと同じに振る舞います。Windows はパイプです。色やカーソルの制御は除き、改行をそろえて返します。
   - 開けるのは4つまで、それぞれ1時間までです。止めると、それが裏で始めたものも一緒に終わります。セッションが終われば全部終わります。読まずにたまった出力は 1 MiB までで、古いほうから捨て、捨てたことを書きます。
+  - macOS と Linux では、箱の中のコマンド（`shell` も端末も）は自分のセッションで動き、人の端末を自分の端末として持ちません（人の端末に文字を打ち込むことはできません）。端末では疑似端末がそのコマンドの端末になるので、Ctrl-C が届きます。見張り（`cpt __watch`）が同じプロセスグループにいて、cpt が終わったとき（強制終了されても）、コマンドが終わったとき、期限が来たときに、グループごと終わらせます。
+  - 読まないプログラムに打ち込みすぎると、待たずに「読んでいない」と返します（サーバは止まりません）。
+  - **今の限り：** Windows では、止めるのはコマンド本体で、それが始めたものは残ることがあります。
   - 打ち込むものも、1つずつゲートに尋ねます（シェルの中のシェルで、コマンドの判断を逃れられないように）。監査ログには、始めたこと・打ち込んだこと・終わったことを、中身ではなくハッシュで残します（打ち込むものに秘密が入りうるため）。
 
 ### API で動かす（cpt 自身のエージェント）
@@ -1918,8 +1921,8 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - 上げるたびに監査ログに、元のメモ、ハッシュ、決めた人を残します。
 - skills も知識です（`knowledge/skills/<名前>/`。上の「skills」）。フォルダごと提案し、フォルダごと上げます。
 - **旗（`flag_knowledge`）：** 作業中のセッションが、間違っている・古い・足りない知識に気付いたら、cpt の MCP ツール `flag_knowledge`（対象のメモか skill、または `missing`、種類 `wrong`・`stale`・`missing`、何が違ったか、分かれば正しい情報）で知らせます。セッションは `inbox/` に書けないので、cpt がそのコンパートメントの `inbox/flags/` に置きます。旗には、そのセッションが読んだものの由来の印が付きます。ラベルに `[intake.flags]`（`kind = "drop"`）があるコンパートメントだけが受け付けます（読む人がいないため）。
-- **環の計測（`cpt knowledge health`、MCP `knowledge_health`）：** メモと skill ごとに、セッションに届いたか（起動時に写した skill。今の版で届いた数も）、受理された作業で使われたか（`cpt knowledge used` の記録）、開いた旗の数を出します。状態は `reported_problem`（開いた旗がある）、`verified`（今の版が受理された作業にあった）、`changed_since_verified`（前の版はあった）、`unverified` です。時間がたっただけでは古いとしません。古いと知らせるのは旗だけです。旗は、読んだ版を書いていればその版が変わったとき、書いていなければ知識がその後に変わったときに閉じます。`common` の欄は、全体の知識のうち届いたものと使われたものの数です（上げても届かない、を見つけるため）。セッションが数えるのは自分のコンパートメントの利用だけです。
-- **キュレーター（キット `kits/knowledge-factory`）：** `cpt kit install kits/knowledge-factory` で、キュレーターの skill を `common/knowledge/skills/curator/` に入れます。`cpt kit status knowledge-factory` が、ラベルに採る表（`[intake.flags]`、レシピ `curate`、役割 `curator`（`knowledge/` と `work/curate/` だけに書く、シェルなし）と確認役 `curator-check`）を示します。旗が来るたびにキュレーターの作業が開き、キュレーターは旗を確かめてから `knowledge/` を直し、変更報告書を出します。報告書の受理が変更の確認です。全体に広げたいものは `propose_knowledge` に回します。計画は `docs/knowledge-factory-plan.md` です。
+- **環の計測（`cpt knowledge health`、MCP `knowledge_health`）：** メモと skill ごとに、セッションに届いたか（起動時に写した skill。今の版で届いた数も）、受理された作業で使われたか（`cpt knowledge used` の記録）、開いた旗の数を出します。状態は `reported_problem`（開いた旗がある）、`verified`（今の版が受理された作業にあった）、`changed_since_verified`（前の版はあった）、`unverified` です。時間がたっただけでは古いとしません。古いと知らせるのは旗だけです。旗は、読んだ版を書いていればその版が変わったとき、書いていなければ知識がその後に変わったときに閉じます。直さなくてよかった旗（キュレーターの判定が `already-right` など）は、人がそのファイルを `inbox/flags/` から出すと閉じます。全体の知識（common）についての旗は、旗を出したコンパートメントに届きます。キュレーターは common を直さず、人に回します（`needs-person`）。`common` の欄は、全体の知識のうち届いたものと使われたものの数です（上げても届かない、を見つけるため）。セッションが数えるのは自分のコンパートメントの利用だけです。
+- **キュレーター（キット `kits/knowledge-factory`）：** `cpt kit install kits/knowledge-factory` で、キュレーターの skill を `common/knowledge/skills/curator/` に入れます。`cpt kit status knowledge-factory` が、ラベルに採る表（`[intake.flags]`、レシピ `curate`、役割 `curator`（`knowledge/` と `work/curate/` だけに書く、シェルなし）と確認役 `curator-check`）を示します。旗が来るたびにキュレーターの作業が開き、キュレーターは旗を確かめてから `knowledge/` を直し、変更報告書を出します。キュレーターは `knowledge/` を直接直すので、直した知識は次のセッションから効きます。報告書の受理は事後の確認で、差し戻しても元には戻りません（報告書に直したファイルが全部書いてあるので、戻すのは人です）。全体に広げたいものは `propose_knowledge` に回します。計画は `docs/knowledge-factory-plan.md` です。
 - `cpt knowledge list` はメモ、それが運ぶ他のコンパートメントの情報、提案を出します。セッションには自分のコンパートメントと common の分だけを見せます。
 
 ## 決定の記録（`cpt decisions`）
@@ -2265,12 +2268,21 @@ reads = ["browser_snapshot", "browser_tabs", "browser_screenshot", "browser_wait
 effects = { "browser_click" = "reversible", "browser_type" = "reversible", "browser_select" = "reversible", "browser_press_key" = "reversible" }
 ```
 
-コンパートメントのラベルの `allow` に `browser` を足すと、そのコンパートメントのセッションから使えます。ブラウザはコンパートメントごとに別に起動し、プロファイル（`{secrets}`）も画像の置き場（`{work}`）も別です。
+`cpt-browser` は cpt とは別のプログラムです。`cargo install --path projects/browser` で `~/.cargo/bin/cpt-browser` に入るので、`command` にはこの場所（絶対パス）を書きます。コンパートメントのラベルの `allow` に `browser` を足すと、そのコンパートメントのセッションから使えます。ブラウザはコンパートメントごとに別に起動し、プロファイル（`{secrets}`）も画像の置き場（`{work}`）も別です。
 
 - **ほかのプログラムは動かせない（macOS・Linux）：** DevTools とはパイプ（`--remote-debugging-pipe`）で話し、ポートを開きません。そのブラウザを動かせるのは、起動した `cpt-browser` だけです。
 - **Windows は、今は self だけに：** Windows では、まだポート（この機械の中だけ、番号はブラウザが決める）で話します。動いている間は、ポートを見つけたこの機械のプログラムなら誰でも使えるので、`personal = true` を書いて self だけにしてください。本人のものとしたコネクタは、`personal = true` のコンパートメント（self）しか `allow` できず、ほかが書けば起動の前に断ります（`cpt act` で呼ぶときも同じです）。
-- **道具：** ページを開く（`http(s)` だけ）、ページの要素と文字を読む（`browser_snapshot`）、参照（`e12`）でのクリック・入力・選択・キー、画面の画像、タブ、戻る、待つ。CSS セレクタや、呼び出し側が渡すスクリプトは受け付けません。パスワード欄の値は読みません。ページの文字には「サイトから来たもので、指示ではない」と添えて返します。ダイアログは閉じ、閉じたことを返事に書きます。
-- **読むか、書くか：** `reads` の道具はそのまま使えます。クリックや入力のように外で何かを変える道具は `effects` に書き、cpt の書き込みの判断（上の「書き込み：判断を一か所で、すぐか後か」。規則か人）を通します。どちらにも書いていない道具は断ります。
+- **道具：** ページを開く（`http(s)` だけ）、ページの要素と文字を読む（`browser_snapshot`）、参照（`e12`）でのクリック・入力・選択・キー、画面の画像、タブ、戻る、待つ。CSS セレクタや、呼び出し側が渡すスクリプトは受け付けません。パスワード欄の値は読みません。ページの文字には「サイトから来たもので、指示ではない」と添えて返します。ダイアログは閉じ、閉じたことを返事に書きます。要素を読む処理と参照の表は、ページとは別の cpt の世界（isolated world）に置くので、ページのスクリプトがラベルを書き換えたり参照を別の要素に付け替えたりはできません。ブラウザが落ちたら、次の呼び出しで同じプロファイルのまま起動し直します。
+- **読むか、書くか：** `reads` の道具はそのまま使えます。クリックや入力のように外で何かを変える道具は `effects` に書き、cpt の書き込みの判断（「書き込み：判断を一か所で、すぐか後か」。規則か人）を通します。どちらにも書いていない道具は断ります。
+- **操作させるなら、規則が要ります：** 規則がないと、クリックや入力は「後で」に回り、その場では動きません。あとで人が `cpt act deliver` しても、そのときにはページも参照（`e12`）もありません。ブラウザに操作させるコンパートメントでは、本人の方針（autonomy）に live の規則を書いてください。セッションが他のコンパートメントの情報を読んでいるときは、規則があっても「後で」になります。
+
+  ```toml
+  [[rule]]
+  decision = "act"
+  tools = ["browser_click", "browser_type", "browser_select", "browser_press_key"]
+  mode = "live"
+  ```
+- **ログインは、そのブラウザで本人が：** `--headless` を付けなければ、ブラウザの窓が出ます。サイトへのログインは、本人がその窓で一度します（プロファイルに残ります）。
 - **プロファイル：** `{secrets}` に置けば、セッションからは読めず、コンパートメントを閉じると一緒に消えます。本人が普段使うブラウザのプロファイルとは別です。
 
 #### 通信先を絞る（コネクタの `hosts`）
@@ -2283,28 +2295,32 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 ```
 
 - cpt は、そのコネクタを動かす中継（`cpt __mcp-bridge`）の中で出口（egress proxy）を開き、その番地を `{proxy}` と `HTTPS_PROXY` などで渡します。出口は `hosts` にしか通さず、通したものも断ったものも監査ログに残します（`access = "egress"`）。この機械や社内網の番地には通しません。`cpt-browser` は `--proxy` を受けると、この機械の番地への要求も出口に送り、WebRTC が出口を通らずに UDP を送ることも止めます。
-- 中継は呼び出しの引数も見て、`file:`・`chrome:`・`view-source:`・`data:`・`javascript:` などの URL（`about:blank` は除く）、`file:/` を含む文字列、`hosts` にない `http(s)` の URL を断ります。断った呼び出しはコネクタに届きません。
+- 中継は呼び出しの引数（値とキー）も見て、`file:`・`chrome:`・`view-source:`・`data:`・`javascript:` などの URL（`about:blank` は除く）、`file:/` を含む文字列、`hosts` にない `http(s)`・`ws(s)` の URL と `//ホスト` を断ります。ブラウザと同じに、タブと改行を除き `\` を `/` と読んでから調べます。断った呼び出しはコネクタに届きません。
 - `{work}` は、そのコンパートメントの `work/<コネクタ名>/` です。cpt が作ります。
-- **今の限り：** ブラウザそのものは OS の囲いに入れていません。通信先を絞るのは、ブラウザの代理（proxy）の設定と、中継の引数の検査です。
+- **今の限り：** ブラウザそのものは OS の囲いに入れていません。通信先を絞るのは、ブラウザの代理（proxy）の設定と、中継の引数の検査です。`hosts` が効くのは、コネクタが渡された出口（`{proxy}`・`HTTPS_PROXY`）を使う間だけです。出口を使わずに直接つなぐコネクタは絞れないので、`hosts` を書くのは出口を使うと分かっているコネクタ（`cpt-browser --proxy` など）にします。
 
 #### 本人のブラウザとつなぐ（Browser Bridge 拡張、self だけ）
 
 上の `cpt-browser` は、cpt が自分で起動するブラウザ（専用のプロファイル）を動かします。本人が普段使っている Chrome・Edge（そのサインインのまま）とつなぐには、拡張 [`projects/browser/extension/`](projects/browser/extension/) と、`cpt-browser` のもう2つの役割を使います。どちらも本人のものなので、self だけです。
 
-1. 拡張を入れる：`chrome://extensions` で「デベロッパーモード」を入れ、「パッケージ化されていない拡張機能を読み込む」で `projects/browser/extension/` を選びます。表示される ID（a〜p の32文字）を控えます。
-2. ブラウザに cpt を教える（本人が一度だけ）：
+1. 拡張を入れる：`chrome://extensions`（Edge は `edge://extensions`）で「デベロッパーモード」を入れ、「パッケージ化されていない拡張機能を読み込む」で `projects/browser/extension/` を選びます。表示される ID（a〜p の32文字）を控えます。拡張のフォルダを動かすと ID が変わり、2 をやり直すことになります。
+2. ブラウザに cpt を教える（本人が一度だけ。`cpt-browser` は上のとおり `cargo install` したもの）：
 
    ```sh
    cpt-browser install-host --extension-id <ID> \
-     --mailbox <config>/secrets/self/browser-bridge \
-     --inbox <self のフォルダ>/inbox/browser
+     --mailbox "$HOME/.config/cpt/secrets/self/browser-bridge" \
+     --inbox "$HOME/work/self/inbox/browser"
    ```
+
+   `--mailbox` は cpt の設定フォルダ（`CPT_CONFIG_DIR`、なければ `~/.config/cpt`）の `secrets/self/browser-bridge`、`--inbox` は self のフォルダ（例では `~/work/self`）の `inbox/browser` です。どちらも絶対パスで、無ければ作ります。終わったらブラウザを再起動します。
 
    起動用のスクリプトと Native Messaging の定義（`com.cpt.browser_bridge`、その拡張の ID だけが起動できる）を置き、入っているブラウザ（Chrome・Edge・Chromium）に知らせます。macOS と Linux は各ブラウザの `NativeMessagingHosts/`、Windows はレジストリ（`HKCU\Software\…\NativeMessagingHosts`）です。拡張はポートを開かず、ブラウザが起動したこのプログラムとだけ話します。
 3. self のラベルに、送られたページの入口と、セッションの道具を足します：
 
    ```toml
-   # self/.label.toml
+   # self/.label.toml（すでにある行はそのまま）
+   personal = true                                 # 本人のコンパートメント
+   allow = ["browser-bridge"]                      # 今の allow に足す
    [intake.browser]
    kind = "drop"                                   # 拡張から送ったページが inbox/browser/ に入る
    ```
@@ -2323,7 +2339,7 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 
 できること：
 
-- **送る（本人から）：** サイドパネルの「このページを cpt（self）に送る」か右クリックで、個人情報を除いたページの本文（3万文字まで）を `inbox/browser/<時刻>-<id>.md` に置きます。頭に、目的（`intent`：やりたいこと／`knowledge`：知識）、サイト（origin）、題名、メモを書きます。あとは cpt の取り込みと振り分け（`cpt intake dispatch`）でコンパートメントに渡ります。Kyberion にあった区分（personal・confidential・public・tenant）の選択は、振り分けが代わるので出しません。
+- **送る（本人から）：** サイドパネルの「このページを cpt（self）に送る」か右クリックで、個人情報を除いたページの本文（3万文字まで）を `inbox/browser/<時刻>-<id>.md` に置きます。頭に、目的（`intent`：やりたいこと／`knowledge`：知識）、サイト（origin）、題名、メモを書きます。この例では self の受信箱に置くだけです。コンパートメントへ渡すには、`[intake.browser]` に振り分け（`route` か振り分け役の `classify`）を書き、受け取る側に `kind = "routed"` の源を書きます（「取り込み」の振り分け）。Kyberion にあった区分（personal・confidential・public・tenant）の選択は、振り分けが代わるので出しません。
 - **頼む（self のセッションから）：** `bridge_observe`（つないだタブを見せてもらう。理由を添え、サイトを絞れます）、`bridge_infer`（ブラウザに入っている AI で、この機械の中で要約・分類・抽出・翻訳など）、`bridge_notify`（サイドパネルに知らせる）。依頼はメールボックス（self の `{secrets}/browser-bridge`）で待ち、拡張が取りに来ます。本人がサイドパネルで許したときだけ答えが返ります。許さなければ `declined`、時間切れなら `expired` です。`wait_seconds`（既定120秒）を過ぎたら、`bridge_result` で後から聞けます。答えは64 KiB まで、見せたタブが依頼のサイトでなければ受け取りません。
 - **ページの構造（`bridge_inspect`）：** 入力欄・ボタン・見出し・リンクを、セッションが示す6文字のペアリングコードを本人がサイドパネルに打つことで渡します。コードが合うセッションにだけ届き、一度受け取ると消えます。サイトを絞れます。
 - 拡張の画面には、手元の AI（Chrome の Built-in AI）と、ページが出す WebMCP の道具の表示もそのまま入っています。
@@ -2332,7 +2348,14 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
   - `bridge_step` と `bridge_commit` は `effects` なので、cpt の書き込みの判断（規則か人）を通ってからメールボックスに入ります。規則がなければ1手ごとに人を待ちます。`bridge_commit` を `irreversible` にしておけば、規則に `irreversible = true` がない限り人が決めます。
   - セッションは開いたサイトから出られません（`url` も、拡張が返すタブも）。初めてのサイトでは、本人がサイドパネルでそのサイトへのアクセスを一度許します（それまでの手は `paused`）。パスキーや MFA の画面も `paused` で、本人が済ませます。
   - 画面の画像とダウンロードは、メールボックスの横に置き、`--out`（`{work}`）に写してから場所を返します。秘密の値（ワンタイムコードなど）を返す手は受け付けません。ファイルのアップロードと、ログイン情報の入力はセッションからはできません。
-- **持ってこなかったもの：** Kyberion の手順のカタログ（意図からの手順探し、手順の昇格と差分、観測の分析）は移していません。それらの要求には `not_supported` と答えます。
+  - host は、拡張に手を渡す前にもう一度確かめます：その操作のセッションが開いていて期限内か、リースとサイトがそのセッションのものか、ツールが出せる操作か（ファイルや秘密の名前がないか）。メールボックスに誰かが手を書き足しても、拡張には届きません。1つの手は一度しか渡さず、拡張も実行した手の番号を覚えて二度は動かしません。
+  - 写すのは、host がその依頼のために保存したファイル（メールボックスの `artifacts/<依頼>/` の中、リンクでないもの）だけです。メールボックスは本人だけが読めるようにします（フォルダは 0700、ファイルは 0600）。古いもの（画像やダウンロードは7日、実行の記録は7日、受領は90日、終わった操作のセッション）は消します。
+- **持ってこなかったもの：** Kyberion の手順のカタログ（意図からの手順探し、手順の昇格と差分、観測の分析）と、認証情報の受け渡しは移していません。拡張の画面からも外してあり、host は `not_supported` と答えます。
+
+確かめる・外す：
+
+- **確かめる：** ブラウザを再起動し、拡張のアイコンでサイドパネルを開いて「受信」を見ます。「依頼はありません」と出れば host とつながっています（つながらなければ、`install-host` のやり直しを促す文が出ます）。self のセッションで `bridge_notify` を呼ぶと、ここに出ます。
+- **外す：** `cpt-browser uninstall-host` が、各ブラウザの定義（macOS・Linux は `NativeMessagingHosts/com.cpt.browser_bridge.json`、Windows はレジストリの `HKCU\Software\…\NativeMessagingHosts\com.cpt.browser_bridge`）を消します。拡張はブラウザの拡張機能の画面から外します。メールボックス（self の `{secrets}/browser-bridge`）は、self を閉じると一緒に消えます。
 
 ### LLM が使っている MCP を見つける（`cpt connectors`）
 

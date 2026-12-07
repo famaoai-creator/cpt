@@ -160,9 +160,10 @@ const elements = {
 };
 
 const PRIMARY_TABS = new Set(['live', 'inbox', 'send', 'procedures']);
-const PROCEDURE_SUBTABS = new Set(['intent', 'record', 'review', 'run']);
+// 意図 (intent) is Kyberion's procedure catalog, which cpt does not have.
+const PROCEDURE_SUBTABS = new Set(['record', 'review', 'run']);
 const tabButtons = [...document.querySelectorAll('.primary-tabs .tab')];
-const procTabButtons = [...document.querySelectorAll('.proc-tab-list .proc-tab')];
+const procTabButtons = [...document.querySelectorAll('.proc-tab-list .proc-tab:not([data-cpt-unsupported])')];
 
 function wireTablist(buttons, onSelect) {
   buttons.forEach((tab, index) => {
@@ -831,7 +832,7 @@ async function sendInspectionToCli() {
   const pairingCode = InboxModel.normalizePairingCode(elements.inspectPairingInput.value);
   if (!pairingCode) {
     elements.inspectPageStatus.textContent =
-      'CLI が表示したペアリングコード（6 文字）を入力してください。';
+      'セッションが示したペアリングコード（6 文字）を入力してください。';
     elements.inspectPairingInput.focus();
     return;
   }
@@ -1292,7 +1293,7 @@ function selectTab(tabName, options = {}) {
 }
 
 function selectProcedureSubTab(subTab, options = {}) {
-  const name = PROCEDURE_SUBTABS.has(subTab) ? subTab : 'intent';
+  const name = PROCEDURE_SUBTABS.has(subTab) ? subTab : 'record';
   procTabButtons.forEach((tab) => {
     const selected = tab.dataset.procTab === name;
     tab.classList.toggle('is-active', selected);
@@ -1309,7 +1310,7 @@ function selectProcedureSubTab(subTab, options = {}) {
 }
 
 /** Open the 手順 primary tab and a nested Intent/Record/Review/Run sub-tab. */
-function openProcedures(subTab = 'intent') {
+function openProcedures(subTab = 'record') {
   selectTab('procedures');
   selectProcedureSubTab(subTab, { focusTab: true });
 }
@@ -1529,7 +1530,7 @@ function inboxRequestCard(item) {
   const title = document.createElement('strong');
   title.textContent = view.title;
   const meta = document.createElement('small');
-  meta.textContent = `依頼元: ${view.requester} ・ 区分: ${view.scope}`;
+  meta.textContent = `依頼元: ${view.requester}`;
   li.append(tag, title, meta);
   view.lines.forEach((line) => {
     const detail = document.createElement('small');
@@ -1945,7 +1946,7 @@ function renderSendResult(result) {
       open.type = 'button';
       open.className = 'secondary';
       open.textContent = '手順タブで続ける';
-      open.addEventListener('click', () => openProcedures('intent'));
+      open.addEventListener('click', () => openProcedures('record'));
       box.append(detail, open);
     }
     return;

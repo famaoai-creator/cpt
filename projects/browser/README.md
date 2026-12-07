@@ -14,7 +14,7 @@ cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--he
 
 cpt での使い方（コンパートメントごとのブラウザ、`hosts` と `{proxy}`、Windows では `personal = true`）は、cpt の README の「ブラウザ（`cpt-browser`）」にあります。
 
-道具：`browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_select`、`browser_press_key`、`browser_screenshot`、`browser_tabs`、`browser_switch_tab`、`browser_new_tab`、`browser_back`、`browser_wait`。要素は直前の `browser_snapshot` の参照（`e12`）で指し、CSS セレクタや任意のスクリプトは受け付けません。
+道具：`browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_select`、`browser_press_key`、`browser_screenshot`、`browser_tabs`、`browser_switch_tab`、`browser_new_tab`、`browser_back`、`browser_wait`。要素は直前の `browser_snapshot` の参照（`e12`）で指し、CSS セレクタや任意のスクリプトは受け付けません。要素を読む処理と参照の表は、ページとは別の cpt の世界（isolated world）に置くので、ページのスクリプトがラベルを書き換えたり参照を別の要素に付け替えたりはできません。ブラウザが落ちたら、次の呼び出しで同じプロファイルのまま起動し直します。
 
 テスト（`cargo test -p cpt-browser`）は、入っているブラウザを画面なしで動かします。ブラウザが無ければ飛ばします。
 

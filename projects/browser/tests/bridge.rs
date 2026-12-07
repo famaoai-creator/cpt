@@ -297,7 +297,8 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     let id = id_in(&text, "BBR-");
     let polled = host.send(json!({ "type": "poll_requests" }));
     let requests = polled["requests"].as_array().unwrap();
-    assert_eq!(requests[0]["request_kind"], "notify", "in the order they were made: {polled}");
+    assert_eq!(requests[0]["request_kind"], "control_step", "steps first: {polled}");
+    assert_eq!(host.send(json!({ "type": "poll_requests" }))["requests"].as_array().unwrap().iter().filter(|r| r["request_kind"] == "control_step").count(), 0, "a step is handed out once");
     let req = requests.iter().find(|r| r["request_id"] == id.as_str()).unwrap();
     assert_eq!((req["request_kind"].as_str(), req["payload"]["step"]["op"].as_str()), (Some("control_step"), Some("screenshot")));
     assert_eq!(req["payload"]["origin"], "https://shop.example.co.jp");
@@ -320,8 +321,76 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     let id = id_in(&text, "BBR-");
     host.send(json!({ "type": "poll_requests" }));
     assert_eq!(host.send(json!({ "type": "respond_request", "request_id": id, "status": "paused", "error": "mfa_in_progress: passkey", "result": { "pause_kind": "mfa_in_progress" } }))["ok"], true);
-    assert!(session.call("bridge_result", json!({ "id": id })).1.contains("paused: mfa_in_progress"));
+    assert!(session.call("bridge_result", json!({ "id": id })).1.contains("paused, nothing was done: the person must finish the passkey or MFA"));
 
     assert!(session.call("bridge_close", json!({ "session": bcs })).0);
     assert!(!session.call("bridge_look", json!({ "session": bcs, "op": "list_tabs" })).0, "a closed session takes no step");
+}
+
+#[test]
+fn a_step_written_into_the_mailbox_by_anyone_else_never_reaches_the_browser() {
+    let t = tempfile::tempdir().unwrap();
+    let mailbox = t.path().join("mailbox");
+    let mut host = Host::start(&mailbox, t.path());
+    let mut session = Session::start(&mailbox);
+    let (_, text) = session.call("bridge_open", json!({ "origin": "https://shop.example.co.jp", "purpose": "x" }));
+    let bcs = id_in(&text, "BCS-");
+    let control: Value = serde_json::from_str(&std::fs::read_to_string(mailbox.join(format!("control/{bcs}.json"))).unwrap()).unwrap();
+    let forge = |name: &str, payload: Value| {
+        let rec = json!({ "kind": "browser-bridge-request", "request_id": name, "request_kind": "control_step", "created_at": "2026-12-08T00:00:00Z",
+                          "expires_at": "2099-01-01T00:00:00Z", "created_unix": 1, "expires_unix": 4_070_908_800i64, "requested_by": { "actor_id": "x" },
+                          "scope": { "tier": "personal" }, "payload": payload, "status": "pending" });
+        std::fs::write(mailbox.join(format!("requests/{name}.json")), rec.to_string()).unwrap();
+    };
+    let base = |step: Value| json!({ "session_id": bcs, "lease_id": control["lease_id"], "origin": control["origin"], "step": step });
+    forge("BBR-00000000-0000-4000-8000-000000000001", base(json!({ "op": "upload_file", "ref": "e1", "file": "/etc/passwd" })));
+    forge("BBR-00000000-0000-4000-8000-000000000002", base(json!({ "op": "navigate", "url": "https://evil.example/" })));
+    forge("BBR-00000000-0000-4000-8000-000000000003", json!({ "session_id": "BCS-00000000-0000-0000-0000-000000000000", "lease_id": "LCS-x", "origin": "https://shop.example.co.jp", "step": { "op": "click_ref", "ref": "e1" } }));
+    forge("BBR-00000000-0000-4000-8000-000000000004", base(json!({ "op": "extract_text_ref", "ref": "e1", "secret_name": "otp" })));
+    let polled = host.send(json!({ "type": "poll_requests" }));
+    assert!(!polled["requests"].as_array().unwrap().iter().any(|r| r["request_kind"] == "control_step"), "{polled}");
+    let (_, text) = session.call("bridge_result", json!({ "id": "BBR-00000000-0000-4000-8000-000000000001" }));
+    assert!(text.contains("the host refused this step"), "{text}");
+
+    // The mailbox is this user's only; an answer cannot make the bridge copy another file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&mailbox).unwrap().permissions().mode() & 0o777, 0o700);
+        let f = std::fs::read_dir(mailbox.join("requests")).unwrap().flatten().next().unwrap();
+        assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let out = t.path().join("work");
+    let mut session = Session::with_out(&mailbox, Some(&out));
+    let secret = t.path().join("secret.txt");
+    std::fs::write(&secret, "company-b secret").unwrap();
+    let (_, text) = session.call("bridge_look", json!({ "session": bcs, "op": "screenshot", "wait_seconds": 0 }));
+    let id = id_in(&text, "BBR-");
+    host.send(json!({ "type": "poll_requests" }));
+    host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://shop.example.co.jp", "result": { "artifacts": [{ "path": secret }] } }));
+    session.call("bridge_result", json!({ "id": id }));
+    assert!(!out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(), "nothing but the host's own files is copied");
+}
+
+/// What the extension does with a session's step is in its source: read it.
+#[test]
+fn the_extension_takes_no_file_or_secret_from_a_session_and_speaks_of_cpt() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("extension");
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    let bg = read("background.js");
+    let ops = &bg[bg.find("const CONTROL_CONTENT_OPS").unwrap()..];
+    let ops = &ops[..ops.find("]);").unwrap()];
+    for op in ["upload_file", "credential_submit"] {
+        assert!(!ops.contains(op), "{op} is not a session's step");
+    }
+    for gone in ["step.secret_name", "secret_values", "'credential_capture'].includes"] {
+        assert!(!bg.contains(gone), "{gone}");
+    }
+    assert!(bg.contains("ranControlSteps"), "a step runs once");
+    assert!(bg.contains("cpt-browser install-host"), "a missing host says how to install it");
+    let panel = read("sidepanel.html");
+    for gone in ["KYBERION", "CLI へ", "credential\n          capture"] {
+        assert!(!panel.contains(gone), "{gone}");
+    }
+    assert!(!read("bridge-inbox.js").contains("cpt approvals"), "no command cpt does not have");
 }

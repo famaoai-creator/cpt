@@ -8,7 +8,7 @@
   </head>
   <body>
     <header class="masthead">
-      <p class="eyebrow">KYBERION / BROWSER BRIDGE</p>
+      <p class="eyebrow">CPT / BROWSER BRIDGE</p>
       <h1>この Chrome を cpt につなぐ</h1>
       <p class="subhead">接続・受信・送信が主仕事。手順の記録と再生は「手順」タブへ。</p>
     </header>
@@ -107,13 +107,13 @@
         </div>
 
         <details class="panel-details">
-          <summary>ページ構造を CLI へ渡す</summary>
+          <summary>ページ構造を cpt のセッションへ渡す</summary>
           <p>
             現在のページDOM（入力欄・ボタン・見出し・リンク）を解析し、Native Bridge 経由で待機中の
             self のセッション（ペアリングコードを示したもの）へ送信します。
           </p>
           <div id="inspect-pairing-row" class="intent-input-row" hidden>
-            <label for="inspect-pairing-input">ペアリングコード（CLI に表示された 6 文字）</label>
+            <label for="inspect-pairing-input">ペアリングコード（セッションが示した 6 文字）</label>
             <input
               id="inspect-pairing-input"
               class="intent-input"
@@ -185,10 +185,10 @@
         tabindex="0"
         hidden
       >
-        <p class="section-kicker">FROM KYBERION</p>
+        <p class="section-kicker">FROM CPT</p>
         <h2>cpt からの依頼と人手対応</h2>
         <p>
-          ページ観測・認証情報の入力・パスキー完了待ち・承認コマンドのコピーはここに集まります。ページを読む依頼は「許可して応答」を押したときだけ応答します。承認そのものはターミナルのコマンドで行います。
+          cpt のセッションからの依頼（ページを読む、ローカル推論、お知らせ）と、セッションが操作中の手順がここに出ます。ページを読む依頼は「許可して応答」を押したときだけ応答します。cpt の承認待ちはここではなく、ターミナルの cpt queue で見て cpt act で決めます。
         </p>
         <p id="inbox-status" class="ai-status">受信箱を確認しています…</p>
         <p id="inbox-live" class="visually-hidden" role="status" aria-live="polite"></p>
@@ -204,12 +204,11 @@
         <h3 class="subsection-title" id="inbox-requests-heading">依頼</h3>
         <ol id="inbox-requests" class="action-list" aria-labelledby="inbox-requests-heading"></ol>
         <p id="inbox-empty" class="intent-empty">
-          現在、依頼はありません。cpt の delegate / browser-bridge request / credential
-          capture / handoff がここに届きます。
+          現在、依頼はありません。self のセッションが bridge_observe・bridge_infer・bridge_notify・bridge_open を使うと、ここに届きます。
         </p>
-        <h3 class="subsection-title" id="inbox-approvals-heading">承認待ち（表示のみ）</h3>
-        <ol id="inbox-approvals" class="action-list" aria-labelledby="inbox-approvals-heading"></ol>
-        <p id="inbox-approvals-empty" class="intent-empty">承認待ちはありません。</p>
+        <h3 class="subsection-title" id="inbox-approvals-heading" data-cpt-unsupported>承認待ち（表示のみ）</h3>
+        <ol id="inbox-approvals" class="action-list" aria-labelledby="inbox-approvals-heading" data-cpt-unsupported></ol>
+        <p id="inbox-approvals-empty" class="intent-empty" data-cpt-unsupported>承認待ちはありません。</p>
       </section>
 
       <section
@@ -221,7 +220,7 @@
         tabindex="0"
         hidden
       >
-        <p class="section-kicker">TO KYBERION</p>
+        <p class="section-kicker">TO CPT</p>
         <h2>このページを cpt（self）に送る</h2>
         <p>
           PII を除去した本文だけを送ります。右クリックの「cpt
@@ -240,7 +239,7 @@
           </label>
           <label class="toggle-row">
             <input type="radio" name="send-mode" value="knowledge" />
-            <span>ナレッジとして保存する（knowledge）</span>
+            <span>メモとして送る（ナレッジにするかは self で決めます）</span>
           </label>
         </fieldset>
         <p class="ai-status">self の受信箱（inbox/browser）に入り、cpt の振り分けでコンパートメントに渡ります。</p>
@@ -305,26 +304,27 @@
         <div class="proc-tabs" aria-label="手順のステップ">
           <div class="tab-list proc-tab-list" role="tablist" aria-label="手順のステップ">
             <button
-              class="proc-tab is-active"
+              class="proc-tab"
               id="proc-tab-intent"
+              data-cpt-unsupported
               data-proc-tab="intent"
               type="button"
               role="tab"
-              aria-selected="true"
+              aria-selected="false"
               aria-controls="panel-intent"
-              tabindex="0"
+              tabindex="-1"
             >
               意図
             </button>
             <button
-              class="proc-tab"
+              class="proc-tab is-active"
               id="proc-tab-record"
               data-proc-tab="record"
               type="button"
               role="tab"
-              aria-selected="false"
+              aria-selected="true"
               aria-controls="panel-record"
-              tabindex="-1"
+              tabindex="0"
             >
               記録
             </button>
@@ -356,12 +356,14 @@
         </div>
 
         <section
-          class="proc-panel is-active"
+          class="proc-panel"
           id="panel-intent"
           data-proc-panel="intent"
           role="tabpanel"
           aria-labelledby="proc-tab-intent"
           tabindex="0"
+          data-cpt-unsupported
+          hidden
         >
           <p class="section-kicker">INTENT-DRIVEN AUTOMATION</p>
           <h3 class="subsection-title">何をしたいか入力してください</h3>
@@ -411,7 +413,7 @@
               </div>
             </div>
           </div>
-          <div id="intent-repair-status" class="intent-repair" hidden>
+          <div id="intent-repair-status" class="intent-repair" data-cpt-unsupported hidden>
             <p class="section-kicker">SELF-REPAIR</p>
             <p id="intent-repair-reason"></p>
             <div class="button-row">
@@ -431,13 +433,12 @@
         </section>
 
         <section
-          class="proc-panel"
+          class="proc-panel is-active"
           id="panel-record"
           data-proc-panel="record"
           role="tabpanel"
           aria-labelledby="proc-tab-record"
           tabindex="0"
-          hidden
         >
           <p class="section-kicker">CAPTURE INTENT, NOT DATA</p>
           <h3 class="subsection-title">操作を記録</h3>
@@ -456,7 +457,7 @@
             <button id="stop-recording-button" class="secondary" type="button" disabled>
               記録を停止
             </button>
-            <button id="extraction-mode-button" class="secondary" type="button" disabled>
+            <button id="extraction-mode-button" class="secondary" type="button" data-cpt-unsupported disabled>
               分析対象モードを開始
             </button>
             <button id="conditional-mode-button" class="secondary" type="button" disabled>
@@ -519,7 +520,7 @@
             <p class="section-kicker">INPUT VALUES (記録されません)</p>
             <div id="execution-inputs-fields"></div>
           </div>
-          <div id="procedure-registration" class="execution-inputs" hidden>
+          <div id="procedure-registration" class="execution-inputs" data-cpt-unsupported hidden>
             <p class="section-kicker">PERSONAL SCENARIO</p>
             <p>
               承認済みの録音を、このブラウザだけで使う再利用シナリオとして登録します。ページの入力値は登録されません。
@@ -543,7 +544,7 @@
             <small id="procedure-registration-status"></small>
           </div>
           <ol id="execution-results" class="action-list"></ol>
-          <div id="observation-block" class="execution-inputs" hidden>
+          <div id="observation-block" class="execution-inputs" data-cpt-unsupported hidden>
             <p class="section-kicker">EXTRACTED DATA</p>
             <p id="observation-summary"></p>
             <ol id="observation-preview" class="action-list" aria-label="抽出データのプレビュー"></ol>

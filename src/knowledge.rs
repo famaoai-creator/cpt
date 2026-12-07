@@ -281,7 +281,15 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
             } else {
                 fs::read(&path).map(|b| crate::audit::sha256_hex(&b)).map_err(|e| e.to_string())?
             };
-            let changed_at = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            // A skill changes when any file of it does.
+            let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            let changed_at = if kind == "skill" {
+                let mut fs_ = Vec::new();
+                walk(&path, &path, &mut fs_);
+                fs_.iter().map(|r| mtime(&path.join(r))).max().unwrap_or(0).max(mtime(&path))
+            } else {
+                mtime(&path)
+            };
             let skill_name = key.split('/').nth(1).unwrap_or_default();
             let runs_given: Vec<&Given> = if kind == "skill" {
                 given.iter().filter(|(_, m)| m.get(skill_name).is_some_and(|(from, _)| from == owner.as_str())).collect()
@@ -330,7 +338,9 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
 /// A session proposes that a note of its compartment become common; it waits for the person.
 pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
     let note = clean(note)?;
-    let p = compartment_dir(root, c)?.join(DIR).join(&note);
+    let k = compartment_dir(root, c)?.join(DIR);
+    let p = k.join(&note);
+    own(&k, &p)?;
     if !p.is_file() && !is_skill(&p) {
         return Err(format!("no note {note} in {}'s knowledge/ (a skill is named by its folder, with its SKILL.md)", c));
     }
@@ -384,7 +394,9 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
     if c.is_common() {
         return Err("the note is common already".into());
     }
-    let src = compartment_dir(root, c)?.join(DIR).join(&note);
+    let k = compartment_dir(root, c)?.join(DIR);
+    let src = k.join(&note);
+    own(&k, &src)?;
     if is_skill(&src) {
         return promote_skill(root, state, config, c, &note, &src, name, by);
     }
@@ -413,6 +425,16 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "by": by }))
 }
 
+/// `p`, a note or skill under `knowledge` (the compartment's), checked to be there in fact:
+/// no part of the path is a link out of it (to another compartment's files, say).
+fn own(knowledge: &Path, p: &Path) -> Result<(), String> {
+    let (Ok(k), Ok(r)) = (knowledge.canonicalize(), p.canonicalize()) else { return Ok(()) };
+    if !r.starts_with(&k) || fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{} is a link: only the compartment's own notes and skills are proposed or promoted", p.display()));
+    }
+    Ok(())
+}
+
 /// A skill: a folder (not a link) with its `SKILL.md`.
 fn is_skill(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && p.join("SKILL.md").is_file()
@@ -427,6 +449,8 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
     files.sort();
     let mut hashed = String::new();
     let mut carries: Vec<String> = Vec::new();
+    // Each file is read once: what is screened, hashed and copied are the same bytes.
+    let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for rel in &files {
         let p = src.join(rel);
         if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -435,13 +459,13 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
         carries.extend(crate::origin::of_path(root, &p)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)));
         let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         hashed.push_str(&format!("{rel}\0{}\n", crate::audit::sha256_hex(&bytes)));
+        contents.push((format!("{note}/{rel}"), bytes));
     }
     if !carries.is_empty() {
         carries.sort();
         carries.dedup();
         return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
     }
-    let contents: Vec<(String, Vec<u8>)> = files.iter().map(|rel| Ok((format!("{note}/{rel}"), fs::read(src.join(rel)).map_err(|e| e.to_string())?))).collect::<Result<_, String>>()?;
     screen(root, state, config, c, &contents, by)?;
     let to_name = clean(name.unwrap_or(note))?;
     let dst = common_dir(root)?.join(DIR).join(&to_name);
@@ -454,12 +478,12 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
         &json!({ "tool": "cpt knowledge", "access": "write", "allowed": true, "event": "promoted", "path": dst, "from": src,
                  "compartment": "common", "from_compartment": c, "content_sha256": sha, "files": files, "derived_from": [], "by": by }),
     )?;
-    for rel in &files {
-        let (from, to) = (src.join(rel), dst.join(rel));
+    for (rel, (_, bytes)) in files.iter().zip(&contents) {
+        let to = dst.join(rel);
         if let Some(d) = to.parent() {
             fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     keep(state, c, note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "files": files.len(), "by": by }))

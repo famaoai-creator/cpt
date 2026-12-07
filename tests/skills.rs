@@ -156,6 +156,26 @@ fn a_skill_becomes_common_by_promotion_unless_it_carries_another_compartments_in
 }
 
 #[test]
+fn a_link_out_of_a_compartments_knowledge_is_never_proposed_or_promoted() {
+    let t = tree();
+    let state = t.root.parent().unwrap().join("state");
+    let config = t.root.parent().unwrap().join("config");
+    let b = CompartmentId::new("company-b").unwrap();
+    // company-b's knowledge links to company-a's folder: its notes are not b's to give.
+    t.w("a/knowledge/skills/secret/SKILL.md", "A's internal method.");
+    fs::create_dir_all(t.p("b/knowledge")).unwrap();
+    std::os::unix::fs::symlink(t.p("a/knowledge/skills"), t.p("b/knowledge/from-a")).unwrap();
+    std::os::unix::fs::symlink(t.p("a/to-b/price.md"), t.p("b/knowledge/price.md")).unwrap();
+    for note in ["from-a/secret", "price.md"] {
+        let e = knowledge::promote(&t.root, &state, &config, &b, note, None, "person:me").unwrap_err();
+        assert!(e.contains("is a link"), "{note}: {e}");
+        let e = knowledge::propose(&t.root, &state, &b, note, "useful", "person:me", 0).unwrap_err();
+        assert!(e.contains("is a link"), "{note}: {e}");
+    }
+    assert!(!t.p("common/knowledge/from-a").exists() && !t.p("common/knowledge/price.md").exists());
+}
+
+#[test]
 fn a_common_skill_that_holds_a_compartments_information_stops_the_launch() {
     let t = tree();
     audit::append(&t.root, &json!({ "tool": "Write", "access": "write", "allowed": true, "path": t.p("common/knowledge/skills/fix-ci/SKILL.md"),

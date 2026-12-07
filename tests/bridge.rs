@@ -347,7 +347,8 @@ fn what_a_connector_given_hosts_may_be_told_to_open() {
     for bad in [json!({"url": "file:///etc/passwd"}), json!({"url": "FILE:///C:/Users"}), json!({"url": "chrome://settings"}), json!({"url": "view-source:https://example.co.jp"}),
                 json!({"url": "data:text/html,<script>1</script>"}), json!({"url": "javascript:alert(1)"}), json!({"url": "https://evil.example/"}),
                 json!({"url": "https://example.co.jp.evil.example/"}), json!({"url": "https://example.co.jp@evil.example/"}), json!({"steps": [{"url": "http://[::1]:8080/"}]}),
-                json!({"function": "() => fetch('file:///etc/hosts')"})] {
+                json!({"function": "() => fetch('file:///etc/hosts')"}), json!({"url": "https://evil.example\\@example.co.jp/"}),
+                json!({"url": "https://ev\til.example/"}), json!({"url": "//evil.example/x"}), json!({"https://evil.example/": "a key"}), json!({"url": "HTTPS://EVIL.EXAMPLE/"})] {
         assert!(refused(bad.clone()), "{bad}");
     }
 }

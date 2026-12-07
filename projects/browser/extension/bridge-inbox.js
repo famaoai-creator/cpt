@@ -13,7 +13,6 @@
 //   (submit_inspection) — never a loopback HTTP port — without input values.
 (function (global) {
   const REQUEST_ID_PATTERN = /^BBR-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-  const APPROVAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
   const MAX_WEBMCP_TOOLS = 50;
   const MAX_WEBMCP_INPUT_KEYS = 32;
   const SEND_MAX_TEXT = 30_000;
@@ -183,9 +182,9 @@
     return autoLocalInfer === true && item?.request_kind === 'local_infer';
   }
 
-  function approveCommand(approvalRequestId) {
-    const id = String(approvalRequestId || '');
-    return APPROVAL_ID_PATTERN.test(id) ? `cpt approvals --approve ${id}` : null;
+  // cpt decides in the terminal (cpt queue, then cpt act): there is no command to copy.
+  function approveCommand() {
+    return null;
   }
 
   function remainingLabel(expiresAt, now = Date.now()) {
@@ -304,12 +303,8 @@
       title: String(approval?.title || ''),
       gateKind: gateKindOfApproval(approval),
       riskLabel: RISK_LABELS[approval?.risk] || `リスク: ${String(approval?.risk || '不明')}`,
-      command:
-        typeof approval?.approve_command === 'string' &&
-        /^cpt approvals --approve [A-Za-z0-9_.:-]+$/.test(approval.approve_command)
-          ? approval.approve_command
-          : approveCommand(approval?.request_id),
-      controls: ['copy_command'],
+      command: approveCommand(),
+      controls: [],
     };
   }
 

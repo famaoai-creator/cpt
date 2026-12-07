@@ -334,17 +334,17 @@ impl Server {
         if self.mediates_shell() {
             list.push(tool(
                 "shell",
-                "Run a shell command in cpt's box: it reads your compartment and common (nothing else of the tree),                  writes land only in your compartment's work/, and the network is closed but for the hosts your                  compartment allows, through a door that records every passage. timeout_seconds: at most 600,                  default 120. Use it for builds, tests and scripts the file tools cannot do.",
+                "Run a shell command in cpt's box: it reads your compartment and common (nothing else of the tree), writes land only in your compartment's work/, and the network is closed but for the hosts your compartment allows, through a door that records every passage. timeout_seconds: at most 600, default 120. Use it for builds, tests and scripts the file tools cannot do.",
                 json!({ "command": { "type": "string", "description": "the shell command, run with sh -c in the compartment folder" },
                         "timeout_seconds": { "type": "integer", "description": "at most 600, default 120" } }),
                 &["command"],
             ));
             let wait = json!({ "type": "number", "description": "seconds to wait for output (default 2, at most 60)" });
-            let until = json!({ "type": "string", "description": "stop waiting once this text appears (a prompt, 'listening on')" });
+            let until = json!({ "type": "string", "description": "stop waiting once this text appears (a prompt, 'done')" });
             let id = json!({ "type": "string", "description": "the terminal (t1, t2, ...)" });
             list.push(tool(
                 "terminal_start",
-                "Start a command that keeps running (a dev server, a REPL, a watcher, a program that asks questions) in the same box as shell, on a terminal. Answers its id and the first output. At most 4 open; each lives an hour at most.",
+                "Start a command that keeps running (a REPL, a watcher, a long build, a program that asks questions) in the same box as shell, on a terminal: no network to listen on, so no servers to reach. Answers its id and the first output. At most 4 open; each lives an hour at most, and ends when this session does.",
                 json!({ "command": { "type": "string", "description": "run with sh -c in the compartment folder" }, "wait_seconds": wait, "until": until }),
                 &["command"],
             ));
@@ -1085,7 +1085,7 @@ impl Server {
                 let command = a["command"].as_str().ok_or("missing 'command'")?;
                 let (root, dir, me) = self.shell_checks(command)?;
                 let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
-                let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
+                let prepared = crate::boxed::prepare_as(&root, &dir, command, config, &self.state_dir, run, true, crate::terminal::LIFETIME.as_secs())
                     .map_err(|e| format!("the box is not there, so the terminal does not start: {e}"))?;
                 let net = if prepared.hosts.is_empty() { "network: closed" } else { "network: the compartment's hosts, recorded" };
                 let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
@@ -1101,7 +1101,9 @@ impl Server {
                 if a["enter"].as_bool().unwrap_or(true) {
                     text.push('\r');
                 }
-                self.shell_gate(&root, &me, &text)?;
+                // What is typed is a command like any: the role, the gate, and the tags of what
+                // it can read now (more may have come since the terminal started).
+                self.shell_checks(&text)?;
                 self.terminals.write(&owner, id, &text)?;
                 let r = self.terminals.read(&owner, id, Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(1.0).clamp(0.0, 60.0)), a["until"].as_str())?;
                 Ok(show(r, id))

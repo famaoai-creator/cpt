@@ -2,6 +2,8 @@
 //! box as a shell through the cpt MCP server; an agent with a shell cpt writes the rules
 //! of (Claude Code) does not.
 use serde_json::{json, Value};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 struct Tree {
     _t: tempfile::TempDir,
@@ -205,4 +207,79 @@ fn claude_gets_no_terminal_either() {
     let s = server(&t);
     assert!(!list(&s).iter().any(|n| n.starts_with("terminal_")));
     assert!(call(&s, "terminal_start", json!({ "command": "sh" })).0);
+}
+
+#[test]
+fn a_terminal_takes_ctrl_c_and_never_holds_the_server_up() {
+    if cpt::platform::Os::host() != cpt::platform::Os::Darwin {
+        return;
+    }
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let t = tree("agy");
+    let s = server(&t);
+    // Its pseudo-terminal is its controlling terminal: Ctrl-C reaches it.
+    let (_, out) = call(&s, "terminal_start", json!({ "command": "trap 'echo got-int; exit 7' INT; echo ready; while :; do sleep 0.1; done", "until": "ready" }));
+    assert!(out.contains("ready"), "{out}");
+    let (_, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "\u{3}", "enter": false, "until": "got-int", "wait_seconds": 5 }));
+    assert!(out.contains("got-int"), "{out}");
+    // A program that never reads: typing fills its queue, and says so, without waiting.
+    call(&s, "terminal_start", json!({ "command": "stty raw -echo; echo raw; exec sleep 60", "until": "raw" }));
+    let started = std::time::Instant::now();
+    let chunk = "x".repeat(30 * 1024);
+    let mut refused = None;
+    for _ in 0..64 {
+        let (err, out) = call(&s, "terminal_write", json!({ "id": "t2", "text": chunk, "enter": false, "wait_seconds": 0 }));
+        if err {
+            refused = Some(out);
+            break;
+        }
+    }
+    assert!(refused.as_deref().is_some_and(|o| o.contains("not reading")), "{refused:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "no write held the server");
+    assert!(!call(&s, "terminal_list", json!({})).0, "the server still answers");
+}
+
+#[test]
+fn a_boxed_command_has_no_terminal_of_the_persons() {
+    if cpt::platform::Os::host() != cpt::platform::Os::Darwin {
+        return;
+    }
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let t = tree("agy");
+    let s = server(&t);
+    // Its own session: /dev/tty is nobody's (TIOCSTI into the person's terminal is not possible).
+    let (_, out) = call(&s, "shell", json!({ "command": "if : </dev/tty 2>/dev/null; then echo has-tty; else echo no-tty; fi; [ \"$(ps -o sess= -p $$)\" = \"$(ps -o sess= -p $PPID)\" ] && echo same-session || echo own-session" }));
+    assert!(out.contains("no-tty"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_watcher_ends_the_group_when_its_starter_is_gone() {
+    // A starter that goes away, and a group with the watcher and a long sleep in it.
+    let mut starter = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut group = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("( '{}' __watch {} 60 ) & exec sleep 60", env!("CARGO_BIN_EXE_cpt"), starter.id())])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(group.try_wait().unwrap().is_none(), "runs while its starter does");
+    starter.kill().unwrap();
+    starter.wait().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while group.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < until, "the group outlived its starter");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn every_tool_description_reads_as_one_sentence_run() {
+    let t = tree("agy");
+    let s = server(&t);
+    let r = s.handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+    for tool in r["result"]["tools"].as_array().unwrap() {
+        let d = tool["description"].as_str().unwrap_or_default();
+        assert!(!d.contains("  "), "{}: a run of spaces: {d}", tool["name"]);
+    }
 }

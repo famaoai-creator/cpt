@@ -649,9 +649,9 @@ function buildSessionRequest(draft, mode, tabId) {
 function nativeHostError(message) {
   if (/not found|forbidden|Access to the specified native messaging host/i.test(message || '')) {
     return [
-      'Native Messaging host (com.cpt.browser_bridge) が見つかりません。',
-      'Register it with: tools/adf-replay-extension/native-host/install.sh <CHROME_EXTENSION_ID>',
-      'Copy the extension ID from chrome://extensions after loading the unpacked extension for that machine.',
+      'cpt のブリッジ（com.cpt.browser_bridge）が見つかりません。',
+      `ターミナルで cpt-browser install-host --extension-id ${chrome.runtime.id} --mailbox <メールボックス> --inbox <self の inbox> を実行し、ブラウザを再起動してください。`,
+      '拡張機能のフォルダを移すと ID が変わるので、移したらもう一度実行します。',
     ].join(' ');
   }
   return message || 'Native Bridge との通信に失敗しました。';
@@ -2096,7 +2096,7 @@ async function pollMailbox() {
     .filter(
       (item) =>
         Inbox.isValidRequestId(item?.request_id) &&
-        ['observe_tab', 'local_infer', 'notify', 'control_step', 'credential_capture'].includes(
+        ['observe_tab', 'local_infer', 'notify', 'control_step'].includes(
           item.request_kind
         ) &&
         !Inbox.isExpired(item, now) &&
@@ -2569,13 +2569,13 @@ const CONTROL_CONTENT_OPS = new Set([
   'wait_for_ref',
   'extract_text_ref',
   'submit_form',
-  'credential_submit',
   'settings_change',
   'delete',
   'purchase',
-  'upload_file',
   'download_file',
 ]);
+// What cpt's host sends is all a session may ask for: never a file to upload, a credential
+// to submit, or text kept as a secret. (The host checks the same before it hands a step out.)
 
 function controlCanonicalOrigin(value) {
   try {
@@ -2837,7 +2837,6 @@ async function executeControlStep(item) {
               }
             : undefined,
           key: step.key,
-          file: step.op === 'upload_file' ? step.file : undefined,
           selection:
             step.checked !== undefined
               ? { kind: 'toggle', checked: step.checked }
@@ -2864,14 +2863,7 @@ async function executeControlStep(item) {
           result.artifacts = [stored];
         }
         if (step.op === 'extract_text_ref' && outcome?.status === 'done') {
-          const text = String(outcome.text || '').slice(0, 8000);
-          if (step.secret_name) {
-            // Token-shaped values never enter the persisted response; the host
-            // moves secret_values to the control secrets side-channel.
-            result.secret_values = [{ name: String(step.secret_name).slice(0, 60), value: text }];
-          } else {
-            result.text = scrubLine(text, 8000);
-          }
+          result.text = scrubLine(String(outcome.text || '').slice(0, 8000), 8000);
         }
         const mfa = await detectControlMfa(bound.id, outcome);
         if (mfa) {
@@ -2959,10 +2951,17 @@ async function detectControlMfa(tabId, outcome) {
 
 // control_step items auto-execute: the session approval already happened on
 // the CLI side, so the inbox is informational (a live view of what ran).
+// A step runs once: ids already run are remembered (the host also hands a step out once).
+const ranControlSteps = new Set();
+
 async function drainControlSteps(requests) {
-  const control = requests.filter((item) => item.request_kind === 'control_step');
+  const control = requests.filter(
+    (item) => item.request_kind === 'control_step' && !ranControlSteps.has(item.request_id)
+  );
   if (control.length > 0) noteControlActivity();
   for (const item of control) {
+    ranControlSteps.add(item.request_id);
+    if (ranControlSteps.size > 500) ranControlSteps.delete(ranControlSteps.values().next().value);
     try {
       const wire = await executeControlStep(item);
       await sendRequestResponse(item, wire);

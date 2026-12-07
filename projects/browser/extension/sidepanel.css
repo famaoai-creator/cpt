@@ -633,3 +633,9 @@ footer.notice-busy::after {
 .credential-capture-next.is-empty {
   display: none;
 }
+
+/* Kyberion features cpt does not have (procedure catalog, intents, observation reports,
+   AI repair): never shown, whatever the script toggles. */
+[data-cpt-unsupported] {
+  display: none !important;
+}

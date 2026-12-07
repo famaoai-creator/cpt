@@ -25,6 +25,10 @@ pub struct Prepared {
     pub hosts: Vec<String>,
     /// The box's own scratch (its TMPDIR), removed when the command ends.
     scratch: Option<PathBuf>,
+    /// The command makes its own session (`cpt __session`): no process group is set for it
+    /// here, or it could not.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    sessioned: bool,
 }
 
 /// Read `r` to its end, keeping at most [`OUTPUT_CAP`] bytes.
@@ -53,7 +57,7 @@ impl Prepared {
     /// returned; the proxy's work ends either way.
     pub fn output_within(mut self, secs: Option<u64>) -> Result<std::process::Output, String> {
         #[cfg(unix)]
-        {
+        if !self.sessioned {
             use std::os::unix::process::CommandExt;
             // Its own process group: what it leaves running in the background ends with it.
             self.cmd.process_group(0);
@@ -90,7 +94,7 @@ impl Prepared {
     /// as long as the command: end both with [`Prepared::end`].
     pub fn spawn(&mut self, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Result<Child, String> {
         #[cfg(unix)]
-        {
+        if !self.sessioned {
             use std::os::unix::process::CommandExt;
             self.cmd.process_group(0);
         }
@@ -122,7 +126,10 @@ impl Prepared {
 fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     {
-        // The group's id is the child's pid (process_group(0)); a negative pid names it.
+        // The group's id is the child's pid (process_group(0), or `cpt __session`'s setsid
+        // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
+        // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
+        // its watcher then ends the rest of its group.
         let _ = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{}", child.id())]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     let _ = child.kill();
@@ -198,6 +205,32 @@ pub fn shell_hosts(root: &Path, dir: &Path, config: &Path) -> Result<Vec<String>
 ///   a box that cannot carry a door (Linux, a VM, for now) is refused by name rather than
 ///   run with the network silently closed.
 pub fn prepare(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &Path, run: &str) -> Result<Prepared, String> {
+    prepare_as(root, dir, shell_cmd, config, state, run, false, 24 * 3600)
+}
+
+/// `'…'` for sh.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The command as the box runs it (macOS and Linux). `cpt __session` gives it a session of
+/// its own, so no terminal of the person's is its controlling terminal (nothing it runs can
+/// type into the person's terminal, TIOCSTI) and, with `tty`, makes its pseudo-terminal the
+/// controlling one (Ctrl-C reaches it). A watcher (`cpt __watch`) runs in its process group
+/// as a background job (so Ctrl-C does not reach it either) and ends the group when the
+/// process that started it is gone (even killed), when the command itself has ended (what it
+/// left in the background goes with it), or after `lifetime` seconds. The command then runs
+/// in a fresh shell that does not know the watcher (its `wait` waits for its own jobs).
+pub fn sessioned(exe: &Path, command: &str, tty: bool, lifetime: u64) -> String {
+    let cpt = sh_quote(&exe.display().to_string());
+    let inner = format!("( {cpt} __watch {} {lifetime} ) & exec /bin/sh -c {}", std::process::id(), sh_quote(command));
+    format!("exec {cpt} __session{} -- /bin/sh -c {}", if tty { " --tty" } else { "" }, sh_quote(&inner))
+}
+
+/// [`prepare`] for a terminal (`tty`: its input will be a pseudo-terminal) or with a lifetime
+/// other than a day.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &Path, run: &str, tty: bool, lifetime: u64) -> Result<Prepared, String> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let work = ensure_work(dir)?;
     let scratch = work.join(".box").join(format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()));
@@ -229,7 +262,9 @@ pub fn prepare(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &
     };
     c.egress_proxy = door.as_ref().map(|d| d.port);
     // confine probes the box once and refuses one that cannot carry the door.
-    let mut cmd = crate::platform::confine(&kind, &c, &crate::platform::Facts::host().shell_argv(shell_cmd), net_client().as_deref())?;
+    let session = cfg!(unix) && matches!(kind, crate::platform::BoxKind::Native);
+    let shell_cmd = if session { sessioned(&exe, shell_cmd, tty, lifetime) } else { shell_cmd.to_owned() };
+    let mut cmd = crate::platform::confine(&kind, &c, &crate::platform::Facts::host().shell_argv(&shell_cmd), net_client().as_deref())?;
     // sandbox-exec does not cd: the box's working folder is the command's, as the
     // container's --workdir already does inside.
     if let Some(d) = &c.workdir {
@@ -244,7 +279,7 @@ pub fn prepare(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &
     if let Some(d) = &door {
         cmd.envs(d.env());
     }
-    Ok(Prepared { cmd, proxy: door, hosts: if c.egress_proxy.is_some() { hosts } else { Vec::new() }, scratch: Some(scratch) })
+    Ok(Prepared { cmd, proxy: door, hosts: if c.egress_proxy.is_some() { hosts } else { Vec::new() }, scratch: Some(scratch), sessioned: session })
 }
 
 /// Record a boxed command in the audit log (the proxy records its own passages): `ended`
@@ -287,4 +322,42 @@ pub fn ensure_work(dir: &Path) -> Result<PathBuf, String> {
 /// Flush anything still buffered (the proxy's stdout reader is dropped with its child).
 pub fn flush() {
     let _ = std::io::stdout().flush();
+}
+
+/// `cpt __session [--tty] -- <program> <args…>`: the start of a boxed command (see
+/// [`sessioned`]): a session of its own, its standard input as controlling terminal with
+/// `--tty`, then the program in its place.
+#[cfg(unix)]
+pub fn session_main(tty: bool, argv: &[String]) -> String {
+    use std::os::unix::process::CommandExt;
+    if let Err(e) = rustix::process::setsid() {
+        return format!("cpt __session: setsid: {e}");
+    }
+    if tty {
+        if let Err(e) = rustix::process::ioctl_tiocsctty(std::io::stdin()) {
+            return format!("cpt __session: no controlling terminal: {e}");
+        }
+    }
+    let Some((program, args)) = argv.split_first() else { return "cpt __session: no program".into() };
+    // Only returns if it could not run.
+    let e = Command::new(program).args(args).exec();
+    format!("cpt __session: {program}: {e}")
+}
+
+/// `cpt __watch <pid> <seconds>`: in a boxed command's process group, end the group when
+/// the process `pid` (the one that started the command) is gone, when the group's leader
+/// (the command) has ended, or after `seconds`.
+#[cfg(unix)]
+pub fn watch_main(starter: i32, seconds: u64) {
+    use rustix::process::{getpgid, kill_current_process_group, test_kill_process, Pid, Signal};
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let alive = |p: Option<Pid>| p.is_some_and(|p| test_kill_process(p).is_ok());
+    let leader = getpgid(None).ok();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if !alive(Pid::from_raw(starter)) || !alive(leader) || std::time::Instant::now() >= until {
+            let _ = kill_current_process_group(Signal::KILL);
+            return;
+        }
+    }
 }

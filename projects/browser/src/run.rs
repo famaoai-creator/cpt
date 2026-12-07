@@ -58,7 +58,14 @@ fn plain_id(s: &str, prefix: &str) -> bool {
 
 /// The actions the person approved in the review (never an omitted sensitive input).
 fn approved(rec: &Value) -> Vec<&Value> {
-    let ok: Vec<&str> = rec["review"]["decisions"].as_array().into_iter().flatten().filter(|d| d["status"] == "approved").filter_map(|d| d["action_id"].as_str()).collect();
+    // The last decision on each step counts (as in the extension).
+    let mut last: std::collections::BTreeMap<&str, &Value> = std::collections::BTreeMap::new();
+    for d in rec["review"]["decisions"].as_array().into_iter().flatten() {
+        if let Some(id) = d["action_id"].as_str() {
+            last.insert(id, &d["status"]);
+        }
+    }
+    let ok: Vec<&str> = last.into_iter().filter(|(_, s)| *s == "approved").map(|(id, _)| id).collect();
     rec["actions"].as_array().into_iter().flatten().filter(|a| a["op"] != "sensitive_input_omitted" && a["action_id"].as_str().is_some_and(|id| ok.contains(&id))).collect()
 }
 
@@ -116,8 +123,55 @@ pub fn check(rec: &Value, session: Option<&Value>) -> Result<String, Vec<String>
 impl Mailbox {
     fn sub(&self, d: &str) -> Result<PathBuf, (&'static str, String)> {
         let p = self.dir.join(d);
-        std::fs::create_dir_all(&p).map_err(|e| ("internal", format!("cannot create {}: {e}", p.display())))?;
+        crate::bridge::private_dir(&p).map_err(|e| ("internal", e))?;
         Ok(p)
+    }
+
+    /// Whether a control step in the mailbox is one a session's tool made: its control
+    /// session is open, the lease is that session's, the operation is one the tools offer,
+    /// and it stays on the session's site.
+    pub fn admissible(&self, p: &Value, at: i64) -> Result<(), String> {
+        let s = self.control(p["session_id"].as_str().unwrap_or_default(), at)?;
+        if p["lease_id"] != s["lease_id"] || p["origin"] != s["origin"] {
+            return Err("not its control session's lease or site".into());
+        }
+        let step = &p["step"];
+        let op = step["op"].as_str().unwrap_or_default();
+        if !(LOOK_OPS.contains(&op) || STEP_OPS.contains(&op) || COMMIT_OPS.contains(&op)) {
+            return Err(format!("{op:?} is not a step a session may ask for"));
+        }
+        if !step["file"].is_null() || !step["secret_name"].is_null() {
+            return Err("no files and no secrets in a session's step".into());
+        }
+        if let Some(u) = step["url"].as_str() {
+            if origin_of(u).as_deref() != s["origin"].as_str() {
+                return Err(format!("{u} is not on the session's site"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear what has had its time: files of control steps after a week, leases after a
+    /// week, receipts after 90 days, ended control sessions, unused pairing tickets.
+    pub fn prune(&self, at: i64) {
+        let old = |p: &Path, days: u64| {
+            p.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > days * 86_400)
+        };
+        for (d, days) in [("artifacts", 7), ("runs", 7), ("receipts", 90)] {
+            for e in std::fs::read_dir(self.dir.join(d)).into_iter().flatten().flatten() {
+                if old(&e.path(), days) {
+                    let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+                }
+            }
+        }
+        for d in ["control", "inspections"] {
+            for e in std::fs::read_dir(self.dir.join(d)).into_iter().flatten().flatten() {
+                let v: Option<Value> = std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str(&t).ok());
+                if v.is_none_or(|v| v["expires_unix"].as_i64().unwrap_or(0) + 600 < at) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
 
     /// The person runs their reviewed recording: a lease for ten minutes.
@@ -265,7 +319,8 @@ impl Mailbox {
 pub fn step(ops: &[&str], origin: &str, a: &Value) -> Result<Value, String> {
     let op = a["op"].as_str().unwrap_or_default();
     if !ops.contains(&op) {
-        return Err(format!("op {op:?}: one of {}", ops.join(", ")));
+        let hint = if COMMIT_OPS.contains(&op) { " (steps hard to take back go through bridge_commit)" } else if LOOK_OPS.contains(&op) { " (looking goes through bridge_look)" } else { "" };
+        return Err(format!("op {op:?}: one of {}{hint}", ops.join(", ")));
     }
     let mut s = json!({ "step_id": format!("s-{}", hex(&random(6)?)), "op": op });
     if let Some(url) = a["url"].as_str().filter(|u| !u.is_empty()) {
@@ -324,11 +379,15 @@ pub fn history(mb: &Mailbox) -> Value {
     json!({ "recordings": recordings, "receipts": receipts })
 }
 
-/// Files a step made, copied where the session can read them (`--out`).
-pub fn bring(result: &mut Value, out: Option<&Path>, request: &str) {
+/// Files a step made, copied where the session can read them (`--out`): only the ones the
+/// host itself stored for this request (never a path an answer merely names).
+pub fn bring(mb: &Mailbox, result: &mut Value, out: Option<&Path>, request: &str) {
     let Some(out) = out else { return };
+    let Ok(home) = mb.dir.join("artifacts").join(request).canonicalize() else { return };
     for a in result["artifacts"].as_array_mut().into_iter().flatten() {
-        let Some(src) = a["path"].as_str().map(PathBuf::from) else { continue };
+        let named = a["path"].as_str().map(PathBuf::from);
+        a["path"] = Value::Null;
+        let Some(src) = named.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| p.canonicalize().ok()).filter(|p| p.starts_with(&home)) else { continue };
         let Some(name) = src.file_name() else { continue };
         let dst = out.join(format!("{request}-{}", name.to_string_lossy()));
         if std::fs::create_dir_all(out).and_then(|_| std::fs::copy(&src, &dst)).is_ok() {

@@ -41,7 +41,9 @@ A flag is a report, not an order. Do not copy a suggestion into knowledge unchec
   (or remove the wrong part). Never leave both.
 - Keep each skill's `SKILL.md` description accurate: agents choose skills by it.
 - Write only in `knowledge/` and in your report. Do not change common knowledge
-  (`common/knowledge/`): it is not yours.
+  (`common/knowledge/`): it is not yours. When the flag is about common's knowledge,
+  change nothing: give the verdict `needs-person` and write in the report what common
+  should say instead.
 - A new skill is a folder `knowledge/skills/<name>/` with a `SKILL.md`; one only for one
   agent goes in `knowledge/skills-<agent>/<name>/`.
 
@@ -80,4 +82,10 @@ Verdict: fixed | already-right | could-not-confirm | needs-person
 ```
 
 The person (or a rule they wrote) accepts this report; an accepted report is the review of
-your change. Be exact: name every file you changed.
+your change, after the fact: your edits to `knowledge/` count from the moment you make them,
+and a rejected report does not undo them (the person does). Be exact: name every file you
+changed, so they can.
+
+A flag stays open (`reported_problem` in `knowledge_health`) until its target changes. When
+your verdict is `already-right` or `could-not-confirm`, say in the report that the person
+closes the flag by moving its file out of `inbox/flags/`.

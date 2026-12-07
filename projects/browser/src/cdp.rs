@@ -12,7 +12,7 @@
 //! any program of this machine that finds the port can drive it: there, keep the browser in
 //! the personal compartment (see the README).
 use serde_json::{json, Value};
-use std::io::{BufRead, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::net::TcpStream;
 use std::sync::mpsc;
 use std::path::{Path, PathBuf};
@@ -98,6 +98,7 @@ impl Launch {
 /// How messages go to and come from the browser.
 enum Wire {
     /// Our end of the pipes; a thread reads the browser's messages into the channel.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Pipe { to: std::io::PipeWriter, from: mpsc::Receiver<Value> },
     Port(Box<WebSocket<TcpStream>>),
 }
@@ -141,13 +142,17 @@ fn hand_pipes(cmd: &mut Command, read: i32, write: i32) {
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         fn dup2(old: i32, new: i32) -> i32;
     }
-    const F_DUPFD: i32 = 0;
+    // Close-on-exec copies: only 3 and 4 (dup2 clears it there) reach the browser.
+    #[cfg(target_os = "macos")]
+    const F_DUPFD_CLOEXEC: i32 = 67;
+    #[cfg(not(target_os = "macos"))]
+    const F_DUPFD_CLOEXEC: i32 = 1030;
     // SAFETY: between fork and exec only async-signal-safe calls (fcntl, dup2) on
     // descriptors this process owns; nothing is allocated.
     unsafe {
         cmd.pre_exec(move || {
             // First above 10, so that placing one at 3 cannot overwrite the other.
-            let (r, w) = (fcntl(read, F_DUPFD, 10), fcntl(write, F_DUPFD, 10));
+            let (r, w) = (fcntl(read, F_DUPFD_CLOEXEC, 10), fcntl(write, F_DUPFD_CLOEXEC, 10));
             if r < 0 || w < 0 || dup2(r, 3) < 0 || dup2(w, 4) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -166,6 +171,9 @@ pub struct Browser {
     session: String,
     /// JavaScript dialogs dismissed since last asked (a dialog would block the page).
     pub dialogs: Vec<String>,
+    /// cpt's own world of the current page (an isolated execution context): what cpt runs
+    /// there sees the page's DOM but none of its scripts' changes to the language.
+    world: Option<i64>,
 }
 
 impl Browser {
@@ -174,7 +182,7 @@ impl Browser {
         let mut cmd = Command::new(&l.program);
         cmd.args(l.args()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let (child, wire) = if PIPE { Self::spawn_piped(cmd, l)? } else { Self::spawn_port(cmd, l)? };
-        let mut b = Browser { child, wire, next: 0, target: String::new(), session: String::new(), dialogs: Vec::new() };
+        let mut b = Browser { child, wire, next: 0, target: String::new(), session: String::new(), dialogs: Vec::new(), world: None };
         if let Some(d) = &l.downloads {
             std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
             b.call("Browser.setDownloadBehavior", json!({ "behavior": "allow", "downloadPath": d }))?;
@@ -197,8 +205,10 @@ impl Browser {
         let child = cmd.spawn().map_err(|e| format!("cannot start the browser {}: {e}", l.program.display()))?;
         // Only the browser holds its ends now: when it goes, our reads end.
         drop((their_read, their_write));
-        let (tx, rx) = mpsc::channel();
+        // Bounded: a page that floods events slows the browser rather than filling memory.
+        let (tx, rx) = mpsc::sync_channel(4096);
         std::thread::spawn(move || {
+            use std::io::BufRead;
             let mut r = std::io::BufReader::new(from_them);
             let mut buf = Vec::new();
             loop {
@@ -248,11 +258,21 @@ impl Browser {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("cannot reach the browser's DevTools port: {e}"))?;
-        stream.set_read_timeout(Some(Duration::from_millis(250))).map_err(|e| e.to_string())?;
-        let url = format!("ws://127.0.0.1:{port}{path}");
-        let (ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| format!("DevTools handshake failed: {e}"))?;
-        Ok((child, Wire::Port(Box::new(ws))))
+        let connect = || -> Result<WebSocket<TcpStream>, String> {
+            let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("cannot reach the browser's DevTools port: {e}"))?;
+            stream.set_read_timeout(Some(Duration::from_millis(250))).map_err(|e| e.to_string())?;
+            let url = format!("ws://127.0.0.1:{port}{path}");
+            Ok(tungstenite::client(url.as_str(), stream).map_err(|e| format!("DevTools handshake failed: {e}"))?.0)
+        };
+        match connect() {
+            Ok(ws) => Ok((child, Wire::Port(Box::new(ws)))),
+            Err(e) => {
+                // Not left running with its port open.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
     }
 
     /// The page targets (tabs), in the browser's order.
@@ -266,6 +286,7 @@ impl Browser {
         let r = self.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
         self.session = r["sessionId"].as_str().ok_or("no DevTools session for the tab")?.to_owned();
         self.target = target.to_owned();
+        self.world = None;
         self.page("Page.enable", json!({}))?;
         let _ = self.call("Target.activateTarget", json!({ "targetId": target }));
         Ok(())
@@ -304,7 +325,10 @@ impl Browser {
             }
             // A dialog stops the page until it is answered: dismiss it, and say so.
             if v["method"] == "Page.javascriptDialogOpening" {
-                self.dialogs.push(format!("{}: {}", v["params"]["type"].as_str().unwrap_or("dialog"), v["params"]["message"].as_str().unwrap_or_default()));
+                if self.dialogs.len() < 20 {
+                    let m: String = v["params"]["message"].as_str().unwrap_or_default().chars().take(300).collect();
+                    self.dialogs.push(format!("{}: {m}", v["params"]["type"].as_str().unwrap_or("dialog")));
+                }
                 let mut answer = json!({ "id": 0, "method": "Page.handleJavaScriptDialog", "params": { "accept": false } });
                 if let Some(s) = v["sessionId"].as_str() {
                     answer["sessionId"] = json!(s);
@@ -314,9 +338,32 @@ impl Browser {
         }
     }
 
-    /// Run `expr` in the current tab; its value (awaited if a promise).
+    /// cpt's world in the current tab's main frame.
+    fn world(&mut self) -> Result<i64, String> {
+        if let Some(w) = self.world {
+            return Ok(w);
+        }
+        let tree = self.page("Page.getFrameTree", json!({}))?;
+        let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or("the tab has no frame")?.to_owned();
+        let r = self.page("Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "cpt", "grantUniveralAccess": false }))?;
+        let w = r["executionContextId"].as_i64().ok_or("no world for cpt in the tab")?;
+        self.world = Some(w);
+        Ok(w)
+    }
+
+    /// Run `expr` in cpt's world of the current tab; its value (awaited if a promise). After
+    /// the page has changed (its world with it), a new world is made once.
     pub fn eval(&mut self, expr: &str) -> Result<Value, String> {
-        let r = self.page("Runtime.evaluate", json!({ "expression": expr, "returnByValue": true, "awaitPromise": true }))?;
+        let mut r = Err(String::new());
+        for _ in 0..2 {
+            let w = self.world()?;
+            r = self.page("Runtime.evaluate", json!({ "expression": expr, "returnByValue": true, "awaitPromise": true, "contextId": w }));
+            match &r {
+                Err(e) if e.contains("context") => self.world = None,
+                _ => break,
+            }
+        }
+        let r = r?;
         if let Some(x) = r.get("exceptionDetails") {
             return Err(format!("the page refused: {}", x["exception"]["description"].as_str().or(x["text"].as_str()).unwrap_or("an error")));
         }

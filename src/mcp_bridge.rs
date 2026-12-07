@@ -400,34 +400,47 @@ const LOCAL_SCHEMES: &[&str] = &[
 /// among other words is not looked at.
 pub fn url_refusal(hosts: &[String], args: &Value) -> Option<String> {
     match args {
-        Value::String(s) => {
-            let t = s.trim();
-            let lower = t.to_ascii_lowercase();
-            if lower.contains("file:/") {
-                return Some("a file URL: this connector reaches only its hosts, never this machine's files".into());
-            }
-            if let Some((scheme, rest)) = lower.split_once(':') {
-                let named = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-                let attached = rest.chars().next().is_some_and(|c| !c.is_whitespace());
-                if named && attached && LOCAL_SCHEMES.contains(&scheme) && lower != "about:blank" {
-                    return Some(format!("a {scheme}: URL: this connector reaches only its hosts"));
-                }
-                if named && ["http", "https", "ws", "wss"].contains(&scheme) && !t.contains(char::is_whitespace) {
-                    let Some(after) = rest.strip_prefix("//") else { return Some(format!("{t:?} is no URL this connector can open")) };
-                    let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
-                    let hostport = authority.rsplit('@').next().unwrap_or_default();
-                    let host = if let Some(v6) = hostport.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { hostport.split(':').next().unwrap_or_default() };
-                    if !crate::egress::allowed(hosts, host) {
-                        return Some(format!("{host} is not among this connector's hosts ({})", hosts.join(", ")));
-                    }
-                }
-            }
-            None
-        }
+        Value::String(s) => string_refusal(hosts, s),
         Value::Array(a) => a.iter().find_map(|x| url_refusal(hosts, x)),
-        Value::Object(m) => m.values().find_map(|x| url_refusal(hosts, x)),
+        Value::Object(m) => m.iter().find_map(|(k, x)| string_refusal(hosts, k).or_else(|| url_refusal(hosts, x))),
         _ => None,
     }
+}
+
+/// One string: read as a browser reads a URL (tabs and line breaks dropped, `\` as `/`),
+/// then every web URL in it, wherever it stands, must be to one of the hosts.
+fn string_refusal(hosts: &[String], s: &str) -> Option<String> {
+    let norm: String = s.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect::<String>().replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    if lower.contains("file:/") {
+        return Some("a file URL: this connector reaches only its hosts, never this machine's files".into());
+    }
+    let t = lower.trim_matches(|c: char| c.is_control() || c == ' ');
+    if let Some((scheme, rest)) = t.split_once(':') {
+        let named = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+        let attached = rest.chars().next().is_some_and(|c| !c.is_whitespace());
+        if named && attached && LOCAL_SCHEMES.contains(&scheme) && t != "about:blank" {
+            return Some(format!("a {scheme}: URL: this connector reaches only its hosts"));
+        }
+    }
+    // A string that is a URL (prose that mentions one is not opened: typing it is not going
+    // there), with a web scheme or none (`//host`, which a browser completes).
+    let after = ["https://", "http://", "wss://", "ws://", "//"].iter().find_map(|p| t.strip_prefix(p));
+    if let Some(after) = after {
+        if !t.contains(char::is_whitespace) {
+            let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
+            let hostport = authority.rsplit('@').next().unwrap_or_default();
+            let host = if let Some(v6) = hostport.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { hostport.split(':').next().unwrap_or_default() };
+            if !crate::egress::allowed(hosts, host) {
+                return Some(format!("{host:?} is not among this connector's hosts ({})", hosts.join(", ")));
+            }
+        }
+    } else if let Some((scheme, _)) = t.split_once("://") {
+        if ["http", "https", "ws", "wss"].contains(&scheme) {
+            return Some(format!("{t:?} is no URL this connector can open"));
+        }
+    }
+    None
 }
 
 /// What the bridge does with a `tools/call`.
@@ -746,7 +759,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit());
     // The child inherits nothing but its own environment: not the bridge's CPT_* variables.
-    for k in ["PATH", "HOME", "USER", "LANG", "TERM", "SYSTEMROOT", "COMSPEC"] {
+    // On Windows programs find themselves and their data through these (Chrome, Edge).
+    for k in ["PATH", "HOME", "USER", "LANG", "TERM", "SYSTEMROOT", "COMSPEC", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP"] {
         if let Ok(v) = std::env::var(k) {
             cmd.env(k, v);
         }

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MAX_OPEN: usize = 4;
@@ -31,7 +31,9 @@ pub const READ_MAX: usize = 100 * 1024;
 struct Out {
     unread: Vec<u8>,
     dropped: usize,
-    /// The reader saw the end (the program closed its side).
+    /// Readers still reading (one on a pseudo-terminal, two on Windows' pipes).
+    reading: usize,
+    /// Every reader saw the end (the program closed its side).
     closed: bool,
 }
 
@@ -55,12 +57,15 @@ impl Pipe {
     }
 
     fn close(&self) {
-        self.out.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        let mut o = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        o.reading = o.reading.saturating_sub(1);
+        o.closed = o.reading == 0;
         self.bell.notify_all();
     }
 }
 
 fn reader(mut r: impl Read + Send + 'static, pipe: Arc<Pipe>) {
+    pipe.out.lock().unwrap_or_else(|e| e.into_inner()).reading += 1;
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 << 10];
         loop {
@@ -78,25 +83,54 @@ struct Term {
     child: Child,
     /// The box (its door and scratch) lives as long as the command.
     prepared: crate::boxed::Prepared,
-    input: Box<dyn Write + Send>,
+    /// What is typed, to the thread that writes it (a program that does not read its input
+    /// would block a write: never the server's).
+    input: mpsc::SyncSender<Vec<u8>>,
     pipe: Arc<Pipe>,
-    readers: usize,
     started: Instant,
     command_sha256: String,
     exit: Option<Option<i32>>,
 }
 
+/// The most typed input waiting to be written: then the program is not reading.
+const INPUT_QUEUE: usize = 16;
+
+fn writer(mut w: impl Write + Send + 'static) -> mpsc::SyncSender<Vec<u8>> {
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
+    std::thread::spawn(move || {
+        for b in rx {
+            if w.write_all(&b).and_then(|_| w.flush()).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+
 impl Term {
-    /// Whether it still runs; its exit once it has ended.
+    /// Whether it still runs; its exit once it has ended. The command is not reaped until
+    /// it is ended (`Prepared::end`): its pid, and so its process group's id, stays its own
+    /// until the group is killed.
     fn poll(&mut self) -> Option<Option<i32>> {
         if self.exit.is_none() {
-            if let Ok(Some(s)) = self.child.try_wait() {
-                self.exit = Some(s.code());
-            }
+            self.exit = exited(&mut self.child);
         }
         self.exit
     }
 }
+
+#[cfg(unix)]
+fn exited(child: &mut Child) -> Option<Option<i32>> {
+    use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+    let s = waitid(WaitId::Pid(Pid::from_child(child)), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).ok().flatten()?;
+    Some(s.exit_status())
+}
+
+#[cfg(not(unix))]
+fn exited(child: &mut Child) -> Option<Option<i32>> {
+    child.try_wait().ok().flatten().map(|s| s.code())
+}
+
 
 /// Who a terminal belongs to, for the records.
 pub struct Owner<'a> {
@@ -204,8 +238,8 @@ impl Terminals {
         let sha = crate::audit::sha256_hex(command.as_bytes());
         note(owner, "started", &id, &sha, None).map_err(|e| format!("audit log unavailable, so the terminal does not start: {e}"))?;
         let pipe = Arc::new(Pipe::default());
-        let (child, input, readers) = attach(&mut prepared, &pipe)?;
-        let t = Term { child, prepared, input, pipe, readers, started: Instant::now(), command_sha256: sha, exit: None };
+        let (child, input) = attach(&mut prepared, &pipe)?;
+        let t = Term { child, prepared, input: writer(input), pipe, started: Instant::now(), command_sha256: sha, exit: None };
         self.open.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), t);
         Ok(id)
     }
@@ -237,7 +271,10 @@ impl Terminals {
             if t.poll().is_some() {
                 return Err(format!("terminal {id} has ended"));
             }
-            t.input.write_all(text.as_bytes()).and_then(|_| t.input.flush()).map_err(|e| format!("terminal {id}: {e}"))
+            t.input.try_send(text.as_bytes().to_vec()).map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => format!("terminal {id} is not reading what is typed: wait for it, or stop it"),
+                mpsc::TrySendError::Disconnected(_) => format!("terminal {id} no longer takes input"),
+            })
         })
     }
 
@@ -250,7 +287,8 @@ impl Terminals {
             let mut o = pipe.out.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 let seen = match until {
-                    Some(u) => clean(&o.unread).contains(u),
+                    // The tail only: a prompt is what came last.
+                    Some(u) => clean(&o.unread[o.unread.len().saturating_sub(64 << 10)..]).contains(u),
                     None => !o.unread.is_empty(),
                 };
                 let now = Instant::now();
@@ -269,7 +307,7 @@ impl Terminals {
             (b, std::mem::take(&mut o.dropped), o.closed && o.unread.is_empty())
         };
         let exit = self.with(owner, id, |t| {
-            if closed && t.readers > 0 {
+            if closed {
                 // The output has ended: give the program a moment to be reaped.
                 for _ in 0..20 {
                     if t.poll().is_some() {
@@ -314,9 +352,12 @@ impl Terminals {
     }
 }
 
-/// Start the boxed command on a pseudo-terminal: its input, and one reader.
+type Attached = (Child, Box<dyn Write + Send>);
+
+/// Start the boxed command on a pseudo-terminal (it becomes its controlling terminal, see
+/// `boxed::sessioned`): its input, and one reader.
 #[cfg(unix)]
-fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<(Child, Box<dyn Write + Send>, usize), String> {
+fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<Attached, String> {
     use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).map_err(|e| format!("no pseudo-terminal: {e}"))?;
     // Not for the program, nor for anything else started meanwhile (macOS has no flag for it).
@@ -334,17 +375,17 @@ fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<(Ch
     drop(side);
     let master = std::fs::File::from(master);
     reader(master.try_clone().map_err(|e| e.to_string())?, pipe.clone());
-    Ok((child, Box::new(master), 1))
+    Ok((child, Box::new(master)))
 }
 
 /// Windows: pipes (stdout and stderr into the one output).
 #[cfg(not(unix))]
-fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<(Child, Box<dyn Write + Send>, usize), String> {
+fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<Attached, String> {
     let mut child = prepared.spawn(Stdio::piped(), Stdio::piped(), Stdio::piped())?;
     let input = child.stdin.take().ok_or("no input")?;
     reader(child.stdout.take().ok_or("no output")?, pipe.clone());
     reader(child.stderr.take().ok_or("no output")?, pipe.clone());
-    Ok((child, Box::new(input), 2))
+    Ok((child, Box::new(input)))
 }
 
 #[cfg(test)]

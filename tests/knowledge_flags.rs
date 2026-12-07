@@ -2,7 +2,7 @@
 //! the flag in the compartment's inbox (sessions do not write there), with the session's
 //! tags, and the compartment's drop source opens its curator's work.
 use cpt::*;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
@@ -182,4 +182,17 @@ fn filters_look_at_knowledge_before_it_becomes_common() {
     assert!(e.contains("only a person"), "a flag on any file of a skill stops a rule: {e}");
     knowledge::promote(&t.root, &state, &config, &b(), "skills/odd", None, "person:me").expect("a person may, having looked");
     assert!(t.root.join("common/knowledge/skills/odd/notes.md").is_file());
+}
+
+#[test]
+fn a_flag_on_a_skill_closes_when_a_file_inside_it_changes() {
+    let t = tree(TAKES_FLAGS);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    knowledge::flag(&t.root, &b(), "run-1", "skills/fix-ci", "stale", "the job moved", None, None, now).unwrap();
+    let item = |v: &Value| v["items"].as_array().unwrap().iter().find(|i| i["item"] == "skills/fix-ci" && i["compartment"] == "company-b").cloned().unwrap();
+    assert_eq!(item(&knowledge::health(&t.root, &[b()]).unwrap())["state"], "reported_problem");
+    // An edit of its SKILL.md, later than the flag (the folder's own time does not move).
+    let f = fs::OpenOptions::new().write(true).open(t.root.join("b/knowledge/skills/fix-ci/SKILL.md")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120)).unwrap();
+    assert_ne!(item(&knowledge::health(&t.root, &[b()]).unwrap())["state"], "reported_problem");
 }
