@@ -107,7 +107,7 @@ impl std::fmt::Display for Agent {
 pub enum Kind {
     /// An LLM contract: the agent that runs it, its environment, and its settings (Claude
     /// Code's settings, or Codex's `config.toml` keys).
-    Llm { agent: Agent, env: BTreeMap<String, String>, settings: Map<String, Value>, wasm: Option<WasmRef>, choice: Choice },
+    Llm { agent: Agent, env: BTreeMap<String, String>, settings: Map<String, Value>, wasm: Option<WasmRef>, choice: Choice, contract: Contract },
     /// An MCP server definition, as in Claude Code's `mcpServers`.
     Connector(Map<String, Value>),
     /// A perception engine (see [`crate::perceive`]).
@@ -128,6 +128,11 @@ pub struct Connections {
     /// (`send`). From a connector's `reads`, and from `[reads]` for the built-in sign-ins'
     /// connectors (`"claude-ai:Gmail" = ["search_*", "read_*"]`).
     pub reads: BTreeMap<String, Vec<String>>,
+    /// The tools of each connector that may change something outside, and how much
+    /// (`effects = { "create_*" = "reversible", "merge_pull_request" = "irreversible" }`):
+    /// a session's call of one passes cpt's decision on writes (see [`crate::act`]). A tool
+    /// in neither `reads` nor `effects` is refused.
+    pub effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>>,
 }
 
 /// Whether the tool `tool` (its own name) is among `patterns`.
@@ -145,6 +150,54 @@ pub fn reads_tool(patterns: &[String], tool: &str) -> bool {
 pub struct WasmRef {
     pub path: String,
     pub sha256: String,
+}
+
+/// How long the service behind an LLM contract may keep what it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Retention {
+    /// Nothing is kept once the answer is back (a zero-retention contract, a server of
+    /// this machine or the company's own account with retention off).
+    None,
+    /// Kept for the session (or a short window the provider documents).
+    Session,
+    /// Kept past the session: a memory, a history the service holds (AgentCore Memory,
+    /// say, which can keep summaries for years). Data with a keeping period of its own
+    /// does not belong here.
+    Persistent,
+}
+
+impl std::fmt::Display for Retention {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Retention::None => "none",
+            Retention::Session => "session",
+            Retention::Persistent => "persistent",
+        })
+    }
+}
+
+/// What the service behind an LLM contract does with what it is sent, beyond answering.
+/// Unset means unspecified, not safe: a gate policy that cares asks for a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contract {
+    /// How long the service may keep what it is sent (`retention` in connections.toml).
+    pub retention: Option<Retention>,
+    /// The service may route a request to another model of the family it deems fit
+    /// (Bedrock's smart routing): which model answers is then the service's choice, and a
+    /// contract cannot pin the models a request may use.
+    pub routing: bool,
+}
+
+impl Contract {
+    pub fn check(&self, name: &str, choice: &Choice) -> Result<(), String> {
+        if self.routing && !choice.models.is_empty() {
+            return Err(format!(
+                "'{name}': with routing the service chooses the model inside the family, so models cannot pin the ones this contract may use;                  turn routing off or drop models"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The models of an LLM contract: its default model and effort, and the models it may use
@@ -178,6 +231,10 @@ struct LlmDef {
     models: Vec<String>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    retention: Option<Retention>,
+    #[serde(default)]
+    routing: bool,
     #[serde(default)]
     adapter: Option<String>,
     #[serde(default)]
@@ -223,6 +280,7 @@ impl Connections {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut defs = BTreeMap::new();
         let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
         let mut table = table;
         if let Some(r) = table.remove("reads") {
             let toml::Value::Table(r) = r else { return Err("reads is a table of tool patterns per connection".into()) };
@@ -273,12 +331,22 @@ impl Connections {
                     };
                     let choice = Choice { model: d.model, models: d.models, effort: d.effort };
                     choice.pick(None, None).map_err(|e| format!("'{name}': its default {e}"))?;
-                    Kind::Llm { agent, env: d.env, settings, wasm, choice }
+                    let contract = Contract { retention: d.retention, routing: d.routing };
+                    contract.check(&name, &choice)?;
+                    Kind::Llm { agent, env: d.env, settings, wasm, choice, contract }
                 }
                 "connector" => {
                     if let Some(r) = t.remove("reads") {
                         let list: Vec<String> = r.try_into().map_err(|_| format!("'{name}': reads is a list of tool names or patterns"))?;
                         reads.insert(name.clone(), list);
+                    }
+                    if let Some(e) = t.remove("effects") {
+                        let table: BTreeMap<String, crate::act::Effect> =
+                            e.try_into().map_err(|_| format!("'{name}': effects is a table of tool names (or patterns) and \"reversible\" or \"irreversible\""))?;
+                        if let Some(bad) = table.keys().find(|k| k.is_empty() || k.contains(':')) {
+                            return Err(format!("'{name}': effects names {bad:?}: a tool name, or a pattern with * at its start or end"));
+                        }
+                        effects.insert(name.clone(), table);
                     }
                     if !t.contains_key("command") && !t.contains_key("url") {
                         return Err(format!("connector '{name}' needs a command or a url"));
@@ -298,17 +366,17 @@ impl Connections {
             };
             defs.insert(name, k);
         }
-        Ok(Self { defs, reads })
+        Ok(Self { defs, reads, effects })
     }
 
     /// What `name` is, or `None` if nobody defines it.
     pub fn kind(&self, name: &str) -> Option<Kind> {
         match name {
-            CLAUDE => Some(Kind::Llm { agent: Agent::Claude, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
-            CODEX => Some(Kind::Llm { agent: Agent::Codex, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
-            DEVIN => Some(Kind::Llm { agent: Agent::Devin, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
-            GROK => Some(Kind::Llm { agent: Agent::Grok, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
-            AGY => Some(Kind::Llm { agent: Agent::Agy, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default() }),
+            CLAUDE => Some(Kind::Llm { agent: Agent::Claude, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
+            CODEX => Some(Kind::Llm { agent: Agent::Codex, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
+            DEVIN => Some(Kind::Llm { agent: Agent::Devin, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
+            GROK => Some(Kind::Llm { agent: Agent::Grok, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
+            AGY => Some(Kind::Llm { agent: Agent::Agy, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
             CLAUDE_AI => Some(Kind::ClaudeAi),
             CHATGPT => Some(Kind::ChatGpt),
             // One app of the ChatGPT sign-in (`chatgpt:gmail`).
@@ -410,10 +478,15 @@ pub fn with_secrets(def: &Map<String, Value>, secrets: &Path) -> Value {
     v
 }
 
-/// A connector's definition for a session of `me`: `{secrets}` filled in, and when its
-/// environment names `{secret:<name>}`, started through `cpt __with-secrets <me> --`, which
-/// puts the values (from the OS's store) in its environment: they never reach a file the
-/// agent could read. `{secret:` anywhere else is refused.
+/// A connector's definition for a session of `me`: `{secrets}` filled in, and the whole
+/// connector put behind cpt's bridge (`cpt __mcp-bridge <me>`), whatever it is. The bridge
+/// fills the `{secret:<name>}` values in its own memory (a remote one's URL and headers, a
+/// command one's environment), so they never reach a file the agent could read, and it
+/// checks every `tools/call` against the launch's gate policies before the connector sees
+/// it: enforcement on the data path, where a refused call never happens. `{secret:` in a
+/// command connector anywhere but its env is refused. `run` and `root` name the launch,
+/// for the bridge's policies and records.
+#[allow(clippy::too_many_arguments)]
 pub fn for_session(
     name: &str,
     def: &Map<String, Value>,
@@ -421,6 +494,8 @@ pub fn for_session(
     me: &CompartmentId,
     cpt_exe: &Path,
     pass_env: &[(String, String)],
+    run: &str,
+    root: &Path,
 ) -> Result<Value, String> {
     let mut v = with_secrets(def, secrets);
     // A remote connector without a type is streamable HTTP (as `cpt connectors` writes it);
@@ -428,9 +503,18 @@ pub fn for_session(
     if let Some(m) = v.as_object_mut().filter(|m| m.contains_key("url") && !m.contains_key("type") && !m.contains_key("command")) {
         m.insert("type".into(), Value::from("http"));
     }
-    if let Some(bridged) = bridge(name, &v, me, cpt_exe, pass_env)? {
-        return Ok(bridged);
+    let mut launch_env = Map::new();
+    launch_env.insert("CPT_SESSION".into(), json!(me.as_str()));
+    launch_env.insert("CPT_MCP_NAME".into(), json!(name));
+    launch_env.insert("CPT_RUN".into(), json!(run));
+    launch_env.insert("CPT_ROOT".into(), json!(root.to_string_lossy()));
+    for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
+        launch_env.insert(k.clone(), json!(val));
     }
+    if v.as_object().is_some_and(|m| m.contains_key("url")) {
+        return bridge(name, &v, me, cpt_exe, launch_env);
+    }
+    // A command connector: the bridge starts it as its child.
     let in_env = v.get("env").and_then(Value::as_object).is_some_and(|e| e.values().any(|x| x.as_str().is_some_and(|s| s.contains("{secret:"))));
     let mut elsewhere = v.clone();
     if let Some(m) = elsewhere.as_object_mut() {
@@ -439,23 +523,25 @@ pub fn for_session(
     if elsewhere.to_string().contains("{secret:") {
         return Err(format!("connector '{name}': {{secret:<name>}} goes in its env, where cpt fills it in when the connector starts"));
     }
-    if !in_env {
-        return Ok(v);
-    }
-    let m = v.as_object_mut().ok_or("a connector is a table")?;
-    let command = m.get("command").and_then(Value::as_str).ok_or_else(|| format!("connector '{name}': {{secret:<name>}} needs a command to start"))?.to_owned();
-    let mut args = vec![Value::from("__with-secrets"), Value::from(me.as_str()), Value::from("--"), Value::from(command)];
-    args.extend(m.get("args").and_then(Value::as_array).cloned().unwrap_or_default());
-    m.insert("command".into(), Value::from(cpt_exe.to_string_lossy().into_owned()));
-    m.insert("args".into(), Value::Array(args));
-    if let Some(Value::Object(env)) = m.get_mut("env") {
-        env.insert("CPT_SESSION".into(), Value::from(me.as_str()));
-        // Where cpt finds the store (Claude Code starts a server with a bare environment).
-        for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
-            env.insert(k.clone(), Value::from(val.as_str()));
+    let _ = in_env;
+    let m = v.as_object().cloned().ok_or("a connector is a table")?;
+    let command = m.get("command").and_then(Value::as_str).ok_or_else(|| format!("connector '{name}': needs a command or a url"))?.to_owned();
+    let args: Vec<String> = m.get("args").and_then(Value::as_array).cloned().unwrap_or_default().iter().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+    let connector_env = m.get("env").and_then(Value::as_object).cloned().unwrap_or_default();
+    for val in connector_env.values() {
+        if !val.is_string() {
+            return Err(format!("connector '{name}': each env value is text"));
         }
     }
-    Ok(v)
+    let mut env = launch_env;
+    env.insert("CPT_MCP_COMMAND".into(), json!(command));
+    env.insert("CPT_MCP_ARGS".into(), json!(serde_json::to_string(&args).map_err(|e| e.to_string())?));
+    env.insert("CPT_MCP_ENV".into(), json!(Value::Object(connector_env).to_string()));
+    Ok(json!({
+        "command": cpt_exe.to_string_lossy(),
+        "args": ["__mcp-bridge", me.as_str()],
+        "env": Value::Object(env),
+    }))
 }
 
 /// The `{secret:<name>}` names a connector uses: in its env, and for a remote one in its
@@ -471,17 +557,15 @@ pub fn secret_names(def: &Map<String, Value>) -> Vec<String> {
 }
 
 /// The environment cpt passes on so that it finds the store where the session's cpt does.
-const STORE_ENV: [&str; 3] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"];
+const STORE_ENV: [&str; 4] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS", "CPT_STATE_DIR"];
 
-/// A remote connector (`url`) whose URL or headers use a secret, as a stdio server:
-/// `cpt __mcp-bridge <company>`, which fills them in its own memory. `None`: not one.
-fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, pass_env: &[(String, String)]) -> Result<Option<Value>, String> {
-    let Some(m) = v.as_object() else { return Ok(None) };
-    let Some(url) = m.get("url").and_then(Value::as_str) else { return Ok(None) };
+/// A remote connector (`url`) as a stdio server behind the bridge: `cpt __mcp-bridge
+/// <company>` fills the secrets of its URL and headers in its own memory and decides every
+/// call on the data path.
+fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, mut env: Map<String, Value>) -> Result<Value, String> {
+    let Some(m) = v.as_object() else { return Err(format!("connector '{name}' is not a table")) };
+    let Some(url) = m.get("url").and_then(Value::as_str) else { return Err(format!("connector '{name}' has no url")) };
     let headers = m.get("headers").cloned().unwrap_or_else(|| json!({}));
-    if !url.contains("{secret:") && !headers.to_string().contains("{secret:") {
-        return Ok(None);
-    }
     let Value::Object(h) = &headers else { return Err(format!("connector '{name}': headers is a table of names and values")) };
     if h.values().any(|x| !x.is_string()) {
         return Err(format!("connector '{name}': each header is text"));
@@ -495,19 +579,14 @@ fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, pass_env: &
     }
     let kind = m.get("type").and_then(Value::as_str).unwrap_or("http");
     crate::mcp_bridge::Transport::parse(kind).map_err(|e| format!("connector '{name}': {e}"))?;
-    let mut env = Map::new();
-    env.insert("CPT_SESSION".into(), json!(me.as_str()));
     env.insert("CPT_MCP_URL".into(), json!(url));
     env.insert("CPT_MCP_TYPE".into(), json!(kind));
     env.insert("CPT_MCP_HEADERS".into(), json!(headers.to_string()));
-    for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
-        env.insert(k.clone(), json!(val));
-    }
-    Ok(Some(json!({
+    Ok(json!({
         "command": cpt_exe.to_string_lossy(),
         "args": ["__mcp-bridge", me.as_str()],
-        "env": env,
-    })))
+        "env": Value::Object(env),
+    }))
 }
 
 fn fill(v: &mut Value, secrets: &str) {

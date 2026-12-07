@@ -259,6 +259,13 @@ fn hand_one(place: &Place, c: &Company, state: &Path, policy: &crate::autonomy::
         if w.handoffs >= f.rounds {
             return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds)", w.handoffs));
         }
+        // What the agent would read first: an item a filter holds goes to no agent.
+        if let (Some(item), Some(config)) = (f.item.as_ref().filter(|i| c.dir.join(i).is_file()), crate::secrets::config_dir_from_env()) {
+            let o = crate::filter::item(&place.root, &config, state, &c.id, &c.dir, item)?;
+            if let Some(why) = crate::filter::person_only(Some(&o)) {
+                return Err(format!("{id} is not handed on: its item {item}: {why}"));
+            }
+        }
     }
     // The label may have lost the role since the work was opened.
     if let Err(e) = c.label.role(role) {

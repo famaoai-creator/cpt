@@ -264,6 +264,7 @@ fn recipe_adoption_measures_only_new_work_after_the_audit_checkpoint() {
         rounds: 1,
         review: None,
         orchestrate: None,
+        item: None,
     };
     let register = |name: &str| {
         work::open_from(

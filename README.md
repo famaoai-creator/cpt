@@ -79,6 +79,18 @@ status = "active"      # active | closing | closed。cpt new / cpt close が書�
 - `.label.toml`、`.cpt-root.toml`、`.cpt-agreements.toml` は、セッションからは書き換えられません（大文字と小文字の違う名前も同じ扱いです）。
 - セッションの所属は `--as`、`$CPT_SESSION`、カレントディレクトリの所属の順で決まります。どれにも当たらなければ「所属なし」となり、読めるのは common と管理対象外だけです。
 
+## 毎日の流れ
+
+`cpt` とだけ打つと、毎日使うコマンドの短い一覧が出ます。すべては `cpt help`、1つのコマンドは `cpt help <コマンド>`（例：`cpt help act`）です。
+
+```sh
+cpt queue                      # 人を待つものすべて（受理、送信、書き込み、フィルタが止めたもの、質問）
+cpt queue answer q12 deliver   # 1つ答える
+cpt autonomy digest            # 規則が代わりに決めたこと、影で決めたであろうこと
+cpt matter list                # 案件と、それぞれが何を待っているか（waits_for）
+cpt act list                   # 書き込み。待っているものには、なぜ待つか（waits）と次の一手（next）
+```
+
 ## コマンド
 
 ```sh
@@ -815,9 +827,14 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 - **読めるもの**：入力ファイル、エンジンのツールの管理フォルダ、動かすプログラムのインストール先（python の本体を含む）、運用者が `options` に書いたファイル（モデルなど）。
 - **書けるもの**：この仕事の作業フォルダだけです。出力（`speak` の音声など）もいったん作業フォルダに書かせ、終わってから cpt が指定の場所にコピーします。
 - **ネットワーク**：使えません。データをサービスに送るエンジン（運用者が足すもの）だけ、`network = true` と書けば開きます。ラベルの `allow` に名前が要るのは今までどおりです。
+  - **通信先を絞る（`hosts`）**：`network = true` の代わりに `hosts = ["api.example.com"]` と書くと、囲いのネットワークは閉じたままです。開くのは cpt の出口（egress proxy）1つだけで、出口は書いたホスト（とそのサブドメイン）にしか通しません。
+  - **記録**：通したものも断ったものも、1件ずつ監査ログに `"access": "egress"` の行として残ります（`run` は `engine:<名前>:<時刻>`）。
+  - **書き方**：`hosts` にはホスト名だけを書きます（URL、ポート、`*` は書けません）。`network = true` と同時には書けません。
+  - **使える場所**：管理されたツリーの中のファイルにだけ使えます（記録の置き場所が要るため）。
+  - **対応する OS**：今は macOS の囲い（sandbox-exec）だけです。Linux（bwrap）と container では、囲いの中のループバックがこの機械のものではないため、理由を出して断ります。
 - **環境変数**：cpt の環境は渡しません（資格情報、`DYLD_*`、`CPT_*` は渡らない）。渡すのは、ロケール、タイムゾーン、PATH だけです。`HOME`、`TMPDIR`、`XDG_*`（Mac では `CFFIXED_USER_HOME` も。Foundation は HOME ではなく利用者データベースからホームを引くため）は作業フォルダの中に向けます。ツールがキャッシュやモデルを書いても、仕事と一緒に消えます。ある会社の仕事が残したものを、別の会社の仕事が読むことはありません。ドライバがこれらの変数を設定することはできません。
 - **Apple Vision の OCR**：cpt 自身の Swift コードです。初回に一度だけ `swiftc` でコンパイルして cpt の状態フォルダ（`helpers/`、ソースのハッシュ付き）に置き、囲いの中ではその実行ファイルだけを動かします。毎回 `swift` で解釈させると、ホームのモジュールキャッシュが要るためです。速くもなりました（約 0.15 秒）。
-- **記録**：監査ログの `engine` の行に、`box`（`native`。cpt の中で処理するものは `in cpt`）と `network` が入ります。
+- **記録**：監査ログの `engine` の行に、`box`（`native`。cpt の中で処理するものは `in cpt`）と `network`、`hosts` が入ります。
 - **囲いの種類**：ツールはこのマシン用のプログラムなので、OS 自身の囲い（Mac は sandbox-exec、Linux は bwrap）を使います。`box.toml` で container を選んでも、エンジンには使いません（中が Linux なので、Mac のプログラムは動かないため）。囲いはプロセスごとに一度だけ試験し、通らなければエンジンは動きません。Windows と、bwrap の無い Linux では、組み込みのテキスト処理以外のエンジンは動きません。
 - **この Mac で確かめたこと**：textutil、pdftotext、Apple Vision、whisper.cpp（ホームにあるモデルを読み取り専用で開けて）、`say` が、どれも囲いの中で動きました。試験では、ツールに次のことをさせて、どれもできないことを確かめています：他社のファイルを読む、自社のフォルダに書く、ホームや状態フォルダの一覧を見る、ネットワークにつなぐ、cpt の環境変数を見る、前の仕事のキャッシュを見る。
 
@@ -1362,7 +1379,8 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 ### 問う
 
 - `cpt queue` が人を待つものの1本の列です。
-  - 届いた仕事の受理（accept / rework / reject）、封筒の送信（send / withdraw）、振り分け提案（会社名 / keep）、セッションの質問（`ask_person`）、お知らせ。
+  - 届いた仕事の受理（accept / rework / reject）、封筒の送信（send / withdraw）、**待っている書き込み（deliver / withdraw）**、**フィルタが止めた中身（pass / keep。端末だけ）**、振り分け提案（会社名 / keep）、セッションの質問（`ask_person`）、お知らせ。
+  - フィルタが止めた書き込みや封筒は、まずフィルタの問いとして並びます。pass で通すと、ふつうの書き込み・封筒として並び直します。keep は止めたままにし、二度とは尋ねません。
   - 判断は、それぞれの置き場所（仕事、封筒、提案）から読み、二重には持ちません。`cpt work review` など別の入口で決まれば、問いは閉じます。
 - **会社の問いは、その会社のチャンネルにしか置きません。** 会社 A の Slack に会社 B の承認依頼が届くことはありません。
   - 2つの会社のラベルが同じ場所を `questions` や `listen` に書いていたら、cpt はどちらのためにもそこで問わず、読みません（`cpt channel check` に出ます）。
@@ -1430,6 +1448,343 @@ threads = "14d"    # 会話したスレッドを読むのをやめるまでの�
 - 期限は1日以上です。取り込んでいないファイルは消しません。
 - 消すたびに監査ログに残します（何を、そのハッシュ、`by = "label:<会社> [keep]"`）。監査ログ自体の保管は、ツリー全体の `prune` 規則のままです。
 - 毎回の `cpt channel poll`（`intake poll` / `watch`、`autonomy tick`）で行います。
+
+## 案件と工程：宣言した道を、記録された原因で進む（`cpt process`、`cpt matter`）
+
+issue を受けてから、作業、CI、マージまで進めるような、何段にもわたる仕事を扱います。
+
+- **工程（process）**：道の形の宣言です。状態、状態の間の辺、それぞれの辺が待つ原因を書きます。
+- **案件（matter）**：その道を1件ずつ進むものです。
+
+cpt は道を選びません。宣言された原因が記録されたときに、**cpt 自身が**辺を進めます。外の仕組み（エンジン、CI の様子を読むプログラム）は原因を作る側で、案件を動かすことはできません。
+
+```toml
+# <config>/processes/fix-issue.toml
+schema  = "cpt.process/1"
+name    = "fix-issue"
+version = 1
+start   = "implement"
+final   = ["done", "dropped"]
+open_on = { inbox = "issues" }       # この受信箱の1件ごとに案件を1つ開く
+
+[state.implement]
+work = "fix"                         # この状態に入るたびに、ラベルのレシピ fix の作業を開く
+max_visits = 3                       # 4回目に入ろうとしたら、案件を止めて人に回す
+
+[state.wait_ci]
+timeout = "6h"                       # これより長くいたら止める
+
+[fact."gh.checks"]
+from = "source:gh"                   # この事実を記録できるのは、源 gh だけ
+
+[fact.duplicate]
+from = "any"                         # 誰でも記録できる（主張）。案件を終わらせることにしか使えない
+
+[[edge]]
+from = "implement"
+to = "wait_ci"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "wait_ci"
+to = "done"
+cause = { fact = "gh.checks", is = { status = "success" } }
+binds = { pr = "pr" }                # 事実の値を案件に残す（{matter.pr}）
+
+[[edge]]
+from = "wait_ci"
+to = "implement"
+cause = { fact = "gh.checks", is = { status = "failure" } }
+note = "CI が落ちた。PR の check を読んで直す"   # 次の作業の目的の {why} に入る（宣言を書いた人の言葉）
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }            # 人が端末で動かす辺
+
+[[require]]
+state = "done"
+after = ["wait_ci"]                  # done へのどの道も wait_ci を通る（check で確かめる）
+```
+
+```toml
+# company-b/.label.toml（使うのは会社のラベルが決める）
+[recipe.fix]                         # on を書かないレシピは、案件からだけ作業を開く
+goal = "{path} の issue を直す。{why}"
+artifact = ["work/fix/{sid}.md"]
+run = "coder"
+
+[process.fix-issue]
+file = "fix-issue.toml"
+sha256 = "…"                         # cpt process check が出す値。ファイルが変わったら案件は進まない
+```
+
+### 原因として認めるもの
+
+原因は cpt 自身の記録だけで、1回しか使えず、案件が今の状態に入った後に記録されたものに限ります。
+
+| 原因 | 何か |
+|---|---|
+| `work` | 案件がこの状態で開いた作業が、受理（accepted）または却下（rejected）された。受理は人か、autonomy の規則が決める |
+| `fact` | 事実。誰が記録できるかは宣言の `from` が決める（下の表） |
+| `person` | 端末の人が `cpt matter move` で動かした（人のための辺だけ） |
+| `act` | 案件がこの状態で頼んだ書き込み（`"github:create_pull_request"`）が、接続先から成功で返った。`is` で答えの値を見て、`binds` で残せる（下の「書き込み」） |
+| `decision` | 決定の台帳（`cpt decisions`）の `<case>/<issue>` に、この状態に入った後で決定が記録され、今も有効である（取り下げ、差し替え、再開されたものは数えない）。issue には `{matter.<名前>}` を書ける |
+
+| `from` | 記録するもの | 度合い |
+|---|---|---|
+| `source:<id>` | cpt が `<config>/sources.toml` の源を、箱の中で実行して得たもの。`hosts` があれば出口（egress door）を通して読む | `observed`（hosts あり）、`computed`（ネットワークなし） |
+| `person` | 端末の人（`cpt fact record`） | `person` |
+| `any` | セッションの外のプログラムか人 | `asserted`。終わりの状態へ向かう辺にしか使えない |
+
+LLM の発言、エンジン自身の主張、セッションは原因になりません。セッションからは `cpt matter` も `cpt fact` も断ります。
+
+### 検査（`cpt process check`）
+
+宣言を使う前に、形を確かめます。
+
+- **選択が残らない**：1つの状態から出る辺の原因が重ならないこと。重なると cpt が道を選ぶことになるので断ります。
+- **届く**：すべての状態が start から届き、どの状態からも終わりに届くこと。
+- **ループに上限がある**：どのループも `max_visits` のある状態を通ること。
+- **要求が守られる**：`[[require]]` のとおり、指定した状態を通らずに目的の状態へ行けないこと。
+- **主張で動かさない**：`any` の事実は終わりの状態にしか向かわないこと。
+
+### 源（`<config>/sources.toml`）
+
+```toml
+[source.gh]
+command = ["/opt/cpt/gh-checks"]     # 絶対パス
+sha256  = "…"                        # 一致する間だけ実行する
+hosts   = ["api.github.com"]         # 出口が通す先。書かなければネットワークなし
+secret  = "gh-token"                 # 会社の秘密。CPT_SOURCE_TOKEN として渡す
+every   = "5m"                       # 1つの案件に聞く間隔
+events  = "ci"                       # 任意：会社の取り込み元 ci に届く出来事（webhook を受けた物が置く）を読む
+```
+
+- **届く出来事（events）**：`events` に会社の取り込み元の名前を書くと、その項目のファイルを箱の中で読めるようにして要求の `events` に並べ、新しい出来事が来たら `every` を待たずにすぐ聞きます。出来事だけから作った事実の度合いは `received` です（`hosts` があれば `observed`）。
+
+- **要求**：源には要求のファイル（`cpt.fact/1`）を引数で渡します。中身は案件、状態、値、欲しい事実の名前、項目の置き場所です。項目のファイルだけは、箱の中で読めるように開けます。
+- **答え**：源は標準出力に `{"facts":[{"name":"gh.checks","value":{"status":"success","pr":"12"}}]}` を返します。
+- **答えの検査**：頼んでいない事実、入れ子の値、長い文は断ります。値は32個まで、文は1行256文字までです。
+- **囲い**：ツリー、cpt の設定と状態、ホームは見えません。今は macOS の囲いで動きます。
+
+### 入ったときにすること、止めること
+
+- **作業を開く**：状態に `work` があれば、そのレシピの作業を開きます。レシピに `run` があれば、ふつうの作業と同じようにエージェントに渡します（`daily`、`rounds`、予算、hold が効きます）。
+- **目的に入れるもの**：作業の目的には `{matter}`（案件の id）、`{why}`（辺の note）、`{matter.<名前>}`（残した値）を入れられます。入ってきたものの本文は入りません。
+- **自動で止める**：`max_visits` を超えて入ろうとしたとき、`timeout` を過ぎたとき、残す値が識別子の形でないときは、`matter:<会社>/<id>` を hold して人に回します。解除は人の `cpt unhold` です。
+- **hold の範囲**：`process:<会社>/<名前>` で工程ごと、`company:<会社>` で会社ごと止められます。
+- **同時に1つ**：`exclusive = "<鍵>"` を書いた状態には、同じ鍵の案件が同時に1つしか入りません。ほかは待ちます。
+- **終わらせる**：`cpt matter abandon` は、セッションの外なら誰でもできます（狭める方向なので）。
+
+### コマンド
+
+```sh
+cpt process check <file> [--company <c>]   # 形の検査と sha256
+cpt process list                           # どの会社がどの宣言を使い、今それが通るか
+cpt matter list | show <c>/<id>            # 状態、道筋、事実、作業、値、hold
+cpt matter tick                            # 開く、源に聞く、辺を進める（cpt autonomy tick も毎回行う）
+cpt matter move <c>/<id> --to <state>      # 人だけ：人のための辺
+cpt matter abandon <c>/<id> --reason …
+cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
+```
+
+- **記録**：監査ログに `"access": "matter"` の行（open、move、work、fact、abandon）として残り、会社ごとに索引で畳みます。
+- **move の行**：cpt が進めた move には、原因の参照、宣言の sha256、`by = "cpt"` が入ります。
+- **源の実行**：源を実行した記録は `"access": "matter-source"` の行に残ります。
+
+### 宣言を変える前に：再生と影
+
+```sh
+cpt process replay <file> --company <c>    # 候補の宣言が、記録された各 move をどこへ送ったか（何もしない）
+```
+
+- **再生**：案件の記録された道を1歩ずつたどり、記録された原因で候補のどの辺が通るかを答えます。違う先へ送る歩、どこへも送らない歩（そこで待つ）、候補にない状態にいる案件を示します。すべて同じなら終了コード0です。
+- **影**：ラベルの `[process.<名前>]` に `shadow = { file = "…", sha256 = "…" }` を書くと、tick のたびに候補を再生し、違いを1件1回だけ `"access": "process-shadow"` の行に残します。案件を動かすのは使っている宣言だけです。十分に一致したら、人が候補を `file`/`sha256` に置き換えます。
+
+### 書き込み：判断を一か所で、すぐか後か（`cpt act`）
+
+セッションが接続先の道具を呼ぶとき、読むだけでないものは**すべて cpt の bridge の1つの判断**を通ります。
+
+```toml
+# <config>/connections.toml
+[github]
+kind = "connector"
+url = "https://api.githubcopilot.com/mcp/"
+reads = ["get_*", "list_*", "search_*"]
+effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "merge_pull_request" = "irreversible" }
+```
+
+- **宣言のない道具は断る**：`reads` にも `effects` にもない道具は、bridge が接続先に渡さずに断ります。
+- **すぐ（inline）**：本人の方針の live な規則（`decision = "act"`）が鍵なしでその場で決め、セッションに他社の情報が入っていなければ、bridge がそのまま接続先へ渡し、答えは同じターンでエージェントに返ります。
+- **後で（deferred）**：それ以外（規則がない、影、鍵がある、他社の情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<会社>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt autonomy tick`、鍵があれば鍵の OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。
+- **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
+- **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
+- **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
+- **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
+- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。
+- **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <会社> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
+- **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかの判断は、これまでどおり `send` の規則です。
+- **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
+- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn）に、引数と答えの sha256 を残します。引数そのものは会社自身の `out/` の封筒にあります。
+
+```sh
+cpt act list [--company <c>] | show <c>/<id>
+cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]   # セッションの外のプログラム
+cpt act deliver <c>/<id>         # 人、または live な規則
+cpt act withdraw <c>/<id>        # セッションの外なら誰でも（狭める方向なので）
+```
+
+```toml
+# 工程の例：PR を作り、CI を待ち、マージする
+[state.open_pr]
+work = "fix"
+actions = ["github:create_pull_request"]
+
+[[edge]]
+from = "open_pr"
+to = "wait_ci"
+cause = { act = "github:create_pull_request" }
+binds = { pr = "number" }
+
+[state.merge]
+actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]
+do = "github:merge_pull_request"          # 入ったら cpt が頼む。戻せない：規則に irreversible = true が要る
+```
+
+### キット：仕事のやり方をまとめて入れる（`cpt kit`）
+
+software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。
+
+```toml
+schema = "cpt.kit/1"
+name = "software-factory"
+version = 1
+processes = ["processes/fix-issue.toml"]
+
+[source.gh]
+command = ["bin/gh-checks"]          # キットのフォルダの中のプログラム。sha256 は cpt が入れるときに固定する
+hosts = ["api.github.com"]
+
+[request]                            # 許可にあたるもの：cpt は書かない。人が採る
+label = """
+[recipe.fix]
+goal = "{path} の issue を直す。{why}"
+artifact = ["work/fix/{sid}.md"]
+"""
+connections = """
+[github]
+effects = { "create_pull_request" = "reversible", "merge_pull_request" = "irreversible" }
+"""
+autonomy = """
+[[rule]]
+decision = "act"
+tools = ["create_*"]
+mode = "live"
+"""
+```
+
+```sh
+cpt kit check <dir>                          # 形の検査、工程の sha256、プログラムの sha256
+cpt kit install <dir>                        # 工程を processes/ へ、プログラムを kits/<名前>/ へ、源を sources.toml へ（固定して）
+cpt kit status <名前> [--company <c>]        # 要求ごとに、人のファイルにもう書いてあるかと、採るための文
+cpt kit list
+```
+
+- **入れるもの**：狭めるもの（工程）と計算するもの（固定した源）だけです。どれも運用者の管理下のファイルなので、人が `cpt ext accept` するまで、ひとりでに動くものは止まります。
+- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。
+- **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
+
+- **会社をまたぐ案件**：まだありません。1つの案件は1つの会社の中だけで進みます。ほかの会社の案件の状態を原因にすると、その会社の情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（`docs/case-draft.md` 9.4）。
+
+## フィルタ：入るもの・出るものを中身で見る（`cpt filter`）
+
+規則が「誰が、何を、どこへ」を見るのに対して、フィルタは**中身**を見ます。見る場所は4つです。
+
+| 段 | 見るもの | 効き方 |
+|---|---|---|
+| `intake` | 取り込んだ項目 | 届いたときに記録し、エージェントに渡す前に効かせる（hold なら渡さない） |
+| `fact` | 源（source）の答え | hold・refuse なら事実を記録しない。flag は事実に印として残す |
+| `act` | 書き込みの引数と、その書き込みが拠る項目（案件の項目、作業の項目） | refuse は書かない。hold は人だけが通せる。flag はすぐには書かず規則に回し、Cedar の `context.flags` に渡す |
+| `send` | 送る文面 | refuse は封筒を作らない。hold は人だけが送れる。flag は `context.flags` へ |
+
+判定は pass < flag < hold < refuse の順に強く、いちばん強いものが効きます。**中身は書き換えません**（伏せ字にして通すことはしない）。記録に残すのは何が見つかったかの種類とハッシュだけで、見つかった秘密そのものは残しません。
+
+cpt 自身の検査（`builtin`）は `filters.toml` がなくても、すべての段で効きます。
+
+- **秘密**：`sk-ant-`、`ghp_`、`xoxb-`、`AIza`、`AKIA…`、秘密鍵などの形。会社の秘密の値そのもの。書き込み・送信では refuse、事実では hold、ほかでは flag です。
+- **カード番号**：Luhn で確かめます。書き込み・送信では hold です。
+- **仕込まれた指示**：「ignore previous instructions」「これまでの指示を無視」などの言い回し。
+- **見えない文字**：ゼロ幅文字や向きを変える文字。
+
+運用者のプログラムも足せます。
+
+```toml
+# <config>/filters.toml
+[filter.builtin]
+stages = ["intake", "fact", "act", "send"]   # 段を絞る（書かなければすべて）
+
+[filter.conf]
+command = ["/opt/cpt/confidential-filter"]   # 絶対パス
+sha256  = "…"                                # 固定。変わったプログラムは走らせない
+stages  = ["intake", "act"]
+compartments = ["company-b"]                 # 書かなければすべての会社
+```
+
+hold は、**人が決めるときも**先に通してからです。`cpt act deliver` や `cpt send deliver` は、人の手でも hold を越えません。止めたものは `cpt queue` に「filter」の問いとして並ぶので、そこで pass（通す）か keep（止めたまま）を答えます。規則が決めるときは、規則に尋ねる前に hold を見るので、止まっている間に鍵を回したり、日々の上限を使ったりはしません。
+
+組み込みの検査は、ふつうの文面を止めないように絞ってあります。
+
+- カード番号は、カードの書き方（16桁の一続き、4桁ずつ、Amex の 4-6-5）、カード会社の頭の数字、Luhn をすべて満たすときだけです。日付の並び（2026-12-01 2026-12-03）や注文番号は止めません。
+- 仕込まれた指示は、指示を書き換えようとする言い回しだけです（「you are now subscribed」は対象外）。
+- 見えない文字に、絵文字や右から左へ書く文字が使う結合子・方向記号は入れません。
+
+結果を覚えるときの鍵には、cpt の検査の版、会社の秘密（秘密を足せば見直します）、運用者のプログラムには何の中身か（道具やチャンネル）も入ります。
+
+プログラムは要求ファイル（`cpt.filter/1`：段、会社、中身のファイル）を引数に受け取り、`{"verdict": "pass|flag|hold|refuse", "findings": [{"kind": …, "note": …}]}` を返します。cpt の箱の中で、ネットワークなし、60秒までで走ります。走らなかった・答えが読めなかったときは `unavailable` として hold になり、黙って通すことはしません。結果は中身のハッシュで覚え、同じものを二度は見ません。
+
+```sh
+cpt filter check company-b draft.txt --stage send   # いまのフィルタが何と言うか
+cpt filter list                                     # flag・hold・refuse になったもの
+cpt filter pass company-b <sha256> --reason "…"     # hold を通す [人だけ]。refuse は通せない
+```
+
+## 判断の記録：鍵の判断を型付きで残し、人の決定と照らす（`cpt judgment`）
+
+規則の鍵（`keys`）は、規則が決める前に「よいか」を答えます。鍵は読み取りだけの役割のエージェントでも、判定プログラム（`keys = ["judge:risk"]`）でもよく、判定プログラムは型付きで答えます。
+
+```toml
+# <config>/judges.toml
+[judge.risk]
+command = ["/opt/cpt/risk-judge"]
+sha256  = "…"
+kind    = "score"        # bool | score | choice
+pass_at = 0.8            # score：これ以上で通す
+
+[judge.route]
+command = ["/opt/cpt/route-judge"]
+sha256  = "…"
+kind    = "choice"
+options = ["proceed", "later", "never"]
+pass    = ["proceed"]
+```
+
+答えは `{"value": …, "confidence": 0..1, "reason": "…"}` です。型に合わない答え、走らなかったときは「答えなし」で、人が決めます。
+
+- **すべて記録します。** 鍵の答えと、作業の助言（`cpt work review` の助言役）を `"access": "judgment"` の行として残します。誰が、何について、何を読んで（ハッシュ）、どう答え、通したかが残ります。
+- **成績は会社ごと、判断ごとです。** 会社 A の「checker」の成績は、会社 B の規則を本番に上げません（`cpt judgment stats` には、全体と `役割@会社/判断` の両方が出ます）。同じものに何度か答えた鍵は、人が決める直前の答えで1回だけ数えます。照らし終えた判断は監査ログの刈り込みと別に保つので、ログを刈っても成績は消えません。
+- **あとの人の決定と照らします。** 同じものを人があとで決めたとき（書き込みを通した・取り下げた、送った・取り下げた、作業を受理した・差し戻した）、その判断は「一致」「誤った OK（鍵は通し、人は止めた）」「誤った NO」のどれかになります。`cpt judgment stats` が鍵ごとの成績を示し、`cpt autonomy tick` がそれを `<state>/judgment/stats.json` に保ちます。規則の決定では照らしません。
+- **狭めるためにだけ使います。** 規則は鍵の成績を求められます。
+
+```toml
+[[rule]]
+decision = "act"
+mode = "live"
+keys = ["checker", "judge:risk"]
+key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
+```
+
+成績が足りないうちは、規則は影（shadow）で動きます。人が決め、鍵にはそれでも（同じ問いには一度だけ）尋ねて成績を積みます。Cedar の統制パックは、いちばん弱い鍵の成績を `context.keys_weakest`（`settled`、`agreement_permille`、`false_ok`）で読めます。判断がそれだけで何かを決めることはなく、規則にできることを広げることもありません。
 
 ## 知識：会社の知識と、全社の知識（`cpt knowledge`）
 
@@ -1500,12 +1855,15 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | クラス | できること | 拡張点 | 宣言する場所 | コントラクト | 信頼 |
 |---|---|---|---|---|---|
 | grant（拡張ではない） | 許す | ラベル、合意、autonomy、レシピ | 人のファイル | TOML / Cedar | 人が書く |
-| narrow | 断る、取り除く | gate、統制パック、役割 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]` | `cpt.gate/1`、Cedar forbid | 断るだけ（パックは証明） |
+| narrow | 断る、取り除く、道を狭める | gate、統制パック、役割、工程の宣言 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]`、`processes/` + `[process.*]` | `cpt.gate/1`、Cedar forbid、`cpt.process/1` | 断るだけ（パックは証明）。工程は記録された原因でだけ進む |
+| narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
+| narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
+| narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1` | 入れるのは工程と固定した源だけ。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
 | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
 | observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
-| carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。プログラムは環境を消して実行、sha256 で固定可 |
+| carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
 | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他社の情報を運ばない |
-| compute | ファイルから箱の中でファイルを作る | エンジン、ツール実行環境 | `connections.toml`（engine）、`tool-runtimes/` | コマンド雛形、記述子 | 箱の中。成果物は sha256 と署名者 |
+| compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
 | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI 1 | sha256 必須、import なし。組み込みと突き合わせ |
 
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
@@ -1513,7 +1871,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。
-- **拡張を入れる・変えるのは人の判断です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`controls/`、`tool-runtimes/`、`ext/` です。
+- **拡張を入れる・変えるのは人の判断です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`ext/` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。

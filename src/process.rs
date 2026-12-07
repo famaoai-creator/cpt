@@ -1,0 +1,731 @@
+//! Process declarations (`cpt.process/1`): the shape a matter (see [`crate::matter`]) may
+//! take — its states, the edges between them, and what must have happened for each edge
+//! to be passed. A declaration grants nothing: it only narrows the paths a matter may
+//! follow. Which compartment uses which declaration is the label's (`[process.<name>]`,
+//! pinned by sha256); the file lives in the operator's `<config>/processes/`.
+//!
+//! cpt passes an edge itself when its cause is recorded (core advances; an engine outside
+//! only makes causes happen), so a declaration must leave no choice: the causes of the
+//! edges leaving one state must not overlap. [`check`] proves that, and the rest of the
+//! shape, before a declaration is used:
+//! * every state is reachable from `start`, and a final state from every state;
+//! * every loop passes a state with `max_visits`;
+//! * each `[[require]]` holds: every path from `start` to its state passes the states it
+//!   names;
+//! * a fact anyone may record (`from = "any"`, asserted) leads only to a final state: it
+//!   can stop a matter, never move it towards an effect.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub const SCHEMA: &str = "cpt.process/1";
+/// Where declarations live: `<config>/processes/<file>`.
+pub const DIR: &str = "processes";
+/// A matter abandoned by anyone ends here, outside the declared graph (it only narrows).
+pub const ABANDONED: &str = "abandoned";
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Process {
+    pub schema: String,
+    pub name: String,
+    pub version: u32,
+    pub start: String,
+    #[serde(rename = "final")]
+    pub finals: Vec<String>,
+    /// The intake source of the label whose items each open a matter.
+    pub open_on: OpenOn,
+    #[serde(default)]
+    pub state: BTreeMap<String, State>,
+    #[serde(default)]
+    pub edge: Vec<Edge>,
+    /// Who may record each fact the edges look at.
+    #[serde(default)]
+    pub fact: BTreeMap<String, FactDecl>,
+    #[serde(default)]
+    pub require: Vec<Require>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenOn {
+    pub inbox: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct State {
+    /// The label's recipe whose work cpt opens each time the matter enters this state.
+    #[serde(default)]
+    pub work: Option<String>,
+    /// The most times a matter enters this state; one more entry holds the matter.
+    #[serde(default)]
+    pub max_visits: Option<u32>,
+    /// After this long in the state (`6h`), the matter is held for a person.
+    #[serde(default)]
+    pub timeout: Option<String>,
+    /// Matters in this state at once, per key (`exclusive = "repo"`: one at a time).
+    #[serde(default)]
+    pub exclusive: Option<String>,
+    /// The writes a matter's work may ask for in this state (`"github:create_pull_request"`,
+    /// `<connection>:<tool>`, or `{ tool = "...", args = { pull_number = "{matter.pr}" } }`
+    /// to bind arguments to the matter's values); in any other state they are refused.
+    /// `send:<channel>` names a message on one of the company's channels.
+    #[serde(default)]
+    pub actions: Vec<Action>,
+    /// A write cpt asks for itself when the matter enters this state (one of `actions`,
+    /// its arguments all given): it passes the same decision as any write.
+    #[serde(default, rename = "do")]
+    pub on_enter: Option<String>,
+}
+
+/// A write a state allows, and what its arguments must be.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Action {
+    pub tool: String,
+    /// Argument name → the value it must have: text, a number, true/false, or
+    /// `{matter.<var>}` (the matter's value; a matter without it may not ask).
+    pub args: BTreeMap<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for Action {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Full {
+            tool: String,
+            #[serde(default)]
+            args: BTreeMap<String, Value>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Spec {
+            Name(String),
+            Full(Full),
+        }
+        Ok(match Spec::deserialize(d)? {
+            Spec::Name(tool) => Action { tool, args: BTreeMap::new() },
+            Spec::Full(f) => Action { tool: f.tool, args: f.args },
+        })
+    }
+}
+
+impl State {
+    pub fn action(&self, tool: &str) -> Option<&Action> {
+        self.actions.iter().find(|a| a.tool == tool)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edge {
+    pub from: String,
+    pub to: String,
+    pub cause: Cause,
+    /// Values the matter keeps from the fact that caused the edge: `{ head_sha = "head_sha" }`
+    /// takes the fact's `head_sha`. Only from a fact cause.
+    #[serde(default)]
+    pub binds: BTreeMap<String, String>,
+    /// Said to the work the next state opens (`{why}` in the recipe's goal): written by
+    /// whoever wrote the declaration, never taken from what came in.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cause {
+    /// The work the matter opened in the `from` state reached this status.
+    #[serde(default)]
+    pub work: Option<WorkEnd>,
+    /// A fact of this name, recorded for the matter since it entered the state.
+    #[serde(default)]
+    pub fact: Option<String>,
+    /// The fact's values this edge needs (`{matter.<var>}` is the matter's value).
+    #[serde(default)]
+    pub is: BTreeMap<String, Value>,
+    /// A person at a terminal moves the matter along this edge (`cpt matter move`).
+    #[serde(default)]
+    pub person: bool,
+    /// A write of the matter (`<connection>:<tool>`), asked for in the `from` state, was done.
+    #[serde(default)]
+    pub act: Option<String>,
+    /// A decision of the compartment's ledger (`<case>/<issue>`) was decided, and stands.
+    #[serde(default)]
+    pub decision: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkEnd {
+    Accepted,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactDecl {
+    /// `source:<id>` (a pinned program cpt runs: observed or computed), `person` (a person
+    /// at a terminal), or `any` (asserted: any program outside sessions).
+    pub from: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Require {
+    pub state: String,
+    pub after: Vec<String>,
+}
+
+/// What kind of cause an edge waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Work,
+    Fact,
+    Person,
+    Act,
+    Decision,
+}
+
+impl Cause {
+    pub fn kind(&self) -> Result<Kind, String> {
+        let set = [self.work.is_some(), self.fact.is_some(), self.person, self.act.is_some(), self.decision.is_some()];
+        let kind = match set {
+            [true, false, false, false, false] => Kind::Work,
+            [false, true, false, false, false] => Kind::Fact,
+            [false, false, true, false, false] => Kind::Person,
+            [false, false, false, true, false] => Kind::Act,
+            [false, false, false, false, true] => Kind::Decision,
+            _ => return Err(CAUSES.into()),
+        };
+        if !self.is.is_empty() && !matches!(kind, Kind::Fact | Kind::Act) {
+            return Err(format!("is applies to a fact or an act; {CAUSES}"));
+        }
+        Ok(kind)
+    }
+}
+
+const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\", person = true";
+
+fn a_dup(a: &[Action]) -> bool {
+    let set: BTreeSet<&str> = a.iter().map(|x| x.tool.as_str()).collect();
+    set.len() != a.len()
+}
+
+/// Whether `args` (a tool's arguments) carry the values `want` names, with `{matter.<var>}`
+/// read from `vars`; the first that does not, and why.
+pub fn args_bound(want: &BTreeMap<String, Value>, args: &Value, vars: &BTreeMap<String, String>) -> Result<(), String> {
+    for (k, w) in want {
+        let w = match w.as_str().and_then(|s| s.strip_prefix("{matter.")).and_then(|s| s.strip_suffix('}')) {
+            Some(var) => Value::String(vars.get(var).cloned().ok_or_else(|| format!("the matter has no value {var:?} for argument {k:?}"))?),
+            None => w.clone(),
+        };
+        let got = args.get(k).ok_or_else(|| format!("argument {k:?} must be {w}, and is missing"))?;
+        let same = got == &w
+            || (got.is_number() && w.as_str() == Some(&got.to_string()))
+            || (w.is_number() && got.as_str() == Some(&w.to_string()));
+        if !same {
+            // What was sent is not repeated (it may be anything); what is bound is the
+            // declaration's or the matter's own.
+            return Err(format!("argument {k:?} must be {w}"));
+        }
+    }
+    Ok(())
+}
+
+/// The arguments of a write cpt makes itself (`do`): every bound value filled in.
+pub fn args_filled(want: &BTreeMap<String, Value>, vars: &BTreeMap<String, String>) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    for (k, w) in want {
+        let v = match w.as_str().and_then(|s| s.strip_prefix("{matter.")).and_then(|s| s.strip_suffix('}')) {
+            Some(var) => Value::String(vars.get(var).cloned().ok_or_else(|| format!("the matter has no value {var:?} for argument {k:?}"))?),
+            None => w.clone(),
+        };
+        out.insert(k.clone(), v);
+    }
+    Ok(Value::Object(out))
+}
+
+/// `<connection>:<tool>`.
+pub fn action_ok(a: &str) -> bool {
+    a.split_once(':').is_some_and(|(c, t)| !c.is_empty() && !t.is_empty() && a.len() <= 128 && a.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.:".contains(ch)) && !c.contains(':') && !t.contains(':'))
+}
+
+/// Where the fact comes from, as declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum From {
+    Source(String),
+    Person,
+    Any,
+}
+
+impl FactDecl {
+    pub fn origin(&self) -> Result<From, String> {
+        match self.from.as_str() {
+            "person" => Ok(From::Person),
+            "any" => Ok(From::Any),
+            s => match s.strip_prefix("source:") {
+                Some(id) if name_ok(id) => Ok(From::Source(id.to_owned())),
+                _ => Err(format!("from {s:?}: source:<id>, person or any")),
+            },
+        }
+    }
+}
+
+pub fn name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
+}
+
+/// A value a matter keeps: short, and of characters that read as an identifier (a number,
+/// a hash, `org/repo#12`), so it can be put in a goal without carrying words.
+pub fn var_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._:/#-".contains(c))
+}
+
+impl Process {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let p: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if p.schema != SCHEMA {
+            return Err(format!("schema is {:?}, not {SCHEMA:?}", p.schema));
+        }
+        Ok(p)
+    }
+
+    /// The states, declared or named by edges, `start` and `final`.
+    pub fn names(&self) -> BTreeSet<&str> {
+        let mut s: BTreeSet<&str> = self.state.keys().map(String::as_str).collect();
+        s.insert(&self.start);
+        s.extend(self.finals.iter().map(String::as_str));
+        // A state named only by edges is a state too; a misspelt one is caught by the
+        // shape checks (it reaches no final state, or nothing reaches it).
+        s.extend(self.edge.iter().flat_map(|e| [e.from.as_str(), e.to.as_str()]).filter(|n| *n != "*"));
+        s
+    }
+
+    pub fn is_final(&self, s: &str) -> bool {
+        s == ABANDONED || self.finals.iter().any(|f| f == s)
+    }
+
+    /// The edges leaving `s` (a `*` edge leaves every state that is not final).
+    pub fn leaving<'a>(&'a self, s: &'a str) -> impl Iterator<Item = (usize, &'a Edge)> + 'a {
+        self.edge.iter().enumerate().filter(move |(_, e)| e.from == s || (e.from == "*" && !self.is_final(s)))
+    }
+
+    fn successors<'a>(&'a self, s: &'a str) -> BTreeSet<&'a str> {
+        self.leaving(s).map(|(_, e)| e.to.as_str()).collect()
+    }
+
+    /// States reachable from `from` without passing through `without`.
+    fn reach<'a>(&'a self, from: &'a str, without: &BTreeSet<&str>) -> BTreeSet<&'a str> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![from];
+        while let Some(s) = todo.pop() {
+            if without.contains(s) || !seen.insert(s) {
+                continue;
+            }
+            todo.extend(self.successors(s));
+        }
+        seen
+    }
+}
+
+/// What `check` found: `failed` lists every property that does not hold.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub process: String,
+    pub version: u32,
+    pub sha256: String,
+    pub states: usize,
+    pub edges: usize,
+    pub ok: bool,
+    pub failed: Vec<String>,
+    /// What every verdict here assumes.
+    pub assuming: Vec<String>,
+}
+
+/// Check a declaration's shape (see the module's notes). `recipes`: the label's recipes,
+/// when a label is known (`None` checks the file alone).
+pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, String> {
+    let p = Process::parse(text)?;
+    let mut failed = Vec::new();
+    let mut bad = |s: String| failed.push(s);
+    if !name_ok(&p.name) {
+        bad(format!("name {:?}: lowercase letters, digits, '-', '_' and '.'", p.name));
+    }
+    if p.version == 0 {
+        bad("version starts at 1".into());
+    }
+    if p.finals.is_empty() {
+        bad("final names at least one state".into());
+    }
+    if p.is_final(&p.start) {
+        bad(format!("start {:?} is final", p.start));
+    }
+    let names = p.names();
+    for n in &names {
+        if !name_ok(n) || *n == ABANDONED || *n == "*" {
+            bad(format!("state {n:?}: a name of lowercase letters, digits, '-', '_' and '.' (not {ABANDONED:?}, cpt's own)"));
+        }
+    }
+    for (n, s) in &p.state {
+        for a in &s.actions {
+            if !action_ok(&a.tool) {
+                bad(format!("state {n:?}: action {:?} is <connection>:<tool> (or send:<channel>)", a.tool));
+            }
+            for (k, v) in &a.args {
+                let ok = match v {
+                    Value::String(t) => t.chars().count() <= 256 && (!t.contains("{matter.") || t.strip_prefix("{matter.").and_then(|x| x.strip_suffix('}')).is_some_and(var_ok)),
+                    Value::Bool(_) | Value::Number(_) => true,
+                    _ => false,
+                };
+                if !ok || k.is_empty() || k.len() > 64 {
+                    bad(format!("state {n:?}: {} arg {k:?} is a plain value or exactly {{matter.<name>}}", a.tool));
+                }
+            }
+        }
+        if a_dup(&s.actions) {
+            bad(format!("state {n:?}: an action is listed twice"));
+        }
+        if let Some(d) = &s.on_enter {
+            if s.action(d).is_none() {
+                bad(format!("state {n:?}: do = {d:?} is not one of its actions"));
+            } else if d.starts_with("send:") {
+                bad(format!("state {n:?}: do = {d:?}: cpt does not write messages itself; a work's session does"));
+            }
+        }
+        if p.is_final(n) && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || !s.actions.is_empty()) {
+            bad(format!("state {n:?} is final: nothing happens in it"));
+        }
+        if let Some(t) = &s.timeout {
+            if let Err(e) = crate::intake::duration(t) {
+                bad(format!("state {n:?}: timeout {e}"));
+            }
+        }
+        if s.max_visits == Some(0) {
+            bad(format!("state {n:?}: max_visits is at least 1"));
+        }
+        if let Some(k) = &s.exclusive {
+            if !name_ok(k) {
+                bad(format!("state {n:?}: exclusive {k:?} is a key name"));
+            }
+        }
+        if let (Some(r), Some(known)) = (&s.work, recipes) {
+            if !known.contains(r) {
+                bad(format!("state {n:?}: the label has no recipe {r:?}"));
+            }
+        }
+    }
+    for (name, f) in &p.fact {
+        if !name_ok(name) {
+            bad(format!("fact {name:?}: lowercase letters, digits, '-', '_' and '.'"));
+        }
+        if let Err(e) = f.origin() {
+            bad(format!("fact {name:?}: {e}"));
+        }
+    }
+    for (i, e) in p.edge.iter().enumerate() {
+        let at = format!("edge {} ({} -> {})", i + 1, e.from, e.to);
+        if e.from != "*" && !names.contains(e.from.as_str()) {
+            bad(format!("{at}: no state {:?}", e.from));
+        }
+        if !names.contains(e.to.as_str()) {
+            bad(format!("{at}: no state {:?}", e.to));
+        }
+        if p.is_final(&e.from) {
+            bad(format!("{at}: leaves a final state"));
+        }
+        let kind = match e.cause.kind() {
+            Ok(k) => k,
+            Err(why) => {
+                bad(format!("{at}: {why}"));
+                continue;
+            }
+        };
+        if e.from == "*" && kind != Kind::Person {
+            bad(format!("{at}: an edge from every state is a person's"));
+        }
+        if kind == Kind::Work && p.state.get(&e.from).is_none_or(|s| s.work.is_none()) {
+            bad(format!("{at}: waits for a work, but state {:?} opens none", e.from));
+        }
+        if let Some(f) = &e.cause.fact {
+            match p.fact.get(f).map(FactDecl::origin) {
+                None => bad(format!("{at}: fact {f:?} is not declared ([fact.\"{f}\"] from = ...)")),
+                Some(Ok(From::Any)) if !p.is_final(&e.to) => bad(format!("{at}: fact {f:?} is asserted (from = \"any\"): it may only end a matter, not move it")),
+                _ => {}
+            }
+        }
+        if let Some(a) = &e.cause.act {
+            if p.state.get(&e.from).is_none_or(|s| s.action(a).is_none()) {
+                bad(format!("{at}: waits for the write {a:?}, but state {:?} does not allow it (actions)", e.from));
+            }
+        }
+        if let Some(d) = &e.cause.decision {
+            let ok = d.split_once('/').is_some_and(|(c, i)| !c.is_empty() && !i.is_empty() && !i.contains('/'));
+            if !ok {
+                bad(format!("{at}: decision {d:?} is <case>/<issue>"));
+            }
+        }
+        if (kind == Kind::Fact || kind == Kind::Act) && !e.cause.is.is_empty() {
+            for (k, v) in &e.cause.is {
+                if !matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)) || !name_ok(k) {
+                    bad(format!("{at}: is.{k} is a plain value (text, number or true/false)"));
+                }
+            }
+        }
+        if !e.binds.is_empty() && !matches!(kind, Kind::Fact | Kind::Act) {
+            bad(format!("{at}: binds takes values from a fact or an act only"));
+        }
+        for (var, key) in &e.binds {
+            if !name_ok(var) || !name_ok(key) {
+                bad(format!("{at}: binds {var:?} = {key:?}: names of letters, digits, '-', '_' and '.'"));
+            }
+        }
+        if e.note.as_ref().is_some_and(|n| n.chars().count() > 300 || n.chars().any(char::is_control)) {
+            bad(format!("{at}: note is one line of at most 300 characters"));
+        }
+    }
+    // No choice is left to anyone but a person: causes leaving one state do not overlap.
+    for s in &names {
+        let out: Vec<(usize, &Edge)> = p.leaving(s).filter(|(_, e)| !e.cause.person).collect();
+        for (a, (i, x)) in out.iter().enumerate() {
+            for (j, y) in out.iter().skip(a + 1) {
+                if overlap(&x.cause, &y.cause) {
+                    bad(format!("state {s:?}: edges {} and {} wait for causes that can both hold; cpt would have to choose", i + 1, j + 1));
+                }
+            }
+        }
+    }
+    // Shape.
+    let none = BTreeSet::new();
+    let reachable = p.reach(&p.start, &none);
+    for n in &names {
+        if !reachable.contains(n) {
+            bad(format!("state {n:?} cannot be reached from {:?}", p.start));
+        }
+    }
+    for n in &reachable {
+        if !p.is_final(n) && !p.reach(n, &none).iter().any(|r| p.is_final(r)) {
+            bad(format!("from state {n:?} no final state can be reached"));
+        }
+    }
+    let bounded: BTreeSet<&str> = p.state.iter().filter(|(_, s)| s.max_visits.is_some()).map(|(n, _)| n.as_str()).collect();
+    for n in &names {
+        if bounded.contains(n) {
+            continue;
+        }
+        // A loop through n that passes no bounded state: n reaches itself without them.
+        let again = p.successors(n).into_iter().any(|next| p.reach(next, &bounded).contains(n));
+        if again {
+            bad(format!("state {n:?} is on a loop that passes no state with max_visits"));
+        }
+    }
+    for r in &p.require {
+        if !names.contains(r.state.as_str()) {
+            bad(format!("require: no state {:?}", r.state));
+            continue;
+        }
+        for a in &r.after {
+            if !names.contains(a.as_str()) {
+                bad(format!("require {:?}: no state {a:?}", r.state));
+                continue;
+            }
+            let without: BTreeSet<&str> = [a.as_str()].into();
+            if p.reach(&p.start, &without).contains(r.state.as_str()) {
+                bad(format!("require: state {:?} can be reached without passing {a:?}", r.state));
+            }
+        }
+    }
+    let ok = failed.is_empty();
+    Ok(Report {
+        process: p.name.clone(),
+        version: p.version,
+        sha256: crate::audit::sha256_hex(text.as_bytes()),
+        states: names.len(),
+        edges: p.edge.len(),
+        ok,
+        failed,
+        assuming: vec![
+            "facts are recorded only by those their declaration names (cpt checks this when it records them)".into(),
+            "a person may abandon any matter; that ends it outside the graph".into(),
+        ],
+    })
+}
+
+/// Whether two causes can hold at once.
+fn overlap(a: &Cause, b: &Cause) -> bool {
+    // Disjoint only when some value both name differs (literally).
+    let values = || !a.is.iter().any(|(k, v)| b.is.get(k).is_some_and(|w| w != v && !is_var(v) && !is_var(w)));
+    match (&a.work, &b.work, &a.fact, &b.fact, &a.act, &b.act, &a.decision, &b.decision) {
+        (Some(x), Some(y), ..) => x == y,
+        (_, _, Some(f), Some(g), ..) => f == g && values(),
+        (_, _, _, _, Some(f), Some(g), ..) => f == g && values(),
+        (.., Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn is_var(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.starts_with("{matter.") && s.ends_with('}'))
+}
+
+/// A label's use of a declaration: `[process.<name>] file = "<file>" sha256 = "..."`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Use {
+    pub file: String,
+    pub sha256: String,
+    /// A candidate of the next version, pinned beside the one in use: every tick replays it
+    /// over the matters and records where it would have gone another way (nothing it says
+    /// is done). When it has been right long enough, the person pins it as the one in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Pin>,
+}
+
+/// A declaration file in the operator's processes folder, pinned by its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub file: String,
+    pub sha256: String,
+}
+
+impl Pin {
+    pub fn as_use(&self) -> Use {
+        Use { file: self.file.clone(), sha256: self.sha256.clone(), shadow: None }
+    }
+}
+
+impl Use {
+    pub fn check(&self, name: &str) -> Result<(), String> {
+        let bad = |why: &str| Err(format!("process '{name}': {why}"));
+        if !name_ok(name) {
+            return bad("use lowercase letters, digits, '-', '_' and '.' in its name");
+        }
+        let p = Path::new(&self.file);
+        if self.file.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return bad("file is a name in the operator's processes folder, without '..'");
+        }
+        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+            return bad("sha256 pins the declaration (64 hex digits; cpt process check prints it)");
+        }
+        if let Some(s) = &self.shadow {
+            s.as_use().check(name).map_err(|e| format!("{e} (its shadow)"))?;
+        }
+        Ok(())
+    }
+
+    pub fn path(&self, config: &Path) -> PathBuf {
+        config.join(DIR).join(&self.file)
+    }
+
+    /// The declaration, if the file is the one pinned.
+    pub fn load(&self, config: &Path, name: &str) -> Result<(Process, String), String> {
+        let path = self.path(config);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("process '{name}': {}: {e}", path.display()))?;
+        let sha = crate::audit::sha256_hex(text.as_bytes());
+        if !sha.eq_ignore_ascii_case(&self.sha256) {
+            return Err(format!("process '{name}': {} changed since the label pinned it (sha256 {sha}); a person checks it and pins the new one", path.display()));
+        }
+        let p = Process::parse(&text).map_err(|e| format!("process '{name}': {e}"))?;
+        if p.name != name {
+            return Err(format!("process '{name}': the file declares {:?}", p.name));
+        }
+        Ok((p, sha))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = r#"
+schema = "cpt.process/1"
+name = "fix-issue"
+version = 1
+start = "implement"
+final = ["done"]
+open_on = { inbox = "issues" }
+
+[state.implement]
+work = "fix"
+max_visits = 3
+
+[fact."gh.checks"]
+from = "source:github"
+
+[[edge]]
+from = "implement"
+to = "wait_ci"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "wait_ci"
+to = "done"
+cause = { fact = "gh.checks", is = { status = "success" } }
+
+[[edge]]
+from = "wait_ci"
+to = "implement"
+cause = { fact = "gh.checks", is = { status = "failure" } }
+
+[[require]]
+state = "done"
+after = ["wait_ci"]
+"#;
+
+    #[test]
+    fn a_good_declaration_passes() {
+        let r = check(GOOD, None).unwrap();
+        assert!(r.ok, "{:?}", r.failed);
+    }
+
+    #[test]
+    fn overlapping_causes_unbounded_loops_and_skipped_requirements_fail() {
+        let overlap = GOOD.replace("is = { status = \"failure\" }", "is = { conclusion = \"x\" }");
+        assert!(check(&overlap, None).unwrap().failed.iter().any(|f| f.contains("cpt would have to choose")));
+        let unbounded = GOOD.replace("max_visits = 3\n", "");
+        assert!(check(&unbounded, None).unwrap().failed.iter().any(|f| f.contains("loop")));
+        let skip = GOOD.replace("to = \"wait_ci\"\ncause = { work = \"accepted\" }", "to = \"done\"\ncause = { work = \"accepted\" }");
+        let r = check(&skip, None).unwrap();
+        assert!(r.failed.iter().any(|f| f.contains("without passing \"wait_ci\"")), "{:?}", r.failed);
+        let asserted = GOOD.replace("from = \"source:github\"", "from = \"any\"");
+        assert!(check(&asserted, None).unwrap().failed.iter().any(|f| f.contains("asserted")));
+        let recipes: BTreeSet<String> = ["other".to_owned()].into();
+        assert!(check(GOOD, Some(&recipes)).unwrap().failed.iter().any(|f| f.contains("no recipe")));
+    }
+
+    #[test]
+    fn a_states_actions_bind_arguments_and_its_do_is_one_of_them() {
+        let text = r#"schema = "cpt.process/1"
+name = "m"
+version = 1
+start = "a"
+final = ["z"]
+open_on = { inbox = "i" }
+[state.a]
+actions = ["gh:create", { tool = "gh:merge", args = { pr = "{matter.pr}", squash = true } }]
+do = "gh:merge"
+[[edge]]
+from = "a"
+to = "z"
+cause = { act = "gh:merge" }
+"#;
+        assert!(check(text, None).unwrap().ok, "{:?}", check(text, None).unwrap().failed);
+        let p = Process::parse(text).unwrap();
+        let merge = p.state["a"].action("gh:merge").unwrap();
+        let vars: BTreeMap<String, String> = [("pr".to_owned(), "7".to_owned())].into();
+        assert!(args_bound(&merge.args, &serde_json::json!({ "pr": 7, "squash": true }), &vars).is_ok());
+        assert!(args_bound(&merge.args, &serde_json::json!({ "pr": 8, "squash": true }), &vars).unwrap_err().contains("must be"));
+        assert!(args_bound(&merge.args, &serde_json::json!({ "pr": 7 }), &vars).unwrap_err().contains("missing"));
+        assert!(args_bound(&merge.args, &serde_json::json!({ "pr": 7, "squash": true }), &BTreeMap::new()).unwrap_err().contains("no value"));
+        assert_eq!(args_filled(&merge.args, &vars).unwrap(), serde_json::json!({ "pr": "7", "squash": true }));
+        let other = text.replace("do = \"gh:merge\"", "do = \"gh:close\"");
+        assert!(check(&other, None).unwrap().failed.iter().any(|f| f.contains("not one of its actions")));
+        let send = text.replace("\"gh:create\"", "\"send:ops\"").replace("do = \"gh:merge\"", "do = \"send:ops\"");
+        assert!(check(&send, None).unwrap().failed.iter().any(|f| f.contains("does not write messages itself")));
+        let bad = text.replace("{matter.pr}", "pr-{matter.pr}");
+        assert!(check(&bad, None).unwrap().failed.iter().any(|f| f.contains("exactly {matter.<name>}")));
+    }
+}

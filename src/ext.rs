@@ -71,13 +71,18 @@ pub const POINTS: &[Point] = &[
     Point { kind: "models", class: Class::Observe, extends: "how much context each model takes (for cpt context)", declared_in: "<config>/models.toml", contract: "TOML [model.\"<id>\"] context, output", trust: "only how full a context is read; changes nothing" },
     Point { kind: "gate", class: Class::Narrow, extends: "an operator's yes/no before launches and calls", declared_in: "<config>/gate.toml, gate.cedar", contract: "cpt.gate/1 (schemas/cpt.gate-1.*), Cedar forbid", trust: "can only refuse; recorded in the launch" },
     Point { kind: "pack", class: Class::Narrow, extends: "a guideline's limits on delegated decisions", declared_in: "<config>/controls/<name>.toml|.cedar", contract: "Cedar forbid (schemas/cpt-decisions.cedarschema)", trust: "can only take away (proved: cpt autonomy verify --prove)" },
+    Point { kind: "process", class: Class::Narrow, extends: "the shape a matter may take: states, edges and the cause each edge waits for", declared_in: "<config>/processes/<file>; [process.<name>] in a label, sha256 pinned", contract: "cpt.process/1 (cpt process check)", trust: "only narrows: cpt passes an edge on a cause it recorded; a declaration grants nothing" },
+    Point { kind: "kit", class: Class::Narrow, extends: "a way of working, packaged (a software factory): processes, sources, and the grants it asks for", declared_in: "<dir>/kit.toml (cpt kit install); installed under <config>/kits/<name>/", contract: "cpt.kit/1 (cpt kit check)", trust: "installs only what narrows or computes (pinned, governed); what would grant it only requests: the person adopts it (cpt kit status)" },
+    Point { kind: "filter", class: Class::Narrow, extends: "a look at what comes in and goes out, by content (secrets, personal data, injected instructions)", declared_in: "<config>/filters.toml [filter.<id>] (builtin: cpt's own checks)", contract: "cpt.filter/1 (a request file in; pass|flag|hold|refuse and findings on stdout)", trust: "sha256 pin, cpt's box, no network; can only flag, hold for the person or refuse; never rewrites content" },
+    Point { kind: "judge", class: Class::Narrow, extends: "a typed judgment (bool, score, choice) a rule asks before deciding, beside its key roles", declared_in: "<config>/judges.toml [judge.<id>]; keys = [\"judge:<id>\"] in a rule", contract: "cpt.judgment/1", trust: "sha256 pin, cpt's box, no network; can only say not yet; every judgment recorded and compared with the person's later decisions" },
     Point { kind: "role", class: Class::Narrow, extends: "a narrower set for one kind of work", declared_in: "[role.<name>] in a label", contract: "TOML", trust: "only narrows the label" },
     Point { kind: "observer", class: Class::Observe, extends: "a program that follows what cpt records", declared_in: "the program's own", contract: "cpt audit follow (schemas/cpt.audit-follow-1), cpt.*/1 answers", trust: "reads; acts only through cpt's commands" },
-    Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...]", contract: "MCP", trust: "a label allows it; a session calls only its tools listed in reads" },
+    Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...], effects = {...}", contract: "MCP", trust: "a label allows it; its reads are called freely; a write declared in effects passes cpt's one decision (inline, deferred or refused: cpt act); any other tool is refused at the bridge" },
     Point { kind: "channel", class: Class::Carry, extends: "where words go out and come back (Slack, a webhook, a program)", declared_in: "[channel.<name>] in a label; <config>/channels.toml [backend.<id>]", contract: "cpt.channel/1 (schemas/cpt.channel-1.schema.json)", trust: "carries envelopes cpt decided; program: cleared environment, sha256 pin" },
     Point { kind: "device", class: Class::Carry, extends: "how a screen, microphone, camera or speaker is reached", declared_in: "<config>/devices.toml [backend.<id>]", contract: "a command with {out}/{in} placeholders", trust: "a label asks for the device; the person lends it" },
     Point { kind: "intake", class: Class::Carry, extends: "what comes into a company (pull, drop, routed, device)", declared_in: "[intake.<name>] in a label", contract: "TOML; pull: read-only connector tools", trust: "the receiving company's label" },
     Point { kind: "engine", class: Class::Compute, extends: "reading, listening, speaking, making images, video, music", declared_in: "<config>/connections.toml (kind = \"engine\")", contract: "a command with {in}/{out}/{tmp}", trust: "runs in a box; the data's label allows it; its program's sha256 logged" },
+    Point { kind: "source", class: Class::Compute, extends: "a program that observes facts for matters (a CI's checks, a test run)", declared_in: "<config>/sources.toml [source.<id>]", contract: "cpt.fact/1 (a request file in, facts on stdout)", trust: "sha256 pin; runs in cpt's box, reaching only its hosts through the egress door; facts recorded as observed or computed" },
     Point { kind: "tool-runtime", class: Class::Compute, extends: "a program engines use (ffmpeg, whisper)", declared_in: "<config>/tool-runtimes/<id>.json", contract: "descriptor (version, per-OS artifacts)", trust: "artifact sha256, signer; installed by the person" },
     Point { kind: "adapter", class: Class::Translate, extends: "a new agent CLI", declared_in: "<config>/connections.toml adapter, adapter_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter: describe, launch, classify, render, ask, usage)", trust: "sha256 pin, no imports, fuel; compared with the built-in" },
     Point { kind: "driver", class: Class::Translate, extends: "how an engine's tool is called and its output read", declared_in: "<config>/connections.toml driver, driver_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter driver: describe, plan, read)", trust: "sha256 pin; every planned step checked by cpt" },
@@ -225,6 +230,11 @@ pub const GOVERNED: &[&str] = &[
     "store.toml",
     "controls/",
     "tool-runtimes/",
+    "sources.toml",
+    "processes/",
+    "kits/",
+    "filters.toml",
+    "judges.toml",
     "ext/",
     "generation-extensions/",
 ];
@@ -237,14 +247,25 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
     let mut out = std::collections::BTreeMap::new();
     for g in GOVERNED {
         if let Some(dir) = g.strip_suffix('/') {
-            if let Ok(rd) = std::fs::read_dir(config.join(dir)) {
+            // Folders inside count too (an installed kit's programs), a few levels deep;
+            // a link to a folder is not walked (a link to a file is hashed, as before).
+            let mut todo = vec![(config.join(dir), dir.to_owned(), 0)];
+            while let Some((d, rel, depth)) = todo.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else { continue };
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
+                    let Ok(t) = e.file_type() else { continue };
+                    if t.is_dir() && depth < 4 {
+                        todo.push((e.path(), format!("{rel}/{n}"), depth + 1));
+                        continue;
+                    }
                     if dir == crate::generation_registry::DIR && !n.ends_with(".json") {
                         continue;
                     }
-                    if let Ok(h) = crate::runtime::sha256_file(&e.path()) {
-                        out.insert(format!("{dir}/{n}"), h);
+                    if !t.is_dir() {
+                        if let Ok(h) = crate::runtime::sha256_file(&e.path()) {
+                            out.insert(format!("{rel}/{n}"), h);
+                        }
                     }
                 }
             }

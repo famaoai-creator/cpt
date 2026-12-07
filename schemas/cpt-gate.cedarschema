@@ -1,6 +1,8 @@
-// cpt's Cedar schema for the gate (<config>/gate.cedar): asked before a launch and before
-// each tool call the compartment's rules allow. Forbid policies only; it sees where a call
-// reaches (paths, a connection), never contents. A policy that errors refuses.
+// cpt's Cedar schema for the gate (<config>/gate.cedar): asked before a launch, before
+// each tool call the compartment's rules allow, and inside a connector's bridge before
+// each connector call. Forbid policies only; the launch and tool points see where a call
+// reaches (paths, a connection), never contents; the connect point sees the arguments (it
+// runs on the data path, where they pass in plain). A policy that errors refuses.
 namespace Cpt {
   // The session's compartment: principal and resource alike.
   entity Compartment;
@@ -14,6 +16,8 @@ namespace Cpt {
     role?: String,
     ref?: String,
     peer_of?: String,
+    retention?: String,      // what the LLM contract may keep: none, session, persistent
+    routing?: Bool,          // the service may pick the model inside the family
   };
   // The gate before a session starts: principal and resource are its compartment.
   action "launch" appliesTo { principal: [Compartment], resource: [Compartment], context: Launch };
@@ -31,4 +35,23 @@ namespace Cpt {
   };
   // The gate before each tool call the compartment's rules allow.
   action "tool" appliesTo { principal: [Compartment], resource: [Compartment], context: Tool };
+
+  // A connector call, asked inside the bridge the call passes through. Unlike "tool",
+  // this point sees the arguments (canonical JSON in args_json) and what the session has
+  // done before it (the temporal attributes, counted from the audit log of this run).
+  type Connect = {
+    run: String,
+    llm: String,
+    connection: String,      // the connector's name in connections.toml
+    tool: String,            // the tool's own name inside the connector
+    args_json: String,       // the call's arguments as canonical JSON (keys sorted)
+    read_only: Bool,         // the tool is listed in the connection's reads
+    session_minutes: Long,   // minutes since the launch
+    session_calls: Long,     // connector calls allowed before this one, this session
+    prior_same: Long,        // allowed calls of this same connection and tool before it
+    day_same: Long,          // allowed calls of this same connection and tool today (UTC)
+    session_events: Set<String>,  // "<connection>:<tool>" of every allowed call before it
+  };
+  // The gate inside a connector's bridge, before the call reaches the connector.
+  action "connect" appliesTo { principal: [Compartment], resource: [Compartment], context: Connect };
 }

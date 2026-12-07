@@ -148,7 +148,7 @@ impl Forbids {
 }
 
 /// The annotations a rule (a permit in `autonomy.cedar`) may carry.
-pub const RULE_ANNOTATIONS: &[&str] = &["id", "mode", "sample", "daily", "keys", "keep_days", "reason"];
+pub const RULE_ANNOTATIONS: &[&str] = &["id", "mode", "sample", "daily", "keys", "keep_days", "reason", "irreversible"];
 
 /// A rule written as a Cedar permit: what it says, before cpt folds the packs in.
 #[derive(Debug, Clone)]

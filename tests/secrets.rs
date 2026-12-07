@@ -57,21 +57,27 @@ fn a_connector_gets_its_secrets_through_cpt_never_through_a_file() {
     let exe = Path::new("/bin/cpt");
     let pass = [("CPT_CONFIG_DIR".to_owned(), "/cfg".to_owned()), ("CPT_STATE_DIR".to_owned(), "/st".to_owned())];
     let def = connector(json!({ "MAIL_TOKEN": "{secret:mail}", "MAIL_FILE": "{secrets}/mail.json" }));
-    let v = cpt::connect::for_session("mail", &def, Path::new("/cfg/secrets/company-b"), &me, exe, &pass).unwrap();
+    let v = cpt::connect::for_session("mail", &def, Path::new("/cfg/secrets/company-b"), &me, exe, &pass, "r1", Path::new("/t")).unwrap();
     assert_eq!(v["command"], "/bin/cpt");
-    assert_eq!(v["args"], json!(["__with-secrets", "company-b", "--", "npx", "-y", "mail-mcp"]));
-    assert_eq!(v["env"]["MAIL_TOKEN"], "{secret:mail}", "the reference, not the value, is what is written");
-    assert_eq!(v["env"]["MAIL_FILE"], "/cfg/secrets/company-b/mail.json");
+    assert_eq!(v["args"], json!(["__mcp-bridge", "company-b"]));
+    assert_eq!(v["env"]["CPT_MCP_COMMAND"], "npx");
+    assert_eq!(v["env"]["CPT_MCP_ARGS"], json!(r#"["-y","mail-mcp"]"#));
+    let inner: Value = serde_json::from_str(v["env"]["CPT_MCP_ENV"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["MAIL_TOKEN"], "{secret:mail}", "the reference, not the value, is what is written");
+    assert_eq!(inner["MAIL_FILE"], "/cfg/secrets/company-b/mail.json");
     assert_eq!(v["env"]["CPT_SESSION"], "company-b");
     assert_eq!(v["env"]["CPT_CONFIG_DIR"], "/cfg");
-    assert!(v["env"].get("CPT_STATE_DIR").is_none());
-    // Without a reference, as it was.
+    // The bridge records its decisions on writes (cpt::act) where cpt keeps its state.
+    assert_eq!(v["env"]["CPT_STATE_DIR"], "/st");
+    // Without a reference, still behind the bridge: its calls are decided there.
     let plain = connector(json!({ "X": "1" }));
-    assert_eq!(cpt::connect::for_session("p", &plain, Path::new("/s"), &me, exe, &pass).unwrap()["command"], "npx");
+    let v = cpt::connect::for_session("p", &plain, Path::new("/s"), &me, exe, &pass, "r1", Path::new("/t")).unwrap();
+    assert_eq!(v["command"], "/bin/cpt");
+    assert_eq!(v["args"], json!(["__mcp-bridge", "company-b"]));
     // A reference outside env would be written as it is: refused.
     let mut bad = connector(json!({}));
     bad.insert("args".into(), json!(["--token", "{secret:mail}"]));
-    assert!(cpt::connect::for_session("m", &bad, Path::new("/s"), &me, exe, &pass).unwrap_err().contains("goes in its env"));
+    assert!(cpt::connect::for_session("m", &bad, Path::new("/s"), &me, exe, &pass, "r1", Path::new("/t")).unwrap_err().contains("goes in its env"));
 }
 
 fn cpt(config: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {

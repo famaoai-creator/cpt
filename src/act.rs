@@ -1,0 +1,629 @@
+//! Writes (作用): every call of a connector's tool that may change something outside
+//! passes **one** decision, and is then done one of two ways.
+//!
+//! * **Inline** — a live rule of the person's policy (`decision = "act"`) decides it at
+//!   once, with no keys and no person: cpt's bridge forwards the call and the agent gets
+//!   the connector's answer in the same turn.
+//! * **Deferred** — anything that waits (a person, keys, a rule in the shadow, another
+//!   company's information in the session): the bridge writes an action envelope
+//!   (`<c>/out/act/<id>.json`) and answers the agent that it waits. A person
+//!   (`cpt act deliver`) or a live rule (`cpt autonomy tick`, with keys) has cpt make the
+//!   call later, through the same bridge, outside any session.
+//!
+//! What a connector's tools do is the operator's to say, in `connections.toml`:
+//! `reads = [...]` (only read: called freely) and `effects = { "<tool or pattern>" =
+//! "reversible" | "irreversible" }`. A tool in neither is refused. An irreversible write
+//! is inline only under a rule that says `irreversible = true`.
+//!
+//! A write asked for in a matter's work (see [`crate::matter`]) must be one the matter's
+//! current state lists in `actions`; when it is done, the matter is told (`act` causes).
+//! Every step is in the audit log (`access = "act"`): asked, executing (before the call:
+//! at most once), done, withdrawn. Arguments are kept in the envelope (the compartment's
+//! own `out/`), their hash in the log.
+
+use crate::audit;
+use crate::label::CompartmentId;
+use crate::origin::Origin;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const ACCESS: &str = "act";
+const MAX_ARGS: usize = 64 << 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effect {
+    Reversible,
+    Irreversible,
+}
+
+impl Effect {
+    pub fn word(self) -> &'static str {
+        match self {
+            Effect::Reversible => "reversible",
+            Effect::Irreversible => "irreversible",
+        }
+    }
+}
+
+/// What `tool` does, by the connection's `effects` (exact names first; when patterns
+/// disagree, irreversible wins). `None`: not declared.
+pub fn effect_of(effects: &BTreeMap<String, Effect>, tool: &str) -> Option<Effect> {
+    if let Some(e) = effects.get(tool) {
+        return Some(*e);
+    }
+    effects.iter().filter(|(p, _)| p.contains('*') && crate::connect::reads_tool(&[(*p).clone()], tool)).map(|(_, e)| *e).max()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub id: String,
+    pub compartment: CompartmentId,
+    pub connection: String,
+    pub tool: String,
+    pub args: Value,
+    pub effect: Effect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<String>,
+    /// The matter's state when it was asked: its answer moves that state only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    pub by: String,
+    pub created: i64,
+    #[serde(default)]
+    pub derived_from: Origin,
+    /// What cpt's filters found in its arguments, and in what its session (or matter) was
+    /// given to read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered: Vec<crate::filter::Outcome>,
+}
+
+impl Envelope {
+    pub fn action(&self) -> String {
+        format!("{}:{}", self.connection, self.tool)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pending,
+    /// The call was made (or was being made): never made again by cpt.
+    Executing,
+    Done,
+    Withdrawn,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fate {
+    pub status: Status,
+    #[serde(default)]
+    pub at: Option<i64>,
+    #[serde(default)]
+    pub by: Option<String>,
+    /// ok, error or unknown.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub inline: bool,
+    #[serde(default)]
+    pub shadowed: bool,
+    /// Why it waits (a pending write): what was said when it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {
+    state.join("act").join(format!("{c}.json"))
+}
+
+pub fn fates(state: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Fate>, String> {
+    match fs::read(fates_path(state, c)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", fates_path(state, c).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, String>) -> Result<T, String> {
+    let d = state.join("act");
+    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let mut all = fates(state, c)?;
+    let r = f(&mut all)?;
+    crate::channel::write_json(&fates_path(state, c), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
+    Ok(r)
+}
+
+fn folder(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
+    crate::run::compartments(root)?.into_iter().find(|(id, _)| id == c).map(|(_, d)| d).ok_or_else(|| format!("'{c}' is not a compartment of this tree"))
+}
+
+pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(crate::life::OUT).join("act").join(format!("{id}.json"))
+}
+
+pub fn load(root: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, String> {
+    if !id.starts_with("a-") || !id[2..].chars().all(|x| x.is_ascii_hexdigit()) {
+        return Err(format!("{id:?} is not an action id"));
+    }
+    let p = envelope_path(&folder(root, c)?, id);
+    let b = crate::work::read_artifact(&p).map_err(|_| format!("'{c}' has no action {id}"))?;
+    let e: Envelope = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))?;
+    if &e.compartment != c || e.id != id {
+        return Err("the stored action does not match its compartment and id".into());
+    }
+    Ok(e)
+}
+
+fn log(root: &Path, e: &Envelope, event: &str, extra: Value) -> Result<(), String> {
+    let mut row = json!({ "tool": "cpt act", "access": ACCESS, "allowed": true, "event": event, "compartment": e.compartment, "act": e.id,
+                          "connection": e.connection, "ctool": e.tool, "effect": e.effect, "matter": e.matter, "run": e.run,
+                          "args_sha256": audit::sha256_hex(e.args.to_string().as_bytes()) });
+    if let (Value::Object(r), Value::Object(x)) = (&mut row, extra) {
+        r.extend(x);
+    }
+    audit::append(root, &row).map(|_| ())
+}
+
+/// The state of a matter a write is asked in, for the decision (and Cedar).
+#[derive(Debug, Clone, Default)]
+pub struct MatterCtx {
+    pub id: String,
+    pub process: String,
+    pub state: String,
+    pub visited: Vec<String>,
+    pub vars: BTreeMap<String, String>,
+}
+
+/// Why a matter's write may not be asked for now; the matter's state when it may.
+pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId, matter: &str, action: &str, args: &Value) -> Result<MatterCtx, String> {
+    let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| format!("no matter {matter} in {c}"))?;
+    if m.status != crate::matter::Status::Active {
+        return Err(format!("matter {matter} is no longer active"));
+    }
+    if let Some(h) = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))? {
+        return Err(format!("matter {matter} is held ({}): {}", h.scope, h.reason));
+    }
+    let company = crate::intake::companies(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
+    let (p, _) = crate::matter::declaration(config, &company, &m.process)?;
+    let Some(allowed) = p.state.get(&m.state).and_then(|s| s.action(action)) else {
+        return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state));
+    };
+    crate::process::args_bound(&allowed.args, args, &m.vars).map_err(|why| format!("matter {matter}, state {}: {action}: {why}", m.state))?;
+    Ok(MatterCtx { id: m.id.clone(), process: m.process.clone(), state: m.state.clone(), visited: m.visits.keys().cloned().collect(), vars: m.vars.clone() })
+}
+
+/// The decision for one write, before anything is called.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    /// Call it now; the envelope is recorded as executing.
+    Inline { act: String, by: String },
+    /// Written down; cpt calls it when a person or a rule decides.
+    Deferred { act: String, why: String },
+    Refused(String),
+}
+
+/// What a write is: who asks, for which compartment, and what.
+pub struct Request<'a> {
+    pub root: &'a Path,
+    pub config: &'a Path,
+    pub state: &'a Path,
+    pub compartment: &'a CompartmentId,
+    pub run: Option<&'a str>,
+    pub connection: &'a str,
+    pub tool: &'a str,
+    pub args: &'a Value,
+    pub effect: Effect,
+    pub matter: Option<&'a str>,
+    pub derived_from: Origin,
+    pub by: &'a str,
+    pub now: i64,
+}
+
+/// The filters' outcomes of `e` as they stand now (a person may have let one through).
+pub fn filtered_now(state: &Path, e: &Envelope) -> Vec<crate::filter::Outcome> {
+    crate::filter::now(state, &e.compartment, &e.filtered)
+}
+
+/// What the filters found in `e` that still counts, for the decision's context.
+pub fn flags_now(state: &Path, e: &Envelope) -> Vec<String> {
+    crate::filter::strongest(&filtered_now(state, e)).1
+}
+
+/// What a write's session or matter was given to read, as the filters see it: the item of
+/// the matter, and the item of the work the session was handed.
+fn input_outcomes(root: &Path, config: &Path, state: &Path, c: &CompartmentId, run: Option<&str>, matter: Option<&str>) -> Result<Vec<crate::filter::Outcome>, String> {
+    let dir = folder(root, c)?;
+    let mut items: Vec<String> = Vec::new();
+    if let Some(m) = matter.and_then(|m| crate::matter::load(root, c).ok()?.remove(m)) {
+        items.push(m.item);
+    }
+    if let Some(start) = run.and_then(|r| crate::life::launch(root, r).ok().flatten()).map(|l| l.start) {
+        if let Some((wc, w)) = start["ref"].as_str().and_then(|r| r.strip_prefix("work:")).and_then(|r| r.split_once('/')) {
+            if wc == c.as_str() {
+                if let Some(item) = crate::work::load(root, c)?.get(w).and_then(|w| w.from.as_ref()?.item.clone()) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    items.sort();
+    items.dedup();
+    let mut out = Vec::new();
+    for i in items.iter().filter(|i| dir.join(i).is_file()) {
+        out.push(crate::filter::item(root, config, state, c, &dir, i)?);
+    }
+    Ok(out)
+}
+
+/// The decision's question, as the person's policy reads it.
+pub fn ask<'a>(e: &'a Envelope, subject: &'a str, m: Option<&'a MatterCtx>, flags: Vec<String>) -> crate::autonomy::Ask<'a> {
+    crate::autonomy::Ask {
+        decision: "act",
+        compartment: e.compartment.as_str(),
+        subject,
+        what: e.effect.word(),
+        to: Some(&e.connection),
+        tool: Some(&e.tool),
+        effect: Some(e.effect.word()),
+        matter: m.map(|m| (m.process.as_str(), m.state.as_str(), m.visited.clone())),
+        flags,
+        ..Default::default()
+    }
+}
+
+/// Decide a write asked for by a session (through the bridge): inline when a live rule
+/// decides at once, else deferred; refused when it may not be asked for at all.
+pub fn request(r: Request<'_>) -> Result<Verdict, String> {
+    let args_text = r.args.to_string();
+    if args_text.len() > MAX_ARGS {
+        return Ok(Verdict::Refused(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10)));
+    }
+    let action = format!("{}:{}", r.connection, r.tool);
+    let mctx = match r.matter {
+        Some(m) => match matter_allows(r.root, r.config, r.state, r.compartment, m, &action, r.args) {
+            Ok(x) => Some(x),
+            Err(why) => return Ok(Verdict::Refused(why)),
+        },
+        None => None,
+    };
+    // What the filters say about the arguments, and about what the session was given.
+    let mut filtered = vec![crate::filter::check(r.root, r.config, r.state, r.compartment, "act", args_text.as_bytes(), json!({ "connection": r.connection, "tool": r.tool, "matter": r.matter }))?];
+    filtered.extend(input_outcomes(r.root, r.config, r.state, r.compartment, r.run, r.matter)?);
+    filtered.retain(|o| o.verdict != crate::filter::Verdict::Pass);
+    if filtered.first().is_some_and(|o| o.stage == "act" && o.effective() == crate::filter::Verdict::Refuse) {
+        return Ok(Verdict::Refused(format!("a filter refuses its arguments ({})", filtered[0].flags().join(", "))));
+    }
+    let (strongest, flags) = crate::filter::strongest(&filtered);
+    // Unique whatever the clock: the time to the nanosecond and a counter of this process.
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default(), ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let seed = format!("{}\n{action}\n{args_text}\n{}\n{:?}\n{}\n{nonce:?}", r.compartment, r.now, r.run, std::process::id());
+    let id = format!("a-{}", &audit::sha256_hex(seed.as_bytes())[..16]);
+    let e = Envelope {
+        id: id.clone(),
+        compartment: r.compartment.clone(),
+        connection: r.connection.into(),
+        tool: r.tool.into(),
+        args: r.args.clone(),
+        effect: r.effect,
+        matter: r.matter.map(str::to_owned),
+        matter_state: mctx.as_ref().map(|m| m.state.clone()),
+        run: r.run.map(str::to_owned),
+        by: r.by.into(),
+        created: r.now,
+        derived_from: r.derived_from.clone(),
+        filtered,
+    };
+    // Decide inline only when nothing has to wait.
+    let foreign = e.derived_from.iter().any(|x| &x.owner != r.compartment);
+    let inline = if foreign {
+        Err("the session read another company's information; a person decides what leaves".to_owned())
+    } else if strongest >= crate::filter::Verdict::Hold {
+        Err(format!("a filter holds it ({}): a person decides (cpt filter pass, then cpt act deliver)", flags.join(", ")))
+    } else if strongest == crate::filter::Verdict::Flag {
+        Err(format!("a filter flagged it ({}): it is not made at once; a rule or the person decides", flags.join(", ")))
+    } else {
+        let subject = format!("{}:{}", e.compartment, e.id);
+        let a = ask(&e, &subject, mctx.as_ref(), Vec::new());
+        let policy = crate::autonomy::load(r.config)?;
+        match crate::autonomy::consider(r.state, &policy, &a, r.now)? {
+            crate::autonomy::Considered::Person(why) => Err(why),
+            crate::autonomy::Considered::Rule(ready) if !ready.keys.is_empty() => Err(format!("rule {} turns keys first", ready.rule)),
+            crate::autonomy::Considered::Rule(ready) => match crate::autonomy::record(r.root, r.state, &policy, &a, &ready, r.now)? {
+                crate::autonomy::Outcome::Live { by, .. } => Ok(by),
+                crate::autonomy::Outcome::Shadow { rule, why } => Err(format!("rule {rule} runs in the shadow ({why})")),
+                crate::autonomy::Outcome::Person { why } => Err(why),
+            },
+        }
+    };
+    let dir = folder(r.root, r.compartment)?;
+    let path = envelope_path(&dir, &id);
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+    }
+    crate::channel::write_json(&path, &serde_json::to_value(&e).map_err(|x| x.to_string())?)?;
+    match inline {
+        Ok(by) => {
+            with_fates(r.state, r.compartment, |f| {
+                if f.contains_key(&id) {
+                    return Err(format!("action {id} exists already"));
+                }
+                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None });
+                Ok(())
+            })?;
+            log(r.root, &e, "executing", json!({ "inline": true, "by": by }))?;
+            Ok(Verdict::Inline { act: id, by })
+        }
+        Err(why) => {
+            with_fates(r.state, r.compartment, |f| {
+                if f.contains_key(&id) {
+                    return Err(format!("action {id} exists already"));
+                }
+                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()) });
+                Ok(())
+            })?;
+            log(r.root, &e, "asked", json!({ "why": why, "derived_from": e.derived_from }))?;
+            Ok(Verdict::Deferred { act: id, why })
+        }
+    }
+}
+
+/// cpt's state folder as a program started by an agent finds it: `$CPT_STATE_DIR`, else
+/// `~/.local/state/cpt`.
+pub fn state_dir_from_env() -> Option<PathBuf> {
+    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/cpt")))
+}
+
+/// Ask for a write outside any session (a program, or cpt itself for a state's `do`) and,
+/// when it is decided at once, make it now: the same decision as a session's write.
+pub fn request_now(r: Request<'_>) -> Result<Value, String> {
+    let (root, config, state, c, now) = (r.root, r.config, r.state, r.compartment.clone(), r.now);
+    let (conn, tool, args) = (r.connection.to_owned(), r.tool.to_owned(), r.args.clone());
+    Ok(match request(r)? {
+        Verdict::Inline { act, by } => {
+            let answer = call(root, config, &c, &conn, &tool, &args);
+            finish(root, state, &c, &act, &answer, now)?;
+            json!({ "act": format!("{c}/{act}"), "done": true, "by": by, "outcome": outcome_of(&answer), "answer": answer.as_ref().ok(), "error": answer.as_ref().err() })
+        }
+        Verdict::Deferred { act, why } => json!({ "act": format!("{c}/{act}"), "done": false, "waits": why }),
+        Verdict::Refused(why) => return Err(why),
+    })
+}
+
+/// What a connection's tool does, as the operator declared it; an error says why it may
+/// not be asked for (a tool that only reads needs no decision; an undeclared one is refused).
+pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, String> {
+    let conns = crate::connect::Connections::load(config)?;
+    if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
+        return Err(format!("'{connection}' is not a connector of connections.toml"));
+    }
+    conns.effects.get(connection).and_then(|t| effect_of(t, tool)).ok_or_else(|| {
+        format!("'{tool}' of '{connection}' is not among its declared effects (connections.toml effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})")
+    })
+}
+
+/// The outcome of a call: `ok` when the connector answered without an error, `error` when
+/// it answered with one, `unknown` when no answer came.
+pub fn outcome_of(answer: &Result<Value, String>) -> &'static str {
+    match answer {
+        Ok(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
+        Ok(_) => "ok",
+        Err(_) => "unknown",
+    }
+}
+
+/// The plain values of a tool's answer: its `structuredContent`, else its first text
+/// content when that is a JSON object.
+pub fn answer_values(answer: &Value) -> Value {
+    let r = &answer["result"];
+    if r["structuredContent"].is_object() {
+        return r["structuredContent"].clone();
+    }
+    r["content"]
+        .as_array()
+        .and_then(|c| c.iter().find_map(|x| x["text"].as_str()))
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .filter(Value::is_object)
+        .unwrap_or(Value::Null)
+}
+
+/// Record what a call came back with, and tell the matter.
+pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &Result<Value, String>, now: i64) -> Result<(), String> {
+    let e = load(root, c, id)?;
+    let outcome = outcome_of(answer);
+    let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
+    with_fates(state, c, |f| {
+        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        fate.status = Status::Done;
+        fate.outcome = Some(outcome.into());
+        fate.at = Some(now);
+        Ok(())
+    })?;
+    log(root, &e, "done", json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
+                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)) }))?;
+    if let Some(m) = &e.matter {
+        let values = answer.as_ref().map(answer_values).unwrap_or(Value::Null);
+        crate::matter::record_act(root, c, m, id, &e.action(), outcome, &values, e.matter_state.as_deref())?;
+    }
+    Ok(())
+}
+
+/// The actions of the tree that wait, with their fates.
+pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
+    let mut out = Vec::new();
+    for (c, _) in crate::run::compartments(root)? {
+        for (id, f) in fates(state, &c)? {
+            if f.status == Status::Pending {
+                if let Ok(e) = load(root, &c, &id) {
+                    out.push((e, f));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// All actions of a compartment, newest first.
+pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
+    let mut v: Vec<Value> = fates(state, c)?
+        .into_iter()
+        .map(|(id, f)| {
+            let e = load(root, c, &id).ok();
+            let mut row = json!({ "act": format!("{c}/{id}"), "status": f.status, "outcome": f.outcome, "inline": f.inline, "by": f.by,
+                    "tool": e.as_ref().map(Envelope::action), "effect": e.as_ref().map(|e| e.effect), "matter": e.as_ref().and_then(|e| e.matter.clone()),
+                    "created": e.as_ref().map(|e| crate::clock::rfc3339(e.created)) });
+            if f.status == Status::Pending {
+                let held = e.as_ref().and_then(|e| crate::filter::person_only_any(&filtered_now(state, e)));
+                row["waits"] = json!(held.clone().or_else(|| f.why.clone()));
+                row["next"] = json!(if held.is_some() { "cpt queue (or cpt filter pass), then cpt act deliver".to_owned() } else { format!("cpt act deliver {c}/{id}, or cpt act withdraw {c}/{id}") });
+            }
+            row
+        })
+        .collect();
+    v.sort_by(|a, b| b["created"].as_str().cmp(&a["created"].as_str()));
+    Ok(v)
+}
+
+/// Deliver a deferred action: decided already (by the person, or a rule); cpt makes the
+/// call through the connector's bridge, outside any session.
+pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, String> {
+    let e = load(root, c, id)?;
+    if e.derived_from.iter().any(|x| &x.owner != c) {
+        return Err(format!("action {id} carries another company's information: it is not called"));
+    }
+    if let Some(m) = &e.matter {
+        matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
+    }
+    // What a filter holds is let through by the person first (cpt filter pass); a delivery,
+    // whoever decides it, does not step over it.
+    let _ = by;
+    if let Some(why) = crate::filter::person_only_any(&filtered_now(state, &e)) {
+        return Err(format!("action {id}: {why}"));
+    }
+    if let Some(h) = crate::autonomy::held(state, &[format!("company:{c}"), "decision:act".into()])? {
+        return Err(format!("held ({}): {}", h.scope, h.reason));
+    }
+    with_fates(state, c, |f| {
+        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        if fate.status != Status::Pending {
+            return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+        }
+        fate.status = Status::Executing;
+        fate.at = Some(now);
+        fate.by = Some(by.into());
+        Ok(())
+    })?;
+    // Recorded before the call: a call not in the log never happened.
+    log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
+    let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
+    finish(root, state, c, id, &answer, now)?;
+    answer
+}
+
+/// A rule in the shadow has recorded what it would do about this action (once).
+pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), String> {
+    with_fates(state, c, |f| {
+        if let Some(x) = f.get_mut(id) {
+            x.shadowed = true;
+        }
+        Ok(())
+    })
+}
+
+/// Withdraw a deferred action (anyone outside sessions: it only narrows).
+pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<(), String> {
+    let e = load(root, c, id)?;
+    with_fates(state, c, |f| {
+        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        if fate.status != Status::Pending {
+            return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+        }
+        fate.status = Status::Withdrawn;
+        fate.at = Some(now);
+        fate.by = Some(by.into());
+        Ok(())
+    })?;
+    log(root, &e, "withdrawn", json!({ "by": by }))
+}
+
+/// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
+/// company's secrets in its own memory), speaking MCP over its stdio.
+pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let conns = crate::connect::Connections::load(config)?;
+    let def = match conns.defs.get(connection) {
+        Some(crate::connect::Kind::Connector(m)) => m.clone(),
+        _ => return Err(format!("'{connection}' is not a connector of connections.toml")),
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if exe.file_stem().and_then(|s| s.to_str()) != Some("cpt") {
+        return Err("only cpt makes connector calls (cpt __mcp-bridge)".into());
+    }
+    let pass: Vec<(String, String)> = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS", "CPT_STATE_DIR"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_owned(), v)))
+        .chain([("CPT_CONFIG_DIR".to_owned(), config.display().to_string())])
+        .collect();
+    // No run: the bridge only fills secrets and carries; the decision was made here.
+    let spec = crate::connect::for_session(connection, &def, &config.join("secrets").join(c.as_str()), c, &exe, &pass, "", root)?;
+    let mut cmd = std::process::Command::new(spec["command"].as_str().ok_or("no command")?);
+    cmd.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN");
+    for (k, v) in spec["env"].as_object().into_iter().flatten() {
+        if let Some(v) = v.as_str() {
+            if k != "CPT_RUN" && k != "CPT_ROOT" {
+                cmd.env(k, v);
+            }
+        }
+    }
+    // The bridge carries for the company (CPT_SESSION names it), with no launch: permissive.
+    let mut child = cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start the bridge of '{connection}': {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if tx.send(v).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    let wait = |id: i64, rx: &std::sync::mpsc::Receiver<Value>| -> Result<Value, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let v = rx.recv_timeout(left).map_err(|_| "the connector did not answer".to_owned())?;
+            if v["id"] == id {
+                return Ok(v);
+            }
+        }
+    };
+    let mut send = |v: Value| writeln!(stdin, "{v}").and_then(|_| stdin.flush()).map_err(|e| e.to_string());
+    send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } } }))?;
+    let init = wait(1, &rx);
+    let answer = init.and_then(|_| {
+        send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+        send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": tool, "arguments": args } }))?;
+        wait(2, &rx)
+    });
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
+}

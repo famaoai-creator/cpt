@@ -1,0 +1,167 @@
+//! Kits: a packaged way of working. Installing puts its declarations and pinned sources in
+//! place (governed: nothing runs on its own until the person accepts); what would grant it
+//! only requests, and `cpt kit status` says whether the person's files say it yet.
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const PROCESS: &str = r#"schema = "cpt.process/1"
+name = "fix-issue"
+version = 1
+start = "implement"
+final = ["done"]
+open_on = { inbox = "issues" }
+
+[state.implement]
+work = "fix"
+
+[fact."gh.checks"]
+from = "source:gh"
+
+[[edge]]
+from = "implement"
+to = "wait_ci"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "wait_ci"
+to = "done"
+cause = { fact = "gh.checks", is = { status = "success" } }
+"#;
+
+const KIT: &str = r#"schema = "cpt.kit/1"
+name = "software-factory"
+version = 1
+description = "issue -> PR -> CI -> merge"
+processes = ["processes/fix-issue.toml"]
+
+[source.gh]
+command = ["bin/gh-checks"]
+hosts = ["api.github.com"]
+every = "5m"
+
+[request]
+label = """
+[intake.issues]
+kind = "drop"
+
+[recipe.fix]
+goal = "fix {path} ({matter}) {why}"
+artifact = ["work/fix/{sid}.md"]
+"""
+connections = """
+[github]
+effects = { "create_pull_request" = "reversible", "merge_pull_request" = "irreversible" }
+"""
+autonomy = """
+[[rule]]
+decision = "act"
+tools = ["create_*"]
+mode = "live"
+"""
+"#;
+
+struct T {
+    _t: tempfile::TempDir,
+    base: PathBuf,
+    root: PathBuf,
+    config: PathBuf,
+    state: PathBuf,
+    kit: PathBuf,
+}
+
+impl T {
+    fn new() -> T {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (root, config, state, kit) = (base.join("tree"), base.join("config"), base.join("state"), base.join("kit"));
+        for d in [root.join("b"), config.clone(), state.clone(), kit.join("processes"), kit.join("bin")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+        fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\n").unwrap();
+        fs::write(kit.join("kit.toml"), KIT).unwrap();
+        fs::write(kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
+        fs::write(kit.join("bin/gh-checks"), "#!/bin/sh\necho '{\"facts\":[]}'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(kit.join("bin/gh-checks"), fs::Permissions::from_mode(0o755)).unwrap();
+        T { _t: t, base, root, config, state, kit }
+    }
+
+    fn cpt(&self, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(args)
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .env("HOME", &self.base)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .env("CPT_STATE_DIR", &self.state)
+            .env_remove("CPT_SESSION");
+        if let Some(s) = session {
+            c.env("CPT_SESSION", s);
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        (o.status.success(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
+    }
+}
+
+#[test]
+fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
+    let t = T::new();
+    let kit = t.kit.to_str().unwrap();
+    let (ok, v, all) = t.cpt(&["kit", "check", kit], None);
+    assert!(ok && v["processes"][0]["process"] == "fix-issue", "{all}");
+    let sha = v["processes"][0]["sha256"].as_str().unwrap().to_owned();
+    // A session may not install one.
+    let (ok, _, _) = t.cpt(&["kit", "install", kit], Some("company-b"));
+    assert!(!ok);
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(ok, "{all}");
+    assert_eq!(fs::read_to_string(t.config.join("processes/fix-issue.toml")).unwrap(), PROCESS);
+    let sources = fs::read_to_string(t.config.join("sources.toml")).unwrap();
+    let installed = t.config.join("kits/software-factory/bin/gh-checks");
+    assert!(installed.is_file() && sources.contains(&installed.display().to_string()) && sources.contains("api.github.com"), "{sources}");
+    assert_eq!(cpt::matter::sources(&t.config).unwrap()["gh"].sha256, cpt::runtime::sha256_file(&installed).unwrap());
+    // Nothing that grants was written.
+    assert!(!t.config.join("autonomy.toml").exists() && !t.config.join("connections.toml").exists());
+    assert_eq!(fs::read_to_string(t.root.join("b/.label.toml")).unwrap(), "compartment = \"company-b\"\n");
+    // Governed: unattended runs wait for the person to accept the change.
+    assert!(cpt::ext::fingerprint(&t.config).keys().any(|k| k.starts_with("kits/")));
+    // The requests, none adopted yet.
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--company", "company-b"], None);
+    assert!(!ok && v["all_adopted"] == false, "{all}");
+    let reqs = v["requests"].as_array().unwrap();
+    assert_eq!(reqs.len(), 3);
+    let label_text = reqs[0]["text"].as_str().unwrap();
+    assert!(label_text.contains(&sha) && label_text.contains("[recipe.fix]"), "{label_text}");
+    // The person adopts them (here: writes the texts as given).
+    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{label_text}")).unwrap();
+    fs::write(t.config.join("connections.toml"), "[github]\nkind = \"connector\"\nurl = \"https://api.githubcopilot.com/mcp/\"\neffects = { \"create_pull_request\" = \"reversible\", \"merge_pull_request\" = \"irreversible\" }\n").unwrap();
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\ntools = [\"create_*\"]\nmode = \"live\"\n").unwrap();
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--company", "company-b"], None);
+    assert!(ok && v["all_adopted"] == true, "{all}");
+    // The label now uses the process, and it holds.
+    let (ok, v, all) = t.cpt(&["process", "list"], None);
+    assert!(ok && v["items"][0]["ok"] == true, "{all}");
+    // Installing again is the same; another declaration under the same file name is refused.
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(ok, "{all}");
+    fs::write(t.kit.join("processes/fix-issue.toml"), PROCESS.replace("version = 1", "version = 2")).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(!ok && all.contains("does not overwrite"), "{all}");
+    let (ok, v, _) = t.cpt(&["kit", "list"], None);
+    assert!(ok && v["items"][0]["kit"] == "software-factory");
+}
+
+#[test]
+fn a_kit_that_pins_its_own_programs_or_reaches_outside_its_folder_is_refused() {
+    let t = T::new();
+    fs::write(t.kit.join("kit.toml"), KIT.replace("command = [\"bin/gh-checks\"]", "command = [\"bin/gh-checks\"]\nsha256 = \"00\"")).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(!ok && all.contains("give no sha256"), "{all}");
+    fs::write(t.kit.join("kit.toml"), KIT.replace("processes = [\"processes/fix-issue.toml\"]", "processes = [\"../x.toml\"]")).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(!ok && all.contains("without '..'"), "{all}");
+}

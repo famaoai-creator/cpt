@@ -244,7 +244,12 @@ fn cedar_answer(text: &str, request: &Value) -> Result<Option<String>, String> {
         }
         other => return Err(format!("no point {other:?}")),
     };
-    let optional: &[&str] = if point == "launch" { &["model", "effort", "role", "ref", "peer_of"] } else { &["role", "ref"] };
+    let optional: &[&str] = if point == "launch" { &["model", "effort", "role", "ref", "peer_of", "retention"] } else { &["role", "ref"] };
+    if point == "launch" {
+        if let Some(b) = request["routing"].as_bool() {
+            ctx["routing"] = json!(b);
+        }
+    }
     for k in optional {
         if let Some(v) = request[*k].as_str() {
             ctx[*k] = json!(v);
@@ -310,4 +315,187 @@ mod cedar_tests {
         std::fs::write(d.join(CEDAR_FILE), "forbid (principal, action, resource) when { context.minute == 1 };").unwrap();
         assert!(load(&d).unwrap_err().contains("schema"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// `cpt gate replay`: what the gate's policies would have decided about the
+// connector calls that happened, before they are turned on.
+// ---------------------------------------------------------------------------
+
+/// One connector call as replayed: what it was and what the candidate policies say.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReplayRow {
+    pub seq: u64,
+    pub time: String,
+    pub run: String,
+    pub connection: String,
+    pub tool: String,
+    /// What happened then.
+    pub was_allowed: bool,
+    /// What the candidate policies would have decided.
+    pub now_allowed: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Default)]
+struct RunState {
+    llm: String,
+    compartment: String,
+    started: Option<i64>,
+    reads: serde_json::Map<String, Value>,
+    session_calls: u64,
+    prior: std::collections::BTreeMap<(String, String), u64>,
+    day: std::collections::BTreeMap<(String, String), u64>,
+    events: std::collections::BTreeSet<String>,
+}
+
+/// Read the audit lines of `root` in order: the kept sealed segments, then the open one.
+fn lines_in_order(root: &Path) -> Result<Vec<Value>, String> {
+    let mut files = Vec::new();
+    for s in crate::audit::seals(root)? {
+        let p = crate::audit::segment_path(root, &s);
+        if p.exists() {
+            files.push(p);
+        }
+    }
+    files.push(crate::audit::log_path(root));
+    let mut out = Vec::new();
+    for f in files {
+        let text = match std::fs::read_to_string(&f) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("cannot read {}: {e}", f.display())),
+        };
+        for line in text.lines() {
+            if let Ok(v) = serde_json::from_str(line) {
+                out.push(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replay `cedar` (the candidate gate policies) over the connector calls recorded in
+/// `root`'s audit log, at most `since_days` back. The temporal context of every call is
+/// rebuilt exactly as the bridge saw it (the calls are replayed in order, and the counts
+/// advance by what happened then), with one hole: the log keeps a hash of the arguments,
+/// not the arguments, so `args_json` is empty here and a policy that reads it cannot be
+/// replayed faithfully — `args_blind` in the report says so.
+pub fn replay(root: &Path, cedar: &str, since_days: Option<i64>) -> Result<Value, String> {
+    let f = crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, cedar, "the candidate policies")?;
+    let args_blind = cedar.contains("args_json");
+    let cutoff = since_days.map(|d| crate::clock::now_unix() - d * 86_400);
+    let mut runs: std::collections::BTreeMap<String, RunState> = Default::default();
+    let mut rows: Vec<ReplayRow> = Vec::new();
+    let mut evaluated = 0u64;
+    let mut unchanged = 0u64;
+    let today = crate::clock::date(crate::clock::now_unix());
+    for line in lines_in_order(root)? {
+        let time = line["time"].as_str().unwrap_or_default();
+        let unix = crate::clock::parse(time).unwrap_or(0);
+        if let Some(c) = cutoff {
+            if unix < c {
+                // Still learn what launches are, so later calls have their context.
+                if line["access"] == "session" && line["event"] == "start" {
+                    if let Some(run) = line["run"].as_str() {
+                        runs.entry(run.into()).or_insert_with(|| RunState {
+                            llm: line["llm"].as_str().unwrap_or_default().into(),
+                            compartment: line["compartment"].as_str().unwrap_or_default().into(),
+                            started: crate::clock::parse(time),
+                            ..Default::default()
+                        });
+                    }
+                }
+                continue;
+            }
+        }
+        if line["access"] == "session" && line["event"] == "start" {
+            if let Some(run) = line["run"].as_str() {
+                let reads = line["reads"].as_object().cloned().unwrap_or_default();
+                runs.insert(run.into(), RunState {
+                    llm: line["llm"].as_str().unwrap_or_default().into(),
+                    compartment: line["compartment"].as_str().unwrap_or_default().into(),
+                    started: crate::clock::parse(time),
+                    reads,
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        if line["access"] != "bridge" {
+            continue;
+        }
+        let (run, connection, tool) = (line["run"].as_str().unwrap_or_default(), line["connection"].as_str().unwrap_or_default(), line["ctool"].as_str().unwrap_or_default());
+        let was = line["allowed"] == true;
+        let Some(state) = runs.get_mut(run) else {
+            // A call whose launch is not in the kept log: no context to replay it with.
+            continue;
+        };
+        let state = &*state;
+        let minutes = state.started.map(|t| (unix - t).div_euclid(60)).unwrap_or(0);
+        let ctx = json!({
+            "run": run, "llm": state.llm, "connection": connection, "tool": tool,
+            "args_json": "", "read_only": crate::connect::reads_tool(
+                &[connection, connection.split(':').next().unwrap_or(connection)]
+                    .iter()
+                    .flat_map(|n| state.reads.get(*n).and_then(Value::as_array).cloned().unwrap_or_default())
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>(),
+                tool,
+            ),
+            "session_minutes": minutes, "session_calls": state.session_calls,
+            "prior_same": state.prior.get(&(connection.into(), tool.into())).copied().unwrap_or(0),
+            "day_same": state.day.get(&(connection.into(), tool.into())).copied().unwrap_or(0),
+            "session_events": state.events.iter().cloned().collect::<Vec<_>>(),
+        });
+        let compartment = state.compartment.clone();
+        let decision = f.check(("Cpt::Compartment", &compartment), "connect", ("Cpt::Compartment", &compartment), ctx);
+        evaluated += 1;
+        let now = match &decision {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(_) => false, // a policy that cannot decide refuses
+        };
+        let state = runs.get_mut(run).expect("present");
+        if was {
+            state.session_calls += 1;
+            *state.prior.entry((connection.into(), tool.into())).or_insert(0) += 1;
+            state.events.insert(format!("{connection}:{tool}"));
+            if crate::clock::date(unix) == today {
+                *state.day.entry((connection.into(), tool.into())).or_insert(0) += 1;
+            }
+        }
+        if now == was {
+            unchanged += 1;
+            continue;
+        }
+        let (by, reason) = match decision {
+            Ok(Some(x)) => (x.by, x.reason),
+            Ok(None) => (Vec::new(), String::new()),
+            Err(e) => (Vec::new(), format!("the policy could not decide: {e}")),
+        };
+        rows.push(ReplayRow {
+            seq: line["seq"].as_u64().unwrap_or_default(),
+            time: time.into(),
+            run: run.into(),
+            connection: connection.into(),
+            tool: tool.into(),
+            was_allowed: was,
+            now_allowed: now,
+            by,
+            reason,
+        });
+    }
+    Ok(json!({
+        "events": evaluated, "unchanged": unchanged, "changed": rows.len(), "args_blind": args_blind,
+        "note": if args_blind {
+            "the policies read args_json, which the log does not keep (only its hash): rows are replayed with it empty"
+        } else {
+            "replayed with the temporal context rebuilt as the bridge saw it"
+        },
+        "rows": rows,
+    }))
 }

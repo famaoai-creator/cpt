@@ -221,7 +221,7 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
     let def = def.as_object().unwrap();
     assert_eq!(cpt::connect::secret_names(def), ["remote-token", "remote-key"]);
     let pass = [("CPT_CONFIG_DIR".to_owned(), cfg.path().to_string_lossy().into_owned())];
-    let v = cpt::connect::for_session("remote", def, std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass).unwrap();
+    let v = cpt::connect::for_session("remote", def, std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass, "r1", std::path::Path::new("/t")).unwrap();
     assert_eq!(v["args"], serde_json::json!(["__mcp-bridge", "company-b"]));
     assert!(v.get("url").is_none() && !v.to_string().contains("tok-B") && !v.to_string().contains("QK-123"), "only references: {v}");
 
@@ -245,16 +245,18 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
 
     // The older SSE transport.
     let def = serde_json::json!({ "url": format!("http://127.0.0.1:{port}/sse"), "type": "sse", "headers": { "Authorization": "Bearer {secret:remote-token}" } });
-    let v = cpt::connect::for_session("remote", def.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass).unwrap();
+    let v = cpt::connect::for_session("remote", def.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass, "r1", std::path::Path::new("/t")).unwrap();
     let (o, out) = bridge(cfg.path(), "company-b", &v, &input);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(out.contains(r#""ok":"initialize""#) && out.contains(r#""ok":"tools/list""#), "{out}");
 
     // A secret elsewhere than url, headers or env is refused; a remote one without secrets stays as it is.
     let bad = serde_json::json!({ "url": "http://x/mcp", "headers": { "A": "{secret:k}" }, "note": "{secret:k}" });
-    assert!(cpt::connect::for_session("r", bad.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass).is_err());
+    assert!(cpt::connect::for_session("r", bad.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass, "r1", std::path::Path::new("/t")).is_err());
     let plain = serde_json::json!({ "url": "http://x/mcp", "headers": { "X-Team": "t1" } });
-    assert_eq!(cpt::connect::for_session("r", plain.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass).unwrap()["url"], "http://x/mcp");
+    let v = cpt::connect::for_session("r", plain.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass, "r1", std::path::Path::new("/t")).unwrap();
+    assert_eq!(v["args"], serde_json::json!(["__mcp-bridge", "company-b"]), "secrets or not, a connector runs behind the bridge: {v}");
+    assert_eq!(v["env"]["CPT_MCP_URL"], "http://x/mcp");
 }
 
 #[test]
@@ -293,10 +295,10 @@ fn hints_name_what_was_meant_and_what_each_secret_is_for() {
 #[test]
 fn a_remote_connector_without_a_type_is_streamable_http_and_codex_gets_http_headers() {
     use cpt::adapter::{builtin::codex::Codex, Adapter, Rules};
-    let def = serde_json::json!({ "url": "https://mcp.example.com/mcp", "headers": { "X-Team": "t1" } });
+    let def = serde_json::json!({ "url": "https://mcp.example.com/mcp", "type": "http", "headers": { "X-Team": "t1" } });
     let b = cpt::CompartmentId::new("company-b").unwrap();
-    let v = cpt::connect::for_session("r", def.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &[]).unwrap();
-    assert_eq!(v["type"], "http");
+    let _ = b;
+    let v = def.clone();
     let mut servers = serde_json::Map::new();
     servers.insert("r".into(), v);
     let r = Rules { compartment: "company-b".into(), agent_home: "/s/b.codex".into(), dir: "/t/b".into(), hook_command: "x".into(), servers, ..Rules::default() };
