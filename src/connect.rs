@@ -29,6 +29,12 @@
 //! args = ["-y", "@example/gmail-mcp"]
 //! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<compartment>
 //!
+//! [b-browser]                      # a connector that reaches only its hosts, through
+//! kind = "connector"               # cpt's door ({proxy}); {work} = <compartment>/work/b-browser
+//! command = "npx"
+//! args = ["@playwright/mcp", "--user-data-dir", "{secrets}/browser-profile", "--output-dir", "{work}", "--proxy-server", "{proxy}"]
+//! hosts = ["example.co.jp"]
+//!
 //! [cloud-ocr]                      # a perception engine that sends data off this machine
 //! kind = "engine"
 //! verb = "read"
@@ -351,6 +357,7 @@ impl Connections {
                     if !t.contains_key("command") && !t.contains_key("url") {
                         return Err(format!("connector '{name}' needs a command or a url"));
                     }
+                    check_reach(&name, &t)?;
                     match serde_json::to_value(&t).map_err(|e| e.to_string())? {
                         Value::Object(m) => Kind::Connector(m),
                         _ => unreachable!("a table serializes to an object"),
@@ -534,6 +541,9 @@ pub fn for_session(
         }
     }
     let mut env = launch_env;
+    if let Some(h) = m.get("hosts") {
+        env.insert("CPT_MCP_HOSTS".into(), json!(h.to_string()));
+    }
     env.insert("CPT_MCP_COMMAND".into(), json!(command));
     env.insert("CPT_MCP_ARGS".into(), json!(serde_json::to_string(&args).map_err(|e| e.to_string())?));
     env.insert("CPT_MCP_ENV".into(), json!(Value::Object(connector_env).to_string()));
@@ -587,6 +597,38 @@ fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, mut env: Ma
         "args": ["__mcp-bridge", me.as_str()],
         "env": Value::Object(env),
     }))
+}
+
+/// The placeholders the bridge fills when it starts a connector: `{proxy}` (the address of
+/// cpt's door, for a connector with `hosts`) and `{work}` (the compartment's
+/// `work/<connector>/` folder).
+pub const BRIDGE_PLACEHOLDERS: [&str; 2] = ["{proxy}", "{work}"];
+
+/// A connector's `hosts`: the only hosts it may reach, through cpt's door (`{proxy}` in its
+/// args or env, and the usual proxy variables). For a connector cpt starts (`command`);
+/// `{proxy}` without hosts is an error.
+fn check_reach(name: &str, t: &toml::Table) -> Result<(), String> {
+    let hosts = match t.get("hosts") {
+        None => None,
+        Some(h) => {
+            let list: Vec<String> = h.clone().try_into().map_err(|_| format!("connector '{name}': hosts is a list of host names"))?;
+            if list.is_empty() {
+                return Err(format!("connector '{name}': hosts names at least one host (leave it out for a connector that reaches what it likes)"));
+            }
+            for x in &list {
+                crate::egress::check_host(x).map_err(|e| format!("connector '{name}': {e}"))?;
+            }
+            Some(list)
+        }
+    };
+    if hosts.is_some() && !t.contains_key("command") {
+        return Err(format!("connector '{name}': hosts is for a connector cpt starts (command), not a remote one"));
+    }
+    let used = |p: &str| ["args", "env"].iter().any(|k| t.get(*k).is_some_and(|v| v.to_string().contains(p)));
+    if used("{proxy}") && hosts.is_none() {
+        return Err(format!("connector '{name}': {{proxy}} is cpt's door, opened for the connector's hosts: give hosts"));
+    }
+    Ok(())
 }
 
 fn fill(v: &mut Value, secrets: &str) {

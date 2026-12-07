@@ -2710,7 +2710,42 @@ fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
     let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
     let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &env));
     if let Ok(command) = std::env::var("CPT_MCP_COMMAND") {
-        let args: Vec<String> = serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
+        let mut args: Vec<String> = serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
+        // A connector with hosts reaches them through cpt's door only: the door is opened
+        // here, its passages recorded under the launch, and it closes with the bridge.
+        let root = env("CPT_ROOT").filter(|r| !r.is_empty()).map(PathBuf::from);
+        let mut door = None;
+        if let Some(h) = env("CPT_MCP_HOSTS") {
+            let hosts: Vec<String> = serde_json::from_str(&h).map_err(|e| format!("CPT_MCP_HOSTS: {e}"))?;
+            let root = root.as_deref().ok_or("a connector with hosts runs in a managed tree, where its passages are recorded")?;
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find cpt itself: {e}"))?;
+            let run = env("CPT_RUN").filter(|r| !r.is_empty()).unwrap_or_else(|| format!("connector:{name}"));
+            door = Some(cpt::egress::Door::open_with(&exe, &hosts, root, &run, id.as_str())?);
+        }
+        let proxy = door.as_ref().map(|d| format!("http://127.0.0.1:{}", d.port));
+        let uses = |p: &str| args.iter().any(|a| a.contains(p)) || std::env::var("CPT_MCP_ENV").is_ok_and(|e| e.contains(p));
+        let work = if uses("{work}") {
+            let root = root.as_deref().ok_or("{work} is the compartment's work folder: the connector runs in a managed tree")?;
+            let dir = cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{id}' in the tree"))?;
+            let w = dir.join("work").join(&name);
+            std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
+            Some(w.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let place = |s: &str| -> String {
+            let mut s = s.to_owned();
+            if let Some(p) = &proxy {
+                s = s.replace("{proxy}", p);
+            }
+            if let Some(w) = &work {
+                s = s.replace("{work}", w);
+            }
+            s
+        };
+        for a in args.iter_mut() {
+            *a = place(a);
+        }
         let raw: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(&std::env::var("CPT_MCP_ENV").unwrap_or_else(|_| "{}".into())).map_err(|e| format!("CPT_MCP_ENV: {e}"))?;
         let mut env_pairs = Vec::new();
@@ -2720,9 +2755,13 @@ fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
             for name in cpt::secrets::references(v) {
                 values.push(store.get(&id, &name)?);
             }
-            env_pairs.push((k.clone(), cpt::secrets::fill(&store, &id, v).map_err(|e| format!("env {k}: {e}"))?));
+            env_pairs.push((k.clone(), place(&cpt::secrets::fill(&store, &id, v).map_err(|e| format!("env {k}: {e}"))?)));
+        }
+        if let Some(d) = &door {
+            env_pairs.extend(d.env().into_iter().map(|(k, v)| (k, v.to_string_lossy().into_owned())));
         }
         cpt::mcp_bridge::run_stdio(&command, &args, &env_pairs, &values, policy)?;
+        drop(door);
         return Ok(ExitCode::SUCCESS);
     }
     let url = cpt::secrets::fill(&store, &id, &std::env::var("CPT_MCP_URL").map_err(|_| "CPT_MCP_URL is not set")?)?;

@@ -380,6 +380,54 @@ pub struct Policy {
     /// Writes decided inline whose answers are awaited: (the call's JSON-RPC id, else its
     /// tool; action id), oldest first.
     inline: std::sync::Mutex<Vec<(String, String)>>,
+    /// A connector cpt started with `hosts` (`CPT_MCP_HOSTS`): the hosts its calls may name.
+    /// See [`url_refusal`].
+    reach: Option<Vec<String>>,
+}
+
+/// URL schemes that never go through cpt's door: a local file, the browser's own pages,
+/// code. A connector given `hosts` (a browser) is never told to open one.
+const LOCAL_SCHEMES: &[&str] = &[
+    "file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "edge", "brave", "opera", "vivaldi",
+    "about", "view-source", "devtools", "javascript", "data", "blob", "filesystem", "ftp", "smb", "resource", "moz-extension",
+];
+
+/// Why a call of a connector that may reach only `hosts` is refused, by its arguments:
+/// a text that is a URL of a local scheme (`file:`, `chrome:`, `view-source:`, `data:` ...;
+/// `about:blank` aside), anything holding `file:/`, or an `http(s)`/`ws(s)` URL of another
+/// host. The door refuses other hosts anyway (and records it); this refuses what never
+/// reaches the door, and says so before the connector acts. Text that only mentions a URL
+/// among other words is not looked at.
+pub fn url_refusal(hosts: &[String], args: &Value) -> Option<String> {
+    match args {
+        Value::String(s) => {
+            let t = s.trim();
+            let lower = t.to_ascii_lowercase();
+            if lower.contains("file:/") {
+                return Some("a file URL: this connector reaches only its hosts, never this machine's files".into());
+            }
+            if let Some((scheme, rest)) = lower.split_once(':') {
+                let named = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+                let attached = rest.chars().next().is_some_and(|c| !c.is_whitespace());
+                if named && attached && LOCAL_SCHEMES.contains(&scheme) && lower != "about:blank" {
+                    return Some(format!("a {scheme}: URL: this connector reaches only its hosts"));
+                }
+                if named && ["http", "https", "ws", "wss"].contains(&scheme) && !t.contains(char::is_whitespace) {
+                    let Some(after) = rest.strip_prefix("//") else { return Some(format!("{t:?} is no URL this connector can open")) };
+                    let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
+                    let hostport = authority.rsplit('@').next().unwrap_or_default();
+                    let host = if let Some(v6) = hostport.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { hostport.split(':').next().unwrap_or_default() };
+                    if !crate::egress::allowed(hosts, host) {
+                        return Some(format!("{host} is not among this connector's hosts ({})", hosts.join(", ")));
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(a) => a.iter().find_map(|x| url_refusal(hosts, x)),
+        Value::Object(m) => m.values().find_map(|x| url_refusal(hosts, x)),
+        _ => None,
+    }
 }
 
 /// What the bridge does with a `tools/call`.
@@ -433,15 +481,16 @@ impl Policy {
     /// `CPT_ROOT` name the launch whose record holds the gate. Without them the bridge is
     /// permissive; with them, anything it cannot enforce refuses every call.
     pub fn load(connection: &str, env: &dyn Fn(&str) -> Option<String>) -> Policy {
+        let reach = env("CPT_MCP_HOSTS").map(|h| serde_json::from_str::<Vec<String>>(&h).unwrap_or_default());
         let (run, root) = match (env("CPT_RUN"), env("CPT_ROOT")) {
             (Some(r), Some(p)) if !r.is_empty() => (r, PathBuf::from(p)),
-            _ => return Policy { mode: Mode::Permissive, connection: connection.into(), state: Default::default(), inline: Default::default() },
+            _ => return Policy { mode: Mode::Permissive, connection: connection.into(), state: Default::default(), inline: Default::default(), reach },
         };
         let mode = match Self::enforce(&root, &run, connection) {
             Ok(e) => Mode::Enforce(Box::new(e)),
             Err(e) => Mode::Broken(e),
         };
-        Policy { mode, connection: connection.into(), state: Default::default(), inline: Default::default() }
+        Policy { mode, connection: connection.into(), state: Default::default(), inline: Default::default(), reach }
     }
 
     fn enforce(root: &Path, run: &str, connection: &str) -> Result<Enforce, String> {
@@ -580,10 +629,24 @@ impl Policy {
         }
     }
 
+    /// Record a call refused before the gate (it names a place the connector may not reach).
+    fn record_refusal(&self, tool: &str, why: &str) {
+        if let Mode::Enforce(e) = &self.mode {
+            let _ = crate::audit::append(&e.root, &json!({
+                "tool": "mcp-bridge", "access": "bridge", "connection": self.connection, "ctool": tool,
+                "allowed": false, "run": e.run, "session": e.compartment, "compartment": e.compartment, "reason": why,
+            }));
+        }
+    }
+
     /// Decide a `tools/call` in full: the operator's gate first; then, for a tool that is
     /// not among the connection's reads, cpt's decision on writes (see [`crate::act`]):
     /// inline (forwarded), deferred (answered with where it waits) or refused.
     pub fn decide(&self, call: Option<&Value>, tool: &str, args: &Value) -> Verdict {
+        if let Some(why) = self.reach.as_ref().and_then(|h| url_refusal(h, args)) {
+            self.record_refusal(tool, &why);
+            return Verdict::Refuse(why);
+        }
         if let Some(why) = self.check(tool, args) {
             return Verdict::Refuse(why);
         }
