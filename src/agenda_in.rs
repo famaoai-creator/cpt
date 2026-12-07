@@ -541,7 +541,8 @@ pub fn waiting(state: &Path, companies: &[CompartmentId]) -> Result<Vec<Proposal
     Ok(out)
 }
 
-fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
+/// The proposal `pid`, in whichever company it waits.
+pub fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
     for c in crate::run::compartments(root)? {
         if let Some(p) = load(state, c.0.as_str())?.into_iter().find(|p| p.id == pid) {
             return Ok(p);

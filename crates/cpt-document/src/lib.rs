@@ -41,6 +41,11 @@ pub type OcrCallback<'a> = &'a mut dyn FnMut(&OcrImage) -> Result<Option<String>
 /// Images OCR'd per document read: a bound on engine invocations for one file.
 pub const MAX_OCR_IMAGES: usize = 50;
 
+/// The end of every warning about images that were not OCR'd because the read did
+/// not ask for OCR. It names how to ask, and `office_ocr_pass` drops warnings
+/// ending in it once OCR ran.
+pub const OCR_NOT_REQUESTED: &str = "OCR was not requested (read with --ocr to OCR them)";
+
 /// Read `path` into canonical Markdown and its structured document metadata.
 pub fn read_path(path: &Path) -> Result<ReadOutput, String> {
     read_path_with_options(path, None)
@@ -75,7 +80,7 @@ fn office_ocr_pass(read: &mut ReadOutput, path: &Path, callback: OcrCallback) {
             return;
         }
     };
-    read.document.warnings.retain(|w| !w.contains("document OCR is not enabled yet"));
+    read.document.warnings.retain(|w| !w.contains(OCR_NOT_REQUESTED));
     let mut misses = 0usize;
     let mut recognized: Vec<(ExtractedImage, String)> = Vec::new();
     for image in extracted.images.iter().take(MAX_OCR_IMAGES) {

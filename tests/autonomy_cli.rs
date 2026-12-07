@@ -12,6 +12,14 @@ sid = "fake-%d" % os.getpid()
 print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
 for line in sys.stdin:
     msg = json.loads(line)["message"]["content"]
+    if "LOGIN" in msg:
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login", "session_id": sid}), flush=True)
+        continue
+    q = re.search(r"<question>\n(.*?)\n</question>", msg, re.S)
+    if q:
+        answer = "ESCALATE: that is the person's decision" if "approve" in q.group(1) else "Probably next Tuesday" if "guess" in q.group(1) else "ANSWER: the minutes are in inbox/minutes.md"
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
+        continue
     m = re.search(r"Read the file (.+?)\. Its contents", msg)
     body = open(m.group(1)).read() if m else ""
     answer = "CONCERNS: it leaks" if "LEAK" in body else "OK, nothing to hold back"
@@ -169,4 +177,158 @@ fn a_rule_written_in_cedar_lets_a_program_add_only_the_company_it_names() {
     assert!(ok, "{err}");
     let (ok, out, err) = t.cpt(&["autonomy", "show"]);
     assert!(ok && out.contains("autonomy.cedar (add-d)"), "{out}{err}");
+}
+
+fn put_question(t: &T, title: &str) -> String {
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::queue::put(&t.state, &b, cpt::queue::Kind::Answer, title, &[], "run:r-q", false, 1_800_000_000).unwrap()
+}
+
+fn question(t: &T, id: &str) -> cpt::queue::Question {
+    cpt::queue::get(&t.state, id).unwrap()
+}
+
+#[test]
+fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_the_person() {
+    let t = T::new();
+    // Without a rule nothing answers.
+    let q1 = put_question(&t, "Where are the minutes of the last meeting?");
+    let (ok, out, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("\"items\": []"), "{out}");
+    assert_eq!(question(&t, &q1).state, cpt::queue::State::Open);
+    // An answer rule names the roles that answer.
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["queue", "auto"]);
+    assert!(!ok && err.contains("an answer rule names keys"), "{err}");
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    let q2 = put_question(&t, "Should I approve the release?");
+    let (ok, _, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok, "{err}");
+    let a = question(&t, &q1);
+    assert_eq!(a.state, cpt::queue::State::Answered);
+    let given = a.answer.unwrap();
+    assert!(given.note.contains("inbox/minutes.md") && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
+    // What needs the person's decision stays the person's, and is not asked again.
+    assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
+    let words: Vec<String> = t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(words, ["answer", "escalate"]);
+    t.cpt(&["queue", "auto"]);
+    assert_eq!(t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").count(), 2);
+    // The person still answers it at the terminal.
+    assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
+}
+
+#[test]
+fn a_keys_reply_that_does_not_start_with_answer_stays_the_persons() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    let q = put_question(&t, "Can you guess when the release is?");
+    let (ok, _, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok, "{err}");
+    assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
+    let words: Vec<String> = t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(words, ["escalate"]);
+}
+
+#[test]
+fn an_answer_rule_that_fails_does_not_stop_the_rest_of_the_tick() {
+    let t = T::new();
+    // A key that writes may not answer: the rule fails, the tick goes on and says so.
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nkeys = [\"writer\"]\nmode = \"live\"\n");
+    let q = put_question(&t, "Where are the minutes?");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("must only read") && out.contains("\"acts\"") && out.contains("\"matters\""), "{out}");
+    assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
+}
+
+#[test]
+fn an_answer_rule_in_the_shadow_answers_nothing() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"answer\"\nkeys = [\"checker\"]\n");
+    let q = put_question(&t, "Where are the minutes?");
+    let (ok, _, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok, "{err}");
+    assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
+    assert!(!t.log().iter().any(|l| l["event"] == "key"));
+}
+
+#[test]
+fn a_failed_turn_says_what_the_agent_said_and_what_fixes_it() {
+    let t = T::new();
+    let (ok, out, _) = t.cpt_in("company-b", &["ask", "LOGIN please"], None);
+    assert!(!ok);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let e = v["turns"][0]["error"].as_str().unwrap();
+    assert!(e.contains("Not logged in") && e.contains("/login") && e.contains("cpt run"), "{e}");
+}
+
+/// `cpt` in `dir` by a program, with `input` on standard input.
+fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(args)
+        .current_dir(t.root.join(dir))
+        .env_remove("CPT_SESSION")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
+    let t = T::new();
+    let add = |r: Option<&str>| {
+        let mut a = vec!["agenda", "add", "--company", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
+        if let Some(r) = r {
+            a.extend(["--ref", r]);
+        }
+        t.cpt_in(".", &a, None)
+    };
+    assert!(!add(None).0, "no rule: the person's");
+    t.policy("[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, out, err) = add(None);
+    assert!(ok, "{err}");
+    assert!(out.contains("policy:"), "{out}");
+    let (ok, _, err) = add(Some("meeting:weekly"));
+    assert!(!ok && err.contains("meeting"), "{err}");
+    // Another company's agenda is not this rule's.
+    assert!(!t.cpt_in(".", &["agenda", "add", "--company", "company-c", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00"], None).0);
+    // A meeting the person put on the agenda is not cancelled by the rule.
+    let spec = cpt::agenda::Spec {
+        kind: Some("event".into()),
+        title: Some("weekly".into()),
+        at: Some("2026-12-09T10:00+09:00".into()),
+        end: Some("2026-12-09T11:00+09:00".into()),
+        refs: Some(vec!["meeting:weekly".into()]),
+        note: None,
+    };
+    let id = cpt::agenda::add(&t.root, "company-b", &spec, "person:me").unwrap();
+    let (ok, _, err) = t.cpt_in(".", &["agenda", "cancel", &id, "--reason", "moved"], None);
+    assert!(!ok && err.contains("meeting"), "{err}");
+}
+
+#[test]
+fn a_rule_narrows_a_label_and_only_the_person_widens_it() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"label\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let label = t.root.join("company-b/.label.toml");
+    let before = fs::read_to_string(&label).unwrap();
+    let narrower = before.replace(&format!("[role.second]\n{READER}"), "");
+    let set = |text: &str| cpt_fed(&t, ".", &["label", "set", "company-b"], &serde_json::json!({ "text": text }).to_string());
+    let (ok, _, err) = set(&narrower);
+    assert!(ok, "{err}");
+    assert!(!fs::read_to_string(&label).unwrap().contains("[role.second]"));
+    let wider = narrower.replace("allow = [\"claude\"]", "allow = [\"claude\", \"web\"]");
+    let (ok, _, err) = set(&wider);
+    assert!(!ok && err.contains("widens"), "{err}");
+    assert_eq!(fs::read_to_string(&label).unwrap(), narrower);
 }

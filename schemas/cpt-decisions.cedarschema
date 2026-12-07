@@ -49,6 +49,7 @@ namespace Cpt {
   };
 
   action "accept", "rework", "dispatch", "share", "release", "dispose", "prune",
-         "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act"
+         "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer",
+         "agenda", "knowledge", "label"
     appliesTo { principal: [Actor], resource: [Compartment], context: Decision };
 }

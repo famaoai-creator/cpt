@@ -205,6 +205,23 @@ fn image_only_pdf_is_structured_and_warns_that_ocr_is_not_enabled() {
 }
 
 #[test]
+fn a_read_without_ocr_says_how_to_ask_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("scan.pdf");
+    let mut pdf = pdf_oxide::api::Pdf::from_image_bytes(include_bytes!("fixtures/pixel.png")).unwrap();
+    pdf.save(&pdf_path).unwrap();
+    let deck = dir.path().join("deck.pptx");
+    pptx_with_image(&deck);
+
+    for path in [&pdf_path, &deck] {
+        let read = read_path(path).unwrap();
+        let warnings = &read.document.warnings;
+        assert!(warnings.iter().any(|w| w.contains("not OCR'd") && w.contains("--ocr")), "{warnings:?}");
+        assert!(!warnings.iter().any(|w| w.contains("not enabled")), "OCR exists; the warning must not say it is missing: {warnings:?}");
+    }
+}
+
+#[test]
 fn corrupt_pdf_is_an_error_not_empty_markdown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("corrupt.pdf");
@@ -279,7 +296,7 @@ fn pdf_ocr_replaces_scanned_page_and_drops_not_enabled_warnings() {
     assert!(read.markdown.contains("スキャン認識テキスト"), "{}", read.markdown);
     assert_eq!(read.document.ocr.len(), 1);
     assert_eq!(read.document.ocr[0].location, "page 1");
-    assert!(!read.document.warnings.iter().any(|w| w.contains("not enabled yet")), "{:?}", read.document.warnings);
+    assert!(!read.document.warnings.iter().any(|w| w.contains(cpt_document::OCR_NOT_REQUESTED)), "{:?}", read.document.warnings);
 }
 
 #[test]
@@ -309,7 +326,7 @@ fn office_ocr_appends_image_text_section() {
     assert!(read.markdown.contains("## Image text (OCR)"), "{}", read.markdown);
     assert!(read.markdown.contains("画像内の文字"));
     assert_eq!(read.document.ocr.len(), 1);
-    assert!(!read.document.warnings.iter().any(|w| w.contains("not enabled yet")), "{:?}", read.document.warnings);
+    assert!(!read.document.warnings.iter().any(|w| w.contains(cpt_document::OCR_NOT_REQUESTED)), "{:?}", read.document.warnings);
 }
 
 #[test]

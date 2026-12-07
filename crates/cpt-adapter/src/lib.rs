@@ -290,6 +290,17 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn usage(&self, _source: usize, _file: &str, _records: &[String]) -> Result<Vec<Usage>, String> {
         Ok(Vec::new())
     }
+    /// A `cpt ask` turn failed with `error` (the agent's own words): the same said so a
+    /// person knows what fixes it (a missing sign-in, say), or `None` to leave it as it is.
+    fn explain_failure(&self, _error: &str) -> Option<String> {
+        None
+    }
+    /// A tool's answer the agent did not pass on because it was too large, but saved to a
+    /// file and named in `text` (its note in place of the answer): that file's path, or
+    /// `None`. cpt reads the file back only inside the agent's own folder that cpt made.
+    fn spilled_result(&self, _text: &str) -> Option<String> {
+        None
+    }
 }
 
 // ---- helpers for adapters ------------------------------------------------------------------

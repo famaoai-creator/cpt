@@ -44,3 +44,26 @@ fn the_cpt_tools_are_inside_for_every_agent() {
         assert_eq!(a.classify("mcp__gmail__send", &json!({}), cwd).unwrap(), Reach::Connection("gmail".into()), "{name}");
     }
 }
+
+#[test]
+fn a_spilled_answer_is_read_back_once_and_only_from_the_agents_own_folder() {
+    let claude = adapter::by_name("claude").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("agents/self");
+    let saved = home.join("projects/x/tool-results/mcp-list_events-1.txt");
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::write(&saved, "{\"events\":[{\"id\":\"e1\"}]}").unwrap();
+    let note = |p: &std::path::Path| format!("Error: result (266,927 characters) exceeds maximum allowed tokens. Output has been saved to {}. Format: JSON with schema: {{events: array}}", p.display());
+    assert_eq!(claude.spilled_result(&note(&saved)).as_deref(), Some(saved.to_str().unwrap()));
+    assert_eq!(claude.spilled_result("{\"events\":[]}"), None, "an answer is not a note");
+    let body = adapter::read_spilled(claude, &note(&saved), &home).unwrap().unwrap();
+    assert!(body.contains("e1"));
+    assert!(!saved.exists(), "the company's data does not stay behind");
+    // A note that names a file elsewhere is not followed.
+    let outside = tmp.path().join("secret.txt");
+    std::fs::write(&outside, "x").unwrap();
+    assert!(adapter::read_spilled(claude, &note(&outside), &home).is_err());
+    assert!(outside.exists());
+    // An adapter that says nothing of spills: nothing is read.
+    assert_eq!(adapter::read_spilled(adapter::by_name("codex").unwrap(), &note(&saved), &home).unwrap(), None);
+}

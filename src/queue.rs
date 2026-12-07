@@ -240,6 +240,12 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
             false,
         ));
     }
+    // Changes to a label or to the policy that an agent or a program proposed.
+    let config = crate::secrets::config_dir_from_env().unwrap_or_default();
+    for p in crate::proposal::waiting(state)? {
+        let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
+        out.push((c, p.what_word().into(), format!("proposal:{}", p.id), crate::proposal::title(root, &config, &p), vec!["apply".into(), "reject".into()], false));
+    }
     let companies: Vec<CompartmentId> = crate::intake::companies(root)?.into_iter().map(|c| c.id).collect();
     for p in crate::agenda_in::waiting(state, &companies)? {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
@@ -262,7 +268,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let Some(c) = item.split('/').next().and_then(|c| CompartmentId::new(c).ok()) else { continue };
         let mut options: Vec<String> = p["may_go_to"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
         options.push("keep".into());
-        out.push((c, "dispatch".into(), format!("dispatch:{item}"), format!("item {item}: proposed for {}", p["proposed"].as_str().unwrap_or("?")), options, false));
+        out.push((c, "dispatch".into(), format!("dispatch:{item}"), format!("item {item}: proposed for {}{}", p["proposed"].as_str().unwrap_or("?"), p["triage"].as_str().map(|t| format!(" — {t}")).unwrap_or_default()), options, false));
     }
     Ok(out)
 }
@@ -300,6 +306,17 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String
             s.questions.push(Question { id, compartment: c, kind: Kind::Decide, decision, subject, title, options, created: now, from: "cpt".into(), state: State::Open, answer: None, posted: Vec::new(), carries, reminded: None, person_only });
         }
         Ok(s.questions.clone())
+    })
+}
+
+/// Close the open questions about `subject` (a note whose matter is done elsewhere).
+pub(crate) fn close_subject(state: &Path, subject: &str, by: &str, now: i64) -> Result<(), String> {
+    locked(state, |s| {
+        for q in s.questions.iter_mut().filter(|q| q.state == State::Open && q.subject == subject) {
+            q.state = State::Closed;
+            q.answer.get_or_insert(Answer { word: String::new(), note: "done".into(), by: by.into(), via: String::new(), at: now });
+        }
+        Ok(())
     })
 }
 
@@ -502,6 +519,10 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             }
             let i = crate::agenda_in::accept(root, state, pid, &crate::agenda::Spec::default(), by)?;
             Ok(json!({ "proposal": pid, "entry": i.id }))
+        }
+        "proposal" => {
+            let c = crate::connect::Connections::load(config)?;
+            crate::proposal::decide(root, state, config, rest, word, by, &|n| c.kind(n).is_some())
         }
         "dispatch" => {
             let d = if word == "keep" { crate::classify::Decide::Keep } else { crate::classify::Decide::To(CompartmentId::new(word)?) };

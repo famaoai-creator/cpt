@@ -17,6 +17,8 @@ struct T {
 }
 
 fn tree(labels: &[(&str, &str)]) -> T {
+    // Never the person's own policy (~/.config/cpt): one empty place for every test here.
+    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-teams-test-no-config"));
     let t = tempfile::tempdir().unwrap();
     let base = t.path().canonicalize().unwrap();
     let root = base.join("tree");

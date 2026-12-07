@@ -110,6 +110,18 @@ fn lines_of(child: &mut Child) -> Result<Receiver<String>, String> {
     Ok(rx)
 }
 
+/// What a failed stream-json turn says: the agent's own text when it gives one (some
+/// failures come with subtype "success" and the reason in `result`), else its subtype.
+/// What to do about it is the adapter's to say (`Adapter::explain_failure`).
+fn stream_json_error(v: &Value) -> String {
+    let subtype = v["subtype"].as_str().unwrap_or("error");
+    match v["result"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if subtype != "success" => format!("{subtype}: {t}"),
+        Some(t) => t.to_owned(),
+        None => format!("the turn failed ({subtype})"),
+    }
+}
+
 fn send(stdin: &mut ChildStdin, v: &Value) -> Result<(), String> {
     writeln!(stdin, "{v}").and_then(|_| stdin.flush()).map_err(|e| format!("cannot write to the agent: {e}"))
 }
@@ -534,7 +546,7 @@ impl Session {
                         }
                         if v["type"] == "result" {
                             let answer = v["result"].as_str().unwrap_or_default().to_owned();
-                            return if v["is_error"] == true { Err(v["subtype"].as_str().unwrap_or("error").to_owned()) } else { Ok(answer) };
+                            return if v["is_error"] == true { Err(stream_json_error(&v)) } else { Ok(answer) };
                         }
                     }
                 })(),
@@ -644,7 +656,16 @@ pub fn ask_with_gate(r: &Request, gate: Option<&str>) -> Result<Asked, String> {
             break;
         }
     }
-    s.close()
+    let mut asked = s.close()?;
+    // The agent's adapter says what a failure means and what fixes it (a sign-in, say).
+    for t in &mut asked.turns {
+        if let Some(e) = &t.error {
+            if let Some(why) = r.adapter.explain_failure(e) {
+                t.error = Some(why);
+            }
+        }
+    }
+    Ok(asked)
 }
 
 /// Where `cpt ask` finds the cpt binary: itself.

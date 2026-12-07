@@ -98,6 +98,11 @@ fn tools() -> Value {
         tool("read", "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). \
               The engine is chosen to respect the data's label; access is checked and logged.",
              json!({ "path": path }), &["path"]),
+        tool("list", "The files under a folder you may read (default: the session folder), with their sizes: \
+              to find what to read when you have no shell. depth: how many folder levels to go down \
+              (1-8, default 3). Folders you may not read are left out; access is checked and logged.",
+             json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
+                     "depth": { "type": "integer" } }), &[]),
         tool("listen", "Transcript of an audio or video file, by an engine the data's label allows.",
              json!({ "path": path }), &["path"]),
         tool("speak", "Read a text file aloud into an audio file in your compartment.",
@@ -379,16 +384,27 @@ impl Server {
         if self.run.is_some() {
             list.push(tool(
                 "ask_person",
-                "Ask the person a question you cannot answer yourself. It waits in the person's queue (and on this company's channels, if any take questions); you do not get the answer now: look later with ask_answers, or finish with what you have.",
+                "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this company's channels, if any take questions); where the person's policy lets an agent of this company answer from the company's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
                 json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" } }),
                 &["question"],
             ));
-            list.push(tool("ask_answers", "Your questions to the person in this session, and the answers so far.", json!({}), &[]));
+            list.push(tool(
+                "ask_answers",
+                "Your questions to the person in this session, and the answers so far. wait_seconds (up to 50): wait that long for an open question to be answered before returning.",
+                json!({ "wait_seconds": { "type": "integer" } }),
+                &[],
+            ));
             list.push(tool(
                 "propose_knowledge",
                 "Propose that a note of this company's knowledge/ folder become common knowledge, which every company reads. Only the person decides, at a terminal; propose only what holds nothing of this company that others must not know.",
                 json!({ "note": { "type": "string", "description": "the note, relative to knowledge/" }, "why": { "type": "string" } }),
                 &["note", "why"],
+            ));
+            list.push(tool(
+                "propose_label_change",
+                "Propose a new label for this company (the whole new .label.toml text), when the work needs something it does not allow yet (a connection, a role). It waits in the person's queue with the lines it changes and your reason; the person applies or rejects it with one word. Do not wait for it: finish with what you can do now and say what the change would unblock.",
+                json!({ "text": { "type": "string", "description": "the whole new label" }, "why": { "type": "string" } }),
+                &["text", "why"],
             ));
         }
         // A directing session (an orchestrator whose plan failed): it starts members of its team.
@@ -807,6 +823,85 @@ impl Server {
         Ok(format!("starting '{name}' ({llm}); its reply arrives in talk_inbox"))
     }
 
+    /// `list`: the files under a folder the session may read, for agents with no shell and no
+    /// file tool of their own that lists folders. Each folder is judged like a read before it is
+    /// entered; names starting with a dot (labels, cpt's own files) are left out. Names only:
+    /// what a file holds is read (and tagged) by `read` or the file tools.
+    fn list(&self, path: &str, depth: u64) -> Result<String, String> {
+        const MAX_ENTRIES: usize = 500;
+        let me = self.session.as_ref().expect("checked");
+        let depth = depth.clamp(1, 8) as usize;
+        let root = self.root()?;
+        let (top, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &self.cwd)?;
+        let event = json!({ "tool": "cpt list", "access": "read", "path": top.path, "session": me, "compartment": me,
+                            "run": self.run, "allowed": d.allowed, "reason": d.reason, "agreement": d.agreement });
+        crate::audit::append(&root, &event).map_err(|e| format!("audit log unavailable, so the listing is refused: {e}"))?;
+        if !d.allowed {
+            return Err(d.reason);
+        }
+        if !top.path.is_dir() {
+            return Err(format!("{} is not a folder: read it with read", top.path.display()));
+        }
+        let mut out: Vec<String> = Vec::new();
+        let (mut skipped, mut hidden, mut truncated) = (0usize, 0usize, false);
+        let mut stack = vec![(top.path.clone(), 0usize)];
+        while let Some((dir, level)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+            for e in entries {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let p = e.path();
+                let rel = p.strip_prefix(&top.path).unwrap_or(&p).display().to_string();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                if meta.is_dir() {
+                    match crate::access::judge(Some(me), cpt_adapter::Access::Read, &p, &self.cwd) {
+                        Ok((_, d)) if d.allowed => {}
+                        _ => {
+                            skipped += 1;
+                            continue;
+                        }
+                    }
+                    out.push(format!("{rel}/"));
+                    if level + 1 < depth {
+                        stack.push((p, level + 1));
+                    }
+                } else if meta.is_file() {
+                    // A file's name is shown only where reading it would be allowed.
+                    match crate::access::judge(Some(me), cpt_adapter::Access::Read, &p, &self.cwd) {
+                        Ok((_, d)) if d.allowed => out.push(format!("{rel}  ({} bytes)", meta.len())),
+                        _ => hidden += 1,
+                    }
+                }
+                if out.len() >= MAX_ENTRIES {
+                    break;
+                }
+            }
+            if out.len() >= MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+        }
+        out.sort();
+        let mut text = format!("{}:\n{}", top.path.display(), out.join("\n"));
+        if out.is_empty() {
+            text.push_str("(empty)");
+        }
+        if truncated {
+            text.push_str(&format!("\n(stopped at {MAX_ENTRIES} entries: list a folder further down)"));
+        }
+        if skipped > 0 {
+            text.push_str(&format!("\n({skipped} folder(s) you may not read are left out)"));
+        }
+        if hidden > 0 {
+            text.push_str(&format!("\n({hidden} file(s) you may not read are left out)"));
+        }
+        Ok(text)
+    }
+
     /// End the sessions this one started, and wait until they have closed (their writes
     /// settled and their ends recorded).
     pub fn end_talks(&self) {
@@ -964,6 +1059,7 @@ impl Server {
                 }
                 Ok(text.trim_end().to_owned())
             }
+            "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),
             "send" => {
                 let me = self.session.as_ref().expect("checked");
@@ -1007,6 +1103,14 @@ impl Server {
                 let run = self.run.as_deref().ok_or("propose_knowledge needs a cpt run launch")?;
                 crate::knowledge::propose(&self.root()?, &self.state_dir, me, s("note")?, s("why")?, &format!("run:{run}"), crate::clock::now_unix())
             }
+            "propose_label_change" => {
+                let me = self.session.as_ref().expect("checked");
+                let run = self.run.as_deref().ok_or("propose_label_change needs a cpt run launch")?;
+                let root = self.root()?;
+                let p = crate::proposal::propose_label(&root, &self.state_dir, me.as_str(), s("text")?, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
+                Ok(format!("proposed as {}: it waits in the person's queue for apply or reject", p.id))
+            }
             "ask_person" => {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
@@ -1017,6 +1121,17 @@ impl Server {
             }
             "ask_answers" => {
                 let run = self.run.as_deref().ok_or("ask_answers needs a cpt run launch")?;
+                let until = Instant::now() + Duration::from_secs(a["wait_seconds"].as_u64().unwrap_or(0).min(MAX_WAIT_S));
+                // Back as soon as one more question is answered (or none is open).
+                let settled = |qs: &[crate::queue::Question]| qs.iter().filter(|q| q.state != crate::queue::State::Open).count();
+                let before = settled(&crate::queue::of_run(&self.state_dir, run)?);
+                while Instant::now() < until {
+                    let qs = crate::queue::of_run(&self.state_dir, run)?;
+                    if settled(&qs) > before || !qs.iter().any(|q| q.state == crate::queue::State::Open) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
                 let rows: Vec<Value> = crate::queue::of_run(&self.state_dir, run)?
                     .into_iter()
                     .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note) }) }))

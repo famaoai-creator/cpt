@@ -294,6 +294,10 @@ fn open_db(path: &Path) -> Result<Connection> {
         ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS attempt_inputs (
             reference TEXT PRIMARY KEY, fingerprints TEXT NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS retired_attempts (
+            reference TEXT PRIMARY KEY, compartment_path TEXT NOT NULL, work TEXT NOT NULL,
+            revision INTEGER NOT NULL, runs TEXT NOT NULL, retired_unix INTEGER NOT NULL
         ) WITHOUT ROWID;",
     )?;
     Ok(db)
@@ -505,6 +509,33 @@ fn start_attempt(
     }
 }
 
+/// Retire an attempt whose launch never confirmed success, so the same revision can run again.
+/// Only when the audit shows at least one launch for it and every one of them is over: a launch
+/// that may still be running, or that cannot be found, is never retried behind its back.
+fn retire_attempt(db: &mut Connection, scope: &str, work: &Work, runs: &[Value]) -> Result<String> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let state = attempt(&tx, scope, work)?.ok_or("no attempt for current revision")?;
+    if state.phase != "launching" || state.run.is_some() {
+        return Err(format!("attempt is {}; only a launch that never confirmed success is retried", state.phase).into());
+    }
+    if runs.is_empty() {
+        return Err("the audit shows no launch for this attempt; check `cpt sessions` before retrying".into());
+    }
+    if runs.iter().any(|run| run["status"] != "ended" && run["status"] != "aborted") {
+        return Err("a launch for this attempt may still be running; stop it first".into());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    tx.execute(
+        "INSERT INTO retired_attempts VALUES(?1,?2,?3,?4,?5,?6)",
+        params![state.reference, scope, work.id, work.reworks, serde_json::to_string(runs)?, i64::try_from(now)?],
+    )?;
+    for table in ["attempts", "plans", "plan_work", "plan_project", "attempt_inputs"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE reference=?1"), [&state.reference])?;
+    }
+    tx.commit()?;
+    Ok(state.reference)
+}
+
 fn recorded_inputs(db: &Connection, reference: &str) -> Result<Vec<Input>> {
     let recorded: Option<String> = db
         .query_row(
@@ -589,7 +620,7 @@ fn main() -> Result<()> {
         _ => args,
     };
     let [executable, folder, journal, action, id, tail @ ..] = args.as_slice() else {
-        return Err("usage: cpt-workflow <absolute-cpt-exe> <compartment-folder> <operator-db> depend <work-id> <predecessor> <criterion> | plan <work-id> <role> | run <work-id> <role> | status <work-id> | submit <work-id> | stop <work-id>".into());
+        return Err("usage: cpt-workflow <absolute-cpt-exe> <compartment-folder> <operator-db> depend <work-id> <predecessor> <criterion> | plan <work-id> <role> | run <work-id> <role> | status <work-id> | submit <work-id> | retry <work-id> | stop <work-id>".into());
     };
     if std::env::var_os("CPT_SESSION").is_some() || std::env::var_os("CPT_RUN").is_some() {
         return Err("workflow is an operator process".into());
@@ -749,6 +780,15 @@ fn main() -> Result<()> {
             }
         }
         ("submit", []) => submit(&mut db, &cpt, scope, &work)?,
+        ("retry", []) => {
+            if work.status != "open" {
+                return Err("retry needs an open Work; a delivered one is reviewed".into());
+            }
+            let state = attempt(&db, scope, &work)?.ok_or("no attempt for current revision")?;
+            let runs = cpt.audit_runs(&work.compartment, &state.reference)?;
+            let retired = retire_attempt(&mut db, scope, &work, &runs)?;
+            eprintln!("cpt-workflow: retired {retired}; run the Work again to start a new attempt");
+        }
         ("status", []) => {}
         ("stop", []) => {
             let state = attempt(&db, scope, &work)?.ok_or("no attempt for current revision")?;
@@ -860,6 +900,38 @@ mod tests {
         );
         assert!(prepare(&db, "/another-scope", &work).is_ok());
         assert!(prepare(&db, "/scope", &Work { reworks: 1, ..work }).is_ok());
+    }
+    #[test]
+    fn only_a_launch_that_is_over_is_retired() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
+        let work = Work {
+            schema: "cpt.work/1".into(),
+            id: "w1".into(),
+            compartment: "tenant".into(),
+            goal: "Summarize source".into(),
+            status: "open".into(),
+            criteria: vec![],
+            reworks: 0,
+            opened_sha256: "a".repeat(64),
+            rework_note: None,
+            recipe: None,
+        };
+        let first = prepare(&db, "/scope", &work).unwrap();
+        let run = |status: &str| json!({"run":"run-1","start_seq":1,"status":status,"stop_recorded":false});
+        // Nothing in the audit, or a launch that may still run: left alone.
+        assert!(retire_attempt(&mut db, "/scope", &work, &[]).is_err());
+        assert!(retire_attempt(&mut db, "/scope", &work, &[run("running")]).is_err());
+        assert!(prepare(&db, "/scope", &work).is_err());
+        // Every launch is over: the revision may run again, and the old attempt is kept on record.
+        assert_eq!(retire_attempt(&mut db, "/scope", &work, &[run("ended")]).unwrap(), first);
+        let second = prepare(&db, "/scope", &work).unwrap();
+        assert_ne!(first, second);
+        let kept: i64 = db.query_row("SELECT count(*) FROM retired_attempts WHERE reference=?1", [&first], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1);
+        // A confirmed success is submitted, not retried.
+        db.execute("UPDATE attempts SET phase='ready', run='run-2' WHERE reference=?1", [&second]).unwrap();
+        assert!(retire_attempt(&mut db, "/scope", &work, &[run("ended")]).is_err());
     }
     #[test]
     fn dependencies_are_scoped_acyclic_and_sealed_after_planning() {

@@ -34,6 +34,10 @@ pub enum Request {
     Render { deny: Option<String> },
     Ask { resume: Option<String> },
     Usage { source: usize, file: String, records: Vec<String> },
+    /// A module built before this request answers it as a bad request: the host reads that
+    /// as nothing to explain.
+    ExplainFailure { error: String },
+    SpilledResult { text: String },
 }
 
 /// Answer one request: the guest side of the protocol.
@@ -46,6 +50,8 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
         Ok(Request::Render { deny }) => Ok(json!(adapter.render(deny.as_deref()))),
         Ok(Request::Ask { resume }) => Ok(json!(adapter.ask(resume.as_deref()))),
         Ok(Request::Usage { source, file, records }) => adapter.usage(source, &file, &records).map(|u| json!(u)),
+        Ok(Request::ExplainFailure { error }) => Ok(json!(adapter.explain_failure(&error))),
+        Ok(Request::SpilledResult { text }) => Ok(json!(adapter.spilled_result(&text))),
     };
     let v = match answer {
         Ok(v) => json!({ "ok": v }),

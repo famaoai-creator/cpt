@@ -331,6 +331,111 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
+/// Whether `text` gives compartment `id` no more than its label gives now: what a rule may
+/// change (`decision = "label"`). `None`: it only narrows (or changes nothing); `Some(what)`:
+/// the first thing it widens, which is the person's alone. A label that does not parse now
+/// gives nothing to compare with: repairing it is the person's.
+pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<String>, String> {
+    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+    let file = dir.join(LABEL_FILE);
+    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
+    Ok(match Label::parse(&before) {
+        Ok(old) => wider(&old, &new),
+        Err(_) => Some("a label that does not parse now (its repair)".into()),
+    })
+}
+
+/// What `new` gives that `old` does not, as `narrows` says it (for a proposal's reader too).
+pub fn widens(old: &str, new: &str) -> Option<String> {
+    match (Label::parse(old), Label::parse(new)) {
+        (Ok(o), Ok(n)) => wider(&o, &n),
+        (Err(_), _) => Some("a label that does not parse now (its repair)".into()),
+        (_, Err(e)) => Some(format!("a label that does not parse: {e}")),
+    }
+}
+
+fn subset(new: &[String], old: &[String]) -> bool {
+    new.iter().all(|n| old.contains(n))
+}
+
+/// A limit that is absent allows everything: inside when the new one is set and a subset.
+fn within(new: &Option<Vec<String>>, old: &Option<Vec<String>>) -> bool {
+    match (new, old) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(n), Some(o)) => subset(n, o),
+    }
+}
+
+/// Entries may go; each one kept stays as it was.
+fn kept<K: Ord, V: PartialEq>(new: &std::collections::BTreeMap<K, V>, old: &std::collections::BTreeMap<K, V>) -> bool {
+    new.iter().all(|(k, v)| old.get(k) == Some(v))
+}
+
+fn wider(old: &Label, new: &Label) -> Option<String> {
+    let say = |s: &str| Some(s.to_owned());
+    if !subset(&new.allow, &old.allow) {
+        return say("allow");
+    }
+    if new.personal != old.personal || new.inner != old.inner || new.status != old.status {
+        return say("personal, inner or status");
+    }
+    if !subset(&new.devices, &old.devices) {
+        return say("devices");
+    }
+    for (d, to) in &new.lend {
+        if old.lend.get(d).is_none_or(|o| !to.iter().all(|c| o.contains(c))) {
+            return Some(format!("lend.{d}"));
+        }
+    }
+    match (&new.talk, &old.talk) {
+        (None, _) => {}
+        (Some(_), None) => return say("talk"),
+        (Some(n), Some(o)) if n.messages > o.messages || n.peers > o.peers => return say("talk"),
+        _ => {}
+    }
+    for (name, r) in &new.role {
+        let ok = match old.role.get(name) {
+            Some(o) => {
+                within(&r.llms, &o.llms)
+                    && within(&r.connections, &o.connections)
+                    && within(&r.write, &o.write)
+                    && within(&r.devices, &o.devices)
+                    && (!r.shell() || o.shell())
+                    && r.instructions == o.instructions
+            }
+            // A new role only reads, with the label's LLMs: no more than any session of it.
+            None => {
+                r.connections.as_ref().is_some_and(|c| c.is_empty())
+                    && r.write.as_ref().is_some_and(|w| w.is_empty())
+                    && r.shell == Some(false)
+                    && r.devices.as_ref().is_some_and(|d| d.is_empty())
+                    && r.instructions.is_none()
+            }
+        };
+        if !ok {
+            return Some(format!("role.{name}"));
+        }
+    }
+    if !kept(&new.intake, &old.intake) {
+        return say("intake");
+    }
+    if !kept(&new.recipe, &old.recipe) {
+        return say("recipe");
+    }
+    if !kept(&new.channel, &old.channel) {
+        return say("channel");
+    }
+    if new.keep != old.keep {
+        return say("keep");
+    }
+    if !kept(&new.process, &old.process) {
+        return say("process");
+    }
+    None
+}
+
 /// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
 /// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
 /// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
@@ -361,4 +466,33 @@ pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, know
     crate::audit::append(root, &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
         "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }))?;
     Ok(serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }))
+}
+
+#[cfg(test)]
+mod narrowing {
+    use super::*;
+
+    #[test]
+    fn a_rule_may_narrow_a_label_but_never_widen_it() {
+        let old = Label::parse("compartment = \"b\"\nallow = [\"claude\", \"web\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n").unwrap();
+        let p = |t: &str| Label::parse(&format!("compartment = \"b\"\n{t}")).unwrap();
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n")), None);
+        assert_eq!(wider(&old, &p("allow = [\"claude\", \"web\", \"codex\"]\n")).as_deref(), Some("allow"));
+        // A read-only role may be added; one that writes may not.
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n")), None);
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nconnections = []\nwrite = [\"out\"]\nshell = false\ndevices = []\n")).as_deref(), Some("role.answerer"));
+        // A role's limit dropped is wider; tightened is not.
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(), Some("role.writer"));
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
+        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
+    }
+
+    #[test]
+    fn a_rule_does_not_add_a_process_or_repair_a_broken_label() {
+        let old = Label::parse("compartment = \"b\"\nallow = [\"claude\"]\n").unwrap();
+        let with_process = Label::parse(&format!("compartment = \"b\"\nallow = [\"claude\"]\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{}\"\n", "a".repeat(64))).unwrap();
+        assert_eq!(wider(&old, &with_process).as_deref(), Some("process"));
+        assert_eq!(wider(&with_process, &old), None, "a process taken away only narrows");
+        assert!(widens("compartment = [", "compartment = \"b\"\nallow = []\n").is_some(), "repairing a broken label is the person's");
+    }
 }

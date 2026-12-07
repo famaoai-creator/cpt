@@ -173,7 +173,8 @@ pub fn add(root: &Path, company: &str, s: &Spec, by: &str) -> Result<String, Str
 }
 
 /// The entry `id` as it stands, wherever it is.
-fn find(root: &Path, id: &str) -> Result<Item, String> {
+/// The person's (or a rule's) entry `id`, open or closed.
+pub fn find(root: &Path, id: &str) -> Result<Item, String> {
     let all = list(
         root,
         None,

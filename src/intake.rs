@@ -796,6 +796,11 @@ pub fn route_of(routes: &[Route], item: &Value) -> Result<Option<CompartmentId>,
 
 /// The items of a tool's answer at `items`, with their ids.
 pub fn items_of(answer: &Value, items: &str, id: &str) -> Result<(Vec<(String, Value)>, usize), String> {
+    // An empty answer (`{}`) is how some tools say nothing matched: no items, not an error.
+    // Any other answer without the list is one cpt cannot read.
+    if answer.as_object().is_some_and(|o| o.is_empty()) {
+        return Ok((Vec::new(), 0));
+    }
     let list = answer.pointer(&pointer(items)).and_then(Value::as_array).ok_or_else(|| format!("the answer has no list at {items:?}"))?;
     let mut out = Vec::new();
     let mut no_id = 0;
@@ -1048,6 +1053,7 @@ impl Reader for SignIns {
             return Err(format!("cpt cannot tell that '{tool}' only reads: intake only reads"));
         }
         let out = crate::claude_ai::run(&claude, &home, &crate::claude_ai::call_argv(&full, &args))?;
+        // An answer too large for the agent to pass on is read back by `run`.
         let content = crate::claude_ai::parse_call(&out, &full, &args)?;
         answer_data(&Value::Null, &content)
     }
@@ -1059,7 +1065,12 @@ fn answer_data(structured: &Value, content: &Value) -> Result<Value, String> {
         return Ok(structured.clone());
     }
     let t = crate::claude_ai::text_of(content);
-    serde_json::from_str(t.trim()).map_err(|_| "the answer is neither structured nor JSON text: intake cannot find items in it".into())
+    // What came instead is said (its start only): an agent's note that the answer was too
+    // large, say, tells the person to ask for less (a smaller page) in the source's args.
+    serde_json::from_str(t.trim()).map_err(|_| {
+        let start: String = t.trim().chars().take(160).collect();
+        format!("the answer is neither structured nor JSON text: intake cannot find items in it (it begins: {start:?})")
+    })
 }
 
 /// cpt's state folder as this process finds it.
@@ -1709,13 +1720,16 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                     let feeds = all.iter().any(|x| {
                         x.id == uc
                             && x.label.intake.get(&us).is_some_and(|u| {
-                                u.route.iter().any(|r| r.to == c.id) || (u.kind == Kind::Device && u.device.as_deref() != Some("screen") && u.focus != Some(false))
+                                u.route.iter().any(|r| r.to == c.id)
+                                    // The upstream's classifier may name this company too.
+                                    || u.classify.is_some()
+                                    || (u.kind == Kind::Device && u.device.as_deref() != Some("screen") && u.focus != Some(false))
                             })
                     });
                     if let Some((_, e)) = broken.iter().find(|(d, _)| d.rsplit('/').next() == Some(uc.as_str())) {
                         missing.push(format!("'{uc}' has a label that does not parse (cpt which {uc}): {e}"));
                     } else if !feeds {
-                        missing.push(format!("'{uc}' to route items here: its [intake.{us}] needs a route with to = \"{}\"", c.id));
+                        missing.push(format!("'{uc}' to route items here: its [intake.{us}] needs a route with to = \"{}\" (or classify = \"<role>\")", c.id));
                     }
                 }
                 Kind::Drop => {}

@@ -671,3 +671,34 @@ fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_acce
     assert_eq!(sends.len(), 1);
     assert_eq!(sends[0]["artifact"]["work"], id);
 }
+
+#[test]
+fn a_session_proposes_a_wider_label_for_its_own_company_and_the_person_applies_it_with_one_word() {
+    let t = T::new(OPS);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(b.clone()),
+        run: Some("r-l".into()),
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+    };
+    let before = std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap();
+    let wider = format!("{before}\n# widened\n[role.reader]\nllms = []\n");
+    let r = server
+        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_label_change", "arguments": { "text": wider, "why": "a reader role" } } }))
+        .unwrap();
+    assert!(r.to_string().contains("waits in the person's queue"), "{r}");
+    assert_eq!(std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap(), before, "not applied by proposing");
+    let (_, out, _) = t.cpt("", &["queue"]);
+    let q: Value = serde_json::from_str(&out).unwrap();
+    let item = q["items"].as_array().unwrap().iter().find(|x| x["decision"] == "label").expect("waits").clone();
+    let qid = item["id"].as_str().unwrap();
+    // A rule's answer does not apply it; the person's one word does.
+    assert!(cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "policy:r-1 (owner P)", "terminal", 1).is_err());
+    cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "person:test", "terminal", 1).unwrap();
+    assert!(std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("# widened"));
+}

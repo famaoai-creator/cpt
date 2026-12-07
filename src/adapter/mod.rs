@@ -32,6 +32,30 @@ pub fn for_agent(agent: Agent) -> Option<&'static dyn Adapter> {
     by_name(name)
 }
 
+/// The most of a spilled answer cpt reads back.
+pub const SPILL_LIMIT: u64 = 16 << 20;
+
+/// A tool's answer that `adapter`'s agent saved to a file instead of passing it on (`text`
+/// is the agent's note): the file's text, read once and removed. Only a plain file inside
+/// `within` (the agent's own folder that cpt made) is read; `None` when the note names no
+/// such file, or the adapter says nothing was spilled.
+pub fn read_spilled(adapter: &dyn Adapter, text: &str, within: &Path) -> Result<Option<String>, String> {
+    let Some(named) = adapter.spilled_result(text) else { return Ok(None) };
+    let path = Path::new(&named);
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return Ok(None) };
+    let (Ok(real), Ok(base)) = (path.canonicalize(), within.canonicalize()) else { return Ok(None) };
+    if !meta.is_file() || !real.starts_with(&base) {
+        return Err(format!("the agent says its answer is in {}, outside its own folder: not read", path.display()));
+    }
+    if meta.len() > SPILL_LIMIT {
+        return Err(format!("the spilled answer is {} bytes, over {SPILL_LIMIT}: ask for less", meta.len()));
+    }
+    let body = std::fs::read_to_string(&real).map_err(|e| format!("{}: {e}", real.display()))?;
+    // The answer is the company's data: it does not stay behind in the agent's folder.
+    let _ = std::fs::remove_file(&real);
+    Ok(Some(body))
+}
+
 /// The built-in adapter named on a hook's command line (`cpt hook <name>`).
 pub fn by_name(name: &str) -> Option<&'static dyn Adapter> {
     all().into_iter().find(|a| a.describe().name == name)

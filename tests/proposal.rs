@@ -1,0 +1,96 @@
+//! A change that is the person's (a wider label, a rule of the policy), proposed by an agent
+//! or a program: it waits in the person's queue and is applied by their one word.
+use cpt::proposal;
+use std::fs;
+
+fn tree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (root, state, config) = (base.join("tree"), base.join("state"), base.join("config"));
+    fs::create_dir_all(root.join("company-b")).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    fs::write(root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = []\n").unwrap();
+    (t, root, state, config)
+}
+
+#[test]
+fn a_proposed_label_waits_in_the_queue_and_only_the_person_applies_it() {
+    let (_t, root, state, config) = tree();
+    std::env::set_var("CPT_CONFIG_DIR", &config);
+    let wider = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    assert!(proposal::propose_label(&root, &state, "company-b", wider, "", "program", 1).is_err(), "a proposal says why");
+    let p = proposal::propose_label(&root, &state, "company-b", wider, "to read its mail with Claude", "program", 1).unwrap();
+    // The same proposal twice is one.
+    assert_eq!(proposal::propose_label(&root, &state, "company-b", wider, "again", "program", 2).unwrap().id, p.id);
+    let qs = cpt::queue::sync(&root, &state, 3).unwrap();
+    let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
+    assert_eq!(q.options, vec!["apply", "reject"]);
+    assert!(q.title.contains("+ allow = [\"claude\"]") && q.title.contains("to read its mail"), "{}", q.title);
+    let known = |n: &str| n == "claude";
+    // A rule, an agent or a program does not apply it.
+    for by in ["policy:r-1 (owner P)", "agent:run-1", "program"] {
+        assert!(proposal::decide(&root, &state, &config, &p.id, "apply", by, &known).is_err(), "{by}");
+    }
+    proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &known).unwrap();
+    assert_eq!(fs::read_to_string(root.join("company-b/.label.toml")).unwrap(), wider);
+    assert!(proposal::waiting(&state).unwrap().is_empty());
+    let log = serde_json::to_string(&cpt::audit::read(&root, None, None).unwrap()).unwrap();
+    assert!(log.contains("label-changed") && log.contains("person:me"), "{log}");
+}
+
+#[test]
+fn a_proposal_written_against_an_older_label_or_policy_is_not_applied() {
+    let (_t, root, state, config) = tree();
+    let p = proposal::propose_label(&root, &state, "company-b", "compartment = \"company-b\"\nallow = [\"claude\"]\n", "why", "program", 1).unwrap();
+    fs::write(root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = []\n# edited\n").unwrap();
+    assert!(proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &|_| true).is_err());
+    // A policy proposal: checked as cpt loads it, then added in the person's name.
+    fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    assert!(proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"policy\"\n", "why", "program", 1).is_err(), "a rule cpt refuses is not proposed");
+    let rule = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n";
+    let p = proposal::propose_policy(&config, &state, &b, rule, "classify mail", "program", 1).unwrap();
+    proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &|_| true).unwrap();
+    assert!(fs::read_to_string(config.join("autonomy.toml")).unwrap().contains("decision = \"dispatch\""));
+    assert!(cpt::autonomy::load(&config).is_ok());
+    let r = proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"accept\"\ncompartment = \"company-b\"\n", "why", "program", 2).unwrap();
+    proposal::decide(&root, &state, &config, &r.id, "reject", "person:me", &|_| true).unwrap();
+    assert!(!fs::read_to_string(config.join("autonomy.toml")).unwrap().contains("\"accept\""));
+}
+
+#[test]
+fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
+    let (_t, root, state, config) = tree();
+    let both = "compartment = \"company-b\"\nallow = [\"claude\"]\n[role.reader]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n";
+    fs::write(root.join("company-b/.label.toml"), both).unwrap();
+    // The writer's `connections = []` goes (every connection); the reader still has the same line.
+    let p = proposal::propose_label(&root, &state, "company-b", &both.replace("connections = []\nwrite = [\"work\"]", "write = [\"work\"]"), "needs Gmail", "program", 1).unwrap();
+    let qs = cpt::queue::sync(&root, &state, 2).unwrap();
+    let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
+    assert!(q.title.contains("- [role.writer] connections = []"), "{}", q.title);
+    assert!(q.title.contains("WIDENS role.writer"), "{}", q.title);
+    // A change larger than the person is shown is not proposed; a policy longer either.
+    let many: String = (0..41).map(|i| format!("[role.r{i}]\nshell = false\n")).collect();
+    assert!(proposal::propose_label(&root, &state, "company-b", &format!("{both}{many}"), "many roles", "program", 3).is_err());
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let rules = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n".repeat(11);
+    assert!(proposal::propose_policy(&config, &state, &b, &rules, "many rules", "program", 3).is_err());
+}
+
+#[test]
+fn a_proposal_that_widens_is_not_applied_from_a_channel() {
+    let (_t, root, state, config) = tree();
+    let wider = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    let p = proposal::propose_label(&root, &state, "company-b", wider, "to read mail", "program", 1).unwrap();
+    let err = proposal::decide(&root, &state, &config, &p.id, "apply", "person:me@company-b/slack", &|_| true).unwrap_err();
+    assert!(err.contains("terminal"), "{err}");
+    // Rejecting it there is fine; so is applying one that only narrows.
+    proposal::decide(&root, &state, &config, &p.id, "reject", "person:me@company-b/slack", &|_| true).unwrap();
+    fs::write(root.join("company-b/.label.toml"), wider).unwrap();
+    let narrower = "compartment = \"company-b\"\nallow = []\n";
+    let n = proposal::propose_label(&root, &state, "company-b", narrower, "no LLM for now", "program", 2).unwrap();
+    proposal::decide(&root, &state, &config, &n.id, "apply", "person:me@company-b/slack", &|_| true).unwrap();
+    assert_eq!(fs::read_to_string(root.join("company-b/.label.toml")).unwrap(), narrower);
+}
