@@ -1,20 +1,14 @@
 //! Managed tool runtimes: Kyberion's records, read per platform, pinned, and recorded when used.
+#[path = "support/tool.rs"]
+mod tool_fixture;
+
+#[cfg(unix)]
 use cpt::perceive::{self, Verb};
 use cpt::platform::{Facts, Os};
 use cpt::runtime::Registry;
 use cpt::*;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-fn script(path: &Path, body: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-}
 
 /// A record in Kyberion's format whose probe is `program`.
 fn record(id: &str, ecosystem: &str, program: &str, args: &[&str], platforms: &[&str]) -> String {
@@ -65,8 +59,8 @@ impl Machine {
 #[test]
 fn a_tool_on_the_machine_is_a_trial_and_a_pinned_one_that_changes_is_not_used() {
     let m = Machine::new();
-    let prog = m.base.join("bin/faketool");
-    script(&prog, "echo faketool 1.0");
+    let prog = m.base.join("bin").join(Facts::host().exe("faketool"));
+    tool_fixture::install(&prog, "faketool 1.0");
     m.add("faketool", &record("faketool", "system", prog.to_str().unwrap(), &["--version"], &["any"]));
     let reg = m.registry();
     let r = reg.get("faketool").unwrap();
@@ -78,13 +72,14 @@ fn a_tool_on_the_machine_is_a_trial_and_a_pinned_one_that_changes_is_not_used() 
     assert_eq!(reg.status(r).stage, "pinned");
     assert_eq!(reg.ready(&["faketool".into()]).unwrap()[0].sha256, st.sha256);
     // Someone replaces the program: it is not used until a person pins it again.
-    script(&prog, "echo faketool 2.0");
+    tool_fixture::install(&prog, "faketool 2.0");
     assert_eq!(reg.status(r).stage, "changed");
     let e = reg.ready(&["faketool".into()]).unwrap_err();
     assert!(e.contains("has changed since it was pinned"), "{e}");
     assert!(reg.check(r).is_err());
     reg.pin(r).unwrap();
     assert_eq!(reg.status(r).stage, "pinned");
+    assert_eq!(reg.check(r).unwrap(), "faketool 2.0");
     // Removing forgets it: back to a trial of what is on the machine.
     assert!(reg.remove(r).unwrap());
     assert_eq!(reg.status(r).stage, "trial");
@@ -103,8 +98,12 @@ fn a_python_tool_runs_only_in_its_managed_environment_and_its_packages_are_pinne
     // A managed environment, laid out as this OS lays one out.
     let env = reg.env_dir(r);
     let py = Facts::host().venv_pythons(&env)[0].clone();
-    script(&py, "echo ok");
-    let site = env.join("lib/python3.11/site-packages");
+    tool_fixture::install(&py, "test Python");
+    let site = if Facts::host().os == Os::Win32 {
+        env.join("Lib/site-packages")
+    } else {
+        env.join("lib/python3.11/site-packages")
+    };
     fs::create_dir_all(site.join("pytool-1.0.dist-info")).unwrap();
     let s = reg.status(r);
     assert_eq!((s.stage.as_str(), s.path.as_deref()), ("trial", Some(py.as_path())));
@@ -130,7 +129,7 @@ fn each_platform_gets_its_own_installer_and_layout() {
         let py = reg.plan(reg.get("pyfake").unwrap()).unwrap();
         let python = py.steps.last().unwrap()[4].clone();
         let want = if os == Os::Win32 { Path::new("Scripts").join("python.exe") } else { PathBuf::from("bin/python") };
-        assert!(python.ends_with(want.to_str().unwrap()), "{python}");
+        assert!(Path::new(&python).ends_with(want), "{python}");
     }
     let linux = Registry::load_for(Some(&m.config), &m.state, Facts::of(Os::Linux), "x64").unwrap();
     let e = linux.plan(linux.get("faketool").unwrap()).unwrap_err();
@@ -158,13 +157,14 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_engine_runs_its_tool_from_the_managed_folder_and_the_log_says_which_program() {
     let m = Machine::new();
     // A tool installed into the managed folder, not on PATH.
     m.add("upper", &record("upper", "system", "upper-tool", &["--version"], &["any"]));
     let reg = m.registry();
     let prog = reg.env_dir(reg.get("upper").unwrap()).join("bin/upper-tool");
-    script(&prog, "if [ \"$1\" = --version ]; then echo upper 1; else tr a-z A-Z < \"$1\"; fi");
+    tool_fixture::install(&prog, "upper 1");
     fs::write(m.config.join("connections.toml"), "[upper-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"upp\"]\ncommand = [\"upper-tool\", \"{in}\"]\ntools = [\"upper\"]\n").unwrap();
     let root = m.base.join("tree");
     fs::create_dir_all(root.join("b")).unwrap();
@@ -183,7 +183,7 @@ fn an_engine_runs_its_tool_from_the_managed_folder_and_the_log_says_which_progra
     assert_eq!(line["program_sha256"], serde_json::json!(cpt::runtime::sha256_file(&prog).unwrap()));
     // Pinned, then changed: the engine is not used, and says why.
     reg.pin(reg.get("upper").unwrap()).unwrap();
-    script(&prog, "echo changed");
+    tool_fixture::install(&prog, "upper 2");
     let e = perceive::perceive(Verb::Read, &root.join("b/notes.upp"), None, &root.join("b"), &who, &env).unwrap_err();
     assert!(e.contains("upper-md (tool 'upper' is changed"), "{e}");
 }

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust and Clippy
+        run: rustup toolchain install stable --profile minimal --component clippy
+
+      - name: Clippy (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test workspace (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: cargo +stable test --locked --workspace
+
+      # Some integration fixtures require Unix shell scripts and filesystem APIs.
+      - name: Clippy (Windows)
+        if: runner.os == 'Windows'
+        run: cargo +stable clippy --locked --workspace --lib --bins --test tools -- -D warnings
+
+      - name: Build workspace (Windows)
+        if: runner.os == 'Windows'
+        run: cargo +stable build --locked --workspace
+
+      - name: Test libraries and binaries (Windows)
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked --workspace --lib --bins
+
+      - name: Test managed tool runtimes (Windows)
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked -p cpt --test tools
