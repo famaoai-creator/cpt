@@ -1,5 +1,6 @@
 //! An item a filter holds is handed to no agent; once the person lets it through, it is.
 //! (Its own test binary: it sets cpt's config folder for the library calls in-process.)
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 use cpt::handoff::{Agent, Pick};
 use cpt::work::Handed;
 use std::fs;

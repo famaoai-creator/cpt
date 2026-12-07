@@ -6,6 +6,7 @@ mod tool_fixture;
 use cpt::perceive::{self, Verb};
 use cpt::platform::{Facts, Os};
 use cpt::runtime::Registry;
+#[cfg(unix)]
 use cpt::*;
 use std::fs;
 use std::path::{Path, PathBuf};
