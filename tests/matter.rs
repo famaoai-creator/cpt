@@ -123,6 +123,7 @@ impl T {
         v
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn answer(&self, status: &str) {
         fs::write(self.base.join("bin/answer.json"), format!("{{\"facts\":[{{\"name\":\"gh.checks\",\"value\":{{\"status\":\"{status}\",\"pr\":\"12\"}}}}]}}")).unwrap();
     }
@@ -146,6 +147,7 @@ impl T {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn goal(t: &T, id: &str) -> String {
     let w = t.matter(id)["work"].as_str().unwrap().to_owned();
     let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
@@ -394,6 +396,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     assert_eq!(t.matter("m1")["state"], "implement");
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PUSHED: &str = r#"schema = "cpt.process/1"
 name = "wait-ci"
 version = 1

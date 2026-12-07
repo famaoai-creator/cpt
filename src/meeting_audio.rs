@@ -666,7 +666,11 @@ pub fn run(
     }
     if streaming || playing {
         #[cfg(not(unix))]
-        return Err("streaming audio requires the Unix PCM host seam".into());
+        {
+            // Read only by the Unix branch.
+            let _ = (mono, &settings.ffplay);
+            return Err("streaming audio requires the Unix PCM host seam".into());
+        }
         #[cfg(unix)]
         {
             let devices = devices()?;
