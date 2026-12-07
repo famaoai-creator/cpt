@@ -15,14 +15,14 @@
 //! What cpt does on entering a state touches its own things only: it opens the state's
 //! work (the label's recipe; the recipe's `run` role is handed it as for any work), and
 //! holds the matter when a state is entered more than `max_visits` times or kept longer
-//! than its `timeout`. Holds (`matter:<c>/<id>`, `process:<c>/<name>`, the company, all)
+//! than its `timeout`. Holds (`matter:<c>/<id>`, `process:<c>/<name>`, the compartment, all)
 //! stop everything here; lifting one is the person's.
 //!
 //! Every event is a line of the audit log (`access = "matter"`), folded per compartment
 //! from the index; the log keeps facts' values (small, flat) and never what came in.
 
 use crate::audit;
-use crate::intake::Company;
+use crate::intake::Compartment;
 use crate::label::CompartmentId;
 use crate::process::{Edge, From, Kind, Process, WorkEnd};
 use serde::{Deserialize, Serialize};
@@ -256,7 +256,7 @@ pub fn of_launch(root: &Path, start: &Value) -> Option<(CompartmentId, String)> 
 
 /// The scopes a hold may cover a matter by.
 pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
-    vec![format!("company:{c}"), format!("process:{c}/{process}"), format!("matter:{c}/{matter}")]
+    vec![format!("compartment:{c}"), format!("process:{c}/{process}"), format!("matter:{c}/{matter}")]
 }
 
 /// A per-compartment lock: one writer of matters at a time.
@@ -282,13 +282,13 @@ pub struct Source {
     /// Hosts it may reach through cpt's door (macOS for now); none: no network at all.
     #[serde(default)]
     pub hosts: Vec<String>,
-    /// The company's secret put in its environment as `CPT_SOURCE_TOKEN`.
+    /// The compartment's secret put in its environment as `CPT_SOURCE_TOKEN`.
     #[serde(default)]
     pub secret: Option<String>,
     /// How often one matter asks it (default 5m).
     #[serde(default)]
     pub every: Option<String>,
-    /// An intake of the company whose items are events pushed from outside (a CI's
+    /// An intake of the compartment whose items are events pushed from outside (a CI's
     /// webhook, dropped by a receiver): the source reads them in its box, and is asked at
     /// once when a new one arrives. Facts read from them only are `received`.
     #[serde(default)]
@@ -296,7 +296,7 @@ pub struct Source {
 }
 
 /// The newest modification time (unix) of the items of `c`'s intake `name`.
-fn newest_event(c: &Company, name: &str) -> Option<i64> {
+fn newest_event(c: &Compartment, name: &str) -> Option<i64> {
     items(c, name)
         .iter()
         .filter_map(|i| fs::metadata(c.dir.join(i)).ok()?.modified().ok())
@@ -387,7 +387,7 @@ pub enum Recorder {
 /// declared `person` or `any`, a program only `any` (asserted). A source's facts come only
 /// from cpt running the source.
 #[allow(clippy::too_many_arguments)]
-pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Company, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, String> {
+pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, String> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
     let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;
@@ -432,7 +432,7 @@ impl Drop for Scratch {
 
 /// Run a source for a matter, in cpt's box, and record what it answers.
 #[allow(clippy::too_many_arguments)]
-fn pull(root: &Path, config: &Path, state: &Path, c: &Company, m: &Matter, id: &str, src: &Source, wanted: &[String]) -> Result<usize, String> {
+fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, id: &str, src: &Source, wanted: &[String]) -> Result<usize, String> {
     let program = PathBuf::from(&src.command[0]);
     let actual = crate::runtime::sha256_file(&program).map_err(|e| format!("source '{id}': {e}"))?;
     if !actual.eq_ignore_ascii_case(&src.sha256) {
@@ -522,7 +522,7 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Company, m: &Matter, id: &
 // ---- the tick -------------------------------------------------------------------------
 
 /// The declaration a compartment uses under `name`, checked against its label.
-pub fn declaration(config: &Path, c: &Company, name: &str) -> Result<(Process, String), String> {
+pub fn declaration(config: &Path, c: &Compartment, name: &str) -> Result<(Process, String), String> {
     let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
     let (p, sha) = u.load(config, name)?;
     let text = fs::read_to_string(u.path(config)).map_err(|e| e.to_string())?;
@@ -538,7 +538,7 @@ pub fn declaration(config: &Path, c: &Company, name: &str) -> Result<(Process, S
 }
 
 /// The items waiting in a source's inbox folder: plain files, by their path in the folder.
-fn items(c: &Company, source: &str) -> Vec<String> {
+fn items(c: &Compartment, source: &str) -> Vec<String> {
     let dir = c.dir.join(crate::life::INBOX).join(source);
     let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
     let mut v: Vec<String> = rd
@@ -703,7 +703,7 @@ fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
 
 /// Replay the label's shadow candidate of `name`, and record (once each) the moves where it
 /// would have gone another way.
-fn shadow(root: &Path, config: &Path, state: &Path, c: &Company, name: &str) -> Result<Value, String> {
+fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str) -> Result<Value, String> {
     let Some(pin) = c.label.process.get(name).and_then(|u| u.shadow.clone()) else { return Ok(Value::Null) };
     let (cand, sha) = pin.as_use().load(config, name)?;
     let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| e.to_string())?;
@@ -734,7 +734,7 @@ fn shadow(root: &Path, config: &Path, state: &Path, c: &Company, name: &str) -> 
 }
 
 /// What entering a state does: open its work.
-fn enter(root: &Path, c: &Company, p: &Process, m: &Matter, note: Option<&str>) -> Result<Option<String>, String> {
+fn enter(root: &Path, c: &Compartment, p: &Process, m: &Matter, note: Option<&str>) -> Result<Option<String>, String> {
     let Some(recipe) = p.state.get(&m.state).and_then(|s| s.work.as_deref()) else { return Ok(None) };
     let mut fill: Vec<(String, String)> = vec![("{matter}".into(), m.id.clone()), ("{why}".into(), note.unwrap_or("").to_owned())];
     fill.extend(m.vars.iter().map(|(k, v)| (format!("{{matter.{k}}}"), v.clone())));
@@ -745,7 +745,7 @@ fn enter(root: &Path, c: &Company, p: &Process, m: &Matter, note: Option<&str>) 
 
 /// What entering a state does besides its work: the write it declares (`do`), asked for
 /// by cpt through the same decision as any write (inline under a live rule, else waiting).
-fn on_enter(root: &Path, config: &Path, state: &Path, c: &Company, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
+fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
     let Some(s) = p.state.get(&m.state) else { return Ok(None) };
     let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
     let a = s.action(tool).ok_or("do names no action")?;
@@ -780,7 +780,7 @@ fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> 
 pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value, String> {
     let mut out = Vec::new();
     let srcs = sources(config);
-    for c in crate::intake::companies(root)? {
+    for c in crate::intake::compartments(root)? {
         for name in c.label.process.keys() {
             let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now);
             out.push(match r {
@@ -792,9 +792,9 @@ pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value,
     Ok(json!(out))
 }
 
-fn tick_one(root: &Path, config: &Path, state: &Path, c: &Company, name: &str, srcs: Result<&BTreeMap<String, Source>, String>, now: i64) -> Result<Value, String> {
+fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str, srcs: Result<&BTreeMap<String, Source>, String>, now: i64) -> Result<Value, String> {
     let (p, sha) = declaration(config, c, name)?;
-    if let Some(h) = crate::autonomy::held(state, &[format!("company:{}", c.id), format!("process:{}/{name}", c.id)])? {
+    if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("process:{}/{name}", c.id)])? {
         return Ok(json!({ "compartment": c.id.as_str(), "process": name, "held": h.scope }));
     }
     let _l = lock(state, &c.id)?;
@@ -946,7 +946,7 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Company, name: &str, s
 
 /// A person moves a matter along an edge declared for a person.
 #[allow(clippy::too_many_arguments)]
-pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Company, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), String> {
+pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), String> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
     let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;

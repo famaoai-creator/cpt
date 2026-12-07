@@ -1,7 +1,7 @@
 //! Intake: what comes into a compartment lands in its inbox/ and opens works; a personal
-//! source is split among companies by rules a person writes; nothing of the items' text
+//! source is split among compartments by rules a person writes; nothing of the items' text
 //! goes into goals or the audit log.
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::label::Label;
 use serde_json::{json, Value};
 use std::fs;
@@ -45,7 +45,7 @@ impl Fake {
 }
 
 impl Reader for Fake {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         let mut g = self.0.lock().unwrap();
         g.1 += 1;
         g.0.clone()
@@ -118,7 +118,7 @@ fn the_first_poll_marks_what_is_there_then_new_and_changed_items_open_works_once
 }
 
 #[test]
-fn a_personal_source_is_split_among_companies_that_accept_it() {
+fn a_personal_source_is_split_among_compartments_that_accept_it() {
     let personal = r#"allow = ["codex", "chatgpt:gmail"]
 [intake.mail]
 kind = "pull"
@@ -180,7 +180,7 @@ artifact = ["work/{sid}.md"]
     assert_eq!(t.works("company-a").len(), 1);
     assert_eq!(t.works("company-b").len(), 2);
     assert_eq!(t.works("self").len(), 2);
-    // Routes of two companies: it stays.
+    // Routes of two compartments: it stays.
     r.set(Ok(json!({ "messages": [msg("6", "a@a.example", "b@b.example")] })));
     fs::write(
         t.root.join("self/.label.toml"),
@@ -327,7 +327,7 @@ done
 "#;
 
 #[test]
-fn the_command_reads_through_the_companys_codex_sign_in_and_refuses_inside_a_session() {
+fn the_command_reads_through_the_compartments_codex_sign_in_and_refuses_inside_a_session() {
     let t = tree(&[("company-b", &MAIL.replace("every = \"10m\"", "first = \"emit\""))]);
     let bin = t.root.parent().unwrap().join("bin");
     fs::create_dir_all(&bin).unwrap();

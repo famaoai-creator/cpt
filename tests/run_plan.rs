@@ -71,7 +71,7 @@ fn the_sandbox_opens_own_and_common_but_keeps_granted_folders_from_the_shell() {
     assert!(!p.notes.iter().any(|n| n.contains("a/to-c")), "expired agreement is not mentioned as open");
     let deny = list(s, "denyRead");
     assert!(deny.contains(&r("")) || deny.contains(&root.to_string_lossy().into_owned()), "whole tree closed first");
-    assert!(deny.contains(&r("b/inner-a")), "a nested other company stays closed");
+    assert!(deny.contains(&r("b/inner-a")), "a nested other compartment stays closed");
     assert!(deny.iter().any(|d| d.ends_with("/.claude")), "~/.claude closed");
     if cpt::platform::Os::host() == cpt::platform::Os::Darwin {
         assert!(deny.contains(&home.join("Library/Keychains").to_string_lossy().into_owned()), "the login keychain closed");
@@ -122,7 +122,7 @@ fn codex_gets_the_same_rules_in_its_own_config() {
     assert_eq!(t["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"].as_integer(), Some(3));
 
     // The sandbox: the tree closed, B writable, its fixed areas and common read only, the
-    // nested company and the private places closed, the agent home closed to commands.
+    // nested compartment and the private places closed, the agent home closed to commands.
     let fs_rules = t["permissions"]["cpt"]["filesystem"].as_table().unwrap();
     let r = |rel: &str| root.join(rel).to_string_lossy().into_owned();
     let rule = |p: &str| fs_rules.get(p).and_then(|v| v.as_str()).unwrap_or("none").to_owned();
@@ -193,7 +193,7 @@ fn devin_gets_the_same_rules_in_its_own_config() {
     assert_eq!(v["sandbox"]["allowed_domains"], serde_json::json!(["github.com"]));
 
     // Hidden: everything under the root but B and common, item by item (a hidden folder
-    // cannot be reopened), the nested company, the shared folder (read through cpt), and
+    // cannot be reopened), the nested compartment, the shared folder (read through cpt), and
     // the private places. B's fixed areas are not written.
     let deny: Vec<String> = v["permissions"]["deny"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_owned()).collect();
     let r = |rel: &str| root.join(rel).to_string_lossy().into_owned();
@@ -241,7 +241,7 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     assert!(!p.args.iter().any(|a| a == "--strict-mcp-config"), "{:?}", p.args);
     assert!(p.env.iter().any(|(k, v)| k == "MCP_CONNECTION_NONBLOCKING" && v == "false"));
     assert!(!p.env.iter().any(|(k, _)| k == "ENABLE_CLAUDEAI_MCP_SERVERS"));
-    // Then a .mcp.json a session could have written, or servers in the company's own
+    // Then a .mcp.json a session could have written, or servers in the compartment's own
     // Claude settings, stop the launch.
     fs::write(root.join("b/.mcp.json"), r#"{"mcpServers":{"x":{"command":"sh"}}}"#).unwrap();
     assert!(run::plan(&i).unwrap_err().contains(".mcp.json defines MCP servers"));

@@ -5,7 +5,7 @@
 //!   once, with no keys and no person: cpt's bridge forwards the call and the agent gets
 //!   the connector's answer in the same turn.
 //! * **Deferred** — anything that waits (a person, keys, a rule in the shadow, another
-//!   company's information in the session): the bridge writes an action envelope
+//!   compartment's information in the session): the bridge writes an action envelope
 //!   (`<c>/out/act/<id>.json`) and answers the agent that it waits. A person
 //!   (`cpt act deliver`) or a live rule (`cpt autonomy tick`, with keys) has cpt make the
 //!   call later, through the same bridge, outside any session.
@@ -191,8 +191,8 @@ pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId
     if let Some(h) = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))? {
         return Err(format!("matter {matter} is held ({}): {}", h.scope, h.reason));
     }
-    let company = crate::intake::companies(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
-    let (p, _) = crate::matter::declaration(config, &company, &m.process)?;
+    let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
+    let (p, _) = crate::matter::declaration(config, &compartment, &m.process)?;
     let Some(allowed) = p.state.get(&m.state).and_then(|s| s.action(action)) else {
         return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state));
     };
@@ -325,7 +325,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
     // Decide inline only when nothing has to wait.
     let foreign = e.derived_from.iter().any(|x| &x.owner != r.compartment);
     let inline = if foreign {
-        Err("the session read another company's information; a person decides what leaves".to_owned())
+        Err("the session read another compartment's information; a person decides what leaves".to_owned())
     } else if strongest >= crate::filter::Verdict::Hold {
         Err(format!("a filter holds it ({}): a person decides (cpt filter pass, then cpt act deliver)", flags.join(", ")))
     } else if strongest == crate::filter::Verdict::Flag {
@@ -497,7 +497,7 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
 pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, String> {
     let e = load(root, c, id)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
-        return Err(format!("action {id} carries another company's information: it is not called"));
+        return Err(format!("action {id} carries another compartment's information: it is not called"));
     }
     if let Some(m) = &e.matter {
         matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
@@ -508,7 +508,7 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     if let Some(why) = crate::filter::person_only_any(&filtered_now(state, &e)) {
         return Err(format!("action {id}: {why}"));
     }
-    if let Some(h) = crate::autonomy::held(state, &[format!("company:{c}"), "decision:act".into()])? {
+    if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}"), "decision:act".into()])? {
         return Err(format!("held ({}): {}", h.scope, h.reason));
     }
     with_fates(state, c, |f| {
@@ -555,7 +555,7 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
 }
 
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
-/// company's secrets in its own memory), speaking MCP over its stdio.
+/// compartment's secrets in its own memory), speaking MCP over its stdio.
 pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
     let conns = crate::connect::Connections::load(config)?;
@@ -563,6 +563,13 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
         Some(crate::connect::Kind::Connector(m)) => m.clone(),
         _ => return Err(format!("'{connection}' is not a connector of connections.toml")),
     };
+    if conns.personal.contains(connection) {
+        let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))?;
+        let label = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+        if !label.personal {
+            return Err(format!("'{connection}' is the person's own: only the personal compartment calls it"));
+        }
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     if exe.file_stem().and_then(|s| s.to_str()) != Some("cpt") {
         return Err("only cpt makes connector calls (cpt __mcp-bridge)".into());
@@ -584,7 +591,7 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
             }
         }
     }
-    // The bridge carries for the company (CPT_SESSION names it), with no launch: permissive.
+    // The bridge carries for the compartment (CPT_SESSION names it), with no launch: permissive.
     let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

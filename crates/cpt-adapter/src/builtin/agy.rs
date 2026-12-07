@@ -61,6 +61,7 @@ impl Adapter for Agy {
             efforts: strings(&["low", "medium", "high", "xhigh", "max"]),
             // Each conversation's full transcript: one line per model call with its tokens.
             protected: crate::strings(&[".gemini/settings.json", ".gemini/config/", ".gemini/antigravity-cli/settings.json"]),
+            skills: Vec::new(),
             usage: vec![UsageSource { glob: ".gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl".into(), sqlite: None }],
         }
     }

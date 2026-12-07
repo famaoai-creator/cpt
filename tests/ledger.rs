@@ -442,7 +442,7 @@ fn evidence_stays_in_the_compartment_and_its_tags_come_along() {
     // A session that is told takes it in.
     ledger::note_read(&p.root, &p.compartment, Some("r9"), "cpt mcp", &carries).unwrap();
     assert_eq!(cpt::origin::of_session(&p.root, "r9").unwrap(), carries);
-    // Another company sees none of it.
+    // Another compartment sees none of it.
     assert!(ledger::issues(
         &p.root,
         &CompartmentId::new("company-c").unwrap(),

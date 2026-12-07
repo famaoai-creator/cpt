@@ -12,12 +12,12 @@ pub struct Merged {
     /// The connections every labeled input allows (the intersection of their `allow`);
     /// `None` when no input is labeled, which constrains nothing.
     pub allow: Option<BTreeSet<String>>,
-    /// Compartments whose data is in the inputs, including companies whose information
+    /// Compartments whose data is in the inputs, including compartments whose information
     /// an input was derived from.
     pub compartments: BTreeSet<CompartmentId>,
     /// Inputs outside every managed tree; they add no constraint.
     pub unmanaged: usize,
-    /// Other companies' information the inputs carry (see [`crate::origin`]).
+    /// Other compartments' information the inputs carry (see [`crate::origin`]).
     #[serde(skip_serializing_if = "Origin::is_empty")]
     pub derived_from: Origin,
 }
@@ -25,7 +25,7 @@ pub struct Merged {
 /// The connections every input allows. An unlabeled input inside a managed tree is an error, not "no constraint".
 ///
 /// This looks at the inputs' own labels only. [`merge_traced`] also applies the labels of
-/// the companies an input was derived from.
+/// the compartments an input was derived from.
 pub fn merge(inputs: &[Resolved]) -> Result<Merged, String> {
     let mut labels = Vec::new();
     let mut unmanaged = 0;
@@ -41,8 +41,8 @@ pub fn merge(inputs: &[Resolved]) -> Result<Merged, String> {
     Ok(fold(&labels, unmanaged, Origin::new()))
 }
 
-/// Like [`merge`], and an input derived from another company's information (recorded in
-/// the audit log) also has to satisfy that company's label. If the owner's label cannot
+/// Like [`merge`], and an input derived from another compartment's information (recorded in
+/// the audit log) also has to satisfy that compartment's label. If the owner's label cannot
 /// be found, this is an error.
 pub fn merge_traced(inputs: &[Resolved]) -> Result<Merged, String> {
     let base = merge(inputs)?;

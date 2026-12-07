@@ -72,7 +72,7 @@ pub struct State {
     /// The writes a matter's work may ask for in this state (`"github:create_pull_request"`,
     /// `<connection>:<tool>`, or `{ tool = "...", args = { pull_number = "{matter.pr}" } }`
     /// to bind arguments to the matter's values); in any other state they are refused.
-    /// `send:<channel>` names a message on one of the company's channels.
+    /// `send:<channel>` names a message on one of the compartment's channels.
     #[serde(default)]
     pub actions: Vec<Action>,
     /// A write cpt asks for itself when the matter enters this state (one of `actions`,

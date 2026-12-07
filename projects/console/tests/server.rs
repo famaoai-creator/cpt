@@ -171,7 +171,7 @@ fn only_this_page_on_this_machine() {
     let (s, v) = call(&c, "GET", "/api/console", None);
     assert_eq!(s, 200);
     assert_eq!(v["schema"], "cpt.console/1");
-    assert_eq!(v["companies"], json!(["company-a"]));
+    assert_eq!(v["compartments"], json!(["company-a"]));
     assert!(v["panels"]
         .as_array()
         .unwrap()

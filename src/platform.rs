@@ -421,6 +421,7 @@ pub fn fresh_private_dir(prefix: &str) -> std::io::Result<PathBuf> {
     for _ in 0..1000 {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let d = base.join(format!("{prefix}-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -519,8 +520,8 @@ pub fn zip_extract_argv(os: Os, archive: &Path, dir: &Path) -> Vec<String> {
 /// sandbox. On macOS the login keychain is read by the program itself (Security.framework
 /// opens the file, then asks securityd), so a sandbox that lets a command reach
 /// `com.apple.SecurityServer` (Codex's does, once the network is on) still reads nothing
-/// when the file is closed. Any company's agent could otherwise read every item the
-/// `security` command made, other companies' Claude sign-ins among them.
+/// when the file is closed. Any compartment's agent could otherwise read every item the
+/// `security` command made, other compartments' Claude sign-ins among them.
 pub fn credential_stores(os: Os, home: &Path) -> Vec<PathBuf> {
     match os {
         Os::Darwin => vec![home.join("Library/Keychains")],
@@ -551,7 +552,7 @@ fn job_env_kept(os: Os) -> &'static [&'static str] {
 
 /// Variables a job's programs get pointing into the job's folder: home, temporary files,
 /// caches, settings. A model or cache a tool writes stays with the job, and is removed
-/// with it: nothing one company's job leaves is seen by another's.
+/// with it: nothing one compartment's job leaves is seen by another's.
 pub fn job_env_moved(os: Os) -> &'static [(&'static str, &'static str)] {
     match os {
         Os::Win32 => &[("USERPROFILE", "home"), ("HOME", "home"), ("APPDATA", "config"), ("LOCALAPPDATA", "cache"), ("TEMP", "tmp"), ("TMP", "tmp")],
@@ -782,6 +783,13 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             for p in &c.private {
                 v.extend(["--tmpfs".into(), s(p)]);
             }
+            // The emptied places are closed for writing too (a tmpfs takes writes, which
+            // would vanish but tell the program it may write there). Last, once every
+            // mount point in them is made; bwrap's remount leaves the mounts in them as
+            // they are.
+            for p in c.hide.iter().chain(&c.private) {
+                v.extend(["--remount-ro".into(), s(p)]);
+            }
             v.push("--".into());
             v.extend(inner.iter().cloned());
             Some(v)
@@ -1004,6 +1012,9 @@ mod tests {
         let at = |w: &str| linux.iter().position(|a| a == w).unwrap();
         assert!(linux.contains(&"--unshare-net".to_owned()));
         assert!(at("/w") < at("/w/b") && at("/w/b") < at("/w/b/work") && at("/w/b/work") < at("/cfg"));
+        let ro: Vec<&str> = linux.windows(2).filter(|w| w[0] == "--remount-ro").map(|w| w[1].as_str()).collect();
+        assert_eq!(ro, ["/w", "/cfg"], "the emptied places are read-only");
+        assert!(linux.iter().rposition(|a| a == "--bind").unwrap() < at("--remount-ro"), "after every mount in them");
         assert!(confine_argv(Os::Linux, &c, &inner, None).is_none(), "no bwrap, no box");
         assert!(confine_argv(Os::Win32, &c, &inner, None).is_none());
     }
@@ -1148,7 +1159,7 @@ pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Resul
 /// What to capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shot {
-    /// The whole screen: every window, so every company. Never routed.
+    /// The whole screen: every window, so every compartment. Never routed.
     Screen,
     /// The front window, by its place on the screen (macOS) or its id (X11).
     Window(FrontWindow),
@@ -1258,7 +1269,7 @@ pub fn capture_argv(os: Os, shot: &Shot, out: &Path) -> Result<Vec<String>, Stri
 /// The devices cpt captures from (into the personal compartment).
 pub const DEVICES: [&str; 4] = ["screen", "window", "microphone", "camera"];
 
-/// The devices the personal compartment lends to companies' sessions.
+/// The devices the personal compartment lends to compartments' sessions.
 pub const LENT: [&str; 1] = ["speaker"];
 
 /// The command that records `seconds` of a microphone (WAV) or one photo of a camera (JPEG)

@@ -41,10 +41,10 @@ textarea.mono { font: .86em/1.5 var(--mono); }
 .shell { display: grid; grid-template-columns: 200px 1fr; min-height: calc(100% - 52px); }
 .side { border-right: 1px solid var(--line); padding: 12px 8px; background: var(--surface); }
 .side-title { font-size: .78em; text-transform: uppercase; letter-spacing: .08em; color: var(--kb-ui-text-subtle, var(--muted)); padding: 4px 8px 8px; }
-.companies { list-style: none; margin: 0; padding: 0; }
-.companies button { width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: var(--kb-ui-radius-md, 8px); cursor: pointer; display: flex; gap: 8px; align-items: center; }
-.companies button:hover { background: var(--raised); }
-.companies button[aria-current="true"] { background: var(--kb-ui-accent-soft); color: var(--kb-ui-accent-text, var(--fg)); font-weight: 600; }
+.compartments { list-style: none; margin: 0; padding: 0; }
+.compartments button { width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: var(--kb-ui-radius-md, 8px); cursor: pointer; display: flex; gap: 8px; align-items: center; }
+.compartments button:hover { background: var(--raised); }
+.compartments button[aria-current="true"] { background: var(--kb-ui-accent-soft); color: var(--kb-ui-accent-text, var(--fg)); font-weight: 600; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--kb-ui-border-strong, var(--line)); flex: none; }
 [aria-current="true"] .dot { background: var(--accent); }
 .side-foot { margin-top: 16px; padding: 8px; font-size: .8em; color: var(--muted); word-break: break-all; }

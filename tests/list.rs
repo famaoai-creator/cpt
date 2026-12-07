@@ -32,6 +32,7 @@ fn a_session_lists_what_it_may_read_and_nothing_else() {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let call = |args: Value| -> Value { server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": args } })).unwrap() };
     let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
@@ -44,7 +45,7 @@ fn a_session_lists_what_it_may_read_and_nothing_else() {
     assert!(text(&call(json!({ "path": "inbox/pack/deep", "depth": 8 }))).contains("a/b/c/far.md"));
     // The label is cpt's, not a file to read.
     assert!(!text(&call(json!({}))).contains(".label.toml"));
-    // Another company's folder is refused, and the refusal is in the log.
+    // Another compartment's folder is refused, and the refusal is in the log.
     let v = call(json!({ "path": "../company-a/inbox" }));
     assert_eq!(v["result"]["isError"], true, "{v}");
     assert!(!text(&v).contains("price.md"));

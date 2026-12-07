@@ -1,9 +1,9 @@
 //! cpt-console: the person's console for cpt.
 //!
 //!   cpt-console gui [--port N] [--no-open]   the GUI on 127.0.0.1 (prints its address)
-//!   cpt-console show [<layout>] [--company C] [--width N] [--ascii]
+//!   cpt-console show [<layout>] [--compartment C] [--width N] [--ascii]
 //!                                            a layout as text
-//!   cpt-console panel <name> [--company C] [--json]
+//!   cpt-console panel <name> [--compartment C] [--json]
 //!                                            one panel (built-in or ext:<name>)
 //!   cpt-console check                        what is wrong with the settings
 //!   cpt-console init [--force]               write <config>/console.toml with comments
@@ -21,9 +21,9 @@ const USAGE: &str = "cpt-console: the person's console for cpt
   cpt-console gui [--port N] [--no-open] [--view-only]
                                                the GUI, on 127.0.0.1 (prints its address). Started at a
                                                terminal it acts for you (cpt console grant), else it only shows
-  cpt-console show [<layout>] [--company C] [--width N] [--ascii]
+  cpt-console show [<layout>] [--compartment C] [--width N] [--ascii]
                                                a layout, as text
-  cpt-console panel <name> [--company C] [--json]
+  cpt-console panel <name> [--compartment C] [--json]
                                                one panel (built-in or ext:<name>)
   cpt-console check                            what is wrong with the settings
   cpt-console init [--force]                   write <config>/console.toml, with comments
@@ -50,7 +50,7 @@ struct Args {
 
 impl Args {
     fn parse(a: Vec<String>) -> Result<Args, String> {
-        let valued = ["--settings", "--port", "--company", "--width", "--cpt"];
+        let valued = ["--settings", "--port", "--compartment", "--width", "--cpt"];
         let mut words = Vec::new();
         let mut flags = Vec::new();
         let mut it = a.into_iter();
@@ -138,7 +138,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             println!("cpt       {}", c.source.exe.display());
             println!("tree      {}", c.source.root.display());
             println!(
-                "companies {}",
+                "compartments {}",
                 c.source
                     .compartments
                     .iter()
@@ -194,7 +194,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            for (_, p) in c.layout(&name, a.get("--company"))? {
+            for (_, p) in c.layout(&name, a.get("--compartment"))? {
                 println!();
                 for l in text::render(&p, w, uni) {
                     println!("{l}");
@@ -219,7 +219,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     c.panel_names().join(", ")
                 ));
             }
-            let p = c.panel(&spec, a.get("--company"));
+            let p = c.panel(&spec, a.get("--compartment"));
             if a.has("--json") {
                 println!(
                     "{}",

@@ -6,7 +6,7 @@
 //!
 //! ```toml
 //! # ~/.config/cpt/connections.toml
-//! [a-bedrock]                      # an LLM contract: company A's own AWS account
+//! [a-bedrock]                      # an LLM contract: compartment A's own AWS account
 //! kind = "llm"
 //! env = { CLAUDE_CODE_USE_BEDROCK = "1", AWS_PROFILE = "company-a" }
 //!
@@ -23,11 +23,17 @@
 //! adapter = "adapters/gemini.wasm"   # relative to this folder
 //! adapter_sha256 = "<64 hex digits>"
 //!
-//! [gmail]                          # a connector (an MCP server), started per company
+//! [gmail]                          # a connector (an MCP server), started per compartment
 //! kind = "connector"
 //! command = "npx"
 //! args = ["-y", "@example/gmail-mcp"]
-//! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<company>
+//! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<compartment>
+//!
+//! [b-browser]                      # a connector that reaches only its hosts, through
+//! kind = "connector"               # cpt's door ({proxy}); {work} = <compartment>/work/b-browser
+//! command = "npx"
+//! args = ["@playwright/mcp", "--user-data-dir", "{secrets}/browser-profile", "--output-dir", "{work}", "--proxy-server", "{proxy}"]
+//! hosts = ["example.co.jp"]
 //!
 //! [cloud-ocr]                      # a perception engine that sends data off this machine
 //! kind = "engine"
@@ -38,7 +44,7 @@
 //!
 //! Names that need no definition:
 //! * `claude`: Claude Code's own sign-in. Each compartment has its own config folder, so
-//!   this is the account signed in for that company.
+//!   this is the account signed in for that compartment.
 //! * `codex`: the same for Codex (its own `CODEX_HOME` per compartment).
 //! * `devin`: the same for Devin CLI (its own config and data folders per compartment).
 //! * `claude-ai`: the connectors of that claude.ai account.
@@ -122,6 +128,10 @@ pub enum Kind {
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
     pub defs: BTreeMap<String, Kind>,
+    /// Connectors that are the person's own (`personal = true`: a browser with the person's
+    /// sign-ins, a device): only the personal compartment (`self`) may allow them; what they
+    /// bring in is routed on from there.
+    pub personal: std::collections::BTreeSet<String>,
     /// The tools of each connection a session may call itself: those that only read
     /// (patterns of the tool's own name, `*` at the end or the start). Every other tool of a
     /// connector may change something outside, so a session writes an envelope instead
@@ -157,7 +167,7 @@ pub struct WasmRef {
 #[serde(rename_all = "lowercase")]
 pub enum Retention {
     /// Nothing is kept once the answer is back (a zero-retention contract, a server of
-    /// this machine or the company's own account with retention off).
+    /// this machine or the compartment's own account with retention off).
     None,
     /// Kept for the session (or a short window the provider documents).
     Session,
@@ -281,6 +291,7 @@ impl Connections {
         let mut defs = BTreeMap::new();
         let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
+        let mut personal = std::collections::BTreeSet::new();
         let mut table = table;
         if let Some(r) = table.remove("reads") {
             let toml::Value::Table(r) = r else { return Err("reads is a table of tool patterns per connection".into()) };
@@ -351,6 +362,14 @@ impl Connections {
                     if !t.contains_key("command") && !t.contains_key("url") {
                         return Err(format!("connector '{name}' needs a command or a url"));
                     }
+                    check_reach(&name, &t)?;
+                    match t.remove("personal") {
+                        None | Some(toml::Value::Boolean(false)) => {}
+                        Some(toml::Value::Boolean(true)) => {
+                            personal.insert(name.clone());
+                        }
+                        Some(_) => return Err(format!("connector '{name}': personal is true or false")),
+                    }
                     match serde_json::to_value(&t).map_err(|e| e.to_string())? {
                         Value::Object(m) => Kind::Connector(m),
                         _ => unreachable!("a table serializes to an object"),
@@ -366,7 +385,7 @@ impl Connections {
             };
             defs.insert(name, k);
         }
-        Ok(Self { defs, reads, effects })
+        Ok(Self { defs, personal, reads, effects })
     }
 
     /// What `name` is, or `None` if nobody defines it.
@@ -401,6 +420,10 @@ impl Connections {
             .allow
             .iter()
             .map(|n| match self.kind(n) {
+                Some(_) if self.personal.contains(n) && !label.personal => Err(format!(
+                    "compartment '{}' allows '{n}', which is the person's own (personal = true): only the personal compartment (self) uses it, and routes what it brings in",
+                    label.compartment
+                )),
                 Some(k) => Ok((n.clone(), k)),
                 None => Err(format!(
                     "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \
@@ -534,6 +557,9 @@ pub fn for_session(
         }
     }
     let mut env = launch_env;
+    if let Some(h) = m.get("hosts") {
+        env.insert("CPT_MCP_HOSTS".into(), json!(h.to_string()));
+    }
     env.insert("CPT_MCP_COMMAND".into(), json!(command));
     env.insert("CPT_MCP_ARGS".into(), json!(serde_json::to_string(&args).map_err(|e| e.to_string())?));
     env.insert("CPT_MCP_ENV".into(), json!(Value::Object(connector_env).to_string()));
@@ -560,7 +586,7 @@ pub fn secret_names(def: &Map<String, Value>) -> Vec<String> {
 const STORE_ENV: [&str; 4] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS", "CPT_STATE_DIR"];
 
 /// A remote connector (`url`) as a stdio server behind the bridge: `cpt __mcp-bridge
-/// <company>` fills the secrets of its URL and headers in its own memory and decides every
+/// <compartment>` fills the secrets of its URL and headers in its own memory and decides every
 /// call on the data path.
 fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, mut env: Map<String, Value>) -> Result<Value, String> {
     let Some(m) = v.as_object() else { return Err(format!("connector '{name}' is not a table")) };
@@ -587,6 +613,38 @@ fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, mut env: Ma
         "args": ["__mcp-bridge", me.as_str()],
         "env": Value::Object(env),
     }))
+}
+
+/// The placeholders the bridge fills when it starts a connector: `{proxy}` (the address of
+/// cpt's door, for a connector with `hosts`) and `{work}` (the compartment's
+/// `work/<connector>/` folder).
+pub const BRIDGE_PLACEHOLDERS: [&str; 2] = ["{proxy}", "{work}"];
+
+/// A connector's `hosts`: the only hosts it may reach, through cpt's door (`{proxy}` in its
+/// args or env, and the usual proxy variables). For a connector cpt starts (`command`);
+/// `{proxy}` without hosts is an error.
+fn check_reach(name: &str, t: &toml::Table) -> Result<(), String> {
+    let hosts = match t.get("hosts") {
+        None => None,
+        Some(h) => {
+            let list: Vec<String> = h.clone().try_into().map_err(|_| format!("connector '{name}': hosts is a list of host names"))?;
+            if list.is_empty() {
+                return Err(format!("connector '{name}': hosts names at least one host (leave it out for a connector that reaches what it likes)"));
+            }
+            for x in &list {
+                crate::egress::check_host(x).map_err(|e| format!("connector '{name}': {e}"))?;
+            }
+            Some(list)
+        }
+    };
+    if hosts.is_some() && !t.contains_key("command") {
+        return Err(format!("connector '{name}': hosts is for a connector cpt starts (command), not a remote one"));
+    }
+    let used = |p: &str| ["args", "env"].iter().any(|k| t.get(*k).is_some_and(|v| v.to_string().contains(p)));
+    if used("{proxy}") && hosts.is_none() {
+        return Err(format!("connector '{name}': {{proxy}} is cpt's door, opened for the connector's hosts: give hosts"));
+    }
+    Ok(())
 }
 
 fn fill(v: &mut Value, secrets: &str) {

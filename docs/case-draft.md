@@ -16,7 +16,7 @@
   - `cpt autonomy tick` からの実行
   - **10章の作用の一本化**（`src/act.rs`、`cpt act`）：接続の `effects` 宣言、bridge での1つの判断（inline／deferred／refused）、宣言のない道具の拒否、`irreversible` は規則が明示したときだけ、呼ぶ前の `executing` 記録で1回まで、状態の `actions` による制限
   - **Cedar の文脈**：`act` の判断に `effect`、`tool`、`to`、`matter`（process、state、visited）
-  - **再生と影**（5章）：`cpt process replay <file> --company <c>`、ラベルの `shadow = { file, sha256 }`（tick ごとに再生し、違いを1回ずつ監査ログへ）
+  - **再生と影**（5章）：`cpt process replay <file> --compartment <c>`、ラベルの `shadow = { file, sha256 }`（tick ごとに再生し、違いを1回ずつ監査ログへ）
 - **確認のあとに足したもの（2026-12-07）**：
   - 状態の `actions` に引数の条件（`args = { pull_number = "{matter.pr}" }`）。判断の前にコアが照らし合わせる
   - 状態の `do`：入ったときに cpt 自身が、縛った値でその書き込みを頼む（同じ判断を通る）
@@ -29,7 +29,7 @@
   - フィルタ（`src/filter.rs`、`cpt filter`）：intake・fact・act・send の4段で中身を見る。pass／flag／hold／refuse で、書き換えはしない。書き込みは、その引数と、拠りどころになった項目（案件の項目、作業の項目）の両方を見る。hold は人だけが通せる。flag は Cedar の `context.flags` に渡す
   - 判断の記録（`src/judgment.rs`、`cpt judgment`）：鍵の答えと作業の助言を型付き（bool・score・choice）で記録し、人のあとの決定と照らして成績にする。規則の `key_record` と Cedar の `context.keys_weakest` は、成績が足りない間は影に留めるためにだけ使う
 - **まだのもの**：
-  - 会社をまたぐ案件（9.4、v2 のまま）
+  - コンパートメントをまたぐ案件（9.4、v2 のまま）
   - 再生は記録された原因を候補の辺に当てるだけで、候補で開くはずだった作業や源の問い合わせは再現しない
   - 送信の判断は `send` の規則のまま（`act` の規則と一本にはしていない。案件と原因の面でだけ揃えた）
 
@@ -121,7 +121,7 @@ cause = { person = true }               # breaker と timeout の hold もここ
 ### 置き場所と採用
 
 - **宣言（process）は Narrow のクラス**に入れる。宣言はエンジンが通れる道を狭めるだけで、何も許可しない。辺が起こせるのはコア自身の物（作業、封筒）への作用だけで、それも判断の関門を通る（9章の3）。外への作用は作用の関門（10章）を通る。
-- **使ってよいかは Grant のクラス**にする。会社のラベルに書く。
+- **使ってよいかは Grant のクラス**にする。コンパートメントのラベルに書く。
 
   ```toml
   [process.fix-issue]
@@ -155,7 +155,7 @@ cause = { person = true }               # breaker と timeout の hold もここ
 
 ## 4. コアが検査すること
 
-1. **辺の検査**：申し出が、宣言にある辺で、今の状態から出る辺であること。原因の記録があり、未使用で、同じ会社のものであること。
+1. **辺の検査**：申し出が、宣言にある辺で、今の状態から出る辺であること。原因の記録があり、未使用で、同じコンパートメントのものであること。
 2. **状態に結びついた作用**：`pr.automerge` の封筒は、case が `merge` の状態にあるときだけ作れる。テストと受理を飛ばしてマージの封筒を作ることは、エンジンにもセッションにもできない。
 3. **ループの上限**：`max_visits` を超えたら、case を hold して人に知らせる。
 4. **hold**：範囲に `case:<c>/<id>` と `process:<c>/<name>` を足す。hold 中は辺を通さない。
@@ -192,7 +192,7 @@ cause = { person = true }               # breaker と timeout の hold もここ
 ```sh
 cpt process check <file>           # 図の検査
 cpt process list                   # 採用されている宣言と版、sha256
-cpt case list [--state <s>]        # 会社ごとの case
+cpt case list [--state <s>]        # コンパートメントごとの case
 cpt case show <c>/<id>             # 道筋、原因、値、待っているもの
 cpt case duties [--compartment <c>]                  # エンジンが読む：状態に入って、まだ済んでいない外向きの仕事
 cpt case abandon <c>/<id> --reason …                 # 誰でもできる（狭める方向）
@@ -258,11 +258,11 @@ level = "computed"            # cpt の囲いで、入力のハッシュ付き�
 - B の作用も判断である。たとえば CI 失敗の辺で implement に戻るのは、判断 `rework` になる。そのため autonomy の規則（shadow / live、hold、breaker、daily）を通す。live な規則が無ければ `cpt queue` で人に回る。
 - 状態に入ったときの作業（`work = "fix"`）は、レシピの `run` と同じ扱いで起動する。
 
-### 9.4 会社をまたぐ case → 推奨：1つの case は1つの会社。またぐときは case 同士をつなぐ（v2）
+### 9.4 コンパートメントをまたぐ case → 推奨：1つの case は1つのコンパートメント。またぐときは case 同士をつなぐ（v2）
 
 - 1つの case が2社にまたがると、どちらの方針（autonomy、統制パック、keep）で判断するかが決まらない。
-- かわりに、A社の case が share（契約に沿った封筒）を出し、B社がそれを受信箱で受けて、自社の case を開く。B社の結果も同じ道で戻る。
-- それぞれの会社の方針と hold がそのまま効き、由来の印も今の仕組みで運ばれる。v1 では入れない。
+- かわりに、A社の case が share（契約に沿った封筒）を出し、B社がそれを受信箱で受けて、自分のコンパートメントの case を開く。B社の結果も同じ道で戻る。
+- それぞれのコンパートメントの方針と hold がそのまま効き、由来の印も今の仕組みで運ばれる。v1 では入れない。
 
 ### 9.5 （追加）同じ資源を取り合う case
 
@@ -285,7 +285,7 @@ level = "computed"            # cpt の囲いで、入力のハッシュ付き�
 - autonomy の規則と Cedar（`decide`、`connect`）
 - 統制パック
 - case の状態（9.3 と 4章の2）
-- 由来の印：セッションが他社の情報を読んでいたら、外への作用は人に回す
+- 由来の印：セッションが他のコンパートメントの情報を読んでいたら、外への作用は人に回す
 - hold、breaker、daily
 
 ### 届け方

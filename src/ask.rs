@@ -42,13 +42,13 @@ pub struct Turn {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Facts {
-    /// Files the launch wrote, with the companies whose information they carry.
+    /// Files the launch wrote, with the compartments whose information they carry.
     pub written: Vec<Value>,
     /// Accesses cpt refused.
     pub denied: Vec<Value>,
-    /// Other companies' files the launch read (under agreements).
+    /// Other compartments' files the launch read (under agreements).
     pub read_from_others: Vec<Value>,
-    /// Everything of other companies the launch took in: its answers may carry it, as
+    /// Everything of other compartments the launch took in: its answers may carry it, as
     /// what it writes does. Whoever passes the answers on decides what to do with that.
     pub derived_from: crate::origin::Origin,
 }
@@ -77,7 +77,7 @@ pub struct Request<'a> {
     pub role: Option<&'a str>,
     /// The caller's own id for the launch (a Kyberion task), kept in its record.
     pub ext_ref: Option<&'a str>,
-    /// What the tasks carry of other companies' information: `<owner>:<agreement>`.
+    /// What the tasks carry of other compartments' information: `<owner>:<agreement>`.
     pub carries: &'a [String],
     /// The agent's adapter: how to start it for `cpt ask`, and how to talk to it.
     pub adapter: &'a dyn crate::adapter::Adapter,
@@ -700,7 +700,7 @@ pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str
                 .collect();
             let me = &label.compartment;
             match (llm, names.is_empty()) {
-                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this company's own sign-in) or an llm connection to allow", crate::connect::CLAUDE),
+                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow", crate::connect::CLAUDE),
                 (Some(w), false) => format!("compartment '{me}' does not allow the LLM '{w}' (it allows: {})", names.join(", ")),
                 (None, false) => format!("compartment '{me}' allows no LLM"),
             }

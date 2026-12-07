@@ -179,7 +179,7 @@ impl Actor {
 }
 
 /// A file that shows a decision was taken: where it is in the compartment, its SHA-256
-/// when recorded, its kind, and what other companies' information it carries.
+/// when recorded, its kind, and what other compartments' information it carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub path: String,
@@ -338,7 +338,7 @@ pub struct Issue {
     pub changes: u32,
     pub raised_by: String,
     pub raised_at: String,
-    /// What other companies' information its events carry.
+    /// What other compartments' information its events carry.
     pub carries: Origin,
     pub history: Vec<Value>,
 }
@@ -973,7 +973,7 @@ pub fn affected(root: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
 
 // ---- what a session is told ----
 
-/// What a session that sees ledger records takes in: the other companies' information
+/// What a session that sees ledger records takes in: the other compartments' information
 /// they carry goes into its run, as any read would.
 pub fn note_read(
     root: &Path,
@@ -992,7 +992,7 @@ pub fn note_read(
     .map(|_| ())
 }
 
-/// What a session's own words carry: what its run took in from other companies.
+/// What a session's own words carry: what its run took in from other compartments.
 pub fn session_carries(
     root: &Path,
     c: &CompartmentId,
@@ -1020,7 +1020,7 @@ pub fn summary(i: &Issue) -> Value {
 }
 
 /// A short account of the compartment's standing decisions and open issues, for a session
-/// to start with, and what other companies' information it carries. `None`: no ledger.
+/// to start with, and what other compartments' information it carries. `None`: no ledger.
 pub fn digest(root: &Path, c: &CompartmentId) -> Result<Option<(String, Origin)>, String> {
     const MAX: usize = 8 * 1024;
     let all = issues(root, c, None, View::default())?;
@@ -1028,7 +1028,7 @@ pub fn digest(root: &Path, c: &CompartmentId) -> Result<Option<(String, Origin)>
         return Ok(None);
     }
     let mut text = String::from(
-        "# Decisions of this company (cpt decisions)\n\nThe person keeps these records. A decision stands until the person records another; \
+        "# Decisions of this compartment (cpt decisions)\n\nThe person keeps these records. A decision stands until the person records another; \
          `stated` ones were said but not yet shown in writing. Proposals decide nothing. Use the `decisions` tool for an issue's history.\n",
     );
     let mut carries = Origin::new();

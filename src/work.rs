@@ -505,7 +505,7 @@ fn get(p: &Place, id: &str) -> Result<Work, String> {
 }
 
 /// The bytes of an artifact, read only where it was named: a link, or a folder on the way
-/// swapped for one, would read another place (another company's file) under its name.
+/// swapped for one, would read another place (another compartment's file) under its name.
 pub(crate) fn open_artifact(path: &Path) -> Result<std::fs::File, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -690,7 +690,7 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     let mut moved = Vec::new();
     for o in w.out.iter().filter(|o| o.is_file()) {
         let sha = audit::sha256_hex(&read_artifact(o)?);
-        // Copies shared from out/ are the same bytes under share/<company>/.
+        // Copies shared from out/ are the same bytes under share/<compartment>/.
         let mut copies = vec![o.clone()];
         if let Ok(rd) = std::fs::read_dir(p.dir.join(crate::life::SHARE)) {
             for to in rd.flatten() {

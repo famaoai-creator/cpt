@@ -1,5 +1,5 @@
 //! Changes that are the person's to make, proposed by someone else: a label that widens what
-//! a company allows, a rule of the person's policy. An agent or a program writes the change
+//! a compartment allows, a rule of the person's policy. An agent or a program writes the change
 //! as a proposal; it waits in the person's question queue (`cpt queue`) with what it changes;
 //! the person answers one word, `apply` or `reject`, at the terminal, in the console or on a
 //! channel. cpt then makes the change in the person's name, as if they had made it.
@@ -22,7 +22,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum What {
-    /// The whole new text of a company's label.
+    /// The whole new text of a compartment's label.
     Label,
     /// Rules (TOML) added at the end of the person's policy (`autonomy.toml`).
     Policy,
@@ -40,7 +40,7 @@ pub enum State {
 pub struct Proposal {
     pub id: String,
     pub what: What,
-    /// The company whose label it changes; for a policy, the company it is shown under.
+    /// The compartment whose label it changes; for a policy, the compartment it is shown under.
     pub compartment: String,
     pub text: String,
     /// SHA-256 of the label or the policy it was written against ("" when there was none).

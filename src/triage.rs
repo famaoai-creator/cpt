@@ -1,13 +1,13 @@
-//! What an item that came in asks of whom: the classifier says, beside the company, whether
+//! What an item that came in asks of whom: the classifier says, beside the compartment, whether
 //! it needs doing (action), is only to know (info) or is nothing to keep (noise); for an
 //! action, who does it — the person whose inbox it is (me), someone named (a person in
 //! charge), or the organisation as a whole (org) — what, and by when.
 //!
 //! * Only an action that is the person's own comes to them: a note in their queue
-//!   (`cpt queue`), under the company the item went to. Actions of others are kept to
+//!   (`cpt queue`), under the compartment the item went to. Actions of others are kept to
 //!   follow up, not sent to the person; info and noise are kept as a list to read.
-//! * The triage is the company's information (it is read from the item): it is kept in the
-//!   state folder under that company, and its words never go to the audit log (only the
+//! * The triage is the compartment's information (it is read from the item): it is kept in the
+//!   state folder under that compartment, and its words never go to the audit log (only the
 //!   kind and who).
 //! * `cpt intake triage` lists it; `cpt intake triage done <item>` closes an action.
 use crate::label::CompartmentId;
@@ -138,7 +138,7 @@ pub fn parse(answer: &str) -> Option<Triage> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
-    /// `<company>/<source>/<sid>`: where it is now.
+    /// `<compartment>/<source>/<sid>`: where it is now.
     pub item: String,
     pub path: String,
     /// Where it came in (`self/mail`).
@@ -178,7 +178,7 @@ fn subject(item: &str) -> String {
     format!("triage:{item}")
 }
 
-/// Keep the triage of `item`, now in company `c` at `path`; an action of the person's own
+/// Keep the triage of `item`, now in compartment `c` at `path`; an action of the person's own
 /// becomes a note in their queue.
 pub fn record(state: &Path, c: &CompartmentId, item: &str, path: &str, came_from: &str, t: &Triage, now: i64) -> Result<Option<String>, String> {
     let question = if t.mine() {
@@ -220,10 +220,10 @@ impl Filter {
     }
 }
 
-/// The triage of every company (or of `only`), soonest due first.
+/// The triage of every compartment (or of `only`), soonest due first.
 pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) -> Result<Vec<Value>, String> {
     let mut rows: Vec<(String, Value)> = Vec::new();
-    for c in crate::intake::companies(root)? {
+    for c in crate::intake::compartments(root)? {
         if only.is_some_and(|o| o != &c.id) || !file(state, &c.id).is_file() {
             continue;
         }
@@ -247,7 +247,7 @@ pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) 
             let sort = format!("{}{}", e.triage.due.clone().unwrap_or_else(|| "9999".into()), e.at);
             rows.push((
                 sort,
-                json!({ "company": c.id, "item": e.item, "path": c.dir.join(&e.path), "came_from": e.came_from, "kind": e.triage.kind, "who": who,
+                json!({ "compartment": c.id, "item": e.item, "path": c.dir.join(&e.path), "came_from": e.came_from, "kind": e.triage.kind, "who": who,
                         "todo": e.triage.todo, "due": e.triage.due, "done": e.done, "question": e.question, "at": crate::clock::rfc3339(e.at) }),
             ));
         }
@@ -256,7 +256,7 @@ pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) 
     Ok(rows.into_iter().map(|x| x.1).collect())
 }
 
-/// Close the action of `item` (`<company>/<source>/<sid>`): it is done, by `by`.
+/// Close the action of `item` (`<compartment>/<source>/<sid>`): it is done, by `by`.
 pub fn done(state: &Path, item: &str, by: &str, now: i64) -> Result<Value, String> {
     let c = CompartmentId::new(item.split('/').next().unwrap_or_default())?;
     let q = with(state, &c, |v| {

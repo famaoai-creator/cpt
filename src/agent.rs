@@ -41,7 +41,7 @@ pub struct Config {
     pub max_tokens: u64,
     #[serde(default)]
     pub key_command: Vec<String>,
-    /// A secret of the session's company, from the OS's store (`cpt secret set`).
+    /// A secret of the session's compartment, from the OS's store (`cpt secret set`).
     #[serde(default)]
     pub key_secret: Option<String>,
     #[serde(default)]
@@ -480,7 +480,7 @@ impl Agent {
         let key = match config.key_command.split_first() {
             None if config.key_secret.is_some() => {
                 let name = config.key_secret.as_deref().unwrap_or_default();
-                let id = crate::CompartmentId::new(config.compartment.as_deref().ok_or("key_secret needs the session's company")?)?;
+                let id = crate::CompartmentId::new(config.compartment.as_deref().ok_or("key_secret needs the session's compartment")?)?;
                 let dir = crate::secrets::config_dir_from_env().ok_or("HOME is not set")?;
                 Some(crate::secrets::Store::host(&dir)?.get(&id, name)?)
             }
@@ -538,7 +538,7 @@ impl Agent {
             }
         }
         agent.system = format!(
-            "You work in the folder {dir}, for one company. Use the tools to read and write files; there is no shell. \
+            "You work in the folder {dir}, for one compartment. Use the tools to read and write files; there is no shell. \
              What you may read and write is checked before each tool call: a refused call says why, and is not to be worked around. \
              Answer in the language the person writes in.{more}",
             dir = agent.config.dir,

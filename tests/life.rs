@@ -82,8 +82,8 @@ fn close_removes_memory_and_credentials_keeps_the_label_and_stops_all_use() {
     let agents = t.state.join("agents");
     let config = t.state.join("config");
     fs::create_dir_all(agents.join("company-a")).unwrap();
-    // Every other agent's folder of the company goes too (sign-ins, transcripts); another
-    // company's whose name starts the same stays.
+    // Every other agent's folder of the compartment goes too (sign-ins, transcripts); another
+    // compartment's whose name starts the same stays.
     for d in ["company-a.codex", "company-a.grok-wasm", "company-ab.codex"] {
         fs::create_dir_all(agents.join(d)).unwrap();
     }
@@ -240,7 +240,7 @@ fn accepted_results_land_in_out_as_versions_with_their_tags() {
 }
 
 #[test]
-fn share_takes_results_from_out_and_holds_back_third_company_information() {
+fn share_takes_results_from_out_and_holds_back_third_compartment_information() {
     let t = T::new();
     // An untagged result goes to share/<to>/.
     t.w("company-a/work/plan.md", "A plan");

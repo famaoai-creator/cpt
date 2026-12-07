@@ -1,5 +1,5 @@
 //! cpt's own settings, changed from the console's forms: the LLM contracts and the context
-//! windows (operator's files, which the person then accepts) and the companies' labels
+//! windows (operator's files, which the person then accepts) and the compartments' labels
 //! (written by cpt, `cpt label set`). The console edits the text (keeping the person's
 //! comments), cpt checks it, and only what holds is written.
 
@@ -95,7 +95,7 @@ pub fn put_window(c: &Console, b: &Value) -> Result<Value, String> {
     Ok(json!({ "saved": true, "accept": true }))
 }
 
-/// Write a company's label: `{was, text}` as given, or `{was, allow, roles?}` into its text.
+/// Write a compartment's label: `{was, text}` as given, or `{was, allow, roles?}` into its text.
 pub fn put_label(c: &Console, id: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let labels = c.source.json(None, &["label", "show"], "cpt.labels/1")?;

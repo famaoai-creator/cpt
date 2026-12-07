@@ -1,5 +1,5 @@
 //! Holes the first review found, closed: what a session could do to reach another
-//! company's information around the rules.
+//! compartment's information around the rules.
 use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
@@ -105,7 +105,7 @@ fn a_search_above_the_tree_or_into_private_places_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn instructions_that_lead_to_another_company_stop_the_start() {
+fn instructions_that_lead_to_another_compartment_stop_the_start() {
     let t = Tree::new();
     let b = CompartmentId::new("company-b").unwrap();
     t.w("b/CLAUDE.md", "Be brief.\n");
@@ -208,7 +208,7 @@ fn a_path_from_home_is_refused_not_guessed() {
 }
 
 #[test]
-fn common_passes_on_no_company_information() {
+fn common_passes_on_no_compartment_information() {
     let t = Tree::new();
     t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ac\"\nowner = \"company-a\"\nreader = \"common\"\npath = \"to-b\"\n");
     assert!(agreement::load(&t.root).unwrap_err().contains("common cannot be a reader"));

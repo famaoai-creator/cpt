@@ -93,7 +93,7 @@ fn its_hook_payload_is_checked_like_any_other() {
         cpt::hook::check(&Agy, &input.to_string(), &env, &root.join("b"))
     };
     let r = call("view_file", json!({ "AbsolutePath": root.join("a/secret.md") })).expect("refused");
-    assert!(r.contains("company") || r.contains("'a'") || r.contains("compartment"), "{r}");
+    assert!(r.contains("compartment") || r.contains("'a'") || r.contains("compartment"), "{r}");
     assert!(call("run_command", json!({ "CommandLine": "ls" })).unwrap().contains("shell"));
     assert_eq!(call("view_file", json!({ "AbsolutePath": root.join("b/.label.toml") })), None);
 }

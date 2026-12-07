@@ -79,7 +79,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
 
   // ---------------------------------------------------------------- words
   const WORDS = {
-    ja: { all: "すべて", companies: "会社", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新",
+    ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新",
       settings: "設定", theme: "テーマ", palette: "コマンド", help: "キー操作", close: "閉じる", cancel: "やめる", ok: "実行", save: "保存", filter: "絞り込み…",
       nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
       reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
@@ -88,20 +88,20 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       saved: "保存しました", notSaved: "保存できません", name: "名前", up: "上へ", down: "下へ", preview: "配置", surface: "質問に答える拡張",
       noSurface: "（なし：拡張の質問は端末で答えます）", extPanels: "拡張のパネル", extViews: "表示スクリプト", fileHint: "コメントは残ります。保存の前に検査します。",
       confirm: "確認", go: "移動", terminalCmd: "端末で実行するコマンド", deleteLayout: "このレイアウトを消しますか", searchCmd: "コマンドを入力…",
-      switchTo: "レイアウト", companyFilter: "会社で絞る", kbd: "キー", cmd: "コマンド",
+      switchTo: "レイアウト", compartmentFilter: "コンパートメントで絞る", kbd: "キー", cmd: "コマンド",
       operator: "運用者のファイル", acting: "あなたとして操作できます", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から承認・判定・回答ができます",
       accept: "承認する", pick: "ファイルを選ぶ", newFile: "新しいファイル（ext/x.toml など）", changedFiles: "承認後に変わったファイル", allAccepted: "承認どおりです",
       opHint: "保存すると、承認するまでこのファイルに頼る自動の処理は止まります。", done: "済みました", required: "必須です",
-      llms: "LLM・モデル", companies2: "会社", contracts: "LLM の契約（connections.toml）", builtinLlm: "組み込み（設定は契約を作って）", agent: "エージェント",
+      llms: "LLM・モデル", compartments2: "コンパートメント", contracts: "LLM の契約（connections.toml）", builtinLlm: "組み込み（設定は契約を作って）", agent: "エージェント",
       defModel: "既定のモデル", allowedModels: "使ってよいモデル（カンマか改行区切り。空なら制限なし）", effort: "既定のエフォート", newContract: "新しい契約", contractName: "契約の名前（例: b-sonnet）",
       remove: "外す", detected: "この機械で見つかった LLM", addToConn: "契約に足す", inConn: "定義済み", notUsable: "cpt run ではまだ使えません", windows: "コンテクストの窓（models.toml）",
       modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", needAccept: "保存しました。承認すると有効になります。",
-      company: "会社", allow: "使ってよいもの（allow）", roles: "役割（role）", roleName: "名前", roleLlms: "使う LLM（空欄=制限なし）", roleConns: "使う接続（空欄=制限なし）",
+      compartment: "コンパートメント", allow: "使ってよいもの（allow）", roles: "役割（role）", roleName: "名前", roleLlms: "使う LLM（空欄=制限なし）", roleConns: "使う接続（空欄=制限なし）",
       roleWrite: "書けるフォルダ（空欄=制限なし）", roleShell: "シェル", roleInstr: "最初に渡す指示のファイル", addRole: "役割を足す", rawLabel: "ラベルを直接編集", other: "そのほか（直接編集で）",
       labelSaved: "ラベルを書きました（監査ログに残ります）", unset: "（なし）", month: "月", week: "週", listView: "一覧", today: "今日", prev: "前へ", next: "次へ", ahead: "これから", view: "表示",
       when: "いつ", ends: "終わり", noteWord: "メモ", timeOptional: "時刻（任意）", style: "デザイン", styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま", behaviour: "動き",
-      allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "この会社の作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます", },
-    en: { all: "All", companies: "Companies", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated",
+      allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます", },
+    en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
       nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
       reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
@@ -110,24 +110,24 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       saved: "Saved", notSaved: "Not saved", name: "Name", up: "Up", down: "Down", preview: "Arrangement", surface: "Extension that answers questions",
       noSurface: "(none: extensions' questions are answered at the terminal)", extPanels: "Extension panels", extViews: "View scripts", fileHint: "Comments are kept. Checked before it is saved.",
       confirm: "Confirm", go: "Go", terminalCmd: "Command run in the terminal", deleteLayout: "Delete this layout?", searchCmd: "Type a command…",
-      switchTo: "Layout", companyFilter: "Show company", kbd: "Key", cmd: "Command",
+      switchTo: "Layout", compartmentFilter: "Show compartment", kbd: "Key", cmd: "Command",
       operator: "Operator's files", acting: "Acting for you", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to accept, review and answer from here",
       accept: "Accept", pick: "Pick a file", newFile: "New file (ext/x.toml, ...)", changedFiles: "Changed since accepted", allAccepted: "As accepted",
       opHint: "Once saved, what relies on this file stops until you accept it.", done: "Done", required: "needed",
-      llms: "LLMs & models", companies2: "Companies", contracts: "LLM contracts (connections.toml)", builtinLlm: "Built in (make a contract to set it)", agent: "Agent",
+      llms: "LLMs & models", compartments2: "Compartments", contracts: "LLM contracts (connections.toml)", builtinLlm: "Built in (make a contract to set it)", agent: "Agent",
       defModel: "Default model", allowedModels: "Models it may use (comma or line separated; empty: any)", effort: "Default effort", newContract: "New contract", contractName: "Contract name (b-sonnet, ...)",
       remove: "Remove", detected: "LLMs found on this machine", addToConn: "Add as a contract", inConn: "defined", notUsable: "not usable by cpt run yet", windows: "Context windows (models.toml)",
       modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", needAccept: "Saved. It applies once you accept it.",
-      company: "Company", allow: "What it may use (allow)", roles: "Roles", roleName: "Name", roleLlms: "LLMs (empty: no limit)", roleConns: "Connections (empty: no limit)",
+      compartment: "Compartment", allow: "What it may use (allow)", roles: "Roles", roleName: "Name", roleLlms: "LLMs (empty: no limit)", roleConns: "Connections (empty: no limit)",
       roleWrite: "Folders it writes (empty: no limit)", roleShell: "Shell", roleInstr: "Instructions file", addRole: "Add a role", rawLabel: "Edit the label directly", other: "Others (edit directly)",
       labelSaved: "The label is written (recorded in the audit log)", unset: "(none)", month: "Month", week: "Week", listView: "List", today: "Today", prev: "Previous", next: "Next", ahead: "Ahead", view: "View",
       when: "When", ends: "Ends", noteWord: "Note", timeOptional: "Time (optional)", style: "Design", styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color", behaviour: "Behaviour",
-      allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this company's work may use", rolesHint: "Each role narrows what it may use and write, within allow", },
+      allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this compartment's work may use", rolesHint: "Each role narrows what it may use and write, within allow", },
   };
 let T = WORDS.ja;
 
 // ---------------------------------------------------------------- state
-const S = { desc: null, layout: null, company: null, paused: false, frames: [], focus: -1, timers: [], themeOverride: null };
+const S = { desc: null, layout: null, compartment: null, paused: false, frames: [], focus: -1, timers: [], themeOverride: null };
 
 // ---------------------------------------------------------------- registries (extension points)
 const views = new Map();
@@ -382,7 +382,7 @@ async function doAction(a, ctx) {
     case "go":
       closeDrawer();
       if (a.layout.startsWith("settings:")) return openSettings(a.layout.slice(9), a.filter && a.filter.file);
-      if (a.filter && a.filter.compartment) S.company = a.filter.compartment;
+      if (a.filter && a.filter.compartment) S.compartment = a.filter.compartment;
       showLayout(a.layout); return;
     case "person": {
       const v = await personForm(a);
@@ -516,9 +516,9 @@ function drawChrome() {
   const c = S.desc.config;
   $("tabs").replaceChildren(...layoutNames().map((n) => h("button", { type: "button", class: "tab", role: "tab", "aria-selected": String(n === S.layout), onclick: () => showLayout(n) },
     c.layout[n].title || n, h("span", { class: "count", "data-layout": n, hidden: true }))));
-  $("side-title").textContent = T.companies;
-  const comp = (name, label) => h("li", {}, h("button", { type: "button", "aria-current": String(S.company === name), onclick: () => { S.company = name; drawChrome(); loadLayout(); } }, h("span", { class: "dot" }), label));
-  $("companies").replaceChildren(comp(null, T.all), ...S.desc.companies.map((x) => comp(x, x)));
+  $("side-title").textContent = T.compartments;
+  const comp = (name, label) => h("li", {}, h("button", { type: "button", "aria-current": String(S.compartment === name), onclick: () => { S.compartment = name; drawChrome(); loadLayout(); } }, h("span", { class: "dot" }), label));
+  $("compartments").replaceChildren(comp(null, T.all), ...S.desc.compartments.map((x) => comp(x, x)));
   $("side-foot").textContent = S.desc.root;
   const p = $("problems");
   if (S.desc.problems.length) { p.hidden = false; p.replaceChildren(kb("ui:callout", { tone: "danger", title: T.problems, body: S.desc.problems.join("\n") })); } else p.hidden = true;
@@ -538,7 +538,7 @@ function setStatus() {
 function showLayout(name) {
   if (!S.desc.config.layout[name]) return toast(`no layout ${name}`, "bad");
   S.layout = name; S.focus = -1;
-  history.replaceState(null, "", `?layout=${encodeURIComponent(name)}${S.company ? "&company=" + encodeURIComponent(S.company) : ""}`);
+  history.replaceState(null, "", `?layout=${encodeURIComponent(name)}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`);
   drawChrome(); loadLayout();
 }
 
@@ -576,7 +576,7 @@ function makeFrame(spec, index) {
 
 async function loadPanel(f) {
   f.body.classList.add("loading");
-  const q = `layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.company ? "&company=" + encodeURIComponent(S.company) : ""}`;
+  const q = `layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`;
   try {
     const r = await api("GET", `/api/panel?${q}`);
     if (S.frames[f.index] !== f) return; // the layout changed meanwhile
@@ -621,8 +621,8 @@ function setFocus(i, scroll = true) {
 function commands() {
   const list = [];
   for (const n of layoutNames()) list.push({ label: `${T.switchTo}: ${S.desc.config.layout[n].title || n}`, run: () => showLayout(n), cmd: `layout ${n}` });
-  list.push({ label: `${T.companyFilter}: ${T.all}`, run: () => { S.company = null; drawChrome(); loadLayout(); } });
-  for (const c of S.desc.companies) list.push({ label: `${T.companyFilter}: ${c}`, run: () => { S.company = c; drawChrome(); loadLayout(); } });
+  list.push({ label: `${T.compartmentFilter}: ${T.all}`, run: () => { S.compartment = null; drawChrome(); loadLayout(); } });
+  for (const c of S.desc.compartments) list.push({ label: `${T.compartmentFilter}: ${c}`, run: () => { S.compartment = c; drawChrome(); loadLayout(); } });
   list.push({ label: T.refresh, run: refreshAll, cmd: "refresh" }, { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" },
     { label: T.theme, run: cycleTheme, cmd: "theme" }, { label: T.settings, run: () => openSettings(), cmd: "settings" }, { label: T.help, run: showHelp, cmd: "help" });
   for (const t of SETTING_TABS) list.push({ label: `${T.settings}: ${T[t]}`, run: () => openSettings(t) });
@@ -641,7 +641,7 @@ function run(cmd) {
     case "help": return showHelp();
     case "settings": return openSettings();
     case "theme": return cycleTheme();
-    case "company": S.company = arg || null; drawChrome(); return loadLayout();
+    case "compartment": S.compartment = arg || null; drawChrome(); return loadLayout();
     case "focus-next": return setFocus(Math.min(S.frames.length - 1, S.focus + 1));
     case "focus-prev": return setFocus(Math.max(0, S.focus - 1));
     case "drawer-close": return closeDrawer();
@@ -699,7 +699,7 @@ async function setValue(key, value) {
 }
 async function reload() { const loc = S.desc?.config.locale; S.desc = await api("GET", "/api/console"); if (S.desc.config.locale !== loc) await loadMessages(); applyLook(); if (!S.desc.config.layout[S.layout]) S.layout = S.desc.config.start; drawChrome(); loadLayout(); }
 
-const SETTING_TABS = ["look", "layouts", "llms", "companies2", "operator", "keys", "file", "ext"];
+const SETTING_TABS = ["look", "layouts", "llms", "compartments2", "operator", "keys", "file", "ext"];
 const STYLES = ["standard", "editorial", "midnight-signal", "graphite-executive", "aurora", "paper-minimal"];
 // A settings row: its label (and description), then its control.
 const row = (label, control, description, stacked) => kb("ui:setting-row", { label, description: description || undefined, layout: stacked ? "stacked" : undefined }, control);
@@ -738,8 +738,8 @@ function openSettings(tab = "look", file) {
     pane.append(operatorEditor(file));
   } else if (tab === "llms") {
     pane.append(llmEditor());
-  } else if (tab === "companies2") {
-    pane.append(companyEditor(file));
+  } else if (tab === "compartments2") {
+    pane.append(compartmentEditor(file));
   } else if (tab === "keys") {
     pane.append(group(T.keys, `[keys] — ${S.desc.commands.join(", ")}`, keysTable(c.keys)));
   } else if (tab === "file") {
@@ -840,20 +840,20 @@ function llmEditor() {
   return wrap;
 }
 
-function companyEditor(want) {
+function compartmentEditor(want) {
   const wrap = h("div", {}, loading());
   api("GET", "/api/labels").then((r) => {
     const ro = !r.person;
     const names = (r.names || []).map((n) => n.name);
     const items = r.items || [];
-    let cur = items.find((l) => l.compartment === want) || items.find((l) => l.compartment === S.company) || items[0];
-    const again = () => { $("modal").open && $("modal").close(); openSettings("companies2", cur && cur.compartment); };
+    let cur = items.find((l) => l.compartment === want) || items.find((l) => l.compartment === S.compartment) || items[0];
+    const again = () => { $("modal").open && $("modal").close(); openSettings("compartments2", cur && cur.compartment); };
     const draw = () => {
       const l = cur;
       if (!l) return wrap.replaceChildren(emptyEl());
       const info = l.label || {};
       const allow = new Set(info.allow || []);
-      const pick = field("ui:select", { label: T.company, value: l.compartment, options: items.map((x) => ({ value: x.compartment, label: x.compartment })), help: l.file }, (v) => { cur = items.find((x) => x.compartment === v); draw(); });
+      const pick = field("ui:select", { label: T.compartment, value: l.compartment, options: items.map((x) => ({ value: x.compartment, label: x.compartment })), help: l.file }, (v) => { cur = items.find((x) => x.compartment === v); draw(); });
       const allowBox = h("div", { class: "checks" }, [...new Set([...names, ...allow])].map((n) => field("ui:checkbox", { label: n, value: allow.has(n), disabled: ro }, (on) => { on ? allow.add(n) : allow.delete(n); }).el));
       const extraAllow = field("ui:text-field", { label: T.allowMore, placeholder: "host.example.com, claude-ai:Gmail", disabled: ro });
       const roles = (info.roles || []).map((x) => ({ ...x }));
@@ -987,7 +987,7 @@ async function start() {
   applyLook();
   for (const v of S.desc.views) document.head.append(h("script", { src: `/views/${encodeURIComponent(v)}.js` }));
   const p = new URLSearchParams(location.search);
-  S.company = p.get("company");
+  S.compartment = p.get("compartment");
   const want = p.get("layout");
   S.layout = want && S.desc.config.layout[want] ? want : S.desc.config.start;
   drawChrome(); loadLayout();

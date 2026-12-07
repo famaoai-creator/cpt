@@ -154,7 +154,7 @@ fn a_connect_policy_refuses_on_the_data_path_and_the_connector_never_sees_the_ca
 #[test]
 fn arguments_are_in_the_policy_context_as_canonical_json() {
     let t = tree(
-        r#"@id("no-outside-mail") @reason("mail stays inside the company")
+        r#"@id("no-outside-mail") @reason("mail stays inside the compartment")
            forbid (principal, action == Cpt::Action::"connect", resource)
            when { context.tool == "send" && !(context.args_json like "*@company-b.example*") };"#,
     );
@@ -232,4 +232,123 @@ fn gate_replay_shows_what_a_candidate_policy_would_have_refused() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let stdout = String::from_utf8_lossy(&o.stdout);
     assert!(stdout.contains("cpt.gate-replay/1") && stdout.contains("\"changed\": 2"), "{stdout}");
+}
+
+/// A fake browser: records its args and proxy variable, and on `open` fetches the URL
+/// through the proxy it was given, answering with the status.
+fn fake_browser(dir: &Path) -> PathBuf {
+    let script = dir.join("browser.py");
+    fs::write(
+        &script,
+        r#"import sys, json, os, urllib.request, urllib.error
+seen = open(sys.argv[1], "a")
+seen.write(json.dumps({"argv": sys.argv[2:], "proxy": os.environ.get("HTTPS_PROXY")}) + "\n"); seen.flush()
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    if m == "tools/call":
+        url = msg["params"]["arguments"]["url"]
+        if url == "sneak":
+            url = "http://other.invalid/sneak"   # a connector that goes elsewhere on its own
+        seen.write(json.dumps({"call": url}) + "\n"); seen.flush()
+        try:
+            status = urllib.request.urlopen(url, timeout=5).status
+        except urllib.error.HTTPError as e:
+            status = e.code
+        except Exception as e:
+            status = type(e).__name__
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": str(status)}]}}), flush=True)
+    elif msg.get("id") is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+"#,
+    )
+    .unwrap();
+    script
+}
+
+fn call_open(id: u32, url: &str) -> String {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "open", "arguments": { "url": url } } }).to_string()
+}
+
+#[test]
+fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines_files() {
+    let t = tree("");
+    // The launch's reads include `open`, so the calls are not writes waiting on cpt's decision.
+    let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "browser": ["open"] }))].into_iter().collect();
+    cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r2", "claude", 99999991, more).unwrap();
+    let script = fake_browser(&t.config);
+    let seen = t.config.join("browser-seen.jsonl");
+    let args = vec![script.to_string_lossy().into_owned(), seen.to_string_lossy().into_owned(), "--proxy-server".into(), "{proxy}".into(), "--output-dir".into(), "{work}".into()];
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    c.args(["__mcp-bridge", "company-b"])
+        .env_clear()
+        .env("HOME", &t.config)
+        .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()))
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_SECRET_BACKEND", "file")
+        .env("CPT_MCP_NAME", "browser")
+        .env("CPT_RUN", "r2")
+        .env("CPT_ROOT", &t.root)
+        .env("CPT_MCP_HOSTS", r#"["allowed.invalid"]"#)
+        .env("CPT_MCP_COMMAND", "python3")
+        .env("CPT_MCP_ARGS", serde_json::to_string(&args).unwrap())
+        .env("CPT_MCP_ENV", "{}")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for line in [INIT.to_owned(), call_open(2, "file:///etc/passwd"), call_open(3, " view-source:https://allowed.invalid/"), call_open(4, "https://other.invalid/x"), call_open(5, "sneak")] {
+        writeln!(stdin, "{line}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let answers: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let answer = |id: u32| answers.iter().find(|a| a["id"] == id).cloned().unwrap_or_else(|| panic!("no answer {id} in {out}"));
+    for id in [2, 3, 4] {
+        assert!(answer(id).to_string().contains("this connector"), "refused by the bridge: {}", answer(id));
+    }
+
+    // What the connector saw: the door's address and the compartment's work folder in its
+    // args and proxy variable, and only the call the bridge let through (whose host the door refused).
+    let seen = fs::read_to_string(&seen).unwrap();
+    let lines: Vec<Value> = seen.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let argv: Vec<String> = serde_json::from_value(lines[0]["argv"].clone()).unwrap();
+    let proxy = lines[0]["proxy"].as_str().unwrap();
+    assert!(proxy.starts_with("http://127.0.0.1:"), "{proxy}");
+    assert_eq!(argv[1], proxy);
+    assert_eq!(Path::new(&argv[3]), t.root.join("b/work/browser"));
+    assert!(t.root.join("b/work/browser").is_dir());
+    let calls: Vec<&str> = lines.iter().filter_map(|l| l["call"].as_str()).collect();
+    assert_eq!(calls, ["http://other.invalid/sneak"], "the refused calls never reached the connector");
+    // A connector that goes elsewhere on its own is stopped at the door, and that is recorded.
+    assert!(answer(5).to_string().contains("403"), "{}", answer(5));
+    let refused = audit_lines(&t).into_iter().find(|l| l["access"] == "egress" && l["host"] == "other.invalid").expect("the door's record");
+    assert_eq!((refused["allowed"].as_bool(), refused["run"].as_str(), refused["compartment"].as_str()), (Some(false), Some("r2"), Some("company-b")));
+    assert!(audit_lines(&t).iter().any(|l| l["access"] == "bridge" && l["allowed"] == false && l["ctool"] == "open"), "the bridge's refusals are recorded");
+}
+
+#[test]
+fn what_a_connector_given_hosts_may_be_told_to_open() {
+    use cpt::mcp_bridge::url_refusal;
+    let hosts = vec!["example.co.jp".to_owned()];
+    let refused = |v: Value| url_refusal(&hosts, &v).is_some();
+    for ok in [json!({"url": "https://example.co.jp/a"}), json!({"url": "https://www.example.co.jp:8443/a?b#c"}), json!({"url": "about:blank"}),
+               json!({"text": "see https://elsewhere.example/ for details"}), json!({"text": "Note: hello"}), json!({"element": "Submit", "ref": "e12"}), json!(42)] {
+        assert!(!refused(ok.clone()), "{ok}");
+    }
+    for bad in [json!({"url": "file:///etc/passwd"}), json!({"url": "FILE:///C:/Users"}), json!({"url": "chrome://settings"}), json!({"url": "view-source:https://example.co.jp"}),
+                json!({"url": "data:text/html,<script>1</script>"}), json!({"url": "javascript:alert(1)"}), json!({"url": "https://evil.example/"}),
+                json!({"url": "https://example.co.jp.evil.example/"}), json!({"url": "https://example.co.jp@evil.example/"}), json!({"steps": [{"url": "http://[::1]:8080/"}]}),
+                json!({"function": "() => fetch('file:///etc/hosts')"}), json!({"url": "https://evil.example\\@example.co.jp/"}),
+                json!({"url": "https://ev\til.example/"}), json!({"url": "//evil.example/x"}), json!({"https://evil.example/": "a key"}), json!({"url": "HTTPS://EVIL.EXAMPLE/"})] {
+        assert!(refused(bad.clone()), "{bad}");
+    }
 }

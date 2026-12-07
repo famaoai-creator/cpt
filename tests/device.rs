@@ -1,6 +1,6 @@
 //! The person's devices: captured into the personal compartment and routed on to the
-//! company the person's focus and rules agree on; the whole screen stays.
-use cpt::intake::{self, Capture, Company, Ctx, Reader, Source};
+//! compartment the person's focus and rules agree on; the whole screen stays.
+use cpt::intake::{self, Capture, Compartment, Ctx, Reader, Source};
 use cpt::platform::{capture_argv, front_window_probe, parse_front_window, FrontWindow, Os, Shot};
 use cpt::CompartmentId;
 use serde_json::{json, Value};
@@ -54,7 +54,7 @@ fn tree(labels: &[(&str, &str)]) -> T {
 struct Screen(&'static str);
 
 impl Reader for Screen {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Err("no".into())
     }
     fn capture(&self, s: &Source) -> Result<Capture, String> {
@@ -93,7 +93,7 @@ impl T {
 }
 
 #[test]
-fn a_window_goes_to_the_focused_company_that_accepts_it_and_nowhere_else() {
+fn a_window_goes_to_the_focused_compartment_that_accepts_it_and_nowhere_else() {
     let t = tree(&[("self", SELF), ("company-a", ACCEPTS), ("company-b", ACCEPTS), ("company-c", "")]);
     // No focus, no rule: it stays with the person.
     assert_eq!(t.capture("win", 100, "Mail").landed, 1);
@@ -160,7 +160,7 @@ fn focus_and_labels_keep_devices_with_one_person() {
     // Two personal compartments: captures fail rather than pick one.
     fs::write(t.root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\npersonal = true\n{ACCEPTS}")).unwrap();
     let ctx = Ctx { root: &t.root, state: &t.state, now: 1, force: true };
-    let all = intake::companies(&t.root).unwrap();
+    let all = intake::compartments(&t.root).unwrap();
     assert_eq!(all.iter().filter(|c| c.label.personal).count(), 2);
     let o = intake::poll(&ctx, Some(&CompartmentId::new("self").unwrap()), &Screen("Mail")).unwrap();
     assert!(o.iter().all(|o| o.error.as_deref().is_some_and(|e| e.contains("one compartment collects"))), "{o:?}");
@@ -257,7 +257,7 @@ fn a_recording_and_a_photo_go_where_the_person_focuses() {
 }
 
 #[test]
-fn the_speaker_is_lent_by_the_person_and_taken_by_the_company_one_at_a_time() {
+fn the_speaker_is_lent_by_the_person_and_taken_by_the_compartment_one_at_a_time() {
     use cpt::device::{holder, lock, may_use, speak};
     let t = tree(&[("self", MIC), ("company-b", MIC_IN), ("company-a", "devices = [\"speaker\"]\n[role.quiet]\ndevices = []\n"), ("company-c", "")]);
     let id = |c: &str| CompartmentId::new(c).unwrap();

@@ -1,9 +1,9 @@
 //! Host boundary for meeting audio. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::meeting_audio::Input;
-use cpt_adapter::driver::meeting_audio::{
-    AvFoundation, CAMERAS, CAPTURE, CAPTURE_MONO, FRAME, INVENTORY, PLAY,
-};
+use cpt_adapter::driver::meeting_audio::{AvFoundation, CAMERAS, CAPTURE, FRAME, INVENTORY};
+#[cfg(unix)]
+use cpt_adapter::driver::meeting_audio::{CAPTURE_MONO, PLAY};
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
 use std::io::Read;

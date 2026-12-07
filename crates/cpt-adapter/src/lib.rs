@@ -217,6 +217,11 @@ pub struct Describe {
     /// them, nor the files cpt writes at launch: a session must not loosen its own rules.
     #[serde(default)]
     pub protected: Vec<String>,
+    /// Folders in the agent's folder where it reads the person's own skills (`skills/`),
+    /// relative to it. cpt copies the person's shared skills into each, read only for
+    /// sessions. Empty: the agent reads none, and none are copied.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 /// Records of use the agent keeps: files matching `glob` (relative to the agent's

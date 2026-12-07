@@ -30,7 +30,7 @@
 //!
 //! These are list prices. A session signed in with a subscription, or a contract with its
 //! own terms, is not billed this: the figure says what the tokens would cost at list
-//! price, which is what makes companies comparable.
+//! price, which is what makes compartments comparable.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

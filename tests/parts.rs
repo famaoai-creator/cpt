@@ -58,6 +58,7 @@ impl Tree {
             peer_of: None,
             role: None,
             talks: Default::default(),
+            terminals: Default::default(),
         }
     }
 }
@@ -338,7 +339,7 @@ fn embedded_image_extraction_is_a_judged_and_audited_write() {
         .unwrap_err();
     assert!(err.contains("already exists"), "{err}");
 
-    // Another company's compartment is not this session's to write.
+    // Another compartment's compartment is not this session's to write.
     let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who)
         .unwrap_err();
     assert!(
@@ -573,6 +574,8 @@ fn pptx_filter_remove_names_the_slides_that_go() {
     assert!(!base.join("c.pptx").exists());
 }
 
+// The engine (macOS `say`) is found before the write is checked: elsewhere there is none.
+#[cfg(target_os = "macos")]
 #[test]
 fn speak_writes_only_into_the_own_compartment() {
     let t = Tree::new();

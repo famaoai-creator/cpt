@@ -10,6 +10,12 @@
 //!   process pins), connection settings (a connector's `effects`) and autonomy rules. cpt
 //!   never writes them; `cpt kit status` shows each request, whether the person's files
 //!   already say it, and the exact text to adopt. A kit never grants.
+//!
+//! A kit may also bring **skills** (`skills = ["skills/fix-ci"]`, folders of the kit named as
+//! they are placed: `skills/<name>` or `skills-<agent>/<name>`). They are knowledge, and go
+//! to `common/knowledge/` (see [`crate::skills`]): every compartment's sessions get them at
+//! their next launch. Like the rest, one of the same name with other content is not
+//! overwritten.
 
 use crate::audit;
 use serde::{Deserialize, Serialize};
@@ -37,13 +43,16 @@ pub struct Kit {
     pub source: BTreeMap<String, toml::Table>,
     #[serde(default)]
     pub request: Request,
+    /// Skill folders of the kit, each placed at the same path in `common/knowledge/`.
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 /// What the kit asks the person to grant, as the text of each file.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Tables of a company's label (`[recipe.fix]`, `[intake.issues]`).
+    /// Tables of a compartment's label (`[recipe.fix]`, `[intake.issues]`).
     #[serde(default)]
     pub label: Option<String>,
     /// Tables of connections.toml (`[github] effects = {...}`).
@@ -102,7 +111,15 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
             toml::from_str::<toml::Table>(t).map_err(|e| format!("kit.toml: request.{what} is not TOML: {e}"))?;
         }
     }
-    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources });
+    let mut skills = Vec::new();
+    for f in &k.skills {
+        if !crate::skills::knowledge_path_ok(f) {
+            return Err(format!("kit.toml: skill {f:?} is skills/<name> or skills-<agent>/<name>, a folder of the kit"));
+        }
+        let (files, sha) = crate::skills::fingerprint(&dir.join(f)).map_err(|e| format!("skill {f}: {e}"))?;
+        skills.push(json!({ "skill": f, "files": files.len(), "sha256": sha }));
+    }
+    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources, "skills": skills });
     Ok((k, info))
 }
 
@@ -147,6 +164,33 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         }
         entries.insert(id.clone(), toml::Value::Table(e));
     }
+    // Skills go to common's knowledge: the tree is needed, and one of the same name must be
+    // the same skill.
+    let common_knowledge = if k.skills.is_empty() {
+        None
+    } else {
+        let root = root.ok_or("the kit brings skills, which go to common/knowledge/: install it inside the managed tree")?;
+        let common = crate::run::compartments(root)?
+            .into_iter()
+            .find(|(c, _)| c.is_common())
+            .map(|(_, d)| d)
+            .ok_or("the kit brings skills, which go to common/knowledge/, and this tree has no common compartment")?;
+        Some(common.join(crate::knowledge::DIR))
+    };
+    let mut new_skills = Vec::new();
+    if let Some(ck) = &common_knowledge {
+        for f in &k.skills {
+            let target = ck.join(f.trim_end_matches('/'));
+            let (_, sha) = crate::skills::fingerprint(&dir.join(f))?;
+            if target.exists() {
+                if crate::skills::fingerprint(&target).ok().map(|x| x.1) != Some(sha) {
+                    return Err(format!("{} exists with other content: cpt does not overwrite a skill", target.display()));
+                }
+            } else {
+                new_skills.push((f.clone(), target));
+            }
+        }
+    }
     // Two processes of one kit under one file name would overwrite each other.
     let mut names = std::collections::BTreeSet::new();
     for f in &k.processes {
@@ -170,6 +214,10 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
         fs::copy(dir.join(prog), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        wrote.push(target.display().to_string());
+    }
+    for (f, target) in &new_skills {
+        crate::skills::copy_to(&dir.join(f), target)?;
         wrote.push(target.display().to_string());
     }
     if !entries.is_empty() {
@@ -217,8 +265,8 @@ fn says(have: &toml::Value, want: &toml::Value) -> bool {
 }
 
 /// The requests of an installed kit, each with whether it is adopted and the text to adopt.
-/// `company`: whose label to compare the label request with.
-pub fn status(root: &Path, config: &Path, name: &str, company: Option<&crate::intake::Company>) -> Result<Value, String> {
+/// `compartment`: whose label to compare the label request with.
+pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
     let home = installed_dir(config, name);
     let (k, info) = load_installed(&home)?;
     let file = |p: &Path| -> toml::Value { toml::Value::Table(fs::read_to_string(p).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()) };
@@ -236,8 +284,8 @@ pub fn status(root: &Path, config: &Path, name: &str, company: Option<&crate::in
         }
     }
     if !label.is_empty() {
-        let have = company.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
-        out.push(json!({ "file": company.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<company>/.label.toml (give --company)".into()),
+        let have = compartment.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
+        out.push(json!({ "file": compartment.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<compartment>/.label.toml (give --compartment)".into()),
                          "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
     }
     for (what, path, text) in [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)] {

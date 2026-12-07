@@ -265,7 +265,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
             continue_conversation(&root, run, conv, session.as_ref())?;
         }
         // Claude Code loads the compartment's memory now, without a tool call: the session
-        // starts out knowing whatever other companies' information the memory carries.
+        // starts out knowing whatever other compartments' information the memory carries.
         if let (Some(home), Some(root)) = (env.agent_home, tree(env, &cwd)) {
             let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
             let carried = crate::origin::of_path(&root, &home)?;
@@ -523,7 +523,7 @@ fn tool_call(
             }
         }
         if d.allowed && access == Access::Write {
-            // What this session has seen of other companies goes with what it writes.
+            // What this session has seen of other compartments goes with what it writes.
             if let (Some(id), Some(root)) = (env.run.or(claude_session), target.location.root()) {
                 d.origin = crate::origin::of_session(root, id)?;
             }
@@ -657,17 +657,26 @@ fn memory_event(
 }
 
 /// Files agents load into a session by themselves, without a tool call: by name in any
-/// folder, or (with a `/`) relative to one; a folder stands for every file in it. Every
-/// agent's are looked for whichever agent runs: one more name only tags more.
+/// folder, or (with a `/`) relative to one; a folder stands for every file in it, at any
+/// depth. Every agent's are looked for whichever agent runs: one more name only tags more.
+///
+/// Skills, subagents and commands count too: an agent reads their descriptions at its
+/// start and their bodies when it uses them (Claude's `Skill` tool reads no file through
+/// the hook), so a skill a session wrote after reading another compartment's information
+/// would otherwise pass that information on untagged.
 pub const INSTRUCTION_FILES: &[&str] = &[
     "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", "GROK.md",
     ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules",
+    ".claude/skills", ".claude/agents", ".claude/commands", ".agents/skills",
 ];
+
+/// Hidden folders the walk of a compartment enters (agents keep instructions there).
+const INSTRUCTION_DIRS: &[&str] = &[".claude", ".github", ".agents"];
 
 /// The instruction files a session started in `cwd` may load: in the folders from `cwd` up
 /// to the tree's root, and anywhere in its compartment's folder (agents load a folder's
 /// file when they work there), not inside nested compartments. Hidden folders but
-/// `.claude` and `.github` are skipped; the walk stops at 20000 entries.
+/// [`INSTRUCTION_DIRS`] are skipped; the walk stops at 20000 entries.
 pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
     fn add_from(dir: &Path, out: &mut Vec<PathBuf>) {
         for name in INSTRUCTION_FILES {
@@ -675,9 +684,7 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             if p.is_file() {
                 out.push(p);
             } else if p.is_dir() {
-                if let Ok(rd) = std::fs::read_dir(&p) {
-                    out.extend(rd.flatten().map(|e| e.path()).filter(|q| q.is_file()));
-                }
+                every_file(&p, out, &mut 5_000, 0);
             }
         }
     }
@@ -694,7 +701,7 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             }
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if e.file_type().is_ok_and(|t| t.is_dir()) && (!name.starts_with('.') || name == ".claude" || name == ".github") {
+            if e.file_type().is_ok_and(|t| t.is_dir()) && (!name.starts_with('.') || INSTRUCTION_DIRS.contains(&name.as_ref())) {
                 walk(&e.path(), false, out, budget, depth + 1);
             }
         }
@@ -711,11 +718,38 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
     if let Ok(l) = locate(cwd, cwd) {
         if let Location::Compartment { label_dir, .. } = l.location {
             walk(&label_dir, true, &mut out, &mut 20_000, 0);
+            // The compartment's skills, which cpt copies into the agent's folder at launch
+            // (see crate::skills): the copies have no history, their sources do.
+            let knowledge = label_dir.join(crate::knowledge::DIR);
+            if let Ok(rd) = std::fs::read_dir(&knowledge) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if (name == crate::skills::DIR || name.starts_with(&format!("{}-", crate::skills::DIR))) && e.path().is_dir() {
+                        every_file(&e.path(), &mut out, &mut 5_000, 0);
+                    }
+                }
+            }
         }
     }
     out.sort();
     out.dedup();
     out
+}
+
+fn every_file(dir: &Path, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if *budget == 0 || depth > 16 {
+            return;
+        }
+        *budget -= 1;
+        let p = e.path();
+        if p.is_file() {
+            out.push(p);
+        } else if p.is_dir() {
+            every_file(&p, out, budget, depth + 1);
+        }
+    }
 }
 
 /// A folder read whole (a search, a listing) that holds more than the session may read:
@@ -726,7 +760,7 @@ fn too_wide(env: &HookEnv, cwd: &Path, target: &Resolved) -> Option<String> {
     let narrower = "search or list a folder inside your own compartment instead";
     if let Some(root) = tree(env, cwd) {
         if root.starts_with(dir) {
-            return Some(format!("{} holds the whole managed tree, every company's folders; {narrower}", dir.display()));
+            return Some(format!("{} holds the whole managed tree, every compartment's folders; {narrower}", dir.display()));
         }
     }
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -744,7 +778,7 @@ fn too_wide(env: &HookEnv, cwd: &Path, target: &Resolved) -> Option<String> {
 
 /// The files an agent loads into a session by itself ([`instruction_files`]) and the files
 /// they import (`@path`, up to five deep), each checked as a read by `session`: one that
-/// leads where the session may not read (a link to another company's file, an import of
+/// leads where the session may not read (a link to another compartment's file, an import of
 /// one) is an error.
 pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
@@ -924,7 +958,7 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
         format!("'{own}' is not among the tools of '{name}' listed as ones that only read ({})", patterns.join(", "))
     };
     Some(format!(
-        "{listed}, so the call is refused: a session only reads outside. To send something, write it with the cpt tool `send` if this company has a channel for it \
+        "{listed}, so the call is refused: a session only reads outside. To send something, write it with the cpt tool `send` if this compartment has a channel for it \
          (cpt delivers it when the person or a rule decides). If '{own}' only reads, the person adds it to `reads` of '{name}' in connections.toml; that takes effect at the next cpt run"
     ))
 }

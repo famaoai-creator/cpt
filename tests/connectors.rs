@@ -239,7 +239,7 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
     assert!(seen.iter().filter(|s| s.4.contains("tools/list") || s.0 == "DELETE").all(|s| s.3 == "S1"), "the session id is kept");
     drop(seen);
 
-    // Another company's session gets nothing.
+    // Another compartment's session gets nothing.
     let (o, out) = bridge(cfg.path(), "company-a", &v, &input);
     assert!(!o.status.success() && !out.contains("search"));
 
@@ -320,4 +320,38 @@ fn long_names_never_share_one_secret() {
     assert_ne!(f.secrets[0], f.secrets[1]);
     assert!(f.secrets.iter().all(|s| s.len() <= 64 && cpt::secrets::valid_name(s).is_ok()), "{:?}", f.secrets);
     assert!(f.connection.contains("# review: taken as secrets because their values are not plainly safe"), "{}", f.connection);
+}
+
+#[test]
+fn a_connectors_hosts_are_checked_and_reach_its_bridge() {
+    use cpt::connect::{Connections, Kind};
+    let ok = Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"npx\"\nargs = [\"@playwright/mcp\", \"--proxy-server\", \"{proxy}\", \"--output-dir\", \"{work}\", \"--user-data-dir\", \"{secrets}/browser-profile\"]\nhosts = [\"example.co.jp\"]\nreads = [\"browser_snapshot\"]\n").unwrap();
+    let Some(Kind::Connector(def)) = ok.kind("browser") else { panic!() };
+    let me = cpt::CompartmentId::new("company-b").unwrap();
+    let spec = cpt::connect::for_session("browser", &def, std::path::Path::new("/cfg/secrets/company-b"), &me, std::path::Path::new("/bin/cpt"), &[], "r1", std::path::Path::new("/tree")).unwrap();
+    assert_eq!(spec["env"]["CPT_MCP_HOSTS"], "[\"example.co.jp\"]");
+    let args = spec["env"]["CPT_MCP_ARGS"].as_str().unwrap();
+    assert!(args.contains("{proxy}") && args.contains("{work}") && args.contains("/cfg/secrets/company-b/browser-profile"), "{args}");
+
+    for (bad, why) in [
+        ("command = \"x\"\nhosts = [\"https://example.co.jp\"]", "no host name"),
+        ("command = \"x\"\nhosts = []", "at least one"),
+        ("url = \"https://mcp.example\"\nhosts = [\"example.co.jp\"]", "cpt starts"),
+        ("command = \"x\"\nargs = [\"--proxy-server\", \"{proxy}\"]", "give hosts"),
+    ] {
+        let e = Connections::parse(&format!("[browser]\nkind = \"connector\"\n{bad}\n")).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn a_persons_own_connector_is_allowed_by_the_personal_compartment_only() {
+    use cpt::connect::Connections;
+    let c = Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"cpt-browser\"\npersonal = true\n").unwrap();
+    assert!(c.personal.contains("browser"));
+    let label = |t: &str| cpt::label::Label::parse(t).unwrap();
+    let e = c.resolve(&label("compartment = \"company-b\"\nallow = [\"browser\"]\n")).unwrap_err();
+    assert!(e.contains("person's own") && e.contains("self"), "{e}");
+    assert!(c.resolve(&label("compartment = \"self\"\npersonal = true\nallow = [\"browser\"]\n")).is_ok());
+    assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().contains("true or false"));
 }

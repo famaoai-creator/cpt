@@ -1,0 +1,16 @@
+[package]
+name = "cpt-browser"
+version = "0.1.0"
+edition = "2021"
+description = "An MCP server that drives an installed Chrome or Edge over the DevTools protocol, a browser per cpt compartment; and the person's own browser through an extension"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+# The DevTools protocol's WebSocket, plain ws:// on this machine only (no TLS).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[dev-dependencies]
+tempfile = "3"

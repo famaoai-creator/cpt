@@ -307,7 +307,7 @@ fn the_person_changes_a_label_through_cpt() {
 }
 
 #[test]
-fn the_person_keeps_an_agenda_per_company() {
+fn the_person_keeps_an_agenda_per_compartment() {
     let t = tree();
     fs::create_dir_all(t.root.join("company-b")).unwrap();
     fs::write(
@@ -333,7 +333,7 @@ fn the_person_keeps_an_agenda_per_company() {
         &[
             "agenda",
             "add",
-            "--company",
+            "--compartment",
             "company-a",
             "--title",
             "x",
@@ -348,18 +348,18 @@ fn the_person_keeps_an_agenda_per_company() {
     for (args, why) in [
         (
             vec![
-                "--company",
+                "--compartment",
                 "company-z",
                 "--title",
                 "x",
                 "--at",
                 "2026-12-24",
             ],
-            "no company",
+            "no compartment",
         ),
         (
             vec![
-                "--company",
+                "--compartment",
                 "company-a",
                 "--title",
                 "x",
@@ -370,7 +370,7 @@ fn the_person_keeps_an_agenda_per_company() {
         ),
         (
             vec![
-                "--company",
+                "--compartment",
                 "company-a",
                 "--title",
                 "x",
@@ -383,7 +383,7 @@ fn the_person_keeps_an_agenda_per_company() {
         ),
         (
             vec![
-                "--company",
+                "--compartment",
                 "company-a",
                 "--title",
                 "x",
@@ -396,7 +396,7 @@ fn the_person_keeps_an_agenda_per_company() {
         ),
         (
             vec![
-                "--company",
+                "--compartment",
                 "company-a",
                 "--title",
                 "x",
@@ -416,7 +416,7 @@ fn the_person_keeps_an_agenda_per_company() {
     let late = run(&[
         "agenda",
         "add",
-        "--company",
+        "--compartment",
         "company-a",
         "--title",
         "見積もりの回答",
@@ -433,7 +433,7 @@ fn the_person_keeps_an_agenda_per_company() {
     let meet = run(&[
         "agenda",
         "add",
-        "--company",
+        "--compartment",
         "company-b",
         "--title",
         "定例",
@@ -453,7 +453,7 @@ fn the_person_keeps_an_agenda_per_company() {
         late["id"].as_str().unwrap().to_owned(),
         meet["id"].as_str().unwrap().to_owned(),
     );
-    // The person sees both companies (and the agreement's end in each); a session its own only.
+    // The person sees both compartments (and the agreement's end in each); a session its own only.
     let all = run(&["agenda", "--to", "2099-12-31"]).unwrap();
     let ids: Vec<&str> = all["items"]
         .as_array()
@@ -487,10 +487,10 @@ fn the_person_keeps_an_agenda_per_company() {
             .all(|i| i["compartment"] == "company-b"),
         "{own}"
     );
-    c.args(["--company", "company-a"]);
+    c.args(["--compartment", "company-a"]);
     assert!(
         !c.output().unwrap().status.success(),
-        "a session does not read another company's agenda"
+        "a session does not read another compartment's agenda"
     );
     // Changes are kept, not overwritten.
     let changed = run(&[
@@ -537,7 +537,7 @@ fn the_person_keeps_an_agenda_per_company() {
             .any(|i| i["id"] == b.as_str()),
         "cancelled: out of the default view"
     );
-    // A program set up in one company's folder reads that company's agenda.
+    // A program set up in one compartment's folder reads that compartment's agenda.
     let mut here = Command::new(env!("CARGO_BIN_EXE_cpt"));
     here.args(["agenda", "--here", "--to", "2099-12-31", "--all"]).current_dir(t.root.join("company-b"))
         .env("CPT_CONFIG_DIR", &t.config).env("CPT_STATE_DIR", &t.state).stdin(Stdio::null());
@@ -546,7 +546,7 @@ fn the_person_keeps_an_agenda_per_company() {
     assert!(mine["items"].as_array().unwrap().iter().all(|i| i["compartment"] == "company-b"), "{mine}");
     assert!(mine["items"].as_array().unwrap().iter().any(|i| i["id"] == b.as_str()));
     here.current_dir(&t.root);
-    assert!(!here.output().unwrap().status.success(), "--here outside a company's folder");
+    assert!(!here.output().unwrap().status.success(), "--here outside a compartment's folder");
     let closed = run(&["agenda", "--to", "2099-12-31", "--all"]).unwrap();
     assert!(closed["items"]
         .as_array()

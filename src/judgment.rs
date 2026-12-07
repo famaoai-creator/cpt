@@ -297,7 +297,7 @@ struct Settled {
     yes: bool,
 }
 
-/// The name of a judge's record in one company, for one decision.
+/// The name of a judge's record in one compartment, for one decision.
 pub fn scoped(judge: &str, compartment: &str, decision: &str) -> String {
     format!("{judge}@{compartment}/{decision}")
 }
@@ -305,7 +305,7 @@ pub fn scoped(judge: &str, compartment: &str, decision: &str) -> String {
 /// The records from the audit log `lines` and the judgments settled before (`settled`, by
 /// `judge|subject`; new ones are added to it). A judge asked again about the same subject
 /// counts once: its latest answer before the person decided. Each record comes twice: by
-/// judge, and by judge in one company for one decision ([`scoped`]).
+/// judge, and by judge in one compartment for one decision ([`scoped`]).
 fn tally(lines: &[Value], settled: &mut BTreeMap<String, Settled>) -> BTreeMap<String, Stat> {
     // subject -> judge -> (compartment, decision, passed)
     let mut open: BTreeMap<String, BTreeMap<String, (String, String, bool)>> = BTreeMap::new();
@@ -387,7 +387,7 @@ pub fn judge_of_key(key: &str) -> String {
     }
 }
 
-/// The record of each of `keys` in this company for this decision: a record earned
+/// The record of each of `keys` in this compartment for this decision: a record earned
 /// elsewhere does not count here.
 pub fn records(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Vec<(String, Stat)> {
     let all = kept(state);

@@ -1,7 +1,7 @@
 //! A program built on cpt, through crates/cpt-client: its state (cpt.store/1) is kept per
-//! company where the person registered it, its SQL cannot reach past its own tables, a
+//! compartment where the person registered it, its SQL cannot reach past its own tables, a
 //! one-time approval is consumed once; its questions (cpt.dialog/1) wait in the person's
-//! queue, a surface carries answers but never the person's own or another company's.
+//! queue, a surface carries answers but never the person's own or another compartment's.
 use cpt_client::{Asked, Cpt, Question, Sql, Statement, OPERATOR};
 use serde_json::json;
 use std::fs;
@@ -54,7 +54,7 @@ impl T {
 }
 
 #[test]
-fn a_programs_state_is_kept_per_company_and_its_sql_stays_in_its_own_tables() {
+fn a_programs_state_is_kept_per_compartment_and_its_sql_stays_in_its_own_tables() {
     let t = T::new();
     let cpt = t.cpt();
     assert_eq!(cpt.settings("workflow").unwrap()["settings"]["retries"], 2);
@@ -101,7 +101,7 @@ fn a_programs_state_is_kept_per_company_and_its_sql_stays_in_its_own_tables() {
     let e = a.exec(Sql::postgres("SELECT 1"), &[]);
     assert!(e.unwrap_err().message.contains("no SQL for the sqlite backend"));
 
-    // Another company's state is another database: company-a's tables are not there.
+    // Another compartment's state is another database: company-a's tables are not there.
     let e = cpt.store("workflow", "company-b").query(Sql::same("SELECT 1"), &[]).unwrap_err();
     assert!(e.message.contains("may not keep state for 'company-b'"), "{e}");
     let wide = |scope: &str| cpt.store("wide", scope);
@@ -150,7 +150,7 @@ fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
     let (ok, out) = t.raw(&["queue"]);
     assert!(ok && out.contains("Run w1 now?") && out.contains("ext:workflow"), "{out}");
 
-    // A surface shows them, without another company's information.
+    // A surface shows them, without another compartment's information.
     let web = t.cpt().dialog("web");
     let items = web.pending().unwrap();
     assert_eq!(items.len(), 4);

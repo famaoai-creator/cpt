@@ -72,6 +72,7 @@ impl Adapter for Devin {
             // Devin's models carry their effort in their names.
             efforts: Vec::new(),
             protected: crate::strings(&["config/devin/"]),
+            skills: Vec::new(),
             usage: vec![UsageSource { glob: "data/devin/cli/sessions.db".into(), sqlite: Some(USAGE_QUERY.into()) }],
         }
     }

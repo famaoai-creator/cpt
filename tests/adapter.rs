@@ -58,7 +58,7 @@ fn a_spilled_answer_is_read_back_once_and_only_from_the_agents_own_folder() {
     assert_eq!(claude.spilled_result("{\"events\":[]}"), None, "an answer is not a note");
     let body = adapter::read_spilled(claude, &note(&saved), &home).unwrap().unwrap();
     assert!(body.contains("e1"));
-    assert!(!saved.exists(), "the company's data does not stay behind");
+    assert!(!saved.exists(), "the compartment's data does not stay behind");
     // A note that names a file elsewhere is not followed.
     let outside = tmp.path().join("secret.txt");
     std::fs::write(&outside, "x").unwrap();

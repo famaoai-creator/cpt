@@ -2,6 +2,7 @@
 //! accepted work, a source's fact and a person's edge move it; a failure goes back to
 //! work with the declaration's note; too many visits hold it; an asserted fact may only end
 //! it; a changed declaration and a session are refused.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 use cpt::work::{self, Verdict};
 use serde_json::Value;
 use std::fs;
@@ -123,6 +124,7 @@ impl T {
         v
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn answer(&self, status: &str) {
         fs::write(self.base.join("bin/answer.json"), format!("{{\"facts\":[{{\"name\":\"gh.checks\",\"value\":{{\"status\":\"{status}\",\"pr\":\"12\"}}}}]}}")).unwrap();
     }
@@ -146,6 +148,7 @@ impl T {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn goal(t: &T, id: &str) -> String {
     let w = t.matter(id)["work"].as_str().unwrap().to_owned();
     let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
@@ -156,7 +159,7 @@ fn goal(t: &T, id: &str) -> String {
 #[test]
 fn an_issue_goes_to_done_through_work_and_a_source_and_back_when_ci_fails() {
     let t = T::new();
-    let (ok, v, all) = t.cpt(&["process", "check", t.config.join("processes/fix-issue.toml").to_str().unwrap(), "--company", "company-b"], None);
+    let (ok, v, all) = t.cpt(&["process", "check", t.config.join("processes/fix-issue.toml").to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(ok && v["ok"] == true, "{all}");
     t.issue("1");
     t.tick();
@@ -361,7 +364,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     t.tick(); // failure: back to implement
     // The same declaration replays the same.
     let live = t.config.join("processes/fix-issue.toml");
-    let (ok, v, all) = t.cpt(&["process", "replay", live.to_str().unwrap(), "--company", "company-b"], None);
+    let (ok, v, all) = t.cpt(&["process", "replay", live.to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(ok && v["same"] == true, "{all} {}", t.matter("m1"));
     // A candidate that drops a matter on failure instead.
     let cand = PROCESS.replace("version = 1", "version = 2").replace(
@@ -371,7 +374,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     assert_ne!(cand, PROCESS);
     let file = t.config.join("processes/fix-issue-v2.toml");
     fs::write(&file, &cand).unwrap();
-    let (ok, v, all) = t.cpt(&["process", "replay", file.to_str().unwrap(), "--company", "company-b"], None);
+    let (ok, v, all) = t.cpt(&["process", "replay", file.to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(!ok && v["same"] == false, "{all}");
     let m = &v["matters"][0];
     assert_eq!((m["diverges_at"].as_u64(), m["steps"][1]["candidate"].as_str()), (Some(2), Some("dropped")), "{m}");
@@ -394,6 +397,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     assert_eq!(t.matter("m1")["state"], "implement");
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PUSHED: &str = r#"schema = "cpt.process/1"
 name = "wait-ci"
 version = 1

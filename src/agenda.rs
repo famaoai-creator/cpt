@@ -1,11 +1,11 @@
-//! The agenda: what has a time, per company. A person puts a date on a work, an event or
+//! The agenda: what has a time, per compartment. A person puts a date on a work, an event or
 //! a reminder (`cpt agenda add`); cpt keeps it as lines of the audit log (`access:
 //! "agenda"`), so a change or a cancellation never erases what was said before, and folds
 //! them into what stands now. To it, cpt adds what already carries a date: an agreement's
 //! end (`until`).
 //!
-//! Each entry belongs to one company. An agent's session sees its own company's agenda
-//! only; the person sees every company's (the one place where companies meet is the
+//! Each entry belongs to one compartment. An agent's session sees its own compartment's agenda
+//! only; the person sees every compartment's (the one place where compartments meet is the
 //! person).
 
 use crate::{audit, clock, label::CompartmentId};
@@ -119,17 +119,17 @@ fn check_ref(root: &Path, c: &CompartmentId, r: &str) -> Result<String, String> 
     Ok(r)
 }
 
-fn company_of(root: &Path, company: &str) -> Result<CompartmentId, String> {
-    let c = CompartmentId::new(company)?;
+fn compartment_of(root: &Path, compartment: &str) -> Result<CompartmentId, String> {
+    let c = CompartmentId::new(compartment)?;
     if !crate::run::compartments(root)?.iter().any(|(x, _)| x == &c) {
-        return Err(format!("no company {company} in this tree"));
+        return Err(format!("no compartment {compartment} in this tree"));
     }
     Ok(c)
 }
 
-/// Put something on `company`'s agenda. Its id.
-pub fn add(root: &Path, company: &str, s: &Spec, by: &str) -> Result<String, String> {
-    let c = company_of(root, company)?;
+/// Put something on `compartment`'s agenda. Its id.
+pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String, String> {
+    let c = compartment_of(root, compartment)?;
     let kind = s.kind.as_deref().unwrap_or("due");
     if !KINDS.contains(&kind) {
         return Err(format!("kind {kind:?}: one of {}", KINDS.join(", ")));
@@ -280,8 +280,8 @@ pub fn mark(
 /// Which part of the agenda to read.
 #[derive(Debug, Default, Clone)]
 pub struct Window {
-    /// Only these companies (None: all).
-    pub companies: Option<Vec<CompartmentId>>,
+    /// Only these compartments (None: all).
+    pub compartments: Option<Vec<CompartmentId>>,
     /// Unix seconds: what ends after `from` and starts before `to`. Overdue entries are
     /// always in.
     pub from: Option<i64>,
@@ -293,13 +293,13 @@ pub struct Window {
 /// The agenda as it stands, earliest first.
 pub fn list(
     root: &Path,
-    companies: Option<&[CompartmentId]>,
+    compartments: Option<&[CompartmentId]>,
     w: &Window,
 ) -> Result<Vec<Item>, String> {
     let now = clock::now_unix();
     let index = crate::index::load(root)?;
     let mut out = Vec::new();
-    let wanted: Vec<CompartmentId> = match companies.or(w.companies.as_deref()) {
+    let wanted: Vec<CompartmentId> = match compartments.or(w.compartments.as_deref()) {
         Some(cs) => cs.to_vec(),
         None => crate::run::compartments(root)?
             .into_iter()
@@ -416,7 +416,7 @@ pub fn list(
         }
         out.extend(items.into_values());
     }
-    // What already has a date: the end of an agreement, for both its companies.
+    // What already has a date: the end of an agreement, for both its compartments.
     for a in crate::agreement::load(root)? {
         let Some(u) = &a.until else { continue };
         let Ok((start_unix, all_day)) = when("until", u) else {

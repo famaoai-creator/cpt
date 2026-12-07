@@ -114,7 +114,7 @@ fn all_keeps_every_result_beside_the_name_asked() {
 #[test]
 fn nothing_runs_when_a_file_may_not_be_written() {
     let m = machine();
-    // Into company A's folder: refused before any engine sees the prompt.
+    // Into compartment A's folder: refused before any engine sees the prompt.
     assert!(m.act(Pick::default(), "a/x.png").is_err());
     assert!(m.act(pick(&[], Strategy::All), "a/x.png").is_err());
     assert!(m.engine_rows().is_empty());
@@ -156,6 +156,7 @@ fn the_command_and_a_session_ask_the_same_way() {
         peer_of: None,
         role: None,
         talks: Default::default(),
+        terminals: Default::default(),
     };
     let r = s
         .handle(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "generate",

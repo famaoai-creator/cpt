@@ -31,6 +31,8 @@ pub struct Server {
     pub role: Option<String>,
     /// The sessions this one started to talk with.
     pub talks: Talks,
+    /// The terminals this session runs in cpt's box (agents whose shell cpt mediates).
+    pub terminals: crate::terminal::Terminals,
 }
 
 /// Sessions a session started to talk with (`talk_start`), each driven on its own thread.
@@ -121,7 +123,7 @@ fn tools() -> Value {
         tool("context", "How full your context is: tokens the model was given in your last call, the model's window, \
               the share, and how often it was compacted. Use it to decide when to wrap up and leave a brief.",
              json!({}), &[]),
-        tool("decisions", "The company's decisions ledger. Without issue: every issue of the case (or of all cases), \
+        tool("decisions", "The compartment's decisions ledger. Without issue: every issue of the case (or of all cases), \
               folded: the decision that stands, who decided, when, how (via, evidence), stated or confirmed. With case and \
               issue: its whole history (proposals, overturns, corrections). as_of / known_at: a date or time with zone.",
              json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "as_of": { "type": "string" }, "known_at": { "type": "string" } }), &[]),
@@ -139,18 +141,18 @@ fn tools() -> Value {
     ])
 }
 
-/// The tools for one company's claude.ai connectors (`which`: those its label allows).
+/// The tools for one compartment's claude.ai connectors (`which`: those its label allows).
 fn claude_ai_tools(which: &str) -> Vec<Value> {
     let connector = json!({ "type": "string", "description": format!("the claude.ai connector's name ({which})") });
     vec![
         tool("claude_ai_tools", &format!(
-            "This company's claude.ai connectors (its Claude sign-in's) that you may use: {which}. Without connector: \
+            "This compartment's claude.ai connectors (its Claude sign-in's) that you may use: {which}. Without connector: \
              lists them, connected or not. With connector: its tools, each marked callable or not (claude_ai_call calls \
              only tools whose names show they only read). Uses no model, or a short Claude run that calls no tool."),
              json!({ "connector": connector }), &[]),
         tool("claude_ai_call", &format!(
             "Call one tool that only reads (get, list, search, read, ...; nothing that creates, sends, updates or deletes) \
-             of one of this company's claude.ai connectors ({which}) and get its raw result. cpt runs the company's Claude \
+             of one of this compartment's claude.ai connectors ({which}) and get its raw result. cpt runs the compartment's Claude \
              for exactly this one call with exactly these arguments, so they and the result pass through Anthropic. Each \
              call is recorded."),
              json!({ "connector": connector,
@@ -159,18 +161,18 @@ fn claude_ai_tools(which: &str) -> Vec<Value> {
     ]
 }
 
-/// The tools for one company's ChatGPT apps (`which`: those its label allows).
+/// The tools for one compartment's ChatGPT apps (`which`: those its label allows).
 fn chatgpt_tools(which: &str) -> Vec<Value> {
     let connector = json!({ "type": "string", "description": format!("the ChatGPT app's name ({which})") });
     vec![
         tool("chatgpt_tools", &format!(
-            "This company's ChatGPT apps (its Codex sign-in's connectors) that you may use: {which}. Without connector: \
+            "This compartment's ChatGPT apps (its Codex sign-in's connectors) that you may use: {which}. Without connector: \
              lists them. With connector: its tools, each marked read_only or not (chatgpt_call calls only read_only ones). \
              No model is used and no tool is called."),
              json!({ "connector": connector }), &[]),
         tool("chatgpt_call", &format!(
-            "Call one read_only tool of one of this company's ChatGPT apps ({which}) and get its answer. cpt calls it \
-             directly through the company's Codex sign-in (no model), so the arguments and the answer pass through OpenAI. \
+            "Call one read_only tool of one of this compartment's ChatGPT apps ({which}) and get its answer. cpt calls it \
+             directly through the compartment's Codex sign-in (no model), so the arguments and the answer pass through OpenAI. \
              Tools that change something are refused. Each call is recorded."),
              json!({ "connector": connector,
                      "tool": { "type": "string", "description": "the tool's name, as chatgpt_tools lists it" },
@@ -228,7 +230,7 @@ impl Server {
                         record evidence, then deliver it for the person's review.\n\n\
                         Write only under your compartment's work/ folder: inbox/ (originals), out/ (accepted \
                         results) and share/ (what is shown to others) are a person's to fill. Folders another \
-                        company opens to you under an agreement are read with the Read tool (or Grep), not the shell."
+                        compartment opens to you under an agreement are read with the Read tool (or Grep), not the shell."
             .to_owned();
         let talks = match (&self.session, self.root()) {
             (Some(s), Ok(root)) => self.run.is_some() && crate::mail::rules(&root, s).is_ok(),
@@ -241,8 +243,8 @@ impl Server {
                  instructions.",
             );
         }
-        // The company's standing decisions: what the session must not argue again. What
-        // they carry from other companies goes into the run, as a read would.
+        // The compartment's standing decisions: what the session must not argue again. What
+        // they carry from other compartments goes into the run, as a read would.
         if let (Some(s), Ok(root)) = (&self.session, self.root()) {
             match crate::ledger::digest(&root, s) {
                 Ok(Some((digest, carries))) => match crate::ledger::note_read(
@@ -271,7 +273,7 @@ impl Server {
         }
         if self.mediates_shell() {
             text.push_str(
-                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it.",
+                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it; what keeps running (a server, a REPL) goes in a terminal                  (terminal_start, terminal_write, terminal_read, terminal_stop), in the same box.",
             );
         }
         text
@@ -292,7 +294,7 @@ impl Server {
     fn delegate(&self, role: &str, task: &str, writes: &[String]) -> Result<String, String> {
         let (nonce, g) = self.grant().ok_or("delegate is for a session cpt started to direct a work's team")?;
         let root = self.root()?;
-        let all = crate::intake::companies(&root)?;
+        let all = crate::intake::compartments(&root)?;
         let c = all.iter().find(|x| x.id == g.compartment).ok_or("the compartment is not active")?;
         let files = crate::orchestrate::check_delegation(c, &g, role, task, writes)?;
         let left = crate::orchestrate::take(&self.state_dir, &nonce, &g, role)?;
@@ -332,11 +334,29 @@ impl Server {
         if self.mediates_shell() {
             list.push(tool(
                 "shell",
-                "Run a shell command in cpt's box: it reads your compartment and common (nothing else of the tree),                  writes land only in your compartment's work/, and the network is closed but for the hosts your                  compartment allows, through a door that records every passage. timeout_seconds: at most 600,                  default 120. Use it for builds, tests and scripts the file tools cannot do.",
+                "Run a shell command in cpt's box: it reads your compartment and common (nothing else of the tree), writes land only in your compartment's work/, and the network is closed but for the hosts your compartment allows, through a door that records every passage. timeout_seconds: at most 600, default 120. Use it for builds, tests and scripts the file tools cannot do.",
                 json!({ "command": { "type": "string", "description": "the shell command, run with sh -c in the compartment folder" },
                         "timeout_seconds": { "type": "integer", "description": "at most 600, default 120" } }),
                 &["command"],
             ));
+            let wait = json!({ "type": "number", "description": "seconds to wait for output (default 2, at most 60)" });
+            let until = json!({ "type": "string", "description": "stop waiting once this text appears (a prompt, 'done')" });
+            let id = json!({ "type": "string", "description": "the terminal (t1, t2, ...)" });
+            list.push(tool(
+                "terminal_start",
+                "Start a command that keeps running (a REPL, a watcher, a long build, a program that asks questions) in the same box as shell, on a terminal: no network to listen on, so no servers to reach. Answers its id and the first output. At most 4 open; each lives an hour at most, and ends when this session does.",
+                json!({ "command": { "type": "string", "description": "run with sh -c in the compartment folder" }, "wait_seconds": wait, "until": until }),
+                &["command"],
+            ));
+            list.push(tool(
+                "terminal_write",
+                "Type into a terminal (Enter is added unless enter is false; \\u0003 is Ctrl-C). Answers the output that follows.",
+                json!({ "id": id, "text": { "type": "string" }, "enter": { "type": "boolean" }, "wait_seconds": wait, "until": until }),
+                &["id", "text"],
+            ));
+            list.push(tool("terminal_read", "The output of a terminal since the last read, and whether it still runs.", json!({ "id": id, "wait_seconds": wait, "until": until }), &["id"]));
+            list.push(tool("terminal_stop", "Stop a terminal and everything it started.", json!({ "id": id }), &["id"]));
+            list.push(tool("terminal_list", "The open terminals.", json!({}), &[]));
         }
         let talks = match (&self.session, self.root()) {
             (Some(s), Ok(root)) => crate::mail::rules(&root, s).is_ok(),
@@ -351,13 +371,13 @@ impl Server {
                 list.push(tool(
                     "device_speak",
                     "Say a short text aloud on the person's speaker (lent to this compartment). Up to 2000 characters; \
-                     one at a time: if another company is speaking, try later. Each use is recorded.",
+                     one at a time: if another compartment is speaking, try later. Each use is recorded.",
                     json!({ "text": { "type": "string", "description": "what to say" } }),
                     &["text"],
                 ));
             }
         }
-        // Its company's channels: what the session wants said goes out as an envelope.
+        // Its compartment's channels: what the session wants said goes out as an envelope.
         if let Ok(l) = self.label() {
             if !l.channel.is_empty() {
                 let names: Vec<String> = l
@@ -371,7 +391,7 @@ impl Server {
                 list.push(tool(
                     "send",
                     &format!(
-                        "Write something to be sent on one of this company's channels: {}. Give text, or file (a file of your compartment whose text is sent). Nothing is posted now: cpt delivers it when the person or a rule of the person's policy decides. This is the only way out: connector tools that change things are refused.",
+                        "Write something to be sent on one of this compartment's channels: {}. Give text, or file (a file of your compartment whose text is sent). Nothing is posted now: cpt delivers it when the person or a rule of the person's policy decides. This is the only way out: connector tools that change things are refused.",
                         names.join("; ")
                     ),
                     json!({ "channel": { "type": "string", "enum": l.channel.keys().collect::<Vec<_>>() }, "to": { "type": "string", "description": "where on the channel, as listed" },
@@ -384,7 +404,7 @@ impl Server {
         if self.run.is_some() {
             list.push(tool(
                 "ask_person",
-                "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this company's channels, if any take questions); where the person's policy lets an agent of this company answer from the company's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
+                "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this compartment's channels, if any take questions); where the person's policy lets an agent of this compartment answer from the compartment's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
                 json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" } }),
                 &["question"],
             ));
@@ -396,13 +416,29 @@ impl Server {
             ));
             list.push(tool(
                 "propose_knowledge",
-                "Propose that a note of this company's knowledge/ folder become common knowledge, which every company reads. Only the person decides, at a terminal; propose only what holds nothing of this company that others must not know.",
-                json!({ "note": { "type": "string", "description": "the note, relative to knowledge/" }, "why": { "type": "string" } }),
+                "Propose that a note of this compartment's knowledge/ folder become common knowledge, which every compartment reads. A skill (knowledge/skills/<name>/ with its SKILL.md, or skills-<agent>/<name>/) is proposed whole by its folder; improve this compartment's skills there, since the copies the agent loads are read only. Only the person decides, at a terminal; propose only what holds nothing of this compartment that others must not know.",
+                json!({ "note": { "type": "string", "description": "the note or skill folder, relative to knowledge/ (e.g. skills/fix-ci)" }, "why": { "type": "string" } }),
                 &["note", "why"],
             ));
             list.push(tool(
+                "knowledge_health",
+                "How this compartment's knowledge (and common's) is doing, item by item: whether sessions of this compartment were given it, used it in accepted works, and flagged it; state verified, changed_since_verified, reported_problem or unverified. A curator reads it to choose what to fix first and what nobody uses.",
+                json!({}),
+                &[],
+            ));
+            list.push(tool(
+                "flag_knowledge",
+                "Report knowledge you found wrong, stale or missing while working (a note or skill of knowledge/, yours or common's, or `missing` for knowledge that should exist): what was wrong and, if you found it, what is right. This compartment's curator reads the flags and fixes its knowledge; do not fix shared or common knowledge yourself. Only compartments that take flags accept them.",
+                json!({ "target": { "type": "string", "description": "the note or skill folder relative to knowledge/ (e.g. skills/fix-ci, terms/arr.md), or missing" },
+                        "kind": { "type": "string", "enum": ["wrong", "stale", "missing"] },
+                        "what": { "type": "string", "description": "what was wrong or missing, and where you noticed it" },
+                        "suggestion": { "type": "string", "description": "the right information, if you found it" },
+                        "sha256": { "type": "string", "description": "the version you read, if you know it" } }),
+                &["target", "kind", "what"],
+            ));
+            list.push(tool(
                 "propose_label_change",
-                "Propose a new label for this company (the whole new .label.toml text), when the work needs something it does not allow yet (a connection, a role). It waits in the person's queue with the lines it changes and your reason; the person applies or rejects it with one word. Do not wait for it: finish with what you can do now and say what the change would unblock.",
+                "Propose a new label for this compartment (the whole new .label.toml text), when the work needs something it does not allow yet (a connection, a role). It waits in the person's queue with the lines it changes and your reason; the person applies or rejects it with one word. Do not wait for it: finish with what you can do now and say what the change would unblock.",
                 json!({ "text": { "type": "string", "description": "the whole new label" }, "why": { "type": "string" } }),
                 &["text", "why"],
             ));
@@ -561,7 +597,7 @@ impl Server {
         let list = crate::claude_ai::connectors(&claude, &home)?;
         let c = crate::claude_ai::find(&list, wanted).ok_or_else(|| {
             let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
-            format!("'{wanted}' is not a claude.ai connector of this company's Claude sign-in (it has: {})", names.join(", "))
+            format!("'{wanted}' is not a claude.ai connector of this compartment's Claude sign-in (it has: {})", names.join(", "))
         })?;
         let server = crate::claude_ai::server_name(&c.name);
         let conn = crate::claude_ai::allow_name(&server);
@@ -573,7 +609,7 @@ impl Server {
             format!(
                 "cpt cannot tell that '{t}' only reads (its name has no get, list, search, read, ... or has a verb that changes \
                  something), and a call through cpt has no person to approve it, so it is not called this way. Ask the person, \
-                 who can do it in a Claude session of this company, where each connector call is approved"
+                 who can do it in a Claude session of this compartment, where each connector call is approved"
             )
         });
         let shown = tool.clone().unwrap_or_else(|| name.to_owned());
@@ -609,7 +645,7 @@ impl Server {
         }
     }
 
-    /// `chatgpt_tools` and `chatgpt_call`: an app of the company's ChatGPT sign-in,
+    /// `chatgpt_tools` and `chatgpt_call`: an app of the compartment's ChatGPT sign-in,
     /// through Codex's app-server, no model in between. Judged and recorded like
     /// `claude_ai_call`; only tools OpenAI marks read-only are called.
     fn chatgpt(&self, name: &str, a: &Value) -> Result<String, String> {
@@ -663,7 +699,7 @@ impl Server {
             None => Some(format!("'{given}' is not a tool of {}: chatgpt_tools lists them", app.name)),
             Some(x) if !x.read_only => Some(format!(
                 "'{t}' may change something (OpenAI does not mark it read-only), and a call through cpt has no person to \
-                 approve it, so it is not called this way. Ask the person, who can do it in a Codex session of this company, \
+                 approve it, so it is not called this way. Ask the person, who can do it in a Codex session of this compartment, \
                  where each app call is approved"
             )),
             Some(_) => None,
@@ -921,26 +957,38 @@ impl Server {
     /// it can read — then the box itself: the compartment and common to read, work/ to
     /// write, the compartment's hosts through the egress proxy, everything recorded.
     fn shell(&self, a: &Value) -> Result<String, String> {
-        let me = self.session.as_ref().expect("checked").clone();
-        if !self.mediates_shell() {
-            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
-        }
         let command = a["command"].as_str().ok_or("missing 'command'")?;
-        if command.len() > 32 * 1024 {
-            return Err("the command is too long".into());
-        }
         let secs = a["timeout_seconds"].as_u64().unwrap_or(120).min(600);
-        let root = self.root()?;
-        let all = crate::run::compartments(&root)?;
-        let dir = all.iter().find(|(id, _)| id == &me).map(|(_, d)| d.clone()).ok_or_else(|| format!("compartment '{me}' is not in the tree"))?;
-        // The role's rules hold for the box's shell as they do for a native one.
-        if let Some(r) = &self.role {
-            let (_, role) = crate::run::role_in(&root, &me, r)?;
-            if !role.shell() {
-                return Err(format!("the role '{r}' has no shell; use the file tools"));
+        let (root, dir, me) = self.shell_checks(command)?;
+        let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+        let run = self.run.as_deref().unwrap_or_default();
+        let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
+            .map_err(|e| format!("the box is not there, so the command does not run: {e}"))?;
+        let door = !prepared.hosts.is_empty();
+        // Recorded before it runs (a command that never ends is still in the log), and after.
+        crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
+        let o = prepared.output_within(Some(secs))?;
+        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
+        let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        if text.len() > 100 * 1024 {
+            let mut cut = 100 * 1024;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
             }
+            text.truncate(cut);
+            text.push_str("\n[... truncated at 100 kB]");
         }
-        // The operator's gate, asked as the hook would ask it of a shell command.
+        if text.is_empty() {
+            text = "(no output)".into();
+        }
+        let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
+        let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
+        Ok(format!("[exit {exit}; {net}]\n{text}"))
+    }
+
+    /// The operator's gate, asked of a command (or of what is typed into a terminal) as the
+    /// hook would ask it of a shell command.
+    fn shell_gate(&self, root: &Path, me: &CompartmentId, command: &str) -> Result<(), String> {
         if let Some(l) = self.launch() {
             // A gate that cannot be read refuses: it is never taken for no gate.
             let gate = match l.start["gate"].as_object() {
@@ -954,12 +1002,37 @@ impl Server {
                         "role": self.role, "ref": l.start["ref"], "tool": "shell", "reach": { "shell": true },
                         "task_sha256": crate::audit::sha256_hex(command.as_bytes()),
                     });
-                    if let Some(why) = crate::gate::consult(&root, &g, request) {
+                    if let Some(why) = crate::gate::consult(root, &g, request) {
                         return Err(why);
                     }
                 }
             }
         }
+        Ok(())
+    }
+
+    /// What holds before a command runs in the box (a one-shot `shell` or a terminal): the
+    /// agent's shell is cpt's to give, the role has one, the gate allows it, and the session
+    /// takes the tags of what a command can read. The tree's root, the compartment's folder.
+    fn shell_checks(&self, command: &str) -> Result<(PathBuf, PathBuf, CompartmentId), String> {
+        let me = self.session.as_ref().expect("checked").clone();
+        if !self.mediates_shell() {
+            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
+        }
+        if command.len() > 32 * 1024 {
+            return Err("the command is too long".into());
+        }
+        let root = self.root()?;
+        let all = crate::run::compartments(&root)?;
+        let dir = all.iter().find(|(id, _)| id == &me).map(|(_, d)| d.clone()).ok_or_else(|| format!("compartment '{me}' is not in the tree"))?;
+        // The role's rules hold for the box's shell as they do for a native one.
+        if let Some(r) = &self.role {
+            let (_, role) = crate::run::role_in(&root, &me, r)?;
+            if !role.shell() {
+                return Err(format!("the role '{r}' has no shell; use the file tools"));
+            }
+        }
+        self.shell_gate(&root, &me, command)?;
         // A command can read any file of the compartment, and no one sees which: the
         // session takes the tags of everything tagged there now (as the hook does).
         let key = self.run.as_deref();
@@ -981,32 +1054,68 @@ impl Server {
             }
         }
         crate::boxed::ensure_work(&dir)?;
-        let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+        Ok((root, dir, me))
+    }
+
+    /// The terminals: long-running commands in the same box as `shell` (see cpt::terminal).
+    /// Starting one passes the checks a command does; what is typed into one is asked of the
+    /// gate as a command is.
+    fn terminal(&self, name: &str, a: &Value) -> Result<String, String> {
+        if !self.mediates_shell() {
+            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
+        }
+        let me = self.session.as_ref().expect("checked").clone();
+        let root = self.root()?;
         let run = self.run.as_deref().unwrap_or_default();
-        let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
-            .map_err(|e| format!("the box is not there, so the command does not run: {e}"))?;
-        let door = !prepared.hosts.is_empty();
-        // Recorded before it runs (a command that never ends is still in the log), and after.
-        crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
-        let o = prepared.output_within(Some(secs))?;
-        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
-        let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-        if text.len() > 100 * 1024 {
-            let mut cut = 100 * 1024;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
+        let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
+        let id = a["id"].as_str().unwrap_or_default();
+        let wait = Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(2.0).clamp(0.0, 60.0));
+        let show = |r: crate::terminal::Seen, id: &str| {
+            let state = match (r.running, r.exit) {
+                (true, _) => "running".to_owned(),
+                (false, Some(c)) => format!("ended, exit {c}"),
+                (false, None) => "ended".to_owned(),
+            };
+            let dropped = if r.dropped > 0 { format!("; {} bytes of older output dropped", r.dropped) } else { String::new() };
+            let text = if r.text.is_empty() { "(nothing new)".to_owned() } else { r.text };
+            format!("[{id}: {state}{dropped}]\n{text}")
+        };
+        match name {
+            "terminal_start" => {
+                let command = a["command"].as_str().ok_or("missing 'command'")?;
+                let (root, dir, me) = self.shell_checks(command)?;
+                let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+                let prepared = crate::boxed::prepare_as(&root, &dir, command, config, &self.state_dir, run, true, crate::terminal::LIFETIME.as_secs())
+                    .map_err(|e| format!("the box is not there, so the terminal does not start: {e}"))?;
+                let net = if prepared.hosts.is_empty() { "network: closed" } else { "network: the compartment's hosts, recorded" };
+                let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
+                let id = self.terminals.start(&owner, prepared, command)?;
+                let r = self.terminals.read(&owner, &id, wait, a["until"].as_str())?;
+                Ok(format!("terminal {id} started ({net}; it lives an hour at most)\n{}", show(r, &id)))
             }
-            text.truncate(cut);
-            text.push_str("
-[... truncated at 100 kB]");
+            "terminal_write" => {
+                let mut text = a["text"].as_str().ok_or("missing 'text'")?.to_owned();
+                if text.len() > 32 * 1024 {
+                    return Err("the text is too long".into());
+                }
+                if a["enter"].as_bool().unwrap_or(true) {
+                    text.push('\r');
+                }
+                // What is typed is a command like any: the role, the gate, and the tags of what
+                // it can read now (more may have come since the terminal started).
+                self.shell_checks(&text)?;
+                self.terminals.write(&owner, id, &text)?;
+                let r = self.terminals.read(&owner, id, Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(1.0).clamp(0.0, 60.0)), a["until"].as_str())?;
+                Ok(show(r, id))
+            }
+            "terminal_read" => Ok(show(self.terminals.read(&owner, id, wait, a["until"].as_str())?, id)),
+            "terminal_stop" => Ok(format!("[{id}: stopped]\n{}", self.terminals.stop(&owner, id)?)),
+            "terminal_list" => {
+                let l = self.terminals.list();
+                Ok(if l.is_empty() { "no terminals".into() } else { l.join("\n") })
+            }
+            other => Err(format!("no tool {other}")),
         }
-        if text.is_empty() {
-            text = "(no output)".into();
-        }
-        let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
-        let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
-        Ok(format!("[exit {exit}; {net}]
-{text}"))
     }
 
     fn call(&self, name: &str, a: &Value) -> Result<String, String> {
@@ -1024,6 +1133,9 @@ impl Server {
         }
         if name == "shell" {
             return self.shell(a);
+        }
+        if name.starts_with("terminal_") {
+            return self.terminal(name, a);
         }
         let s = |k: &str| a[k].as_str().ok_or(format!("missing '{k}'"));
         let strings = |k: &str| -> Vec<String> {
@@ -1095,13 +1207,24 @@ impl Server {
                 Ok(format!(
                     "envelope {} written: not sent yet. cpt sends it when the person or a rule decides{}",
                     e.id,
-                    if e.derived_from.iter().any(|x| &x.owner != me) { " (it carries another company's information: a person must release it first)" } else { "" }
+                    if e.derived_from.iter().any(|x| &x.owner != me) { " (it carries another compartment's information: a person must release it first)" } else { "" }
                 ))
             }
             "propose_knowledge" => {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("propose_knowledge needs a cpt run launch")?;
                 crate::knowledge::propose(&self.root()?, &self.state_dir, me, s("note")?, s("why")?, &format!("run:{run}"), crate::clock::now_unix())
+            }
+            "knowledge_health" => {
+                let me = self.session.as_ref().expect("checked");
+                let v = crate::knowledge::health(&self.root()?, std::slice::from_ref(me))?;
+                serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+            }
+            "flag_knowledge" => {
+                let me = self.session.as_ref().expect("checked");
+                let run = self.run.as_deref().ok_or("flag_knowledge needs a cpt run launch")?;
+                let opt = |k: &str| a[k].as_str().filter(|x| !x.is_empty());
+                crate::knowledge::flag(&self.root()?, me, run, s("target")?, s("kind")?, s("what")?, opt("suggestion"), opt("sha256"), crate::clock::now_unix())
             }
             "propose_label_change" => {
                 let me = self.session.as_ref().expect("checked");
@@ -1114,7 +1237,7 @@ impl Server {
             "ask_person" => {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
-                // A session that read another company's information may put it in its question.
+                // A session that read another compartment's information may put it in its question.
                 let carries = crate::origin::of_session(&self.root()?, run)?.iter().any(|x| &x.owner != me);
                 let id = crate::queue::put(&self.state_dir, me, crate::queue::Kind::Answer, s("question")?, &strings("options"), &format!("run:{run}"), carries, crate::clock::now_unix())?;
                 Ok(format!("asked as {id}; the answer is not here yet (ask_answers shows it when it comes)"))

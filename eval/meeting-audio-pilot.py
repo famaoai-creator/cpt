@@ -18,13 +18,13 @@ import wave
 def pilot(bin_dir, actual_ffmpeg, wasm=None):
     with tempfile.TemporaryDirectory(prefix="cpt-meeting-audio-") as tmp:
         base = Path(tmp).resolve()
-        company = base / "tree" / "company"
+        compartment = base / "tree" / "compartment"
         config = base / "config"
 
-        (company / "work" / "clips").mkdir(parents=True)
-        (company.parent / ".cpt-root.toml").touch()
-        label_path = company / ".label.toml"
-        label_text = 'compartment = "company"\nallow = ["audio.example", "not-granted.example", "api.openai.com"]\n'
+        (compartment / "work" / "clips").mkdir(parents=True)
+        (compartment.parent / ".cpt-root.toml").touch()
+        label_path = compartment / ".label.toml"
+        label_text = 'compartment = "compartment"\nallow = ["audio.example", "not-granted.example", "api.openai.com"]\n'
         label_path.write_text(label_text)
         (config / "ext").mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
@@ -73,12 +73,12 @@ pathlib.Path({str(base / "played.pcm")!r}).write_bytes(first + sys.stdin.buffer.
         now = int(time.time())
         calendar = base / "calendar.json"
         (config / "ext/playground.toml").write_text(
-            f'folder = {json.dumps(str(company))}\n[meeting_tick]\n'
+            f'folder = {json.dumps(str(compartment))}\n[meeting_tick]\n'
             f'calendar_snapshot = {json.dumps(str(calendar))}\n'
-            'events = ["pilot"]\nmax_snapshot_age_seconds = 60\n[cpt]\nscopes = ["company"]\n'
+            'events = ["pilot"]\nmax_snapshot_age_seconds = 60\n[cpt]\nscopes = ["compartment"]\n'
         )
         (config / "ext" / "meeting-audio.toml").write_text(
-            f'folder = {json.dumps(str(company))}\nffmpeg = {json.dumps(str(backend))}\n'
+            f'folder = {json.dumps(str(compartment))}\nffmpeg = {json.dumps(str(backend))}\n'
             f'ffplay = {json.dumps(str(player))}\n'
             'output = "work/clips"\nsegment_seconds = 60\ncamera_fps = 60\n'
             f'[[grants]]\nevent = "pilot"\nstart_unix = {now - 1}\nend_unix = {now + 40}\ncamera = true\nstream = true\nplayback = true\ndestinations = ["audio.example", "not-allowed.example"]\n'
@@ -87,7 +87,7 @@ pathlib.Path({str(base / "played.pcm")!r}).write_bytes(first + sys.stdin.buffer.
             f'[[grants]]\nevent = "expired"\nstart_unix = {now - 30}\nend_unix = {now - 10}\nstream = true\n'
             f'[[grants]]\nevent = "replay"\nstart_unix = {now - 1}\nend_unix = {now + 40}\n'
             'destinations = ["audio.example", "api.openai.com"]\nreplay_files = ["work/clips/replay.wav"]\n'
-            '[cpt]\nscopes = ["company"]\n'
+            '[cpt]\nscopes = ["compartment"]\n'
         )
 
         worker = base / "voice-worker"
@@ -136,7 +136,7 @@ while header := source.read(5):
 """)
         worker.chmod(0o700)
         (config / "ext" / "voice.toml").write_text(
-            f'folder = {json.dumps(str(company / "work" / "clips"))}\n'
+            f'folder = {json.dumps(str(compartment / "work" / "clips"))}\n'
             f'[streams.local]\ncommand = {json.dumps(str(worker))}\n'
             'modes = ["duplex", "cascade"]\nmodel = "fixture"\nlanguage = "ja"\nlive = true\n'
             f'[streams.loopback]\ncommand = {json.dumps(str(worker))}\n'
@@ -188,7 +188,7 @@ else:
         def call(*words, expected=True, session=None, kind="meeting-audio"):
             child_env = {**env, **({"CPT_SESSION": session} if session else {})}
             out = subprocess.run([playground, "--settings", cpt, kind, *words],
-                                 cwd=company, env=child_env, capture_output=True, text=True, timeout=35)
+                                 cwd=compartment, env=child_env, capture_output=True, text=True, timeout=35)
             assert (out.returncode == 0) == expected, (out.stderr, out.stdout)
             return json.loads(out.stdout) if expected else out.stderr
 
@@ -197,7 +197,7 @@ else:
         assert all(entry["selectable"] for entry in inventory)
         assert "no recording grant" in call("capture", "other", expected=False)
         assert "outside its approved time window" in call("capture", "expired", expected=False)
-        call("capture", "pilot", expected=False, session="company")
+        call("capture", "pilot", expected=False, session="compartment")
         assert "select the microphone" in call("capture", "pilot", expected=False)
         assert "outside its approved time window" in call("probe", "expired", expected=False)
         unavailable = call("probe", "pilot")
@@ -205,47 +205,47 @@ else:
         assert "requires a terminal" in call("select", "pilot", "uid:mic", "uid:loop", expected=False)
         terminal = runpy.run_path(str(Path(__file__).with_name("project-pilot.py")))["terminal"]
         select = [playground, "--settings", cpt, "meeting-audio", "select", "pilot"]
-        terminal([*select, "uid:mic", "uid:mic"], company, env, expected=False)
-        terminal(select, company, env, [(b"Microphone number:", "1"),
+        terminal([*select, "uid:mic", "uid:mic"], compartment, env, expected=False)
+        terminal(select, compartment, env, [(b"Microphone number:", "1"),
                                        (b"Speaker/loopback input number:", "2")])
-        terminal([*select, "uid:mic", "uid:blackhole"], company, env)
+        terminal([*select, "uid:mic", "uid:blackhole"], compartment, env)
         silent = call("probe", "pilot")
         assert silent["status"] == "no-signal" and not silent["usable"]
         assert silent["signal_detected"] == {"microphone": True, "loopback": False}
-        terminal([*select, "uid:mic", "label:Synthetic Studio Monitor"], company, env)
+        terminal([*select, "uid:mic", "label:Synthetic Studio Monitor"], compartment, env)
         audio_probe = call("probe", "pilot")
         assert audio_probe["status"] == "ready" and audio_probe["usable"]
         assert audio_probe["signal_detected"] == {"microphone": True, "loopback": True}
         assert audio_probe["frames"] <= 32000 and "path" not in audio_probe
-        assert list((company / "work" / "clips").iterdir()) == []
+        assert list((compartment / "work" / "clips").iterdir()) == []
         def stream(event):
             return subprocess.run([cpt, "meeting-audio", "stream", event],
-                                  cwd=company, env=env, capture_output=True, timeout=10)
+                                  cwd=compartment, env=env, capture_output=True, timeout=10)
 
         for event, reason in [("audio-only", b"does not have an audio stream grant"),
                               ("expired", b"outside its approved time window")]:
             refused = stream(event)
             assert refused.returncode != 0 and not refused.stdout and reason in refused.stderr
             refused_mono = subprocess.run([cpt, "meeting-audio", "stream-mono", event, "loopback"],
-                                          cwd=company, env=env, capture_output=True, timeout=10)
+                                          cwd=compartment, env=env, capture_output=True, timeout=10)
             assert refused_mono.returncode != 0 and not refused_mono.stdout and reason in refused_mono.stderr
         pcm = stream("pilot")
         assert pcm.returncode == 0, pcm.stderr
         assert len(pcm.stdout) >= 64000 and len(pcm.stdout) % 4 == 0
         assert pcm.stdout[:64000:4] != pcm.stdout[2:64000:4]
-        assert list((company / "work" / "clips").iterdir()) == []
+        assert list((compartment / "work" / "clips").iterdir()) == []
         registration = config / "ext" / "meeting-audio.toml"
         saved = registration.read_bytes()
         try:
             registration.write_bytes(saved.replace(b"stream = true", b"stream = true\nstream_tail_seconds = 60", 1))
-            terminal([cpt, "ext", "accept"], company, env)
+            terminal([cpt, "ext", "accept"], compartment, env)
             invalid_tail = stream("pilot")
             assert invalid_tail.returncode != 0 and not invalid_tail.stdout
             assert b"stream_tail_seconds" in invalid_tail.stderr, invalid_tail.stderr
         finally:
             registration.write_bytes(saved)
-            terminal([cpt, "ext", "accept"], company, env)
-        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot"], cwd=company,
+            terminal([cpt, "ext", "accept"], compartment, env)
+        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot"], cwd=compartment,
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
@@ -257,7 +257,7 @@ else:
                 registration.write_bytes(saved)
         for host in ("not-granted.example", "not-allowed.example", "https://audio.example", "*.example"):
             denied = subprocess.run([cpt, "meeting-audio", "check-stream", "pilot", "--to", host],
-                                    cwd=company, env=env, capture_output=True, timeout=5)
+                                    cwd=compartment, env=env, capture_output=True, timeout=5)
             assert denied.returncode != 0 and b"exact host" in denied.stderr
         permit = call("check-stream", "pilot", "--to", "audio.example")
         bound_commands = [
@@ -274,15 +274,15 @@ else:
                 rejected = subprocess.run(
                     [cpt, "meeting-audio", *command, "--authorization",
                      str(slot), str(expires), revision],
-                    cwd=company, env=env, input=b"", capture_output=True, timeout=3,
+                    cwd=compartment, env=env, input=b"", capture_output=True, timeout=3,
                 )
                 assert rejected.returncode != 0 and not rejected.stdout
                 assert b"authorization changed before the device opened" in rejected.stderr
         with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot", "--to", "audio.example"],
-                              cwd=company, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
+                              cwd=compartment, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
-                label_path.write_text('compartment = "company"\n')
+                label_path.write_text('compartment = "compartment"\n')
                 assert active.wait(timeout=5) != 0
                 assert b"authorization expired or was revoked" in active.stderr.read()
             finally:
@@ -292,7 +292,7 @@ else:
             return subprocess.run(
                 [bin_dir / "cpt-voice", "--settings", cpt, f"live-{mode}",
                  event, provider, *output],
-                cwd=company, env=env, capture_output=True, timeout=12,
+                cwd=compartment, env=env, capture_output=True, timeout=12,
             )
 
         live = voice("pilot", "--output", "voice.wav")
@@ -301,7 +301,7 @@ else:
         assert report["input_source"] == "cpt-meeting-audio"
         assert report["input_stream_id"] == "microphone"
         assert report["output_frames"] == 1 and report["input_frames"] > 1
-        clip = company / "work/clips/voice.wav"
+        clip = compartment / "work/clips/voice.wav"
         with wave.open(str(clip)) as wav:
             assert wav.readframes(320) == b"".join(pcm.stdout[i:i+2] for i in range(0, 1280, 4))
         loopback = voice("pilot", "--output", "loopback.wav", provider="loopback")
@@ -318,20 +318,20 @@ else:
         assert json.loads(destination.stdout)["destination"] == "audio.example"
         destination_play = voice("pilot", "--play", provider="destination")
         assert destination_play.returncode == 0 and json.loads(destination_play.stdout)["played"], destination_play.stderr
-        clips = company / "work/clips"
+        clips = compartment / "work/clips"
         provider_end = base / "delay-provider-end"
         provider_end.touch()
         remote_drain = [bin_dir / "cpt-voice", "--settings", cpt, "live-duplex", "pilot",
                         "destination", "--output", "revoked-live.wav"]
         try:
-            with subprocess.Popen(remote_drain, cwd=company, env=env,
+            with subprocess.Popen(remote_drain, cwd=compartment, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 for _ in range(200):
                     if provider_end.read_text() == "input ended":
                         break
                     time.sleep(0.01)
                 assert provider_end.read_text() == "input ended"
-                label_path.write_text('compartment = "company"\n')
+                label_path.write_text('compartment = "compartment"\n')
                 out, err = process.communicate(timeout=3)
                 assert process.returncode != 0 and not out and b"revoked live authorization" in err, err
                 assert not (clips / "revoked-live.wav").exists()
@@ -346,7 +346,7 @@ else:
 
         def replay(filename, *opts):
             return subprocess.run([*replay_cmd, filename, "destination", *opts],
-                                  cwd=company, env=env, capture_output=True, timeout=10)
+                                  cwd=compartment, env=env, capture_output=True, timeout=10)
 
         assert b"requires --event" in replay("replay.wav").stderr
         assert b"refused or revoked" in replay("unapproved.wav", "--event", "replay").stderr
@@ -359,18 +359,18 @@ else:
             failed = subprocess.run(
                 [bin_dir / "cpt-voice", "--settings", cpt, f"replay-{mode}", "replay.wav",
                  f"openai_{mode}", "--event", "replay", "--output", target],
-                cwd=company, env=no_credentials, capture_output=True, timeout=5,
+                cwd=compartment, env=no_credentials, capture_output=True, timeout=5,
             )
             assert failed.returncode and not failed.stdout, failed
             assert b"provider credentials unavailable" in failed.stderr, failed.stderr
             assert not (clips / target).exists()
         with subprocess.Popen([*replay_cmd, "replay.wav", "destination", "--event", "replay",
-                               "--output", "revoked.wav"], cwd=company, env=env,
+                               "--output", "revoked.wav"], cwd=compartment, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             time.sleep(0.6)
             assert process.poll() is None
             try:
-                label_path.write_text('compartment = "company"\n')
+                label_path.write_text('compartment = "compartment"\n')
                 out, err = process.communicate(timeout=5)
                 assert process.returncode != 0 and not out and b"refused or revoked" in err
                 assert not (clips / "revoked.wav").exists()
@@ -390,7 +390,7 @@ else:
         assert hashlib.sha256(samples).hexdigest() == json.loads(played.stdout)["output_pcm_sha256"]
         played_clip.unlink()
         refused = subprocess.run([cpt, "meeting-audio", "play", "audio-only"],
-                                 cwd=company, env=env, input=bytes(640), capture_output=True)
+                                 cwd=compartment, env=env, input=bytes(640), capture_output=True)
         assert refused.returncode != 0 and b"playback grant" in refused.stderr
         cascaded = voice("pilot", "--play", mode="cascade")
         assert cascaded.returncode == 0, cascaded.stderr
@@ -403,7 +403,7 @@ else:
         try:
             failing_playback = [bin_dir / "cpt-voice", "--settings", cpt, "live-cascade",
                                 "pilot", "local", "--output", "failed-playback.wav", "--play"]
-            failed = subprocess.run(failing_playback, cwd=company, env=env,
+            failed = subprocess.run(failing_playback, cwd=compartment, env=env,
                                     capture_output=True, timeout=3)
             assert failed.returncode != 0 and not failed.stdout, failed
             assert b"audio playback backend exited before input finished" in failed.stderr, failed.stderr
@@ -415,7 +415,7 @@ else:
         marker.unlink()
         (base / "played.pcm").unlink()
         command = [cpt, "meeting-audio", "play-controlled", "pilot"]
-        with subprocess.Popen(command, cwd=company, env=env, stdin=subprocess.PIPE,
+        with subprocess.Popen(command, cwd=compartment, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as controlled:
             controlled.stdin.write(struct.pack("<H", 640) + bytes(640))
             controlled.stdin.flush()
@@ -436,7 +436,7 @@ else:
             else:
                 raise AssertionError("discarded playback process still exists")
         marker.unlink()
-        with subprocess.Popen(command, cwd=company, env=env, stdin=subprocess.PIPE,
+        with subprocess.Popen(command, cwd=compartment, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as controlled:
             controlled.stdin.write(struct.pack("<H", 640) + bytes(640))
             controlled.stdin.flush()
@@ -457,7 +457,7 @@ else:
                     raise AssertionError("revoked playback process still exists")
             finally:
                 registration.write_bytes(saved)
-        aborted = subprocess.run(command, cwd=company, env=env,
+        aborted = subprocess.run(command, cwd=compartment, env=env,
                                  input=struct.pack("<H", 640) + bytes(640), timeout=5,
                                  capture_output=True)
         assert aborted.returncode != 0 and b"without a finish packet" in aborted.stderr
@@ -466,14 +466,14 @@ else:
         failed = voice("pilot", "--output", "partial.wav")
         assert failed.returncode != 0 and not failed.stdout
         assert b"CPT device stream failed" in failed.stderr
-        assert not (company / "work/clips/partial.wav").exists()
+        assert not (compartment / "work/clips/partial.wav").exists()
         (base / "fail-capture").unlink()
         (base / "short-capture").touch()
         try:
             incomplete = voice("pilot", "--output", "short-stream.wav")
             assert incomplete.returncode != 0, incomplete
             assert b"CPT device stream failed: audio input ended early" in incomplete.stderr
-            assert not (company / "work/clips/short-stream.wav").exists()
+            assert not (compartment / "work/clips/short-stream.wav").exists()
         finally:
             (base / "short-capture").unlink()
         cameras = call("devices", kind="meeting-camera")["items"]
@@ -481,12 +481,12 @@ else:
         assert "does not have a camera grant" in call("capture", "audio-only", kind="meeting-camera", expected=False)
         assert "select the camera" in call("capture", "pilot", kind="meeting-camera", expected=False)
         camera_select = [playground, "--settings", cpt, "meeting-camera", "select", "pilot"]
-        terminal([*camera_select, "label:Capture screen 0"], company, env, expected=False)
-        terminal(camera_select, company, env, [(b"Camera number:", "2")])
+        terminal([*camera_select, "label:Capture screen 0"], compartment, env, expected=False)
+        terminal(camera_select, compartment, env, [(b"Camera number:", "2")])
         camera_probe = call("probe", "pilot", kind="meeting-camera")
         assert camera_probe["status"] == "ready" and camera_probe["frame_received"]
         assert camera_probe["usable"] and "path" not in camera_probe
-        assert list((company / "work" / "clips").iterdir()) == []
+        assert list((compartment / "work" / "clips").iterdir()) == []
         def snapshot(confirmed, start=now - 1, age=0):
             calendar.write_text(json.dumps({
                 "schema": "cpt.meeting-calendar/1", "generated_at_unix": int(time.time()) - age,
@@ -506,14 +506,14 @@ else:
             "capture", "pilot", "--window", str(now - 2), str(now + 40), expected=False)
         snapshot(True)
         assert tick()["status"] == "eligible"
-        assert list((company / "work" / "clips").iterdir()) == []
+        assert list((compartment / "work" / "clips").iterdir()) == []
         assert call("capture", "pilot", kind="meeting-window")["status"] == "window-mismatch"
         assert not window_marker.exists()
         change_window = base / "change-window"
         change_window.touch()
         foreground.write_text("Test Browser\tRelease Meeting\t0,0,64,48\n")
         assert "changed during the capture" in call("capture", "pilot", kind="meeting-window", expected=False)
-        assert list((company / "work" / "clips").iterdir()) == []
+        assert list((compartment / "work" / "clips").iterdir()) == []
         change_window.unlink()
         window_marker.unlink()
         foreground.write_text("Test Browser\tRelease Meeting\t0,0,64,48\n")
@@ -587,7 +587,7 @@ else:
         assert hashlib.sha256(frame_bytes).hexdigest() == frame["sha256"]
         assert call("capture", "pilot", kind="meeting-camera")["status"] == "already-present"
         assert len(list(path.parent.iterdir())) == 3
-        audit = subprocess.check_output([cpt, "audit", "verify"], cwd=company, env=env, text=True, timeout=10)
+        audit = subprocess.check_output([cpt, "audit", "verify"], cwd=compartment, env=env, text=True, timeout=10)
         assert json.loads(audit)["ok"]
         if wasm is not None:
             with driver.open("ab") as file:

@@ -17,7 +17,7 @@
 //!   result becomes a new version (`name.v2.ext`), never an overwrite.
 //! * `share/<compartment>/`: what is shown to another compartment (an agreement's `path`
 //!   points here). `cpt share` places it, only from `out/`, and only when the result carries
-//!   no third company's information.
+//!   no third compartment's information.
 //!
 //! Sessions write none of `inbox/`, `out/`, `share/`; people and cpt's own steps do.
 
@@ -98,7 +98,7 @@ pub fn new_compartment(parent: &Path, id: &CompartmentId, by: &str) -> Result<Pa
             &label,
             format!(
                 "compartment = \"{id}\"\n\
-                 # Every place this company's data may go: its LLM (\"claude\" is its own Claude Code sign-in;\n\
+                 # Every place this compartment's data may go: its LLM (\"claude\" is its own Claude Code sign-in;\n\
                  # see `cpt llms` for the others), connectors, \"web\", hosts. Nothing until you add it.\n\
                  allow = []\n"
             ),
@@ -166,7 +166,7 @@ pub fn close(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, 
     let store = crate::secrets::Store::host(config_dir).unwrap_or_else(|_| crate::secrets::Store::new(config_dir, crate::secrets::Backend::File));
     let secrets = store.remove_all(id)?;
     let mut removed = Vec::new();
-    // Every agent's folder of the company: Claude Code's `<id>`, the others' `<id>.<agent>`
+    // Every agent's folder of the compartment: Claude Code's `<id>`, the others' `<id>.<agent>`
     // (Codex, Devin, Grok, agy, API: their sign-ins and transcripts). Ids have no dot.
     let mut folders = vec![agents.join(id.as_str())];
     if let Ok(rd) = fs::read_dir(agents) {
@@ -473,7 +473,7 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
 }
 
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
-/// Refused while it carries information from a company other than `to`; a person's
+/// Refused while it carries information from a compartment other than `to`; a person's
 /// `cpt release` comes first.
 pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<PathBuf, String> {
     let r = locate(file, cwd)?;

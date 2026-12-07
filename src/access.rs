@@ -15,7 +15,7 @@ pub struct Decision {
     /// The agreement that allowed a read across compartments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agreement: Option<String>,
-    /// Other companies' information the data carries (see [`crate::origin`]): for a read,
+    /// Other compartments' information the data carries (see [`crate::origin`]): for a read,
     /// what the target was derived from; for a write, what the writing session had seen.
     #[serde(rename = "derived_from", skip_serializing_if = "Origin::is_empty")]
     pub origin: Origin,
@@ -67,7 +67,7 @@ pub fn judge(
 ///   session could change would not bound that session.
 /// * A session reads its own compartment, `common`, and unmanaged paths.
 /// * A session also reads another compartment's folder that an agreement in force grants it,
-///   except data derived from a third company's information: what B was shown by A under
+///   except data derived from a third compartment's information: what B was shown by A under
 ///   an agreement is not passed on to C through an agreement between B and C.
 /// * Nothing uses a compartment that is not active (closing or closed).
 /// * A session does not write its compartment's `inbox/` (originals), `out/` (accepted
@@ -139,11 +139,11 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
             match access {
                 _ if own => Decision::allow(format!("own compartment '{owner}'")),
                 Access::Read if owner.is_common() => {
-                    // Common is shared knowledge: a file in it that carries a company's
+                    // Common is shared knowledge: a file in it that carries a compartment's
                     // information (put there by hand) is not passed to the others.
                     if ctx.origin.iter().any(|s| Some(&s.owner) != session) {
                         return Decision::deny(format!(
-                            "{} in common holds information from a company's compartment; it is not shared through common. \
+                            "{} in common holds information from a compartment's compartment; it is not shared through common. \
                              Ask the person for a version without it",
                             target.path.display()
                         ));
@@ -154,10 +154,10 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
                     let a = grant.expect("checked");
                     let foreign: Vec<&Source> = ctx.origin.iter().filter(|s| Some(&s.owner) != session).collect();
                     if !foreign.is_empty() {
-                        // Who that other company is, and under which agreement, is theirs to
+                        // Who that other compartment is, and under which agreement, is theirs to
                         // keep: the log records it, the session is not told.
                         return Decision::deny(format!(
-                            "{} holds information '{owner}' received from another company, and agreement '{}' \
+                            "{} holds information '{owner}' received from another compartment, and agreement '{}' \
                              does not pass that on to {who}. Do not try to read it another way; ask '{owner}' \
                              for a version without it",
                             target.path.display(),
@@ -175,7 +175,7 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
                     "{who} may not write to common; move knowledge there by hand after review"
                 )),
                 _ => {
-                    // Which company it is stays unsaid unless the session has a tie to it (an
+                    // Which compartment it is stays unsaid unless the session has a tie to it (an
                     // agreement naming both): the folder's name is all the session sees.
                     let tied = ctx.agreements.iter().any(|a| Some(&a.reader) == session && &a.owner == owner);
                     let whose = if tied { format!("compartment '{owner}'") } else { "another compartment".to_owned() };

@@ -11,7 +11,7 @@
 //!
 //! Questions are answered at the terminal (`cpt queue answer`), or on a channel of the
 //! question's own compartment when the person's policy says so for that decision
-//! (`[[via]]` in autonomy.toml). A company's questions are posted only on that company's
+//! (`[[via]]` in autonomy.toml). A compartment's questions are posted only on that compartment's
 //! channels.
 
 use crate::channel;
@@ -80,7 +80,7 @@ pub struct Question {
     pub answer: Option<Answer>,
     #[serde(default)]
     pub posted: Vec<Posted>,
-    /// It holds (or is about) another company's information: it is shown, and answered,
+    /// It holds (or is about) another compartment's information: it is shown, and answered,
     /// at the terminal only; a channel gets only that it waits.
     #[serde(default)]
     pub carries: bool,
@@ -158,7 +158,7 @@ type Waiting = (CompartmentId, String, String, String, Vec<String>, bool);
 
 fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let mut out = Vec::new();
-    for c in crate::intake::companies(root)? {
+    for c in crate::intake::compartments(root)? {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
             out.push((c.id.clone(), "accept".into(), format!("work:{}:{}", c.id, w.id), format!("work {}: {}", w.id, clip(&w.goal, 160)), vec!["accept".into(), "rework".into(), "reject".into()], false));
         }
@@ -216,7 +216,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     }
     // What a filter holds: what came in (an agent does not read it yet), and what a write or
     // a message waits on. Only the person lets it through, at the terminal.
-    for c in crate::intake::companies(root)? {
+    for c in crate::intake::compartments(root)? {
         let shas: Vec<String> = held_shas.iter().filter(|(x, _)| x == &c.id).map(|(_, s)| s.clone()).collect();
         for o in crate::filter::held(state, &c.id, &["intake"], &shas) {
             let found: Vec<String> = o.findings.iter().filter(|f| f.verdict >= crate::filter::Verdict::Hold).map(|f| format!("{} ({}): {}", f.kind, f.filter, f.note)).collect();
@@ -224,7 +224,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
                 c.id.clone(),
                 "filter".into(),
                 format!("filter:{}:{}", c.id, o.sha256),
-                format!("a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --company {} shows it", o.stage, &o.sha256[..12], found.join("; "), c.id),
+                format!("a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --compartment {} shows it", o.stage, &o.sha256[..12], found.join("; "), c.id),
                 vec!["pass".into(), "keep".into()],
                 false,
             ));
@@ -235,7 +235,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
             k.compartment.clone(),
             "promote".into(),
             format!("promote:{}:{}", k.compartment, k.note),
-            format!("make {}/knowledge/{} common (every company reads it): {} — proposed by {}", k.compartment, k.note, k.why, k.by),
+            format!("make {}/knowledge/{} common (every compartment reads it): {} — proposed by {}", k.compartment, k.note, k.why, k.by),
             vec!["promote".into(), "keep".into()],
             false,
         ));
@@ -246,8 +246,8 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         out.push((c, p.what_word().into(), format!("proposal:{}", p.id), crate::proposal::title(root, &config, &p), vec!["apply".into(), "reject".into()], false));
     }
-    let companies: Vec<CompartmentId> = crate::intake::companies(root)?.into_iter().map(|c| c.id).collect();
-    for p in crate::agenda_in::waiting(state, &companies)? {
+    let compartments: Vec<CompartmentId> = crate::intake::compartments(root)?.into_iter().map(|c| c.id).collect();
+    for p in crate::agenda_in::waiting(state, &compartments)? {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         let what = match p.action {
             crate::agenda_in::Action::Add => "add to",
@@ -278,7 +278,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String> {
     let w = waiting(root, state)?;
     let waits: std::collections::HashSet<String> = w.iter().map(|x| x.2.clone()).collect();
-    let keep: std::collections::HashMap<CompartmentId, i64> = crate::intake::companies(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
+    let keep: std::collections::HashMap<CompartmentId, i64> = crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
         for q in s.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Decide) {
             if let Some(x) = w.iter().find(|x| x.2 == q.subject) {
@@ -405,7 +405,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             return Err(format!("{id} is {}, not open", q.state.word()));
         }
         if q.carries && via != "terminal" {
-            return Err(format!("{id} is about another company's information: answer it at the terminal (cpt queue answer {id} <word>)"));
+            return Err(format!("{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"));
         }
         if q.person_only && via != "terminal" {
             return Err(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)"));
@@ -453,7 +453,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
     match kind {
         "work" => {
             let (_, c, wid) = (parts.next(), q.compartment.clone(), parts.next().ok_or("bad subject")?);
-            let place = work::place(Some(&c), &crate::intake::companies(root)?.into_iter().find(|x| x.id == c).ok_or("not active")?.dir)?;
+            let place = work::place(Some(&c), &crate::intake::compartments(root)?.into_iter().find(|x| x.id == c).ok_or("not active")?.dir)?;
             let w = work::show(&place, wid)?;
             let open = w.criteria.iter().enumerate().any(|(i, x)| !matches!(x, Criterion::Artifact(_)) && !w.evidence.get(&i).is_some_and(|e| e.ok));
             if word == "accept" && open {
@@ -509,7 +509,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
                 crate::knowledge::keep(state, &q.compartment, note)?;
                 return Ok(json!({ "note": note, "promoted": false }));
             }
-            crate::knowledge::promote(root, state, &q.compartment, note, None, by)
+            crate::knowledge::promote(root, state, config, &q.compartment, note, None, by)
         }
         "agenda" => {
             let pid = rest.rsplit(':').next().unwrap_or_default();
@@ -543,7 +543,7 @@ pub fn text_of(q: &Question) -> String {
         return format!("[cpt {}] {} — {}\n{}\nOnly the person answers this, at the terminal: cpt queue answer {} <word>", q.id, q.compartment, q.decision, q.title, q.id);
     }
     if q.carries {
-        return format!("[cpt {}] {} — {}\nIt is about another company's information, so it is shown and answered at the terminal only: cpt queue", q.id, q.compartment, q.decision);
+        return format!("[cpt {}] {} — {}\nIt is about another compartment's information, so it is shown and answered at the terminal only: cpt queue", q.id, q.compartment, q.decision);
     }
     format!("[cpt {}] {} — {}\n{}\n{how}", q.id, q.compartment, q.decision, q.title)
 }
@@ -552,8 +552,8 @@ pub fn text_of(q: &Question) -> String {
 pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, String> {
     let mut done = Vec::new();
     let open: Vec<Question> = load(state)?.questions.into_iter().filter(|q| q.state == State::Open).collect();
-    let companies = crate::intake::companies(root)?;
-    let shared = channel::contested(&companies);
+    let compartments = crate::intake::compartments(root)?;
+    let shared = channel::contested(&compartments);
     for q in open {
         if q.decision == "send" {
             let id = q.subject.rsplit(':').next().unwrap_or_default();
@@ -564,7 +564,7 @@ pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, Stri
                 continue;
             }
         }
-        let Some(co) = companies.iter().find(|c| c.id == q.compartment) else { continue };
+        let Some(co) = compartments.iter().find(|c| c.id == q.compartment) else { continue };
         for (name, ch) in &co.label.channel {
             let Some(place) = &ch.questions else { continue };
             if shared.contains(&channel::place_key(ch, place)) {
@@ -646,13 +646,13 @@ pub fn remind(root: &Path, state: &Path, config: &Path, r: crate::autonomy::Remi
     Ok(done)
 }
 
-/// Tell the person, once, what stopped on its own: a company held (by a breaker, a
-/// program, anyone). An `inform` in the company's queue, posted on its channels.
+/// Tell the person, once, what stopped on its own: a compartment held (by a breaker, a
+/// program, anyone). An `inform` in the compartment's queue, posted on its channels.
 pub fn inform_holds(root: &Path, state: &Path, now: i64) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    let companies = crate::intake::companies(root)?;
+    let compartments = crate::intake::compartments(root)?;
     for h in crate::autonomy::holds(state)? {
-        let Some(c) = h.scope.strip_prefix("company:").and_then(|c| companies.iter().find(|x| x.id.as_str() == c)) else { continue };
+        let Some(c) = h.scope.strip_prefix("compartment:").and_then(|c| compartments.iter().find(|x| x.id.as_str() == c)) else { continue };
         let subject = format!("hold:{}:{}", h.scope, h.at);
         if load(state)?.questions.iter().any(|q| q.subject == subject) {
             continue;

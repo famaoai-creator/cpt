@@ -84,6 +84,8 @@ impl Adapter for Claude {
             efforts: strings(&["low", "medium", "high", "xhigh", "max"]),
             // Transcripts too: what a session used is counted from them.
             protected: crate::strings(&["settings.json", "settings.local.json", ".claude.json", "plugins/", "projects/*/*.jsonl"]),
+            // `CLAUDE_CONFIG_DIR/skills`: the person's skills.
+            skills: crate::strings(&["skills/"]),
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
             ..Describe::default()
         }
@@ -164,7 +166,7 @@ impl Adapter for Claude {
         // Only cpt's servers: --strict-mcp-config. It also drops the claude.ai connectors
         // (verified with Claude Code 2.1.337), so when the label keeps them it is left out
         // and cpt run refuses to start while other server definitions are there (a
-        // .mcp.json in the folders, servers in the company's .claude.json).
+        // .mcp.json in the folders, servers in the compartment's .claude.json).
         if !r.claude_ai {
             args.push("--strict-mcp-config".into());
         }
@@ -222,11 +224,11 @@ impl Adapter for Claude {
         Ok(records.iter().filter_map(|l| claude_usage(&serde_json::from_str(l).ok()?)).collect())
     }
 
-    /// Claude Code says "Not logged in · Please run /login" when the company's folder has no
+    /// Claude Code says "Not logged in · Please run /login" when the compartment's folder has no
     /// sign-in: the turn ends at once with an empty answer.
     fn explain_failure(&self, error: &str) -> Option<String> {
         (error.contains("Not logged in") || error.contains("/login")).then(|| {
-            format!("{error} (this company's Claude Code has no sign-in yet: a person runs `cpt run` in the company's folder and signs in with /login)")
+            format!("{error} (this compartment's Claude Code has no sign-in yet: a person runs `cpt run` in the compartment's folder and signs in with /login)")
         })
     }
 

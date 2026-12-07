@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The stand-in: answers each message. A message asking it to `READ-SHARED` makes it read
-/// company A's shared file through `cpt read` (recorded like any read under the
+/// compartment A's shared file through `cpt read` (recorded like any read under the
 /// agreement); `WRITE` makes it write what it heard into work/offer.md, outside any hook,
 /// as a shell command would.
 const AGENT: &str = r#"

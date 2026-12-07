@@ -3,10 +3,10 @@
 // away. Check them with `cpt autonomy verify`; the schema is `cpt autonomy schema pack`.
 //
 // A starting point, not a legal mapping: check each policy against the guidance your
-// companies follow and say in @reason which part it serves.
+// compartments follow and say in @reason which part it serves.
 
 @id("no-new-or-close")
-@reason("opening and closing a company stays with the accountable person")
+@reason("opening and closing a compartment stays with the accountable person")
 forbid (principal, action in [Cpt::Action::"new", Cpt::Action::"close"], resource);
 
 @id("disclosure-two-keys")

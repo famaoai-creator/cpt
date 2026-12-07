@@ -3,7 +3,7 @@
 //! accepted work can be taken back.
 use cpt::autonomy::{self, Policy};
 use cpt::handoff::{self, Agent, Pick};
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::work::{self, Handed, Place, Status};
 use cpt::CompartmentId;
 use serde_json::Value;
@@ -54,7 +54,7 @@ fn tree() -> T {
 
 struct NoReads;
 impl Reader for NoReads {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Err("no pull sources here".into())
     }
 }

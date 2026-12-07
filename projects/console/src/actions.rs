@@ -3,7 +3,7 @@
 //!
 //! * `answer`: an extension's question, through `cpt dialog` as the registered surface
 //!   (cpt checks it is one the surface may answer: never cpt's own decisions).
-//! * `terminal`: a terminal opens in the company's folder with one of a few person's
+//! * `terminal`: a terminal opens in the compartment's folder with one of a few person's
 //!   commands; the person answers cpt there (cpt checks it is a person at a terminal).
 //! * `cpt`: `stop` or `hold`, with the reason the person gave (what an outside tool may do).
 //!
@@ -152,14 +152,14 @@ fn open_terminal(ext: &Extensions, line: &str) -> Result<(), String> {
 
 /// A person's command the console runs: its words, how many ids follow, the flags it may
 /// be given (and which of them repeat), how many words may follow, and whether it runs in
-/// the company's folder.
+/// the compartment's folder.
 pub struct PersonCmd {
     pub words: &'static [&'static str],
     pub ids: usize,
     pub flags: &'static [&'static str],
     pub multi: &'static [&'static str],
     pub tail: usize,
-    pub in_company: bool,
+    pub in_compartment: bool,
 }
 
 const fn pc(
@@ -168,7 +168,7 @@ const fn pc(
     flags: &'static [&'static str],
     multi: &'static [&'static str],
     tail: usize,
-    in_company: bool,
+    in_compartment: bool,
 ) -> PersonCmd {
     PersonCmd {
         words,
@@ -176,7 +176,7 @@ const fn pc(
         flags,
         multi,
         tail,
-        in_company,
+        in_compartment,
     }
 }
 
@@ -195,7 +195,7 @@ pub const PERSON: &[PersonCmd] = &[
     pc(
         &["agenda", "add"],
         0,
-        &["--company", "--title", "--at", "--end", "--kind", "--note"],
+        &["--compartment", "--title", "--at", "--end", "--kind", "--note"],
         &["--ref"],
         0,
         false,
@@ -306,7 +306,7 @@ fn word_ok(s: &str, what: &str) -> Result<(), String> {
 }
 
 /// The command line for a person's action and the input of its form: checked against
-/// [`PERSON`]. Returns the command and whether it runs in the company's folder.
+/// [`PERSON`]. Returns the command and whether it runs in the compartment's folder.
 pub fn person_argv(
     argv: &[String],
     fields: &[crate::model::Field],
@@ -388,7 +388,7 @@ pub fn person_argv(
         ));
     }
     out.extend(tail);
-    Ok((out, cmd.in_company))
+    Ok((out, cmd.in_compartment))
 }
 
 /// Do `action`. `input`: the answer's word and note, or the reason.
@@ -452,12 +452,12 @@ pub fn act(
             fields,
             ..
         } => {
-            let (args, in_company) = person_argv(argv, fields, input)?;
-            let dir = match (in_company, compartment.as_deref()) {
+            let (args, in_compartment) = person_argv(argv, fields, input)?;
+            let dir = match (in_compartment, compartment.as_deref()) {
                 (true, Some(c)) => Some(src.folder(c).ok_or(format!("no compartment {c}"))?),
                 (true, None) => {
                     return Err(format!(
-                        "`cpt {}` runs in a company's folder: which company",
+                        "`cpt {}` runs in a compartment's folder: which compartment",
                         argv.join(" ")
                     ))
                 }

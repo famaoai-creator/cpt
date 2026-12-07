@@ -1,10 +1,10 @@
-//! How long a company's things are kept: `[keep]` in its label, written by the person.
+//! How long a compartment's things are kept: `[keep]` in its label, written by the person.
 //!
 //! ```toml
 //! [keep]
 //! inbox = "90d"     # files in its drop sources (and what channels landed there), once taken
 //! sent = "30d"      # envelopes sent or withdrawn
-//! queue = "30d"     # answered and closed questions of the company (default 30d)
+//! queue = "30d"     # answered and closed questions of the compartment (default 30d)
 //! threads = "14d"   # conversed threads, read no more after this long quiet (default 14d)
 //! ```
 //!
@@ -49,7 +49,7 @@ fn secs(v: &Option<String>) -> Option<i64> {
     v.as_deref().and_then(|v| crate::intake::duration(v).ok())
 }
 
-/// How long a company keeps its answered questions, and its quiet threads.
+/// How long a compartment keeps its answered questions, and its quiet threads.
 pub fn queue_secs(l: &Label) -> i64 {
     l.keep.as_ref().and_then(|k| secs(&k.queue)).unwrap_or(crate::queue::KEEP_DAYS * 86_400)
 }
@@ -67,10 +67,10 @@ fn removed(root: &Path, c: &CompartmentId, what: &str, path: &Path, bytes: &[u8]
     .map(|_| ())
 }
 
-/// Remove what each company's label no longer keeps. Returns what was removed.
+/// Remove what each compartment's label no longer keeps. Returns what was removed.
 pub fn apply(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    for co in crate::intake::companies(root)? {
+    for co in crate::intake::compartments(root)? {
         let Some(k) = &co.label.keep else { continue };
         if let Some(limit) = secs(&k.inbox) {
             for (name, src) in &co.label.intake {

@@ -6,7 +6,7 @@ description = "Minimal compartment model: per-folder labels decide who may read 
 license = "MIT"
 
 [workspace]
-members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections", "projects/playground", "projects/voice", "projects/console"]
+members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser"]
 
 [dependencies]
 cpt-adapter = { path = "crates/cpt-adapter" }
@@ -31,7 +31,7 @@ cedar-policy-symcc = "=0.9.1"
 tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "pty", "termios", "process"] }
 
 [dev-dependencies]
 cpt-client = { path = "crates/cpt-client" }

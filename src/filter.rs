@@ -1,7 +1,7 @@
 //! Filters: checks of what comes in and what goes out, by content.
 //!
 //! cpt's walls are about where information may go (labels, agreements, origin tags, boxes,
-//! the egress door). Filters add a look at what it *is*, at four stages:
+//! the egress door). Filters add a look at what it *is*, at five stages:
 //!
 //! | stage    | what is checked                                   | where                          |
 //! |----------|---------------------------------------------------|--------------------------------|
@@ -9,6 +9,7 @@
 //! | `fact`   | a source's answer                                 | before its facts are recorded  |
 //! | `act`    | a write's arguments                               | before the write's decision    |
 //! | `send`   | a message's text                                  | when its envelope is written   |
+//! | `promote`| a note, or each file of a skill                   | before it becomes common knowledge |
 //!
 //! A filter answers `pass`, `flag`, `hold` or `refuse` with what it found; the strongest
 //! answer counts. A filter only narrows (it is an extension of the `narrow` class):
@@ -21,9 +22,9 @@
 //!   or message waits for the person. `cpt filter pass` (a person) lets that content through.
 //! * `refuse`: never: the write is refused, the message is not written, the work is not
 //!   handed on. Nothing is rewritten: a filter never changes content (that would make it
-//!   a translator of the company's words).
+//!   a translator of the compartment's words).
 //!
-//! Filters are cpt's built-in checks (deterministic: secret shapes, the company's own
+//! Filters are cpt's built-in checks (deterministic: secret shapes, the compartment's own
 //! secret values, card numbers, prompt-injection phrases and invisible characters) and the
 //! operator's programs (`cpt.filter/1`), declared in `<config>/filters.toml`:
 //!
@@ -56,7 +57,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "filters.toml";
 pub const ACCESS: &str = "filter";
 pub const SCHEMA: &str = "cpt.filter/1";
-pub const STAGES: &[&str] = &["intake", "fact", "act", "send"];
+pub const STAGES: &[&str] = &["intake", "fact", "act", "send", "promote"];
 const MAX_CONTENT: usize = 8 << 20;
 const BUILTIN: &str = "builtin";
 
@@ -181,7 +182,7 @@ fn applying(config: &Path, c: &CompartmentId, stage: &str) -> Result<(Vec<(Strin
         .filter(|(_, f)| f.stages.iter().any(|s| s == stage) && (f.compartments.is_empty() || f.compartments.iter().any(|x| x == c.as_str())))
         .collect();
     // What the checks are: the programs as pinned, cpt's own checks' revision, and the
-    // company's secrets they look for (a new secret checks content again).
+    // compartment's secrets they look for (a new secret checks content again).
     let mut what = serde_json::to_string(&v.iter().map(|(id, f)| (id, &f.command, &f.sha256)).collect::<Vec<_>>()).unwrap_or_default();
     if v.iter().any(|(id, _)| id == BUILTIN) {
         what.push_str(BUILTIN_REV);
@@ -405,8 +406,8 @@ const BUILTIN_REV: &str = "2";
 /// write going out it is refused.
 fn weigh(stage: &str, kind: &str) -> Verdict {
     match (stage, kind) {
-        ("act" | "send", "secret" | "company-secret") => Verdict::Refuse,
-        ("act" | "send", "card") => Verdict::Hold,
+        ("act" | "send" | "promote", "secret" | "company-secret") => Verdict::Refuse,
+        ("act" | "send" | "promote", "card") => Verdict::Hold,
         ("fact", "secret" | "company-secret") => Verdict::Hold,
         _ => Verdict::Flag,
     }
@@ -433,13 +434,13 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
     if text.contains("-----BEGIN") && text.contains("PRIVATE KEY-----") {
         found.push(("secret", "a private key block".into()));
     }
-    // The company's own secrets, by value: they never leave through a write or a message.
-    if matches!(stage, "act" | "send" | "fact") {
+    // The compartment's own secrets, by value: they never leave through a write or a message.
+    if matches!(stage, "act" | "send" | "fact" | "promote") {
         if let Ok(store) = crate::secrets::Store::host(config) {
             for item in store.list(c).unwrap_or_default() {
                 if let Ok(v) = store.get(c, &item.name) {
                     if v.len() >= 8 && text.contains(v.as_str()) {
-                        found.push(("company-secret", format!("the value of the company's secret '{}'", item.name)));
+                        found.push(("company-secret", format!("the value of the compartment's secret '{}'", item.name)));
                     }
                 }
             }

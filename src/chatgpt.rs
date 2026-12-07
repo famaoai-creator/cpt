@@ -1,15 +1,15 @@
-//! A company's ChatGPT connectors (Codex's apps) used from cpt: listed, read and called
-//! through Codex's app-server with the company's own Codex sign-in, with no model in
+//! A compartment's ChatGPT connectors (Codex's apps) used from cpt: listed, read and called
+//! through Codex's app-server with the compartment's own Codex sign-in, with no model in
 //! between.
 //!
 //! * `app/installed`, then `app/read`: the apps of the sign-in, by name (`app/list` would
 //!   page through the whole app directory). OpenAI's own (`connector_openai_*`: plugin
-//!   management, safety settings, ...) are marked, so a person sees what is the company's.
+//!   management, safety settings, ...) are marked, so a person sees what is the compartment's.
 //! * `app/read` with `includeTools`: an app's tools, each marked `isReadOnly` by OpenAI.
 //! * `mcpServer/tool/call` (server `codex_apps`, tool `<app>.<tool>`): one call, the tool's
 //!   own answer. It needs a thread; an ephemeral one is started, and no turn is run.
 //!
-//! The app-server is started in an empty folder with the company's `CODEX_HOME`, apps on,
+//! The app-server is started in an empty folder with the compartment's `CODEX_HOME`, apps on,
 //! no MCP servers and no hooks of its config, and without the environment's LLM settings.
 //! Only tools OpenAI marks read-only are called this way: a call through cpt has no person
 //! to approve it ([`crate::mcp`] checks the label and records each call).
@@ -34,7 +34,7 @@ pub struct App {
     pub slug: String,
     pub accessible: bool,
     pub enabled: bool,
-    /// One of OpenAI's own apps (`connector_openai_*`), not a connection of the company's.
+    /// One of OpenAI's own apps (`connector_openai_*`), not a connection of the compartment's.
     pub openai: bool,
 }
 
@@ -138,7 +138,7 @@ pub fn text_of(result: &Value) -> String {
     out
 }
 
-/// A running app-server of one company's Codex sign-in.
+/// A running app-server of one compartment's Codex sign-in.
 pub struct Server {
     child: Child,
     stdin: ChildStdin,
@@ -149,11 +149,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// Start `codex app-server` with `codex_home` (the company's `CODEX_HOME`).
-    pub fn start(codex: &Path, codex_home: &Path, company: &crate::CompartmentId) -> Result<Self, String> {
+    /// Start `codex app-server` with `codex_home` (the compartment's `CODEX_HOME`).
+    pub fn start(codex: &Path, codex_home: &Path, compartment: &crate::CompartmentId) -> Result<Self, String> {
         if !codex_home.join("auth.json").exists() {
             return Err(format!(
-                "'{company}' has not signed in to Codex here: a person adds 'codex' to its label's allow if needed, runs cpt run --llm codex in it and signs in"
+                "'{compartment}' has not signed in to Codex here: a person adds 'codex' to its label's allow if needed, runs cpt run --llm codex in it and signs in"
             ));
         }
         let empty = crate::platform::fresh_private_dir("cpt-chatgpt").map_err(|e| format!("cannot make a temp folder: {e}"))?;
@@ -232,7 +232,7 @@ impl Server {
         let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
         apps.into_iter()
             .find(|a| crate::label::connector_key(&a.name) == want || crate::label::connector_key(&a.slug) == want || a.id == connector)
-            .ok_or_else(|| format!("'{connector}' is not a connected app of this company's ChatGPT sign-in (it has: {})", names.join(", ")))
+            .ok_or_else(|| format!("'{connector}' is not a connected app of this compartment's ChatGPT sign-in (it has: {})", names.join(", ")))
     }
 
     /// The tools of `app`.
@@ -257,7 +257,7 @@ impl Drop for Server {
     }
 }
 
-/// The company's Codex folder (`CODEX_HOME`) under cpt's state.
-pub fn codex_home(state_dir: &Path, company: &crate::CompartmentId) -> PathBuf {
-    state_dir.join("agents").join(format!("{company}.codex"))
+/// The compartment's Codex folder (`CODEX_HOME`) under cpt's state.
+pub fn codex_home(state_dir: &Path, compartment: &crate::CompartmentId) -> PathBuf {
+    state_dir.join("agents").join(format!("{compartment}.codex"))
 }

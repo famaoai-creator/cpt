@@ -148,7 +148,7 @@ pub struct Row {
     pub cells: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
-    /// The company it belongs to, for the console's company filter.
+    /// The compartment it belongs to, for the console's compartment filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compartment: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -244,7 +244,7 @@ pub enum Action {
         #[serde(default)]
         text: bool,
     },
-    /// Open a terminal in a company's folder and run a person's command there (the person
+    /// Open a terminal in a compartment's folder and run a person's command there (the person
     /// answers cpt in that terminal).
     Terminal {
         label: String,
@@ -263,7 +263,7 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirm: Option<String>,
     },
-    /// Go to a layout, with a company or a filter.
+    /// Go to a layout, with a compartment or a filter.
     Go {
         label: String,
         layout: String,
@@ -279,7 +279,7 @@ pub enum Action {
     Person {
         label: String,
         argv: Vec<String>,
-        /// The company's folder it runs in (else the tree's).
+        /// The compartment's folder it runs in (else the tree's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compartment: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -463,9 +463,9 @@ impl Panel {
         Ok(())
     }
 
-    /// Keep only what belongs to `company` (rows, items, events that name another go).
-    pub fn only(mut self, company: &str) -> Panel {
-        let keep = |c: &Option<String>| c.as_deref().is_none_or(|c| c == company);
+    /// Keep only what belongs to `compartment` (rows, items, events that name another go).
+    pub fn only(mut self, compartment: &str) -> Panel {
+        let keep = |c: &Option<String>| c.as_deref().is_none_or(|c| c == compartment);
         match &mut self.view {
             View::Table { rows, .. } => rows.retain(|r| keep(&r.compartment)),
             View::List { items, .. } => items.retain(|i| keep(&i.compartment)),

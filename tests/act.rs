@@ -3,6 +3,7 @@
 //! it) until a rule or a person delivers it. Under a live rule: inline. Irreversible: only
 //! under a rule that says so. In a matter: only in a state that lists it, and its answer
 //! moves the matter.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;

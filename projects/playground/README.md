@@ -160,7 +160,7 @@ max_snapshot_age_seconds = 120
 `meeting-tick` は `meeting-audio.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref meeting:<イベント ID>` を1つ持つ項目です。
 
 ```sh
-cpt agenda add --company company-a --kind event --title "週次定例" \
+cpt agenda add --compartment company-a --kind event --title "週次定例" \
   --at 2026-12-08T10:00+09:00 --end 2026-12-08T11:00+09:00 --ref meeting:release-weekly
 ```
 

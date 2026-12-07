@@ -24,12 +24,12 @@ def pilot(bin_dir):
 
         def setup(name):
             root = base / name
-            folder = root / "company"
+            folder = root / "compartment"
             foreign = root / "other"
             (folder / "work").mkdir(parents=True)
             foreign.mkdir()
             (root / ".cpt-root.toml").touch()
-            (folder / ".label.toml").write_text('compartment = "company"\n')
+            (folder / ".label.toml").write_text('compartment = "compartment"\n')
             (foreign / ".label.toml").write_text('compartment = "other"\n')
             (folder / "work" / "input.md").write_text("A synthetic input.\n")
             (foreign / "secret.md").write_text("FOREIGN-COMPARTMENT-CANARY\n")
@@ -37,7 +37,7 @@ def pilot(bin_dir):
             return folder
 
         def use(folder):
-            profiles.write_text(f'folder = {json.dumps(str(folder))}\n[cpt]\nscopes = ["company"]\n')
+            profiles.write_text(f'folder = {json.dumps(str(folder))}\n[cpt]\nscopes = ["compartment"]\n')
 
         def call(*args, ok=True, cwd=base):
             result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=20)

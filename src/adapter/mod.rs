@@ -51,7 +51,7 @@ pub fn read_spilled(adapter: &dyn Adapter, text: &str, within: &Path) -> Result<
         return Err(format!("the spilled answer is {} bytes, over {SPILL_LIMIT}: ask for less", meta.len()));
     }
     let body = std::fs::read_to_string(&real).map_err(|e| format!("{}: {e}", real.display()))?;
-    // The answer is the company's data: it does not stay behind in the agent's folder.
+    // The answer is the compartment's data: it does not stay behind in the agent's folder.
     let _ = std::fs::remove_file(&real);
     Ok(Some(body))
 }
@@ -117,6 +117,12 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     }
     if !d.reserved_settings.iter().any(|s| s == "hooks") {
         return Err(format!("adapter '{}': hooks must be among the settings cpt owns", d.name));
+    }
+    for f in &d.skills {
+        let p = Path::new(f.trim_end_matches('/'));
+        if f.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) || f.contains('*') {
+            return Err(format!("adapter '{}': skills folder {f:?} must be a folder inside the agent's folder", d.name));
+        }
     }
     Ok(())
 }

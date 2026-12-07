@@ -1,4 +1,4 @@
-//! A company's claude.ai connectors used from another LLM's session, through cpt: one call,
+//! A compartment's claude.ai connectors used from another LLM's session, through cpt: one call,
 //! exactly as asked, judged by the label and recorded.
 use serde_json::{json, Value};
 use std::fs;
@@ -96,7 +96,7 @@ fn call(tool: &str, args: Value) -> Value {
 }
 
 #[test]
-fn another_llm_calls_one_allowed_connector_through_the_companys_claude() {
+fn another_llm_calls_one_allowed_connector_through_the_compartments_claude() {
     let t = tree("\"codex\", \"claude\", \"claude-ai:Gmail\"");
     // Offered because the label allows a claude.ai connector.
     let list = t.mcp(None, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
@@ -133,7 +133,7 @@ fn another_llm_calls_one_allowed_connector_through_the_companys_claude() {
     let projects = t.state.join("agents/company-b/projects");
     assert!(fs::read_dir(&projects).map(|d| d.flatten().all(|e| !e.file_name().to_string_lossy().contains("cpt-claude-ai"))).unwrap_or(true));
     let env = fs::read_to_string(t.bin.join("env")).unwrap();
-    assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", t.state.join("agents/company-b").display())), "the company's own sign-in");
+    assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", t.state.join("agents/company-b").display())), "the compartment's own sign-in");
     assert!(!env.contains("sk-from-the-shell") && !env.contains("CPT_SESSION"), "no LLM settings of the shell: {env}");
     assert!(!fs::read_to_string(t.bin.join("cwd")).unwrap().contains("company-b"), "run in an empty folder");
 

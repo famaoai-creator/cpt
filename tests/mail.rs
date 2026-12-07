@@ -35,7 +35,7 @@ impl T {
         cpt::life::start_with(&self.root, &id, run, "claude", std::process::id(), Default::default()).unwrap();
     }
 
-    /// `run` reads something company A shared under an agreement.
+    /// `run` reads something compartment A shared under an agreement.
     fn reads_shared(&self, run: &str) {
         let o: Origin = [Source { agreement: "nda-ab".into(), owner: CompartmentId::new("company-a").unwrap() }].into();
         cpt::mail::carry(&self.root, &self.b, run, &o, "test").unwrap();
@@ -55,6 +55,7 @@ impl T {
             peer_of: None,
             role: None,
             talks: Default::default(),
+            terminals: Default::default(),
         }
     }
 }

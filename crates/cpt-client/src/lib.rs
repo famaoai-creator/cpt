@@ -266,7 +266,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     o.open(path)?.write_all(bytes)
 }
 
-/// The scope of what holds no company's information.
+/// The scope of what holds no compartment's information.
 pub const OPERATOR: &str = "operator";
 
 // ---------------------------------------------------------------- layout
@@ -529,7 +529,7 @@ impl Question {
         self.person_only = true;
         self
     }
-    /// It holds another company's information: shown and answered at the terminal only.
+    /// It holds another compartment's information: shown and answered at the terminal only.
     pub fn carries(mut self) -> Question {
         self.carries = true;
         self

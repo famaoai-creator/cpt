@@ -1,0 +1,33 @@
+schema = "cpt.kit/1"
+name = "knowledge-factory"
+version = 1
+description = "Knowledge flags open a curator's work in each compartment: it fixes the compartment's knowledge/ and reports what it changed; the person (or a rule) accepts the report."
+# Goes to common/knowledge/skills/curator: every compartment's curator gets it.
+skills = ["skills/curator"]
+
+[request]
+# The compartment that takes knowledge flags. Its sessions flag with the cpt tool
+# flag_knowledge; cpt puts each flag in inbox/flags/ (sessions do not write inbox/).
+label = """
+[intake.flags]
+kind = "drop"
+
+[recipe.curate]
+on = ["flags"]
+goal = "Read the knowledge flag {path}, fix this compartment's knowledge/ (notes and skills) where the flag holds, and write the change report"
+artifact = ["work/curate/{sid}.md"]
+run = "curator"
+review = "curator-check"
+rounds = 2
+daily = 5
+
+[role.curator]
+write = ["work/curate", "knowledge"]
+shell = false
+connections = []
+
+[role.curator-check]
+write = []
+shell = false
+connections = []
+"""

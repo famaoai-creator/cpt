@@ -1,10 +1,10 @@
 //! A minimal compartment model.
 //!
-//! A folder holding `.label.toml` is one compartment (one company, `self`, or `common`).
+//! A folder holding `.label.toml` is one compartment (one compartment, `self`, or `common`).
 //! A folder holding `.cpt-root.toml` is a managed tree: everything below it must be in a
 //! compartment. A session acts for one compartment and may read its own compartment and
 //! `common`, and write only its own compartment. `.cpt-agreements.toml` at the root may let
-//! one company read part of another's (an NDA between group companies). The hook records
+//! one compartment read part of another's (an NDA between group compartments). The hook records
 //! every decision in a hash-chained log under `<root>/.cpt/`.
 #![forbid(unsafe_code)]
 
@@ -74,8 +74,10 @@ pub mod run;
 pub mod runtime;
 pub mod seam;
 pub mod secrets;
+pub mod skills;
 pub mod store;
 pub mod talk;
+pub mod terminal;
 pub mod usage;
 pub mod webread;
 pub mod work;

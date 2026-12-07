@@ -290,7 +290,7 @@ fn devin_answers_carry_their_metrics() {
 }
 
 #[test]
-fn a_launch_is_settled_once_and_summed_by_company_and_model() {
+fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     let t = T::new("\"claude\"", "");
     fs::write(t.config.join(cpt::prices::PRICES_FILE), PRICES).unwrap();
     let b = cpt::CompartmentId::new("company-b").unwrap();

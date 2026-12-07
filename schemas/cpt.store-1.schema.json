@@ -6,11 +6,11 @@
   "type": "object",
   "required": ["schema", "op", "ext", "scope"],
   "properties": {
-    "tree_local": { "type": "boolean", "default": false, "description": "The operator scope only: keep it per managed tree too. A compartment's state is always per managed tree (two trees may both have a company-a; they are not the same company)." },
+    "tree_local": { "type": "boolean", "default": false, "description": "The operator scope only: keep it per managed tree too. A compartment's state is always per managed tree (two trees may both have a company-a; they are not the same compartment)." },
     "schema": { "const": "cpt.store/1" },
     "op": { "enum": ["info", "migrate", "query", "exec", "tx", "kv.get", "kv.list", "kv.put", "kv.cas", "kv.delete"] },
     "ext": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "the registered extension" },
-    "scope": { "type": "string", "description": "a compartment of the tree, or \"operator\" (what holds no company's information)" },
+    "scope": { "type": "string", "description": "a compartment of the tree, or \"operator\" (what holds no compartment's information)" },
     "steps": { "type": "array", "description": "migrate: in increasing version; a step that ran is recorded with its sha256 and may not change", "items": { "type": "object", "required": ["version", "sql"], "properties": { "version": { "type": "integer", "minimum": 1 }, "sql": { "$ref": "#/$defs/sql", "description": "may hold several statements" } }, "additionalProperties": false } },
     "sql": { "$ref": "#/$defs/sql", "description": "query (read only) and exec: one statement" },
     "params": { "$ref": "#/$defs/params" },
