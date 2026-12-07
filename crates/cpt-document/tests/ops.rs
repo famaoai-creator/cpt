@@ -401,6 +401,25 @@ fn pdf_stamp_png_decodes_multirow_predictor_data_when_rendered() {
 }
 
 #[test]
+fn pdf_stamp_png_appends_to_an_already_incremental_pdf() {
+    let base = inherited_resources_pdf();
+    let loaded = lopdf::Document::load_mem(&base).unwrap();
+    let page_id = *loaded.get_pages().get(&1).unwrap();
+    let mut first_update = lopdf::IncrementalDocument::create_from(base, loaded);
+    first_update.opt_clone_object_to_new_document(page_id).unwrap();
+    let mut twice_bytes = Vec::new();
+    first_update.save_to(&mut twice_bytes).unwrap();
+    let twice = lopdf::Document::load_mem(&twice_bytes).unwrap();
+    assert!(twice_bytes.windows(5).any(|w| w == b"/Prev"), "the fixture itself has an xref chain");
+    assert!(twice.revision_count() >= 2, "the fixture itself has two revisions");
+
+    let (out, _) = ops::pdf_stamp_png(&twice_bytes, include_bytes!("fixtures/pixel.png"), 36.0, 36.0, 100.0, 100.0, None).unwrap();
+    assert!(out.starts_with(&twice_bytes), "the second update preserves both earlier revisions");
+    let roundtrip = lopdf::Document::load_mem(&out).unwrap();
+    assert_eq!(roundtrip.get_pages().len(), 2);
+}
+
+#[test]
 fn pdf_stamp_png_rejects_encrypted_input_before_writing() {
     let input = text_pdf_bytes("secret stamp target");
     let (encrypted, _) = cpt_document::ops::pdf_encrypt(&input, "openpw", "ownerpw").unwrap();

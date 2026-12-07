@@ -255,3 +255,29 @@ Phase 5 残り: versioned design JSON 入力 (`cpt.document-design/1`)、brief_t
 - 調査中に既知の上游問題を確認: pdf_oxide 0.3.78のoverlay additionsで `ImageContent` を使うと `/Im1 Do` は出るがimage XObject object/resource登録が保存されず、既存PNG stampはcanonical read上の画像数では分かる一方、popplerでは描画されないことを今回のprobeで確認した。watermarkはこの経路を使わずvector化した。PNG stamp自体はupstream修正または自前のXObject/incremental writer実装が必要。
 
 残課題: pptx replace slides、PDF page overlay (`merge_page` 相当/XObject form)、PNG stampのvisual修正、explicit redaction操作、cross-span/rotated/Unicode PDF text edit、真のalpha watermark、complex shaping、brief→design semantic compiler、layout hint解釈、design images、rasterized visual validation、Kyberion `layout_preflight` 相当。
+
+## Phase 4 implementation status (2026-12-07, fourth increment — visible PNG stamp)
+
+追加実装済み:
+
+- **PNG stamp の visual 修正** (`cpt document pdf stamp`): pdf_oxide 0.3.78 の editor overlay 経路が `/Im1 Do` だけを出し、image XObject object と page resource registration を serialize しない upstream bug を確認したため、この operation だけ `lopdf 0.47.0` (`default-features = false`) の低level object/incremental writerに切り替えた。`lopdf` 本体は `#![forbid(unsafe_code)]`。追加依存として `brotli-decompressor 5.x`（既存pdf_oxide側6.xと併存）、`ecb`、`rangemap` 等が入る。これは画像XObjectを安全に登録するための明示的な依存選択。
+- **byte-preserving incremental update**: stamp出力は入力PDF bytesをprefixとして保持し、既存content streamをdecode/encodeせず、新しいimage/mask/content objectと変更page/resource objectだけをincremental updateとしてappendする。full object graph rewriteしないので、既存ページ内容や未関係objectの serialization drift を避ける。cross-referenceを復元scanでしか読めないPDFはincremental chainを作れないため、壊れた出力を作らずerrorにする。
+- **正しい画像XObject**: PNGは8bit DeviceGray/DeviceRGB + FlateDecode、Predictor 15 DecodeParmsで埋め込み、alpha channelは `/SMask` grayscale imageとして登録する。複数行画像のpredictor decode、半透明alpha合成、image resource registrationをrendering testで確認した。16bit PNGは8bitへdownconvertされるためreceipt warningに出す。PNGはdecode前にIHDRを検査し、16,777,216 pixel超をdecompression bomb対策として拒否する。
+- **resource copy-on-writeと名前衝突回避**: page tree祖先から継承した `/Resources` や、複数pageで共有される indirect resource/XObject dictionaryを直接変更せず、stamp対象page側へcopyしてからXObject名を追加する。`/CptIm<N>` が既存resourceと衝突する場合はsuffix付きの空き名を選ぶ。描画streamは `q ... cm /Name Do Q` を既存contentsの後ろにappendするだけで、既存operator列は再構築しない。
+- **操作制限**: encrypted PDFは `cpt document pdf decrypt` 後のcopyを対象にする。出力はlopdfでparseし直し、対象pageのeffective resourcesにimage XObjectが登録されたことを確認してから返す。
+
+検証済み:
+
+- `cargo test -p cpt-document`: 58件全pass（ops 25件を含む）。新規testは、image XObject `/Resources` 登録、alpha付きrender、複数行PNG predictor decode、inherited/shared resources非破壊、indirect contents arrayへのappend、既存incremental update済みPDFへの追加append、encrypted input拒否、decompression bomb拒否、出力が入力bytesをprefixとして保持することをcoverする。
+- `cargo test --test parts`: 27件全pass。`pdf_stamp_runs_as_a_governed_operation` でstamp画像が第2 inputとしてjudged/auditされることを確認。
+- `cargo clippy -p cpt-document --all-targets -- -D warnings`: pass。`cargo clippy --bin cpt -- -D warnings -A clippy::unnecessary-map-or`: pass（strict実行はユーザー並行作業の `src/agenda.rs` の既存 `unnecessary_map_or` 3件で止まる）。
+- temp compartmentでの実機CLI smoke: `cpt document pdf stamp` がexit 0、receiptにPDF/PNG双方のinput hash、`alpha: true`、`writer: lopdf-incremental-overlay` が出る。
+- poppler `pdftoppm` visual smoke: 半透明赤PNGが実際に薄い赤矩形として描画され、中心pixelが `(255,128,128)`、stamp外が白のままであることを確認。出力PDFが入力PDF bytesをprefixとして保持することも確認した。
+
+制限:
+
+- PNG stampはraster PNG専用で、PDF page overlay (`merge_page` 相当) とは別機能のまま。ICC color profileやgammaはDevice color spaceへの変換で正確には保持されない。16bit PNGは8bitにdownconvertされる。
+- encrypted inputはstampせず、先にdecryptする運用。xrefが壊れて復元scanが必要なPDFもincremental updateではなくerrorにする。
+- alpha付きPNGは正しく `/SMask` として描画されるが、これは画像stampのalphaであり、前回のvector text watermarkの真のalpha化とは別の残課題。
+
+残課題: pptx replace slides、PDF page overlay (`merge_page` 相当/XObject form)、explicit redaction操作、cross-span/rotated/Unicode PDF text edit、真のalpha vector watermark、complex shaping、brief→design semantic compiler、layout hint解釈、design images、rasterized visual validation、Kyberion `layout_preflight` 相当。pdf_oxide upstreamにはimage overlay serialization bugのreport/patch還元が望ましい。
