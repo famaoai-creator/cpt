@@ -579,7 +579,7 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
                  "content_sha256": cpt::audit::sha256_hex(b"A's prices"), "derived_from": [{ "agreement": "nda-1", "owner": "company-a" }] }),
     )
     .unwrap();
-    let e = cpt::knowledge::promote(&t.root, &t.state, &b, "a-prices.md", None, "person:test").unwrap_err();
+    let e = cpt::knowledge::promote(&t.root, &t.state, &t.config, &b, "a-prices.md", None, "person:test").unwrap_err();
     assert!(e.contains("never becomes common"), "{e}");
     assert!(!t.root.join("common/knowledge/a-prices.md").exists());
 }

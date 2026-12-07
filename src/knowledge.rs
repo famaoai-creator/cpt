@@ -352,20 +352,48 @@ pub fn keep(state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
 
 /// The person makes a note of `c` common: copied to `common/knowledge/<as>`. Refused when
 /// it carries another compartment's information.
-pub fn promote(root: &Path, state: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, String> {
+/// What the filters say before something becomes common (stage `promote`): a refusal stops
+/// it; a hold waits for a person to let that content through (`cpt filter pass`); a flag
+/// lets only a person promote it, not a rule.
+fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents: &[(String, Vec<u8>)], by: &str) -> Result<(), String> {
+    let mut outcomes = Vec::new();
+    for (path, bytes) in contents {
+        outcomes.push(crate::filter::check(root, config, state, c, "promote", bytes, json!({ "knowledge": path }))?);
+    }
+    let held: Vec<&crate::filter::Outcome> = outcomes.iter().filter(|o| o.effective() != crate::filter::Verdict::Pass).collect();
+    let (strongest, flags) = crate::filter::strongest(&outcomes);
+    match strongest {
+        crate::filter::Verdict::Pass => Ok(()),
+        crate::filter::Verdict::Refuse => Err(format!("a filter refuses it ({}): it does not become common", flags.join(", "))),
+        crate::filter::Verdict::Hold => Err(format!(
+            "a filter holds it ({}): a person looks and lets it through with cpt filter pass {} {}, then promotes it",
+            flags.join(", "),
+            c,
+            held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
+        )),
+        crate::filter::Verdict::Flag if !by.starts_with("person:") => {
+            Err(format!("a filter flagged it ({}): only a person promotes it, not a rule", flags.join(", ")))
+        }
+        crate::filter::Verdict::Flag => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, String> {
     let note = clean(note)?;
     if c.is_common() {
         return Err("the note is common already".into());
     }
     let src = compartment_dir(root, c)?.join(DIR).join(&note);
     if is_skill(&src) {
-        return promote_skill(root, state, c, &note, &src, name, by);
+        return promote_skill(root, state, config, c, &note, &src, name, by);
     }
     let bytes = fs::read(&src).map_err(|_| format!("no note {note} in {c}'s knowledge/"))?;
     let carries: Vec<String> = crate::origin::of_path(root, &src)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !carries.is_empty() {
         return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
     }
+    screen(root, state, config, c, &[(note.clone(), bytes.clone())], by)?;
     let to_name = clean(name.unwrap_or(&note))?;
     let dst = common_dir(root)?.join(DIR).join(&to_name);
     if dst.exists() {
@@ -392,7 +420,8 @@ fn is_skill(p: &Path) -> bool {
 
 /// Promote a skill whole: every file of it is checked, and it is copied to the same place in
 /// common's knowledge (`skills/<name>` or `skills-<agent>/<name>`, or `--as`).
-fn promote_skill(root: &Path, state: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, String> {
+#[allow(clippy::too_many_arguments)]
+fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, String> {
     let mut files = Vec::new();
     walk(src, src, &mut files);
     files.sort();
@@ -412,6 +441,8 @@ fn promote_skill(root: &Path, state: &Path, c: &CompartmentId, note: &str, src: 
         carries.dedup();
         return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
     }
+    let contents: Vec<(String, Vec<u8>)> = files.iter().map(|rel| Ok((format!("{note}/{rel}"), fs::read(src.join(rel)).map_err(|e| e.to_string())?))).collect::<Result<_, String>>()?;
+    screen(root, state, config, c, &contents, by)?;
     let to_name = clean(name.unwrap_or(note))?;
     let dst = common_dir(root)?.join(DIR).join(&to_name);
     if dst.exists() {

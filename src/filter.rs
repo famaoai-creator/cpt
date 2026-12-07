@@ -1,7 +1,7 @@
 //! Filters: checks of what comes in and what goes out, by content.
 //!
 //! cpt's walls are about where information may go (labels, agreements, origin tags, boxes,
-//! the egress door). Filters add a look at what it *is*, at four stages:
+//! the egress door). Filters add a look at what it *is*, at five stages:
 //!
 //! | stage    | what is checked                                   | where                          |
 //! |----------|---------------------------------------------------|--------------------------------|
@@ -9,6 +9,7 @@
 //! | `fact`   | a source's answer                                 | before its facts are recorded  |
 //! | `act`    | a write's arguments                               | before the write's decision    |
 //! | `send`   | a message's text                                  | when its envelope is written   |
+//! | `promote`| a note, or each file of a skill                   | before it becomes common knowledge |
 //!
 //! A filter answers `pass`, `flag`, `hold` or `refuse` with what it found; the strongest
 //! answer counts. A filter only narrows (it is an extension of the `narrow` class):
@@ -56,7 +57,7 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "filters.toml";
 pub const ACCESS: &str = "filter";
 pub const SCHEMA: &str = "cpt.filter/1";
-pub const STAGES: &[&str] = &["intake", "fact", "act", "send"];
+pub const STAGES: &[&str] = &["intake", "fact", "act", "send", "promote"];
 const MAX_CONTENT: usize = 8 << 20;
 const BUILTIN: &str = "builtin";
 
@@ -405,8 +406,8 @@ const BUILTIN_REV: &str = "2";
 /// write going out it is refused.
 fn weigh(stage: &str, kind: &str) -> Verdict {
     match (stage, kind) {
-        ("act" | "send", "secret" | "company-secret") => Verdict::Refuse,
-        ("act" | "send", "card") => Verdict::Hold,
+        ("act" | "send" | "promote", "secret" | "company-secret") => Verdict::Refuse,
+        ("act" | "send" | "promote", "card") => Verdict::Hold,
         ("fact", "secret" | "company-secret") => Verdict::Hold,
         _ => Verdict::Flag,
     }
@@ -434,7 +435,7 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
         found.push(("secret", "a private key block".into()));
     }
     // The compartment's own secrets, by value: they never leave through a write or a message.
-    if matches!(stage, "act" | "send" | "fact") {
+    if matches!(stage, "act" | "send" | "fact" | "promote") {
         if let Ok(store) = crate::secrets::Store::host(config) {
             for item in store.list(c).unwrap_or_default() {
                 if let Ok(v) = store.get(c, &item.name) {

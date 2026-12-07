@@ -1781,7 +1781,7 @@ cpt kit list
 
 ## フィルタ：入るもの・出るものを中身で見る（`cpt filter`）
 
-規則が「誰が、何を、どこへ」を見るのに対して、フィルタは**中身**を見ます。見る場所は4つです。
+規則が「誰が、何を、どこへ」を見るのに対して、フィルタは**中身**を見ます。見る場所は5つです。
 
 | 段 | 見るもの | 効き方 |
 |---|---|---|
@@ -1789,13 +1789,14 @@ cpt kit list
 | `fact` | 源（source）の答え | hold・refuse なら事実を記録しない。flag は事実に印として残す |
 | `act` | 書き込みの引数と、その書き込みが拠る項目（案件の項目、作業の項目） | refuse は書かない。hold は人だけが通せる。flag はすぐには書かず規則に回し、Cedar の `context.flags` に渡す |
 | `send` | 送る文面 | refuse は封筒を作らない。hold は人だけが送れる。flag は `context.flags` へ |
+| `promote` | 全体の知識に上げるメモ、または skill の各ファイル | refuse は上げない。hold は人が `cpt filter pass` で通してから上げる。flag は人だけが上げられる（規則では上げない） |
 
 判定は pass < flag < hold < refuse の順に強く、いちばん強いものが効きます。**中身は書き換えません**（伏せ字にして通すことはしない）。記録に残すのは何が見つかったかの種類とハッシュだけで、見つかった秘密そのものは残しません。
 
 cpt 自身の検査（`builtin`）は `filters.toml` がなくても、すべての段で効きます。
 
-- **秘密**：`sk-ant-`、`ghp_`、`xoxb-`、`AIza`、`AKIA…`、秘密鍵などの形。コンパートメントの秘密の値そのもの。書き込み・送信では refuse、事実では hold、ほかでは flag です。
-- **カード番号**：Luhn で確かめます。書き込み・送信では hold です。
+- **秘密**：`sk-ant-`、`ghp_`、`xoxb-`、`AIza`、`AKIA…`、秘密鍵などの形。コンパートメントの秘密の値そのもの。書き込み・送信・全体の知識への格上げでは refuse、事実では hold、ほかでは flag です。
+- **カード番号**：Luhn で確かめます。書き込み・送信・格上げでは hold です。
 - **仕込まれた指示**：「ignore previous instructions」「これまでの指示を無視」などの言い回し。
 - **見えない文字**：ゼロ幅文字や向きを変える文字。
 
@@ -1804,7 +1805,7 @@ cpt 自身の検査（`builtin`）は `filters.toml` がなくても、すべて
 ```toml
 # <config>/filters.toml
 [filter.builtin]
-stages = ["intake", "fact", "act", "send"]   # 段を絞る（書かなければすべて）
+stages = ["intake", "fact", "act", "send", "promote"]   # 段を絞る（書かなければすべて）
 
 [filter.conf]
 command = ["/opt/cpt/confidential-filter"]   # 絶対パス

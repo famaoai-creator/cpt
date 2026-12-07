@@ -509,7 +509,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
                 crate::knowledge::keep(state, &q.compartment, note)?;
                 return Ok(json!({ "note": note, "promoted": false }));
             }
-            crate::knowledge::promote(root, state, &q.compartment, note, None, by)
+            crate::knowledge::promote(root, state, config, &q.compartment, note, None, by)
         }
         "agenda" => {
             let pid = rest.rsplit(':').next().unwrap_or_default();

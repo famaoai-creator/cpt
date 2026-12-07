@@ -143,14 +143,14 @@ fn a_skill_becomes_common_by_promotion_unless_it_carries_another_compartments_in
     let t = tree();
     let state = t.root.parent().unwrap().join("state");
     t.skill("b/knowledge/skills/draft", "Draft.");
-    let v = knowledge::promote(&t.root, &state, &CompartmentId::new("company-b").unwrap(), "skills/draft", None, "person:me").unwrap();
+    let v = knowledge::promote(&t.root, &state, &t.root.parent().unwrap().join("config"), &CompartmentId::new("company-b").unwrap(), "skills/draft", None, "person:me").unwrap();
     assert_eq!(v["files"], 2);
     assert_eq!(fs::read_to_string(t.p("common/knowledge/skills/draft/SKILL.md")).unwrap(), "Draft.");
 
     assert_eq!(t.call("s1", None, None, "Read", &t.p("a/to-b/price.md")), None);
     assert_eq!(t.call("s1", None, None, "Write", &t.p("b/knowledge/skills/quote/SKILL.md")), None);
     t.skill("b/knowledge/skills/quote", "quote with A's prices");
-    let e = knowledge::promote(&t.root, &state, &CompartmentId::new("company-b").unwrap(), "skills/quote", None, "person:me").unwrap_err();
+    let e = knowledge::promote(&t.root, &state, &t.root.parent().unwrap().join("config"), &CompartmentId::new("company-b").unwrap(), "skills/quote", None, "person:me").unwrap_err();
     assert!(e.contains("never becomes common"), "{e}");
     assert!(!t.p("common/knowledge/skills/quote").exists());
 }
