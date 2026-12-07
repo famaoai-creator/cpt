@@ -66,6 +66,11 @@ pub struct Plan {
     pub agent_home: PathBuf,
     /// Files to write before starting the agent.
     pub files: Vec<(PathBuf, String)>,
+    /// The skills the session gets (common's and its compartment's), copied into the agent
+    /// folder before the start (see [`crate::skills`]).
+    pub skills: Vec<crate::skills::Skill>,
+    /// Where the agent reads them, in its folder (the adapter's `Describe::skills`).
+    pub skill_dirs: Vec<String>,
     /// Arguments for the agent, before the ones the person adds after `--`.
     pub args: Vec<String>,
     /// Human-readable summary of what is open and closed.
@@ -579,6 +584,27 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     let files: Vec<(PathBuf, String)> = launch.files.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
     let mut protected = protected;
     protected.extend(files.iter().filter(|(p, _)| p.starts_with(&agent_home)).map(|(p, _)| p.clone()));
+    let (mut skills, replaced) = crate::skills::for_session(&root, &me, &label_dir, &described.name)?;
+    if let (Some(r), Some(name)) = (&role, i.role) {
+        if let Some(only) = &r.skills {
+            if let Some(missing) = only.iter().find(|n| !skills.iter().any(|s| &s.name == *n)) {
+                notes.push(format!("skills:     role {name} names '{missing}', which no skills folder holds for {display}"));
+            }
+            skills.retain(|s| r.gets_skill(&s.name));
+        }
+    }
+    let skill_dirs = described.skills.clone();
+    protected.extend(crate::skills::protected(&agent_home, &skill_dirs));
+    if !skills.is_empty() {
+        let names: Vec<String> = skills.iter().map(|s| format!("{}/{}", s.from, s.name)).collect();
+        if skill_dirs.is_empty() {
+            notes.push(format!("skills:     {display} loads no skills cpt can give; {} not given", names.join(", ")));
+        } else {
+            notes.push(format!("skills:     {} (improve them in knowledge/skills; the copies are read only)", names.join(", ")));
+            notes.extend(replaced.into_iter().map(|r| format!("skills:     {r}")));
+        }
+    }
+    let skills = if skill_dirs.is_empty() { Vec::new() } else { skills };
     protected.sort();
     protected.dedup();
     Ok(Plan {
@@ -599,6 +625,8 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         protected,
         agent_home,
         files,
+        skills,
+        skill_dirs,
         args: launch.args,
         notes,
     })

@@ -74,6 +74,7 @@ pub mod run;
 pub mod runtime;
 pub mod seam;
 pub mod secrets;
+pub mod skills;
 pub mod store;
 pub mod talk;
 pub mod usage;

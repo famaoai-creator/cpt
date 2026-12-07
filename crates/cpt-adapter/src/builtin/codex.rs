@@ -65,6 +65,8 @@ impl Adapter for Codex {
             cwd_env: None,
             efforts: strings(&["minimal", "low", "medium", "high", "xhigh"]),
             protected: crate::strings(&["config.toml", "managed_config.toml", "rules/"]),
+            // `CODEX_HOME/skills`: the person's skills.
+            skills: crate::strings(&["skills/"]),
             usage: vec![UsageSource { glob: "sessions/**/*.jsonl".into(), sqlite: None }],
         }
     }

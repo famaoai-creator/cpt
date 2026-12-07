@@ -118,6 +118,12 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     if !d.reserved_settings.iter().any(|s| s == "hooks") {
         return Err(format!("adapter '{}': hooks must be among the settings cpt owns", d.name));
     }
+    for f in &d.skills {
+        let p = Path::new(f.trim_end_matches('/'));
+        if f.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) || f.contains('*') {
+            return Err(format!("adapter '{}': skills folder {f:?} must be a folder inside the agent's folder", d.name));
+        }
+    }
     Ok(())
 }
 

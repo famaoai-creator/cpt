@@ -118,9 +118,17 @@ pub struct Role {
     /// The label's devices it may use; absent: all of them.
     #[serde(default)]
     pub devices: Option<Vec<String>>,
+    /// The skills (by name, see [`crate::skills`]) its sessions get; absent: all of them.
+    #[serde(default)]
+    pub skills: Option<Vec<String>>,
 }
 
 impl Role {
+    /// Whether its sessions get the skill `name`.
+    pub fn gets_skill(&self, name: &str) -> bool {
+        self.skills.as_ref().is_none_or(|v| v.iter().any(|x| x == name))
+    }
+
     pub fn uses_device(&self, d: &str) -> bool {
         self.devices.as_ref().is_none_or(|v| v.iter().any(|x| x == d))
     }
@@ -319,7 +327,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
             Ok(l) => serde_json::json!({
                 "allow": l.allow, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
                 "roles": l.role.iter().map(|(n, r)| serde_json::json!({ "name": n, "llms": r.llms, "connections": r.connections, "write": r.write,
-                    "shell": r.shell, "instructions": r.instructions, "devices": r.devices })).collect::<Vec<_>>(),
+                    "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
                 "talk": l.talk.is_some(), "intake": l.intake.keys().collect::<Vec<_>>(), "recipe": l.recipe.keys().collect::<Vec<_>>(),
                 "channel": l.channel.keys().collect::<Vec<_>>(), "keep": l.keep.is_some(),
             }),
@@ -402,6 +410,7 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                     && within(&r.connections, &o.connections)
                     && within(&r.write, &o.write)
                     && within(&r.devices, &o.devices)
+                    && within(&r.skills, &o.skills)
                     && (!r.shell() || o.shell())
                     && r.instructions == o.instructions
             }

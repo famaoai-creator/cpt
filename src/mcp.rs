@@ -396,8 +396,8 @@ impl Server {
             ));
             list.push(tool(
                 "propose_knowledge",
-                "Propose that a note of this compartment's knowledge/ folder become common knowledge, which every compartment reads. Only the person decides, at a terminal; propose only what holds nothing of this compartment that others must not know.",
-                json!({ "note": { "type": "string", "description": "the note, relative to knowledge/" }, "why": { "type": "string" } }),
+                "Propose that a note of this compartment's knowledge/ folder become common knowledge, which every compartment reads. A skill (knowledge/skills/<name>/ with its SKILL.md, or skills-<agent>/<name>/) is proposed whole by its folder; improve this compartment's skills there, since the copies the agent loads are read only. Only the person decides, at a terminal; propose only what holds nothing of this compartment that others must not know.",
+                json!({ "note": { "type": "string", "description": "the note or skill folder, relative to knowledge/ (e.g. skills/fix-ci)" }, "why": { "type": "string" } }),
                 &["note", "why"],
             ));
             list.push(tool(

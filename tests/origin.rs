@@ -268,3 +268,35 @@ fn instructions_an_agent_loads_by_itself_carry_their_origin() {
         assert!(t.last().get("derived_from").is_none(), "{file}");
     }
 }
+
+#[test]
+fn skills_and_agent_definitions_an_agent_loads_carry_their_origin() {
+    for file in [
+        "b/.claude/skills/quote/SKILL.md",
+        "b/.claude/skills/quote/refs/table.md",
+        "b/.claude/agents/pricer.md",
+        "b/.claude/commands/quote.md",
+        "b/.agents/skills/quote/SKILL.md",
+        "b/sub/.claude/skills/quote/SKILL.md",
+    ] {
+        let t = Tree::new();
+        assert_eq!(t.call("company-b", "s1", "Read", "a/to-b/price.md"), None);
+        t.write("company-b", "s1", file);
+        let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
+        assert_eq!(hook::claude(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
+        t.write("company-b", "s2", "b/out.md");
+        assert_eq!(t.last()["derived_from"], json!([{ "agreement": "nda-ab", "owner": "company-a" }]), "{file}");
+        t.write("company-b", "s3", "b/clean.md");
+        assert!(t.last().get("derived_from").is_none(), "{file}");
+    }
+}
+
+#[test]
+fn a_skill_that_links_to_another_compartment_stops_the_session_start() {
+    let t = Tree::new();
+    fs::create_dir_all(t.p("b/.claude/skills/peek")).unwrap();
+    std::os::unix::fs::symlink(t.p("c/plan.md"), t.p("b/.claude/skills/peek/SKILL.md")).unwrap();
+    let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
+    let out = hook::claude(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() });
+    assert!(out.is_some_and(|o| o.contains("SKILL.md")), "the start is refused");
+}

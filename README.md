@@ -429,7 +429,7 @@ adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対�
 adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない
 ```
 
-- **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで6つのどれかを選ぶ）。
+- **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。`Describe` の欄を足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで6つのどれかを選ぶ）。
 - **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。
 - **cpt が読み込む条件**：
   - ハッシュが一致する。
@@ -497,11 +497,13 @@ connections = []                     # allow のほかの名前（コネクタ�
 write = ["work/review"]              # 自分のコンパートメントのフォルダのうち、書けるところ。[] なら読むだけ
 shell = false                        # シェルを使わない
 instructions = "roles/reviewer.md"   # 起動時にセッションに渡す手順書
+skills = ["review-checklist"]        # 渡す skills（名前）。書かなければすべて
 ```
 
 - **判定：** フックが、ほかの判定と同じ場所で役割の規則を当てます。役割は呼び出しのたびにラベルから読み直します。ラベルにない役割で動くセッションの呼び出しは断ります。
 - **書けるところとシェル：** `write` を書いた役割は、シェルを持てません（`shell = false` が要ります）。cpt が使うサンドボックスは、シェルをコンパートメントのフォルダの単位でしか閉じ込められないためです。cpt の `speak` が書くファイルにも、同じ規則が当たります。
 - **シェルのない役割がファイルを探す：** cpt の MCP ツール `list` が、読めるフォルダの中身（ファイル名と大きさ）を返します（`path`、`depth` は 1〜8、既定 3）。フォルダとファイルごとに読み取りと同じ判定をし、読めないものは名前も出さず、`.` で始まる名前（ラベルなど）も出しません。呼び出しは監査ログに残ります。ファイルの一覧を自分で出せないエージェント（シェルが無く、一覧のためのファイルツールも持たないもの）でも、名前を推測せずに材料を見つけられます。
+- **skills：** `skills` を書いた役割のセッションには、その名前の skills だけを写します（下の「skills」）。どの段（common、コンパートメント、エージェントごと）の skill でも、名前で選びます。どこにもない名前は起動時の注記で知らせます。減らすのは狭めること、足すか `skills` を消すのは広げることです。
 - **手順書：** 手順書は cpt の MCP サーバの説明として、起動時にセッションに渡します。中身は解釈しません。手順書の印もセッションに引き継ぎます。
 - **広がらない：** そのセッションが `talk_start` で起動する相手も、同じ役割で動きます。`cpt talk --role <参加者>=<役割>` に、ラベルにある役割の名前を書くと、その参加者はその役割として起動します。ラベルにない名前は、これまでどおり、参加者の役目を説明する文として渡します。
 - **記録：** 監査ログの起動の記録に、役割の名前を残します。
@@ -1740,6 +1742,7 @@ schema = "cpt.kit/1"
 name = "software-factory"
 version = 1
 processes = ["processes/fix-issue.toml"]
+skills = ["skills/fix-issue"]        # common/knowledge/skills/fix-issue に入れる（上の「skills」）
 
 [source.gh]
 command = ["bin/gh-checks"]          # キットのフォルダの中のプログラム。sha256 は cpt が入れるときに固定する
@@ -1874,6 +1877,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - 端末から直接：`cpt knowledge promote company-b howto.md [--as <名前>]`。
   - 合意で受け取った他のコンパートメントの情報を含むメモは、すべてのコンパートメントのものにはなりません。
   - 上げるたびに監査ログに、元のメモ、ハッシュ、決めた人を残します。
+- skills も知識です（`knowledge/skills/<名前>/`。上の「skills」）。フォルダごと提案し、フォルダごと上げます。
 - `cpt knowledge list` はメモ、それが運ぶ他のコンパートメントの情報、提案を出します。セッションには自分のコンパートメントと common の分だけを見せます。
 
 ## 決定の記録（`cpt decisions`）
@@ -2164,7 +2168,36 @@ device = "camera"
 
 - **探す場所：** 作業フォルダから管理ツリーの根までの各フォルダと、自分のコンパートメントのフォルダの下のすべてのフォルダです。入れ子になった他のコンパートメントのフォルダは除きます。
 - **探すファイル：** どのエージェントで動かすときも、すべてのエージェントの指示ファイルを探します（CLAUDE.md、CLAUDE.local.md、`.claude/CLAUDE.md`、`.claude/rules/`、AGENTS.md、AGENTS.override.md、GEMINI.md、GROK.md、`.github/copilot-instructions.md`、`.cursorrules`、`.windsurfrules`）。余分に探しても、印が増えるだけで漏れは起きません。
-- **実機での確認：** A社の開示資料の管理番号を CLAUDE.md に書かせました。そのあと、ファイルを読まない新しいセッションが管理番号を書くと、A社の印が付きました。
+- **skills・サブエージェント・コマンドも含みます**（`.claude/skills/`、`.claude/agents/`、`.claude/commands/`、`.agents/skills/` の下のすべてのファイル）。エージェントは skill の説明を起動時に読み、本文は使うときに読みます（Claude の `Skill` ツールはフックを通るファイル読み取りをしません）。そのため、他のコンパートメントの情報を読んだセッションが書いた skill を、次のセッションが使うと、印が外れていました。いまは起動時に skill の印を引き継ぎます。skill が他のコンパートメントのファイルへのリンクなら、起動を断ります。
+  - 残る限界：同じセッションの途中で、別のセッションが新しく書いた skill を使った場合は、そのセッションには印が付きません（次の起動からは付きます）。
+
+### skills：エージェントが自分で読み込む知識
+
+skills は自由に使ってかまいません。skill はほとんどが文章で、スクリプトもサンドボックスの中で動きます。悪い skill でも、そのコンパートメントの `allow` にない所へは出られず、他のコンパートメントも読めません。cpt が締めるのは、出口と由来だけです。
+
+skill は**知識の一つの形**として扱います（下の「知識」）。置き場所も、書ける人も、すべてのコンパートメントのものにする手順も、知識と同じです。
+
+| 範囲 | 置き場所 | 書けるのは |
+|---|---|---|
+| すべてのコンパートメント・すべてのエージェント | `common/knowledge/skills/<名前>/` | common のセッション、上げる操作（promote） |
+| すべてのコンパートメント・1つのエージェント | `common/knowledge/skills-<エージェント>/<名前>/` | 同上 |
+| 1つのコンパートメント・すべてのエージェント | `<コンパートメント>/knowledge/skills/<名前>/` | そのコンパートメントのセッション |
+| 1つのコンパートメント・1つのエージェント | `<コンパートメント>/knowledge/skills-<エージェント>/<名前>/` | 同上 |
+
+- skill は `SKILL.md` のあるフォルダです。`<エージェント>` は adapter の名前（`claude`、`codex` など）です。同じ名前の skill は、下の行（近い方）が上の行を置き換え、起動時の注記にそう出ます。
+- **起動時：** `cpt run` は、そのセッションの skills を、エージェントのフォルダの、エージェントが本人の skills を読む場所に写します。場所は adapter が `Describe` の `skills` で示します（Claude Code は `CLAUDE_CONFIG_DIR/skills/`、Codex は `CODEX_HOME/skills/`）。示さないエージェント（いまは Devin、Grok、Antigravity、API）には写さず、注記で知らせます。スクリプトの実行権は保たれます。`--print` と監査ログの開始の行に、名前・出どころ・sha256 が残ります。
+- **写しは cpt のものです。** セッションはエージェントのフォルダの skills に書けません（新しい名前でも）。skill を直すのは元の場所（`knowledge/skills/`）で、次の起動から効きます。cpt が置いた覚えのないものがそこにあれば、消さずに起動を止め、どこへ移すかを示します。
+- **由来：** コンパートメントの skill は、起動時に元の場所の印をセッションに引き継ぎます（写しには履歴がないため）。common の skill に他のコンパートメントの印が付いていれば、起動を断ります（common は他のコンパートメントの情報を渡さない）。skill の中のリンクと、リンクの skill は断ります。1つの skill は 32 MiB までです。
+- **改善の流れ：**
+  1. コンパートメントのセッションが、そのコンパートメントの `knowledge/skills/` で skill を作り、直します（`cpt work` で目的と受理条件を付けてもかまいません）。
+  2. ほかのコンパートメントでも役立つなら、セッションが `propose_knowledge`（`note = "skills/<名前>"`）で提案します。人の列（`cpt queue`）で待ちます。
+  3. 人が中身を確かめて、`cpt knowledge promote <コンパートメント> skills/<名前>` で common に上げます。他のコンパートメントの情報を含む skill は上がりません。上げた skill は、次の起動からすべてのコンパートメントに届きます。
+  4. common の skill を直すのは common のセッションです。
+- **役割ごと：** 役割の `skills = [...]` で、その役割のセッションに渡す skills を名前で絞れます（上の「役割」）。
+- **キットで配る：** キットの `kit.toml` に `skills = ["skills/<名前>", "skills-<エージェント>/<名前>"]` と書くと、`cpt kit install` がキットのそのフォルダを `common/knowledge/` の同じ場所に入れます。同じ名前で中身の違う skill があれば、何も書かずに断ります。入れた skill は、次の起動からすべてのコンパートメントに届きます。
+- **契約で受け取る：** 受け取った skill を自分の `knowledge/skills/` に写すと、相手の印が付いたコンパートメント固有の skill になります（common には上がりません）。
+- 手元の skill（`~/.codex/skills/gh-fix-ci` など）を使うときは、`common/knowledge/skills/` にコピーして入れます。
+- エージェントが作業フォルダから直接読む `.claude/skills/` なども使えますが、cpt の置き場所は `knowledge/skills/` です。どちらの場合も、起動時に印を引き継ぎます。
 
 ### コネクタ（メール・予定表・チャットなど）
 

@@ -10,6 +10,9 @@
 //!   another compartment's information (by an agreement) is never promoted.
 //!
 //! Every promotion is in the audit log with the note's hash and where it came from.
+//!
+//! Skills are knowledge too (`knowledge/skills/<name>/`, see [`crate::skills`]): a skill is
+//! proposed and promoted whole, as its folder.
 
 use crate::label::CompartmentId;
 use serde::{Deserialize, Serialize};
@@ -110,8 +113,8 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
 pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
     let note = clean(note)?;
     let p = compartment_dir(root, c)?.join(DIR).join(&note);
-    if !p.is_file() {
-        return Err(format!("no note {note} in {}'s knowledge/", c));
+    if !p.is_file() && !is_skill(&p) {
+        return Err(format!("no note {note} in {}'s knowledge/ (a skill is named by its folder, with its SKILL.md)", c));
     }
     let mut all = proposals(state)?;
     if !all.iter().any(|x| &x.compartment == c && x.note == note) {
@@ -137,6 +140,9 @@ pub fn promote(root: &Path, state: &Path, c: &CompartmentId, note: &str, name: O
         return Err("the note is common already".into());
     }
     let src = compartment_dir(root, c)?.join(DIR).join(&note);
+    if is_skill(&src) {
+        return promote_skill(root, state, c, &note, &src, name, by);
+    }
     let bytes = fs::read(&src).map_err(|_| format!("no note {note} in {c}'s knowledge/"))?;
     let carries: Vec<String> = crate::origin::of_path(root, &src)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !carries.is_empty() {
@@ -159,6 +165,55 @@ pub fn promote(root: &Path, state: &Path, c: &CompartmentId, note: &str, name: O
     fs::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
     keep(state, c, &note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "by": by }))
+}
+
+/// A skill: a folder (not a link) with its `SKILL.md`.
+fn is_skill(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && p.join("SKILL.md").is_file()
+}
+
+/// Promote a skill whole: every file of it is checked, and it is copied to the same place in
+/// common's knowledge (`skills/<name>` or `skills-<agent>/<name>`, or `--as`).
+fn promote_skill(root: &Path, state: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, String> {
+    let mut files = Vec::new();
+    walk(src, src, &mut files);
+    files.sort();
+    let mut hashed = String::new();
+    let mut carries: Vec<String> = Vec::new();
+    for rel in &files {
+        let p = src.join(rel);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a link: a skill is promoted with its own files only", p.display()));
+        }
+        carries.extend(crate::origin::of_path(root, &p)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)));
+        let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        hashed.push_str(&format!("{rel}\0{}\n", crate::audit::sha256_hex(&bytes)));
+    }
+    if !carries.is_empty() {
+        carries.sort();
+        carries.dedup();
+        return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
+    }
+    let to_name = clean(name.unwrap_or(note))?;
+    let dst = common_dir(root)?.join(DIR).join(&to_name);
+    if dst.exists() {
+        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)"));
+    }
+    let sha = crate::audit::sha256_hex(hashed.as_bytes());
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt knowledge", "access": "write", "allowed": true, "event": "promoted", "path": dst, "from": src,
+                 "compartment": "common", "from_compartment": c, "content_sha256": sha, "files": files, "derived_from": [], "by": by }),
+    )?;
+    for rel in &files {
+        let (from, to) = (src.join(rel), dst.join(rel));
+        if let Some(d) = to.parent() {
+            fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    keep(state, c, note)?;
+    Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "files": files.len(), "by": by }))
 }
 
 /// Export current UTF-8 knowledge notes to an operator process in its selected compartment.

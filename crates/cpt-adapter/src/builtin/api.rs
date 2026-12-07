@@ -68,6 +68,7 @@ impl Adapter for Api {
             cwd_env: None,
             efforts: strings(&["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
             protected: crate::strings(&["agent.json"]),
+            skills: Vec::new(),
             usage: vec![UsageSource { glob: format!("{CONVERSATIONS}/*.usage.jsonl"), sqlite: None }],
         }
     }

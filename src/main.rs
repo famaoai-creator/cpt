@@ -1007,9 +1007,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             }
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
+                let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
                 print_json("cpt.run-plan/1", &json!({ "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
                                     "notes": plan.notes, "settings": plan.settings, "mcp": plan.mcp,
-                                    "env": plan.env, "args": plan.args, "files": files }));
+                                    "env": plan.env, "args": plan.args, "files": files, "skills": skills }));
                 return Ok(ExitCode::SUCCESS);
             }
             cpt::platform::create_private_dir(&plan.agent_home).map_err(|e| format!("cannot create {}: {e}", plan.agent_home.display()))?;
@@ -1038,6 +1039,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 }
                 std::fs::write(f, text).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
             }
+            cpt::skills::place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
             let state = state_dir().ok_or("HOME is not set")?;
             // The log checked before a launch: the seals, and the open segment line by line
             // (the hook then reads only what is appended). A full segment is sealed.
@@ -1139,6 +1141,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 plan.files.iter().map(|(f, text)| (f.display().to_string(), json!(cpt::audit::sha256_hex(text.as_bytes())))).collect();
             more.insert("files_sha256".into(), json!(written));
             more.insert("protected".into(), json!(plan.protected));
+            if !plan.skills.is_empty() {
+                let skills: serde_json::Map<String, serde_json::Value> = plan.skills.iter().map(|s| (s.name.clone(), json!({ "from": s.from, "sha256": s.sha256 }))).collect();
+                more.insert("skills".into(), json!(skills));
+            }
             // The connector tools that only read: the only ones the session calls itself.
             more.insert("reads".into(), json!(cpt::connect::Connections::load(&config)?.reads));
             more.insert("protected_sha256".into(), json!(cpt::run::fingerprint(&own)));

@@ -84,6 +84,8 @@ impl Adapter for Claude {
             efforts: strings(&["low", "medium", "high", "xhigh", "max"]),
             // Transcripts too: what a session used is counted from them.
             protected: crate::strings(&["settings.json", "settings.local.json", ".claude.json", "plugins/", "projects/*/*.jsonl"]),
+            // `CLAUDE_CONFIG_DIR/skills`: the person's skills.
+            skills: crate::strings(&["skills/"]),
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
             ..Describe::default()
         }
