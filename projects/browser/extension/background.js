@@ -715,9 +715,23 @@ function callNativeHost(payload, timeoutMs = 30_000) {
   });
 }
 
+// Keys sorted at every level, undefined left out: the native host (Rust) hashes the
+// same text, whatever order the step's fields were recorded in.
+function canonicalJson(value) {
+  if (Array.isArray(value))
+    return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value)
+      .sort()
+      .filter((key) => value[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+}
+
 async function actionHash(action) {
   return sha256(
-    JSON.stringify({
+    canonicalJson({
       action_id: action.action_id,
       op: action.op,
       target: action.target,

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--headless]
-//! cpt-browser bridge --mailbox <dir>                      the person's own browser (see bridge.rs)
+//! cpt-browser bridge --mailbox <dir> [--out <dir>]       the person's own browser (see bridge.rs, run.rs)
 //! cpt-browser host --mailbox <dir> --inbox <dir>          its Native Messaging host (Chrome starts it)
 //! cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
 //! ```
@@ -14,6 +14,7 @@
 //! selectors, and run no script a caller gives: what the page says is data, not orders.
 mod bridge;
 mod cdp;
+mod run;
 
 use cdp::{Browser, Launch};
 use serde_json::{json, Value};
@@ -385,7 +386,8 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("bridge") => {
             let mb = bridge::Mailbox::new(&need("--mailbox")?)?;
-            serve("cpt-browser-bridge", bridge::tools(), |name, a| bridge::call(&mb, name, a));
+            let out = flag(args, "--out");
+            serve("cpt-browser-bridge", bridge::tools(), |name, a| bridge::call(&mb, out.as_deref(), name, a));
             Ok(())
         }
         // Chrome adds the extension's origin (and on Windows --parent-window=...): ignored.

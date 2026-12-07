@@ -21,9 +21,9 @@ cpt での使い方（`personal = true` で self だけ、`hosts` と `{proxy}`�
 ## 本人のブラウザ（Browser Bridge）
 
 ```sh
-cpt-browser bridge --mailbox <dir>                  # self のセッションの MCP サーバ（bridge_*）
+cpt-browser bridge --mailbox <dir> [--out <dir>]    # self のセッションの MCP サーバ（bridge_*）
 cpt-browser host --mailbox <dir> --inbox <dir>      # 拡張の Native Messaging host（ブラウザが起動する）
 cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
 ```
 
-`extension/` は、Kyberion の Browser Bridge 拡張（MV3）を cpt 用にしたものです（名前、host 名 `com.cpt.browser_bridge`、区分の選択を外し、特定サイトの権限を除きました）。host は Rust で、Node は要りません。受け付けるのは `ping`・`poll_requests`・`respond_request`・`watch_mailbox`・`keepalive`・`send_page`・`submit_inspection` で、ほかは `not_supported` と答えます。使い方は cpt の README の「本人のブラウザとつなぐ」にあります。
+`extension/` は、Kyberion の Browser Bridge 拡張（MV3）を cpt 用にしたものです（名前、host 名 `com.cpt.browser_bridge`、区分の選択を外し、特定サイトの権限を除きました）。host は Rust で、Node は要りません。受け付けるのは `ping`・`poll_requests`・`respond_request`・`watch_mailbox`・`keepalive`・`send_page`・`submit_inspection`、記録を流す `preflight`・`request_execution`・`extend_lease`・`submit_receipt`・`save_recording`、操作の画像の `store_artifact` で、ほか（手順のカタログ）は `not_supported` と答えます。危ない手のハッシュは、拡張の `canonicalJson`（キーを並べた JSON）と `run.rs` の `canonical` が同じ文字列を作ります。使い方は cpt の README の「本人のブラウザとつなぐ」にあります。

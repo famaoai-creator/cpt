@@ -2303,9 +2303,11 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
    [browser-bridge]
    kind = "connector"
    command = "/absolute/path/to/cpt-browser"
-   args = ["bridge", "--mailbox", "{secrets}/browser-bridge"]
+   args = ["bridge", "--mailbox", "{secrets}/browser-bridge", "--out", "{work}"]
    personal = true
-   reads = ["bridge_observe", "bridge_infer", "bridge_notify", "bridge_inspect", "bridge_result"]
+   reads = ["bridge_observe", "bridge_infer", "bridge_notify", "bridge_inspect", "bridge_result",
+            "bridge_history", "bridge_open", "bridge_look", "bridge_close"]
+   effects = { "bridge_step" = "reversible", "bridge_commit" = "irreversible" }
    ```
 
 できること：
@@ -2314,7 +2316,12 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 - **頼む（self のセッションから）：** `bridge_observe`（つないだタブを見せてもらう。理由を添え、サイトを絞れます）、`bridge_infer`（ブラウザに入っている AI で、この機械の中で要約・分類・抽出・翻訳など）、`bridge_notify`（サイドパネルに知らせる）。依頼はメールボックス（self の `{secrets}/browser-bridge`）で待ち、拡張が取りに来ます。本人がサイドパネルで許したときだけ答えが返ります。許さなければ `declined`、時間切れなら `expired` です。`wait_seconds`（既定120秒）を過ぎたら、`bridge_result` で後から聞けます。答えは64 KiB まで、見せたタブが依頼のサイトでなければ受け取りません。
 - **ページの構造（`bridge_inspect`）：** 入力欄・ボタン・見出し・リンクを、セッションが示す6文字のペアリングコードを本人がサイドパネルに打つことで渡します。コードが合うセッションにだけ届き、一度受け取ると消えます。サイトを絞れます。
 - 拡張の画面には、手元の AI（Chrome の Built-in AI）と、ページが出す WebMCP の道具の表示もそのまま入っています。
-- **まだ無いもの：** 記録した操作を手順にして、承認のうえ本人のブラウザで再生すること（Kyberion の procedure・lease・receipt）と、セッションが本人のブラウザを1手ずつ動かすこと（`control_step`）は次の段階です。それらの要求には `not_supported` と答えます。
+- **記録して、本人が流す：** サイドパネルで操作を記録し、1手ずつ承認（除外）して確定すると、その場で流せます。本人の承認が同意です。host は記録を確かめ（承認済み、http(s) のサイト、拡張が知る操作だけ、頼まれた操作が承認した手にあるか）、10分のリースを出します。リースには、承認した危ない手（送信・削除・購入・設定の変更など）のハッシュだけが入り、拡張はハッシュの合わない危ない手を実行しません。ハッシュは、拡張と host が同じ形（キーを並べた JSON）で計算します。MFA の画面で止まったら、まだ有効なリースを1回だけ10分延ばせます。終わると、何をしたかの受領（receipt）を残します。保存した記録と受領は、self のセッションが `bridge_history` で見られます。
+- **セッションが本人のブラウザを動かす（`control_step`）：** `bridge_open`（サイトを1つと理由。サイドパネルに知らせます）で操作のセッションを開き、`bridge_look`（要素と参照、画面の画像、タブ）、`bridge_step`（開く、そのサイトの中の移動、クリック、入力、選択、キー、待つ、文字を読む）、`bridge_commit`（送信、削除、購入、設定の変更、ダウンロード）で1手ずつ動かします。
+  - `bridge_step` と `bridge_commit` は `effects` なので、cpt の書き込みの判断（規則か人）を通ってからメールボックスに入ります。規則がなければ1手ごとに人を待ちます。`bridge_commit` を `irreversible` にしておけば、規則に `irreversible = true` がない限り人が決めます。
+  - セッションは開いたサイトから出られません（`url` も、拡張が返すタブも）。初めてのサイトでは、本人がサイドパネルでそのサイトへのアクセスを一度許します（それまでの手は `paused`）。パスキーや MFA の画面も `paused` で、本人が済ませます。
+  - 画面の画像とダウンロードは、メールボックスの横に置き、`--out`（`{work}`）に写してから場所を返します。秘密の値（ワンタイムコードなど）を返す手は受け付けません。ファイルのアップロードと、ログイン情報の入力はセッションからはできません。
+- **持ってこなかったもの：** Kyberion の手順のカタログ（意図からの手順探し、手順の昇格と差分、観測の分析）は移していません。それらの要求には `not_supported` と答えます。
 
 ### LLM が使っている MCP を見つける（`cpt connectors`）
 
