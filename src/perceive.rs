@@ -153,6 +153,11 @@ pub struct Engine {
     /// engine runs in a box; this one's box leaves the network open. Never a built-in's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
+    /// The hosts its programs may reach, instead of `network`: the box stays closed but for
+    /// one door, cpt's egress proxy, which passes these hosts (and their subdomains) only
+    /// and records every passage, passed or refused, in the audit log. macOS for now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
     /// Ships with cpt and runs on this machine; otherwise a connection.
     #[serde(skip)]
     pub builtin: bool,
@@ -179,6 +184,7 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
         driver_sha256: None,
         options: BTreeMap::new(),
         network: false,
+        hosts: Vec::new(),
     }
 }
 
@@ -199,6 +205,12 @@ impl Engine {
     /// that lives in the config folder and is pinned.
     pub fn check(&self) -> Result<(), String> {
         let name = &self.name;
+        if self.network && !self.hosts.is_empty() {
+            return Err(format!("engine '{name}': hosts narrows the network to a door; drop network = true"));
+        }
+        for h in &self.hosts {
+            crate::egress::check_host(h).map_err(|e| format!("engine '{name}': {e}"))?;
+        }
         match (&self.driver, self.command.is_empty()) {
             (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
             (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
@@ -720,7 +732,7 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
                 &serde_json::json!({ "tool": "cpt read --ocr", "access": "engine", "event": "document-ocr",
                     "engine": engine.name, "builtin": true, "run": who.run, "path": input_owned,
                     "image_location": image.location, "image_source": image.source,
-                    "image_sha256": crate::audit::sha256_hex(&image.bytes), "box": "native", "network": engine.network }),
+                    "image_sha256": crate::audit::sha256_hex(&image.bytes), "box": "native", "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
         let output = run_engine(&engine, &file, None, env, &registry, root.as_deref())?;
@@ -967,7 +979,7 @@ fn run_one(engine: &Engine, tool: &str, target: &crate::locate::Resolved, out: O
                     "program": program, "program_sha256": program.as_deref().and_then(|p| crate::runtime::sha256_file(p).ok()),
                     "driver": prepared.as_ref().map(|p| &p.driver_id), "steps": prepared.as_ref().map(|p| &p.ran),
                     "box": if engine.command.first().is_some_and(|c| c.starts_with("internal:")) { "in cpt" } else { "native" },
-                    "network": engine.network }),
+                    "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
     }
@@ -1156,8 +1168,9 @@ pub fn prepare_with(
 /// the driver.
 fn execute(p: Prepared, reg: &Registry, engine: &Engine, root: Option<&Path>, env: &Env) -> Result<String, String> {
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
-    let c = job_box(engine, &p.job.input, &p.scratch, &p.programs, root, env, reg);
-    let vars = crate::platform::job_env(reg.facts.os, &p.scratch, path.as_deref()).map_err(|e| e.to_string())?;
+    let mut c = job_box(engine, &p.job.input, &p.scratch, &p.programs, root, env, reg);
+    let mut vars = crate::platform::job_env(reg.facts.os, &p.scratch, path.as_deref()).map_err(|e| e.to_string())?;
+    let _door = door(engine, root, &mut c, &mut vars)?;
     let mut last = Vec::new();
     for (step, program) in p.plan.steps.iter().zip(&p.programs) {
         let mut inner = vec![program.to_string_lossy().into_owned()];
@@ -1279,7 +1292,23 @@ pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf
     read.extend(engine.options.values().map(Path::new).filter(|p| p.is_absolute()).filter_map(real));
     read.sort();
     read.dedup();
-    crate::platform::Confine { hide, read, write: vec![scratch.to_path_buf()], private: Vec::new(), network: engine.network, workdir: Some(scratch.to_path_buf()) }
+    crate::platform::Confine { hide, read, write: vec![scratch.to_path_buf()], private: Vec::new(), network: engine.network, egress_proxy: None, workdir: Some(scratch.to_path_buf()), writes_only: false }
+}
+
+/// For an engine with `hosts`: open cpt's egress proxy for this job, leave its port as the
+/// box's one opening and point the job's HTTP(S) at it. The door lives as long as the
+/// returned value. Passages are recorded in the tree, so a job outside one is refused.
+fn door(engine: &Engine, root: Option<&Path>, c: &mut crate::platform::Confine, vars: &mut Vec<(String, std::ffi::OsString)>) -> Result<Option<crate::egress::Door>, String> {
+    if engine.hosts.is_empty() {
+        return Ok(None);
+    }
+    let root = root.ok_or_else(|| format!("engine '{}' reaches hosts through cpt's door, whose passages are recorded in a managed tree: run it on a file inside one", engine.name))?;
+    let run = format!("engine:{}:{}", engine.name, crate::clock::now_unix());
+    let d = crate::egress::Door::open(&engine.hosts, root, &run)?;
+    c.network = false;
+    c.egress_proxy = Some(d.port);
+    vars.extend(d.env());
+    Ok(Some(d))
 }
 
 /// The program an engine runs: from its tools' managed folders first, then PATH. The
@@ -1345,7 +1374,7 @@ fn run_engine(
                         crate::audit::append(
                             root,
                             &serde_json::json!({ "tool": "cpt read", "access": "engine", "event": "engine-fallback", "engine": fallback.name, "builtin": true,
-                                "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "why": error.clone() }),
+                                "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "hosts": fallback.hosts, "why": error.clone() }),
                         )?;
                     }
                     run_engine(&fallback, input, out, env, reg, root).map_err(|fallback_error| {
@@ -1403,11 +1432,12 @@ fn run_engine(
     }
     extra.push(program.clone());
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
-    let c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, root, env, reg);
+    let mut c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, root, env, reg);
+    let mut vars = crate::platform::job_env(reg.facts.os, &scratch.0, path.as_deref()).map_err(|e| e.to_string())?;
+    let _door = door(engine, root, &mut c, &mut vars)?;
     let mut inner = vec![program.to_string_lossy().into_owned()];
     inner.extend(argv[1..].iter().cloned());
     let mut cmd = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
-    let vars = crate::platform::job_env(reg.facts.os, &scratch.0, path.as_deref()).map_err(|e| e.to_string())?;
     cmd.env_clear().envs(vars.iter().map(|(k, v)| (k, v))).current_dir(&scratch.0);
     let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(1800))?;
     if !o.status.success() {

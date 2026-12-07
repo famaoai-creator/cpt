@@ -126,6 +126,7 @@ impl Entry {
             exts: manifest.exts,
             platforms: manifest.platforms,
             network: manifest.network,
+            hosts: vec![],
             builtin: false,
             command: vec![],
             needs: vec![],

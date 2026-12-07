@@ -180,6 +180,56 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
             carries,
         ));
     }
+    // Writes that wait on the person (or a rule): deliver or withdraw. One a filter holds
+    // is asked about as the filter's question first.
+    let mut held_shas: Vec<(CompartmentId, String)> = Vec::new();
+    for (e, _) in crate::act::pending(root, state)? {
+        let now = crate::act::filtered_now(state, &e);
+        if crate::filter::person_only_any(&now).is_some() {
+            held_shas.extend(now.iter().filter(|o| o.effective() >= crate::filter::Verdict::Hold).map(|o| (e.compartment.clone(), o.sha256.clone())));
+            continue;
+        }
+        let carries = e.derived_from.iter().any(|x| x.owner != e.compartment);
+        let flags = crate::filter::strongest(&now).1;
+        let args = serde_json::to_string(&e.args).unwrap_or_default();
+        out.push((
+            e.compartment.clone(),
+            "act".into(),
+            format!("act:{}:{}", e.compartment, e.id),
+            format!(
+                "write {} ({}) as {}{}{}:\n{}",
+                e.id,
+                serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+                e.action(),
+                e.matter.as_deref().map(|m| format!(" for matter {m}")).unwrap_or_default(),
+                if flags.is_empty() { String::new() } else { format!(" — a filter flagged: {}", flags.join(", ")) },
+                clip(&args, 600)
+            ),
+            vec!["deliver".into(), "withdraw".into()],
+            carries,
+        ));
+    }
+    for (e, _) in channel::pending(root, state)? {
+        if let Some(_why) = e.held(state) {
+            held_shas.extend(crate::filter::now(state, &e.compartment, &e.filtered).into_iter().filter(|o| o.effective() >= crate::filter::Verdict::Hold).map(|o| (e.compartment.clone(), o.sha256)));
+        }
+    }
+    // What a filter holds: what came in (an agent does not read it yet), and what a write or
+    // a message waits on. Only the person lets it through, at the terminal.
+    for c in crate::intake::companies(root)? {
+        let shas: Vec<String> = held_shas.iter().filter(|(x, _)| x == &c.id).map(|(_, s)| s.clone()).collect();
+        for o in crate::filter::held(state, &c.id, &["intake"], &shas) {
+            let found: Vec<String> = o.findings.iter().filter(|f| f.verdict >= crate::filter::Verdict::Hold).map(|f| format!("{} ({}): {}", f.kind, f.filter, f.note)).collect();
+            out.push((
+                c.id.clone(),
+                "filter".into(),
+                format!("filter:{}:{}", c.id, o.sha256),
+                format!("a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --company {} shows it", o.stage, &o.sha256[..12], found.join("; "), c.id),
+                vec!["pass".into(), "keep".into()],
+                false,
+            ));
+        }
+    }
     for k in crate::knowledge::proposals(state)? {
         out.push((
             k.compartment.clone(),
@@ -251,7 +301,9 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String
             }
             let id = format!("q{}", s.next.max(1));
             s.next = s.next.max(1) + 1;
-            s.questions.push(Question { id, compartment: c, kind: Kind::Decide, decision, subject, title, options, created: now, from: "cpt".into(), state: State::Open, answer: None, posted: Vec::new(), carries, reminded: None, person_only: false });
+            // Letting held content through is the person's, at the terminal.
+            let person_only = decision == "filter";
+            s.questions.push(Question { id, compartment: c, kind: Kind::Decide, decision, subject, title, options, created: now, from: "cpt".into(), state: State::Open, answer: None, posted: Vec::new(), carries, reminded: None, person_only });
         }
         Ok(s.questions.clone())
     })
@@ -428,6 +480,28 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             let posted = channel::deliver(root, state, config, &e, by, now)?;
             crate::autonomy::person_decided(state, &["send"], &subject, "send", by)?;
             Ok(json!({ "envelope": eid, "posted": posted }))
+        }
+        "act" => {
+            let aid = rest.rsplit(':').next().unwrap_or_default();
+            let subject = format!("{}:{aid}", q.compartment);
+            if word == "withdraw" {
+                crate::act::withdraw(root, state, &q.compartment, aid, by, now)?;
+                crate::autonomy::person_decided(state, &["act"], &subject, "withdraw", by)?;
+                return Ok(json!({ "act": aid, "withdrawn": true }));
+            }
+            crate::autonomy::person_decided(state, &["act"], &subject, "deliver", by)?;
+            let answer = crate::act::deliver(root, config, state, &q.compartment, aid, by, now);
+            Ok(json!({ "act": aid, "outcome": crate::act::outcome_of(&answer), "error": answer.as_ref().err() }))
+        }
+        "filter" => {
+            let sha = rest.rsplit(':').next().unwrap_or_default();
+            if word == "keep" {
+                crate::filter::keep(root, state, &q.compartment, sha, by)?;
+                return Ok(json!({ "sha256": sha, "passed": false }));
+            }
+            let reason = if note.is_empty() { "let through from the queue" } else { note };
+            let n = crate::filter::pass(root, state, &q.compartment, sha, by, reason)?;
+            Ok(json!({ "sha256": sha, "passed": n }))
         }
         "promote" => {
             let note = rest.split_once(':').map(|x| x.1).unwrap_or_default();

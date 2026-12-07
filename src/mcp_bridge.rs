@@ -1,19 +1,33 @@
-//! A stdio MCP server that forwards to a remote (HTTP) one: how cpt gives a session a
-//! connector whose URL or headers carry a company's secret (`{secret:<name>}`). The agent
-//! starts `cpt __mcp-bridge <company>` like any stdio server; cpt fills the secrets in its
-//! own memory and sends them only to that URL, so no value is written to a file the agent
-//! reads or put in a program's environment.
+//! A stdio MCP server that stands between the agent and its connector: how cpt gives a
+//! session connectors whose credentials (`{secret:<name>}`) the agent never sees, and the
+//! point where connector calls are decided on the data path itself.
 //!
-//! * Secrets go only to the configured origin: an SSE endpoint on another scheme, host or
-//!   port is refused, redirects are not followed (they would carry the headers along), and
-//!   a secret is not sent over plain `http://` except to this machine.
-//! * Error texts given back to the agent have every secret value taken out.
+//! Every connector of a session runs behind the bridge (`cpt __mcp-bridge <company>`):
+//! * a remote one (`url`) is forwarded over HTTP; cpt fills the secrets of its URL and
+//!   headers in its own memory and sends them only to that origin, so no value is written
+//!   to a file the agent reads or put in a program's environment;
+//! * a command one is started as the bridge's child (`run_stdio`), its `{secret:}` values
+//!   filled in its environment here: the agent talks to the bridge, never to the child.
 //!
-//! Both transports: streamable HTTP (`type = "http"`, the default: one POST per message,
-//! answered with JSON or an event stream; `Mcp-Session-Id` kept) and the older SSE one
-//! (`type = "sse"`: a GET stream that names the endpoint to POST to and carries the replies).
+//! Secrets go only to the configured origin: an SSE endpoint on another scheme, host or
+//! port is refused, redirects are not followed (they would carry the headers along), and a
+//! secret is not sent over plain `http://` except to this machine. Error texts given back
+//! to the agent have every secret value taken out.
+//!
+//! The bridge is the enforcement point the hook cannot be: it sits on the data path, so a
+//! call it refuses never happens, whatever the agent or its hooks do. Before a `tools/call`
+//! reaches the connector it is checked against the gate's Cedar policies (the `connect`
+//! action of cpt's gate schema), with the call's arguments and what the session did before
+//! it (see [`Policy`]); the decision is in the audit log either way.
+//!
+//! Both remote transports: streamable HTTP (`type = "http"`, the default: one POST per
+//! message, answered with JSON or an event stream; `Mcp-Session-Id` kept) and the older SSE
+//! one (`type = "sse"`: a GET stream that names the endpoint to POST to and carries the
+//! replies).
 
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The remote transport.
@@ -127,6 +141,14 @@ impl Out {
         }
     }
 
+    /// A tool result of one text for `msg`'s id.
+    fn answer(&self, msg: &serde_json::Value, text: &str) {
+        if let Some(id) = msg.get("id") {
+            let text = redact(text, &self.1);
+            self.line(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": false } }).to_string());
+        }
+    }
+
     /// A JSON-RPC error for `msg`'s id, so the agent is not left waiting.
     fn fail(&self, msg: &serde_json::Value, why: &str) {
         if let Some(id) = msg.get("id") {
@@ -149,7 +171,7 @@ fn agent(stream: bool) -> ureq::Agent {
 
 /// Run the bridge until stdin closes. `secrets`: the values filled in, taken out of every
 /// error text.
-pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String]) -> Result<(), String> {
+pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String], policy: Arc<Policy>) -> Result<(), String> {
     if !may_carry_secret(url) {
         return Err(format!(
             "the connector's URL is not https (or http to this machine): its secrets are not sent there ({})",
@@ -158,13 +180,13 @@ pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secret
     }
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     let r = match transport {
-        Transport::Http => http(url, headers, out),
-        Transport::Sse => sse(url, headers, out),
+        Transport::Http => http(url, headers, out, policy),
+        Transport::Sse => sse(url, headers, out, policy),
     };
     r.map_err(|e| redact(&e, secrets))
 }
 
-fn http(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), String> {
+fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>) -> Result<(), String> {
     let agent = agent(false);
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     let mut workers = Vec::new();
@@ -173,10 +195,19 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), St
         if line.trim().is_empty() {
             continue;
         }
-        let (agent, session, out, url, headers) = (agent.clone(), session.clone(), out.clone(), url.to_owned(), headers.to_vec());
+        let (agent, session, out, url, headers, policy) = (agent.clone(), session.clone(), out.clone(), url.to_owned(), headers.to_vec(), policy.clone());
         let initialize = line.contains("\"initialize\"");
         let work = move || {
             let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            if msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") {
+                let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+                let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+                match policy.decide(msg.get("id"), &tool, &args) {
+                    Verdict::Pass => {}
+                    Verdict::Refuse(why) => return out.fail(&msg, &why),
+                    Verdict::Answer(text) => return out.answer(&msg, &text),
+                }
+            }
             let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream");
             for (k, v) in &headers {
                 req = req.header(k, v);
@@ -207,17 +238,27 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), St
             if id.is_none() {
                 return;
             }
+            let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
+            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
             if event_stream {
                 let reader = resp.into_body().into_reader();
                 sse_events(reader, |_, data| {
                     out.line(data);
                     // The stream may stay open: stop at the answer to this message.
                     let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+                    if is_call && id.is_some() && v.get("id") == id.as_ref() && (v.get("result").is_some() || v.get("error").is_some()) {
+                        policy.outcome(id.as_ref(), &tool, data.as_bytes());
+                    }
                     !(id.is_some() && v.get("id") == id.as_ref() && (v.get("result").is_some() || v.get("error").is_some()))
                 });
             } else {
                 match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
-                    Ok(b) if !b.trim().is_empty() => out.line(&b),
+                    Ok(b) if !b.trim().is_empty() => {
+                        if is_call {
+                            policy.outcome(id.as_ref(), &tool, b.as_bytes());
+                        }
+                        out.line(&b)
+                    }
                     Ok(_) => {}
                     Err(e) => out.fail(&msg, &format!("the connector's answer: {e}")),
                 }
@@ -247,7 +288,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), St
     Ok(())
 }
 
-fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), String> {
+fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>) -> Result<(), String> {
     let stream_agent = agent(true);
     let agent = agent(false);
     let mut req = stream_agent.get(url).header("Accept", "text/event-stream");
@@ -294,6 +335,21 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), Str
             continue;
         }
         let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        if msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") {
+            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+            let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+            match policy.decide(msg.get("id"), &tool, &args) {
+                Verdict::Pass => {}
+                Verdict::Refuse(why) => {
+                    out.fail(&msg, &why);
+                    continue;
+                }
+                Verdict::Answer(text) => {
+                    out.answer(&msg, &text);
+                    continue;
+                }
+            }
+        }
         let mut req = agent.post(&target).header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(k, v);
@@ -305,4 +361,417 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The bridge's own gate: connector calls decided on the data path, where they
+// pass in plain, with the arguments and what the session did before them.
+// ---------------------------------------------------------------------------
+
+/// What a `tools/call` is checked against: the gate's Cedar policies of the launch (the
+/// `connect` action), with the temporal context counted from the audit log. The bridge
+/// scans the log incrementally (only lines appended since its last check), so the cost of
+/// a call does not grow with the history.
+pub struct Policy {
+    mode: Mode,
+    /// The connection this bridge serves (its name in connections.toml).
+    connection: String,
+    state: std::sync::Mutex<Scan>,
+    /// Writes decided inline whose answers are awaited: (the call's JSON-RPC id, else its
+    /// tool; action id), oldest first.
+    inline: std::sync::Mutex<Vec<(String, String)>>,
+}
+
+/// What the bridge does with a `tools/call`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    /// Forward it to the connector.
+    Pass,
+    /// Answer with an error.
+    Refuse(String),
+    /// Answer with this text as the tool's result (a write deferred for a decision).
+    Answer(String),
+}
+
+enum Mode {
+    Enforce(Box<Enforce>),
+    /// No launch to read (no CPT_RUN/CPT_ROOT): the bridge passes calls through, as
+    /// before. The hook still decides what the compartment rules say.
+    Permissive,
+    /// A launch was named but cannot be enforced: every call is refused with this reason.
+    Broken(String),
+}
+
+struct Enforce {
+    root: PathBuf,
+    run: String,
+    /// The matter the launch works for, if its work was opened by one.
+    matter: Option<String>,
+    compartment: String,
+    llm: String,
+    cedar: Result<crate::cedar::Forbids, String>,
+    /// The patterns of this connection's tools that only read (from the launch's record).
+    reads: Vec<String>,
+    /// When the launch started (unix), for `session_minutes`.
+    started: Option<i64>,
+}
+
+#[derive(Default)]
+struct Scan {
+    /// Bytes of the open segment read so far.
+    offset: u64,
+    session_calls: u64,
+    /// Per (connection, tool): allowed calls of this session, and of today (UTC) of the
+    /// compartment, as far as the open segment reaches back.
+    prior: std::collections::BTreeMap<(String, String), u64>,
+    day: std::collections::BTreeMap<(String, String), u64>,
+    events: std::collections::BTreeSet<String>,
+}
+
+impl Policy {
+    /// The policy of the bridge of `connection`, from its environment: `CPT_RUN` and
+    /// `CPT_ROOT` name the launch whose record holds the gate. Without them the bridge is
+    /// permissive; with them, anything it cannot enforce refuses every call.
+    pub fn load(connection: &str, env: &dyn Fn(&str) -> Option<String>) -> Policy {
+        let (run, root) = match (env("CPT_RUN"), env("CPT_ROOT")) {
+            (Some(r), Some(p)) if !r.is_empty() => (r, PathBuf::from(p)),
+            _ => return Policy { mode: Mode::Permissive, connection: connection.into(), state: Default::default(), inline: Default::default() },
+        };
+        let mode = match Self::enforce(&root, &run, connection) {
+            Ok(e) => Mode::Enforce(Box::new(e)),
+            Err(e) => Mode::Broken(e),
+        };
+        Policy { mode, connection: connection.into(), state: Default::default(), inline: Default::default() }
+    }
+
+    fn enforce(root: &Path, run: &str, connection: &str) -> Result<Enforce, String> {
+        let launch = crate::life::launch(root, run)?.ok_or_else(|| format!("the launch {run} is not in the audit log"))?;
+        let gate: Option<crate::gate::Gate> = match launch.start.get("gate") {
+            None | Some(Value::Null) => None,
+            Some(g) => Some(serde_json::from_value(g.clone()).map_err(|e| format!("the launch's gate cannot be read: {e}"))?),
+        };
+        let cedar = match gate.and_then(|g| g.cedar) {
+            Some(text) => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, &text, "gate.cedar"),
+            None => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, "", "gate.cedar"),
+        };
+        let reads: Vec<String> = [connection, connection.split(':').next().unwrap_or(connection)]
+            .iter()
+            .flat_map(|n| launch.start["reads"][*n].as_array().cloned().unwrap_or_default())
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect();
+        let started = launch.start["time"].as_str().and_then(crate::clock::parse).or(Some(crate::clock::now_unix()));
+        let matter = crate::matter::of_launch(root, &launch.start).map(|(_, m)| m);
+        Ok(Enforce {
+            root: root.to_path_buf(),
+            run: run.into(),
+            matter,
+            compartment: launch.start["compartment"].as_str().unwrap_or_default().into(),
+            llm: launch.start["llm"].as_str().unwrap_or_default().into(),
+            cedar,
+            reads,
+            started,
+        })
+    }
+
+    /// Take in the lines appended to the open segment since the last check. Only bridge
+    /// events of this run count towards the session; the day's count is the compartment's.
+    fn scan(&self, e: &Enforce) -> Result<(), String> {
+        let path = crate::audit::log_path(&e.root);
+        let len = std::fs::metadata(&path).map_err(|err| format!("cannot read the audit log: {err}"))?.len();
+        let mut scan = self.state.lock().map_err(|_| "poisoned")?;
+        if len < scan.offset {
+            scan.offset = 0; // the segment was sealed and started over: read it again
+        }
+        if len == scan.offset {
+            return Ok(());
+        }
+        use std::io::{BufRead, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&path).map_err(|err| format!("cannot open the audit log: {err}"))?;
+        f.seek(SeekFrom::Start(scan.offset)).map_err(|err| err.to_string())?;
+        let mut reader = std::io::BufReader::new(f);
+        let mut line = String::new();
+        let mut pos = scan.offset;
+        let today = crate::clock::date(crate::clock::now_unix());
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|err| err.to_string())?;
+            if n == 0 {
+                break;
+            }
+            if !line.ends_with('\n') {
+                break; // a line still being written: the next scan takes it
+            }
+            pos += n as u64;
+            let trimmed = line.trim_end();
+            // Most lines are not connector calls: match cheaply before parsing.
+            if trimmed.contains("\"access\":\"bridge\"") || trimmed.contains(r#""access":"bridge""#) {
+                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                    if v["access"] == "bridge" && v["allowed"] == true {
+                        let connection = v["connection"].as_str().unwrap_or_default();
+                        let tool = v["ctool"].as_str().unwrap_or_default();
+                        if v["run"].as_str() == Some(e.run.as_str()) {
+                            scan.session_calls += 1;
+                            *scan.prior.entry((connection.into(), tool.into())).or_insert(0) += 1;
+                            scan.events.insert(format!("{connection}:{tool}"));
+                        }
+                        let is_today = v["time"].as_str().and_then(crate::clock::parse).is_some_and(|t| crate::clock::date(t) == today);
+                        if is_today && v["compartment"].as_str() == Some(e.compartment.as_str()) {
+                            *scan.day.entry((connection.into(), tool.into())).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+        scan.offset = pos;
+        Ok(())
+    }
+
+    /// Decide a `tools/call`: `None` allows, `Some(reason)` refuses. Every decision is in
+    /// the audit log; when the log cannot be written the call is refused.
+    pub fn check(&self, tool: &str, args: &Value) -> Option<String> {
+        let Mode::Enforce(e) = &self.mode else {
+            return match &self.mode {
+                Mode::Broken(why) => Some(format!("the connector's gate cannot be enforced, so the call is refused: {why}")),
+                _ => None,
+            };
+        };
+        if let Err(err) = self.scan(e) {
+            return Some(format!("the audit log cannot be scanned, so the call is refused: {err}"));
+        }
+        let (session_calls, prior_same, day_same, events) = {
+            let scan = self.state.lock().map(|s| {
+                (
+                    s.session_calls,
+                    s.prior.get(&(self.connection.clone(), tool.to_owned())).copied().unwrap_or(0),
+                    s.day.get(&(self.connection.clone(), tool.to_owned())).copied().unwrap_or(0),
+                    s.events.iter().cloned().collect::<Vec<_>>(),
+                )
+            });
+            match scan {
+                Ok(x) => x,
+                Err(_) => return Some("the connector's gate state is broken".into()),
+            }
+        };
+        let minutes = e.started.map(|t| (crate::clock::now_unix() - t).div_euclid(60)).unwrap_or(0);
+        let read_only = crate::connect::reads_tool(&e.reads, tool);
+        let ctx = json!({
+            "run": e.run, "llm": e.llm, "connection": self.connection, "tool": tool,
+            "args_json": args.to_string(), "read_only": read_only,
+            "session_minutes": minutes, "session_calls": session_calls,
+            "prior_same": prior_same, "day_same": day_same, "session_events": events,
+        });
+        let refused = match &e.cedar {
+            Err(err) => Some((format!("the gate policy does not parse, so the call is refused: {err}"), Vec::new())),
+            Ok(f) => match f.check(("Cpt::Compartment", &e.compartment), "connect", ("Cpt::Compartment", &e.compartment), ctx) {
+                Ok(None) => None,
+                Ok(Some(x)) => Some((format!("the operator's gate policy refused: {}", x.reason), x.by)),
+                Err(err) => Some((format!("the operator's gate policy could not decide, so the call is refused: {err}"), Vec::new())),
+            },
+        };
+        let event = json!({
+            "tool": "mcp-bridge", "access": "bridge", "connection": self.connection, "ctool": tool,
+            "allowed": refused.is_none(), "run": e.run, "session": e.compartment, "compartment": e.compartment,
+            "input_sha256": crate::audit::sha256_hex(args.to_string().as_bytes()),
+            "reason": refused.as_ref().map(|(r, _)| r.clone()), "policy": refused.as_ref().map(|(_, by)| by.clone()),
+        });
+        match crate::audit::append(&e.root, &event) {
+            Ok(_) => refused.map(|(r, _)| r),
+            Err(err) => Some(refused.map(|(r, _)| r).unwrap_or_else(|| format!("audit log unavailable, so the call is refused: {err}"))),
+        }
+    }
+
+    /// Decide a `tools/call` in full: the operator's gate first; then, for a tool that is
+    /// not among the connection's reads, cpt's decision on writes (see [`crate::act`]):
+    /// inline (forwarded), deferred (answered with where it waits) or refused.
+    pub fn decide(&self, call: Option<&Value>, tool: &str, args: &Value) -> Verdict {
+        if let Some(why) = self.check(tool, args) {
+            return Verdict::Refuse(why);
+        }
+        let Mode::Enforce(e) = &self.mode else { return Verdict::Pass };
+        if crate::connect::reads_tool(&e.reads, tool) {
+            return Verdict::Pass;
+        }
+        match self.write(e, call, tool, args) {
+            Ok(v) => v,
+            Err(err) => Verdict::Refuse(format!("cpt could not decide this write, so it is refused: {err}")),
+        }
+    }
+
+    fn write(&self, e: &Enforce, call: Option<&Value>, tool: &str, args: &Value) -> Result<Verdict, String> {
+        let config = crate::secrets::config_dir_from_env().ok_or("no config folder")?;
+        let state = crate::act::state_dir_from_env().ok_or("no state folder")?;
+        let conns = crate::connect::Connections::load(&config)?;
+        let Some(effect) = conns.effects.get(&self.connection).and_then(|t| crate::act::effect_of(t, tool)) else {
+            return Ok(Verdict::Refuse(format!(
+                "'{tool}' of '{}' is neither among the tools that only read nor among its declared effects, so the call is refused: \
+                 the operator declares what it does in connections.toml (effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})",
+                self.connection
+            )));
+        };
+        let c = crate::label::CompartmentId::new(&e.compartment)?;
+        let origin = crate::origin::of_session(&e.root, &e.run)?;
+        let v = crate::act::request(crate::act::Request {
+            root: &e.root,
+            config: &config,
+            state: &state,
+            compartment: &c,
+            run: Some(&e.run),
+            connection: &self.connection,
+            tool,
+            args,
+            effect,
+            matter: e.matter.as_deref(),
+            derived_from: origin,
+            by: &format!("agent:{}", e.run),
+            now: crate::clock::now_unix(),
+        })?;
+        Ok(match v {
+            crate::act::Verdict::Inline { act, .. } => {
+                if let Ok(mut l) = self.inline.lock() {
+                    l.push((call_key(call, tool), act));
+                }
+                Verdict::Pass
+            }
+            crate::act::Verdict::Deferred { act, why } => Verdict::Answer(format!(
+                "Not done yet: cpt keeps this write as action {}/{act} ({why}). It is made when the person or a rule of the person's policy decides \
+                 (cpt act deliver); do not ask again. Its result will show in the matter or in `cpt act list`.",
+                e.compartment
+            )),
+            crate::act::Verdict::Refused(why) => Verdict::Refuse(format!("cpt refuses this write: {why}")),
+        })
+    }
+
+    /// Record what a call came back with (`call`: its JSON-RPC id, which pairs the answer
+    /// with the write it answers when calls of one tool run side by side). `None` in permissive mode (nothing is enforced,
+    /// so nothing is the bridge's to say).
+    pub fn outcome(&self, call: Option<&Value>, tool: &str, response: &[u8]) {
+        let Mode::Enforce(e) = &self.mode else { return };
+        let key = call_key(call, tool);
+        let act = self.inline.lock().ok().and_then(|mut l| l.iter().position(|(t, _)| *t == key).map(|i| l.remove(i).1));
+        if let Some(act) = act {
+            let answer: Result<Value, String> = serde_json::from_slice(response).map_err(|x| x.to_string());
+            if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), crate::act::state_dir_from_env()) {
+                let _ = crate::act::finish(&e.root, &state, &c, &act, &answer, crate::clock::now_unix());
+            }
+        }
+        let event = json!({
+            "tool": "mcp-bridge", "access": "bridge-outcome", "connection": self.connection, "ctool": tool,
+            "run": e.run, "session": e.compartment, "compartment": e.compartment,
+            "response_sha256": crate::audit::sha256_hex(response), "response_bytes": response.len(),
+        });
+        // An outcome that cannot be recorded is no reason to refuse what already happened.
+        let _ = crate::audit::append(&e.root, &event);
+    }
+
+    /// Whether a `tools/call` of the name is refused, for transports that pass through
+    /// without one (permissive mode). Used to decide if the bridge evaluates at all.
+    pub fn enforces(&self) -> bool {
+        !matches!(self.mode, Mode::Permissive)
+    }
+}
+
+/// Run the bridge for a command connector: spawn `command` with `args` and the (already
+/// filled) environment `env`, relaying stdio both ways. Every `tools/call` from the agent
+/// is checked against `policy` before it reaches the connector; a refused call is answered
+/// with a JSON-RPC error and never reaches the child.
+pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secrets: &[String], policy: std::sync::Arc<Policy>) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(command);
+    cmd.args(args)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit());
+    // The child inherits nothing but its own environment: not the bridge's CPT_* variables.
+    for k in ["PATH", "HOME", "USER", "LANG", "TERM", "SYSTEMROOT", "COMSPEC"] {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start the connector '{command}': {e}"))?;
+    let mut child_in = child.stdin.take().ok_or("no stdin of the connector")?;
+    let child_out = child.stdout.take().ok_or("no stdout of the connector")?;
+
+    let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
+    // The connector's answers: forwarded as they come, outcomes of calls recorded.
+    let pending: Arc<std::sync::Mutex<std::collections::HashMap<Value, String>>> = Arc::default();
+    let reader = {
+        let (out, pending, policy) = (out.clone(), pending.clone(), policy.clone());
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let reader = std::io::BufReader::new(child_out);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if let Some(id) = v.get("id").cloned() {
+                    if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(&id)) {
+                        policy.outcome(Some(&id), &tool, line.as_bytes());
+                    }
+                }
+                out.line(&line);
+            }
+        })
+    };
+
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Value = serde_json::from_str(&line).unwrap_or_default();
+        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+        if is_call {
+            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+            let args = msg["params"].get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
+            match policy.decide(msg.get("id"), &tool, &args) {
+                Verdict::Pass => {}
+                Verdict::Refuse(why) => {
+                    out.fail(&msg, &why);
+                    continue;
+                }
+                Verdict::Answer(text) => {
+                    out.answer(&msg, &text);
+                    continue;
+                }
+            }
+            if let Some(id) = msg.get("id").cloned() {
+                if let Ok(mut p) = pending.lock() {
+                    p.insert(id, tool);
+                }
+            }
+        }
+        if writeln!(child_in, "{line}").and_then(|_| child_in.flush()).is_err() {
+            break; // the connector is gone: what remains is its end
+        }
+    }
+    drop(child_in);
+    // Let answers on their way arrive; a connector that hangs does not keep the bridge
+    // (and the secrets in its memory) alive.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                break;
+            }
+        }
+    }
+    let _ = child.wait();
+    // The child's end closes its stdout: answers already on their way are forwarded
+    // before the bridge ends, not dropped with it.
+    let _ = reader.join();
+    Ok(())
+}
+
+/// What pairs a call with its answer: its JSON-RPC id, else (no id) its tool.
+fn call_key(call: Option<&Value>, tool: &str) -> String {
+    match call {
+        Some(id) if !id.is_null() => format!("id:{id}"),
+        _ => format!("tool:{tool}"),
+    }
 }

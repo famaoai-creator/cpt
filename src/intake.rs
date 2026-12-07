@@ -177,6 +177,8 @@ pub struct Route {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
+    /// The sources whose items open its works. Empty: only a process's matters do.
+    #[serde(default)]
     pub on: Vec<String>,
     pub goal: String,
     #[serde(default)]
@@ -300,17 +302,22 @@ fn pointer(p: &str) -> String {
     }
 }
 
-/// The placeholders a recipe may use: never the item's text.
-const PLACEHOLDERS: [&str; 3] = ["{source}", "{sid}", "{path}"];
+/// The placeholders a recipe may use: never the item's text. For the works a matter opens
+/// also `{matter}` (its id), `{why}` (the note its declaration wrote on the edge) and
+/// `{matter.<name>}` (a value it keeps: short, of identifier characters).
+const PLACEHOLDERS: [&str; 5] = ["{source}", "{sid}", "{path}", "{matter}", "{why}"];
 
 fn template_ok(t: &str) -> Result<(), String> {
     let mut rest = t;
     while let Some(i) = rest.find('{') {
         let tail = &rest[i..];
-        let Some(p) = PLACEHOLDERS.iter().find(|p| tail.starts_with(**p)) else {
-            return Err(format!("{t:?}: the only placeholders are {}", PLACEHOLDERS.join(", ")));
+        let var = tail.strip_prefix("{matter.").and_then(|v| v.find('}').map(|e| &v[..e])).filter(|v| crate::process::name_ok(v));
+        let len = match (PLACEHOLDERS.iter().find(|p| tail.starts_with(**p)), var) {
+            (Some(p), _) => p.len(),
+            (None, Some(v)) => "{matter.}".len() + v.len(),
+            (None, None) => return Err(format!("{t:?}: the only placeholders are {}, {{matter.<name>}}", PLACEHOLDERS.join(", "))),
         };
-        rest = &tail[p.len()..];
+        rest = &tail[len..];
     }
     Ok(())
 }
@@ -492,7 +499,8 @@ pub fn check(l: &Label) -> Result<(), String> {
         if !name_ok(name) {
             return bad("use lowercase letters, digits, '-' and '_' in its name".into());
         }
-        if r.on.is_empty() || r.on.iter().any(|s| !l.intake.contains_key(s)) {
+        // No `on`: the recipe opens works only for a process's matters (state.work).
+        if r.on.iter().any(|s| !l.intake.contains_key(s)) {
             return bad("on names this label's intake sources".into());
         }
         if r.artifact.is_empty() && r.ask.is_empty() {
@@ -1134,6 +1142,11 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &
             )?;
         }
     }
+    // What it is, looked at once it is here (recorded; enforced where an agent would read
+    // it and where a write would rest on it).
+    if let Some(config) = crate::secrets::config_dir_from_env() {
+        let _ = crate::filter::item(ctx.root, &config, ctx.state, &to.id, &to.dir, rel);
+    }
     let mut done = Works::load(ctx.state, &to.id, source)?;
     let s = sid(id);
     let mut works = Vec::new();
@@ -1153,6 +1166,7 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &
             rounds: r.rounds,
             review: r.review.clone(),
             orchestrate: r.orchestrate.clone(),
+            item: Some(rel.to_owned()),
         };
         let w = work::open_from(&place, &fill(&r.goal), criteria, by, Some(&from))?;
         done.add(key, w.clone());
@@ -1161,6 +1175,41 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &
         works.push(w);
     }
     Ok(Landed { path: rel.to_owned(), sha256: hash.to_owned(), works })
+}
+
+/// Open the work of `to`'s recipe `recipe` for the item at `rel` (of `source`), filling
+/// `{path}`, `{source}`, `{sid}` and the pairs of `extra` in its goal and asks. Used by
+/// matters entering a state that opens a work.
+pub(crate) fn open_recipe_work(root: &Path, to: &Company, recipe: &str, source: &str, rel: &str, extra: &[(String, String)], by: &str) -> Result<String, String> {
+    let r = to.label.recipe.get(recipe).ok_or_else(|| format!("{} has no recipe '{recipe}'", to.id))?;
+    let s = Path::new(rel).file_stem().and_then(|s| s.to_str()).map(sid).unwrap_or_default();
+    let fill = |t: &str| {
+        let mut t = t.replace("{source}", source).replace("{sid}", &s).replace("{path}", rel);
+        for (k, v) in extra {
+            t = t.replace(k, v);
+        }
+        t
+    };
+    let mut criteria: Vec<Criterion> = r.artifact.iter().map(|a| Criterion::Artifact(to.dir.join(fill(a)))).collect();
+    criteria.extend(r.ask.iter().map(|q| Criterion::Ask(fill(q))));
+    let place = Place { compartment: to.id.clone(), dir: to.dir.clone(), root: root.to_path_buf() };
+    let from = work::FromRecipe {
+        recipe: format!("{recipe}@{}", r.version),
+        recipe_sha256: Some(crate::process_evidence::recipe_hash(r)?),
+        run: r.run.clone(),
+        rounds: r.rounds,
+        review: r.review.clone(),
+        orchestrate: r.orchestrate.clone(),
+        item: Some(rel.to_owned()),
+    };
+    work::open_from(&place, &fill(&r.goal), criteria, by, Some(&from))
+}
+
+/// [`open_recipe_work`] for tests outside the crate: open recipe `recipe`'s work for item
+/// `rel` of `source`.
+#[doc(hidden)]
+pub fn open_for_test(root: &Path, to: &Company, recipe: &str, source: &str, rel: &str) -> Result<String, String> {
+    open_recipe_work(root, to, recipe, source, rel, &[], "person:test")
 }
 
 /// What one source's poll did.

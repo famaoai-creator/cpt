@@ -31,6 +31,9 @@ pub struct Finding {
     pub holds: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counterexample: Option<String>,
+    /// Why the solver could not decide (inconclusive findings only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,7 +41,16 @@ pub struct Report {
     pub solver: String,
     pub properties: Vec<String>,
     pub checked: usize,
+    /// Disproved: the solver produced a request that breaks the property.
     pub failed: Vec<Finding>,
+    /// Neither proved nor disproved: the solver could not decide (its error is in the
+    /// finding's note). An inconclusive property is not a proved one.
+    pub inconclusive: Vec<Finding>,
+    /// Every check reached a verdict.
+    pub complete: bool,
+    /// What every proof here relies on: the requests cpt itself can build. Holds outside
+    /// of them are not claimed (Greenlight's "verified, assuming" made explicit).
+    pub assuming: Vec<String>,
     pub ok: bool,
     /// The decisions some request can be delegated live for (the others never are: a rule
     /// that never runs live is worth knowing about too).
@@ -163,7 +175,8 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
     }
     let mut names = vec!["packs-only-take-away".to_owned(), "never-errors".to_owned()];
     names.extend(props.iter().map(|(n, _)| n.clone()));
-    let mut failed = Vec::new();
+    let mut failed: Vec<Finding> = Vec::new();
+    let mut inconclusive: Vec<Finding> = Vec::new();
     let mut can_go_live = Vec::new();
     let mut checked = 0;
     let envs: Vec<RequestEnv> = schema.request_envs().collect();
@@ -190,26 +203,33 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
         };
         let (w, wo, l) = (compile(&with_packs)?, compile(&without)?, compile(&live)?);
         checked += 1;
-        if let Some(cex) = compiler.check_implies_with_counterexample_opt(&w, &wo).await.map_err(|e| e.to_string())? {
-            failed.push(Finding { property: "packs-only-take-away".into(), decision: decision.clone(), holds: false, counterexample: Some(cex.request.to_string()) });
+        // A check the solver cannot decide is inconclusive — recorded, never taken as proved —
+        // and does not stop the others.
+        macro_rules! verdict {
+            ($call:expr, $property:expr) => {
+                match $call.await {
+                    Ok(Some(cex)) => failed.push(Finding { property: $property, decision: decision.clone(), holds: false, counterexample: Some(cex.request.to_string()), note: None }),
+                    Ok(None) => {}
+                    Err(e) => inconclusive.push(Finding { property: $property, decision: decision.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
+                }
+            };
         }
+        verdict!(compiler.check_implies_with_counterexample_opt(&w, &wo), "packs-only-take-away".into());
         for (name, ps) in &props {
             let pc = compile(ps)?;
             checked += 1;
-            if let Some(cex) = compiler.check_disjoint_with_counterexample_opt(&l, &pc).await.map_err(|e| e.to_string())? {
-                failed.push(Finding { property: name.clone(), decision: decision.clone(), holds: false, counterexample: Some(cex.request.to_string()) });
-            }
+            verdict!(compiler.check_disjoint_with_counterexample_opt(&l, &pc), name.clone());
         }
-        if !compiler.check_always_denies_opt(&l).await.map_err(|e| e.to_string())? {
-            can_go_live.push(decision.clone());
+        match compiler.check_always_denies_opt(&l).await {
+            Ok(false) => can_go_live.push(decision.clone()),
+            Ok(true) => {}
+            Err(e) => inconclusive.push(Finding { property: "can-go-live".into(), decision: decision.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
         }
         for pol in with_packs.policies().filter(|p| !assumed(p)) {
             let cp = CompiledPolicy::compile(pol, env, &cschema).map_err(|e| format!("{decision}: {e}"))?;
             checked += 1;
-            if let Some(cex) = compiler.check_never_errors_with_counterexample_opt(&cp).await.map_err(|e| e.to_string())? {
-                let name = pol.annotation("id").map(str::to_owned).unwrap_or_else(|| pol.id().to_string());
-                failed.push(Finding { property: format!("never-errors: {name}"), decision: decision.clone(), holds: false, counterexample: Some(cex.request.to_string()) });
-            }
+            let name = pol.annotation("id").map(str::to_owned).unwrap_or_else(|| pol.id().to_string());
+            verdict!(compiler.check_never_errors_with_counterexample_opt(&cp), format!("never-errors: {name}"));
         }
     }
     if let Some(g) = gate {
@@ -221,16 +241,26 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
             for pol in gset.policies() {
                 let cp = CompiledPolicy::compile(pol, &env, &gcs).map_err(|e| format!("gate {point}: {e}"))?;
                 checked += 1;
-                if let Some(cex) = compiler.check_never_errors_with_counterexample_opt(&cp).await.map_err(|e| e.to_string())? {
-                    let name = pol.annotation("id").map(str::to_owned).unwrap_or_else(|| pol.id().to_string());
-                    failed.push(Finding { property: format!("never-errors: gate {name}"), decision: point.clone(), holds: false, counterexample: Some(cex.request.to_string()) });
+                let name = pol.annotation("id").map(str::to_owned).unwrap_or_else(|| pol.id().to_string());
+                let property = format!("never-errors: gate {name}");
+                match compiler.check_never_errors_with_counterexample_opt(&cp).await {
+                    Ok(Some(cex)) => failed.push(Finding { property, decision: point.clone(), holds: false, counterexample: Some(cex.request.to_string()), note: None }),
+                    Ok(None) => {}
+                    Err(e) => inconclusive.push(Finding { property, decision: point.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
                 }
             }
         }
     }
     can_go_live.sort();
     failed.sort_by(|a: &Finding, b: &Finding| (&a.decision, &a.property).cmp(&(&b.decision, &b.property)));
-    Ok(Report { solver: which.into(), properties: names, checked, ok: failed.is_empty(), failed, can_go_live })
+    inconclusive.sort_by(|a: &Finding, b: &Finding| (&a.decision, &a.property).cmp(&(&b.decision, &b.property)));
+    let assuming = vec![
+        "every request is one cpt itself builds: minute within the day, weekday 0-6, non-negative counters, sample permille within 0-1000, mode live or shadow".to_owned(),
+        "holds, breakers and keys answering are run-time state: outside the proof".to_owned(),
+    ];
+    let complete = inconclusive.is_empty();
+    let ok = failed.is_empty() && complete;
+    Ok(Report { solver: which.into(), properties: names, checked, failed, inconclusive, complete, assuming, ok, can_go_live })
 }
 
 #[cfg(test)]

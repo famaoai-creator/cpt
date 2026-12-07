@@ -194,6 +194,32 @@ impl Server {
         Who { claude_session: None, run: self.run.as_deref(), session: self.session.as_ref() }
     }
 
+    /// The launch this session runs in, when it is recorded.
+    fn launch(&self) -> Option<crate::life::Launch> {
+        let (root, run) = (self.root().ok()?, self.run.as_deref()?);
+        crate::life::launch(&root, run).ok().flatten()
+    }
+
+    /// cpt mediates the shell of agents whose own shell cannot be trusted to the
+    /// compartment (Antigravity's can be left, Grok's cannot be told what to close):
+    /// their shell tools are refused, and the shell they get is a command run in cpt's
+    /// own box (see cpt::boxed). Agents with a shell cpt already writes the rules of
+    /// (Claude Code's, Codex's, Devin's) keep it and see no second one.
+    fn mediates_shell(&self) -> bool {
+        let Some(l) = self.launch() else { return false };
+        let llm = l.start["llm"].as_str().unwrap_or_default();
+        let agent = self
+            .config_dir
+            .as_deref()
+            .and_then(|c| crate::connect::Connections::load(c).ok())
+            .and_then(|c| c.kind(llm))
+            .and_then(|k| match k {
+                crate::connect::Kind::Llm { agent, .. } => Some(agent),
+                _ => None,
+            });
+        matches!(agent, Some(crate::connect::Agent::Agy | crate::connect::Agent::Grok))
+    }
+
     /// What the server tells the agent at the start: its tools, and the instructions of
     /// the session's role, if it has some.
     fn instructions(&self) -> String {
@@ -242,6 +268,11 @@ impl Server {
                 Ok(None) => {}
                 Err(e) => text.push_str(&format!("\n\n(The role's instructions could not be read: {e})")),
             }
+        }
+        if self.mediates_shell() {
+            text.push_str(
+                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it.",
+            );
         }
         text
     }
@@ -298,6 +329,15 @@ impl Server {
     /// The tools offered: talk only where the label allows it.
     fn tool_list(&self) -> Value {
         let mut list = tools().as_array().cloned().unwrap_or_default();
+        if self.mediates_shell() {
+            list.push(tool(
+                "shell",
+                "Run a shell command in cpt's box: it reads your compartment and common (nothing else of the tree),                  writes land only in your compartment's work/, and the network is closed but for the hosts your                  compartment allows, through a door that records every passage. timeout_seconds: at most 600,                  default 120. Use it for builds, tests and scripts the file tools cannot do.",
+                json!({ "command": { "type": "string", "description": "the shell command, run with sh -c in the compartment folder" },
+                        "timeout_seconds": { "type": "integer", "description": "at most 600, default 120" } }),
+                &["command"],
+            ));
+        }
         let talks = match (&self.session, self.root()) {
             (Some(s), Ok(root)) => crate::mail::rules(&root, s).is_ok(),
             _ => false,
@@ -869,6 +909,99 @@ impl Server {
         }
     }
 
+    /// `shell`: a command in cpt's box, for agents whose own shell is refused. The same
+    /// rules as the hook holds a native shell to — the role's, the gate's, the tags of what
+    /// it can read — then the box itself: the compartment and common to read, work/ to
+    /// write, the compartment's hosts through the egress proxy, everything recorded.
+    fn shell(&self, a: &Value) -> Result<String, String> {
+        let me = self.session.as_ref().expect("checked").clone();
+        if !self.mediates_shell() {
+            return Err("this agent has its own shell, which cpt writes the rules of; use it".into());
+        }
+        let command = a["command"].as_str().ok_or("missing 'command'")?;
+        if command.len() > 32 * 1024 {
+            return Err("the command is too long".into());
+        }
+        let secs = a["timeout_seconds"].as_u64().unwrap_or(120).min(600);
+        let root = self.root()?;
+        let all = crate::run::compartments(&root)?;
+        let dir = all.iter().find(|(id, _)| id == &me).map(|(_, d)| d.clone()).ok_or_else(|| format!("compartment '{me}' is not in the tree"))?;
+        // The role's rules hold for the box's shell as they do for a native one.
+        if let Some(r) = &self.role {
+            let (_, role) = crate::run::role_in(&root, &me, r)?;
+            if !role.shell() {
+                return Err(format!("the role '{r}' has no shell; use the file tools"));
+            }
+        }
+        // The operator's gate, asked as the hook would ask it of a shell command.
+        if let Some(l) = self.launch() {
+            // A gate that cannot be read refuses: it is never taken for no gate.
+            let gate = match l.start["gate"].as_object() {
+                None => None,
+                Some(_) => Some(serde_json::from_value::<crate::gate::Gate>(l.start["gate"].clone()).map_err(|e| format!("the gate of this launch cannot be read, so the command is refused: {e}"))?),
+            };
+            if let Some(g) = gate {
+                if g.at("tool") {
+                    let request = json!({
+                        "point": "tool", "run": self.run, "compartment": me, "llm": l.start["llm"],
+                        "role": self.role, "ref": l.start["ref"], "tool": "shell", "reach": { "shell": true },
+                        "task_sha256": crate::audit::sha256_hex(command.as_bytes()),
+                    });
+                    if let Some(why) = crate::gate::consult(&root, &g, request) {
+                        return Err(why);
+                    }
+                }
+            }
+        }
+        // A command can read any file of the compartment, and no one sees which: the
+        // session takes the tags of everything tagged there now (as the hook does).
+        let key = self.run.as_deref();
+        if let Some(key) = key {
+            let mut held = crate::origin::of_path(&root, &dir)?;
+            for (_, d) in all.iter().filter(|(id, _)| id.is_common()) {
+                held.extend(crate::origin::of_path(&root, d)?);
+            }
+            held.retain(|src| src.owner != me);
+            let have = crate::origin::of_session(&root, key)?;
+            let new: crate::origin::Origin = held.difference(&have).cloned().collect();
+            if !new.is_empty() {
+                let event = json!({
+                    "tool": "shell", "access": "read", "allowed": true, "path": dir, "shell": true,
+                    "run": self.run, "session": me, "compartment": me,
+                    "derived_from": new, "reason": "a shell command can read every file of the compartment",
+                });
+                crate::audit::append(&root, &event).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
+            }
+        }
+        crate::boxed::ensure_work(&dir)?;
+        let config = self.config_dir.as_deref().ok_or("cpt mcp needs its config dir")?;
+        let run = self.run.as_deref().unwrap_or_default();
+        let prepared = crate::boxed::prepare(&root, &dir, command, config, &self.state_dir, run)
+            .map_err(|e| format!("the box is not there, so the command does not run: {e}"))?;
+        let door = !prepared.hosts.is_empty();
+        // Recorded before it runs (a command that never ends is still in the log), and after.
+        crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
+        let o = prepared.output_within(Some(secs))?;
+        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
+        let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        if text.len() > 100 * 1024 {
+            let mut cut = 100 * 1024;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push_str("
+[... truncated at 100 kB]");
+        }
+        if text.is_empty() {
+            text = "(no output)".into();
+        }
+        let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
+        let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
+        Ok(format!("[exit {exit}; {net}]
+{text}"))
+    }
+
     fn call(&self, name: &str, a: &Value) -> Result<String, String> {
         if self.session.is_none() {
             return Err("cpt mcp needs CPT_SESSION; start Claude Code with cpt run".into());
@@ -881,6 +1014,9 @@ impl Server {
         }
         if name == "chatgpt_tools" || name == "chatgpt_call" {
             return self.chatgpt(name, a);
+        }
+        if name == "shell" {
+            return self.shell(a);
         }
         let s = |k: &str| a[k].as_str().ok_or(format!("missing '{k}'"));
         let strings = |k: &str| -> Vec<String> {
@@ -938,7 +1074,17 @@ impl Server {
                     }
                     _ => return Err("give text or file, one of them".into()),
                 };
-                let e = crate::channel::compose(&root, &self.state_dir, me, s("channel")?, s("to")?, a["thread"].as_str(), &text, origin, &by, crate::clock::now_unix())?;
+                // A matter's work sends only what the matter's state allows (`send:<channel>`).
+                let matter = match &self.run {
+                    Some(r) => crate::life::launch(&root, r)?.and_then(|l| crate::matter::of_launch(&root, &l.start)).map(|(_, m)| m),
+                    None => None,
+                };
+                if let Some(m) = &matter {
+                    let config = crate::secrets::config_dir_from_env().ok_or("no config folder")?;
+                    let action = format!("send:{}", s("channel")?);
+                    crate::act::matter_allows(&root, &config, &self.state_dir, me, m, &action, &serde_json::json!({ "to": s("to")? }))?;
+                }
+                let e = crate::channel::compose_for(&root, &self.state_dir, me, s("channel")?, s("to")?, a["thread"].as_str(), &text, origin, &by, crate::clock::now_unix(), matter.as_deref())?;
                 Ok(format!(
                     "envelope {} written: not sent yet. cpt sends it when the person or a rule decides{}",
                     e.id,

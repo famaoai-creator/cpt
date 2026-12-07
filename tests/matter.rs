@@ -1,0 +1,451 @@
+//! Matters end to end, through the CLI: an item opens a matter and its first work; an
+//! accepted work, a source's fact and a person's edge move it; a failure goes back to
+//! work with the declaration's note; too many visits hold it; an asserted fact may only end
+//! it; a changed declaration and a session are refused.
+use cpt::work::{self, Verdict};
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+const PROCESS: &str = r#"schema = "cpt.process/1"
+name = "fix-issue"
+version = 1
+start = "implement"
+final = ["done", "dropped"]
+open_on = { inbox = "issues" }
+
+[state.implement]
+work = "fix"
+max_visits = 2
+
+[fact."gh.checks"]
+from = "source:gh"
+
+[fact.duplicate]
+from = "any"
+
+[[edge]]
+from = "implement"
+to = "wait_ci"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "wait_ci"
+to = "done"
+cause = { fact = "gh.checks", is = { status = "success" } }
+binds = { pr = "pr" }
+
+[[edge]]
+from = "wait_ci"
+to = "implement"
+cause = { fact = "gh.checks", is = { status = "failure" } }
+note = "CI failed: read the checks of the pull request and fix them"
+
+[[edge]]
+from = "wait_ci"
+to = "dropped"
+cause = { fact = "duplicate" }
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }
+
+[[require]]
+state = "done"
+after = ["wait_ci"]
+"#;
+
+struct T {
+    _t: tempfile::TempDir,
+    base: PathBuf,
+    root: PathBuf,
+    config: PathBuf,
+    state: PathBuf,
+}
+
+impl T {
+    fn new() -> T {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (root, config, state) = (base.join("tree"), base.join("config"), base.join("state"));
+        for d in [root.join("b/inbox/issues"), config.join("processes"), state.clone(), base.join("bin")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+        fs::write(config.join("processes/fix-issue.toml"), PROCESS).unwrap();
+        let script = base.join("bin/gh-facts");
+        fs::write(&script, format!("#!/bin/sh\ncat {}\n", base.join("bin/answer.json").display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let sha = cpt::runtime::sha256_file(&script).unwrap();
+        fs::write(config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"0s\"\n", script.display())).unwrap();
+        let t = T { _t: t, base, root, config, state };
+        t.label(&cpt::audit::sha256_hex(PROCESS.as_bytes()));
+        t
+    }
+
+    fn label(&self, sha: &str) {
+        fs::write(
+            self.root.join("b/.label.toml"),
+            format!(
+                "compartment = \"company-b\"\n\
+                 [intake.issues]\nkind = \"drop\"\n\
+                 [recipe.fix]\ngoal = \"fix {{path}} ({{matter}}) {{why}}\"\nartifact = [\"work/fix/{{sid}}.md\"]\n\
+                 [process.fix-issue]\nfile = \"fix-issue.toml\"\nsha256 = \"{sha}\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn cpt(&self, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(args).current_dir(&self.root).env("HOME", &self.base).env("CPT_CONFIG_DIR", &self.config).env("CPT_STATE_DIR", &self.state).env_remove("CPT_SESSION");
+        if let Some(s) = session {
+            c.env("CPT_SESSION", s);
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let v = serde_json::from_str(&out).unwrap_or(Value::Null);
+        (o.status.success(), v, format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
+    }
+
+    fn tick(&self) -> Value {
+        let (_, v, all) = self.cpt(&["matter", "tick"], None);
+        assert!(v.is_array() || v.is_object(), "{all}");
+        v
+    }
+
+    fn matter(&self, id: &str) -> Value {
+        let (ok, v, all) = self.cpt(&["matter", "show", &format!("company-b/{id}")], None);
+        assert!(ok, "{all}");
+        v
+    }
+
+    fn answer(&self, status: &str) {
+        fs::write(self.base.join("bin/answer.json"), format!("{{\"facts\":[{{\"name\":\"gh.checks\",\"value\":{{\"status\":\"{status}\",\"pr\":\"12\"}}}}]}}")).unwrap();
+    }
+
+    /// Deliver and accept the matter's current work, as a person reviewing it would.
+    fn accept(&self, id: &str) {
+        let m = self.matter(id);
+        let w = m["work"].as_str().expect("a work is open").to_owned();
+        let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: self.root.join("b"), root: self.root.clone() };
+        let wk = work::show(&p, &w).unwrap();
+        let Some(work::Criterion::Artifact(a)) = wk.criteria.first().cloned() else { panic!() };
+        fs::create_dir_all(a.parent().unwrap()).unwrap();
+        fs::write(&a, format!("fix {}", wk.reworks)).unwrap();
+        work::evidence(&p, &w, 0, "", "agent:test").unwrap();
+        work::deliver(&p, &w, "", "agent:test").unwrap();
+        work::verdict(&p, &w, Verdict::Accept, "", "person:test").unwrap();
+    }
+
+    fn issue(&self, n: &str) {
+        fs::write(self.root.join(format!("b/inbox/issues/{n}.json")), format!("{{\"number\":{n}}}")).unwrap();
+    }
+}
+
+fn goal(t: &T, id: &str) -> String {
+    let w = t.matter(id)["work"].as_str().unwrap().to_owned();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    work::show(&p, &w).unwrap().goal
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_issue_goes_to_done_through_work_and_a_source_and_back_when_ci_fails() {
+    let t = T::new();
+    let (ok, v, all) = t.cpt(&["process", "check", t.config.join("processes/fix-issue.toml").to_str().unwrap(), "--company", "company-b"], None);
+    assert!(ok && v["ok"] == true, "{all}");
+    t.issue("1");
+    t.tick();
+    let m = t.matter("m1");
+    assert_eq!((m["state"].as_str(), m["status"].as_str()), (Some("implement"), Some("active")));
+    assert!(goal(&t, "m1").starts_with("fix inbox/issues/1.json (m1)"), "{}", goal(&t, "m1"));
+    // Nothing moves while the work is open.
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "implement");
+    t.accept("m1");
+    t.answer("failure");
+    t.tick(); // implement -> wait_ci
+    assert_eq!(t.matter("m1")["state"], "wait_ci");
+    t.tick(); // the source says failure: back to work, with the declaration's note
+    let m = t.matter("m1");
+    assert_eq!((m["state"].as_str(), m["visits"]["implement"].as_u64()), (Some("implement"), Some(2)));
+    assert!(goal(&t, "m1").contains("CI failed: read the checks"), "{}", goal(&t, "m1"));
+    let fact = &m["facts"][0];
+    assert_eq!((fact["level"].as_str(), fact["by"].as_str()), (Some("computed"), Some("source:gh")));
+    // The old failure is used: it does not move the matter again on the next entry.
+    t.accept("m1");
+    t.answer("success");
+    t.tick(); // -> wait_ci
+    t.tick(); // success -> done, keeping the PR number
+    let m = t.matter("m1");
+    assert_eq!((m["state"].as_str(), m["status"].as_str(), m["vars"]["pr"].as_str()), (Some("done"), Some("done"), Some("12")));
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["access"] == "matter" && l["event"] == "move" && l["to"] == "done" && l["by"] == "cpt"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_matter_that_loops_too_often_is_held_for_a_person() {
+    let t = T::new();
+    t.issue("2");
+    t.tick();
+    t.answer("failure");
+    t.accept("m1");
+    t.tick();
+    t.tick(); // failure: implement, visit 2
+    t.accept("m1");
+    t.tick(); // wait_ci
+    t.tick(); // failure again: a third visit would pass max_visits
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    let m = &list["items"][0];
+    assert_eq!((m["state"].as_str(), m["held"].as_str()), (Some("wait_ci"), Some("matter:company-b/m1")), "{list}");
+}
+
+#[test]
+fn an_asserted_fact_only_ends_a_matter_and_the_pin_and_sessions_hold() {
+    let t = T::new();
+    t.issue("3");
+    t.tick();
+    // A program may record an asserted fact, but only one the declaration says anyone may.
+    let (ok, _, all) = t.cpt(&["fact", "record", "company-b/m1", "--name", "gh.checks", "--value", "{\"status\":\"success\"}"], None);
+    assert!(!ok && all.contains("source 'gh' only"), "{all}");
+    t.accept("m1");
+    t.tick();
+    let (ok, v, all) = t.cpt(&["fact", "record", "company-b/m1", "--name", "duplicate", "--value", "{\"of\":\"#1\"}"], None);
+    assert!(ok, "{all}");
+    assert_eq!(v["fact"], "f1");
+    let m = t.matter("m1");
+    assert_eq!((m["state"].as_str(), m["facts"][0]["level"].as_str()), (Some("dropped"), Some("asserted")));
+    // A person's edge is a person's: a program is told so.
+    t.issue("4");
+    t.tick();
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "dropped"], None);
+    assert!(!ok && all.contains("person"), "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m2", "--reason", "not ours"], None);
+    assert!(ok, "{all}");
+    assert_eq!(t.matter("m2")["status"], "abandoned");
+    // Sessions never touch matters.
+    let (ok, _, all) = t.cpt(&["matter", "tick"], Some("company-b"));
+    assert!(!ok && all.contains("not for a session"), "{all}");
+    // A declaration changed since the label pinned it is not followed.
+    fs::write(t.config.join("processes/fix-issue.toml"), PROCESS.replace("max_visits = 2", "max_visits = 9")).unwrap();
+    t.issue("5");
+    let v = t.tick();
+    assert!(v["items"][0]["error"].as_str().unwrap().contains("changed since the label pinned it"), "{v}");
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "no matter opened for issue 5: {list}");
+}
+
+/// A source with hosts reaches them through cpt's door only: its facts are `observed`, and
+/// its passage is in the log under the source's run.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_source_with_hosts_observes_through_the_door() {
+    use std::io::{Read, Write};
+    let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = up.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in up.incoming().flatten() {
+            let mut c = c;
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let body = r#"{"facts":[{"name":"gh.checks","value":{"status":"success","pr":"7"}}]}"#;
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    let t = T::new();
+    let script = t.base.join("bin/gh-facts");
+    fs::write(&script, format!("#!/bin/sh\nexec /usr/bin/curl -fsS --max-time 10 http://127.0.0.1:{port}/checks\n")).unwrap();
+    let sha = cpt::runtime::sha256_file(&script).unwrap();
+    fs::write(t.config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nhosts = [\"127.0.0.1\"]\nevery = \"0s\"\n", script.display())).unwrap();
+    t.issue("6");
+    t.tick();
+    t.accept("m1");
+    t.tick(); // -> wait_ci
+    t.tick(); // the source observes success through the door -> done
+    let m = t.matter("m1");
+    assert_eq!((m["state"].as_str(), m["facts"][0]["level"].as_str(), m["vars"]["pr"].as_str()), (Some("done"), Some("observed"), Some("7")), "{m}");
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["access"] == "egress" && l["allowed"] == true && l["run"].as_str().is_some_and(|r| r.starts_with("source:gh:m1:"))));
+    // A changed program is not run: nothing is observed, and the tick says why.
+    fs::write(&script, "#!/bin/sh\necho '{\"facts\":[]}'\n").unwrap();
+    t.issue("7");
+    t.tick();
+    t.accept("m2");
+    t.tick();
+    let v = t.tick();
+    assert!(v.to_string().contains("not the pinned program"), "{v}");
+}
+
+const APPROVAL: &str = r#"schema = "cpt.process/1"
+name = "approval"
+version = 1
+start = "wait"
+final = ["go", "dropped"]
+open_on = { inbox = "issues" }
+
+[state.wait]
+
+[[edge]]
+from = "wait"
+to = "go"
+cause = { decision = "req/I-0001" }
+
+[[edge]]
+from = "wait"
+to = "dropped"
+cause = { person = true }
+"#;
+
+#[test]
+fn a_ledger_decision_that_stands_moves_a_matter_and_a_withdrawn_one_does_not() {
+    use cpt::ledger::{self, Actor, Decide, Policy};
+    let t = T::new();
+    fs::write(t.config.join("processes/approval.toml"), APPROVAL).unwrap();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\n[intake.issues]\nkind = \"drop\"\n[process.approval]\nfile = \"approval.toml\"\nsha256 = \"{}\"\n",
+            cpt::audit::sha256_hex(APPROVAL.as_bytes())
+        ),
+    )
+    .unwrap();
+    fs::write(t.root.join("b/inbox/issues/a.md"), "approve?").unwrap();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    ledger::raise(&p, "req", "go ahead?", None, None, "person:t", Default::default()).unwrap();
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    let decide = |at: &str, sup: Option<&str>| Decide {
+        value: serde_json::json!("yes"),
+        options: None,
+        decided_by: Actor::parse("customer:acme/a", None).unwrap(),
+        decided_at: at.into(),
+        via: None,
+        evidence: vec![],
+        supersedes: sup.map(str::to_owned),
+        change: sup.map(|_| "overturn".to_owned()),
+        reason: sup.map(|_| "changed their mind".to_owned()),
+    };
+    let (e, _) = ledger::decide(&p, &Policy::default(), "req", "I-0001", decide("2026-12-01", None), "person:t").unwrap();
+    // Withdrawn before the tick: it does not stand, so the matter waits.
+    ledger::reopen_or_withdraw(&p, "req", "I-0001", "withdrawn", "2026-12-02", "no longer asked", "person:t").unwrap_or_else(|x| panic!("{x} ({e})"));
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // A second matter opens now: decisions before it entered its state are not its causes.
+    fs::write(t.root.join("b/inbox/issues/b.md"), "approve again?").unwrap();
+    t.tick();
+    ledger::reopen_or_withdraw(&p, "req", "I-0001", "reopened", "2026-12-03", "asked again", "person:t").unwrap();
+    ledger::decide(&p, &Policy::default(), "req", "I-0001", decide("2026-12-04", Some(&e)), "person:t").unwrap();
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "go");
+    assert_eq!(t.matter("m2")["state"], "go");
+    // m3 entered after that decision: it waits for a new one.
+    fs::write(t.root.join("b/inbox/issues/c.md"), "and again?").unwrap();
+    t.tick();
+    assert_eq!(t.matter("m3")["state"], "wait");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_differs_once() {
+    let t = T::new();
+    t.issue("3");
+    t.tick();
+    t.accept("m1");
+    t.answer("failure");
+    t.tick(); // implement -> wait_ci
+    t.tick(); // failure: back to implement
+    // The same declaration replays the same.
+    let live = t.config.join("processes/fix-issue.toml");
+    let (ok, v, all) = t.cpt(&["process", "replay", live.to_str().unwrap(), "--company", "company-b"], None);
+    assert!(ok && v["same"] == true, "{all} {}", t.matter("m1"));
+    // A candidate that drops a matter on failure instead.
+    let cand = PROCESS.replace("version = 1", "version = 2").replace(
+        "to = \"implement\"\ncause = { fact = \"gh.checks\", is = { status = \"failure\" } }",
+        "to = \"dropped\"\ncause = { fact = \"gh.checks\", is = { status = \"failure\" } }",
+    );
+    assert_ne!(cand, PROCESS);
+    let file = t.config.join("processes/fix-issue-v2.toml");
+    fs::write(&file, &cand).unwrap();
+    let (ok, v, all) = t.cpt(&["process", "replay", file.to_str().unwrap(), "--company", "company-b"], None);
+    assert!(!ok && v["same"] == false, "{all}");
+    let m = &v["matters"][0];
+    assert_eq!((m["diverges_at"].as_u64(), m["steps"][1]["candidate"].as_str()), (Some(2), Some("dropped")), "{m}");
+    // Pinned as the shadow: each tick replays it; a divergence is audited once.
+    let sha = cpt::audit::sha256_hex(cand.as_bytes());
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!("{}shadow = {{ file = \"fix-issue-v2.toml\", sha256 = \"{sha}\" }}\n", label.trim_end().to_owned() + "\n"),
+    )
+    .unwrap();
+    let v = t.tick();
+    let s = &v["items"][0]["shadow"];
+    assert_eq!((s["agree"].as_u64(), s["new_divergences"].as_array().map(Vec::len)), (Some(0), Some(1)), "{v}");
+    let v = t.tick();
+    assert_eq!(v["items"][0]["shadow"]["new_divergences"].as_array().map(Vec::len), Some(0), "{v}");
+    let audited = cpt::audit::read(&t.root, None, None).unwrap().into_iter().filter(|l| l["access"] == "process-shadow").count();
+    assert_eq!(audited, 1);
+    // The live declaration still runs the matter: it is back at work, not dropped.
+    assert_eq!(t.matter("m1")["state"], "implement");
+}
+
+const PUSHED: &str = r#"schema = "cpt.process/1"
+name = "wait-ci"
+version = 1
+start = "wait"
+final = ["done"]
+open_on = { inbox = "issues" }
+
+[state.wait]
+
+[fact."ci.status"]
+from = "source:ci"
+
+[[edge]]
+from = "wait"
+to = "done"
+cause = { fact = "ci.status", is = { status = "success" } }
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_received() {
+    let t = T::new();
+    fs::write(t.config.join("processes/wait-ci.toml"), PUSHED).unwrap();
+    let script = t.base.join("bin/ci-events");
+    fs::write(
+        &script,
+        "#!/bin/sh\nf=$(/usr/bin/grep -o '\"/[^\"]*/inbox/ci/[^\"]*\"' \"$1\" | /usr/bin/tail -1 | /usr/bin/tr -d '\"')\n\
+         if [ -n \"$f\" ]; then /bin/cat \"$f\"; else echo '{\"facts\":[]}'; fi\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let sha = cpt::runtime::sha256_file(&script).unwrap();
+    fs::write(t.config.join("sources.toml"), format!("[source.ci]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"1h\"\nevents = \"ci\"\n", script.display())).unwrap();
+    fs::create_dir_all(t.root.join("b/inbox/ci")).unwrap();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\n[intake.issues]\nkind = \"drop\"\n[intake.ci]\nkind = \"drop\"\n[process.wait-ci]\nfile = \"wait-ci.toml\"\nsha256 = \"{}\"\n",
+            cpt::audit::sha256_hex(PUSHED.as_bytes())
+        ),
+    )
+    .unwrap();
+    t.issue("5");
+    t.tick();
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // An event arrives: asked at once, though `every` is an hour.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(t.root.join("b/inbox/ci/run-1.json"), "{\"facts\":[{\"name\":\"ci.status\",\"value\":{\"status\":\"success\"}}]}").unwrap();
+    t.tick();
+    let m = t.matter("m1");
+    assert_eq!(m["state"], "done", "{m}");
+    assert_eq!(m["facts"][0]["level"], "received");
+}

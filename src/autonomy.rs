@@ -52,12 +52,12 @@ pub const CEDAR_FILE: &str = "autonomy.cedar";
 pub const CONTROLS_DIR: &str = "controls";
 
 /// The decisions a rule may delegate.
-pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "answer", "agenda", "knowledge", "label"];
+pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer", "agenda", "knowledge", "label"];
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the company's files.
-pub const KEYED: &[&str] = &["share", "release", "send", "answer", "knowledge"];
+pub const KEYED: &[&str] = &["share", "release", "send", "act", "answer", "knowledge"];
 /// What a policy never delegates: the person answers for these.
 pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin"];
 
@@ -106,9 +106,41 @@ pub struct Rule {
     /// close: may delete the data too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_data: bool,
-    /// tools: only these tool ids (empty: any whose install is pinned by hash).
+    /// tools: only these tool ids (empty: any whose install is pinned by hash). act: only
+    /// these tools of the connector (names or patterns with `*`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
+    /// act: may decide writes the operator marked irreversible too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub irreversible: bool,
+    /// The record each key must have against the person's later decisions before the rule
+    /// goes live (see `crate::judgment`); until then it runs in the shadow, its keys asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_record: Option<KeyRecord>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyRecord {
+    /// Judgments the person settled later, at least.
+    pub settled: u32,
+    /// Of those, the share that agreed, at least (0..1).
+    pub agreement: f64,
+    /// False OKs (said yes; the person said no), at most.
+    #[serde(default)]
+    pub false_ok: u32,
+}
+
+impl KeyRecord {
+    /// Why `keys` do not have this record yet in this company for this decision (as kept
+    /// in `state`), if they do not.
+    pub fn short(&self, state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<String> {
+        crate::judgment::records(state, keys, compartment, decision).into_iter().find_map(|(k, s)| {
+            (s.settled < self.settled || s.agreement() < self.agreement || s.false_ok > self.false_ok).then(|| {
+                format!("key {k} has {} settled, {:.0}% agreed, {} false OK here; the rule asks {}, {:.0}%, at most {}", s.settled, s.agreement() * 100.0, s.false_ok, self.settled, self.agreement * 100.0, self.false_ok)
+            })
+        })
+    }
 }
 
 fn any() -> String {
@@ -472,11 +504,13 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
-            ("to", !r.to.is_empty(), &["share", "send"][..]),
+            ("to", !r.to.is_empty(), &["share", "send", "act"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
-            ("tools", !r.tools.is_empty(), &["tools"][..]),
+            ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
+            ("irreversible", r.irreversible, &["act"][..]),
+            ("key_record", r.key_record.is_some(), KEYED),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
@@ -536,6 +570,13 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 keep_days: num("keep_days")?.map(|d| d as u32),
                 delete_data: false,
                 tools: Vec::new(),
+                key_record: None,
+                // act: `@irreversible("true")` lets the rule decide irreversible writes too.
+                irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
+                    None | Some("false") => false,
+                    Some("true") => true,
+                    Some(x) => return Err(format!("{origin}: rule {}: @irreversible is \"true\" or \"false\", not {x:?}", spec.name)),
+                },
             };
             if !(0.0..=1.0).contains(&rule.sample) {
                 return Err(format!("{origin}: rule {}: @sample is between 0 and 1", spec.name));
@@ -727,7 +768,7 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
     let ok = match scope.split_once(':') {
         None => scope == "all",
         Some(("company", c)) => crate::label::CompartmentId::new(c).is_ok(),
-        Some(("recipe" | "source", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
+        Some(("recipe" | "source" | "process" | "matter", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
         Some(("decision", d)) => DELEGABLE.contains(&d) || PLANNED.contains(&d),
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
         _ => false,
@@ -735,7 +776,7 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, company:<c>, recipe:<c>/<recipe>, source:<c>/<source>, decision:<d> or rule:<id>"))
+        Err(format!("scope {scope:?}: all, company:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d> or rule:<id>"))
     }
 }
 
@@ -827,6 +868,12 @@ pub struct Ask<'a> {
     pub tool: Option<&'a str>,
     /// Who asks: "program" (outside sessions), or None for cpt itself ("cpt").
     pub actor: Option<&'a str>,
+    /// act: reversible or irreversible, as the operator declared the tool.
+    pub effect: Option<&'a str>,
+    /// act: the matter the write is asked in: its process, state and the states it visited.
+    pub matter: Option<(&'a str, &'a str, Vec<String>)>,
+    /// act, send: what cpt's filters found that still counts (`injection`, `secret`, ...).
+    pub flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -892,7 +939,8 @@ fn matches(r: &Rule, a: &Ask) -> bool {
         && (r.from.is_empty() || a.owners.iter().all(|o| r.from.contains(o)))
         && (!a.delete_data || r.delete_data)
         && r.keep_days.is_none_or(|k| a.age_days.is_some_and(|d| d >= k))
-        && (r.tools.is_empty() || a.tool.is_some_and(|t| r.tools.iter().any(|x| x == t)))
+        && (r.tools.is_empty() || a.tool.is_some_and(|t| r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))))
+        && (a.effect != Some("irreversible") || r.irreversible)
 }
 
 /// The scopes a decision falls under, for holds.
@@ -935,6 +983,8 @@ pub struct Ready {
     pub mode: Mode,
     pub why: String,
     pub keys: Vec<String>,
+    /// The rule wants its keys' record: in the shadow they are asked too, to build it.
+    pub record_keys: bool,
     sample: f64,
     daily: Option<u32>,
     scopes: Vec<String>,
@@ -955,7 +1005,7 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
     let live_today_of = |id: &str| l.iter().filter(|d| d.rule == id && d.mode == Mode::Live && d.day == today).count() as u32;
     let actor = a.actor.unwrap_or("cpt");
     let resource = if a.compartment.is_empty() { "*" } else { a.compartment };
-    let ctx_of = |e: &Effective| decision_context(a, e, minute, local, live_today_of(&e.id), agreed_in_a_row(&l, &e.id));
+    let ctx_of = |e: &Effective| decision_context(a, e, minute, local, live_today_of(&e.id), agreed_in_a_row(&l, &e.id), crate::judgment::weakest(state, &e.rule.keys, a.compartment, a.decision));
     let takes = |e: &Effective| match &e.bound {
         None => matches(&e.rule, a),
         Some(b) => e.covers(a.decision) && b.allows(actor, a.decision, resource, ctx_of(e)),
@@ -995,6 +1045,11 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         }
     }
     if mode == Mode::Live {
+        if let Some(why_short) = e.rule.key_record.and_then(|r| r.short(state, &e.rule.keys, a.compartment, a.decision)) {
+            (mode, why) = (Mode::Shadow, format!("its keys have no record yet: {why_short}"));
+        }
+    }
+    if mode == Mode::Live {
         if let Some(s) = &e.shadowed_by {
             (mode, why) = (Mode::Shadow, s.clone());
         } else if let Some(min) = e.shadow_agreed_min {
@@ -1004,11 +1059,11 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
             }
         }
     }
-    Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), sample: e.rule.sample, daily: e.rule.daily, scopes }))
+    Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), record_keys: e.rule.key_record.is_some(), sample: e.rule.sample, daily: e.rule.daily, scopes }))
 }
 
 /// The context of a decision for Cedar (see `schemas/cpt-decisions.cedarschema`).
-fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today: u32, agreed: u32) -> Value {
+fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today: u32, agreed: u32, keys: Option<crate::judgment::Stat>) -> Value {
     let mut ctx = json!({
         "decision": a.decision, "subject": a.subject, "what": a.what, "rule": e.id,
         "mode": if e.rule.mode == Mode::Live { "live" } else { "shadow" },
@@ -1024,6 +1079,18 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
     }
     if let Some(d) = a.age_days {
         ctx["age_days"] = json!(d);
+    }
+    if let Some(e) = a.effect {
+        ctx["effect"] = json!(e);
+    }
+    if !a.flags.is_empty() {
+        ctx["flags"] = json!(a.flags);
+    }
+    if let Some(k) = keys {
+        ctx["keys_weakest"] = json!({ "settled": k.settled as i64, "agreement_permille": (k.agreement() * 1000.0).round() as i64, "false_ok": k.false_ok as i64 });
+    }
+    if let Some((process, state, visited)) = &a.matter {
+        ctx["matter"] = json!({ "process": process, "state": state, "visited": visited });
     }
     ctx
 }

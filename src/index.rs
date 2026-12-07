@@ -129,6 +129,8 @@ CREATE INDEX IF NOT EXISTS works_by_scope ON works(compartment, seq);
 CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, kase TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ledger_by_scope ON ledger(compartment, kase, seq);
 CREATE TABLE IF NOT EXISTS agenda (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, line TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS matter (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS matter_by_scope ON matter(compartment, seq);
 CREATE INDEX IF NOT EXISTS agenda_by_scope ON agenda(compartment, seq);
 CREATE TABLE IF NOT EXISTS recipe_adoptions (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, recipe TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS recipe_adoptions_by_scope ON recipe_adoptions(compartment, recipe, seq);
@@ -147,6 +149,7 @@ const TABLES: &[&str] = &[
     "recipe_adoptions",
     "ledger",
     "agenda",
+    "matter",
 ];
 
 fn open(p: &Path) -> Result<Connection, String> {
@@ -341,6 +344,13 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
     if allowed && access == crate::agenda::ACCESS {
         c.execute(
             "INSERT OR REPLACE INTO agenda (seq, compartment, line) VALUES (?1, ?2, ?3)",
+            params![l["seq"].as_u64().unwrap_or(0) as i64, l["compartment"].as_str().unwrap_or_default(), l.to_string()],
+        )
+        .map_err(sql)?;
+    }
+    if allowed && access == crate::matter::ACCESS {
+        c.execute(
+            "INSERT OR REPLACE INTO matter (seq, compartment, line) VALUES (?1, ?2, ?3)",
             params![l["seq"].as_u64().unwrap_or(0) as i64, l["compartment"].as_str().unwrap_or_default(), l.to_string()],
         )
         .map_err(sql)?;
@@ -784,6 +794,15 @@ impl Index {
                 .prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq")
                 .map_err(sql)?;
             let rows = s.query_map(params![compartment, case], |r| r.get::<_, String>(0)).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    /// The matter lines of `compartment`, in order.
+    pub fn matters(&self, compartment: &str) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut s = c.prepare_cached("SELECT line FROM matter WHERE compartment = ?1 ORDER BY seq").map_err(sql)?;
+            let rows = s.query_map([compartment], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
         })
     }

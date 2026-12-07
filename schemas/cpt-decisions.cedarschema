@@ -27,11 +27,29 @@ namespace Cpt {
     advice?: String,           // the reviewer's word: ok, concerns, none
     to?: String,               // share: the company it goes to; send: the channel
     age_days?: Long,           // prune: how old the newest line removed is
-    tool?: String,             // tools: the tool id
+    tool?: String,             // tools: the tool id; act: the connector's tool
+    effect?: String,           // act: reversible or irreversible, as the operator declared it
+    matter?: Matter,           // act: the matter the write is asked in
+    flags?: Set<String>,       // act, send: what cpt's filters found (injection, secret, card, ...)
+    keys_weakest?: KeyRecord,  // the weakest record among the rule's keys (cpt judgment stats)
+  };
+
+  // A key's record against the person's later decisions.
+  type KeyRecord = {
+    settled: Long,
+    agreement_permille: Long,
+    false_ok: Long,
+  };
+
+  // A matter (案件): its process, the state it is in, the states it has visited.
+  type Matter = {
+    process: String,
+    state: String,
+    visited: Set<String>,
   };
 
   action "accept", "rework", "dispatch", "share", "release", "dispose", "prune",
-         "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "answer",
+         "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer",
          "agenda", "knowledge", "label"
     appliesTo { principal: [Actor], resource: [Compartment], context: Decision };
 }

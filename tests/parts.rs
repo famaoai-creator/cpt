@@ -82,7 +82,7 @@ fn connections_are_defined_once_and_checked() {
     assert!(matches!(c.kind("b-api"), Some(connect::Kind::Llm { .. })));
     assert!(matches!(c.kind("gmail"), Some(connect::Kind::Connector(_))));
     assert_eq!(c.engines().len(), 1);
-    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Claude, wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default() }));
+    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Claude, wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default(), contract: Default::default() }));
     assert_eq!(c.kind("web"), Some(connect::Kind::Web));
     assert_eq!(c.kind("*.example.co.jp"), Some(connect::Kind::Host));
     assert_eq!(c.kind("nobody"), None);
@@ -149,8 +149,15 @@ fn run_passes_route_network_run_id_and_the_mcp_server() {
     let mut names: Vec<&String> = servers.keys().collect();
     names.sort();
     assert_eq!(names, ["cpt", "gmail"]);
+    // The connector sits behind cpt's bridge: the agent starts the bridge, the bridge
+    // starts the connector, and the env (with {secrets} filled as paths) travels inside
+    // the bridge's own configuration, not the agent's.
     let cred = format!("{}/secrets/company-b/g.json", dir.path().display());
-    assert_eq!(p.mcp["mcpServers"]["gmail"]["env"]["CRED"], cred.as_str());
+    let gmail = &p.mcp["mcpServers"]["gmail"];
+    assert_eq!(gmail["args"], json!(["__mcp-bridge", "company-b"]));
+    assert_eq!(gmail["env"]["CPT_MCP_COMMAND"], "gm");
+    let inner: serde_json::Value = serde_json::from_str(gmail["env"]["CPT_MCP_ENV"].as_str().unwrap()).unwrap();
+    assert_eq!(inner["CRED"], cred.as_str());
     assert!(deny.contains("\"WebFetch\"") && deny.contains("\"WebSearch\""), "B does not allow web: {deny}");
     assert_eq!(p.settings["hooks"]["PreToolUse"][0]["matcher"], "*", "the hook sees every tool");
 
@@ -175,6 +182,7 @@ fn fake(name: &str, builtin: bool) -> Engine {
         driver_sha256: None,
         options: Default::default(),
         network: false,
+        hosts: Vec::new(),
         builtin,
         generation_registration: None,
     }

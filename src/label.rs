@@ -79,6 +79,10 @@ pub struct Label {
     /// How long its things are kept (see [`crate::keep`]).
     #[serde(default)]
     pub keep: Option<crate::keep::Keep>,
+    /// The process declarations its matters follow (see [`crate::matter`]): each names a
+    /// file of the operator's `processes/` folder, pinned by its sha256.
+    #[serde(default)]
+    pub process: std::collections::BTreeMap<String, crate::process::Use>,
 }
 
 /// The variable that names the role a session was started as.
@@ -245,6 +249,9 @@ impl Label {
         crate::intake::check(&l)?;
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
+        for (name, u) in &l.process {
+            u.check(name)?;
+        }
         Ok(l)
     }
 
