@@ -574,6 +574,8 @@ fn pptx_filter_remove_names_the_slides_that_go() {
     assert!(!base.join("c.pptx").exists());
 }
 
+// The engine (macOS `say`) is found before the write is checked: elsewhere there is none.
+#[cfg(target_os = "macos")]
 #[test]
 fn speak_writes_only_into_the_own_compartment() {
     let t = Tree::new();
