@@ -206,15 +206,16 @@ fn a_tool_runs_in_a_box_that_shows_it_only_its_job() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let home = std::env::var("HOME").unwrap();
-    // whisper-cli, as a tool that tries everything it should not.
+    // whisper-cli, as a tool that tries everything it should not. A closed folder may show
+    // as empty (Linux) or not at all (macOS): either way nothing in it is seen.
     let reg = m.registry();
     script(
         &reg.env_dir(reg.get("whisper_cpp").unwrap()).join("bin/whisper-cli"),
         &format!(
             "cat {a}/secret.md >/dev/null 2>&1 && echo LEAK-other-compartment\n\
              echo x > {b}/planted 2>/dev/null && echo LEAK-write\n\
-             ls {home} >/dev/null 2>&1 && echo LEAK-home\n\
-             ls {state} >/dev/null 2>&1 && echo LEAK-state\n\
+             [ -n \"$(ls -A {home} 2>/dev/null)\" ] && echo LEAK-home\n\
+             [ -n \"$(ls -A {state} 2>/dev/null)\" ] && echo LEAK-state\n\
              /usr/bin/nc -z -w 2 127.0.0.1 {port} >/dev/null 2>&1 && echo LEAK-network\n\
              [ -n \"$CARGO_MANIFEST_DIR\" ] && echo LEAK-environment\n\
              [ -e \"$HOME/.left-by-last-job\" ] && echo LEAK-cache\n\
