@@ -48,8 +48,8 @@ fn a_work_whose_item_a_filter_holds_goes_to_no_agent_until_the_person_lets_it_th
     let c = cpt::CompartmentId::new("company-b").unwrap();
     let text = fs::read_to_string(root.join("b/.label.toml")).unwrap();
     cpt::label::Label::parse(&text).unwrap();
-    let company = cpt::intake::companies(&root).unwrap().into_iter().find(|x| x.id == c).unwrap();
-    let w = cpt::intake::open_for_test(&root, &company, "reply", "mail", "inbox/mail/m1.txt").unwrap();
+    let compartment = cpt::intake::compartments(&root).unwrap().into_iter().find(|x| x.id == c).unwrap();
+    let w = cpt::intake::open_for_test(&root, &compartment, "reply", "mail", "inbox/mail/m1.txt").unwrap();
     let agent = Seen(Mutex::new(Vec::new()));
     let r = cpt::handoff::run(&root, &state, Some(&c), Pick::These(std::slice::from_ref(&w), Some("writer")), &agent, "person:test");
     let err = format!("{r:?}");

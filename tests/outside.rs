@@ -133,7 +133,7 @@ fn what_the_operator_tells_a_session_carries_what_it_was_declared_to() {
     t.start("run-t", 0, json!({}));
     let b = CompartmentId::new("company-b").unwrap();
     let today = clock::date(clock::now_unix());
-    // Only owners whose agreements open their information to the session's company.
+    // Only owners whose agreements open their information to the session's compartment.
     assert!(mail::declared(&t.root, &b, &["company-c:nda-ab".into()], &today).unwrap_err().contains("no agreement"));
     assert!(mail::declared(&t.root, &b, &["company-a".into()], &today).is_err());
     assert!(mail::declared(&t.root, &b, &["company-b:own".into()], &today).unwrap().is_empty(), "its own: no tag");

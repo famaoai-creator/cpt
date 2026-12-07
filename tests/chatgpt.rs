@@ -1,6 +1,6 @@
-//! A company's ChatGPT apps (Codex's connectors): on in Codex sessions only when the label
+//! A compartment's ChatGPT apps (Codex's connectors): on in Codex sessions only when the label
 //! allows them, judged app by app; used from any session through cpt, read-only tools only,
-//! with the company's own Codex sign-in and no model.
+//! with the compartment's own Codex sign-in and no model.
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -103,7 +103,7 @@ fn another_llm_reads_an_allowed_chatgpt_app_without_a_model() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["tools"][0], json!({ "tool": "search_emails", "read_only": true, "description": "Search" }));
     assert_eq!(v["tools"][1]["read_only"], false);
-    // The company's sign-in, an empty folder, apps on, nothing of the config's servers or hooks, nothing of the shell's.
+    // The compartment's sign-in, an empty folder, apps on, nothing of the config's servers or hooks, nothing of the shell's.
     let env = fs::read_to_string(t.bin.join("env")).unwrap();
     assert!(env.contains(&format!("CODEX_HOME={}", t.state.join("agents/company-b.codex").display())));
     assert!(!env.contains("sk-from-the-shell") && !env.contains("CPT_SESSION"), "{env}");

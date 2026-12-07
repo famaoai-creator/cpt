@@ -265,7 +265,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
             continue_conversation(&root, run, conv, session.as_ref())?;
         }
         // Claude Code loads the compartment's memory now, without a tool call: the session
-        // starts out knowing whatever other companies' information the memory carries.
+        // starts out knowing whatever other compartments' information the memory carries.
         if let (Some(home), Some(root)) = (env.agent_home, tree(env, &cwd)) {
             let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
             let carried = crate::origin::of_path(&root, &home)?;
@@ -523,7 +523,7 @@ fn tool_call(
             }
         }
         if d.allowed && access == Access::Write {
-            // What this session has seen of other companies goes with what it writes.
+            // What this session has seen of other compartments goes with what it writes.
             if let (Some(id), Some(root)) = (env.run.or(claude_session), target.location.root()) {
                 d.origin = crate::origin::of_session(root, id)?;
             }
@@ -726,7 +726,7 @@ fn too_wide(env: &HookEnv, cwd: &Path, target: &Resolved) -> Option<String> {
     let narrower = "search or list a folder inside your own compartment instead";
     if let Some(root) = tree(env, cwd) {
         if root.starts_with(dir) {
-            return Some(format!("{} holds the whole managed tree, every company's folders; {narrower}", dir.display()));
+            return Some(format!("{} holds the whole managed tree, every compartment's folders; {narrower}", dir.display()));
         }
     }
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -744,7 +744,7 @@ fn too_wide(env: &HookEnv, cwd: &Path, target: &Resolved) -> Option<String> {
 
 /// The files an agent loads into a session by itself ([`instruction_files`]) and the files
 /// they import (`@path`, up to five deep), each checked as a read by `session`: one that
-/// leads where the session may not read (a link to another company's file, an import of
+/// leads where the session may not read (a link to another compartment's file, an import of
 /// one) is an error.
 pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
@@ -924,7 +924,7 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
         format!("'{own}' is not among the tools of '{name}' listed as ones that only read ({})", patterns.join(", "))
     };
     Some(format!(
-        "{listed}, so the call is refused: a session only reads outside. To send something, write it with the cpt tool `send` if this company has a channel for it \
+        "{listed}, so the call is refused: a session only reads outside. To send something, write it with the cpt tool `send` if this compartment has a channel for it \
          (cpt delivers it when the person or a rule decides). If '{own}' only reads, the person adds it to `reads` of '{name}' in connections.toml; that takes effect at the next cpt run"
     ))
 }

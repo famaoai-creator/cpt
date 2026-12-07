@@ -57,11 +57,11 @@ fn own_compartment_is_readable_and_writable() {
 }
 
 #[test]
-fn other_company_is_neither_readable_nor_writable() {
+fn other_compartment_is_neither_readable_nor_writable() {
     let t = Tree::new();
     let d = t.check(Some("company-a"), Read, "b/secret.md");
     assert!(!d.allowed);
-    assert!(d.reason.contains("another compartment") && !d.reason.contains("company-b"), "the other company is not named: {}", d.reason);
+    assert!(d.reason.contains("another compartment") && !d.reason.contains("company-b"), "the other compartment is not named: {}", d.reason);
     assert!(!t.allowed(Some("company-a"), Write, "b/secret.md"));
     assert!(!t.allowed(Some("company-a"), Read, "b"), "the folder itself (Glob/Grep target)");
 }
@@ -79,7 +79,7 @@ fn common_is_read_only_from_other_compartments() {
 fn unlabeled_paths_in_a_managed_tree_are_closed() {
     let t = Tree::new();
     assert!(!t.allowed(Some("company-a"), Read, "README.md"));
-    assert!(!t.allowed(Some("company-a"), Read, "."), "grepping the whole tree would cross every company");
+    assert!(!t.allowed(Some("company-a"), Read, "."), "grepping the whole tree would cross every compartment");
     assert!(!t.allowed(Some("company-a"), Write, "stray.md"));
 }
 
@@ -203,7 +203,7 @@ fn policy_keeps_what_every_input_allows() {
     assert!(one.allows("cloud-ocr") && !one.allows("a-bedrock"));
 
     let two = merged(&t, &["a/secret.md", "b/secret.md"]);
-    assert_eq!(two.allow, set(&[]), "the two companies share no connection");
+    assert_eq!(two.allow, set(&[]), "the two compartments share no connection");
     assert_eq!(two.compartments.len(), 2);
 
     let none: Vec<cpt::Resolved> = Vec::new();
@@ -283,7 +283,7 @@ fn a_session_outside_every_compartment_writes_ordinary_projects() {
     let r = locate(&elsewhere, &t.root).unwrap();
     assert!(decide(None, Write, &r, &Context::NONE).allowed, "ordinary projects keep working");
     let a = CompartmentId::new("company-a").unwrap();
-    assert!(!decide(Some(&a), Write, &r, &Context::NONE).allowed, "a company session still may not write outside");
+    assert!(!decide(Some(&a), Write, &r, &Context::NONE).allowed, "a compartment session still may not write outside");
 }
 
 fn pinned(t: &Tree, state: &Path, id: &str, event: &str, cwd: &Path, tool_input: Option<serde_json::Value>) -> Option<String> {
@@ -303,7 +303,7 @@ fn the_compartment_is_pinned_when_the_session_starts() {
     assert_eq!(pinned(&t, state.path(), "s1", "SessionStart", &t.p("a"), None), None);
     // Later the session has moved to b's folder: it is still company-a.
     let out = pinned(&t, state.path(), "s1", "PreToolUse", &t.p("b"), Some(json!({"file_path": "secret.md"})));
-    assert!(is_deny(&out), "cd into another company must not switch compartments");
+    assert!(is_deny(&out), "cd into another compartment must not switch compartments");
     let out = pinned(&t, state.path(), "s1", "PreToolUse", &t.p("b"), Some(json!({"file_path": t.p("a/secret.md")})));
     assert_eq!(out, None);
 }
@@ -353,7 +353,7 @@ fn codex_tools_are_judged_by_what_they_reach() {
     assert_eq!(hook("Bash", serde_json::json!({ "command": "ls" })), None, "Codex reports its shell as Bash");
     let patch = |file: &str| format!("*** Begin Patch\n*** Add File: {file}\n+hello\n*** End Patch\n");
     assert_eq!(hook("apply_patch", serde_json::json!({ "command": patch("work/x.md") })), None, "own folder");
-    assert!(hook("apply_patch", serde_json::json!({ "command": patch("../a/x.md") })).unwrap().contains("deny"), "another company");
+    assert!(hook("apply_patch", serde_json::json!({ "command": patch("../a/x.md") })).unwrap().contains("deny"), "another compartment");
     assert!(hook("apply_patch", serde_json::json!({ "command": patch("inbox/x.md") })).unwrap().contains("deny"), "a fixed area");
     let moved = "*** Begin Patch\n*** Update File: work/x.md\n*** Move to: ../a/y.md\n@@\n-a\n+b\n*** End Patch\n";
     assert!(hook("apply_patch", serde_json::json!({ "command": moved })).unwrap().contains("deny"), "a move out");

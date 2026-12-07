@@ -420,7 +420,7 @@ pub fn run(
     }
     if checking {
         let (slot, expires) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
-        if crate::autonomy::held(state, &[format!("company:{}", place.compartment)])?.is_some() {
+        if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
             return Err("the recording compartment is held".into());
         }
         if let Some(file) = replay {
@@ -603,7 +603,7 @@ pub fn run(
             Err(error) => return Err(error.to_string()),
         }
     };
-    if crate::autonomy::held(state, &[format!("company:{}", place.compartment)])?.is_some() {
+    if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
         return Err("the recording compartment is held".into());
     }
     let now = crate::clock::now_unix();
@@ -611,7 +611,7 @@ pub fn run(
     if remaining < if playing { 1 } else { 3 } || now < slot {
         return Err("not enough time remains in this authorized recording segment".into());
     }
-    let scope = [format!("company:{}", place.compartment)];
+    let scope = [format!("compartment:{}", place.compartment)];
     let authorize = || -> Result<(), String> {
         let current = crate::locate::locate(&place.dir, &place.dir)?;
         if current.location.root() != Some(place.root.as_path()) {

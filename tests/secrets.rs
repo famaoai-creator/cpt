@@ -1,4 +1,4 @@
-//! Each company's secrets: kept in a store, named per company, handed only to what its own
+//! Each compartment's secrets: kept in a store, named per compartment, handed only to what its own
 //! launch needs, gone when it closes.
 use cpt::secrets::{self, Backend, Store};
 use cpt::CompartmentId;
@@ -12,14 +12,14 @@ fn id(s: &str) -> CompartmentId {
 }
 
 #[test]
-fn a_secret_is_kept_per_company_and_listed_without_its_value() {
+fn a_secret_is_kept_per_compartment_and_listed_without_its_value() {
     let t = tempfile::tempdir().unwrap();
     let store = Store::new(t.path(), Backend::File);
     let (a, b) = (id("company-a"), id("company-b"));
     store.set(&b, "anthropic-api", "sk-b-123").unwrap();
     store.set(&a, "anthropic-api", "sk-a-999").unwrap();
     assert_eq!(store.get(&b, "anthropic-api").unwrap(), "sk-b-123");
-    assert_eq!(store.get(&a, "anthropic-api").unwrap(), "sk-a-999", "same name, each company its own");
+    assert_eq!(store.get(&a, "anthropic-api").unwrap(), "sk-a-999", "same name, each compartment its own");
     let e = store.get(&b, "gmail").unwrap_err();
     assert!(e.contains("cpt secret set company-b gmail"), "{e}");
     // The listing names it; no value anywhere in it.
@@ -108,7 +108,7 @@ fn tree() -> Tree {
 }
 
 #[test]
-fn only_its_own_sessions_connector_gets_a_companys_secret() {
+fn only_its_own_sessions_connector_gets_a_compartments_secret() {
     let t = tree();
     Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
     let run = |session: &str| {
@@ -144,14 +144,14 @@ fn a_person_stores_and_removes_and_a_program_lists_names_only() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["missing"], serde_json::json!([{ "compartment": "company-b", "name": "linear-token", "used_by": ["linear"], "set_with": "cpt secret set company-b linear-token" }]));
     assert_eq!(v["items"][0]["used_by"], serde_json::json!([]), "mail is used by nothing");
-    // A typo is no company; a session sees only its own company's names.
+    // A typo is no compartment; a session sees only its own compartment's names.
     assert!(!cpt(&t.config, &t.root, &["secret", "list", "company-x"], &[]).status.success());
     let o = cpt(&t.config, &t.root.join("company-a"), &["secret", "list", "company-b"], &[("CPT_SESSION", "company-a")]);
     assert!(!o.status.success());
 }
 
 #[test]
-fn closing_a_company_removes_its_secrets() {
+fn closing_a_compartment_removes_its_secrets() {
     let t = tree();
     let store = Store::new(&t.config, Backend::File);
     store.set(&id("company-b"), "mail", "tok-B").unwrap();
@@ -160,11 +160,11 @@ fn closing_a_company_removes_its_secrets() {
     let r = cpt::life::close(&t.root, &id("company-b"), &agents, &t.config, false, "test").unwrap();
     assert_eq!(r.secrets, ["mail"]);
     assert!(store.get(&id("company-b"), "mail").is_err());
-    assert_eq!(store.get(&id("company-a"), "mail").unwrap(), "tok-A", "the other company's stays");
+    assert_eq!(store.get(&id("company-a"), "mail").unwrap(), "tok-A", "the other compartment's stays");
 }
 
 #[test]
-fn an_api_connection_takes_its_key_from_the_companys_secret() {
+fn an_api_connection_takes_its_key_from_the_compartments_secret() {
     use cpt::adapter::{builtin::api::Api, Adapter, Rules};
     let mut r = Rules { compartment: "company-b".into(), agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
     r.llm_settings.insert("protocol".into(), json!("anthropic"));

@@ -2,7 +2,7 @@
 //! was written, a rework continues the same conversation with the reviewer's note, and
 //! stats tell how each recipe version did.
 use cpt::handoff::{self, Agent, Pick};
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::work::{self, Handed, Place, Status, Verdict};
 use cpt::CompartmentId;
 use serde_json::{json, Value};
@@ -47,7 +47,7 @@ fn tree(label: &str) -> T {
 
 struct NoReads;
 impl Reader for NoReads {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Err("no pull sources here".into())
     }
 }
@@ -333,7 +333,7 @@ fn works_opened_at_once_get_numbers_of_their_own() {
 }
 
 #[test]
-fn the_person_sees_every_companys_works_and_what_to_run_next() {
+fn the_person_sees_every_compartments_works_and_what_to_run_next() {
     let t = tree(LABEL);
     t.drop_doc("a.txt", "one");
     t.drop_doc("b.txt", "two");

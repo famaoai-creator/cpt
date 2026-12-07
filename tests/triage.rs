@@ -1,9 +1,9 @@
-//! The classifier says, beside the company, what an item asks of whom. An action of the
+//! The classifier says, beside the compartment, what an item asks of whom. An action of the
 //! person's own comes to their queue; one of someone named or of the organisation is kept to
 //! follow up; info and noise are kept as a list. (A file of its own: CPT_CONFIG_DIR is set.)
 use cpt::classify;
 use cpt::handoff::Agent;
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::triage::{self, Filter};
 use cpt::work::Handed;
 use serde_json::{json, Value};
@@ -12,7 +12,7 @@ use std::path::Path;
 
 struct Mail;
 impl Reader for Mail {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Ok(json!({ "messages": [
             { "id": "1", "subject": "please approve the plan" },
             { "id": "2", "subject": "the vendor contract, for legal" },
@@ -61,7 +61,7 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     // Mine: one, with what and by when, and a note in the queue under company-c.
     let mine = triage::list(&root, &state, None, Filter::Mine).unwrap();
     assert_eq!(mine.len(), 1, "{mine:?}");
-    assert_eq!((mine[0]["company"].as_str(), mine[0]["todo"].as_str(), mine[0]["due"].as_str()), (Some("company-c"), Some("計画を承認する"), Some("2026-12-10")));
+    assert_eq!((mine[0]["compartment"].as_str(), mine[0]["todo"].as_str(), mine[0]["due"].as_str()), (Some("company-c"), Some("計画を承認する"), Some("2026-12-10")));
     let qs = cpt::queue::sync(&root, &state, 1001).unwrap();
     let notes: Vec<_> = qs.iter().filter(|q| q.decision == "inform" && q.state == cpt::queue::State::Open).collect();
     assert_eq!(notes.len(), 1);
@@ -71,7 +71,7 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     assert_eq!((others.len(), others[0]["who"].as_str()), (1, Some("法務部")));
     // The newsletter stays in self, as noise.
     let all = triage::list(&root, &state, None, Filter::All).unwrap();
-    assert!(all.iter().any(|x| x["company"] == "self" && x["kind"] == "noise"), "{all:?}");
+    assert!(all.iter().any(|x| x["compartment"] == "self" && x["kind"] == "noise"), "{all:?}");
     // The log keeps whose and what kind, not the words or the names.
     let log = serde_json::to_string(&cpt::audit::read(&root, None, None).unwrap()).unwrap();
     assert!(log.contains("\"who\":\"me\"") && log.contains("\"who\":\"person\"") && !log.contains("法務部") && !log.contains("承認"), "{log}");

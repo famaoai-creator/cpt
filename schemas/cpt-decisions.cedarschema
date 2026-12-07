@@ -11,7 +11,7 @@ namespace Cpt {
   type Decision = {
     decision: String,          // accept, rework, dispatch, share, release, ...
     subject: String,           // what it is about: company-b:w3, a file, an agreement id
-    what: String,              // what would be decided: accept, rework, the company sent to, ...
+    what: String,              // what would be decided: accept, rework, the compartment sent to, ...
     rule: String,              // the rule's id (r-...)
     mode: String,              // the rule's mode: shadow or live
     keys_named: Long,          // keys the rule names
@@ -25,7 +25,7 @@ namespace Cpt {
     recipe?: String,
     source?: String,
     advice?: String,           // the reviewer's word: ok, concerns, none
-    to?: String,               // share: the company it goes to; send: the channel
+    to?: String,               // share: the compartment it goes to; send: the channel
     age_days?: Long,           // prune: how old the newest line removed is
     tool?: String,             // tools: the tool id; act: the connector's tool
     effect?: String,           // act: reversible or irreversible, as the operator declared it

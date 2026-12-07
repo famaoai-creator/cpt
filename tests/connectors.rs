@@ -239,7 +239,7 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
     assert!(seen.iter().filter(|s| s.4.contains("tools/list") || s.0 == "DELETE").all(|s| s.3 == "S1"), "the session id is kept");
     drop(seen);
 
-    // Another company's session gets nothing.
+    // Another compartment's session gets nothing.
     let (o, out) = bridge(cfg.path(), "company-a", &v, &input);
     assert!(!o.status.success() && !out.contains("search"));
 

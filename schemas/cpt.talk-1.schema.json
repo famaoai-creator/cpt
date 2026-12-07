@@ -54,7 +54,7 @@
               },
               "derived_from": {
                 "$ref": "#/$defs/origin",
-                "description": "Everything of other companies the launch took in; its answers may carry it."
+                "description": "Everything of other compartments the launch took in; its answers may carry it."
               }
             }
           }
@@ -91,7 +91,7 @@
       "items": {
         "$ref": "#/$defs/source"
       },
-      "description": "Other companies' information, by the agreement it came under. Empty: none."
+      "description": "Other compartments' information, by the agreement it came under. Empty: none."
     }
   }
 }

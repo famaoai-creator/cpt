@@ -1,11 +1,11 @@
 //! Finding the MCP servers the LLMs on this machine are connected to, so that a person
-//! can make them cpt connectors (`connections.toml`) and allow them per company.
+//! can make them cpt connectors (`connections.toml`) and allow them per compartment.
 //!
 //! * **Local definitions**: Claude Code (`~/.claude.json`, user and project scope;
 //!   `.mcp.json`), Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), Gemini
 //!   CLI (`~/.gemini/settings.json`), Claude Desktop. Read, never started.
-//! * **claude.ai connectors** of a company's Claude sign-in: `claude mcp list` with that
-//!   company's `CLAUDE_CONFIG_DIR` (it checks each connector's health; no model is called).
+//! * **claude.ai connectors** of a compartment's Claude sign-in: `claude mcp list` with that
+//!   compartment's `CLAUDE_CONFIG_DIR` (it checks each connector's health; no model is called).
 //!
 //! What is found is shown by name, program and the *names* of its variables and headers;
 //! no value is ever printed. The suggested definition copies what is plainly not a secret
@@ -35,7 +35,7 @@ pub struct FoundServer {
     pub header_names: Vec<String>,
     /// The suggested `connections.toml` entry.
     pub connection: String,
-    /// The secrets it needs: `cpt secret set <company> <name>` for each.
+    /// The secrets it needs: `cpt secret set <compartment> <name>` for each.
     pub secrets: Vec<String>,
     /// What the suggestion could not carry over (headers, a secret in an argument, a URL's query).
     pub review: Vec<String>,
@@ -395,7 +395,7 @@ pub fn local(home: &Path, project: Option<&Path>) -> Vec<FoundServer> {
     out
 }
 
-/// A claude.ai connector of a company's sign-in.
+/// A claude.ai connector of a compartment's sign-in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClaudeAiConnector {
     pub name: String,

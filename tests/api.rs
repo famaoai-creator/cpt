@@ -101,7 +101,7 @@ fn last(body: &Value) -> &Value {
     body["messages"].as_array().unwrap().last().unwrap()
 }
 
-/// The Messages API: read the other company's secret (refused), read the shared file
+/// The Messages API: read the other compartment's secret (refused), read the shared file
 /// through cpt, write what it said, then answer.
 fn anthropic(body: &Value) -> Value {
     let usage = json!({ "input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 30,
@@ -195,7 +195,7 @@ fn an_api_agent_works_through_the_hook() {
 }
 
 #[test]
-fn an_api_agent_uses_its_own_companys_key() {
+fn an_api_agent_uses_its_own_compartments_key() {
     let (port, seen) = serve(anthropic);
     let t = T::new(&format!(
         "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"claude-opus-5-5\"\n\

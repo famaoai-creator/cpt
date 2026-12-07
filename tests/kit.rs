@@ -130,7 +130,7 @@ fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
     // Governed: unattended runs wait for the person to accept the change.
     assert!(cpt::ext::fingerprint(&t.config).keys().any(|k| k.starts_with("kits/")));
     // The requests, none adopted yet.
-    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--company", "company-b"], None);
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
     assert!(!ok && v["all_adopted"] == false, "{all}");
     let reqs = v["requests"].as_array().unwrap();
     assert_eq!(reqs.len(), 3);
@@ -140,7 +140,7 @@ fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
     fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{label_text}")).unwrap();
     fs::write(t.config.join("connections.toml"), "[github]\nkind = \"connector\"\nurl = \"https://api.githubcopilot.com/mcp/\"\neffects = { \"create_pull_request\" = \"reversible\", \"merge_pull_request\" = \"irreversible\" }\n").unwrap();
     fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\ntools = [\"create_*\"]\nmode = \"live\"\n").unwrap();
-    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--company", "company-b"], None);
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
     assert!(ok && v["all_adopted"] == true, "{all}");
     // The label now uses the process, and it holds.
     let (ok, v, all) = t.cpt(&["process", "list"], None);

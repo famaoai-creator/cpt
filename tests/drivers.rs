@@ -211,7 +211,7 @@ fn a_tool_runs_in_a_box_that_shows_it_only_its_job() {
     script(
         &reg.env_dir(reg.get("whisper_cpp").unwrap()).join("bin/whisper-cli"),
         &format!(
-            "cat {a}/secret.md >/dev/null 2>&1 && echo LEAK-other-company\n\
+            "cat {a}/secret.md >/dev/null 2>&1 && echo LEAK-other-compartment\n\
              echo x > {b}/planted 2>/dev/null && echo LEAK-write\n\
              ls {home} >/dev/null 2>&1 && echo LEAK-home\n\
              ls {state} >/dev/null 2>&1 && echo LEAK-state\n\

@@ -77,8 +77,8 @@ pub const BUILTIN: &[Builtin] = &[
         name: "agreements",
         ja: "契約",
         en: "Agreements",
-        hint_ja: "会社のあいだで見せてよいもの",
-        hint_en: "What companies may show each other",
+        hint_ja: "コンパートメントのあいだで見せてよいもの",
+        hint_en: "What compartments may show each other",
         filters: &["compartment"],
     },
     Builtin {
@@ -101,8 +101,8 @@ pub const BUILTIN: &[Builtin] = &[
         name: "agenda",
         ja: "予定",
         en: "Agenda",
-        hint_ja: "期限・予定・リマインダー・契約の終わり（会社ごと）。点線は取り込んだカレンダーからの候補",
-        hint_en: "Due dates, events, reminders, agreements' ends (per company). Dashed: proposals from calendars",
+        hint_ja: "期限・予定・リマインダー・契約の終わり（コンパートメントごと）。点線は取り込んだカレンダーからの候補",
+        hint_en: "Due dates, events, reminders, agreements' ends (per compartment). Dashed: proposals from calendars",
         filters: &["compartment", "kind"],
     },
     Builtin {
@@ -131,8 +131,8 @@ pub struct Ask {
     pub filter: BTreeMap<String, String>,
     pub options: Map<String, Value>,
     pub locale: String,
-    /// The console's company filter (the sidebar).
-    pub company: Option<String>,
+    /// The console's compartment filter (the sidebar).
+    pub compartment: Option<String>,
     /// The surface that answers questions, if one is registered.
     pub surface: Option<String>,
     pub layouts: Vec<String>,
@@ -151,8 +151,8 @@ impl Ask {
             en
         }
     }
-    fn company(&self) -> Option<&str> {
-        self.company
+    fn compartment(&self) -> Option<&str> {
+        self.compartment
             .as_deref()
             .or(self.filter.get("compartment").map(String::as_str))
     }
@@ -203,7 +203,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     };
     p.title = title;
     p.hint = Some(ask.t(b.hint_ja, b.hint_en).into());
-    match ask.company() {
+    match ask.compartment() {
         Some(c) => p.only(c),
         None => p,
     }
@@ -313,8 +313,8 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
         // The person's own console shows what the person's terminal shows.
         let title = if carries && !a.person {
             a.t(
-                "（ほかの会社の情報を含みます。この画面が人の代わりに動くときに表示します）",
-                "(holds another company's information: shown when this console acts for you)",
+                "（ほかのコンパートメントの情報を含みます。この画面が人の代わりに動くときに表示します）",
+                "(holds another compartment's information: shown when this console acts for you)",
             )
             .to_owned()
         } else {
@@ -408,7 +408,7 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
         rows.push(Row {
             key: id.clone(),
             cells: cells(&[
-                ("company", json!(c)),
+                ("compartment", json!(c)),
                 ("what", json!(what)),
                 ("title", json!(title)),
                 ("created", q["created"].clone()),
@@ -431,7 +431,7 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
     }
     let n = rows.len() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("what", a.t("種類", "Kind"), "badge"),
         col("title", a.t("内容", "What"), "text"),
         col("created", a.t("いつから", "Since"), "time"),
@@ -525,8 +525,8 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
         }
         let prompt = if q["prompt"].is_null() {
             a.t(
-                "（ほかの会社の情報を含みます）",
-                "(holds another company's information)",
+                "（ほかのコンパートメントの情報を含みます）",
+                "(holds another compartment's information)",
             )
             .to_owned()
         } else {
@@ -535,7 +535,7 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
         rows.push(Row {
             key: id,
             cells: cells(&[
-                ("company", json!(c)),
+                ("compartment", json!(c)),
                 ("prompt", json!(prompt)),
                 ("kind", q["kind"].clone()),
                 ("from", q["from"].clone()),
@@ -549,7 +549,7 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
     }
     let n = rows.len() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("prompt", a.t("質問", "Question"), "text"),
         col("kind", a.t("形", "Kind"), "badge"),
         col("from", a.t("から", "From"), "code"),
@@ -563,9 +563,9 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
 
 fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut args = vec!["work", "list"];
-    let company = a.company().map(str::to_owned);
-    if let Some(c) = &company {
-        args.extend(["--company", c.as_str()]);
+    let compartment = a.compartment().map(str::to_owned);
+    if let Some(c) = &compartment {
+        args.extend(["--compartment", c.as_str()]);
     }
     let status = a.filter.get("status").cloned();
     if let Some(st) = &status {
@@ -604,7 +604,7 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             Row {
                 key: s(&w["id"]),
                 cells: cells(&[
-                    ("company", json!(c)),
+                    ("compartment", json!(c)),
                     ("work", json!(id)),
                     ("status", json!(st)),
                     ("goal", json!(short(&w["goal"], 120))),
@@ -620,7 +620,7 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
         .collect();
     let n = rows.len() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("work", "ID", "code"),
         col("status", a.t("状態", "Status"), "badge"),
         col("goal", a.t("目的", "Goal"), "text"),
@@ -661,7 +661,7 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
             Row {
                 key: run.clone(),
                 cells: cells(&[
-                    ("company", r["compartment"].clone()),
+                    ("compartment", r["compartment"].clone()),
                     ("run", json!(run)),
                     ("llm", r["llm"].clone()),
                     ("status", json!(st)),
@@ -688,7 +688,7 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
         .filter(|r| r.cells["status"] == "running")
         .count() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("run", "run", "code"),
         col("llm", "LLM", "badge"),
         col("status", a.t("状態", "Status"), "badge"),
@@ -703,9 +703,9 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
 
 fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut args = vec!["context"];
-    let company = a.company().map(str::to_owned);
-    if let Some(c) = &company {
-        args.extend(["--company", c.as_str()]);
+    let compartment = a.compartment().map(str::to_owned);
+    if let Some(c) = &compartment {
+        args.extend(["--compartment", c.as_str()]);
     }
     let snaps = items(&src.json(None, &args, "cpt.context/1")?);
     let mut rows = Vec::new();
@@ -717,7 +717,7 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
             rows.push(Row {
                 key: run.clone(),
                 cells: cells(&[
-                    ("company", json!(c)),
+                    ("compartment", json!(c)),
                     ("run", json!(run)),
                     ("model", sn["model_chosen"].clone()),
                     ("used", Value::Null),
@@ -743,7 +743,7 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
             rows.push(Row {
                 key: format!("{run}#{i}"),
                 cells: cells(&[
-                    ("company", json!(c)),
+                    ("compartment", json!(c)),
                     ("run", json!(run)),
                     ("model", cv["model"].clone()),
                     ("used", cv["used"].clone()),
@@ -785,7 +785,7 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
         .filter(|r| r.tone.as_deref() == Some("warn") || r.tone.as_deref() == Some("bad"))
         .count() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("run", "run", "code"),
         col("model", a.t("モデル", "Model"), "code"),
         col("used", a.t("使用", "Used"), "tokens"),
@@ -825,8 +825,8 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
         Field::new(
             "evidence",
             a.t(
-                "証拠（会社のフォルダのファイル。path=種類、1行ずつ）",
-                "Evidence (files of the company's folder, path=kind, one a line)",
+                "証拠（コンパートメントのフォルダのファイル。path=種類、1行ずつ）",
+                "Evidence (files of the compartment's folder, path=kind, one a line)",
             ),
             "textarea",
         )
@@ -834,7 +834,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
         .multi()
     };
     for (c, dir) in &src.compartments {
-        if c == "common" || a.company().is_some_and(|x| x != c) {
+        if c == "common" || a.compartment().is_some_and(|x| x != c) {
             continue;
         }
         if a.person {
@@ -1040,7 +1040,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
             rows.push(Row {
                 key: format!("{c}/{case}/{issue}"),
                 cells: cells(&[
-                    ("company", json!(c)),
+                    ("compartment", json!(c)),
                     ("issue", json!(format!("{case}/{issue}"))),
                     ("title", i["title"].clone()),
                     ("state", json!(state)),
@@ -1075,7 +1075,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
         })
         .count() as u64;
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("issue", a.t("課題", "Issue"), "code"),
         col("title", a.t("件名", "Title"), "text"),
         col("state", a.t("状態", "State"), "badge"),
@@ -1154,8 +1154,8 @@ fn agreements(src: &Source, a: &Ask) -> Result<Panel, String> {
         ),
         Some(n),
     );
-    // The owner's side is the company's too.
-    if let (Some(c), View::Table { rows, .. }) = (a.company(), &mut p.view) {
+    // The owner's side is the compartment's too.
+    if let (Some(c), View::Table { rows, .. }) = (a.compartment(), &mut p.view) {
         for r in rows.iter_mut() {
             if r.detail["owner"] == c {
                 r.compartment = Some(c.to_owned());
@@ -1258,7 +1258,7 @@ fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
             Row {
                 key: i.to_string(),
                 cells: cells(&[
-                    ("company", r["key"]["compartment"].clone()),
+                    ("compartment", r["key"]["compartment"].clone()),
                     ("llm", r["key"]["llm"].clone()),
                     ("model", r["key"]["model"].clone()),
                     ("launches", r["launches"].clone()),
@@ -1273,7 +1273,7 @@ fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
         })
         .collect();
     let cols = vec![
-        col("company", a.t("会社", "Company"), "badge"),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("llm", "LLM", "badge"),
         col("model", a.t("モデル", "Model"), "code"),
         col("launches", a.t("起動", "Launches"), "number"),
@@ -1480,13 +1480,13 @@ fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
 }
 
 /// The fields of an agenda entry, as `cpt agenda add` and `change` take them.
-fn agenda_fields(a: &Ask, companies: Option<Vec<String>>, e: Option<&Value>) -> Vec<Field> {
+fn agenda_fields(a: &Ask, compartments: Option<Vec<String>>, e: Option<&Value>) -> Vec<Field> {
     let v = |k: &str| e.and_then(|e| e[k].as_str()).map(str::to_owned);
     let mut f = vec![];
-    if let Some(cs) = companies {
+    if let Some(cs) = compartments {
         f.push(
-            Field::new("company", a.t("会社", "Company"), "choice")
-                .flag("--company")
+            Field::new("compartment", a.t("コンパートメント", "Compartment"), "choice")
+                .flag("--compartment")
                 .required()
                 .options(&cs.iter().map(String::as_str).collect::<Vec<_>>()),
         );
@@ -1769,7 +1769,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         Some(hot),
     );
     if a.person {
-        let companies: Vec<String> = match a.company() {
+        let compartments: Vec<String> = match a.compartment() {
             Some(c) => vec![c.to_owned()],
             None => src.compartments.iter().map(|(c, _)| c.clone()).collect(),
         };
@@ -1777,7 +1777,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
             label: a.t("予定を足す", "Add").into(),
             argv: vec!["agenda".into(), "add".into()],
             compartment: None,
-            fields: agenda_fields(a, Some(companies), None),
+            fields: agenda_fields(a, Some(compartments), None),
             confirm: None,
             tone: Some("info".into()),
         });

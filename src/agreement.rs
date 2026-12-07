@@ -1,7 +1,7 @@
 //! Agreements: the only configurable way across compartments.
 //!
-//! `.cpt-agreements.toml` at the managed root lists what one company lets another read,
-//! for example under an NDA between group companies:
+//! `.cpt-agreements.toml` at the managed root lists what one compartment lets another read,
+//! for example under an NDA between group compartments:
 //!
 //! ```toml
 //! [[agreement]]

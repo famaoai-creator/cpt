@@ -1,16 +1,16 @@
-//! Each company's secrets (API keys, connector tokens), kept in the OS's credential store,
+//! Each compartment's secrets (API keys, connector tokens), kept in the OS's credential store,
 //! not in files the agents could read. Kyberion's secret-actuator, kept to what cpt needs:
 //!
 //! * **Where**: macOS, the login keychain; Windows, the Credential Manager (both called
 //!   directly: a value is never a program's argument). Linux: a file of cpt's
-//!   (`<config>/secrets/<company>/.values.json`, 0600, in a 0700 folder), only when
+//!   (`<config>/secrets/<compartment>/.values.json`, 0600, in a 0700 folder), only when
 //!   `CPT_FILE_SECRETS=1` says the operator accepts it. Every session's sandbox closes the
 //!   keychain files and cpt's config folder ([`crate::platform::credential_stores`]).
-//! * **Named per company**: service `cpt:<company>`, account `<name>`. The names (never the
-//!   values) are listed in `<config>/secrets/<company>/secrets.json`, since a keychain cannot
+//! * **Named per compartment**: service `cpt:<compartment>`, account `<name>`. The names (never the
+//!   values) are listed in `<config>/secrets/<compartment>/secrets.json`, since a keychain cannot
 //!   be listed reliably; `cpt close` removes every one.
 //! * **Who**: a person stores and removes (`cpt secret set|remove`, at a terminal). cpt
-//!   reads a value only to hand it to what the company's launch needs: the API agent's key
+//!   reads a value only to hand it to what the compartment's launch needs: the API agent's key
 //!   (`key_secret`), a connector's environment (`{secret:<name>}`). Agents never get one.
 
 use crate::CompartmentId;
@@ -41,7 +41,7 @@ impl Backend {
             crate::platform::Os::Darwin | crate::platform::Os::Win32 => Ok(Backend::OsStore),
             _ if std::env::var("CPT_FILE_SECRETS").as_deref() == Ok("1") => Ok(Backend::File),
             os => Err(format!(
-                "cpt keeps secrets in the OS's store, which it does not use on {}: set CPT_FILE_SECRETS=1 to keep them in a file only you can read (<config>/secrets/<company>, 0600)",
+                "cpt keeps secrets in the OS's store, which it does not use on {}: set CPT_FILE_SECRETS=1 to keep them in a file only you can read (<config>/secrets/<compartment>, 0600)",
                 os.name()
             )),
         }
@@ -69,7 +69,7 @@ struct Names {
     items: Vec<Item>,
 }
 
-/// The secrets of this machine's companies.
+/// The secrets of this machine's compartments.
 pub struct Store {
     config_dir: PathBuf,
     backend: Backend,
@@ -84,7 +84,7 @@ pub fn valid_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// The service a company's secrets are kept under in the OS store: `cpt:<id>` for the
+/// The service a compartment's secrets are kept under in the OS store: `cpt:<id>` for the
 /// usual config folder (`~/.config/cpt`), `cpt:<id>:<hash of the folder>` for any other, so
 /// two cpt setups on one account (a test, another tree) never read each other's secrets.
 pub fn service(config_dir: &Path, id: &CompartmentId) -> String {
@@ -173,7 +173,7 @@ impl Store {
         keyring::Entry::new(&service(&self.config_dir, id), name).map_err(|e| format!("the OS store: {e}"))
     }
 
-    /// Store `value` as `name` of company `id` (replacing one there is).
+    /// Store `value` as `name` of compartment `id` (replacing one there is).
     pub fn set(&self, id: &CompartmentId, name: &str, value: &str) -> Result<(), String> {
         valid_name(name)?;
         if value.is_empty() {
@@ -194,10 +194,10 @@ impl Store {
         self.save_names(id, &n)
     }
 
-    /// The value of `name` of company `id`.
+    /// The value of `name` of compartment `id`.
     pub fn get(&self, id: &CompartmentId, name: &str) -> Result<String, String> {
         valid_name(name)?;
-        let missing = || format!("company '{id}' has no secret '{name}': a person stores it with: cpt secret set {id} {name}");
+        let missing = || format!("compartment '{id}' has no secret '{name}': a person stores it with: cpt secret set {id} {name}");
         match self.backend {
             Backend::OsStore => match self.entry(id, name)?.get_password() {
                 Ok(v) => Ok(v),
@@ -208,12 +208,12 @@ impl Store {
         }
     }
 
-    /// The names stored for company `id`.
+    /// The names stored for compartment `id`.
     pub fn list(&self, id: &CompartmentId) -> Result<Vec<Item>, String> {
         Ok(self.names(id)?.items)
     }
 
-    /// Remove `name` of company `id`. `Ok(false)`: there was none.
+    /// Remove `name` of compartment `id`. `Ok(false)`: there was none.
     pub fn remove(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
         valid_name(name)?;
         let mut n = self.names(id)?;
@@ -243,7 +243,7 @@ impl Store {
         Ok(gone || listed.is_some())
     }
 
-    /// Remove every secret of company `id` (closing it). The names removed.
+    /// Remove every secret of compartment `id` (closing it). The names removed.
     pub fn remove_all(&self, id: &CompartmentId) -> Result<Vec<String>, String> {
         let names: Vec<String> = self.list(id)?.into_iter().map(|i| i.name).collect();
         for n in &names {
@@ -270,7 +270,7 @@ pub fn references(text: &str) -> Vec<String> {
     out
 }
 
-/// `text` with each `{secret:<name>}` replaced by the value of company `id`.
+/// `text` with each `{secret:<name>}` replaced by the value of compartment `id`.
 pub fn fill(store: &Store, id: &CompartmentId, text: &str) -> Result<String, String> {
     // One pass over `text`: a value that itself reads `{secret:...}` is put in as it is.
     let mut values = std::collections::BTreeMap::new();

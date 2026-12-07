@@ -1,13 +1,13 @@
-//! Knowledge: what a company's sessions learn and keep, and what becomes everyone's.
+//! Knowledge: what a compartment's sessions learn and keep, and what becomes everyone's.
 //!
-//! * A company's knowledge is notes in its own `knowledge/` folder: its sessions read and
-//!   write them like any file of the company; no other company sees them.
-//! * Common knowledge is `common/knowledge/`: every company reads it, none writes it.
+//! * A compartment's knowledge is notes in its own `knowledge/` folder: its sessions read and
+//!   write them like any file of the compartment; no other compartment sees them.
+//! * Common knowledge is `common/knowledge/`: every compartment reads it, none writes it.
 //! * A note becomes common only when the person promotes it (`cpt knowledge promote`,
-//!   at a terminal): the person reads it and judges that it holds nothing of the company
+//!   at a terminal): the person reads it and judges that it holds nothing of the compartment
 //!   that others must not know. A session may only propose (the cpt tool
 //!   `propose_knowledge`); the proposal waits in the person's queue. A note that carries
-//!   another company's information (by an agreement) is never promoted.
+//!   another compartment's information (by an agreement) is never promoted.
 //!
 //! Every promotion is in the audit log with the note's hash and where it came from.
 
@@ -50,12 +50,12 @@ fn save(state: &Path, p: &[Proposal]) -> Result<(), String> {
 fn clean(note: &str) -> Result<String, String> {
     let n = note.trim().trim_start_matches("knowledge/").to_owned();
     if n.is_empty() || n.starts_with('/') || n.split('/').any(|x| x == ".." || x.is_empty() || x.starts_with('.')) || n.len() > 200 {
-        return Err(format!("{note:?}: a note in the company's knowledge/ folder"));
+        return Err(format!("{note:?}: a note in the compartment's knowledge/ folder"));
     }
     Ok(n)
 }
 
-fn company_dir(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
+fn compartment_dir(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
     crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))
 }
 
@@ -67,7 +67,7 @@ fn common_dir(root: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "this tree has no common compartment (common/.label.toml, compartment = \"common\")".into())
 }
 
-/// The notes of `c` (or of every company), with what they carry, and the common ones.
+/// The notes of `c` (or of every compartment), with what they carry, and the common ones.
 pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Value, String> {
     let mut notes = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
@@ -106,10 +106,10 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// A session proposes that a note of its company become common; it waits for the person.
+/// A session proposes that a note of its compartment become common; it waits for the person.
 pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &str, by: &str, now: i64) -> Result<String, String> {
     let note = clean(note)?;
-    let p = company_dir(root, c)?.join(DIR).join(&note);
+    let p = compartment_dir(root, c)?.join(DIR).join(&note);
     if !p.is_file() {
         return Err(format!("no note {note} in {}'s knowledge/", c));
     }
@@ -130,13 +130,13 @@ pub fn keep(state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
 }
 
 /// The person makes a note of `c` common: copied to `common/knowledge/<as>`. Refused when
-/// it carries another company's information.
+/// it carries another compartment's information.
 pub fn promote(root: &Path, state: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, String> {
     let note = clean(note)?;
     if c.is_common() {
         return Err("the note is common already".into());
     }
-    let src = company_dir(root, c)?.join(DIR).join(&note);
+    let src = compartment_dir(root, c)?.join(DIR).join(&note);
     let bytes = fs::read(&src).map_err(|_| format!("no note {note} in {c}'s knowledge/"))?;
     let carries: Vec<String> = crate::origin::of_path(root, &src)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !carries.is_empty() {

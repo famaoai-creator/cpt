@@ -2,7 +2,7 @@
 //! written later; one in the shadow leaves it to the person. (A file of its own: the rule
 //! is read from CPT_CONFIG_DIR, which this process sets.)
 use cpt::handoff::Agent;
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::work::Handed;
 use cpt::classify;
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use std::path::Path;
 
 struct Mail;
 impl Reader for Mail {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Ok(json!({ "messages": [{ "id": "1", "from": "x@vendor.test", "subject": "the plan for Q3" }] }))
     }
 }

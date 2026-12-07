@@ -269,7 +269,7 @@ pub const COMMANDS: &[&str] = &[
     "help",
     "settings",
     "theme",
-    "company",
+    "compartment",
     "focus-next",
     "focus-prev",
     "drawer-close",

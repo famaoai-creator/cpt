@@ -1,13 +1,13 @@
 //! Calendars coming in: what an intake source brings (a calendar's events, as JSON items or
-//! `.ics` files) becomes a proposal for the company's agenda, which a person accepts or
+//! `.ics` files) becomes a proposal for the compartment's agenda, which a person accepts or
 //! declines. Nothing from outside is put on the agenda by itself.
 //!
 //! A source says it carries a calendar with `[intake.<name>.agenda]` in the label of the
-//! company it lands in (the receiver's choice). Each event is matched to the agenda entry
+//! compartment it lands in (the receiver's choice). Each event is matched to the agenda entry
 //! it made before (the reference `intake:<source>/<event>`), so a moved event proposes a
 //! change, and an event the calendar cancelled proposes a cancellation.
 //!
-//! Proposals are kept in `<state>/agenda/<company>.json` (outside the tree: sessions do not
+//! Proposals are kept in `<state>/agenda/<compartment>.json` (outside the tree: sessions do not
 //! read them); the audit log keeps what was proposed and decided, with a hash, not the text.
 
 use crate::agenda::{self, Item, Spec, Window};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// The proposals one company keeps, at most (the oldest decided ones go first).
+/// The proposals one compartment keeps, at most (the oldest decided ones go first).
 const KEEP: usize = 2000;
 /// Events read from one item or file, at most.
 const MAX_EVENTS: usize = 500;
@@ -413,7 +413,7 @@ fn same(e: &Event, kind: &str, i: &Item) -> bool {
         && i.end.as_deref() == e.end.as_deref()
 }
 
-/// Read what landed at `rel` in company `c` (its bytes, when given) and propose what its
+/// Read what landed at `rel` in compartment `c` (its bytes, when given) and propose what its
 /// events change. The number of new proposals.
 #[allow(clippy::too_many_arguments)]
 pub fn propose(
@@ -527,10 +527,10 @@ pub fn propose(
     Ok(made)
 }
 
-/// The proposals waiting on the person (of these companies).
-pub fn waiting(state: &Path, companies: &[CompartmentId]) -> Result<Vec<Proposal>, String> {
+/// The proposals waiting on the person (of these compartments).
+pub fn waiting(state: &Path, compartments: &[CompartmentId]) -> Result<Vec<Proposal>, String> {
     let mut out = Vec::new();
-    for c in companies {
+    for c in compartments {
         out.extend(
             load(state, c.as_str())?
                 .into_iter()
@@ -541,7 +541,7 @@ pub fn waiting(state: &Path, companies: &[CompartmentId]) -> Result<Vec<Proposal
     Ok(out)
 }
 
-/// The proposal `pid`, in whichever company it waits.
+/// The proposal `pid`, in whichever compartment it waits.
 pub fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
     for c in crate::run::compartments(root)? {
         if let Some(p) = load(state, c.0.as_str())?.into_iter().find(|p| p.id == pid) {

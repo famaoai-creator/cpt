@@ -98,15 +98,15 @@ fn what_a_session_writes_after_reading_shared_data_names_the_owner() {
 }
 
 #[test]
-fn derived_data_is_not_passed_on_to_a_third_company() {
+fn derived_data_is_not_passed_on_to_a_third_compartment() {
     let t = Tree::new();
     t.call("company-b", "s1", "Read", "a/to-b/price.md");
     t.write("company-b", "s1", "b/to-c/summary.md");
     t.write("company-b", "s2", "b/to-c/clean.md");
 
     let why = t.call("company-c", "c1", "Read", "b/to-c/summary.md").expect("denied");
-    assert!(why.contains("another company") && why.contains("nda-bc"), "{why}");
-    assert!(!why.contains("company-a") && !why.contains("nda-ab"), "the third company and its agreement stay unnamed: {why}");
+    assert!(why.contains("another compartment") && why.contains("nda-bc"), "{why}");
+    assert!(!why.contains("company-a") && !why.contains("nda-ab"), "the third compartment and its agreement stay unnamed: {why}");
     assert_eq!(t.call("company-c", "c1", "Read", "b/to-c/clean.md"), None, "B's own material still flows");
 
     // Grep over the folder would reach summary.md too.

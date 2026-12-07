@@ -23,8 +23,8 @@
 //! * `protocol`: `anthropic` (the Messages API) or `openai` (Chat Completions, which most
 //!   other APIs and local servers also speak).
 //! * `url`: the API's base (default: Anthropic's or OpenAI's).
-//! * `key_secret`: the name of a secret of the session's company (`cpt secret set <company>
-//!   <name>`), read by cpt from the OS's credential store: each company its own key.
+//! * `key_secret`: the name of a secret of the session's compartment (`cpt secret set <compartment>
+//!   <name>`), read by cpt from the OS's credential store: each compartment its own key.
 //! * `key_command`: a program and its arguments that print the key (a keychain, `ant auth
 //!   print-credentials --access-token`); the key is never written to a file. None of the
 //!   two: no key.

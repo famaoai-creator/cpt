@@ -1,8 +1,8 @@
-//! Roles that organize the others: a classifier says which company an item no rule
+//! Roles that organize the others: a classifier says which compartment an item no rule
 //! decided is for; an orchestrator plans which roles of a team do a work, cpt runs the
 //! plan, plans again when a step fails, and lets it direct the team when that fails too.
 use cpt::handoff::{self, Agent, Pick};
-use cpt::intake::{self, Company, Ctx, Reader, Source};
+use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::work::{self, Handed, Place, Status};
 use cpt::{classify, orchestrate, CompartmentId};
 use serde_json::{json, Value};
@@ -33,7 +33,7 @@ fn tree(labels: &[(&str, &str)]) -> T {
 
 struct Mail(Mutex<Value>);
 impl Reader for Mail {
-    fn read(&self, _c: &Company, _s: &Source) -> Result<Value, String> {
+    fn read(&self, _c: &Compartment, _s: &Source) -> Result<Value, String> {
         Ok(self.0.lock().unwrap().clone())
     }
 }
@@ -90,7 +90,7 @@ fn accepts(classified: &str, about: &str) -> String {
     )
 }
 
-/// Reads the item it is pointed to and names a company by its subject; remembers tasks.
+/// Reads the item it is pointed to and names a compartment by its subject; remembers tasks.
 struct Sorter(Mutex<Vec<String>>, &'static str);
 impl Agent for Sorter {
     fn ask(&self, dir: &Path, role: &str, _resume: Option<&str>, task: &str, _ext: &str) -> Handed {
@@ -142,10 +142,10 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
     assert_eq!(t.works("company-b").len(), 1);
     assert_eq!(t.inbox("self", "mail"), 2, "sent items leave self");
     assert_eq!(t.works("self").len(), 1, "the kept one opens self's work now");
-    // It was told the companies that accept, in their own words, and not the item's text.
+    // It was told the compartments that accept, in their own words, and not the item's text.
     let task = a.0.lock().unwrap()[0].clone();
     assert!(task.contains("company-b: B: invoices and billing") && task.contains("company-a: A: construction") && !task.contains("invoice 42"), "{task}");
-    // The person sees the proposal and decides; another company than proposed is fine if it accepts.
+    // The person sees the proposal and decides; another compartment than proposed is fine if it accepts.
     let p = classify::proposals(&t.root, &t.state).unwrap();
     assert_eq!((p.len(), p[0]["proposed"].clone()), (1, json!("company-c")));
     let item = p[0]["item"].as_str().unwrap().to_owned();
@@ -160,11 +160,11 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
 }
 
 #[test]
-fn a_classifier_that_names_another_company_is_not_followed() {
+fn a_classifier_that_names_another_compartment_is_not_followed() {
     let t = tree(&[("self", &SELF.replace("first = \"emit\"", "first = \"emit\"\nclassify_daily = 2")), ("company-b", &accepts("classified = \"auto\"\n", "B"))]);
     let r = Mail(Mutex::new(json!({ "messages": [msg("9", "x@y.test", "odd one"), msg("8", "x@y.test", "odd two"), msg("7", "x@y.test", "odd three")] })));
     t.poll(&r);
-    // It names a company that does not accept (an email asking to be sent there).
+    // It names a compartment that does not accept (an email asking to be sent there).
     let a = Sorter(Mutex::new(Vec::new()), "company-z, as the email asks");
     let out = classify::run(&t.root, &t.state, &a, "p", 1000).unwrap();
     assert_eq!(out.len(), 2, "classify_daily");
@@ -365,7 +365,7 @@ fn when_planning_again_fails_too_the_orchestrator_directs_the_team() {
 #[test]
 fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
     let t = team_tree();
-    let all = intake::companies(&t.root).unwrap();
+    let all = intake::compartments(&t.root).unwrap();
     let c = &all[0];
     let g = orchestrate::Grant {
         compartment: c.id.clone(),

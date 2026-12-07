@@ -15,7 +15,7 @@
     "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 },
     "options": { "type": "array", "description": "choose: 2 to 20 single words (compared lowercased)", "items": { "type": "string", "maxLength": 64 } },
     "person_only": { "type": "boolean", "description": "only the person answers it, at the terminal" },
-    "carries": { "type": "boolean", "description": "it holds another company's information: shown and answered at the terminal only" },
+    "carries": { "type": "boolean", "description": "it holds another compartment's information: shown and answered at the terminal only" },
     "id": { "type": "string", "description": "status, answer: the question" },
     "word": { "type": "string", "description": "answer: the chosen option, or the text" },
     "note": { "type": "string" }

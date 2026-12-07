@@ -59,7 +59,7 @@ fn read_schedule(tick: &Value, folder: &str, client: &Cpt) -> Result<Schedule> {
                     .into(),
             );
         }
-        // The company's agenda in cpt, read in the recording folder: its own company only.
+        // The compartment's agenda in cpt, read in the recording folder: its own compartment only.
         let answer = client
             .call_bounded(
                 &["agenda", "--here", "--all"],

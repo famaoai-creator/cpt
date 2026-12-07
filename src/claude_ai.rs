@@ -1,9 +1,9 @@
-//! A company's claude.ai connectors used from a session of another LLM (Codex, Devin, ...):
-//! cpt runs the company's own Claude sign-in headless, lets it call exactly one connector
+//! A compartment's claude.ai connectors used from a session of another LLM (Codex, Devin, ...):
+//! cpt runs the compartment's own Claude sign-in headless, lets it call exactly one connector
 //! tool, and hands back the tool's raw result, never a model's summary of it. Kyberion's
-//! hosted tools, kept to one company's sign-in.
+//! hosted tools, kept to one compartment's sign-in.
 //!
-//! * The run loads no settings of the person's or the company's (`--setting-sources
+//! * The run loads no settings of the person's or the compartment's (`--setting-sources
 //!   project` in an empty folder), refuses every tool not named (`--permission-mode
 //!   dontAsk`) and also disallows the built-ins that write, run, fetch or schedule.
 //! * The answer is taken from the transcript (`stream-json`) and kept only if the one call
@@ -249,18 +249,18 @@ pub fn parse_tools(stdout: &str, server: &str) -> Result<(Vec<String>, Option<St
     Ok((names, status))
 }
 
-/// Before running the company's Claude: it has signed in, it defines no MCP servers of its
+/// Before running the compartment's Claude: it has signed in, it defines no MCP servers of its
 /// own (they would start outside any sandbox: this run cannot use --strict-mcp-config,
 /// which drops the claude.ai connectors too), and a fresh empty folder to run in.
 fn start_checks(agent_home: &Path) -> Result<PathBuf, String> {
     if !agent_home.is_dir() {
-        return Err("the company has not signed in to Claude here: a person adds 'claude' to its label's allow if needed, runs cpt run --llm claude in it, then /login".into());
+        return Err("the compartment has not signed in to Claude here: a person adds 'claude' to its label's allow if needed, runs cpt run --llm claude in it, then /login".into());
     }
     crate::run::own_mcp_servers(agent_home)?;
     crate::platform::fresh_private_dir("cpt-claude-ai").map_err(|e| format!("cannot make a temp folder: {e}"))
 }
 
-/// The claude.ai connectors of the company's sign-in (`claude mcp list`; no model).
+/// The claude.ai connectors of the compartment's sign-in (`claude mcp list`; no model).
 pub fn connectors(claude: &Path, agent_home: &Path) -> Result<Vec<crate::mcp_find::ClaudeAiConnector>, String> {
     let empty = start_checks(agent_home)?;
     let mut c = std::process::Command::new(claude);
@@ -281,7 +281,7 @@ pub fn connectors(claude: &Path, agent_home: &Path) -> Result<Vec<crate::mcp_fin
     Ok(list)
 }
 
-/// Run the company's Claude (`agent_home`, its `CLAUDE_CONFIG_DIR`) with `argv` in an
+/// Run the compartment's Claude (`agent_home`, its `CLAUDE_CONFIG_DIR`) with `argv` in an
 /// empty folder, without the environment's LLM settings. Its stdout.
 /// The run's output with each tool answer the agent spilled to a file (as its adapter
 /// tells) put back in place of the agent's note.
@@ -331,7 +331,7 @@ pub fn run(claude: &Path, agent_home: &Path, argv: &[String]) -> Result<String, 
     let o = crate::runtime::output_within(c, LIMIT);
     let o = o.map(|o| (String::from_utf8_lossy(&o.stdout).into_owned(), o));
     // Answers the agent saved to files (too large to pass on) are read back into the run's
-    // output, then everything the run left in the sign-in's folder goes: the company's data
+    // output, then everything the run left in the sign-in's folder goes: the compartment's data
     // does not stay behind there.
     let o = o.map(|(out, o)| (unspill(&out, agent_home), o));
     forget_run(agent_home, &empty);

@@ -2,7 +2,7 @@
 //! session connectors whose credentials (`{secret:<name>}`) the agent never sees, and the
 //! point where connector calls are decided on the data path itself.
 //!
-//! Every connector of a session runs behind the bridge (`cpt __mcp-bridge <company>`):
+//! Every connector of a session runs behind the bridge (`cpt __mcp-bridge <compartment>`):
 //! * a remote one (`url`) is forwarded over HTTP; cpt fills the secrets of its URL and
 //!   headers in its own memory and sends them only to that origin, so no value is written
 //!   to a file the agent reads or put in a program's environment;

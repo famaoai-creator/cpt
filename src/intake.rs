@@ -29,11 +29,11 @@
 //! ```
 //!
 //! Rules kept here:
-//! * A source belongs to one compartment and is read with that company's own sign-in.
+//! * A source belongs to one compartment and is read with that compartment's own sign-in.
 //!   What it brings lands only in that compartment's `inbox/` (sessions read it, never
 //!   write it), unless a route hands it to another compartment that accepts it.
 //! * Routing is by rules a person writes, never by a model. An item that matches no route,
-//!   or routes of two companies, stays where its source is.
+//!   or routes of two compartments, stays where its source is.
 //! * Only tools that only read are used. A recipe opens a work item; nothing is sent or
 //!   changed outside. A recipe with `run` hands its works to an agent of a narrow role
 //!   (no shell, no talk, no devices, its writes and connections named), at most `daily`
@@ -110,7 +110,7 @@ pub struct Source {
     /// For a device source: what it captures (`screen`, `window`).
     #[serde(default)]
     pub device: Option<String>,
-    /// For a window source: send what is captured to the company `cpt focus` names (when
+    /// For a window source: send what is captured to the compartment `cpt focus` names (when
     /// it accepts it). Default: yes.
     #[serde(default)]
     pub focus: Option<bool>,
@@ -121,7 +121,7 @@ pub struct Source {
     #[serde(default)]
     pub seconds: Option<u32>,
     /// For a pull source: the label's role whose agent reads each item no route decided
-    /// and says which accepting company it is for (the classifier). It only reads.
+    /// and says which accepting compartment it is for (the classifier). It only reads.
     #[serde(default)]
     pub classify: Option<String>,
     /// How many items the classifier reads a day, at most (50).
@@ -132,11 +132,11 @@ pub struct Source {
     /// item comes in at once.
     #[serde(default)]
     pub classified: Classified,
-    /// For a routed source: what this company takes, in a person's words, for the
+    /// For a routed source: what this compartment takes, in a person's words, for the
     /// classifier (`"A社：建設、案件 X と Y の連絡"`).
     #[serde(default)]
     pub about: Option<String>,
-    /// The items are a calendar's events: each proposes what it changes on this company's
+    /// The items are a calendar's events: each proposes what it changes on this compartment's
     /// agenda, for a person to accept (`[intake.<name>.agenda]`, see `crate::agenda_in`).
     #[serde(default)]
     pub agenda: Option<crate::agenda_in::Map>,
@@ -146,7 +146,7 @@ fn fifty() -> u32 {
     50
 }
 
-/// What a classifier's word does in the receiving company.
+/// What a classifier's word does in the receiving compartment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Classified {
@@ -423,7 +423,7 @@ pub fn check(l: &Label) -> Result<(), String> {
                     }
                 }
                 if d == "screen" && (!s.route.is_empty() || s.focus == Some(true)) {
-                    return bad("the whole screen shows every company's windows: it stays here, unrouted (capture a window to route)".into());
+                    return bad("the whole screen shows every compartment's windows: it stays here, unrouted (capture a window to route)".into());
                 }
                 for r in &s.route {
                     if r.to == l.compartment || r.any.iter().chain(&r.domains).all(|a| a.trim().is_empty()) {
@@ -450,7 +450,7 @@ pub fn check(l: &Label) -> Result<(), String> {
                 }
             }
             Kind::Drop if !s.route.is_empty() => {
-                return bad("a drop source is not routed: put the file in the company's own inbox/<source>/ (routes: pull and device sources)".into());
+                return bad("a drop source is not routed: put the file in the compartment's own inbox/<source>/ (routes: pull and device sources)".into());
             }
             Kind::Drop | Kind::Routed => {
                 if s.device.is_some() || s.focus.is_some() || s.input.is_some() || s.seconds.is_some() {
@@ -814,20 +814,20 @@ pub fn items_of(answer: &Value, items: &str, id: &str) -> Result<(Vec<(String, V
 }
 
 /// A compartment as intake sees it.
-pub struct Company {
+pub struct Compartment {
     pub id: CompartmentId,
     pub dir: PathBuf,
     pub label: Label,
 }
 
 /// The active compartments of the tree, with their labels.
-pub fn companies(root: &Path) -> Result<Vec<Company>, String> {
+pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
         let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.display()))?;
         let label = Label::parse(&text).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?;
         if label.status == Status::Active {
-            out.push(Company { id, dir, label });
+            out.push(Compartment { id, dir, label });
         }
     }
     Ok(out)
@@ -844,7 +844,7 @@ pub struct Ctx<'a> {
 
 /// Reads a pull source: the tool's answer. A trait so tests and other sign-ins plug in.
 pub trait Reader {
-    fn read(&self, company: &Company, source: &Source) -> Result<Value, String>;
+    fn read(&self, compartment: &Compartment, source: &Source) -> Result<Value, String>;
     /// Capture a device (`screen`, `window`): the PNG, and for a window what the system
     /// says of it.
     fn capture(&self, _source: &Source) -> Result<Capture, String> {
@@ -928,7 +928,7 @@ fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
         };
         run(&argv, u64::from(seconds) + 30)?;
         // The window in front may have changed between the look and the shot: then the
-        // picture may show another company's window. Look again; drop it if so.
+        // picture may show another compartment's window. Look again; drop it if so.
         if let Some(before) = &window {
             let after = parse_front_window(Os::host(), &run(&backend.plan(&Req::Probe, &out)?, 30)?)?;
             if after != *before {
@@ -954,7 +954,7 @@ fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
     Ok(r?.map(|bytes| Capture { bytes, ext, window }))
 }
 
-/// The company the person says they work for now (`cpt focus`): what window captures go
+/// The compartment the person says they work for now (`cpt focus`): what window captures go
 /// to. Kept in cpt's state, per tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Focus {
@@ -962,7 +962,7 @@ pub struct Focus {
     pub at: i64,
     pub by: String,
     /// When it ends by itself: a focus forgotten would send tomorrow's windows to today's
-    /// company.
+    /// compartment.
     #[serde(default)]
     pub until: i64,
 }
@@ -990,7 +990,7 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
     let p = focus_path(state, root);
     match to {
         Some(c) => {
-            let all = companies(root)?;
+            let all = compartments(root)?;
             let Some(x) = all.iter().find(|x| &x.id == c) else {
                 return Err(format!("'{c}' is not an active compartment of this tree"));
             };
@@ -1009,7 +1009,7 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
         .map(|_| ())
 }
 
-/// Reads through the company's own sign-ins: ChatGPT apps through Codex's app-server (no
+/// Reads through the compartment's own sign-ins: ChatGPT apps through Codex's app-server (no
 /// model), claude.ai connectors through a one-call Claude run.
 pub struct SignIns;
 
@@ -1018,7 +1018,7 @@ impl Reader for SignIns {
         capture_here(s.device.as_deref().unwrap_or_default(), s.input.as_deref(), s.seconds.unwrap_or(10))
     }
 
-    fn read(&self, c: &Company, s: &Source) -> Result<Value, String> {
+    fn read(&self, c: &Compartment, s: &Source) -> Result<Value, String> {
         let from = s.from.as_deref().unwrap_or_default();
         let tool = s.tool.as_deref().unwrap_or_default();
         let args = serde_json::to_value(&s.args.0).map_err(|e| e.to_string())?;
@@ -1047,7 +1047,7 @@ impl Reader for SignIns {
         let claude = crate::platform::Facts::host().find("claude").ok_or("Claude Code (claude) is not installed on this machine")?;
         let home = state.join("agents").join(c.id.as_str());
         let list = crate::claude_ai::connectors(&claude, &home)?;
-        let k = crate::claude_ai::find(&list, name).ok_or_else(|| format!("'{name}' is not a claude.ai connector of this company's Claude sign-in"))?;
+        let k = crate::claude_ai::find(&list, name).ok_or_else(|| format!("'{name}' is not a claude.ai connector of this compartment's Claude sign-in"))?;
         let full = crate::claude_ai::tool_of(&crate::claude_ai::server_name(&k.name), tool)?;
         if !crate::claude_ai::reads(&full) {
             return Err(format!("cpt cannot tell that '{tool}' only reads: intake only reads"));
@@ -1111,14 +1111,14 @@ pub(crate) struct Landed {
 
 /// Put an item where it belongs (`inbox/<source>/<sid>.json` of `to`) and open its works.
 #[allow(clippy::too_many_arguments)]
-fn land(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str) -> Result<Landed, String> {
+fn land(ctx: &Ctx, to: &Compartment, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str) -> Result<Landed, String> {
     land_with(ctx, to, source, id, hash, bytes, rel, by, true)
 }
 
 /// [`land`]; `open`: open the recipes' works too (not while a classifier decides whose
 /// the item is).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str, open: bool) -> Result<Landed, String> {
+pub(crate) fn land_with(ctx: &Ctx, to: &Compartment, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str, open: bool) -> Result<Landed, String> {
     let path = to.dir.join(rel);
     if let Some(b) = bytes {
         let folder = path.parent().expect("in a folder");
@@ -1180,7 +1180,7 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &
 /// Open the work of `to`'s recipe `recipe` for the item at `rel` (of `source`), filling
 /// `{path}`, `{source}`, `{sid}` and the pairs of `extra` in its goal and asks. Used by
 /// matters entering a state that opens a work.
-pub(crate) fn open_recipe_work(root: &Path, to: &Company, recipe: &str, source: &str, rel: &str, extra: &[(String, String)], by: &str) -> Result<String, String> {
+pub(crate) fn open_recipe_work(root: &Path, to: &Compartment, recipe: &str, source: &str, rel: &str, extra: &[(String, String)], by: &str) -> Result<String, String> {
     let r = to.label.recipe.get(recipe).ok_or_else(|| format!("{} has no recipe '{recipe}'", to.id))?;
     let s = Path::new(rel).file_stem().and_then(|s| s.to_str()).map(sid).unwrap_or_default();
     let fill = |t: &str| {
@@ -1208,7 +1208,7 @@ pub(crate) fn open_recipe_work(root: &Path, to: &Company, recipe: &str, source: 
 /// [`open_recipe_work`] for tests outside the crate: open recipe `recipe`'s work for item
 /// `rel` of `source`.
 #[doc(hidden)]
-pub fn open_for_test(root: &Path, to: &Company, recipe: &str, source: &str, rel: &str) -> Result<String, String> {
+pub fn open_for_test(root: &Path, to: &Compartment, recipe: &str, source: &str, rel: &str) -> Result<String, String> {
     open_recipe_work(root, to, recipe, source, rel, &[], "person:test")
 }
 
@@ -1245,7 +1245,7 @@ pub struct Outcome {
 /// Read every source that is due (all with `force`), land what is new or changed, open
 /// the recipes' works. Each source's errors are its own: the others still run.
 pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Result<Vec<Outcome>, String> {
-    let all = companies(ctx.root)?;
+    let all = compartments(ctx.root)?;
     let mut out = Vec::new();
     for c in all.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
         for (name, s) in &c.label.intake {
@@ -1264,7 +1264,7 @@ pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Res
     Ok(out)
 }
 
-fn pull(ctx: &Ctx, all: &[Company], c: &Company, name: &str, s: &Source, reader: &dyn Reader) -> Outcome {
+fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source, reader: &dyn Reader) -> Outcome {
     let mut o = Outcome { compartment: c.id.to_string(), source: name.to_owned(), kind: Some(Kind::Pull), ..Outcome::default() };
     let mut ledger = match Ledger::load(ctx.state, &c.id, name) {
         Ok(l) => l,
@@ -1360,7 +1360,7 @@ fn pull(ctx: &Ctx, all: &[Company], c: &Company, name: &str, s: &Source, reader:
 
 /// Where an item goes, given what its routes say: the receiver must accept it (a routed
 /// source of its label names this one), else it stays with its source.
-fn destination<'a>(all: &'a [Company], c: &'a Company, name: &str, routed: Result<Option<CompartmentId>, Vec<CompartmentId>>, o: &mut Outcome) -> (&'a Company, String) {
+fn destination<'a>(all: &'a [Compartment], c: &'a Compartment, name: &str, routed: Result<Option<CompartmentId>, Vec<CompartmentId>>, o: &mut Outcome) -> (&'a Compartment, String) {
     match routed {
         Ok(None) => (c, name.to_owned()),
         Err(_) => {
@@ -1387,11 +1387,11 @@ fn destination<'a>(all: &'a [Company], c: &'a Company, name: &str, routed: Resul
 }
 
 /// Capture a device of the personal compartment, and land it where it belongs: a window
-/// goes to the company the person's focus or routes name (both must agree), the whole
+/// goes to the compartment the person's focus or routes name (both must agree), the whole
 /// screen stays.
 /// `asked`: a person asked for this capture now (`cpt device capture`), knowing what is in
 /// front; else it is a periodic one, which the focus alone does not route.
-fn device_poll(ctx: &Ctx, all: &[Company], c: &Company, name: &str, s: &Source, reader: &dyn Reader, asked: bool) -> Outcome {
+fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source, reader: &dyn Reader, asked: bool) -> Outcome {
     let mut o = Outcome { compartment: c.id.to_string(), source: name.to_owned(), kind: Some(Kind::Device), ..Outcome::default() };
     let mut ledger = match Ledger::load(ctx.state, &c.id, name) {
         Ok(l) => l,
@@ -1429,7 +1429,7 @@ fn device_poll(ctx: &Ctx, all: &[Company], c: &Company, name: &str, s: &Source, 
             "focus": focus.as_ref().map(|f| f.compartment.to_string()),
             "seconds": (device == "microphone").then(|| s.seconds.unwrap_or(10)),
         });
-        // Routes and focus each name a company; two different ones: it stays.
+        // Routes and focus each name a compartment; two different ones: it stays.
         // A periodic capture needs a route that agrees: the focus alone does not know what
         // window happens to be in front then.
         let routed = match (device, route_of(&s.route, &meta), focus.map(|f| f.compartment)) {
@@ -1477,7 +1477,7 @@ fn device_poll(ctx: &Ctx, all: &[Company], c: &Company, name: &str, s: &Source, 
 
 /// Capture one device source now (`cpt device capture`): a person's ask.
 pub fn capture_now(ctx: &Ctx, source: &str, reader: &dyn Reader) -> Result<Outcome, String> {
-    let all = companies(ctx.root)?;
+    let all = compartments(ctx.root)?;
     let c = all.iter().find(|c| c.label.personal).ok_or("no compartment says personal = true: the devices' captures are collected there")?;
     let s = c.label.intake.get(source).filter(|s| s.kind == Kind::Device).ok_or_else(|| format!("'{}' has no device source '{source}'", c.id))?;
     let forced = Ctx { force: true, ..*ctx };
@@ -1495,7 +1495,7 @@ pub fn drop_name_ok(rel: &str) -> bool {
     !rel.is_empty() && rel.chars().count() <= DROP_NAME_CHARS && !rel.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
 }
 
-fn drop_scan(ctx: &Ctx, c: &Company, name: &str, s: &Source) -> Outcome {
+fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
     let mut o = Outcome { compartment: c.id.to_string(), source: name.to_owned(), kind: Some(Kind::Drop), ran: true, ..Outcome::default() };
     let folder = c.dir.join(crate::life::INBOX).join(name);
     let mut landed = Vec::new();
@@ -1628,7 +1628,7 @@ pub fn error_class(e: &str) -> String {
     head.chars().take(80).collect()
 }
 
-fn record(ctx: &Ctx, c: &Company, name: &str, o: &Outcome, landed: &[(String, Landed)]) {
+fn record(ctx: &Ctx, c: &Compartment, name: &str, o: &Outcome, landed: &[(String, Landed)]) {
     let mut by_place: BTreeMap<&str, Vec<&Landed>> = BTreeMap::new();
     for (place, l) in landed {
         by_place.entry(place.as_str()).or_default().push(l);
@@ -1656,7 +1656,7 @@ fn record(ctx: &Ctx, c: &Company, name: &str, o: &Outcome, landed: &[(String, La
 /// Where each source of the tree stands: armed (it can run now) or what it misses, when it
 /// ran, whether it is stalled.
 pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> {
-    let all = companies(root)?;
+    let all = compartments(root)?;
     let broken = broken_labels(root);
     let mut rows: Vec<Value> = broken
         .iter()
@@ -1721,7 +1721,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         x.id == uc
                             && x.label.intake.get(&us).is_some_and(|u| {
                                 u.route.iter().any(|r| r.to == c.id)
-                                    // The upstream's classifier may name this company too.
+                                    // The upstream's classifier may name this compartment too.
                                     || u.classify.is_some()
                                     || (u.kind == Kind::Device && u.device.as_deref() != Some("screen") && u.focus != Some(false))
                             })
@@ -1813,7 +1813,7 @@ pub fn broken_labels(root: &Path) -> Vec<(String, String)> {
 /// How often a schedule or watcher must look so that every source is read on time: the
 /// shortest `every` of the tree's pull sources (at least a minute, default 5 minutes).
 pub fn tick(root: &Path) -> i64 {
-    companies(root)
+    compartments(root)
         .unwrap_or_default()
         .iter()
         .flat_map(|c| {

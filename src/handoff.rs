@@ -7,7 +7,7 @@
 //!
 //! The text the agent is given comes from the work (its goal, which a recipe filled with
 //! the item's place only) and the reviewer's note: never from what came in.
-use crate::intake::{companies, Company};
+use crate::intake::{compartments, Compartment};
 use crate::work::{self, Criterion, Handed, Place, Status, Verdict, Work};
 use crate::CompartmentId;
 use serde::Serialize;
@@ -122,8 +122,8 @@ pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, 
 
 /// [`run`] under the policy given.
 pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str, policy: &crate::autonomy::Policy) -> Result<Vec<Ran>, String> {
-    let all = companies(root)?;
-    let targets: Vec<&Company> = all.iter().filter(|c| only.is_none_or(|o| o == &c.id)).collect();
+    let all = compartments(root)?;
+    let targets: Vec<&Compartment> = all.iter().filter(|c| only.is_none_or(|o| o == &c.id)).collect();
     if let (Some(o), true) = (only, targets.is_empty()) {
         return Err(format!("'{o}' is not an active compartment of this tree"));
     }
@@ -157,7 +157,7 @@ pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: P
                     let Some(role) = f.run.clone().or_else(|| f.orchestrate.clone()) else { continue };
                     let name = f.recipe.split('@').next().unwrap_or_default();
                     // A hold stops the automatic handoffs in its scope.
-                    if crate::autonomy::held(state, &[format!("company:{}", c.id), format!("recipe:{}/{name}", c.id)])?.is_some() {
+                    if crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("recipe:{}/{name}", c.id)])?.is_some() {
                         continue;
                     }
                     let daily = c.label.recipe.get(name).map_or(10, |r| r.daily);
@@ -250,7 +250,7 @@ fn artifact_hashes(w: &Work) -> Vec<Option<String>> {
 
 /// Hand one work on: read again under the lock, so what another runner did is seen.
 #[allow(clippy::too_many_arguments)]
-fn hand_one(place: &Place, c: &Company, state: &Path, policy: &crate::autonomy::Policy, id: &str, role: &str, agent: &dyn Agent, by: &str) -> Result<Ran, String> {
+fn hand_one(place: &Place, c: &Compartment, state: &Path, policy: &crate::autonomy::Policy, id: &str, role: &str, agent: &dyn Agent, by: &str) -> Result<Ran, String> {
     let w = work::show(place, id)?;
     if w.status != Status::Open {
         return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()));
@@ -410,7 +410,7 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>) -> Result<Vec<Value>, St
         concerns: u32,
     }
     let mut rows = Vec::new();
-    for c in companies(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
+    for c in compartments(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
         let mut by: BTreeMap<String, S> = BTreeMap::new();
         for w in work::load(root, &c.id)?.into_values() {
             let key = w.from.as_ref().map(|f| f.recipe.clone()).unwrap_or_else(|| "(by hand)".into());

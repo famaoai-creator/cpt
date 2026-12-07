@@ -1,4 +1,4 @@
-//! Where information came from, so that what a company was shown under an agreement
+//! Where information came from, so that what a compartment was shown under an agreement
 //! keeps its owner after it is copied or rewritten.
 //!
 //! The audit log is the record. A read allowed by an agreement brings the owner's data
@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-/// One origin: another company's information, seen under an agreement.
+/// One origin: another compartment's information, seen under an agreement.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Source {
     pub agreement: String,
@@ -106,7 +106,7 @@ pub fn release(root: &Path, path: &Path, compartment: &CompartmentId, reviewer: 
     Ok(tags)
 }
 
-/// What a session has taken in so far: the agreement and owner of every cross-company
+/// What a session has taken in so far: the agreement and owner of every cross-compartment
 /// read it was allowed, plus the origins of everything it read. `key` is a `cpt run`
 /// launch (`run`) or a Claude Code `session_id`.
 pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {

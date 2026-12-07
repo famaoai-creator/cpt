@@ -44,7 +44,7 @@ fn a_session_lists_what_it_may_read_and_nothing_else() {
     assert!(text(&call(json!({ "path": "inbox/pack/deep", "depth": 8 }))).contains("a/b/c/far.md"));
     // The label is cpt's, not a file to read.
     assert!(!text(&call(json!({}))).contains(".label.toml"));
-    // Another company's folder is refused, and the refusal is in the log.
+    // Another compartment's folder is refused, and the refusal is in the log.
     let v = call(json!({ "path": "../company-a/inbox" }));
     assert_eq!(v["result"]["isError"], true, "{v}");
     assert!(!text(&v).contains("price.md"));

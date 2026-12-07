@@ -3,7 +3,7 @@
 //! **The core is small.** cpt has one place where the person answers: the terminal, and one
 //! place where questions wait: the person's queue ([`crate::queue`]). An extension's
 //! question is a question of that queue (`from = "ext:<name>"`), so it is reminded, posted
-//! on the company's channel and kept like every other one.
+//! on the compartment's channel and kept like every other one.
 //!
 //! **Four kinds.** `confirm` (yes / no), `choose` (one of its options), `text` (free
 //! words), `inform` (nothing to answer). A program that wants more (a form, a wizard) asks
@@ -19,7 +19,7 @@
 //! is an extension registered with `[cpt] surface = true` in `<config>/ext/<name>.toml`, and
 //! it only carries: it sees and answers extensions' questions of the scopes it is
 //! registered for, never cpt's decisions (accept, send, dispatch, promote: those keep
-//! their own ways), never a question that holds another company's information (`carries`,
+//! their own ways), never a question that holds another compartment's information (`carries`,
 //! shown as waiting only) or that the asker made the person's own (`person_only`: answered
 //! at the terminal). Every answer names where it came from (`via: "ext:<surface>"`).
 
@@ -179,7 +179,7 @@ pub fn pending(root: &Path, state: &Path, reg: &Registered) -> Result<Vec<Value>
     let mut out = Vec::new();
     for q in queue::all(state)?.into_iter().filter(|q| q.state == State::Open && shown_to(reg, q) && in_tree(&tree, q)) {
         let answerable = !q.carries && !q.person_only && q.kind != Kind::Inform;
-        // Another company's information is not shown: only that something waits.
+        // Another compartment's information is not shown: only that something waits.
         let prompt = if q.carries { Value::Null } else { json!(q.title) };
         out.push(json!({ "id": q.id, "scope": q.compartment, "from": q.from, "kind": kind_of(&q),
                          "prompt": prompt, "options": q.options, "answerable": answerable, "person_only": q.person_only, "carries": q.carries, "created": q.created }));

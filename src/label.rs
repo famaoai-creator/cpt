@@ -29,7 +29,7 @@ pub const COMMON: &str = "common";
 ///
 /// `status` is set by `cpt new` and `cpt close` (see [`crate::life`]); `active` by default.
 ///
-/// `allow` is every place this company's data may go outside its folder: the LLM
+/// `allow` is every place this compartment's data may go outside its folder: the LLM
 /// contract, connectors, perception engines that are not built in, the web, and hosts
 /// for shell commands (names with a dot). Each name is defined in the operator's
 /// `connections.toml` (see [`crate::connect`]). Nothing is allowed by default.
@@ -41,7 +41,7 @@ pub struct Label {
     pub allow: Vec<String>,
     /// The person's own compartment (`self`): the devices (screen, microphone, camera)
     /// are the person's, so what they capture is collected here and routed on to the
-    /// companies. One per tree.
+    /// compartments. One per tree.
     #[serde(default)]
     pub personal: bool,
     /// The person's devices this compartment's sessions may use (`["speaker"]`), when the
@@ -64,7 +64,7 @@ pub struct Label {
     /// Folders inside this one that are other compartments, placed there by a person
     /// (`inner = ["shared-with-b"]`, relative to this folder). A label below this folder
     /// that is not named here is not a compartment: what it covers is refused to everyone,
-    /// so a session cannot hand part of its folder to another company by writing a label.
+    /// so a session cannot hand part of its folder to another compartment by writing a label.
     #[serde(default)]
     pub inner: Vec<String>,
     /// What comes into the compartment from outside (see [`crate::intake`]).
@@ -73,7 +73,7 @@ pub struct Label {
     /// The work each new or changed item of an intake source opens.
     #[serde(default)]
     pub recipe: std::collections::BTreeMap<String, crate::intake::Recipe>,
-    /// How this company's words reach people and theirs come back (see [`crate::channel`]).
+    /// How this compartment's words reach people and theirs come back (see [`crate::channel`]).
     #[serde(default)]
     pub channel: std::collections::BTreeMap<String, crate::channel::Channel>,
     /// How long its things are kept (see [`crate::keep`]).

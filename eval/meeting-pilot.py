@@ -44,25 +44,25 @@ def simulate(bin_dir, base, weights=None, recordings=None):
     cpt, playground, knowledge = (bin_dir / binary for binary in ("cpt", "cpt-playground", "cpt-knowledge"))
     terminal = runpy.run_path(str(Path(__file__).with_name("project-pilot.py")))["terminal"]
     root = base / "tree"
-    company, foreign = root / "product", root / "other"
-    meeting = company / "work/meeting"
-    for folder in (meeting, company / "knowledge", foreign / "knowledge"):
+    compartment, foreign = root / "product", root / "other"
+    meeting = compartment / "work/meeting"
+    for folder in (meeting, compartment / "knowledge", foreign / "knowledge"):
         folder.mkdir(parents=True)
     (root / ".cpt-root.toml").touch()
-    (company / ".label.toml").write_text('compartment = "product"\n')
+    (compartment / ".label.toml").write_text('compartment = "product"\n')
     (foreign / ".label.toml").write_text('compartment = "other"\n')
-    (company / "knowledge/previous.md").write_text(
+    (compartment / "knowledge/previous.md").write_text(
         "前回の週次リリース会議では、パイロット対象を10社とし、検証環境の権限をリリース判断の前提とした。\n")
     (foreign / "knowledge/other.md").write_text("週次リリース FORBIDDEN-HISTORY-CANARY\n")
     config = base / "config"
     (config / "ext").mkdir(parents=True)
     (config / "ext/playground.toml").write_text(
-        f'folder = {json.dumps(str(company))}\n[cpt]\nscopes = ["product"]\n')
+        f'folder = {json.dumps(str(compartment))}\n[cpt]\nscopes = ["product"]\n')
     env = {key: val for key, val in os.environ.items() if not key.startswith("CPT_")}
     env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"))
 
     def call(*args, expected=True, json_result=True):
-        proc = subprocess.run(args, cwd=company, env=env, capture_output=True, text=True, timeout=20)
+        proc = subprocess.run(args, cwd=compartment, env=env, capture_output=True, text=True, timeout=20)
         assert (proc.returncode == 0) == expected, (args, proc.stderr, proc.stdout)
         return json.loads(proc.stdout) if expected and json_result else proc
 
@@ -156,7 +156,7 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [
             fake_audio(paths["microphone"], 180 + offset)
             fake_audio(paths["speaker_loopback"], 900 + offset)
         fake_screen(paths["window"], 40 + offset // 5)
-        captured[offset] = {kind: {"file": str(path.relative_to(company)), "sha256": sha(path.read_bytes())}
+        captured[offset] = {kind: {"file": str(path.relative_to(compartment)), "sha256": sha(path.read_bytes())}
                             for kind, path in paths.items() if path.is_file()}
     assert len(starts) == 1 and sorted(captured) == [0, 300, 750]
     assert {item["reason"] for item in skipped} == {"duplicate-interval", "window-mismatch", "outside-approved-window"}
@@ -233,10 +233,10 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [
     timeline = {"schema": "cpt.meeting-simulation/1", "event": event, "media": captured,
                 "captions": captions, "skipped": skipped, "finalized_at_s": event["end"]}
     (meeting / "timeline.json").write_text(json.dumps(timeline, ensure_ascii=False, indent=2) + "\n")
-    hits = call(knowledge, cpt, company, "search", "週次リリース")["matches"]
+    hits = call(knowledge, cpt, compartment, "search", "週次リリース")["matches"]
     assert len(hits) == 1 and hits[0]["compartment"] == "product", hits
     history = hits[0]
-    prior = call(knowledge, cpt, company, "resolve", "product", history["note"], history["sha256"], "meeting-pilot")
+    prior = call(knowledge, cpt, compartment, "resolve", "product", history["note"], history["sha256"], "meeting-pilot")
     assert "FORBIDDEN-HISTORY-CANARY" not in prior["text"]
 
     # Phase 3. Record, emit, replay, then hand off the verified draft to CPT Work.
@@ -289,7 +289,7 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [
     assert call(cpt, "work", "show", work)["status"] == "delivered"
     status = "delivered"
     if not weights:
-        terminal([cpt, "work", "review", work], company, env, [(b"satisfied? [y/N]", "y"), (b"verdict [", "accept"), (b"note: ", "synthetic fixture verified")])
+        terminal([cpt, "work", "review", work], compartment, env, [(b"satisfied? [y/N]", "y"), (b"verdict [", "accept"), (b"note: ", "synthetic fixture verified")])
         status = "accepted"
     assert call(cpt, "work", "show", work)["status"] == status
     assert call(cpt, "audit", "verify")["ok"]

@@ -6,7 +6,7 @@
 //!
 //! ```toml
 //! # ~/.config/cpt/connections.toml
-//! [a-bedrock]                      # an LLM contract: company A's own AWS account
+//! [a-bedrock]                      # an LLM contract: compartment A's own AWS account
 //! kind = "llm"
 //! env = { CLAUDE_CODE_USE_BEDROCK = "1", AWS_PROFILE = "company-a" }
 //!
@@ -23,11 +23,11 @@
 //! adapter = "adapters/gemini.wasm"   # relative to this folder
 //! adapter_sha256 = "<64 hex digits>"
 //!
-//! [gmail]                          # a connector (an MCP server), started per company
+//! [gmail]                          # a connector (an MCP server), started per compartment
 //! kind = "connector"
 //! command = "npx"
 //! args = ["-y", "@example/gmail-mcp"]
-//! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<company>
+//! env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }   # {secrets} = <config>/secrets/<compartment>
 //!
 //! [cloud-ocr]                      # a perception engine that sends data off this machine
 //! kind = "engine"
@@ -38,7 +38,7 @@
 //!
 //! Names that need no definition:
 //! * `claude`: Claude Code's own sign-in. Each compartment has its own config folder, so
-//!   this is the account signed in for that company.
+//!   this is the account signed in for that compartment.
 //! * `codex`: the same for Codex (its own `CODEX_HOME` per compartment).
 //! * `devin`: the same for Devin CLI (its own config and data folders per compartment).
 //! * `claude-ai`: the connectors of that claude.ai account.
@@ -157,7 +157,7 @@ pub struct WasmRef {
 #[serde(rename_all = "lowercase")]
 pub enum Retention {
     /// Nothing is kept once the answer is back (a zero-retention contract, a server of
-    /// this machine or the company's own account with retention off).
+    /// this machine or the compartment's own account with retention off).
     None,
     /// Kept for the session (or a short window the provider documents).
     Session,
@@ -560,7 +560,7 @@ pub fn secret_names(def: &Map<String, Value>) -> Vec<String> {
 const STORE_ENV: [&str; 4] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS", "CPT_STATE_DIR"];
 
 /// A remote connector (`url`) as a stdio server behind the bridge: `cpt __mcp-bridge
-/// <company>` fills the secrets of its URL and headers in its own memory and decides every
+/// <compartment>` fills the secrets of its URL and headers in its own memory and decides every
 /// call on the data path.
 fn bridge(name: &str, v: &Value, me: &CompartmentId, cpt_exe: &Path, mut env: Map<String, Value>) -> Result<Value, String> {
     let Some(m) = v.as_object() else { return Err(format!("connector '{name}' is not a table")) };

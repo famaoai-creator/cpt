@@ -118,7 +118,7 @@ impl Cpt {
     fn accepted_inputs(
         &self,
         dependencies: &[(String, usize)],
-        company: &str,
+        compartment: &str,
     ) -> Result<(Vec<Input>, Vec<Value>)> {
         if dependencies.is_empty() {
             return Ok((Vec::new(), Vec::new()));
@@ -130,7 +130,7 @@ impl Cpt {
         let mut args = vec!["work", "accepted-artifacts"];
         args.extend(specs.iter().map(String::as_str));
         let row: Value = serde_json::from_slice(&self.output(&args)?)?;
-        if row["schema"] != "cpt.accepted-artifacts/1" || row["compartment"] != company {
+        if row["schema"] != "cpt.accepted-artifacts/1" || row["compartment"] != compartment {
             return Err("unexpected CPT accepted artifacts response".into());
         }
         let items = row["items"]
@@ -937,10 +937,10 @@ mod tests {
     fn dependencies_are_scoped_acyclic_and_sealed_after_planning() {
         let folder = tempfile::tempdir().unwrap();
         let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
-        let work = |id: &str, company: &str| Work {
+        let work = |id: &str, compartment: &str| Work {
             schema: "cpt.work/1".into(),
             id: id.into(),
-            compartment: company.into(),
+            compartment: compartment.into(),
             goal: "task".into(),
             status: "open".into(),
             criteria: vec![Criterion::Artifact("work/result".into())],

@@ -519,8 +519,8 @@ pub fn zip_extract_argv(os: Os, archive: &Path, dir: &Path) -> Vec<String> {
 /// sandbox. On macOS the login keychain is read by the program itself (Security.framework
 /// opens the file, then asks securityd), so a sandbox that lets a command reach
 /// `com.apple.SecurityServer` (Codex's does, once the network is on) still reads nothing
-/// when the file is closed. Any company's agent could otherwise read every item the
-/// `security` command made, other companies' Claude sign-ins among them.
+/// when the file is closed. Any compartment's agent could otherwise read every item the
+/// `security` command made, other compartments' Claude sign-ins among them.
 pub fn credential_stores(os: Os, home: &Path) -> Vec<PathBuf> {
     match os {
         Os::Darwin => vec![home.join("Library/Keychains")],
@@ -551,7 +551,7 @@ fn job_env_kept(os: Os) -> &'static [&'static str] {
 
 /// Variables a job's programs get pointing into the job's folder: home, temporary files,
 /// caches, settings. A model or cache a tool writes stays with the job, and is removed
-/// with it: nothing one company's job leaves is seen by another's.
+/// with it: nothing one compartment's job leaves is seen by another's.
 pub fn job_env_moved(os: Os) -> &'static [(&'static str, &'static str)] {
     match os {
         Os::Win32 => &[("USERPROFILE", "home"), ("HOME", "home"), ("APPDATA", "config"), ("LOCALAPPDATA", "cache"), ("TEMP", "tmp"), ("TMP", "tmp")],
@@ -1148,7 +1148,7 @@ pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Resul
 /// What to capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shot {
-    /// The whole screen: every window, so every company. Never routed.
+    /// The whole screen: every window, so every compartment. Never routed.
     Screen,
     /// The front window, by its place on the screen (macOS) or its id (X11).
     Window(FrontWindow),
@@ -1258,7 +1258,7 @@ pub fn capture_argv(os: Os, shot: &Shot, out: &Path) -> Result<Vec<String>, Stri
 /// The devices cpt captures from (into the personal compartment).
 pub const DEVICES: [&str; 4] = ["screen", "window", "microphone", "camera"];
 
-/// The devices the personal compartment lends to companies' sessions.
+/// The devices the personal compartment lends to compartments' sessions.
 pub const LENT: [&str; 1] = ["speaker"];
 
 /// The command that records `seconds` of a microphone (WAV) or one photo of a camera (JPEG)

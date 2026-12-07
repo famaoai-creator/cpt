@@ -17,7 +17,7 @@
 //! the compartment with its rules, and the work is delivered by cpt when its artifacts
 //! are written; a person accepts it.
 use crate::handoff::Agent;
-use crate::intake::Company;
+use crate::intake::Compartment;
 use crate::work::{self, Criterion, Handed, Place, Work};
 use crate::CompartmentId;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,7 @@ pub fn parse(answer: &str) -> Result<Plan, String> {
 
 /// What a plan is checked against.
 pub struct Bounds<'a> {
-    pub company: &'a Company,
+    pub compartment: &'a Compartment,
     pub team: &'a [String],
     pub steps: u32,
     /// The work's artifacts (absolute).
@@ -93,7 +93,7 @@ pub fn check(plan: &Plan, b: &Bounds) -> Result<(), String> {
         if !b.team.contains(&s.role) {
             return Err(format!("step {}: role '{}' is not of the team ({})", s.id, s.role, b.team.join(", ")));
         }
-        let role = b.company.label.role(&s.role)?;
+        let role = b.compartment.label.role(&s.role)?;
         if s.task.trim().is_empty() || s.task.chars().count() > TASK_CHARS {
             return Err(format!("step {}: a task of 1 to {TASK_CHARS} characters", s.id));
         }
@@ -105,8 +105,8 @@ pub fn check(plan: &Plan, b: &Bounds) -> Result<(), String> {
             if p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
                 return Err(format!("step {}: {w:?} is a path inside the compartment folder, without ..", s.id));
             }
-            let abs = b.company.dir.join(p);
-            if !role.writes(&b.company.dir, &abs) {
+            let abs = b.compartment.dir.join(p);
+            if !role.writes(&b.compartment.dir, &abs) {
                 return Err(format!("step {}: role '{}' does not write {w}", s.id, s.role));
             }
             writes.push(abs);
@@ -153,7 +153,7 @@ fn rel(dir: &Path, p: &Path) -> String {
 }
 
 /// The orchestrator's task: the work, the team and where each writes, the shape of a plan.
-pub fn plan_task(w: &Work, c: &Company, team: &[String], steps: u32, failed: Option<&str>, done: &[String]) -> String {
+pub fn plan_task(w: &Work, c: &Compartment, team: &[String], steps: u32, failed: Option<&str>, done: &[String]) -> String {
     let mut t = String::new();
     match failed {
         None => t.push_str(&format!("[cpt orchestrate] Work {} of this compartment is yours to plan. You write nothing yourself: you say which roles of the team write what, in what order, and cpt runs it.\n", w.id)),
@@ -184,7 +184,7 @@ pub fn plan_task(w: &Work, c: &Company, team: &[String], steps: u32, failed: Opt
 }
 
 /// A step's task, as cpt gives it to the role's agent.
-pub fn step_task(w: &Work, c: &Company, s: &Step, plan: &Plan) -> String {
+pub fn step_task(w: &Work, c: &Compartment, s: &Step, plan: &Plan) -> String {
     let mut t = format!("[cpt step {} of work {}] Goal of the work: {}\nYour part: {}\nWrite: {}\n", s.id, w.id, w.goal, s.task, s.writes.join(", "));
     let before: Vec<String> = plan.steps.iter().filter(|x| s.after.contains(&x.id)).flat_map(|x| x.writes.clone()).collect();
     if !before.is_empty() {
@@ -206,7 +206,7 @@ pub struct Orchestrated {
 /// Run one round of an orchestrated work: plan (or take the round's plan up again), run
 /// the steps, plan again on a failure, direct when that fails.
 #[allow(clippy::too_many_arguments)]
-pub fn run(place: &Place, c: &Company, state: &Path, w: &Work, orchestrator: &str, team: &[String], steps: u32, agent: &dyn Agent, by: &str) -> Result<Orchestrated, String> {
+pub fn run(place: &Place, c: &Compartment, state: &Path, w: &Work, orchestrator: &str, team: &[String], steps: u32, agent: &dyn Agent, by: &str) -> Result<Orchestrated, String> {
     let round = w.handoffs + 1;
     let mut book = load(state, &c.id, &w.id);
     if book.round != round {
@@ -233,7 +233,7 @@ pub fn run(place: &Place, c: &Company, state: &Path, w: &Work, orchestrator: &st
                 }
                 book.replans += 1;
             }
-            let bounds = Bounds { company: c, team, steps, artifacts: artifacts.clone(), done: done.clone() };
+            let bounds = Bounds { compartment: c, team, steps, artifacts: artifacts.clone(), done: done.clone() };
             let task = plan_task(w, c, team, steps, failed.as_deref(), &done);
             let h = agent.ask(&c.dir, orchestrator, book.conversation.as_deref(), &task, &format!("{ext}:plan"));
             if h.conversation.is_some() {
@@ -372,7 +372,7 @@ pub fn take(state: &Path, nonce: &str, g: &Grant, role: &str) -> Result<u32, Str
 
 /// The directing session: the orchestrator, with a grant, starts team members itself.
 #[allow(clippy::too_many_arguments)]
-fn direct(place: &Place, c: &Company, state: &Path, w: &Work, orchestrator: &str, team: &[String], book: &Book, why: &str, agent: &dyn Agent, by: &str) -> Result<Orchestrated, String> {
+fn direct(place: &Place, c: &Compartment, state: &Path, w: &Work, orchestrator: &str, team: &[String], book: &Book, why: &str, agent: &dyn Agent, by: &str) -> Result<Orchestrated, String> {
     let nonce = crate::audit::sha256_hex(format!("{}{}{}{:?}", c.id, w.id, crate::clock::now_unix(), std::time::SystemTime::now()).as_bytes())[..32].to_owned();
     let g = Grant {
         compartment: c.id.clone(),
@@ -410,11 +410,11 @@ fn direct(place: &Place, c: &Company, state: &Path, w: &Work, orchestrator: &str
 
 /// Check a delegation the directing session asks for: the role of the team, files it
 /// writes where the role writes. The files, absolute.
-pub fn check_delegation(c: &Company, g: &Grant, role: &str, task: &str, writes: &[String]) -> Result<Vec<PathBuf>, String> {
+pub fn check_delegation(c: &Compartment, g: &Grant, role: &str, task: &str, writes: &[String]) -> Result<Vec<PathBuf>, String> {
     if !g.team.iter().any(|r| r == role) {
         return Err(format!("'{role}' is not of the team ({})", g.team.join(", ")));
     }
     let step = Step { id: "delegated".into(), role: role.into(), task: task.into(), writes: writes.to_vec(), after: Vec::new() };
-    check(&Plan { steps: vec![step] }, &Bounds { company: c, team: &g.team, steps: 1, artifacts: Vec::new(), done: Vec::new() })?;
+    check(&Plan { steps: vec![step] }, &Bounds { compartment: c, team: &g.team, steps: 1, artifacts: Vec::new(), done: Vec::new() })?;
     Ok(writes.iter().map(|w| c.dir.join(w)).collect())
 }

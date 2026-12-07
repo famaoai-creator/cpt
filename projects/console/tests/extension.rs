@@ -35,7 +35,7 @@ fn a_pinned_program_draws_a_panel() {
         d.path(),
         "crm",
         r#"read req
-case "$req" in *'"company":"company-a"'*) who=a ;; *) who=all ;; esac
+case "$req" in *'"compartment":"company-a"'*) who=a ;; *) who=all ;; esac
 printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"key":"n","label":"N"}],"rows":[{"key":"1","compartment":"company-a","cells":{"n":"%s"}},{"key":"2","compartment":"company-b","cells":{"n":"b"}}]}}' "$who""#,
     );
     let x = ext(
@@ -43,7 +43,7 @@ printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"k
     );
     assert!(x.problems.is_empty(), "{:?}", x.problems);
     let p = x
-        .run_panel(&src, "crm", &json!({ "company": "company-a" }))
+        .run_panel(&src, "crm", &json!({ "compartment": "company-a" }))
         .unwrap();
     assert_eq!(
         p.title, "CRM",
@@ -60,7 +60,7 @@ printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"k
     assert_eq!(
         rows.len(),
         1,
-        "rows of another company are not shown when one is chosen"
+        "rows of another compartment are not shown when one is chosen"
     );
 
     // Changed after it was pinned: it does not run.

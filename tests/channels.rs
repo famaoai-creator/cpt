@@ -1,5 +1,5 @@
 //! The three flows over a channel: envelopes go out only when a rule or the person decides
-//! (never with another company's information); the person's questions go to the company's
+//! (never with another compartment's information); the person's questions go to the compartment's
 //! own channel and a reply answers only where the policy says; what people write lands in
 //! the inbox, or a converse role answers it (its answer is an envelope too). Slack is a
 //! fake server here, reached the way the real one is.
@@ -179,7 +179,7 @@ impl T {
 const OPS: &str = "to = [\"C-OPS\"]\nperson = \"U1\"\nquestions = \"D-B\"\n";
 
 #[test]
-fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_companys_information() {
+fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_compartments_information() {
     let t = T::new(OPS);
     // A program's envelope waits: no rule sends it.
     let (ok, out, _e) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "the weekly summary"]);
@@ -189,7 +189,7 @@ fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_companys
     // Only where the channel sends.
     let (ok, _, err) = t.cpt("company-b", &["send", "ops", "C-ELSEWHERE", "--text", "x"]);
     assert!(!ok && err.contains("does not send to"), "{err}");
-    // A live rule sends it on the next round, with the company's token.
+    // A live rule sends it on the next round, with the compartment's token.
     t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
     let v = t.tick();
     assert_eq!(v["flows"]["sent"].as_array().unwrap().len(), 1, "{v}");
@@ -203,7 +203,7 @@ fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_companys
     let s = log.iter().find(|l| l["event"] == "sending").unwrap();
     assert!(s["by"].as_str().unwrap().starts_with("policy:r-") && s.get("text").is_none() && s["text_sha256"].is_string(), "{s}");
 
-    // Words that carry company A's information do not leave company B, whoever decides.
+    // Words that carry compartment A's information do not leave compartment B, whoever decides.
     let carried: cpt::origin::Origin = [cpt::origin::Source { agreement: "nda-1".into(), owner: cpt::CompartmentId::new("company-a").unwrap() }].into();
     let b = cpt::CompartmentId::new("company-b").unwrap();
     let e = cpt::channel::compose(&t.root, &t.state, &b, "ops", "C-OPS", None, "A's price is 10", carried, "run:r1", 1).unwrap();
@@ -232,15 +232,15 @@ fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_companys
 }
 
 #[test]
-fn questions_go_to_the_companys_own_channel_and_a_reply_answers_only_where_the_policy_says() {
+fn questions_go_to_the_compartments_own_channel_and_a_reply_answers_only_where_the_policy_says() {
     let t = T::new(OPS);
     let (ok, out, _) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "please confirm the meeting"]);
     assert!(!ok, "{out}");
     let v = t.tick();
     assert_eq!(v["flows"]["posted"].as_array().unwrap().len(), 1, "{v}");
-    let q = t.posted().into_iter().find(|m| m["channel"] == "D-B").expect("the question went to company B's channel");
+    let q = t.posted().into_iter().find(|m| m["channel"] == "D-B").expect("the question went to compartment B's channel");
     assert!(q["text"].as_str().unwrap().contains("[cpt q1] company-b — send") && q["text"].as_str().unwrap().contains("please confirm the meeting"));
-    assert!(!t.posted().iter().any(|m| m["channel"] == "D-C"), "company C's channel never hears company B's questions");
+    assert!(!t.posted().iter().any(|m| m["channel"] == "D-C"), "compartment C's channel never hears compartment B's questions");
     let ts = q["ts"].as_str().unwrap().to_owned();
 
     // The person's reply, but the policy takes answers only at the terminal.
@@ -356,7 +356,7 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
 }
 
 #[test]
-fn what_carries_another_companys_information_is_asked_at_the_terminal_and_a_place_two_companies_claim_is_read_for_neither() {
+fn what_carries_another_compartments_information_is_asked_at_the_terminal_and_a_place_two_compartments_claim_is_read_for_neither() {
     let t = T::new(OPS);
     t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"send\"]\n");
     let b = cpt::CompartmentId::new("company-b").unwrap();
@@ -374,12 +374,12 @@ fn what_carries_another_companys_information_is_asked_at_the_terminal_and_a_plac
     assert_eq!(v["flows"]["read"]["refused"].as_array().unwrap().len(), 1, "{v}");
     assert!(!t.posted().iter().any(|m| m["channel"] == "C-OPS"));
 
-    // A file from outside the company is not its words.
+    // A file from outside the compartment is not its words.
     t.w(&t.root.join("company-a/x.md"), "A's figures");
     let (ok, _, err) = t.cpt("company-b", &["send", "ops", "C-OPS", "--file", "../company-a/x.md"]);
     assert!(!ok && err.contains("takes a file of 'company-b'"), "{err}");
 
-    // Company C's channel also asks in company B's place: cpt asks and reads there for neither.
+    // Company C's channel also asks in compartment B's place: cpt asks and reads there for neither.
     t.w(
         &t.root.join("company-c/.label.toml"),
         "compartment = \"company-c\"\nallow = []\n[channel.own]\nkind = \"slack\"\ntoken = \"slack-bot\"\nto = [\"C-C\"]\nperson = \"U1\"\nquestions = \"D-B\"\n",
@@ -388,7 +388,7 @@ fn what_carries_another_companys_information_is_asked_at_the_terminal_and_a_plac
     let (ok, out, err) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "plain words"]);
     assert!(!ok, "{out}{err}");
     let v = t.tick();
-    assert!(v["flows"]["read"]["errors"].to_string().contains("also read by another company"), "{v}");
+    assert!(v["flows"]["read"]["errors"].to_string().contains("also read by another compartment"), "{v}");
     assert_eq!(t.posted().len(), before, "nothing posted in the shared place");
 }
 
@@ -464,7 +464,7 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
 }
 
 #[test]
-fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_company_is_told() {
+fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_compartment_is_told() {
     let t = T::new(OPS);
     t.policy("[remind]\nafter = \"4h\"\nevery = \"1d\"\n");
     let (ok, _, _) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "status report"]);
@@ -486,8 +486,8 @@ fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_company_is_
     let v = t.tick();
     assert!(v["flows"]["reminded"].as_array().unwrap().is_empty(), "once a day: {v}");
 
-    // A hold tells the person, on the company's channel.
-    let (ok, _, err) = t.cpt("", &["hold", "company:company-b", "--reason", "a key failed twice"]);
+    // A hold tells the person, on the compartment's channel.
+    let (ok, _, err) = t.cpt("", &["hold", "compartment:company-b", "--reason", "a key failed twice"]);
     assert!(ok, "{err}");
     let v = t.tick();
     assert_eq!(v["flows"]["informed"].as_array().unwrap().len(), 1, "{v}");
@@ -496,7 +496,7 @@ fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_company_is_
 }
 
 #[test]
-fn a_company_keeps_its_things_as_long_as_its_label_says_and_no_longer() {
+fn a_compartment_keeps_its_things_as_long_as_its_label_says_and_no_longer() {
     let t = T::new(&format!("{OPS}[keep]\ninbox = \"1d\"\nsent = \"1d\"\n"));
     assert!(cpt::label::Label::parse("compartment = \"company-b\"\n[keep]\ninbox = \"2h\"\n").unwrap_err().contains("at least a day"));
     // A file taken from the inbox, and one not taken yet.
@@ -529,7 +529,7 @@ fn a_company_keeps_its_things_as_long_as_its_label_says_and_no_longer() {
 }
 
 #[test]
-fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another_companys_information() {
+fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another_compartments_information() {
     let t = T::new(OPS);
     t.w(&t.root.join("common/.label.toml"), "compartment = \"common\"\nallow = []\n");
     t.w(&t.root.join("company-b/knowledge/howto.md"), "Close the books on the 5th.");
@@ -546,13 +546,13 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
         talks: Default::default(),
     };
     let r = server
-        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "howto.md", "why": "every company closes books" } } }))
+        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "howto.md", "why": "every compartment closes books" } } }))
         .unwrap();
     assert!(r.to_string().contains("the person decides"), "{r}");
     let r = server
         .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "../company-a/x.md", "why": "x" } } }))
         .unwrap();
-    assert!(r.to_string().contains("a note in the company's knowledge/ folder"), "{r}");
+    assert!(r.to_string().contains("a note in the compartment's knowledge/ folder"), "{r}");
     t.tick();
     let (_, out, _) = t.cpt("", &["queue"]);
     let q: Value = serde_json::from_str(&out).unwrap();
@@ -570,7 +570,7 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
     let log = cpt::audit::read(&t.root, None, None).unwrap();
     assert!(log.iter().any(|l| l["event"] == "promoted" && l["from_compartment"] == "company-b"));
 
-    // A note that carries company A's information never becomes common.
+    // A note that carries compartment A's information never becomes common.
     let note = t.root.join("company-b/knowledge/a-prices.md");
     t.w(&note, "A's prices");
     cpt::audit::append(
@@ -589,7 +589,7 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
 fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
     use cpt::channel::{self, Status};
     let t = T::new(OPS);
-    let company = cpt::CompartmentId::new("company-b").unwrap();
+    let compartment = cpt::CompartmentId::new("company-b").unwrap();
     let label = t.root.join("company-b/.label.toml");
     let setup = format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nto = ['C-OPS']\n");
     t.w(&label, &format!("{setup}exact_review = true\n"));
@@ -601,12 +601,12 @@ fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
     };
     configure("cat >/dev/null; echo '{\"id\":\"posted\"}'");
     let now = cpt::clock::now_unix();
-    let make = |text| channel::compose_draft(&t.root, &t.state, &company, "ops", "C-OPS", None, text,
+    let make = |text| channel::compose_draft(&t.root, &t.state, &compartment, "ops", "C-OPS", None, text,
         Default::default(), "person:test", now, "w1:delivery");
     let envelope = make("approved content").unwrap();
     assert_eq!(make("approved content").unwrap().id, envelope.id);
     assert!(make("changed content").is_err());
-    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &envelope.id).unwrap();
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &envelope.id).unwrap();
     let deliver = |preview: &Value| channel::deliver_reviewed(
         &t.root, &t.state, &t.config, &envelope, preview["review_sha256"].as_str().unwrap(),
         preview["expires_at"].as_i64().unwrap(), "person:test", cpt::clock::now_unix(),
@@ -616,10 +616,10 @@ fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
     t.w(&label, &format!("{setup}exact_review = true\n"));
     configure("cat >/dev/null; exit 1");
     assert!(deliver(&preview).unwrap_err().contains("changed since review"));
-    assert_eq!(channel::fates(&t.state, &company).unwrap()[&envelope.id].status, Status::Pending);
-    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &envelope.id).unwrap();
+    assert_eq!(channel::fates(&t.state, &compartment).unwrap()[&envelope.id].status, Status::Pending);
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &envelope.id).unwrap();
     assert!(deliver(&preview).is_err());
-    assert_eq!(channel::fates(&t.state, &company).unwrap()[&envelope.id].status, Status::Sending);
+    assert_eq!(channel::fates(&t.state, &compartment).unwrap()[&envelope.id].status, Status::Sending);
     assert_eq!(make("approved content").unwrap().id, envelope.id);
     assert!(deliver(&preview).unwrap_err().contains("not pending"));
 }
@@ -629,9 +629,9 @@ fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
 fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_accepted_again() {
     use cpt::{channel, work};
     let t = T::new(OPS);
-    let company = cpt::CompartmentId::new("company-b").unwrap();
+    let compartment = cpt::CompartmentId::new("company-b").unwrap();
     let dir = t.root.join("company-b");
-    let place = work::Place { root: t.root.clone(), dir: dir.clone(), compartment: company.clone() };
+    let place = work::Place { root: t.root.clone(), dir: dir.clone(), compartment: compartment.clone() };
     t.w(&dir.join(".label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nexact_review = true\nto = ['C-OPS']\n"));
     let pin = cpt::runtime::sha256_file(Path::new("/bin/sh")).unwrap();
     let command = "cat >/dev/null; echo '{\"id\":\"posted\"}'";
@@ -649,7 +649,7 @@ fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_acce
     let output = work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap().remove(0);
     let original = draft().unwrap();
     assert_eq!(draft().unwrap().id, original.id);
-    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &original.id).unwrap();
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &original.id).unwrap();
     let deliver = |envelope: &channel::Envelope, preview: &Value| channel::deliver_reviewed(
         &t.root, &t.state, &t.config, envelope, preview["review_sha256"].as_str().unwrap(),
         preview["expires_at"].as_i64().unwrap(), "person:test", cpt::clock::now_unix(),
@@ -664,7 +664,7 @@ fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_acce
     assert!(deliver(&original, &preview).unwrap_err().contains("no longer matches"));
     let fresh = draft().unwrap();
     assert_ne!(original.id, fresh.id);
-    let preview = channel::inspect(&t.root, &t.state, &t.config, &company, &fresh.id).unwrap();
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &fresh.id).unwrap();
     assert_eq!(deliver(&fresh, &preview).unwrap(), "posted");
     let audit = cpt::audit::read(&t.root, None, None).unwrap();
     let sends: Vec<_> = audit.iter().filter(|e| e["event"] == "sending").collect();
@@ -673,7 +673,7 @@ fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_acce
 }
 
 #[test]
-fn a_session_proposes_a_wider_label_for_its_own_company_and_the_person_applies_it_with_one_word() {
+fn a_session_proposes_a_wider_label_for_its_own_compartment_and_the_person_applies_it_with_one_word() {
     let t = T::new(OPS);
     let b = cpt::CompartmentId::new("company-b").unwrap();
     let server = cpt::mcp::Server {

@@ -338,7 +338,7 @@ fn embedded_image_extraction_is_a_judged_and_audited_write() {
         .unwrap_err();
     assert!(err.contains("already exists"), "{err}");
 
-    // Another company's compartment is not this session's to write.
+    // Another compartment's compartment is not this session's to write.
     let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who)
         .unwrap_err();
     assert!(

@@ -43,7 +43,7 @@ pub struct Kit {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Tables of a company's label (`[recipe.fix]`, `[intake.issues]`).
+    /// Tables of a compartment's label (`[recipe.fix]`, `[intake.issues]`).
     #[serde(default)]
     pub label: Option<String>,
     /// Tables of connections.toml (`[github] effects = {...}`).
@@ -217,8 +217,8 @@ fn says(have: &toml::Value, want: &toml::Value) -> bool {
 }
 
 /// The requests of an installed kit, each with whether it is adopted and the text to adopt.
-/// `company`: whose label to compare the label request with.
-pub fn status(root: &Path, config: &Path, name: &str, company: Option<&crate::intake::Company>) -> Result<Value, String> {
+/// `compartment`: whose label to compare the label request with.
+pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
     let home = installed_dir(config, name);
     let (k, info) = load_installed(&home)?;
     let file = |p: &Path| -> toml::Value { toml::Value::Table(fs::read_to_string(p).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()) };
@@ -236,8 +236,8 @@ pub fn status(root: &Path, config: &Path, name: &str, company: Option<&crate::in
         }
     }
     if !label.is_empty() {
-        let have = company.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
-        out.push(json!({ "file": company.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<company>/.label.toml (give --company)".into()),
+        let have = compartment.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
+        out.push(json!({ "file": compartment.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<compartment>/.label.toml (give --compartment)".into()),
                          "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
     }
     for (what, path, text) in [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)] {

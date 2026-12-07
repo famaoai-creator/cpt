@@ -7,7 +7,7 @@
 //! * Only the page's own scripts: CSP `script-src 'self'`, no inline scripts; view scripts
 //!   of extensions are served only as pinned (`[[view]]`, SHA-256).
 //!
-//! API (JSON): `GET /api/console`, `GET /api/layout/<name>?company=`, `GET /api/panel?layout=&index=&company=`,
+//! API (JSON): `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
 //! `POST /api/act`, `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
 //! `PUT|DELETE /api/layouts/<name>`.
 
@@ -418,7 +418,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         ("GET", p) if p.starts_with("/api/layout/") => {
             let name = &p["/api/layout/".len()..];
             match read() {
-                Ok(c) => match c.layout(name, req.q("company")) {
+                Ok(c) => match c.layout(name, req.q("compartment")) {
                     Ok(ps) => ok_json(
                         json!({ "layout": name, "panels": ps.iter().map(|(s, p)| json!({ "spec": s, "panel": p })).collect::<Vec<_>>() }),
                     ),
@@ -437,7 +437,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             match read() {
                 Ok(c) => match c.config.layout.get(layout).and_then(|l| l.panel.get(i)) {
                     Some(spec) => {
-                        ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("company")) }))
+                        ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("compartment")) }))
                     }
                     None => err(404, format!("no panel {i} in layout {layout}")),
                 },

@@ -2,7 +2,7 @@
 //!
 //! A program built on cpt (a *client*: `projects/*`) keeps what it needs between calls —
 //! attempts, approvals, plans — in a store cpt gives it, not in a database it opens itself.
-//! cpt decides where it is, whose it is, and keeps it apart per company; the extension
+//! cpt decides where it is, whose it is, and keeps it apart per compartment; the extension
 //! brings its tables and its SQL.
 //!
 //! **Registered by the person.** An extension uses a store only if the person registered it:
@@ -20,7 +20,7 @@
 //!
 //! **A scope is a database of its own.** Each (extension, scope) is a separate database: a
 //! compartment's state is never in the same database as another's, so no query of the
-//! extension can join them. `operator` is the scope for what holds no company's
+//! extension can join them. `operator` is the scope for what holds no compartment's
 //! information (an approval's reference, a schedule).
 //!
 //! **The backend is the person's choice, the SQL is the extension's.** `<config>/store.toml`
@@ -54,7 +54,7 @@ use std::sync::Arc;
 pub const FILE: &str = "store.toml";
 /// `<config>/ext/`: the extensions the person registered.
 pub const EXT_DIR: &str = "ext";
-/// The scope of what holds no company's information.
+/// The scope of what holds no compartment's information.
 pub const OPERATOR: &str = "operator";
 /// At most this many rows in one answer (the answer says `truncated`).
 pub const MAX_ROWS: usize = 10_000;
@@ -138,7 +138,7 @@ pub fn tree_identity(root: &Path) -> Result<String, String> {
 }
 
 /// Where a request's database lives: per managed tree for a compartment (two trees may
-/// both have a `company-a`, and they are not the same company), and for the operator's
+/// both have a `company-a`, and they are not the same compartment), and for the operator's
 /// scope when asked; machine-wide for the operator's scope otherwise.
 pub fn state_for(state: &Path, root: &Path, scope: &str, tree_local: bool) -> Result<PathBuf, String> {
     if scope == OPERATOR && !tree_local {

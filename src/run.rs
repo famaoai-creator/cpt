@@ -20,7 +20,7 @@
 //!
 //! Claude Code's own memory is split too: each compartment gets its own config folder
 //! (`CLAUDE_CONFIG_DIR` = `<state>/agents/<compartment>`), so memory, history, sign-in,
-//! plugins and user-level CLAUDE.md never cross companies. The session reads and writes
+//! plugins and user-level CLAUDE.md never cross compartments. The session reads and writes
 //! its own folder (auto memory works); `~/.claude`, the other compartments' folders and
 //! cpt's config (connections and their credentials) are closed to it.
 
@@ -75,7 +75,7 @@ pub struct Plan {
 /// A Claude launch that keeps the claude.ai connectors cannot use `--strict-mcp-config`
 /// (it drops them too), so it refuses while other MCP servers are defined where Claude
 /// Code would load them: `.mcp.json` from the working directory up to the root (a session
-/// can write one) and the company's `.claude.json` (user and project scope).
+/// can write one) and the compartment's `.claude.json` (user and project scope).
 pub fn other_mcp_servers(cwd: &Path, root: &Path, agent_home: &Path) -> Result<(), String> {
     let _ = root;
     let why = "the label keeps claude.ai connectors (claude-ai...), and Claude Code then runs without --strict-mcp-config, which would drop them";
@@ -92,7 +92,7 @@ pub fn other_mcp_servers(cwd: &Path, root: &Path, agent_home: &Path) -> Result<(
     own_mcp_servers(agent_home).map_err(|e| format!("{e} ({why})"))
 }
 
-/// Refuse while the company's Claude folder defines MCP servers or turns on plugins
+/// Refuse while the compartment's Claude folder defines MCP servers or turns on plugins
 /// (`claude mcp add`, `enabledPlugins`): without --strict-mcp-config Claude Code would start
 /// them, outside every sandbox.
 pub fn own_mcp_servers(agent_home: &Path) -> Result<(), String> {
@@ -287,7 +287,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         })?,
         None => llms.first().ok_or_else(|| {
             format!(
-                "compartment '{me}' allows no LLM: add '{}' (this company's own sign-in) or an llm connection to allow",
+                "compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow",
                 connect::CLAUDE
             )
         })?,
@@ -311,7 +311,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
             return Err(format!("'{m}' is no model name"));
         }
     }
-    // The company's key, when the contract names one: stored before anything starts.
+    // The compartment's key, when the contract names one: stored before anything starts.
     if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
         let stored = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?;
         if !stored.iter().any(|s| s.name == name) {
@@ -439,7 +439,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         tool_closed_dirs.extend(both(&state.join(n)).iter().map(|p| s(p)));
     }
     // For sandboxes that only hide: everything under the root but the session's own
-    // folder and common, item by item, the nested companies and the private places.
+    // folder and common, item by item, the nested compartments and the private places.
     let open: Vec<PathBuf> = std::iter::once(label_dir.clone()).chain(all.iter().filter(|(id, _)| id.is_common()).map(|(_, d)| d.clone())).collect();
     let mut hidden = closed_except(&root, &open);
     hidden.extend(all.iter().filter(|(id, d)| id != &me && d.starts_with(&label_dir)).map(|(_, d)| d.clone()));

@@ -268,7 +268,7 @@ fn config(hook: &str, r: &Rules, readable: &[String]) -> Result<String, String> 
             // connectors keep Codex's approval prompt.
             if name == "cpt" {
                 m.insert("default_tools_approval_mode".into(), json!("approve"));
-                // claude_ai_call runs the company's Claude: longer than Codex's 60 s.
+                // claude_ai_call runs the compartment's Claude: longer than Codex's 60 s.
                 m.insert("tool_timeout_sec".into(), json!(200));
             }
         }

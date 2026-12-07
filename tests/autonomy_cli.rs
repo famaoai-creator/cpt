@@ -118,7 +118,7 @@ fn a_share_goes_only_where_the_rule_says_after_both_keys_say_ok() {
     let t = T::new();
     t.policy("[[rule]]\ndecision = \"share\"\ncompartment = \"company-b\"\nto = [\"company-c\"]\nkeys = [\"checker\", \"second\"]\nmode = \"live\"\n");
     t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
-    t.w(&t.root.join("company-b/out/leak.md"), "LEAK: the other company's price\n");
+    t.w(&t.root.join("company-b/out/leak.md"), "LEAK: the other compartment's price\n");
     let (ok, _, err) = t.cpt_in("company-b", &["share", "out/clean.md", "company-c"], None);
     assert!(ok, "{err}");
     assert!(t.root.join("company-b/share/company-c/clean.md").is_file());
@@ -129,7 +129,7 @@ fn a_share_goes_only_where_the_rule_says_after_both_keys_say_ok() {
     let (ok, _, err) = t.cpt_in("company-b", &["share", "out/leak.md", "company-c"], None);
     assert!(!ok && err.contains("did not say OK"), "{err}");
     assert!(!t.root.join("company-b/share/company-c/leak.md").exists());
-    // Not to a company the rule does not name.
+    // Not to a compartment the rule does not name.
     let (ok, _, err) = t.cpt_in("company-b", &["share", "out/clean.md", "company-a"], None);
     assert!(!ok && err.contains("no rule delegates it"), "{err}");
 }
@@ -164,7 +164,7 @@ fn a_tick_without_rules_does_nothing() {
 }
 
 #[test]
-fn a_rule_written_in_cedar_lets_a_program_add_only_the_company_it_names() {
+fn a_rule_written_in_cedar_lets_a_program_add_only_the_compartment_it_names() {
     let t = T::new();
     t.policy("");
     t.w(
@@ -287,7 +287,7 @@ fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, Strin
 fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
     let t = T::new();
     let add = |r: Option<&str>| {
-        let mut a = vec!["agenda", "add", "--company", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
+        let mut a = vec!["agenda", "add", "--compartment", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
         if let Some(r) = r {
             a.extend(["--ref", r]);
         }
@@ -300,8 +300,8 @@ fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
     assert!(out.contains("policy:"), "{out}");
     let (ok, _, err) = add(Some("meeting:weekly"));
     assert!(!ok && err.contains("meeting"), "{err}");
-    // Another company's agenda is not this rule's.
-    assert!(!t.cpt_in(".", &["agenda", "add", "--company", "company-c", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00"], None).0);
+    // Another compartment's agenda is not this rule's.
+    assert!(!t.cpt_in(".", &["agenda", "add", "--compartment", "company-c", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00"], None).0);
     // A meeting the person put on the agenda is not cancelled by the rule.
     let spec = cpt::agenda::Spec {
         kind: Some("event".into()),

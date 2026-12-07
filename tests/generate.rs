@@ -114,7 +114,7 @@ fn all_keeps_every_result_beside_the_name_asked() {
 #[test]
 fn nothing_runs_when_a_file_may_not_be_written() {
     let m = machine();
-    // Into company A's folder: refused before any engine sees the prompt.
+    // Into compartment A's folder: refused before any engine sees the prompt.
     assert!(m.act(Pick::default(), "a/x.png").is_err());
     assert!(m.act(pick(&[], Strategy::All), "a/x.png").is_err());
     assert!(m.engine_rows().is_empty());

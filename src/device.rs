@@ -1,9 +1,9 @@
-//! The person's devices lent to companies' sessions: the personal compartment lends a
-//! device (`[lend] speaker = ["company-b"]`), the company's label takes it
+//! The person's devices lent to compartments' sessions: the personal compartment lends a
+//! device (`[lend] speaker = ["company-b"]`), the compartment's label takes it
 //! (`devices = ["speaker"]`), its session's role may narrow it. One user at a time;
 //! each use is recorded (what was said: its length and hash, not its text).
 use crate::audit::{self, sha256_hex};
-use crate::intake::companies;
+use crate::intake::compartments;
 use crate::label::CompartmentId;
 use serde_json::json;
 use std::fs;
@@ -15,7 +15,7 @@ pub const SPEAK_CHARS: usize = 2000;
 
 /// Whether `me` (as `role`) may use `device` now, and why not.
 pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str) -> Result<(), String> {
-    let all = companies(root)?;
+    let all = compartments(root)?;
     let mine = all.iter().find(|c| &c.id == me).ok_or_else(|| format!("'{me}' is not an active compartment"))?;
     if !mine.label.devices.iter().any(|d| d == device) {
         return Err(format!("'{me}' does not take the {device}: its label's devices does not name it"));

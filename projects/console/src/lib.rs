@@ -112,7 +112,7 @@ impl Console {
             "config": self.config,
             "panels": panels,
             "views": self.ext.view_names(),
-            "companies": self.source.compartments.iter().map(|(c, _)| c).collect::<Vec<_>>(),
+            "compartments": self.source.compartments.iter().map(|(c, _)| c).collect::<Vec<_>>(),
             "root": self.source.root,
             "cpt": self.source.exe,
             "settings_file": self.path,
@@ -125,11 +125,11 @@ impl Console {
         })
     }
 
-    /// Build the panel a layout's spec names. `company`: the console's company filter.
-    pub fn panel(&self, spec: &PanelSpec, company: Option<&str>) -> Panel {
+    /// Build the panel a layout's spec names. `compartment`: the console's compartment filter.
+    pub fn panel(&self, spec: &PanelSpec, compartment: Option<&str>) -> Panel {
         let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
         if let Some(name) = spec.kind.strip_prefix("ext:") {
-            let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "company": company });
+            let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
             let p = self
                 .ext
                 .run_panel(&self.source, name, &req)
@@ -141,7 +141,7 @@ impl Console {
                 },
                 None => p,
             };
-            return match company {
+            return match compartment {
                 Some(c) => p.only(c),
                 None => p,
             };
@@ -159,7 +159,7 @@ impl Console {
                 filter: spec.filter.clone(),
                 options,
                 locale: self.config.locale.clone(),
-                company: company.map(str::to_owned),
+                compartment: compartment.map(str::to_owned),
                 surface: self.surface(),
                 layouts,
                 person: self.source.person.is_some(),
@@ -171,7 +171,7 @@ impl Console {
     pub fn layout(
         &self,
         name: &str,
-        company: Option<&str>,
+        compartment: Option<&str>,
     ) -> Result<Vec<(PanelSpec, Panel)>, String> {
         let l = self.config.layout.get(name).ok_or(format!(
             "no layout {name:?} (there are {})",
@@ -184,7 +184,7 @@ impl Console {
         ))?;
         Ok(l.panel
             .iter()
-            .map(|s| (s.clone(), self.panel(s, company)))
+            .map(|s| (s.clone(), self.panel(s, compartment)))
             .collect())
     }
 }

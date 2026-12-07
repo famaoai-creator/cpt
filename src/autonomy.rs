@@ -56,7 +56,7 @@ pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "relea
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
-/// `answer`, the keys are the roles that answer a session's question from the company's files.
+/// `answer`, the keys are the roles that answer a session's question from the compartment's files.
 pub const KEYED: &[&str] = &["share", "release", "send", "act", "answer", "knowledge"];
 /// What a policy never delegates: the person answers for these.
 pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin"];
@@ -94,7 +94,7 @@ pub struct Rule {
     /// two roles). release needs one at least.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
-    /// share: only to these companies (empty: any the core allows).
+    /// share: only to these compartments (empty: any the core allows).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<String>,
     /// release: only tags of these owners (empty: any).
@@ -132,7 +132,7 @@ pub struct KeyRecord {
 }
 
 impl KeyRecord {
-    /// Why `keys` do not have this record yet in this company for this decision (as kept
+    /// Why `keys` do not have this record yet in this compartment for this decision (as kept
     /// in `state`), if they do not.
     pub fn short(&self, state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<String> {
         crate::judgment::records(state, keys, compartment, decision).into_iter().find_map(|(k, s)| {
@@ -220,13 +220,13 @@ pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];
 /// What a policy names that the tree does not have: a send rule's `to` that is not a
 /// channel, a `[[via]]` channel that is not there or takes no questions. Not errors of the
 /// policy itself (a label may come later), but a rule that never applies is a mistake.
-pub fn unmatched(p: &Policy, companies: &[crate::intake::Company]) -> Vec<String> {
+pub fn unmatched(p: &Policy, compartments: &[crate::intake::Compartment]) -> Vec<String> {
     let mut out = Vec::new();
     for e in &p.rules {
         if !e.covers("send") || e.rule.to.is_empty() {
             continue;
         }
-        let scope: Vec<&crate::intake::Company> = companies.iter().filter(|c| e.rule.compartment.is_empty() || c.id.as_str() == e.rule.compartment).collect();
+        let scope: Vec<&crate::intake::Compartment> = compartments.iter().filter(|c| e.rule.compartment.is_empty() || c.id.as_str() == e.rule.compartment).collect();
         for t in &e.rule.to {
             if !scope.iter().any(|c| c.label.channel.contains_key(t)) {
                 out.push(format!(
@@ -239,7 +239,7 @@ pub fn unmatched(p: &Policy, companies: &[crate::intake::Company]) -> Vec<String
     }
     for v in &p.via {
         let Some((c, name)) = v.channel.split_once('/') else { continue };
-        match companies.iter().find(|x| x.id.as_str() == c).map(|x| x.label.channel.get(name)) {
+        match compartments.iter().find(|x| x.id.as_str() == c).map(|x| x.label.channel.get(name)) {
             None => out.push(format!("via {:?}: '{c}' is not an active compartment", v.channel)),
             Some(None) => out.push(format!("via {:?}: '{c}' has no channel '{name}'", v.channel)),
             Some(Some(ch)) if ch.questions.is_none() || ch.person.is_none() => {
@@ -519,7 +519,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             return Err(format!("{}: a release rule names keys: roles whose agents read the file first (nobody reading it is no release)", path.display()));
         }
         if d == "answer" && r.keys.is_empty() {
-            return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the company's files", path.display()));
+            return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
         }
         if d == "prune" && (r.keep_days.is_none() || r.compartment != "*") {
             return Err(format!("{}: a prune rule names keep_days, and is for the whole tree (compartment = \"*\")", path.display()));
@@ -762,12 +762,12 @@ fn holds_path(state: &Path) -> PathBuf {
     dir(state).join("holds.json")
 }
 
-/// A scope: `all`, `company:<c>`, `recipe:<c>/<recipe>`, `decision:<d>`, `rule:<id>`,
+/// A scope: `all`, `compartment:<c>`, `recipe:<c>/<recipe>`, `decision:<d>`, `rule:<id>`,
 /// `source:<c>/<source>`.
 pub fn check_scope(scope: &str) -> Result<(), String> {
     let ok = match scope.split_once(':') {
         None => scope == "all",
-        Some(("company", c)) => crate::label::CompartmentId::new(c).is_ok(),
+        Some(("compartment", c)) => crate::label::CompartmentId::new(c).is_ok(),
         Some(("recipe" | "source" | "process" | "matter", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
         Some(("decision", d)) => DELEGABLE.contains(&d) || PLANNED.contains(&d),
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
@@ -776,7 +776,7 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, company:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d> or rule:<id>"))
+        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d> or rule:<id>"))
     }
 }
 
@@ -852,11 +852,11 @@ pub struct Ask<'a> {
     pub source: Option<&'a str>,
     /// What it is about: `company-b:w3`, an intake item.
     pub subject: &'a str,
-    /// What would be decided: `accept`, the company to send to.
+    /// What would be decided: `accept`, the compartment to send to.
     pub what: &'a str,
     /// The reviewer's word, for accept/rework.
     pub advice: Option<&'a str>,
-    /// share: the company it goes to.
+    /// share: the compartment it goes to.
     pub to: Option<&'a str>,
     /// release: the owners whose tags are cleared.
     pub owners: Vec<String>,
@@ -945,7 +945,7 @@ fn matches(r: &Rule, a: &Ask) -> bool {
 
 /// The scopes a decision falls under, for holds.
 pub fn scopes_of(a: &Ask) -> Vec<String> {
-    let mut s = vec![format!("company:{}", a.compartment), format!("decision:{}", a.decision)];
+    let mut s = vec![format!("compartment:{}", a.compartment), format!("decision:{}", a.decision)];
     if let Some(r) = a.recipe {
         s.push(format!("recipe:{}/{}", a.compartment, r));
     }
@@ -1473,12 +1473,12 @@ mod tests {
         assert!(matches!(decide(&root, &state, &p, &ask("company-b:w3"), now).unwrap(), Outcome::Live { .. }));
         let capped = decide(&root, &state, &p, &ask("company-b:w4"), now).unwrap();
         assert!(matches!(&capped, Outcome::Person { why } if why.contains("daily")), "{capped:?}");
-        hold(&root, &state, "company:company-b", "looking into it", "test").unwrap();
+        hold(&root, &state, "compartment:company-b", "looking into it", "test").unwrap();
         let o = decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap();
         assert!(matches!(&o, Outcome::Person { why } if why.contains("held")), "{o:?}");
-        assert!(unhold(&root, &state, "company:company-b", "test").unwrap());
+        assert!(unhold(&root, &state, "compartment:company-b", "test").unwrap());
         assert!(matches!(decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap(), Outcome::Live { .. }));
-        assert!(check_scope("company:Nope/x").is_err());
+        assert!(check_scope("compartment:Nope/x").is_err());
     }
 
     #[test]

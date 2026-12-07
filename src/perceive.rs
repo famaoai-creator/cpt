@@ -6,7 +6,7 @@
 //! Vision, whisper.cpp, say): data stays here, so they need no permission. An engine the
 //! operator adds in `connections.toml` (`kind = "engine"`, see [`crate::connect`]) may send
 //! data elsewhere, so it is a connection: it is used only when the data's label, and the
-//! labels of every company the data was derived from, allow its name. The access itself
+//! labels of every compartment the data was derived from, allow its name. The access itself
 //! is checked and logged like a file tool's.
 
 use crate::access::{judge, Access};
@@ -855,7 +855,7 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     }
     // cpt's MCP server runs outside the agent's sandbox: for a session it reads only what the
     // managed trees hold (whose rules are above), never other places on the machine (other
-    // companies' agent memory, credentials).
+    // compartments' agent memory, credentials).
     if who.session.is_some() && matches!(target.location, crate::locate::Location::Unmanaged) {
         let d = crate::access::Decision::deny(format!(
             "{} is outside the managed tree; a compartment's session perceives only files in the tree (put a copy in your work/ folder)",

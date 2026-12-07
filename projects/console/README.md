@@ -4,7 +4,7 @@
 
 ```sh
 cpt-console init          # <config>/console.toml を、説明つきで書く
-cpt-console check         # 設定の問題、見つけた cpt・ツリー・会社・パネル
+cpt-console check         # 設定の問題、見つけた cpt・ツリー・コンパートメント・パネル
 cpt-console gui           # GUI（127.0.0.1 のみ。アドレスを表示してブラウザで開く）
 cpt-console show work     # レイアウトをテキストで（TUI の出発点）
 cpt-console panel decisions --json   # パネル1つを cpt.panel/1 で
@@ -65,7 +65,7 @@ refresh = 30                  # このパネルだけの更新間隔
 options = { lines = 80 }      # パネルごとの指定
 ```
 
-キーで使えるコマンド：`layout <名前>`, `refresh`, `pause`, `search`, `palette`, `help`, `settings`, `theme`, `company`, `focus-next`, `focus-prev`, `drawer-close`。
+キーで使えるコマンド：`layout <名前>`, `refresh`, `pause`, `search`, `palette`, `help`, `settings`, `theme`, `compartment`, `focus-next`, `focus-prev`, `drawer-close`。
 
 ## 拡張（`<config>/ext/console.toml`、承認制）
 
@@ -92,7 +92,7 @@ surface = true                # 拡張からの質問に GUI で答える（cons
 scopes = ["company-a"]
 ```
 
-- **パネルのプログラム**は標準入力で `{"schema":"cpt.panel-request/1","panel":…,"filter":…,"options":…,"locale":…,"company":…}` を受け取り、`cpt.panel/1` を1つ書きます。ツリーのフォルダで、環境変数を消して動き、1 MiB・タイムアウトで打ち切ります。書いたものは検査します（色調・列の種類・action の種類）。
+- **パネルのプログラム**は標準入力で `{"schema":"cpt.panel-request/1","panel":…,"filter":…,"options":…,"locale":…,"compartment":…}` を受け取り、`cpt.panel/1` を1つ書きます。ツリーのフォルダで、環境変数を消して動き、1 MiB・タイムアウトで打ち切ります。書いたものは検査します（色調・列の種類・action の種類）。
 - **表示スクリプト**は `CptConsole.registerView(type, (el, view, ctx) => …)` / `registerCell(kind, fn)` / `CptConsole.h(...)` / `CptConsole.kb(type, props, ...子)`（キットの部品1つ）/ `CptConsole.renderA2UI(el, components, {onAction})` を使います。固定した sha256 と違えば配りません。
 - **スクリプトなしで部品を使う**：パネルのプログラムは `{"type": "a2ui", "components": [...], "text": "…"}` を書けます。部品は Kyberion の `kyberion-base` カタログ（`ui:*`、平らな一覧で子は id で指す、500 個まで）。`{"id": "cpt.action", "payload": {"index": n}}` の action はそのパネルの `actions[n]` を実行し、それ以外の action は何もしません。テキストの顔は `text` を出します。
 
@@ -118,9 +118,9 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 ## 人の判断は端末で
 
-- cpt の判断（`cpt queue answer`）、作業の判定（`cpt work review`）、承認（`cpt ext accept`）は**画面から答えません**。「端末で…」を押すと、その会社のフォルダで決まったコマンドだけを入れた端末が開きます（許すコマンドは `src/actions.rs` の一覧）。
+- cpt の判断（`cpt queue answer`）、作業の判定（`cpt work review`）、承認（`cpt ext accept`）は**画面から答えません**。「端末で…」を押すと、そのコンパートメントのフォルダで決まったコマンドだけを入れた端末が開きます（許すコマンドは `src/actions.rs` の一覧）。
 - 画面から実行するのは、拡張の質問への答え（登録した surface として `cpt dialog`。cpt が答えてよい質問かを確かめます）と、理由を添えた `cpt stop` / `cpt hold` だけです。
-- ほかの会社の情報を含む質問は、内容を出さずに「待っている」ことだけを示します。
+- ほかのコンパートメントの情報を含む質問は、内容を出さずに「待っている」ことだけを示します。
 
 ## GUI の守り
 

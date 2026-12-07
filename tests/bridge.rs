@@ -154,7 +154,7 @@ fn a_connect_policy_refuses_on_the_data_path_and_the_connector_never_sees_the_ca
 #[test]
 fn arguments_are_in_the_policy_context_as_canonical_json() {
     let t = tree(
-        r#"@id("no-outside-mail") @reason("mail stays inside the company")
+        r#"@id("no-outside-mail") @reason("mail stays inside the compartment")
            forbid (principal, action == Cpt::Action::"connect", resource)
            when { context.tool == "send" && !(context.args_json like "*@company-b.example*") };"#,
     );
