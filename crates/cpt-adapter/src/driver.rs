@@ -16,6 +16,8 @@
 //! ([`export_driver!`](crate::export_driver)), loaded like an adapter: pinned by hash,
 //! importing nothing, fresh for every call.
 
+pub mod meeting_audio;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

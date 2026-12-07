@@ -106,6 +106,10 @@ pub struct Work {
     /// Where the last accept put the results in `out/`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub out: Vec<PathBuf>,
+    /// The decisions it rests on (`<case>/<E-id>` of the ledger): when one no longer
+    /// stands, `cpt decisions affected` names the work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<String>,
 }
 
 /// One externally owned revision imported into CPT Work.
@@ -193,6 +197,7 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                         plan: None,
                         steps: Vec::new(),
                         out: Vec::new(),
+                        decisions: Vec::new(),
                     },
                 );
             }
@@ -202,6 +207,18 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                     w.notes.push(format!("{ev} by {by}: {n}"));
                 }
                 match ev {
+                    "basis" => {
+                        for d in l["decisions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                        {
+                            if !w.decisions.iter().any(|x| x == d) {
+                                w.decisions.push(d.to_owned());
+                            }
+                        }
+                    }
                     "evidence" => {
                         let i = l["criterion"].as_u64().unwrap_or(u64::MAX) as usize;
                         let e: Evidence = serde_json::from_value(l["result"].clone()).map_err(|e| e.to_string())?;
@@ -271,6 +288,28 @@ fn append(root: &Path, compartment: &CompartmentId, work: &str, event: &str, by:
         e.extend(b);
     }
     audit::append(root, &extra).map(|_| ())
+}
+
+/// Say which decisions of the compartment's ledger a work rests on. Each must stand now.
+pub fn basis(p: &Place, id: &str, decisions: &[String], by: &str) -> Result<(), String> {
+    if !load(&p.root, &p.compartment)?.contains_key(id) {
+        return Err(format!("no work {id}"));
+    }
+    for d in decisions {
+        if let Err(why) = crate::ledger::stands(&p.root, &p.compartment, d)? {
+            return Err(format!(
+                "{d} does not stand ({why}): rest the work on the decision that does"
+            ));
+        }
+    }
+    append(
+        &p.root,
+        &p.compartment,
+        id,
+        "basis",
+        by,
+        json!({ "decisions": decisions }),
+    )
 }
 
 /// Record one more event of a work (an orchestrator's plan, a step, a directing session).

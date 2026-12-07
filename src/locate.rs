@@ -82,9 +82,9 @@ fn canonicalize_lenient(p: &Path) -> Result<PathBuf, String> {
                     Some(Component::Normal(name)) => missing.push(name.to_owned()),
                     _ => {
                         return Err(format!(
-                            "{} cannot be resolved: a path that does not exist yet may not use '..'",
-                            p.display()
-                        ))
+                        "{} cannot be resolved: a path that does not exist yet may not use '..'",
+                        p.display()
+                    ))
                     }
                 }
                 cur = match cur.parent() {

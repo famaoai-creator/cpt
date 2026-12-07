@@ -312,3 +312,56 @@ fn web_fetch_reaches_public_addresses_only() {
         assert!(!cpt::agent::private_address(ip.parse().unwrap()), "{ip}");
     }
 }
+
+/// The Messages API with server-side compaction on: the call that compacted reports the
+/// compaction step in `usage.iterations` only.
+fn compacting(body: &Value) -> Value {
+    let iterations = json!([
+        { "type": "compaction", "input_tokens": 180000, "output_tokens": 3500 },
+        { "type": "message", "input_tokens": 23000, "output_tokens": 1000 },
+    ]);
+    json!({ "id": "msg-c", "model": body["model"], "content": [
+                { "type": "compaction", "content": "Summary of the conversation" },
+                { "type": "text", "text": "carried on" } ],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 23000, "output_tokens": 1000, "iterations": iterations } })
+}
+
+#[test]
+fn a_compaction_is_counted_and_the_context_shows_it() {
+    let (port, seen) = serve(compacting);
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"claude-opus-5-5\"\n\
+         settings = {{ protocol = \"anthropic\", url = \"http://127.0.0.1:{port}\", key_command = [\"echo\", \"k\"], \
+         headers = {{ \"anthropic-beta\" = \"compact-2026-01-12\" }}, \
+         body = {{ context_management = {{ edits = [{{ type = \"compact_20260112\", trigger = {{ type = \"input_tokens\", value = 150000 }} }}] }} }} }}\n"
+    ));
+    let (ok, out, err) = t.cpt(&["ask", "--llm", "b-api", "go"]);
+    assert!(ok, "{err}\n{out}");
+    assert_eq!(out["turns"][0]["answer"], "carried on");
+    let (h, body) = seen.lock().unwrap()[0].clone();
+    assert!(h.iter().any(|(k, v)| k == "anthropic-beta" && v == "compact-2026-01-12"));
+    assert_eq!(body["context_management"]["edits"][0]["type"], "compact_20260112");
+
+    // What the compaction step used is billed: it is in the count.
+    let (ok, cost, err) = t.cpt(&["cost", "--by", "llm"]);
+    assert!(ok, "{err}");
+    assert_eq!(cost["rows"][0]["tokens"]["input"], 203000, "{cost}");
+    assert_eq!(cost["rows"][0]["tokens"]["output"], 4500, "{cost}");
+
+    // The context is what the model had after the summary, out of a 1M window.
+    let run = out["run"].as_str().unwrap();
+    let (ok, ctx, err) = t.cpt(&["context", run]);
+    assert!(ok, "{err}");
+    let c = &ctx["items"][0]["conversations"][0];
+    assert_eq!((c["used"].as_u64(), c["compactions"].as_u64(), c["calls"].as_u64()), (Some(23000), Some(1), Some(1)), "{ctx}");
+    assert_eq!(c["window"]["context"], 1_000_000);
+    assert_eq!(c["ratio"], 0.023);
+    assert_eq!(ctx["items"][0]["ended"], true);
+    // A smaller window set by the person wins.
+    fs::write(t.config.join("models.toml"), "[model.\"claude-opus-5-5\"]\ncontext = 100000\n").unwrap();
+    let (ok, ctx, err) = t.cpt(&["context", run, "--over", "0.2"]);
+    assert!(ok, "{err}");
+    assert_eq!(ctx["items"][0]["ratio"], 0.23);
+    assert_eq!(ctx["over"][0], run);
+}

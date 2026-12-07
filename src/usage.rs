@@ -260,7 +260,7 @@ fn on_this_machine(l: &Launch, config_dir: &Path) -> bool {
     settings.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1"))
 }
 
-fn agent_of(l: &Launch, config_dir: &Path, state_dir: &Path) -> Result<(crate::adapter::Handle, PathBuf), String> {
+pub(crate) fn agent_of(l: &Launch, config_dir: &Path, state_dir: &Path) -> Result<(crate::adapter::Handle, PathBuf), String> {
     let connections = crate::connect::Connections::load(config_dir)?;
     let kind = connections.kind(&l.llm).ok_or_else(|| format!("the LLM '{}' is no longer defined", l.llm))?;
     let adapter = crate::adapter::resolve(&kind, config_dir)?;

@@ -198,12 +198,25 @@ impl Connections {
     /// `<dir>/connections.toml`; a missing file defines nothing.
     pub fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(CONNECTIONS_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+        let mut connections = match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
-        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let registered = crate::generation_registry::load(dir)?;
+        if !registered.is_empty() {
+            let builtins = crate::perceive::builtin();
+            for entry in registered {
+                let name = entry.engine.name.clone();
+                if connections.kind(&name).is_some()
+                    || builtins.iter().any(|engine| engine.name == name)
+                {
+                    return Err(format!("generation extension '{name}' conflicts with an existing connection or engine"));
+                }
+                connections.defs.insert(name, Kind::Engine(entry.engine));
+            }
+        }
+        Ok(connections)
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {

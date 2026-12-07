@@ -185,8 +185,20 @@ impl Cpt {
         Ok(task)
     }
 
-    fn launch(&self, work: &Work, task: &str, role: &str, reference: &str) -> Result<String> {
-        let output = self.output(&["ask", "--role", role, "--ref", reference, task])?;
+    fn launch(
+        &self,
+        work: &Work,
+        task: &str,
+        role: &str,
+        reference: &str,
+        gate: Option<(&str, &str)>,
+    ) -> Result<String> {
+        let mut args = vec!["ask", "--role", role, "--ref", reference];
+        if let Some((gate, llm)) = gate {
+            args.extend(["--require-gate-sha256", gate, "--llm", llm]);
+        }
+        args.push(task);
+        let output = self.output(&args)?;
         let report: Value = serde_json::from_slice(&output)?;
         if report["schema"] != "cpt.ask/1" || report["ref"] != reference {
             return Err("unexpected CPT ask response".into());
@@ -625,7 +637,23 @@ fn main() -> Result<()> {
             let predecessor = cpt.work(predecessor)?;
             add_dependency(&mut db, scope, &work, &predecessor, criterion.parse()?)?;
         }
-        ("plan" | "run", [role]) | ("plan-project", [role, _]) => {
+        ("plan" | "run", [role])
+        | ("plan-project", [role, _])
+        | ("run-approved", [role, _, _, _]) => {
+            let launch = matches!(action.as_str(), "run" | "run-approved");
+            let pinned = (action == "run-approved")
+                .then(|| (tail[1].as_str(), tail[2].as_str(), tail[3].as_str()));
+            if pinned.is_some_and(|(reference, gate, llm)| {
+                !reference.starts_with("workflow:project:")
+                    || llm.is_empty()
+                    || llm.starts_with('-')
+                    || gate.len() != 64
+                    || !gate
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }) {
+                return Err("run-approved requires a project reference, a gate SHA-256, and an LLM connection".into());
+            }
             let project = (action == "plan-project").then(|| tail[1].as_str());
             if project.is_some_and(|id| {
                 id.is_empty()
@@ -649,7 +677,7 @@ fn main() -> Result<()> {
                     "run requires an open, manually created Work with an artifact and an explicit role".into(),
                 );
             }
-            let before = if action == "run" {
+            let before = if launch {
                 Some(cpt.fingerprints(&work)?)
             } else {
                 None
@@ -663,11 +691,20 @@ fn main() -> Result<()> {
             }
             let task = cpt.task(&work, &inputs)?;
             let hash = format!("{:x}", Sha256::digest(task.as_bytes()));
-            if action != "run" {
+            if !launch {
                 plan(&tx, scope, &work, role, &hash, project)?;
                 tx.commit()?;
             } else {
                 let before = before.ok_or("missing initial artifact fingerprints")?;
+                if let Some((expected, _, _)) = pinned {
+                    if attempt(&tx, scope, &work)?
+                        .as_ref()
+                        .map(|state| state.reference.as_str())
+                        != Some(expected)
+                    {
+                        return Err("approved attempt changed before reservation".into());
+                    }
+                }
                 let reference = start_attempt(&tx, scope, &work, role, &hash)?;
                 if !inputs.is_empty() {
                     tx.execute(
@@ -677,7 +714,13 @@ fn main() -> Result<()> {
                 }
                 tx.commit()?;
                 let start = Instant::now();
-                match cpt.launch(&work, &task, role, &reference) {
+                match cpt.launch(
+                    &work,
+                    &task,
+                    role,
+                    &reference,
+                    pinned.map(|(_, gate, llm)| (gate, llm)),
+                ) {
                     Ok(run) => {
                         let ms = u64::try_from(start.elapsed().as_millis())?;
                         let after = cpt.fingerprints(&work)?;

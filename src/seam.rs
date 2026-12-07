@@ -12,7 +12,11 @@
 //!
 //! Unlike Kyberion there is one seam, and backends come from two places only: the table
 //! below and the operator's `devices.toml`. No runtime registration.
-use crate::platform::{capture_argv, front_window_probe, record_argv, speak_argv, FrontWindow, Os, Shot};
+pub mod audio;
+
+use crate::platform::{
+    capture_argv, front_window_probe, record_argv, speak_argv, FrontWindow, Os, Shot,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -225,6 +229,7 @@ fn speak_of(os: Os, r: &Req) -> Result<Vec<String>, String> {
 pub struct Config {
     pub use_: BTreeMap<String, String>,
     pub backends: Vec<Backend>,
+    pub meeting_audio: Option<audio::Definition>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +239,7 @@ struct File {
     use_: BTreeMap<String, String>,
     #[serde(default)]
     backend: BTreeMap<String, Def>,
+    meeting_audio: Option<audio::Definition>,
 }
 
 #[derive(Deserialize)]
@@ -354,7 +360,11 @@ impl Config {
                 return Err(format!("use {dev} = '{id}': no {dev} backend has that name"));
             }
         }
-        Ok(Config { use_: f.use_, backends })
+        Ok(Config {
+            use_: f.use_,
+            backends,
+            meeting_audio: f.meeting_audio,
+        })
     }
 
     /// Every backend of `device` for `os`: the operator's first, then by priority.

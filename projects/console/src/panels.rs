@@ -1,0 +1,1877 @@
+//! The built-in panels: cpt's answers made into `cpt.panel/1`. Each reads what a person may
+//! read outside a session; none decides anything.
+
+use crate::model::{Action, Column, Entry, Event, Field, Item, Panel, Row, Tile, View};
+use crate::source::Source;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+/// A built-in panel: its name (what a layout's `use` says), titles and the filters it takes.
+pub struct Builtin {
+    pub name: &'static str,
+    pub ja: &'static str,
+    pub en: &'static str,
+    pub hint_ja: &'static str,
+    pub hint_en: &'static str,
+    pub filters: &'static [&'static str],
+}
+
+pub const BUILTIN: &[Builtin] = &[
+    Builtin {
+        name: "summary",
+        ja: "いまの状況",
+        en: "At a glance",
+        hint_ja: "待っていること、判定待ち、動いているセッション、統制の状態",
+        hint_en: "What waits, what to review, what runs, the controls",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "queue",
+        ja: "待っていること",
+        en: "Waiting on you",
+        hint_ja: "受理・送信・振り分け・質問。cpt の判断は端末で答えます",
+        hint_en: "Accept, send, dispatch, questions. cpt's decisions are answered at the terminal",
+        filters: &["compartment", "kind"],
+    },
+    Builtin {
+        name: "questions",
+        ja: "拡張からの質問",
+        en: "Questions from extensions",
+        hint_ja: "この画面で答えられる質問（cpt dialog）",
+        hint_en: "Questions this console may answer (cpt dialog)",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "works",
+        ja: "作業",
+        en: "Works",
+        hint_ja: "目的・受理条件・証跡・判定",
+        hint_en: "Goals, criteria, evidence, verdicts",
+        filters: &["compartment", "status"],
+    },
+    Builtin {
+        name: "sessions",
+        ja: "セッション",
+        en: "Sessions",
+        hint_ja: "エージェントの実行",
+        hint_en: "Agent runs",
+        filters: &["compartment", "status"],
+    },
+    Builtin {
+        name: "context",
+        ja: "コンテクスト",
+        en: "Context",
+        hint_ja: "会話ごとの埋まり具合",
+        hint_en: "How full each conversation is",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "decisions",
+        ja: "決定",
+        en: "Decisions",
+        hint_ja: "課題ごとに、誰が・いつ・どう決めたか",
+        hint_en: "Who decided what, when and how, per issue",
+        filters: &["compartment", "case", "state"],
+    },
+    Builtin {
+        name: "agreements",
+        ja: "契約",
+        en: "Agreements",
+        hint_ja: "会社のあいだで見せてよいもの",
+        hint_en: "What companies may show each other",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "holds",
+        ja: "保留",
+        en: "Holds",
+        hint_ja: "止めている自動の判断",
+        hint_en: "Automatic decisions held",
+        filters: &[],
+    },
+    Builtin {
+        name: "cost",
+        ja: "使った分",
+        en: "Usage",
+        hint_ja: "トークンと定価（請求額ではありません）",
+        hint_en: "Tokens and list price (not a bill)",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "agenda",
+        ja: "予定",
+        en: "Agenda",
+        hint_ja: "期限・予定・リマインダー・契約の終わり（会社ごと）。点線は取り込んだカレンダーからの候補",
+        hint_en: "Due dates, events, reminders, agreements' ends (per company). Dashed: proposals from calendars",
+        filters: &["compartment", "kind"],
+    },
+    Builtin {
+        name: "audit",
+        ja: "監査ログ",
+        en: "Audit log",
+        hint_ja: "記録の新しい順",
+        hint_en: "The latest records",
+        filters: &["compartment", "allowed"],
+    },
+    Builtin {
+        name: "extensions",
+        ja: "拡張と設定",
+        en: "Extensions",
+        hint_ja: "運用者のファイルと登録された拡張",
+        hint_en: "The operator's files and registered extensions",
+        filters: &[],
+    },
+];
+
+/// What a panel is asked for.
+#[derive(Debug, Clone, Default)]
+pub struct Ask {
+    pub kind: String,
+    pub title: Option<String>,
+    pub filter: BTreeMap<String, String>,
+    pub options: Map<String, Value>,
+    pub locale: String,
+    /// The console's company filter (the sidebar).
+    pub company: Option<String>,
+    /// The surface that answers questions, if one is registered.
+    pub surface: Option<String>,
+    pub layouts: Vec<String>,
+    /// The console acts for the person (a grant from the terminal).
+    pub person: bool,
+}
+
+impl Ask {
+    fn ja(&self) -> bool {
+        self.locale != "en"
+    }
+    fn t<'a>(&self, ja: &'a str, en: &'a str) -> &'a str {
+        if self.ja() {
+            ja
+        } else {
+            en
+        }
+    }
+    fn company(&self) -> Option<&str> {
+        self.company
+            .as_deref()
+            .or(self.filter.get("compartment").map(String::as_str))
+    }
+    fn go(&self, layout: &str, label: &str) -> Option<Action> {
+        self.layouts
+            .iter()
+            .any(|l| l == layout)
+            .then(|| Action::Go {
+                label: label.into(),
+                layout: layout.into(),
+                filter: Map::new(),
+            })
+    }
+}
+
+pub fn builtin(name: &str) -> Option<&'static Builtin> {
+    BUILTIN.iter().find(|b| b.name == name)
+}
+
+/// Build built-in panel `ask.kind`.
+pub fn build(src: &Source, ask: &Ask) -> Panel {
+    let Some(b) = builtin(&ask.kind) else {
+        return Panel::error(&ask.kind, format!("no built-in panel {:?}", ask.kind), None);
+    };
+    let title = ask
+        .title
+        .clone()
+        .unwrap_or_else(|| ask.t(b.ja, b.en).to_owned());
+    let made = match b.name {
+        "summary" => summary(src, ask),
+        "queue" => queue(src, ask),
+        "questions" => questions(src, ask),
+        "works" => works(src, ask),
+        "sessions" => sessions(src, ask),
+        "context" => context(src, ask),
+        "decisions" => decisions(src, ask),
+        "agreements" => agreements(src, ask),
+        "holds" => holds(src, ask),
+        "agenda" => agenda(src, ask),
+        "cost" => cost(src, ask),
+        "audit" => audit(src, ask),
+        "extensions" => extensions(src, ask),
+        _ => Err("not built".into()),
+    };
+    let mut p = match made {
+        Ok(p) => p,
+        Err(e) => return Panel::error(&title, e, Some(ask.t("cpt の設定（console.toml の cpt / root）と、cpt がこの画面から動くかを確かめてください", "Check cpt and root in console.toml, and that cpt runs from here").into())),
+    };
+    p.title = title;
+    p.hint = Some(ask.t(b.hint_ja, b.hint_en).into());
+    match ask.company() {
+        Some(c) => p.only(c),
+        None => p,
+    }
+}
+
+fn col(key: &str, label: &str, kind: &str) -> Column {
+    Column {
+        key: key.into(),
+        label: label.into(),
+        kind: kind.into(),
+    }
+}
+
+fn cells(pairs: &[(&str, Value)]) -> Map<String, Value> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+fn s(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn short(v: &Value, n: usize) -> String {
+    let t = s(v);
+    if t.chars().count() > n {
+        format!("{}…", t.chars().take(n).collect::<String>())
+    } else {
+        t
+    }
+}
+
+fn table(columns: Vec<Column>, rows: Vec<Row>, empty: &str) -> View {
+    View::Table {
+        columns,
+        rows,
+        empty: Some(empty.into()),
+    }
+}
+
+fn panel(view: View, badge: Option<u64>) -> Panel {
+    Panel {
+        schema: crate::model::SCHEMA.into(),
+        title: String::new(),
+        badge,
+        hint: None,
+        view,
+        actions: vec![],
+    }
+}
+
+fn items(v: &Value) -> Vec<Value> {
+    v["items"].as_array().cloned().unwrap_or_default()
+}
+
+fn copy(label: &str, text: impl Into<String>) -> Action {
+    Action::Copy {
+        label: label.into(),
+        text: text.into(),
+    }
+}
+
+fn terminal(label: &str, argv: &[&str], compartment: Option<&str>) -> Action {
+    Action::Terminal {
+        label: label.into(),
+        argv: argv.iter().map(|x| x.to_string()).collect(),
+        compartment: compartment.map(str::to_owned),
+    }
+}
+
+// ---- the panels ----
+
+fn person(
+    label: &str,
+    argv: &[&str],
+    compartment: Option<&str>,
+    fields: Vec<Field>,
+    confirm: Option<String>,
+    tone: &str,
+) -> Action {
+    Action::Person {
+        label: label.into(),
+        argv: argv.iter().map(|x| x.to_string()).collect(),
+        compartment: compartment.map(str::to_owned),
+        fields,
+        confirm,
+        tone: Some(tone.into()),
+    }
+}
+
+fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let qs = items(&src.json(None, &["queue", "list"], "cpt.queue/1")?);
+    let mut rows = Vec::new();
+    for q in &qs {
+        let id = s(&q["id"]);
+        let c = s(&q["compartment"]);
+        let kind = s(&q["kind"]);
+        if a.filter.get("kind").is_some_and(|k| k != &kind) {
+            continue;
+        }
+        let carries = q["carries"] == true;
+        // The person's own console shows what the person's terminal shows.
+        let title = if carries && !a.person {
+            a.t(
+                "（ほかの会社の情報を含みます。この画面が人の代わりに動くときに表示します）",
+                "(holds another company's information: shown when this console acts for you)",
+            )
+            .to_owned()
+        } else {
+            s(&q["title"])
+        };
+        let what = match (kind.as_str(), s(&q["decision"]).as_str()) {
+            ("decide", d) => d.to_owned(),
+            (k, _) => k.to_owned(),
+        };
+        let subject = s(&q["subject"]);
+        let options: Vec<String> = q["options"]
+            .as_array()
+            .map(|o| o.iter().map(s).collect())
+            .unwrap_or_default();
+        let mut actions = Vec::new();
+        let work = subject
+            .strip_prefix("work:")
+            .and_then(|r| r.split_once(':'))
+            .map(|(_, w)| w.to_owned());
+        if a.person {
+            if let Some(w) = &work {
+                actions.push(review_action(a, w, &c));
+            }
+            if kind != "inform" {
+                let word = if options.is_empty() {
+                    Field::new("word", a.t("答え", "Answer"), "textarea").required()
+                } else {
+                    let o: Vec<&str> = options.iter().map(String::as_str).collect();
+                    Field::new("word", a.t("答え", "Answer"), "choice")
+                        .options(&o)
+                        .required()
+                };
+                let note = Field::new("note", a.t("補足", "Note"), "text");
+                let fields = if options.is_empty() {
+                    vec![word]
+                } else {
+                    vec![word, note]
+                };
+                actions.push(person(
+                    a.t("答える", "Answer"),
+                    &["queue", "answer", &id],
+                    None,
+                    fields,
+                    None,
+                    "ok",
+                ));
+            } else {
+                actions.push(person(
+                    a.t("確認した", "Seen"),
+                    &["queue", "answer", &id],
+                    None,
+                    vec![],
+                    None,
+                    "ok",
+                ));
+            }
+        } else {
+            let from_ext = s(&q["from"]).starts_with("ext:");
+            if from_ext
+                && !carries
+                && q["person_only"] != true
+                && kind == "answer"
+                && a.surface.is_some()
+            {
+                actions.push(Action::Answer {
+                    label: a.t("答える", "Answer").into(),
+                    id: id.clone(),
+                    text: options.is_empty(),
+                    options: options.clone(),
+                });
+            }
+            if let Some(w) = &work {
+                actions.push(terminal(
+                    a.t("端末で判定する", "Review at the terminal"),
+                    &["work", "review", w],
+                    Some(&c),
+                ));
+            } else if actions.is_empty() {
+                actions.push(terminal(
+                    a.t("端末で答える", "Answer at the terminal"),
+                    &["queue"],
+                    None,
+                ));
+            }
+        }
+        actions.push(copy(a.t("ID をコピー", "Copy id"), id.clone()));
+        let mut detail = q.clone();
+        if carries && !a.person {
+            detail["title"] = Value::Null;
+        }
+        rows.push(Row {
+            key: id.clone(),
+            cells: cells(&[
+                ("company", json!(c)),
+                ("what", json!(what)),
+                ("title", json!(title)),
+                ("created", q["created"].clone()),
+                ("from", q["from"].clone()),
+            ]),
+            tone: Some(
+                if kind == "decide" {
+                    "warn"
+                } else if carries {
+                    "info"
+                } else {
+                    "muted"
+                }
+                .into(),
+            ),
+            compartment: Some(c),
+            actions,
+            detail,
+        });
+    }
+    let n = rows.len() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("what", a.t("種類", "Kind"), "badge"),
+        col("title", a.t("内容", "What"), "text"),
+        col("created", a.t("いつから", "Since"), "time"),
+        col("from", a.t("から", "From"), "code"),
+    ];
+    Ok(panel(
+        table(
+            cols,
+            rows,
+            a.t("待っていることはありません", "Nothing waits on you"),
+        ),
+        Some(n),
+    ))
+}
+
+/// The review form of work `w`: its questions, the verdict, a note.
+fn review_action(a: &Ask, w: &str, c: &str) -> Action {
+    let mut fields = vec![
+        Field::new("verdict", a.t("判定", "Verdict"), "choice")
+            .flag("--verdict")
+            .options(&["accept", "rework", "reject"])
+            .required(),
+        Field::new(
+            "note",
+            a.t(
+                "メモ（差し戻すときは直してほしいこと）",
+                "Note (what to fix, when sent back)",
+            ),
+            "textarea",
+        )
+        .flag("--note"),
+    ];
+    fields.push(
+        Field::new("answer", a.t("受理条件の質問への答え（番号=yes|no を1行ずつ）", "Answers to the criteria's questions (i=yes|no, one a line)"), "textarea")
+            .flag("--answer")
+            .multi()
+            .hint(a.t("例: 2=yes。質問は詳細の「元のデータ」の criteria にあります。エージェントが書いた検査コマンドはここでは動かしません", "e.g. 2=yes. The questions are the criteria in the raw data. The agent's checks are not run from here")),
+    );
+    person(
+        a.t("判定する", "Review"),
+        &["work", "review", w],
+        Some(c),
+        fields,
+        None,
+        "warn",
+    )
+}
+
+fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let Some(ext) = &a.surface else {
+        return Ok(panel(
+            View::Text {
+                text: a
+                    .t(
+                        "この画面で質問に答えるには、<config>/ext/console.toml に [cpt] surface = true と scopes を書き、cpt ext accept のあと console.toml に surface = \"console\" を書きます。",
+                        "To answer questions here, write [cpt] surface = true and scopes in <config>/ext/console.toml, run cpt ext accept, then set surface = \"console\" in console.toml.",
+                    )
+                    .into(),
+            },
+            None,
+        ));
+    };
+    let pending = src
+        .client(None)
+        .dialog(ext)
+        .pending()
+        .map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for q in &pending {
+        let id = s(&q["id"]);
+        let c = s(&q["scope"]);
+        let answerable = q["answerable"] == true;
+        let options: Vec<String> = q["options"]
+            .as_array()
+            .map(|o| o.iter().map(s).collect())
+            .unwrap_or_default();
+        let mut actions = Vec::new();
+        if answerable {
+            actions.push(Action::Answer {
+                label: a.t("答える", "Answer").into(),
+                id: id.clone(),
+                text: options.is_empty(),
+                options,
+            });
+        } else {
+            actions.push(terminal(
+                a.t("端末で答える", "Answer at the terminal"),
+                &["queue"],
+                None,
+            ));
+        }
+        let prompt = if q["prompt"].is_null() {
+            a.t(
+                "（ほかの会社の情報を含みます）",
+                "(holds another company's information)",
+            )
+            .to_owned()
+        } else {
+            s(&q["prompt"])
+        };
+        rows.push(Row {
+            key: id,
+            cells: cells(&[
+                ("company", json!(c)),
+                ("prompt", json!(prompt)),
+                ("kind", q["kind"].clone()),
+                ("from", q["from"].clone()),
+                ("created", q["created"].clone()),
+            ]),
+            tone: Some(if answerable { "warn" } else { "info" }.into()),
+            compartment: Some(c),
+            actions,
+            detail: q.clone(),
+        });
+    }
+    let n = rows.len() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("prompt", a.t("質問", "Question"), "text"),
+        col("kind", a.t("形", "Kind"), "badge"),
+        col("from", a.t("から", "From"), "code"),
+        col("created", a.t("いつから", "Since"), "time"),
+    ];
+    Ok(panel(
+        table(cols, rows, a.t("質問はありません", "No questions")),
+        Some(n),
+    ))
+}
+
+fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let mut args = vec!["work", "list"];
+    let company = a.company().map(str::to_owned);
+    if let Some(c) = &company {
+        args.extend(["--company", c.as_str()]);
+    }
+    let status = a.filter.get("status").cloned();
+    if let Some(st) = &status {
+        args.extend(["--status", st.as_str()]);
+    }
+    let ws = items(&src.json(None, &args, "cpt.work-list/2")?);
+    let rows: Vec<Row> = ws
+        .iter()
+        .map(|w| {
+            let c = s(&w["compartment"]);
+            let id = s(&w["work"]);
+            let st = s(&w["status"]);
+            let mut actions = Vec::new();
+            if st == "delivered" {
+                actions.push(if a.person {
+                    review_action(a, &id, &c)
+                } else {
+                    terminal(
+                        a.t("端末で判定する", "Review at the terminal"),
+                        &["work", "review", &id],
+                        Some(&c),
+                    )
+                });
+            }
+            actions.push(copy(a.t("ID をコピー", "Copy id"), s(&w["id"])));
+            let tone = if !w["last_error"].is_null() {
+                "bad"
+            } else {
+                match st.as_str() {
+                    "delivered" => "warn",
+                    "accepted" => "ok",
+                    "rejected" => "muted",
+                    _ => "info",
+                }
+            };
+            Row {
+                key: s(&w["id"]),
+                cells: cells(&[
+                    ("company", json!(c)),
+                    ("work", json!(id)),
+                    ("status", json!(st)),
+                    ("goal", json!(short(&w["goal"], 120))),
+                    ("next", w["next"].clone()),
+                    ("round", w["round"].clone()),
+                ]),
+                tone: Some(tone.into()),
+                compartment: Some(c),
+                actions,
+                detail: w.clone(),
+            }
+        })
+        .collect();
+    let n = rows.len() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("work", "ID", "code"),
+        col("status", a.t("状態", "Status"), "badge"),
+        col("goal", a.t("目的", "Goal"), "text"),
+        col("next", a.t("次", "Next"), "text"),
+        col("round", a.t("回", "Round"), "number"),
+    ];
+    Ok(panel(
+        table(cols, rows, a.t("作業はありません", "No works")),
+        Some(n),
+    ))
+}
+
+fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let rs = items(&src.json(None, &["sessions"], "cpt.sessions/1")?);
+    let want = a.filter.get("status");
+    let mut rows: Vec<Row> = rs
+        .iter()
+        .filter(|r| want.is_none_or(|w| s(&r["status"]) == *w))
+        .map(|r| {
+            let run = s(&r["run"]);
+            let st = s(&r["status"]);
+            let mut actions = Vec::new();
+            if st == "running" {
+                actions.push(Action::Cpt {
+                    label: a.t("止める", "Stop").into(),
+                    argv: vec!["stop".into(), run.clone(), "--reason".into()],
+                    ask: Some(a.t("止める理由", "Why stop it").into()),
+                    confirm: Some(
+                        a.t(
+                            "このセッションを止めます。以後のツール呼び出しはすべて拒否されます。",
+                            "This session stops: every further tool call is refused.",
+                        )
+                        .into(),
+                    ),
+                });
+            }
+            actions.push(copy(a.t("run をコピー", "Copy run"), run.clone()));
+            Row {
+                key: run.clone(),
+                cells: cells(&[
+                    ("company", r["compartment"].clone()),
+                    ("run", json!(run)),
+                    ("llm", r["llm"].clone()),
+                    ("status", json!(st)),
+                    ("started", r["started"].clone()),
+                    ("reason", r["reason"].clone()),
+                ]),
+                tone: Some(
+                    match st.as_str() {
+                        "running" => "ok",
+                        "aborted" => "bad",
+                        _ => "muted",
+                    }
+                    .into(),
+                ),
+                compartment: Some(s(&r["compartment"])),
+                actions,
+                detail: r.clone(),
+            }
+        })
+        .collect();
+    rows.reverse();
+    let n = rows
+        .iter()
+        .filter(|r| r.cells["status"] == "running")
+        .count() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("run", "run", "code"),
+        col("llm", "LLM", "badge"),
+        col("status", a.t("状態", "Status"), "badge"),
+        col("started", a.t("開始", "Started"), "time"),
+        col("reason", a.t("理由", "Reason"), "text"),
+    ];
+    Ok(panel(
+        table(cols, rows, a.t("セッションはありません", "No sessions")),
+        Some(n),
+    ))
+}
+
+fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let mut args = vec!["context"];
+    let company = a.company().map(str::to_owned);
+    if let Some(c) = &company {
+        args.extend(["--company", c.as_str()]);
+    }
+    let snaps = items(&src.json(None, &args, "cpt.context/1")?);
+    let mut rows = Vec::new();
+    for sn in &snaps {
+        let run = s(&sn["run"]);
+        let c = s(&sn["compartment"]);
+        let convs = sn["conversations"].as_array().cloned().unwrap_or_default();
+        if convs.is_empty() {
+            rows.push(Row {
+                key: run.clone(),
+                cells: cells(&[
+                    ("company", json!(c)),
+                    ("run", json!(run)),
+                    ("model", sn["model_chosen"].clone()),
+                    ("used", Value::Null),
+                    ("window", Value::Null),
+                    ("ratio", Value::Null),
+                    ("compactions", Value::Null),
+                ]),
+                tone: Some(
+                    if sn["error"].is_null() {
+                        "muted"
+                    } else {
+                        "bad"
+                    }
+                    .into(),
+                ),
+                compartment: Some(c.clone()),
+                actions: vec![],
+                detail: sn.clone(),
+            });
+        }
+        for (i, cv) in convs.iter().enumerate() {
+            let ratio = cv["ratio"].as_f64();
+            rows.push(Row {
+                key: format!("{run}#{i}"),
+                cells: cells(&[
+                    ("company", json!(c)),
+                    ("run", json!(run)),
+                    ("model", cv["model"].clone()),
+                    ("used", cv["used"].clone()),
+                    ("window", cv["window"]["context"].clone()),
+                    ("ratio", cv["ratio"].clone()),
+                    ("compactions", cv["compactions"].clone()),
+                ]),
+                tone: Some(
+                    match ratio {
+                        Some(r) if r >= 0.9 => "bad",
+                        Some(r) if r >= 0.75 => "warn",
+                        Some(_) => "ok",
+                        None => "muted",
+                    }
+                    .into(),
+                ),
+                compartment: Some(c.clone()),
+                actions: vec![
+                    Action::Cpt {
+                        label: a.t("止める", "Stop").into(),
+                        argv: vec!["stop".into(), run.clone(), "--reason".into()],
+                        ask: Some(a.t("止める理由", "Why stop it").into()),
+                        confirm: Some(
+                            a.t("このセッションを止めます。", "This session stops.")
+                                .into(),
+                        ),
+                    },
+                    copy(
+                        a.t("締めくくりを促すコマンド", "Copy a wrap-up message"),
+                        format!("cpt tell {run} --carries-nothing "),
+                    ),
+                ],
+                detail: json!({ "run": sn, "conversation": cv }),
+            });
+        }
+    }
+    let n = rows
+        .iter()
+        .filter(|r| r.tone.as_deref() == Some("warn") || r.tone.as_deref() == Some("bad"))
+        .count() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("run", "run", "code"),
+        col("model", a.t("モデル", "Model"), "code"),
+        col("used", a.t("使用", "Used"), "tokens"),
+        col("window", a.t("窓", "Window"), "tokens"),
+        col("ratio", a.t("割合", "Share"), "ratio"),
+        col("compactions", a.t("要約", "Compactions"), "number"),
+    ];
+    Ok(panel(
+        table(
+            cols,
+            rows,
+            a.t("動いているセッションはありません", "No session runs"),
+        ),
+        Some(n),
+    ))
+}
+
+fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let mut rows = Vec::new();
+    let mut errors = Vec::new();
+    let mut head = Vec::new();
+    let today = crate::clock_today();
+    let at = || {
+        Field::new(
+            "at",
+            a.t(
+                "いつ（決まった時。YYYY-MM-DD か時刻とゾーン）",
+                "When it was decided (YYYY-MM-DD, or a time with its zone)",
+            ),
+            "text",
+        )
+        .flag("--at")
+        .value(today.clone())
+        .required()
+    };
+    let evidence = || {
+        Field::new(
+            "evidence",
+            a.t(
+                "証拠（会社のフォルダのファイル。path=種類、1行ずつ）",
+                "Evidence (files of the company's folder, path=kind, one a line)",
+            ),
+            "textarea",
+        )
+        .flag("--evidence")
+        .multi()
+    };
+    for (c, dir) in &src.compartments {
+        if c == "common" || a.company().is_some_and(|x| x != c) {
+            continue;
+        }
+        if a.person {
+            head.push(person(
+                &format!("{} ({c})", a.t("課題を挙げる", "Raise an issue")),
+                &["decisions", "raise"],
+                Some(c),
+                vec![
+                    Field::new(
+                        "case",
+                        a.t("案件（req-x など）", "Case (req-x, ...)"),
+                        "text",
+                    )
+                    .required(),
+                    Field::new("title", a.t("課題", "Issue"), "text")
+                        .flag("--title")
+                        .required(),
+                    Field::new("subject", a.t("対象（任意）", "Subject (optional)"), "text")
+                        .flag("--subject"),
+                ],
+                None,
+                "ok",
+            ));
+        }
+        let mut args = vec!["decisions", "list"];
+        if let Some(case) = a.filter.get("case") {
+            args.push(case.as_str());
+        }
+        args.push("--all");
+        let v = match src.json(Some(dir), &args, "cpt.decisions/1") {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("{c}: {e}"));
+                continue;
+            }
+        };
+        for i in items(&v) {
+            let state = s(&i["state"]);
+            if a.filter.get("state").is_some_and(|w| w != &state) {
+                continue;
+            }
+            let assurance = s(&i["assurance"]);
+            let case = s(&i["case"]);
+            let issue = s(&i["issue"]);
+            let decision = s(&i["decision"]);
+            let by = if i["decided_by"].is_null() {
+                String::new()
+            } else {
+                format!(
+                    "{}:{}",
+                    s(&i["decided_by"]["kind"]),
+                    s(&i["decided_by"]["id"])
+                )
+            };
+            let mut actions = Vec::new();
+            if a.person {
+                let standing = state == "decided";
+                let mut f = vec![
+                    Field::new("value", a.t("決めたこと", "What was decided"), "textarea")
+                        .flag("--value")
+                        .required(),
+                    Field::new(
+                        "by",
+                        a.t(
+                            "決めた人（customer:acme/suzuki、person:me など）",
+                            "Who decided (customer:acme/suzuki, person:me, ...)",
+                        ),
+                        "text",
+                    )
+                    .flag("--by")
+                    .required(),
+                    at(),
+                    Field::new(
+                        "via",
+                        a.t(
+                            "どうやって（meeting、mail など。任意）",
+                            "How (meeting, mail, ...; optional)",
+                        ),
+                        "text",
+                    )
+                    .flag("--via"),
+                    evidence(),
+                ];
+                if standing {
+                    f.push(
+                        Field::new(
+                            "supersedes",
+                            a.t("覆す決定", "The decision it replaces"),
+                            "text",
+                        )
+                        .flag("--supersedes")
+                        .value(decision.clone())
+                        .required(),
+                    );
+                    f.push(
+                        Field::new(
+                            "change",
+                            a.t("覆す／変える", "Overturn or change"),
+                            "choice",
+                        )
+                        .flag("--change")
+                        .options(&["overturn", "change"])
+                        .required(),
+                    );
+                    f.push(
+                        Field::new("reason", a.t("理由", "Reason"), "text")
+                            .flag("--reason")
+                            .required(),
+                    );
+                }
+                actions.push(person(
+                    if standing {
+                        a.t("決め直す", "Decide again")
+                    } else {
+                        a.t("決定を記録", "Record the decision")
+                    },
+                    &["decisions", "decide", &case, &issue],
+                    Some(c),
+                    f,
+                    None,
+                    "ok",
+                ));
+                if standing && assurance == "stated" {
+                    actions.push(person(
+                        a.t("証拠で確認", "Confirm with evidence"),
+                        &["decisions", "confirm", &case, &issue],
+                        Some(c),
+                        vec![
+                            at(),
+                            {
+                                let mut e = evidence();
+                                e.required = true;
+                                e
+                            },
+                            Field::new(
+                                "by",
+                                a.t("確認した人（任意）", "Who confirmed (optional)"),
+                                "text",
+                            )
+                            .flag("--by"),
+                        ],
+                        None,
+                        "ok",
+                    ));
+                }
+                if standing {
+                    for (verb, label) in [
+                        ("reopen", a.t("再開する", "Reopen")),
+                        ("withdraw", a.t("取り下げる", "Withdraw")),
+                    ] {
+                        actions.push(person(
+                            label,
+                            &["decisions", verb, &case, &issue],
+                            Some(c),
+                            vec![
+                                at(),
+                                Field::new("reason", a.t("理由", "Reason"), "text")
+                                    .flag("--reason")
+                                    .required(),
+                            ],
+                            None,
+                            "warn",
+                        ));
+                    }
+                }
+                if !decision.is_empty() {
+                    actions.push(person(
+                        a.t("記録の誤りを直す", "Correct the record"),
+                        &["decisions", "correct", &case, &decision],
+                        Some(c),
+                        vec![
+                            Field::new("reason", a.t("何が誤りか", "What was wrong"), "text")
+                                .flag("--reason")
+                                .required(),
+                            Field::new(
+                                "value",
+                                a.t("正しい内容（任意）", "The right value (optional)"),
+                                "textarea",
+                            )
+                            .flag("--value"),
+                            Field::new(
+                                "by",
+                                a.t("正しい決めた人（任意）", "The right decider (optional)"),
+                                "text",
+                            )
+                            .flag("--by"),
+                            Field::new(
+                                "at",
+                                a.t("正しい時（任意）", "The right time (optional)"),
+                                "text",
+                            )
+                            .flag("--at"),
+                        ],
+                        None,
+                        "bad",
+                    ));
+                }
+            }
+            actions.push(copy(
+                a.t("課題をコピー", "Copy the issue"),
+                format!("{case} {issue}"),
+            ));
+            rows.push(Row {
+                key: format!("{c}/{case}/{issue}"),
+                cells: cells(&[
+                    ("company", json!(c)),
+                    ("issue", json!(format!("{case}/{issue}"))),
+                    ("title", i["title"].clone()),
+                    ("state", json!(state)),
+                    ("value", json!(short(&i["value"], 80))),
+                    ("by", json!(by)),
+                    ("at", i["decided_at"].clone()),
+                    ("assurance", i["assurance"].clone()),
+                    ("changes", i["changes"].clone()),
+                ]),
+                tone: Some(
+                    match (state.as_str(), assurance.as_str()) {
+                        ("withdrawn", _) => "muted",
+                        ("reopened", _) | ("decided", "stated") => "warn",
+                        ("decided", _) => "ok",
+                        _ => "info",
+                    }
+                    .into(),
+                ),
+                compartment: Some(c.clone()),
+                actions,
+                detail: i.clone(),
+            });
+        }
+    }
+    let n = rows
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.cells["state"].as_str(),
+                Some("open" | "proposed" | "reopened")
+            )
+        })
+        .count() as u64;
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("issue", a.t("課題", "Issue"), "code"),
+        col("title", a.t("件名", "Title"), "text"),
+        col("state", a.t("状態", "State"), "badge"),
+        col("value", a.t("決定", "Decision"), "text"),
+        col("by", a.t("決めた人", "By"), "code"),
+        col("at", a.t("いつ", "When"), "time"),
+        col("assurance", a.t("確かさ", "Assurance"), "badge"),
+        col("changes", a.t("変更", "Changes"), "number"),
+    ];
+    let empty = if errors.is_empty() {
+        a.t("決定の記録はありません", "No decisions recorded")
+            .to_owned()
+    } else {
+        errors.join("; ")
+    };
+    let mut p = panel(
+        View::Table {
+            columns: cols,
+            rows,
+            empty: Some(empty),
+        },
+        Some(n),
+    );
+    p.actions = head;
+    if !errors.is_empty() {
+        p.hint = Some(errors.join("; "));
+    }
+    Ok(p)
+}
+
+fn generic(
+    list: &[Value],
+    compartment_key: &str,
+    tone: impl Fn(&Value) -> &'static str,
+    empty: &str,
+) -> View {
+    let mut keys: Vec<String> = Vec::new();
+    for v in list.iter().take(20) {
+        for (k, x) in v.as_object().into_iter().flatten() {
+            if !x.is_object() && !x.is_array() && !keys.contains(k) && keys.len() < 8 {
+                keys.push(k.clone());
+            }
+        }
+    }
+    let rows = list
+        .iter()
+        .enumerate()
+        .map(|(i, v)| Row {
+            key: v["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| i.to_string()),
+            cells: keys.iter().map(|k| (k.clone(), v[k].clone())).collect(),
+            tone: Some(tone(v).into()),
+            compartment: v[compartment_key].as_str().map(str::to_owned),
+            actions: vec![],
+            detail: v.clone(),
+        })
+        .collect();
+    table(
+        keys.iter().map(|k| col(k, k, "text")).collect(),
+        rows,
+        empty,
+    )
+}
+
+fn agreements(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let list = items(&src.json(None, &["agreement", "list"], "cpt.agreements/1")?);
+    let n = list.iter().filter(|x| x["in_force"] == true).count() as u64;
+    let mut p = panel(
+        generic(
+            &list,
+            "reader",
+            |v| if v["in_force"] == true { "ok" } else { "muted" },
+            a.t("契約はありません", "No agreements"),
+        ),
+        Some(n),
+    );
+    // The owner's side is the company's too.
+    if let (Some(c), View::Table { rows, .. }) = (a.company(), &mut p.view) {
+        for r in rows.iter_mut() {
+            if r.detail["owner"] == c {
+                r.compartment = Some(c.to_owned());
+            }
+        }
+    }
+    Ok(p)
+}
+
+fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let list = items(&src.json(None, &["hold", "list"], "cpt.holds/1")?);
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|h| {
+            let scope = s(&h["scope"]);
+            let mut actions = vec![];
+            if a.person {
+                actions.push(person(
+                    a.t("保留を解く", "Lift the hold"),
+                    &["unhold", &scope],
+                    None,
+                    vec![],
+                    Some(format!(
+                        "{} {scope}",
+                        a.t("保留を解きます:", "Lift the hold on")
+                    )),
+                    "warn",
+                ));
+            }
+            Row {
+                key: scope.clone(),
+                cells: cells(&[
+                    ("scope", json!(scope)),
+                    ("reason", h["reason"].clone()),
+                    ("by", h["by"].clone()),
+                    ("at", h["at"].clone()),
+                ]),
+                tone: Some("warn".into()),
+                compartment: None,
+                actions,
+                detail: h.clone(),
+            }
+        })
+        .collect();
+    let n = rows.len() as u64;
+    let cols = vec![
+        col("scope", a.t("範囲", "Scope"), "code"),
+        col("reason", a.t("理由", "Reason"), "text"),
+        col("by", a.t("誰が", "By"), "code"),
+        col("at", a.t("いつ", "When"), "time"),
+    ];
+    let mut p = panel(
+        table(cols, rows, a.t("保留はありません", "Nothing is held")),
+        Some(n),
+    );
+    if a.person {
+        p.actions.push(Action::Person {
+            label: a.t("すべて保留する", "Hold everything").into(),
+            argv: vec!["hold".into(), "all".into()],
+            compartment: None,
+            fields: vec![Field::new("reason", a.t("理由", "Reason"), "text")
+                .flag("--reason")
+                .required()],
+            confirm: Some(
+                a.t(
+                    "任せている判断と自動の引き継ぎを、すべて止めます。",
+                    "Every delegated decision and automatic handoff stops.",
+                )
+                .into(),
+            ),
+            tone: Some("bad".into()),
+        });
+    }
+    Ok(p)
+}
+
+fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let v = src.json(
+        None,
+        &["cost", "--by", "compartment,llm,model"],
+        "cpt.cost/1",
+    )?;
+    let rows: Vec<Row> = v["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, r)| {
+            let t = &r["tokens"];
+            let total = [
+                "input",
+                "output",
+                "cache_read",
+                "cache_write",
+                "cache_write_1h",
+            ]
+            .iter()
+            .map(|k| t[k].as_u64().unwrap_or(0))
+            .sum::<u64>();
+            Row {
+                key: i.to_string(),
+                cells: cells(&[
+                    ("company", r["key"]["compartment"].clone()),
+                    ("llm", r["key"]["llm"].clone()),
+                    ("model", r["key"]["model"].clone()),
+                    ("launches", r["launches"].clone()),
+                    ("tokens", json!(total)),
+                    ("cost", r["cost"].clone()),
+                ]),
+                tone: Some(if r["cost"].is_null() { "muted" } else { "info" }.into()),
+                compartment: r["key"]["compartment"].as_str().map(str::to_owned),
+                actions: vec![],
+                detail: r.clone(),
+            }
+        })
+        .collect();
+    let cols = vec![
+        col("company", a.t("会社", "Company"), "badge"),
+        col("llm", "LLM", "badge"),
+        col("model", a.t("モデル", "Model"), "code"),
+        col("launches", a.t("起動", "Launches"), "number"),
+        col("tokens", a.t("トークン", "Tokens"), "tokens"),
+        col("cost", a.t("定価", "List price"), "number"),
+    ];
+    Ok(panel(
+        table(
+            cols,
+            rows,
+            a.t("記録はまだありません", "Nothing recorded yet"),
+        ),
+        None,
+    ))
+}
+
+fn audit(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let n = a
+        .options
+        .get("lines")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 1000)
+        .to_string();
+    let lines = src.lines(&["audit", "show", "-n", &n], "cpt.audit-show/1")?;
+    let mut events: Vec<Event> = lines
+        .iter()
+        .filter_map(|l| {
+            let e = &l["event"];
+            let allowed = e["allowed"].as_bool();
+            if a.filter
+                .get("allowed")
+                .is_some_and(|w| Some(w == "true") != allowed)
+            {
+                return None;
+            }
+            let what = [s(&e["tool"]), s(&e["event"]), s(&e["access"])]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let body = [
+                s(&e["path"]),
+                s(&e["work"]),
+                s(&e["run"]),
+                s(&e["by"]),
+                s(&e["reason"]),
+            ]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ");
+            Some(Event {
+                time: s(&e["time"]),
+                title: format!("#{} {what}", l["line"]),
+                body: (!body.is_empty()).then_some(body),
+                tone: Some(
+                    match allowed {
+                        Some(false) => "bad",
+                        _ if e["access"] == "ledger" || e["access"] == "work" => "info",
+                        _ => "muted",
+                    }
+                    .into(),
+                ),
+                compartment: e["compartment"].as_str().map(str::to_owned),
+                detail: e.clone(),
+            })
+        })
+        .collect();
+    events.reverse();
+    Ok(panel(
+        View::Timeline {
+            events,
+            empty: Some(a.t("記録はありません", "No records").into()),
+        },
+        None,
+    ))
+}
+
+fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let st = src.json(None, &["ext", "status"], "cpt.ext-status/1")?;
+    let accepted = st["accepted"] == true;
+    let mut list = Vec::new();
+    let changed: Vec<String> = ["added", "changed", "removed"]
+        .iter()
+        .flat_map(|k| st[k].as_array().cloned().unwrap_or_default())
+        .map(|v| s(&v))
+        .collect();
+    let accept = || {
+        person(
+            a.t("承認する", "Accept"),
+            &["ext", "accept"],
+            None,
+            vec![],
+            Some(format!("{} {}", a.t("運用者のファイルを今の内容で承認します。止まっていた自動の処理が動きます。変わったファイル:", "Accept the operator's files as they are now: what stopped runs again. Changed:"), changed.join(", "))),
+            "warn",
+        )
+    };
+    let mut actions = vec![];
+    if !accepted {
+        actions.push(if a.person {
+            accept()
+        } else {
+            terminal(
+                a.t(
+                    "端末で確かめて承認する",
+                    "Review and accept at the terminal",
+                ),
+                &["ext", "status"],
+                None,
+            )
+        });
+    }
+    list.push(Item {
+        title: if accepted {
+            a.t(
+                "運用者のファイルは承認どおりです",
+                "The operator's files are as accepted",
+            )
+            .into()
+        } else {
+            a.t(
+                "承認後に変わったファイルがあります",
+                "Files changed since they were accepted",
+            )
+            .into()
+        },
+        subtitle: Some(if changed.is_empty() {
+            format!("{} {}", a.t("承認:", "accepted by"), s(&st["by"]))
+        } else {
+            changed.join(", ")
+        }),
+        tone: Some(if accepted { "ok" } else { "bad" }.into()),
+        badges: vec![],
+        compartment: None,
+        actions: actions.clone(),
+        detail: st.clone(),
+    });
+    // Each file, and where to change it.
+    if let Ok(v) = src.json(None, &["ext", "files"], "cpt.ext-files/1") {
+        for f in items(&v) {
+            let state = s(&f["state"]);
+            if state == "absent" {
+                continue;
+            }
+            list.push(Item {
+                title: s(&f["file"]),
+                subtitle: Some(s(&f["path"])),
+                tone: Some(
+                    match state.as_str() {
+                        "accepted" => "ok",
+                        "removed" => "muted",
+                        _ => "warn",
+                    }
+                    .into(),
+                ),
+                badges: vec![state],
+                compartment: None,
+                actions: vec![Action::Go {
+                    label: a.t("設定で開く", "Open in settings").into(),
+                    layout: "settings:operator".into(),
+                    filter: [("file".to_owned(), f["file"].clone())]
+                        .into_iter()
+                        .collect(),
+                }],
+                detail: f.clone(),
+            });
+        }
+    }
+    if let Ok(v) = src.json(None, &["settings"], "cpt.settings/1") {
+        for e in items(&v) {
+            let mut badges = vec![];
+            if e["surface"] == true {
+                badges.push("surface".to_owned());
+            }
+            badges.extend(e["scopes"].as_array().into_iter().flatten().map(s));
+            list.push(Item {
+                title: format!("ext:{}", s(&e["ext"])),
+                subtitle: Some(s(&e["file"])),
+                tone: Some("info".into()),
+                badges,
+                compartment: None,
+                actions: vec![copy("sha256", s(&e["sha256"]))],
+                detail: e.clone(),
+            });
+        }
+    }
+    let mut p = panel(
+        View::List {
+            items: list,
+            empty: None,
+        },
+        Some(u64::from(!accepted)),
+    );
+    p.actions = actions;
+    p.actions.push(Action::Go {
+        label: a
+            .t("運用者のファイルを編集", "Edit the operator's files")
+            .into(),
+        layout: "settings:operator".into(),
+        filter: Map::new(),
+    });
+    Ok(p)
+}
+
+/// The fields of an agenda entry, as `cpt agenda add` and `change` take them.
+fn agenda_fields(a: &Ask, companies: Option<Vec<String>>, e: Option<&Value>) -> Vec<Field> {
+    let v = |k: &str| e.and_then(|e| e[k].as_str()).map(str::to_owned);
+    let mut f = vec![];
+    if let Some(cs) = companies {
+        f.push(
+            Field::new("company", a.t("会社", "Company"), "choice")
+                .flag("--company")
+                .required()
+                .options(&cs.iter().map(String::as_str).collect::<Vec<_>>()),
+        );
+    }
+    let title = Field::new("title", a.t("件名", "Title"), "text").flag("--title");
+    f.push(if e.is_none() { title.required() } else { title });
+    let mut at = Field::new(
+        "at",
+        a.t(
+            "日時（時刻は省略できます）",
+            "When (the time may be left out)",
+        ),
+        "datetime",
+    )
+    .flag("--at");
+    if e.is_none() {
+        at = at.required();
+    }
+    f.push(at);
+    f.push(Field::new("end", a.t("終わり（任意）", "Ends (optional)"), "datetime").flag("--end"));
+    let kind = Field::new("kind", a.t("種類", "Kind"), "choice")
+        .flag("--kind")
+        .options(&["due", "event", "reminder"]);
+    f.push(match v("kind") {
+        Some(k) => kind.value(k),
+        None if e.is_none() => kind.value("due"),
+        None => kind,
+    });
+    f.push(
+        Field::new(
+            "ref",
+            a.t(
+                "関係するもの（work:w1、meeting:<録音のイベントID> など、1行に1つ）",
+                "About (work:w1, meeting:<recording event id>, ..., one a line)",
+            ),
+            "textarea",
+        )
+        .flag("--ref")
+        .multi(),
+    );
+    f.push(Field::new("note", a.t("メモ", "Note"), "textarea").flag("--note"));
+    if e.is_some() {
+        // The form starts from what the entry says now.
+        for x in f.iter_mut().filter(|x| x.value.is_none()) {
+            x.value = v(if x.name == "at" { "start" } else { &x.name });
+        }
+    }
+    f
+}
+
+fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
+    let mut args = vec!["agenda"];
+    // The panel's options may widen what it reads (cpt's default: a week back, 90 days on).
+    let opt = |k: &str| {
+        a.options
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let (from, to) = (opt("from"), opt("to"));
+    if let Some(f) = &from {
+        args.extend(["--from", f.as_str()]);
+    }
+    if let Some(t) = &to {
+        args.extend(["--to", t.as_str()]);
+    }
+    let v = src.json(None, &args, "cpt.agenda/1")?;
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let list = items(&v);
+    let kind_word = |k: &str| {
+        match k {
+            "due" => a.t("期限", "due"),
+            "event" => a.t("予定", "event"),
+            "reminder" => a.t("リマインダー", "reminder"),
+            "expires" => a.t("契約の終わり", "ends"),
+            other => other,
+        }
+        .to_owned()
+    };
+    let mut entries = vec![];
+    let mut hot = 0u64;
+    for e in &list {
+        let kind = s(&e["kind"]);
+        if a.filter.get("kind").is_some_and(|k| k != &kind) {
+            continue;
+        }
+        let id = s(&e["id"]);
+        let c = s(&e["compartment"]);
+        let overdue = e["overdue"] == true;
+        // Due within a day (times are compared, not dates: the person's day is not cpt's UTC one).
+        let soon = kind == "due"
+            && e["state"] == "open"
+            && e["start_unix"]
+                .as_i64()
+                .is_some_and(|t| t <= now_unix + 86_400);
+        if overdue || soon {
+            hot += 1;
+        }
+        let tone = if overdue {
+            "bad"
+        } else if soon {
+            "warn"
+        } else {
+            match kind.as_str() {
+                "event" => "info",
+                "expires" => "muted",
+                _ => "ok",
+            }
+        };
+        let mut badges = vec![kind_word(&kind), c.clone()];
+        if overdue {
+            badges.insert(0, a.t("期限切れ", "overdue").into());
+        }
+        if let Some(w) = e["work"].as_str() {
+            badges.push(format!("work {w}"));
+        }
+        let meeting = e["refs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|r| r.as_str()?.strip_prefix("meeting:"));
+        if let Some(m) = meeting {
+            badges.push(format!("{} {m}", a.t("録音", "recording")));
+        }
+        let mut actions = vec![];
+        if a.person && e["source"] == "person" {
+            actions.push(person(
+                a.t("済みにする", "Mark done"),
+                &["agenda", "done", &id],
+                None,
+                vec![],
+                None,
+                "ok",
+            ));
+            actions.push(person(
+                a.t("変える", "Change"),
+                &["agenda", "change", &id],
+                None,
+                agenda_fields(a, None, Some(e)),
+                None,
+                "info",
+            ));
+            actions.push(person(
+                a.t("取りやめる", "Cancel"),
+                &["agenda", "cancel", &id],
+                None,
+                vec![Field::new("reason", a.t("理由", "Reason"), "text")
+                    .flag("--reason")
+                    .required()],
+                None,
+                "bad",
+            ));
+        }
+        for r in e["refs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if r.starts_with("work:") {
+                if let Some(g) = a.go("work", a.t("作業へ", "Works")) {
+                    actions.push(g);
+                }
+            } else if r.starts_with("case:") {
+                if let Some(g) = a.go("decisions", a.t("決定へ", "Decisions")) {
+                    actions.push(g);
+                }
+            }
+        }
+        entries.push(Entry {
+            key: id,
+            start: s(&e["start"]),
+            end: e["end"].as_str().map(str::to_owned),
+            title: s(&e["title"]),
+            subtitle: e["note"].as_str().map(str::to_owned),
+            tone: Some(tone.into()),
+            badges,
+            compartment: Some(c),
+            pending: false,
+            actions,
+            detail: e.clone(),
+        });
+    }
+    // What calendars proposed: drawn dashed until a person accepts or declines it.
+    for x in v["proposals"].as_array().into_iter().flatten() {
+        let id = s(&x["id"]);
+        let c = s(&x["compartment"]);
+        let action = s(&x["action"]);
+        hot += 1;
+        let word = match action.as_str() {
+            "add" => a.t("追加の候補", "to add"),
+            "change" => a.t("変更の候補", "a change"),
+            _ => a.t("取りやめの候補", "to cancel"),
+        };
+        let mut actions = vec![];
+        if a.person {
+            let mut fields = vec![];
+            if action != "cancel" {
+                fields.push(
+                    Field::new("title", a.t("件名", "Title"), "text")
+                        .flag("--title")
+                        .value(s(&x["title"])),
+                );
+                fields.push(
+                    Field::new("at", a.t("日時", "When"), "datetime")
+                        .flag("--at")
+                        .value(s(&x["start"])),
+                );
+                let end = Field::new("end", a.t("終わり（任意）", "Ends (optional)"), "datetime")
+                    .flag("--end");
+                fields.push(match x["end"].as_str() {
+                    Some(e) => end.value(e),
+                    None => end,
+                });
+            }
+            actions.push(person(
+                a.t("受け入れる", "Accept"),
+                &["agenda", "accept", &id],
+                None,
+                fields,
+                None,
+                "ok",
+            ));
+            actions.push(person(
+                a.t("見送る", "Decline"),
+                &["agenda", "decline", &id],
+                None,
+                vec![
+                    Field::new("reason", a.t("理由（任意）", "Reason (optional)"), "text")
+                        .flag("--reason"),
+                ],
+                None,
+                "bad",
+            ));
+        }
+        if !a.person {
+            // This face cannot act for the person: the command for the terminal.
+            actions.push(copy(
+                a.t("受け入れるコマンドをコピー", "Copy the accept command"),
+                format!("cpt agenda accept {id}"),
+            ));
+            actions.push(copy(
+                a.t("見送るコマンドをコピー", "Copy the decline command"),
+                format!("cpt agenda decline {id}"),
+            ));
+        }
+        let was = &x["was"];
+        let subtitle = match action.as_str() {
+            "change" => Some(format!(
+                "{} {} → {}",
+                a.t("いま：", "now:"),
+                s(&was["start"]),
+                s(&x["start"])
+            )),
+            _ => None,
+        };
+        entries.push(Entry {
+            key: id,
+            start: s(&x["start"]),
+            end: x["end"].as_str().map(str::to_owned),
+            title: s(&x["title"]),
+            subtitle,
+            tone: Some(if action == "cancel" { "bad" } else { "info" }.into()),
+            badges: vec![word.into(), c.clone(), s(&x["source"])],
+            compartment: Some(c),
+            pending: true,
+            actions,
+            detail: x.clone(),
+        });
+    }
+    entries.sort_by(|x, y| x.start.cmp(&y.start));
+    let mut p = panel(
+        View::Calendar {
+            entries,
+            empty: Some(a.t("予定はありません", "Nothing on the agenda").into()),
+        },
+        Some(hot),
+    );
+    if a.person {
+        let companies: Vec<String> = match a.company() {
+            Some(c) => vec![c.to_owned()],
+            None => src.compartments.iter().map(|(c, _)| c.clone()).collect(),
+        };
+        p.actions.push(Action::Person {
+            label: a.t("予定を足す", "Add").into(),
+            argv: vec!["agenda".into(), "add".into()],
+            compartment: None,
+            fields: agenda_fields(a, Some(companies), None),
+            confirm: None,
+            tone: Some("info".into()),
+        });
+    }
+    Ok(p)
+}
+
+fn summary(src: &Source, a: &Ask) -> Result<Panel, String> {
+    // Each tile is another panel's badge (what waits, what is open), never a count of its own.
+    let tile = |label: &str,
+                kind: &str,
+                filter: &[(&str, &str)],
+                tone: &'static str,
+                go: Option<Action>| {
+        let ask = Ask {
+            kind: kind.into(),
+            title: None,
+            filter: filter
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+            ..a.clone()
+        };
+        let p = build(src, &ask);
+        let (value, hint, tone) = match (&p.view, p.badge) {
+            (View::Error { message, .. }, _) => (json!("—"), Some(message.clone()), "muted"),
+            (_, Some(n)) => (json!(n), None, if n > 0 { tone } else { "ok" }),
+            (_, None) => (json!("—"), None, "muted"),
+        };
+        Tile {
+            label: label.into(),
+            value,
+            tone: Some(tone.into()),
+            hint,
+            go,
+        }
+    };
+    let tiles = vec![
+        tile(
+            a.t("待っていること", "Waiting on you"),
+            "queue",
+            &[],
+            "warn",
+            a.go("overview", a.t("見る", "Open")),
+        ),
+        tile(
+            a.t("判定を待つ作業", "Works to review"),
+            "works",
+            &[("status", "delivered")],
+            "warn",
+            a.go("work", a.t("作業へ", "Works")),
+        ),
+        tile(
+            a.t("動いているセッション", "Sessions running"),
+            "sessions",
+            &[("status", "running")],
+            "info",
+            a.go("sessions", a.t("セッションへ", "Sessions")),
+        ),
+        tile(
+            a.t("コンテクスト 75% 超", "Context over 75%"),
+            "context",
+            &[],
+            "warn",
+            a.go("sessions", a.t("セッションへ", "Sessions")),
+        ),
+        tile(
+            a.t("決まっていない課題", "Issues not decided"),
+            "decisions",
+            &[],
+            "info",
+            a.go("decisions", a.t("決定へ", "Decisions")),
+        ),
+        tile(
+            a.t("予定：期限と候補", "Agenda: due, proposed"),
+            "agenda",
+            &[],
+            "warn",
+            a.go("agenda", a.t("予定へ", "Agenda")),
+        ),
+        tile(
+            a.t("保留", "Holds"),
+            "holds",
+            &[],
+            "warn",
+            a.go("work", a.t("作業へ", "Works")),
+        ),
+        tile(
+            a.t("承認待ちの設定変更", "Settings to accept"),
+            "extensions",
+            &[],
+            "bad",
+            a.go("audit", a.t("統制へ", "Controls")),
+        ),
+    ];
+    Ok(panel(View::Tiles { tiles }, None))
+}

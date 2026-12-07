@@ -67,6 +67,8 @@ pub const POINTS: &[Point] = &[
     Point { kind: "label", class: Class::Grant, extends: "what a company's information may reach: allow, roles, intake, recipes, channels", declared_in: "<compartment>/.label.toml", contract: "TOML, checked when read", trust: "the person's file" },
     Point { kind: "agreement", class: Class::Grant, extends: "what flows between companies, tagged with its origin", declared_in: "<root>/agreements/", contract: "TOML, ratified", trust: "the person ratifies" },
     Point { kind: "autonomy", class: Class::Grant, extends: "what is decided without the person: rules, [[via]]", declared_in: "<config>/autonomy.toml, autonomy.cedar", contract: "TOML / Cedar (schemas/cpt-decisions.cedarschema)", trust: "the person's file; policy_sha256 on every decision" },
+    Point { kind: "ledger", class: Class::Grant, extends: "what a decision needs: evidence or not, which evidence confirms, kinds, vias", declared_in: "<config>/ledger.toml", contract: "TOML ([compartment.<id>] per company)", trust: "the person's file; policy_sha256 on every decision recorded" },
+    Point { kind: "models", class: Class::Observe, extends: "how much context each model takes (for cpt context)", declared_in: "<config>/models.toml", contract: "TOML [model.\"<id>\"] context, output", trust: "only how full a context is read; changes nothing" },
     Point { kind: "gate", class: Class::Narrow, extends: "an operator's yes/no before launches and calls", declared_in: "<config>/gate.toml, gate.cedar", contract: "cpt.gate/1 (schemas/cpt.gate-1.*), Cedar forbid", trust: "can only refuse; recorded in the launch" },
     Point { kind: "pack", class: Class::Narrow, extends: "a guideline's limits on delegated decisions", declared_in: "<config>/controls/<name>.toml|.cedar", contract: "Cedar forbid (schemas/cpt-decisions.cedarschema)", trust: "can only take away (proved: cpt autonomy verify --prove)" },
     Point { kind: "role", class: Class::Narrow, extends: "a narrower set for one kind of work", declared_in: "[role.<name>] in a label", contract: "TOML", trust: "only narrows the label" },
@@ -99,7 +101,11 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
                 out.push(json!({ "kind": "connector", "id": name, "command": def.get("command"), "url": def.get("url"), "reads": reads, "pinned": false }));
             }
             crate::connect::Kind::Engine(e) => {
-                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": false }));
+                let command_pin = e
+                    .generation_registration
+                    .as_ref()
+                    .and_then(|record| record.command_sha256.as_deref());
+                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": command_pin.is_some() || e.driver_sha256.is_some(), "sha256": command_pin }));
                 if let Some(d) = &e.driver {
                     out.push(json!({ "kind": "driver", "id": format!("{name}/driver"), "file": d, "sha256": e.driver_sha256, "pinned": e.driver_sha256.is_some() }));
                 }
@@ -110,7 +116,11 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
     for (id, p) in crate::channel::Programs::load(config)?.backend {
         out.push(json!({ "kind": "channel", "id": id, "command": p.command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
     }
-    for b in crate::seam::Config::load(Some(config))?.backends {
+    let devices = crate::seam::Config::load(Some(config))?;
+    if let Some(audio) = devices.meeting_audio {
+        out.push(json!({ "kind": "driver", "id": "meeting-audio", "file": audio.driver, "sha256": audio.sha256, "pinned": true }));
+    }
+    for b in devices.backends {
         if let crate::seam::How::Command { command, .. } = &b.how {
             out.push(json!({ "kind": "device", "id": b.id, "device": b.device, "command": command, "pinned": false }));
         }
@@ -157,10 +167,10 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         if x["pinned"] == false && x.get("command").is_some_and(|c| !c.is_null()) {
             unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
         }
-        if kind == "channel" {
+        if matches!(kind, "channel" | "engine") {
             if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
                 if let Err(e) = pin_holds(prog, sha) {
-                    wrong.push(format!("channel '{id}': {e}"));
+                    wrong.push(format!("{kind} '{id}': {e}"));
                 }
             }
         }
@@ -202,7 +212,22 @@ pub fn pin_holds(prog: &str, sha256: &str) -> Result<(), String> {
 
 /// The files that declare extensions (relative to cpt's config folder); `controls/` and
 /// `tool-runtimes/` are taken whole.
-pub const GOVERNED: &[&str] = &["connections.toml", "channels.toml", "devices.toml", "gate.toml", "gate.cedar", "box.toml", "budgets.toml", "store.toml", "controls/", "tool-runtimes/", "ext/"];
+pub const GOVERNED: &[&str] = &[
+    "connections.toml",
+    "channels.toml",
+    "devices.toml",
+    "gate.toml",
+    "gate.cedar",
+    "box.toml",
+    "budgets.toml",
+    "ledger.toml",
+    "models.toml",
+    "store.toml",
+    "controls/",
+    "tool-runtimes/",
+    "ext/",
+    "generation-extensions/",
+];
 
 const ACCEPTED: &str = "ext/accepted.json";
 const NOTICED: &str = "ext/noticed";
@@ -215,6 +240,9 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
             if let Ok(rd) = std::fs::read_dir(config.join(dir)) {
                 for e in rd.flatten() {
                     let n = e.file_name().to_string_lossy().into_owned();
+                    if dir == crate::generation_registry::DIR && !n.ends_with(".json") {
+                        continue;
+                    }
                     if let Ok(h) = crate::runtime::sha256_file(&e.path()) {
                         out.insert(format!("{dir}/{n}"), h);
                     }
@@ -225,6 +253,21 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
         }
     }
     out
+}
+
+/// A registered extension may run only with the exact manifest the operator accepted.
+pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), String> {
+    let accepted = std::fs::read(state.join(ACCEPTED))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if accepted
+        .as_ref()
+        .and_then(|value| value["files"][relative].as_str())
+        != Some(expected)
+    {
+        return Err(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal"));
+    }
+    Ok(())
 }
 
 fn digest(f: &std::collections::BTreeMap<String, String>) -> String {
@@ -273,6 +316,34 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
         }
     }
     Ok(Standing { accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
+}
+
+/// The operator's files one by one: each that is there, and the single files that are not
+/// (so a person may write one), with whether it changed since the person accepted them.
+pub fn files(config: &Path, state: &Path) -> Vec<Value> {
+    let now = fingerprint(config);
+    let was: std::collections::BTreeMap<String, String> = std::fs::read(state.join(ACCEPTED))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (k, h) in &now {
+        let st = match was.get(k) {
+            None => "added",
+            Some(w) if w != h => "changed",
+            Some(_) => "accepted",
+        };
+        out.push(json!({ "file": k, "path": config.join(k), "sha256": h, "state": st }));
+    }
+    for k in was.keys().filter(|k| !now.contains_key(*k)) {
+        out.push(json!({ "file": k, "path": config.join(k), "sha256": null, "state": "removed" }));
+    }
+    for g in GOVERNED.iter().filter(|g| !g.ends_with('/') && !now.contains_key(**g) && !was.contains_key(**g)) {
+        out.push(json!({ "file": g, "path": config.join(g), "sha256": null, "state": "absent" }));
+    }
+    out.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
+    out
 }
 
 fn record(root: Option<&Path>, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {

@@ -616,6 +616,15 @@ cpt cost --by run,model,effort
 
 Claude Code の実際のセッション4件で確かめたところ、cpt の金額は Claude Code 自身の見積額（`total_cost_usd`）と小数第7位まで一致しました。この4件には、1時間キャッシュへの書き込みを含むものと、価格表にない単価を補ったものが含まれています。
 
+### コンテクストの埋まり具合（`cpt context`）
+
+`cpt context [<run>] [--company <c>] [--over <割合>]` は、会話ごとに、直近の呼び出しでモデルに渡したトークン数（入力・キャッシュ読み・キャッシュ書きの合計）、モデルの窓、その割合、要約された回数を出します（`cpt.context/1`）。読むのは `cpt cost` と同じエージェント自身の記録で、動いているセッションも読めます。run を指定しなければ、終わっていない run を出します。セッションからは自分の run だけが読めます（MCP の `context` ツールも同じです）。
+
+- 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ cpt が持つ Claude の表から取ります。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
+- 要約の回数は、API の圧縮が記録した回数と、直前の呼び出しの 6 割未満に減った回数を足したものです。
+- **どうするかは core の外です。** 外のツールが `cpt context --over 0.8` を見て、`cpt tell` で締めくくりを促す、`cpt stop` して要約を渡した新しいセッションを始める、などを決めます。忘れても run の由来の印は外れません。
+- **API エージェントはサーバー側の圧縮を使えます。** 接続の `headers` に `anthropic-beta = "compact-2026-01-12"`、`body` に `context_management = { edits = [{ type = "compact_20260112", trigger = { type = "input_tokens", value = 150000 } }] }` を書きます。圧縮の手間は API の `usage` の上の数字に入らないので、cpt は `usage.iterations` の圧縮分を別の記録として数えます（`cpt cost` に入り、`cpt context` の「渡した量」は要約の後の量になります）。
+
 ### プログラムから仕事を渡す（`cpt ask`）
 
 ```sh
@@ -708,6 +717,49 @@ cpt generate video|music ...                                               # 動
 - **書き出す先は、エンジンを動かす前に確かめます**。`all` で作るファイルも1つずつ、書いてよい場所かを判定し、由来の印を付けます。1つでも書けない場所なら、どのエンジンも動かしません（費用をかけてから断ることはしません）。
 - **記録：** エンジンを動かすたびに、監査ログに、エンジンの名前、プロンプトのファイルの場所、書いたファイルを残します。プロンプトの本文は残しません。
 - **セッションからは** MCP の `generate`（`kind`、`path`、`out`、`engine`、`try`）で頼みます。役割の `write` の外には書けません。`read`・`listen`・`speak` も、`--engine` と `--try` を同じように受け付けます。
+
+### 生成拡張の登録（`cpt ext generation`）
+
+ComfyUI、モデル提供の生成ツール、HTTP API のアダプタは、共通の
+`cpt.generation-extension/1` マニフェストで登録できます。ここで登録するのは
+接続先を呼ぶ実行プログラムまたは WASM ドライバです。サービス固有の
+リクエスト変換、認証、結果取得は登録したアダプタが担います。
+
+```json
+{
+  "schema": "cpt.generation-extension/1",
+  "id": "comfy-image",
+  "backend": "comfyui",
+  "capability": "image",
+  "network": true,
+  "transport": {
+    "kind": "command",
+    "argv": ["/absolute/bin/comfy-adapter", "{in}", "{out}"],
+    "sha256": "<実行ファイルの SHA-256>"
+  }
+}
+```
+
+`backend` は `comfyui`、`model-tool`、`http-api` のいずれかです。
+`capability` は `image`、`video`、`music` のいずれかです。同じアダプタで複数の
+生成を提供する場合は、機能ごとに異なる ID で登録します。WASM を使うときは
+`transport` を `kind: "wasm"` とし、設定ディレクトリ内の相対 `path`、
+`sha256`、許可する `tools` を指定します。
+
+```sh
+cpt ext generation check manifest.json
+cpt ext generation register manifest.json "$MANIFEST_SHA256"
+cpt ext generation list
+cpt ext accept
+cpt generate image work/prompt.txt -o work/image.png --engine comfy-image
+```
+
+`check` はマニフェストとアダプタのハッシュを照合します。サービスへの接続は行いません。
+`register` は端末で確認済みハッシュを渡し、設定の `generation-extensions/` に追加します。
+既存の `connections.toml` はそのまま利用できます。実行には `cpt ext accept` と、
+対象データのラベルの `allow` にエンジン ID が必要です。実行時にも登録したバイナリ
+または WASM のハッシュが一致することを確認します。
+[マニフェストの JSON Schema](schemas/cpt.generation-extension-1.schema.json)
 
 ### ツールの実行環境（`cpt tools`）
 
@@ -1390,6 +1442,55 @@ threads = "14d"    # 会話したスレッドを読むのをやめるまでの�
   - 上げるたびに監査ログに、元のメモ、ハッシュ、決めた人を残します。
 - `cpt knowledge list` はメモ、それが運ぶ他社の情報、提案を出します。セッションには自社と common の分だけを見せます。
 
+## 決定の記録（`cpt decisions`）
+
+どの課題について、誰が・いつ・どう決めたかを、会社（コンパートメント）ごとに残します。顧客が決めたこと（要件定義など）も、証拠と一緒に残せます。Kyberion の decision ledger の核です。
+
+- **イベントを足すだけ。** `raised`（課題）・`proposed`・`decided`・`confirmed`・`reopened`・`withdrawn`・`corrected` を監査ログに足し、課題ごとに畳み込んで今の状態を出します（`cpt decisions list` / `show`）。
+- **決めた人と記録した人、決まった時と記録した時を分けます。** `--by customer:acme/suzuki --at 2026-11-20T15:00+09:00` は顧客の決定を、記録した人は自分です。`--as-of`（その時点で何が決まっていたか）と `--known-at`（その時点で記録がどうだったか）で過去を見られます。
+- **証拠。** `--evidence inbox/議事録.pdf=minutes-approved` は会社のフォルダのファイルを sha256 と由来の印ごと固定します。証拠のない決定は `stated`、方針が認める種類の証拠があれば `confirmed` です（後から `cpt decisions confirm`）。
+- **覆すことと直すことは別です。** 決定の立っている課題に新しく決めるときは、`--supersedes E-0003 --change overturn|change --reason ...` が要ります。記録の誤りは `cpt decisions correct`（何をどう直したかが残ります）。
+- **セッションは課題を挙げ、提案するだけです**（`raise_issue`・`propose_decision`）。決定・確認・再開・取り下げ・訂正は人が端末でします。セッションの始めに、立っている決定の要約が渡されます。
+- **作業との繋がり。** `cpt work open --decision req-x/E-0003` で作業の前提を残すと、その決定が覆ったとき `cpt decisions affected` に出ます。
+- **方針は `<config>/ledger.toml`**（`oral`、`confirm_kinds`、`kinds`、`vias`、`[compartment.<id>]`）。運用者のファイルで、記録のたびにその sha256 が残ります。
+
+## 予定（`cpt agenda`）
+
+期限・予定・リマインダーを会社（コンパートメント）ごとに持ち、まとめて見ます。cpt は時刻を記録して見せるだけで、時刻が来ても何も動かしません（外のカレンダーの取り込みや、時刻での自動実行は別に、方針で足します）。
+
+- **足すのは人だけ。** `cpt agenda add --company <c> --title … --at 2026-12-24[T10:00+09:00] [--end …] [--kind due|event|reminder] [--ref work:w1|case:x …] [--note …]`。時刻にはゾーンが要ります（日付だけなら、その日まる1日）。`--ref work:<id>` の作業は実在が要り、一覧にその作業の状態が付きます。
+- **変更は足すだけ。** `cpt agenda change <id> …`、`done`、`reopen`、`cancel <id> --reason …`（理由が要ります）は監査ログに `agenda-*` を足し、項目ごとに畳み込みます。履歴は `history` に残ります。
+- **見る。** `cpt agenda [--company c] [--from …] [--to …] [--all]`（`cpt.agenda/1`）。既定は7日前から90日先まで、期限切れ（終わった期限で、作業が受理も却下もされていないもの）は範囲外でも出ます。合意の `until` も `expires` として、持ち主と読み手の両方の会社に出ます。
+- **セッションは自分の会社の予定だけを読めます。** 人（とコンソール）は全社を見ます。会社のフォルダで動くプログラムは `cpt agenda --here` でその会社の予定を読みます。
+- **外のカレンダーは候補として入ります。** 取り込みの源（`cpt intake`）に `[intake.<名前>.agenda]` を書くと、その源の項目をカレンダーの予定として読み、その会社の予定への**候補**を作ります。予定に入れるのは、人が受け入れたときだけです。
+
+  ```toml
+  # company-a/.label.toml
+  [intake.cal]                # 人が inbox/cal/ に .ics（Apple・Google・Outlook の書き出し）を置く
+  kind = "drop"
+  [intake.cal.agenda]
+  zone = "+09:00"             # ゾーンの無い時刻（TZID 付き・floating）をどこの時刻とみなすか。無ければ読みません
+
+  [intake.gcal]               # Google カレンダーをコネクタで読む（pull）
+  kind = "pull"
+  from = "chatgpt:google_calendar"
+  tool = "search_events"
+  items = "/events"
+  id = "/id"
+  [intake.gcal.agenda]        # 既定は Google の形（/summary、/start/dateTime か /start/date、/status = cancelled）
+  # title = "/subject"; start = ["/begin"]; end = "/finish"; cancelled = { field = "/state", is = ["void"] }; kind = "event"
+  ```
+
+  - **候補の種類**：新しい予定は「追加」、時刻や件名が変わった予定は「変更」（今の予定との差を見せます）、カレンダーで取りやめられた予定は「取りやめ」です。どの予定から来たかは参照 `intake:<源>/<予定>` で結びます。
+  - **人が決めます**：`cpt agenda accept <候補> [--title …] [--at …]`（直してから入れられます）、`cpt agenda decline <候補> [--reason …]`。`cpt queue` にも「agenda」の判断として並び、コンソールの予定では点線で出ます。見送った候補は、カレンダーがまた変わるまで出し直しません。
+  - **記録**：候補は `<state>/agenda/<会社>.json`（ツリーの外）に置き、監査ログには候補を作ったこと・決めたこととハッシュだけを残します。見送りの理由もハッシュだけです。読めない予定（日時の形が違う、ゾーンが無い）は `agenda-unreadable` として残り、項目自体は取り込まれます。
+  - **繰り返しの予定は広げません**：`.ics` の RRULE は最初の回だけ、動かした回は別の予定として読みます。決まった回だけ要るときは、カレンダー側で書き出す範囲を選んでください。
+- **会議の録音とつながります。** `--ref meeting:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。収録の許可は今までどおり `meeting-audio.toml` の事前許可だけが決めます（`projects/playground/README.md`）。
+
+## 人のコンソール（`cpt-console`）
+
+待っていること・作業・セッション・コンテクスト・決定・監査ログを1つの画面で見ます（`projects/console`）。`cpt-console gui` はこの機械のブラウザで開く GUI、`cpt-console show` は同じものをテキストで出します。見た目とレイアウトは `<config>/console.toml`（GUI と TUI で共通、GUI から編集可）、パネルを書くプログラムや表示スクリプトは承認制の `<config>/ext/console.toml` です。cpt の判断はコンソールでは答えず、その会社のフォルダで端末を開きます。詳しくは `projects/console/README.md`。
+
 ## 拡張点：cpt を広げる仕組み（`cpt ext`）
 
 cpt は決まった拡張点からだけ広げます。どの拡張点も、何をしてよいかの種類（クラス）、話す約束（コントラクト）、信頼のしかたが決まっています。一覧は `cpt ext points`、入っているものは `cpt ext list`、固定の確認は `cpt ext check` です。
@@ -1412,7 +1513,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。
-- **拡張を入れる・変えるのは人の判断です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`store.toml`、`controls/`、`tool-runtimes/`、`ext/` です。
+- **拡張を入れる・変えるのは人の判断です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`controls/`、`tool-runtimes/`、`ext/` です。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
@@ -1874,6 +1975,10 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 | [Control](projects/control/README.md) | CPT の拒否専用 gate を使った業務承認と実行上限 |
 | [Operator](projects/operator/README.md) | Work と承認の照会、人のレビューへの入口 |
 | [Connections](projects/connections/README.md) | 受信、指紋付き送信確認、結果不明時の照合 |
+
+[Playground](projects/playground/README.md) では、対応操作のチェック、読み取り試行、記録、ドラフトから Work への引き継ぎを行えます。
+
+[CPT Voice](projects/voice/README.md) は会議録音をトラック別に文字起こしします。[音声セッションの構想](docs/voice-concept.md) では、会議記録・リアルタイム対話・同時通訳を、共通のデバイス境界で扱う設計をまとめています。
 
 6プロジェクトとも `--settings /absolute/bin/cpt <操作> ...` で、登録された設定を読めます。設定ファイルのパスは運用者が管理する `<config>/ext/<名前>.toml` です。コンパートメントやデータベースのパスは絶対パスで指定します。
 

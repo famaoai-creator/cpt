@@ -460,3 +460,64 @@ fn a_broken_label_is_shown_not_skipped() {
     assert!(st.iter().any(|r| r["compartment"] == "company-b" && r["last_poll_at"].is_null()));
     assert!(intake::duration("99999999999999d").is_err() && intake::duration("400d").is_err() && intake::duration("1d").is_ok());
 }
+
+#[test]
+fn a_calendar_proposes_what_it_changes_on_the_agenda_and_a_person_decides() {
+    use cpt::agenda::{self, Spec, Window};
+    use cpt::agenda_in::{self, Action};
+    let t = tree(&[
+        ("company-b", "[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+09:00\"\n"),
+        ("company-c", "allow = [\"codex\", \"chatgpt:google_calendar\"]\n[intake.gcal]\nkind = \"pull\"\nfrom = \"chatgpt:google_calendar\"\ntool = \"search_events\"\nitems = \"/events\"\nid = \"/id\"\nfirst = \"emit\"\n[intake.gcal.agenda]\n"),
+    ]);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let c = cpt::CompartmentId::new("company-c").unwrap();
+    let waiting = |c: &cpt::CompartmentId| agenda_in::waiting(&t.state, std::slice::from_ref(c)).unwrap();
+    let entries = |c: &cpt::CompartmentId| agenda::list(&t.root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() }).unwrap();
+    let ics = |start: &str, status: &str| format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART;TZID=Asia/Tokyo:{start}\nDTEND;TZID=Asia/Tokyo:20991208T110000\nSTATUS:{status}\nEND:VEVENT\nBEGIN:VEVENT\nUID:party@b\nSUMMARY:Party\nDTSTART;VALUE=DATE:20991224\nEND:VEVENT\nEND:VCALENDAR\n");
+    let dir = t.root.join("company-b/inbox/cal");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("work.ics"), ics("20991208T100000", "CONFIRMED")).unwrap();
+    let r = Fake::new(json!({ "events": [{ "id": "g1", "summary": "Board", "start": { "dateTime": "2099-12-09T15:00:00+09:00" }, "end": { "dateTime": "2099-12-09T16:00:00+09:00" } }] }));
+    t.poll(1000, true, &r);
+    // Nothing on the agenda yet: proposals for the person.
+    assert!(entries(&b).is_empty() && entries(&c).is_empty());
+    let pb = waiting(&b);
+    assert_eq!(pb.iter().map(|p| (p.action, p.title.as_str(), p.start.as_str())).collect::<Vec<_>>(),
+        [(Action::Add, "Kickoff", "2099-12-08T10:00:00+09:00"), (Action::Add, "Party", "2099-12-24")]);
+    let pc = waiting(&c);
+    assert_eq!((pc.len(), pc[0].title.as_str(), pc[0].r#ref.as_str()), (1, "Board", agenda_in::reference("gcal", "g1").as_str()));
+    // The person accepts one as it is, another with a better title, and declines a third.
+    let kick = agenda_in::accept(&t.root, &t.state, &pb[0].id, &Spec::default(), "person:t").unwrap();
+    assert_eq!((kick.start.as_str(), kick.refs[0].as_str(), kick.source.as_str()), ("2099-12-08T10:00:00+09:00", pb[0].r#ref.as_str(), "person"));
+    let edit = Spec { title: Some("取締役会".into()), ..Spec::default() };
+    assert_eq!(agenda_in::accept(&t.root, &t.state, &pc[0].id, &edit, "person:t").unwrap().title, "取締役会");
+    agenda_in::decline(&t.root, &t.state, &pb[1].id, Some("私用"), "person:t").unwrap();
+    assert!(agenda_in::accept(&t.root, &t.state, &pb[1].id, &Spec::default(), "person:t").is_err(), "decided once");
+    assert!(waiting(&b).is_empty());
+    // The calendar moves the meeting: a change of that entry (the declined one is not proposed again).
+    fs::write(dir.join("work.ics"), ics("20991208T093000", "CONFIRMED")).unwrap();
+    t.poll(2000, true, &r);
+    let moved = waiting(&b);
+    assert_eq!(moved.iter().map(|p| (p.action, p.entry.clone(), p.start.as_str())).collect::<Vec<_>>(), [(Action::Change, Some(kick.id.clone()), "2099-12-08T09:30:00+09:00")]);
+    assert_eq!(moved[0].was["start"], "2099-12-08T10:00:00+09:00");
+    agenda_in::accept(&t.root, &t.state, &moved[0].id, &Spec::default(), "person:t").unwrap();
+    assert_eq!(entries(&b)[0].start, "2099-12-08T09:30:00+09:00");
+    // Then cancels it: a cancellation, which the person accepts.
+    fs::write(dir.join("work.ics"), ics("20991208T093000", "CANCELLED")).unwrap();
+    t.poll(3000, true, &r);
+    let gone = waiting(&b);
+    assert_eq!(gone.iter().map(|p| p.action).collect::<Vec<_>>(), [Action::Cancel]);
+    agenda_in::accept(&t.root, &t.state, &gone[0].id, &Spec::default(), "person:t").unwrap();
+    assert_eq!(entries(&b)[0].state, "cancelled");
+    // A time without a zone takes the label's zone; a file cpt cannot read is said in the log.
+    fs::write(dir.join("floating.ics"), "BEGIN:VEVENT\nUID:f\nDTSTART:20991210T100000\nEND:VEVENT\n").unwrap();
+    fs::write(dir.join("broken.ics"), "BEGIN:VEVENT\nUID:g\nDTSTART:tomorrow\nEND:VEVENT\n").unwrap();
+    t.poll(4000, true, &r);
+    assert_eq!(waiting(&b).iter().map(|p| p.start.as_str()).collect::<Vec<_>>(), ["2099-12-10T10:00:00+09:00"]);
+    let log = fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
+    assert!(log.contains("agenda-proposed") && log.contains("agenda-proposal-accepted") && log.contains("agenda-proposal-declined") && log.contains("agenda-unreadable"));
+    assert!(!log.contains("私用"), "a reason is kept as its hash");
+    // A device brings no calendar, and a bad mapping is an error of the label.
+    assert!(Label::parse("compartment = \"x\"\n[intake.d]\nkind = \"drop\"\n[intake.d.agenda]\nkind = \"party\"\n").is_err());
+    assert!(Label::parse("compartment = \"x\"\n[intake.d]\nkind = \"drop\"\n[intake.d.agenda]\nzone = \"JST\"\n").is_err());
+}

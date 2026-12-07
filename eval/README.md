@@ -55,7 +55,7 @@ python3 eval/project-pilot.py target/debug
 
 macOS または POSIX の端末を持つ環境で、Workflow、Control、Knowledge、Documents、Connections、Operator の実バイナリを一時ツリーで検証します。モデルと配送先はループバック上の模擬接続先です。実際のサービスの認証や設定は使いません。人の操作は、実際の端末入力経路に試験用の回答を渡します。
 
-試験は文書抽出から、版付き知識の取得、プロジェクト承認、モデル実行、人による受理、知識利用証跡、配送までを通します。未承認のモデル起動、他コンパートメントの読み取り、同じ封筒での再送も検証します。報告の所要時間は、その実行環境での単発計測です。 各プロジェクトは登録済み設定から起動します。Workflow の通知を Operator で取得できることと、Knowledge の比較をストアに保存・再取得できることも確認します。
+試験は文書抽出から、版付き知識の取得、プロジェクト承認、モデル実行、人による受理、知識利用証跡、配送までを通します。未承認のモデル起動、他コンパートメントの読み取り、同じ封筒での再送も検証します。Operator の `tick --live` では、承認待ちの保留、gate が欠けている場合の拒否、承認後の起動・提出、次回の起動重複防止と状態回復を確認します。報告の所要時間は、その実行環境での単発計測です。 各プロジェクトは登録済み設定から起動します。Workflow の通知を Operator で取得できることと、Knowledge の比較をストアに保存・再取得できることも確認します。
 
 ## Kyberion の隔離移行試験
 
@@ -76,3 +76,204 @@ python3 eval/kyberion-migration-pilot.py /path/to/kyberion target/release
 - 異なる台帳にある同じ WorkItem ID は、台帳ごとに別の `source_instance` を指定すると別々の CPT Work に登録される。
 
 実環境への適用に必要な入力は、移行対象の台帳と WorkItem、CPT の配布先、各項目の成果物パスと受理条件です。Control に登録する場合は、移行先プロジェクトも指定します。対象を確定してから `preview` の対象・スコープ・除外理由を確認し、その計画の SHA-256 を `apply` に渡します。[移行 CLI の設定](../projects/workflow/README.md#kyberion-の既存-workitem-の引き継ぎ)
+
+## Playground の隔離試験
+
+```sh
+cargo build --locked --workspace --bins
+python3 eval/playground-pilot.py target/debug
+```
+
+実際の CPT と Playground を一時ツリーで動かし、静的チェックの非実行、ローカル文書抽出、別コンパートメントの拒否、リプレイでの入力変更検出、Work 登録の重複防止、同名コンパートメントのツリー間分離を確認します。
+
+## 会議メモのシミュレーション
+
+[会議記録とメモ作成のプロセス](meeting-process.md) に、模擬カレンダーから Playground の試行、過去履歴の参照、メモの Work 提出・受理までを再現する手順を記載しています。
+
+`python3 eval/meeting-google-calendar-pilot.py target/debug` で、Google Calendar の模擬応答を実際の Playground コマンドに渡し、予定の変更・辞退・取り消し・認証失敗・通信失敗で収録を開始しないことを検証できます。
+
+### BlackHole 相当の2入力収集を試験する
+
+macOS と FFmpeg がある環境で実行します。FFmpeg の AVFoundation 入力だけを合成音へ置き換え、実際のフィルタと WAV 出力まで確認します。実機のマイクを開く試験ではありません。
+
+```sh
+cargo build --locked --workspace --bins
+python3 eval/meeting-audio-pilot.py target/debug
+```
+
+同じ試験をハッシュ固定の WASM 経由で実行するには、[音声ドライバをビルド](../projects/playground/README.md#音声デバイスの-wasm-seam)して、次を使います。試験には WASM のハッシュ不一致による拒否も含まれます。
+
+```sh
+python3 eval/meeting-audio-pilot.py target/debug   --wasm drivers/builtin-wasm/target/wasm32-unknown-unknown/release/builtin_drivers_wasm.wasm
+```
+
+同じ試験は物理カメラ相当と OBS 相当の候補も列挙します。OBS を選んで合成フレームを JPEG として取得し、カメラ許可のないイベントでの拒否、画面キャプチャ用の擬似入力の除外、区間の重複防止を確認します。
+
+## 生成拡張レジストリの試験
+
+```sh
+cargo build --locked -p cpt --bin cpt
+python3 eval/generation-registry-pilot.py target/debug/cpt
+```
+
+ComfyUI、モデル提供ツール、HTTP API の3方式を仮の実行ファイルで登録します。端末での登録、マニフェストのハッシュ照合、承認待ちの拒否、ラベルによる利用制御、模擬出力、実行ファイル差し替えの拒否を確認します。
+
+### 日本語・日英混在の会議文字起こし
+
+macOS の Kyoko・Daniel と FFmpeg で同一の試験音源を作り、ローカルの Whisper モデルを各プロファイルで実行します。日本語、日英混在、左右の同時発話、無音トラックを含めます。
+
+```sh
+cargo build --locked -p cpt -p cpt-voice
+python3 eval/voice-japanese-benchmark.py \
+  --weights /absolute/path/to/ggml-tiny.bin \
+  --weights /absolute/path/to/ggml-base.bin \
+  --out target/voice-japanese-report.json
+```
+
+出力には正規化済みの文字誤り率、期待トラックと逆トラックの照合結果、固有名詞・数字・否定表現の保持、配置済み発話範囲と文字起こし区間の差、実行時間を含みます。起動・モデル読み込み時間も実行時間に含まれます。
+
+`--initial-prompt '今回の会議では Project Cedar の進捗を確認します。'` を付けると、同じ音源に対して認識ヒント付きの日本語プロファイルを追加します。用語ごとに想定トラックでの保持と逆トラックへの出現を記録します。
+
+`--trim-padding-ms 300` を付けた実行では、各トラックの活動範囲に前後300ミリ秒を残して認識します。切り詰めなしの別実行と `span_error_ms` を比較できます。
+
+### 段階型対話の割り込み計測
+
+```sh
+python3 eval/voice-interruption-benchmark.py \
+  --weights /absolute/path/to/ggml-base.bin \
+  --out target/voice-interruption-ja.json
+```
+
+相づち、応答と同じ発話、訂正を挿入した日本語合成音声を実時間相当で供給し、VAD・ローカル STT・定型応答・TTS を実行します。レポートには誤取り消し、取り消し漏れ、候補を受信してから判定を受信するまでの時間、最後に信号を検知したフレームから応答生成完了までの時間を記録します。`--runs` で繰り返せます。音響経路を含む停止時間は別途測定します。
+
+### 実機での再生停止
+
+```sh
+python3 eval/voice-playback-stop-pilot.py \
+  --wasm /absolute/path/to/builtin_drivers_wasm.wasm \
+  --microphone 'label:Selected microphone' --loopback 'label:Selected loopback' \
+  --out target/voice-acoustic-stop.json
+```
+
+1.75 kHz の短い試験音を macOS の既定出力から再生します。入力デバイスで周波数成分を検出し、停止要求の直前まで継続していた試行だけを停止時間として記録します。時刻は PCM を受信した時点なので、収音バッファと転送時間が含まれます。レポートには検出結果だけを残します。
+
+`--player` に試験用の実行ファイルを指定すると、WASM の再生経路からそのプレイヤーを起動できます。FFmpeg の `audiotoolbox` で `-audio_device_index` を指定すると、システムの既定出力を切り替えずに内蔵スピーカーや BlackHole を試せます。デバイス番号は実行機で確認してください。 [FFmpeg のデバイス仕様](https://www.ffmpeg.org/ffmpeg-devices.html#audiotoolbox)
+
+`--output-route` には使用する出力機器の名前を指定できます。レポートには両入力のセレクター、有効試行数、停止要求から最後の検出・静音確認までの p50/p95 が入ります。スピーカーとヘッドセットを比較するときは各構成で同じ試行回数を指定します。
+
+`--mono-capture` を指定すると、WASM seam は測定用の `--microphone` だけを開きます。出力機器を変えずにモノラルとステレオを比較すると、2入力を同時に開く経路の違いを調べられます。
+
+### 段階型・全二重・通訳のモデル比較
+
+`voice-model-benchmark.py` は設定済みの Voice プロファイルを順に起動し、実際に送った入力 PCM のハッシュを照合します。外部プロファイルの `event` は [外部モデル用のリプレイ許可](../projects/voice/README.md#同一音源での外部モデル比較) に対応させます。失敗や音声出力のない実行もレポートに残します。
+
+macOS では `/usr/bin/time -l` の最大常駐メモリを `max_rss_bytes` に記録します。1プロセスの最大値であり、同時に動いたプロセスの合計や、GPU メモリの内訳は計測しません。
+
+外部プロファイルの `pricing` に `{"basis":"audio","usd_per_minute":0.034}` を指定すると、報告された音声秒数から費用を概算します。秒数が返らない場合は入力 WAV の長さを使います。`active_session` を指定した場合は準備完了後のローカル経過時間で試算します。どちらも `estimated_cost.basis` に計算根拠を記録します。セッション費用の概算は、待機状態や別のツールの費用を含みません。 [OpenAI の価格表](https://developers.openai.com/api/docs/pricing)
+
+聴き取り評価を行う場合は `--audio-dir <保存先>` を指定します。応答 WAV の PCM ハッシュを Voice のレポートと照合してから保存し、結果の `output_wav` にパスを記録します。Haru と Moshi のパイロットでも同じオプションを使えます。
+
+```json
+{
+  "schema": "cpt.voice-model-benchmark/1",
+  "source": "Japanese synthetic speech",
+  "profiles": [
+    {"name": "local-conversation", "mode": "cascade"},
+    {"name": "openai-live", "mode": "duplex", "event": "voice-benchmark"},
+    {"name": "openai-translate", "mode": "translation", "event": "voice-benchmark"}
+  ],
+  "cases": [{
+    "name": "correction",
+    "wav": "japanese.wav",
+    "terms": {"translation": {"name": ["Tanaka"], "time": ["10 a.m.", "ten a.m."], "negation": ["will not", "won't"]}}
+  }]
+}
+```
+
+```sh
+python3 eval/voice-model-benchmark.py --recordings /absolute/path/to/recordings \
+  --suite /absolute/path/to/suite.json --out target/voice-model-evaluation.json
+```
+
+ワーカー起動から準備完了まで、準備後から最初の PCM まで、全体の経過時間、終了済みローカル子プロセスの CPU 時間を記録します。プロバイダーが最終音声利用秒数を返す場合は、その値も記録します。用語保持は字幕中の正規化文字列照合です。
+
+ローカルの日英通訳は macOS の合成日本語、Whisper と英語 TTS で確認できます。比較する重みを複数指定できます。
+
+```sh
+python3 eval/voice-local-translation-pilot.py \
+  --weights /absolute/path/to/ggml-base.bin \
+  --weights /absolute/path/to/ggml-tiny.bin \
+  --out target/voice-local-translation-ja-en.json
+```
+
+通訳パイロットに `--mlx-python`（`mlx-lm` を含む環境の Python）と `--mlx-model`（ローカルのモデルディレクトリ）を渡すと、同じ試験音源で Whisper の直接翻訳と段階型の両方を実行します。段階型は Whisper で認識した原文を常駐する MLX テキスト翻訳モデルに渡します。実行中のモデルダウンロードは無効にしています。`--audio-dir` を使うと両方式の音声を聴き比べられます。
+
+`--stt-prompt` に想定する会議用語を渡すと、認識のヒントを加えた段階型も同じ音源で比較します。段階型のレポートには区間ごとの認識結果と訳文が含まれます。
+
+割り込み試験では `voice-interruption-benchmark.py --echo-wav <mono PCM16, 16 kHz>` で、エコーケースだけをマイクで録った再生音に差し替えられます。既定の入力では音声が3.5秒以内に収まるように切り出します。レポートには差し替えた WAV の SHA-256 が入ります。 `--echo-overlap-db -12 --echo-overlap-db 0 --echo-overlap-db 6` のように指定すると、録音したエコーに合成訂正を重ねたケースを追加します。数値は重なった区間で訂正に対するエコーの相対 RMS です。エコーを250ミリ秒先行させます。試験は PCM のリプレイで、ライブでの同時発話は別途確認してください。 `--aligned-echo-reference` を追加すると、訂正が始まる前の250ミリ秒で音量を推定し、合成に使った同一のマイク録音を引いた場合と比較できます。再生参照との自動同期やライブのエコー除去を含まない比較です。
+
+スピーカーに送ったデジタル PCM と、同じ音声を別々に再生して得た2本のマイク録音がある場合は、`voice-echo-path-pilot.py`（NumPy・SciPy が必要）で経路を比較できます。`--reference` に再生 PCM、`--calibration` と `--holdout` にそれぞれ別の16 kHz PCM16録音、`--out` に保存先を指定します。マイクは第1チャンネルを読みます。1本目で係数を求め、2本目には同じ係数を適用します。位置合わせには録音全体を使うため、報告するオフセットは録音ファイル内の位置であり、デバイス単体の遅延を測る指標ではありません。
+
+ローカル通訳の `voice-local-translation-pilot.py --cross-window` は、件数と否定を含む日本語の文を6秒の窓の境界に置き、同一 PCM で固定窓と無音待ち付きの延長を比較します。直接翻訳と、設定した場合は段階型の両方を比較し、レポートに用語保持と初回訳出時刻を残します。田中・427件・承認の否定が同じ文に入ったかも、試験用の英語表現で確認します。
+
+同じローカル通訳パイロットの `--early-commit` は、短い発話の後に500ミリ秒の無音を検知した時点で訳出を始める条件を比較します。`--cross-window` とは別の比較として実行します。
+
+ローカル通訳の比較では、各字幕に対応する入力・出力サンプル範囲、処理時間、出力の順番待ち、字幕受信時刻を `source_windows` に記録します。`--audio-dir` で保存した WAV は、対応範囲を切り出して聞き直せます。
+
+### 訂正後の時刻を応答 WAV から照合
+
+`voice-answer-audit.py` は、保存した応答 WAV の PCM ハッシュを比較レポートと照合し、別の Whisper モデルで再文字起こしします。訂正前・訂正後の時刻表現を指定すると、応答中で最後に一致した表現と、その WAV 内の区間が出ます。モデル自身の字幕も照合用に残ります。`--after-correction` を付けると、訂正終了後にホストへ届いた応答 PCM だけを照合します。日本語全二重パイロットは合成した訂正発話の終了時刻を計算し、応答の受信時計と一緒に保存します。受信時刻は100ミリ秒の区間単位で、区間の先頭が訂正終了以降のサンプルを使います。これは応答を受け取った時刻の検証です。発話の意図や実際にスピーカーから音が出た時刻は、別途確認してください。
+
+```sh
+python3 eval/voice-answer-audit.py --report /absolute/path/to/benchmark.json \
+  --whisper /absolute/path/to/whisper-cli --weights /absolute/path/to/weights.bin \
+  --language ja --corrected 午前10時 --corrected 午前十時 \
+  --stale 9時 --stale 九時 --out /absolute/path/to/answer-audit.json
+```
+
+### オフライン全二重対話の Moshi パイロット
+
+Kyutai の英語 Moshiko 4-bit MLX チェックポイントを使用します。モデル、テキストトークナイザー、Mimi を同じローカルディレクトリに配置し、`moshi-mlx` を入れた Python 環境を指定します。
+
+```sh
+python3 eval/voice-moshi-pilot.py --python /absolute/path/to/venv/bin/python \
+  --model /absolute/path/to/moshiko-mlx-q4 --out target/voice-moshi-en.json
+```
+
+CPT の `replay-duplex` で訂正を含む英語音声を流します。アダプターはローカルチェックポイントだけを開き、Mimi の80ミリ秒フレームと CPT の20ミリ秒パケットを変換します。 [Kyutai のモデル配布元](https://huggingface.co/kyutai/moshiko-mlx-q4)
+
+モデル比較では、最初の PCM と、RMS が200（PCM16）以上の最初の PCM を区別します。`signal_before_input_end` は、Voice が入力終了イベントを送るより前に後者を受信したかを示します。音声の内容や発話の有無は字幕と出力音声を合わせて評価します。
+
+Moshi のパイロットに `--duration-seconds 30 --profile-frames` を付けると、長めの入力で80ミリ秒ごとの処理を測ります。常駐の Mimi 符号化・Moshiko 推論・Mimi 復号は別々のフレームで並行するため、1フレームの端から端までの時間と、連続したフレームの完了間隔を別々に出します。
+
+### 日本語全二重対話のパイロット
+
+両コマンドは同じ日本語の合成音声を使い、会議時刻を午前9時から午前10時に訂正した際の応答を比較します。Haru は `haru-speech-mlx` の Python 環境と公式モデルディレクトリを指定します。LLM-jp-Moshi は公式重み、設定とトークナイザーを揃えたディレクトリを変換して使います。 [Haru のモデル](https://huggingface.co/higurashi-ai/Haru-4B) · [LLM-jp-Moshi のモデル](https://huggingface.co/llm-jp/llm-jp-moshi-v1)
+
+長い間を空ける試験では、両コマンドに `--correction-at-ms 8000` を追加します。結果には訂正の開始時刻と、有信号の応答が訂正より先に始まったかを記録します。同時発話を確認する際は `--audio-dir` の応答音声も使います。
+
+`--follow-up-at-ms 11300` を指定すると、訂正と時刻を尋ねる質問を別々の発話にします。段階型の比較を有効にすると、確認質問の試験では直前4ターンを推論へ渡します。`--cascade-history-turns 0` で履歴を無効にして比較できます。`--audio-dir` で応答 WAV を保存し、`voice-answer-audit.py --after-follow-up` で質問が終わってからホストが受信した音声を独立に文字起こしできます。
+
+段階型で `--after-follow-up --match-response` とすると、発話時の入力サンプル位置から対応する応答を選び、保存 WAV の該当サンプル範囲だけを文字起こしします。`--after-correction` にも併用できます。
+
+`--profile-frames` を指定すると、モデルが1ステップで処理する音声の長さ、処理時間の分位点、その音声の長さを超えた回数を出力します。Moshi の1ステップは80ミリ秒、Haru の1ステップは約133ミリ秒です。
+
+Haru では `--haru-card <JSON>` で対話カードを指定でき、レポートにその SHA-256 を残します。同じ音源でカードだけを変える試験では、音源の正解をカードに記述せず、入力 PCM の SHA-256 の一致を確認します。
+
+日本語パイロットに `--cascade-weights <Whisper の重み>` を追加すると、同じ入力 PCM を段階型対話にも流します。段階型は Whisper で認識し、ルールベースの応答と macOS の音声合成を使います。
+
+段階型の推論だけを切り替えるには `--cascade-reasoning-command <実行ファイル>` と `--cascade-reasoning-model <モデル名またはローカルパス>` を指定します。指定先は `cpt.voice-reason/1` を受け取ります。
+
+`--cascade-persistent-reasoning` を付けると、常駐プロトコルに対応した推論ワーカーをセッションごとに一度起動します。
+
+```sh
+python3 eval/voice-moshi-pilot.py --backend haru --language ja \
+  --python /absolute/path/to/haru/bin/python --model /absolute/path/to/haru-4b \
+  --duration-seconds 16 --out target/voice-haru-ja-16s.json
+
+/absolute/path/to/moshi/bin/python projects/voice/adapters/convert-moshi-mlx-q4.py \
+  /absolute/path/to/llm-jp-moshi-v1 /absolute/path/to/llm-jp-moshi-v1-mlx-q4
+python3 eval/voice-moshi-pilot.py --language ja \
+  --python /absolute/path/to/moshi/bin/python --model /absolute/path/to/llm-jp-moshi-v1-mlx-q4 \
+  --duration-seconds 16 --profile-frames --out target/voice-moshi-ja-16s.json
+```

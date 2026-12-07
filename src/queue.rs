@@ -190,6 +190,20 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
             false,
         ));
     }
+    let companies: Vec<CompartmentId> = crate::intake::companies(root)?.into_iter().map(|c| c.id).collect();
+    for p in crate::agenda_in::waiting(state, &companies)? {
+        let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
+        let what = match p.action {
+            crate::agenda_in::Action::Add => "add to",
+            crate::agenda_in::Action::Change => "change on",
+            crate::agenda_in::Action::Cancel => "cancel on",
+        };
+        let when = match &p.end {
+            Some(e) => format!("{} – {e}", p.start),
+            None => p.start.clone(),
+        };
+        out.push((c.clone(), "agenda".into(), format!("agenda:{c}:{}", p.id), format!("{what} {c}'s agenda (from {}): {} — {when}", p.source, p.title), vec!["accept".into(), "decline".into()], false));
+    }
     for p in crate::classify::proposals(root, state)? {
         if p["state"] != "proposed" {
             continue;
@@ -405,6 +419,15 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
                 return Ok(json!({ "note": note, "promoted": false }));
             }
             crate::knowledge::promote(root, state, &q.compartment, note, None, by)
+        }
+        "agenda" => {
+            let pid = rest.rsplit(':').next().unwrap_or_default();
+            if word == "decline" {
+                let p = crate::agenda_in::decline(root, state, pid, (!note.is_empty()).then_some(note), by)?;
+                return Ok(json!({ "proposal": pid, "state": p.state }));
+            }
+            let i = crate::agenda_in::accept(root, state, pid, &crate::agenda::Spec::default(), by)?;
+            Ok(json!({ "proposal": pid, "entry": i.id }))
         }
         "dispatch" => {
             let d = if word == "keep" { crate::classify::Decide::Keep } else { crate::classify::Decide::To(CompartmentId::new(word)?) };

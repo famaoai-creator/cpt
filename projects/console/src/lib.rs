@@ -1,0 +1,190 @@
+//! cpt-console: the person's console for cpt. One model for every face:
+//!
+//! * [`config`]: the settings (`<config>/console.toml`), shared by the GUI and the text views;
+//! * [`model`]: what a panel shows (`cpt.panel/1`) and what a person may do (actions);
+//! * [`panels`]: the built-in panels, made from cpt's answers;
+//! * [`extension`]: entry points (`<config>/ext/console.toml`, governed): panel programs,
+//!   view scripts, the terminal;
+//! * [`actions`]: what is done for the person, checked again here;
+//! * [`text`]: panels as text (the text views; a TUI's starting point);
+//! * [`server`]: the GUI, a page on 127.0.0.1.
+
+pub mod actions;
+pub mod config;
+pub mod extension;
+pub mod model;
+pub mod panels;
+pub mod server;
+pub mod settings;
+pub mod source;
+pub mod text;
+pub mod ui_assets;
+
+use config::{Config, PanelSpec};
+use extension::Extensions;
+use model::Panel;
+use serde_json::{json, Map, Value};
+use source::Source;
+use std::path::{Path, PathBuf};
+
+/// Today, as `YYYY-MM-DD` (UTC), for commands the person copies.
+pub fn clock_today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The console, as every face sees it.
+pub struct Console {
+    pub path: PathBuf,
+    pub config: Config,
+    pub source: Source,
+    pub ext: Extensions,
+}
+
+impl Console {
+    /// Read the settings at `path`, find the tree (from `from`), read the extensions.
+    pub fn open(path: &Path, exe: PathBuf, from: &Path) -> Result<Console, String> {
+        let config = Config::load(path)?;
+        let root = source::find_root(config.root.as_deref(), from)?;
+        let source = Source::new(exe, root);
+        let ext = Extensions::load(&source, config::EXT_NAME);
+        Ok(Console {
+            path: path.to_path_buf(),
+            config,
+            source,
+            ext,
+        })
+    }
+
+    /// Read the settings file again (after the person changed it).
+    pub fn reload(&mut self) -> Result<(), String> {
+        self.config = Config::load(&self.path)?;
+        self.source.compartments = source::compartments(&self.source.root);
+        self.ext = Extensions::load(&self.source, config::EXT_NAME);
+        Ok(())
+    }
+
+    /// Every panel a layout may use: the built-in ones, then `ext:<name>`.
+    pub fn panel_names(&self) -> Vec<String> {
+        panels::BUILTIN
+            .iter()
+            .map(|b| b.name.to_string())
+            .chain(self.ext.panels.iter().map(|p| format!("ext:{}", p.name)))
+            .collect()
+    }
+
+    pub fn problems(&self) -> Vec<String> {
+        let mut p = self.config.problems(&self.panel_names());
+        p.extend(self.ext.problems.iter().cloned());
+        if self.config.surface.is_some() && !self.ext.surface {
+            p.push("surface is set, but ext/console.toml is not a registered surface ([cpt] surface = true, then cpt ext accept)".into());
+        }
+        p
+    }
+
+    fn surface(&self) -> Option<String> {
+        self.config.surface.clone().filter(|_| self.ext.surface)
+    }
+
+    /// What the faces need to draw: layouts, panels there are, the look, the keys.
+    pub fn describe(&self) -> Value {
+        let panels: Vec<Value> = panels::BUILTIN
+            .iter()
+            .map(|b| json!({ "name": b.name, "title": if self.config.locale == "en" { b.en } else { b.ja }, "filters": b.filters, "builtin": true }))
+            .chain(self.ext.panels.iter().map(|p| json!({ "name": format!("ext:{}", p.name), "title": p.title.clone().unwrap_or_else(|| p.name.clone()), "filters": [], "builtin": false })))
+            .collect();
+        json!({
+            "schema": "cpt.console/1",
+            "config": self.config,
+            "panels": panels,
+            "views": self.ext.view_names(),
+            "companies": self.source.compartments.iter().map(|(c, _)| c).collect::<Vec<_>>(),
+            "root": self.source.root,
+            "cpt": self.source.exe,
+            "settings_file": self.path,
+            "surface": self.surface(),
+            "person": self.source.person.is_some(),
+            "problems": self.problems(),
+            "builtin_views": model::VIEWS,
+            "colors": config::COLORS,
+            "commands": config::COMMANDS,
+        })
+    }
+
+    /// Build the panel a layout's spec names. `company`: the console's company filter.
+    pub fn panel(&self, spec: &PanelSpec, company: Option<&str>) -> Panel {
+        let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
+        if let Some(name) = spec.kind.strip_prefix("ext:") {
+            let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "company": company });
+            let p = self
+                .ext
+                .run_panel(&self.source, name, &req)
+                .unwrap_or_else(|e| Panel::error(spec.title.as_deref().unwrap_or(name), e, None));
+            let p = match &spec.title {
+                Some(t) => Panel {
+                    title: t.clone(),
+                    ..p
+                },
+                None => p,
+            };
+            return match company {
+                Some(c) => p.only(c),
+                None => p,
+            };
+        }
+        let options: Map<String, Value> = spec
+            .options
+            .iter()
+            .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k.clone(), v)))
+            .collect();
+        panels::build(
+            &self.source,
+            &panels::Ask {
+                kind: spec.kind.clone(),
+                title: spec.title.clone(),
+                filter: spec.filter.clone(),
+                options,
+                locale: self.config.locale.clone(),
+                company: company.map(str::to_owned),
+                surface: self.surface(),
+                layouts,
+                person: self.source.person.is_some(),
+            },
+        )
+    }
+
+    /// The panels of layout `name`, built.
+    pub fn layout(
+        &self,
+        name: &str,
+        company: Option<&str>,
+    ) -> Result<Vec<(PanelSpec, Panel)>, String> {
+        let l = self.config.layout.get(name).ok_or(format!(
+            "no layout {name:?} (there are {})",
+            self.config
+                .layout
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))?;
+        Ok(l.panel
+            .iter()
+            .map(|s| (s.clone(), self.panel(s, company)))
+            .collect())
+    }
+}

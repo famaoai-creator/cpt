@@ -1,0 +1,175 @@
+# cpt-console: how the console looks and what it shows. One file for every face of the
+# console (the GUI, the text views, a TUI). It never says what may run: programs are
+# declared in <config>/ext/console.toml, which the person accepts (cpt ext accept).
+
+start = "overview"          # the layout shown first
+tabs = ["overview", "work", "agenda", "decisions", "sessions", "audit"]   # the tabs' order
+locale = "ja"               # ja | en
+# root = "/work/tree"         # else found from the folder the console starts in
+# surface = "console"         # the registered extension that answers extensions' questions
+
+[look]
+theme = "auto"              # auto | light | dark | a [theme.<name>] below
+style = "standard"          # standard | editorial | midnight-signal | graphite-executive | aurora | paper-minimal
+density = "comfortable"     # comfortable | compact
+accent = "#2f6fed"          # the default keeps the style's own accent
+font_scale = 1.0
+
+[refresh]
+seconds = 15                # how often panels read again (each may set its own)
+paused = false
+
+[gui]
+port = 0                    # 0: any free port; it listens on 127.0.0.1 only
+open_browser = true
+grant_hours = 12            # started at a terminal, it acts for you this long (cpt console grant)
+
+[tui]
+mouse = true
+unicode = true
+width = 0                   # 0: the terminal's width
+
+# Keys, the same in every face. A key, or up to three in a row.
+[keys]
+"g o" = "layout overview"
+"g w" = "layout work"
+"g d" = "layout decisions"
+"g s" = "layout sessions"
+"g a" = "layout audit"
+"r" = "refresh"
+"p" = "pause"
+"/" = "search"
+"ctrl+k" = "palette"
+"?" = "help"
+"," = "settings"
+"t" = "theme"
+"j" = "focus-next"
+"k" = "focus-prev"
+"escape" = "drawer-close"
+
+# A theme of your own: [theme.<name>], base light or dark, then the colors to change.
+[theme.calm]
+base = "dark"
+colors = { bg = "#14181f", surface = "#1b212b", accent = "#5fb3a1" }
+
+# ---- layouts: a grid of panels. use = a built-in panel or ext:<panel> ----
+
+[layout.overview]
+title = "概要"
+icon = "home"
+columns = 12
+
+[[layout.overview.panel]]
+use = "summary"
+span = 12
+
+[[layout.overview.panel]]
+use = "queue"
+span = 7
+rows = 2
+
+[[layout.overview.panel]]
+use = "sessions"
+span = 5
+rows = 2
+filter = { status = "running" }
+
+[[layout.overview.panel]]
+use = "works"
+span = 7
+rows = 2
+filter = { status = "delivered" }
+title = "判定を待つ作業"
+
+[[layout.overview.panel]]
+use = "context"
+span = 5
+rows = 2
+
+[layout.work]
+title = "作業"
+icon = "work"
+columns = 12
+
+[[layout.work.panel]]
+use = "works"
+span = 12
+rows = 3
+
+[[layout.work.panel]]
+use = "questions"
+span = 6
+rows = 2
+
+[[layout.work.panel]]
+use = "holds"
+span = 6
+rows = 2
+
+[layout.decisions]
+title = "決定"
+icon = "decisions"
+columns = 12
+
+[[layout.decisions.panel]]
+use = "decisions"
+span = 12
+rows = 4
+
+[layout.agenda]
+title = "予定"
+icon = "agenda"
+columns = 12
+
+[[layout.agenda.panel]]
+use = "agenda"
+span = 8
+rows = 4
+title = "カレンダー"
+
+[[layout.agenda.panel]]
+use = "agenda"
+span = 4
+rows = 4
+title = "これから"
+
+[layout.sessions]
+title = "セッション"
+icon = "sessions"
+columns = 12
+
+[[layout.sessions.panel]]
+use = "sessions"
+span = 7
+rows = 3
+
+[[layout.sessions.panel]]
+use = "context"
+span = 5
+rows = 3
+
+[[layout.sessions.panel]]
+use = "cost"
+span = 12
+rows = 2
+
+[layout.audit]
+title = "記録と統制"
+icon = "audit"
+columns = 12
+
+[[layout.audit.panel]]
+use = "audit"
+span = 8
+rows = 4
+options = { lines = 80 }
+
+[[layout.audit.panel]]
+use = "extensions"
+span = 4
+rows = 2
+
+[[layout.audit.panel]]
+use = "agreements"
+span = 4
+rows = 2

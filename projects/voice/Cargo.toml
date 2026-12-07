@@ -1,0 +1,16 @@
+[package]
+name = "cpt-voice"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+base64 = "0.22"
+cpt-client = { path = "../../crates/cpt-client" }
+futures-util = { version = "0.3.34", features = ["sink"] }
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "process", "io-util", "time", "io-std", "macros", "sync"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }

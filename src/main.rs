@@ -20,6 +20,18 @@ Start here:
   cpt sessions [<compartment>]             sessions and how they ended (running / ended / aborted)
   cpt sessions --ref <correlation-id>       scoped lookup of recorded starts
   cpt llms                                 LLMs this machine can reach, as connections.toml entries
+  cpt connections [list] | check           the connections defined (LLMs: model, models, effort); check: whether
+                                           a candidate connections.toml (JSON text on stdin) holds
+  cpt models                               context windows: cpt's table and <config>/models.toml
+  cpt agenda [--company <c> | --here] [--from <date>] [--to <date>] [--all]
+                                           what has a time, per company: due dates, events, reminders, agreements' ends
+  cpt agenda add --company <c> --title <t> --at <when> [--end <when>] [--kind due|event|reminder] [--ref <r>]... [--note <n>]
+  cpt agenda change <id> [--title <t>] [--at <when>] [--end <when>] [--kind <k>] [--ref <r>]... [--note <n>]
+  cpt agenda done|reopen <id> [--reason <why>] | cancel <id> --reason <why>
+  cpt agenda accept <proposal> [--title <t>] [--at <when>] [--end <when>] [--kind <k>] | decline <proposal> [--reason <why>]
+                                           the person's (<when>: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone)
+  cpt label show | set <compartment>       the compartments' labels; set: the person writes one (JSON text, was
+                                           on stdin), checked, recorded  [person]
   cpt agreement list | holdings <id> | dispose <id>
                                            the agreements of this tree and whether each is in force
                                            (holdings, dispose: below)
@@ -36,13 +48,40 @@ Knowledge (each company's knowledge/ folder; common/knowledge/ is read by every 
                                            promote: make a note common (never one carrying another
                                            company's information)  [person]
 
+Decisions (a compartment's ledger: who decided what on which issue, when and how; run inside its folder):
+  cpt decisions [list [<case>]] [--as-of <time>] [--known-at <time>] [--all]
+                                           each issue folded: the decision that stands, who, when, via,
+                                           stated or confirmed, how often it changed (--all: withdrawn too)
+  cpt decisions show <case> <issue> [--as-of <time>] [--known-at <time>]
+                                           one issue with its whole history
+  cpt decisions raise <case> --title <text> [--subject <s>] [--ref <id>]
+  cpt decisions propose <case> <issue> --value <v> [--reason <text>]
+                                           sessions may raise and propose; the rest is the person's
+  cpt decisions decide <case> <issue> --value <v> --by <kind:id> [--role <r>] --at <time> [--via <v>]
+          [--evidence <file>[=<kind>]]... [--options <json>] [--supersedes <E-id> --change overturn|change
+          --reason <text>]                 record a decision (a customer's too: --by customer:acme/suzuki)  [person]
+  cpt decisions confirm <case> <issue> --at <time> --evidence <file>[=<kind>]... [--by <kind:id>] [--via <v>]  [person]
+  cpt decisions reopen <case> <issue> --at <time> --reason <text>  [person]
+  cpt decisions withdraw <case> <issue> --at <time> --reason <text>  [person]
+  cpt decisions correct <case> <E-id> --reason <text> [--title <t>] [--value <v>] [--by <kind:id>] [--at <time>]
+          [--via <v>] [--evidence <file>[=<kind>]]...  a record that was wrong from the start  [person]
+  cpt decisions affected                   works resting on decisions that no longer stand
+  cpt decisions policy                     <config>/ledger.toml as it applies here
+                                           times: 2026-11-20 or 2026-11-20T15:00+09:00
+
 Extensions (one catalog; an extension may narrow, observe, carry, compute or translate, never grant):
   cpt ext points | list | check            points: every extension point, its class, contract and trust;
                                            list: what <config> installs; check: pins hold (exit 1 if not),
                                            and which programs are not pinned
+  cpt ext generation list | check <manifest> | register <manifest> <sha256>
+                                           register generation engine extensions
   cpt ext status | accept                  the operator's files (connections, channels, devices, gate,
                                            controls, tool runtimes, store, ext/) against what the person accepted;
                                            changed ones stop what runs on its own until accept  [person]
+  cpt ext files                            the operator's files: each, its sha256, and whether it changed since accepted
+  cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
+                                           the person's console (cpt-console): at a terminal, the person lets
+                                           the console that ran this act for them until it ends  [person]
 
 Programs built on cpt (registered by the person in <config>/ext/<name>.toml; crates/cpt-client):
   cpt store [--in <file>]                  a program's state (cpt.store/1, JSON on stdin): migrate,
@@ -75,6 +114,7 @@ People and channels (receive, send, ask; a label's [channel.<name>], autonomy.to
 
 For programs that hand out work (orchestrators; every answer is JSON with a schema field):
   cpt ask [--llm <name>] [--role <role>] [--model <m>] [--effort <e>] [--resume <id>] [--ref <id>]
+          [--require-gate-sha256 <command-sha256>]
           [--carries <owner>:<agreement>]... <task>...
                                            starts the compartment's agent as cpt run would, gives it one
                                            task per turn, and prints the answers and what cpt recorded
@@ -98,10 +138,17 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            share/), kept under work/retracted/<id>/; it waits for review
   cpt audit follow [--from <line>] [<dir>]
                                            the audit log's lines as they are written, one JSON per line
+  cpt context [<run>] [--company <c>] [--over <share>]
+                                           how full each conversation's context is: tokens given in
+                                           the last call, the model's window (<config>/models.toml,
+                                           then cpt's table), the share, compactions; runs not ended
+                                           unless named (a session: its own run only)
   cpt cost [--since <date>] [--until <date>] [--by compartment,llm,model,effort,run,day,month] [<dir>]
                                            tokens used, their list price, and the budgets (outside sessions)
   cpt agreement holdings <id>              what carries an agreement's information (outside sessions)
   cpt work open --goal <text> [--artifact <path>]... [--check <cmd>]... [--ask <question>]...
+          [--decision <case>/<E-id>]...    the decisions it rests on (cpt decisions affected)
+  cpt work basis <id> <case>/<E-id>...     add decisions a work rests on
   cpt work open ... --ref <source-id> --source-sha256 <sha256> [--json]
   cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
 
@@ -113,6 +160,9 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
   cpt work review <id>                     run the checks, answer the questions, give the verdict
+  cpt work review <id> --verdict accept|rework|reject [--note T] [--answer <i>=yes|no ...]
+                                           the same without questions (the person's console): checks are
+                                           not run here, questions are answered by --answer  [person]
   cpt work run [--company <c>] [--limit <n>]
                                            hand the works that wait for their agents (a recipe's run;
                                            sent back for rework) to them, oldest first, at most the
@@ -161,6 +211,23 @@ The audit log:
 
 Documents and media (engines the data's label allows; checked and logged):
   cpt read|listen|watch <file>             text of a document, image, recording or video
+                                           (read: --images <dir> extracts embedded images; --ocr reads image text)
+  cpt document digest <file>               what a document holds (format, sections, counts)
+  cpt document patch <in> -o <out>         replace text (--replace a=b) in pptx/docx,
+                                           set cells (--set-cell 1:A1=v) in xlsx [--force]
+  cpt document pdf extract|delete|reorder <in> --pages 1-3,5 -o <out>   [--force]
+  cpt document pdf rotate <in> --degrees 90 [--pages 1] -o <out>        [--force]
+  cpt document pdf merge <in...> -o <out>                               [--force]
+  cpt document pdf metadata <in> --set title=... -o <out>               [--force]
+  cpt document pdf stamp <in> --image <png> [--pages 1] [--x 36 --y 36 --width 144] -o <out>
+  cpt document pdf encrypt <in> --password pw [--owner-password pw] -o <out>   [--force]
+  cpt document pdf decrypt <in> [--password pw] -o <out>                      [--force]
+  cpt document pdf replace-text <in> --replace find=replace [--pages 1] -o <out> [--force]
+  cpt document pdf watermark <in> --text ... --font <ttf|otf> [--pages 1] [--size 48] [--opacity 0.2] [--degrees 45] -o <out> [--force]
+  cpt document pptx filter <in> --slides 2,4 -o <out>                   [--force]
+  cpt document render <in.md|design.json> --to pptx|docx|xlsx|pdf -o <out> [--force] [--font ttf]
+  cpt document diff <before> <after>      compare two documents as cpt reads them
+  cpt document check <file>               preflight: empty/dense slides, missing title, uneven tables
   cpt speak <file> -o <audio>              read a text file aloud into an audio file
   cpt generate image|video|music <prompt file> -o <file>
                                            make an image, a video or music from a prompt (engines the
@@ -169,6 +236,10 @@ Documents and media (engines the data's label allows; checked and logged):
                                            any of these: only these engines, in this order; first (the
                                            default): the first usable one; chain: the next when one
                                            fails; all: every one (a file each, <name>.<engine>.<ext>)
+  cpt meeting-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> | play <event-id>
+                                           select and record approved macOS audio inputs
+  cpt meeting-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
+                                           select and capture an approved macOS camera frame
   cpt engines [<dir>]                      the perception engines, and which are installed
   cpt box                                  the box agents' checks run in (<config>/box.toml), and
                                            whether it holds (a probe tries to break out of it)
@@ -333,8 +404,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     // accepted them (see cpt::ext).
     let governed = matches!(
         a.as_slice(),
-        ["run", ..] | ["ask", ..] | ["talk", ..] | ["intake", "poll" | "watch", ..] | ["autonomy", "tick", ..] | ["channel", "poll"] | ["work", "run", ..]
-            | ["store", ..] | ["dialog", ..] | ["settings", ..]
+        ["run", ..]
+            | ["ask", ..]
+            | ["talk", ..]
+            | ["intake", "poll" | "watch", ..]
+            | ["autonomy", "tick", ..]
+            | ["channel", "poll"]
+            | ["work", "run", ..]
+            | ["store", ..]
+            | ["dialog", ..]
+            | ["settings", ..]
+            | ["meeting-audio" | "meeting-camera" | "meeting-window", ..]
     ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
     if governed {
         extensions_ok(&cwd, env_session.as_deref())?;
@@ -476,14 +556,59 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             print_json("cpt.policy/1", &serde_json::to_value(merge_traced(&inputs)?).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
+        [device @ ("meeting-audio" | "meeting-camera" | "meeting-window"), rest @ ..] => {
+            let tool = format!("cpt {device}");
+            let camera = *device == "meeting-camera";
+            let window = *device == "meeting-window";
+            operator_program(&tool, env_session.as_deref())?;
+            if rest.first() == Some(&"select") {
+                people_only(&format!("{tool} select"), env_session.as_deref())?;
+            }
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let scope = hook::session_for(None, &cwd)?;
+            let place = cpt::work::place(scope.as_ref(), &cwd)?;
+            let report = cpt::meeting_audio::run(&config, &state, &place, rest, camera, window)?;
+            if !matches!(rest.first(), Some(&("stream" | "stream-mono"))) {
+                print_json(
+                    if camera {
+                        "cpt.meeting-camera/1"
+                    } else if window {
+                        "cpt.meeting-window/1"
+                    } else {
+                        "cpt.meeting-audio/1"
+                    },
+                    &report,
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["gate", "check-command", expected] if valid_sha256(expected) => {
+            operator_program("cpt gate check-command", env_session.as_deref())?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let gate = cpt::gate::load(&config)?;
+            cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
+            print_json(
+                "cpt.gate-command/1",
+                &json!({"sha256":expected,"points":["launch","tool"]}),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         ["ask", rest @ ..] => {
             if env_session.is_some() {
                 return Err("cpt ask starts an agent; a session (CPT_SESSION is set) does not start others".into());
             }
-            let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) = (None, None, rest, None, None, None);
-            let (mut ext_ref, mut carries) = (None, Vec::new());
+            let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) =
+                (None, None, rest, None, None, None);
+            let (mut ext_ref, mut carries, mut required_gate) = (None, Vec::new(), None);
             loop {
                 match rest {
+                    ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => {
+                        (required_gate, rest) = (Some(*hash), tail)
+                    }
+                    ["--require-gate-sha256", ..] => {
+                        return Err("expected a lowercase gate SHA-256".into())
+                    }
                     ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
                     ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),
                     ["--llm", name, tail @ ..] => (llm, rest) = (Some(*name), tail),
@@ -500,24 +625,28 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
             let exe = cpt::ask::exe()?;
-            let asked = cpt::ask::ask(&cpt::ask::Request {
-                cpt_exe: &exe,
-                cwd: &cwd,
-                llm: Some(&chosen_name),
-                model,
-                effort,
-                role,
-                ext_ref,
-                carries: &carries,
-                adapter: &*adapter,
-                resume,
-                tasks: &tasks,
-                turn_timeout: std::time::Duration::from_secs(600),
-                state_dir: state_dir().as_deref(),
-                peer_of: None,
-                delegated_by: None,
-            })?;
-            let failed = asked.turns.iter().any(|t| t.error.is_some()) || asked.turns.len() < tasks.len();
+            let asked = cpt::ask::ask_with_gate(
+                &cpt::ask::Request {
+                    cpt_exe: &exe,
+                    cwd: &cwd,
+                    llm: Some(&chosen_name),
+                    model,
+                    effort,
+                    role,
+                    ext_ref,
+                    carries: &carries,
+                    adapter: &*adapter,
+                    resume,
+                    tasks: &tasks,
+                    turn_timeout: std::time::Duration::from_secs(600),
+                    state_dir: state_dir().as_deref(),
+                    peer_of: None,
+                    delegated_by: None,
+                },
+                required_gate,
+            )?;
+            let failed =
+                asked.turns.iter().any(|t| t.error.is_some()) || asked.turns.len() < tasks.len();
             let mut report = json!(asked);
             report["schema"] = json!("cpt.ask/1");
             if let Some(r) = ext_ref {
@@ -668,13 +797,24 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let (mut ext_ref, mut carries): (Option<&str>, Vec<String>) = (None, Vec::new());
             let mut delegated_by: Option<&str> = None;
             let mut ask_task_sha256: Option<&str> = None;
+            let mut required_gate = None;
             loop {
                 match rest {
                     ["--print", tail @ ..] => (print_only, rest) = (true, tail),
                     // Internal: `cpt ask` is the client (see below).
                     ["--client-cpt-ask", tail @ ..] => (from_ask, rest) = (true, tail),
-                    ["--ask-task-sha256", hash, tail @ ..] if from_ask && hash.len() == 64
-                        && hash.bytes().all(|b| b.is_ascii_hexdigit()) => (ask_task_sha256, rest) = (Some(*hash), tail),
+                    ["--require-gate-sha256", hash, tail @ ..]
+                        if from_ask && valid_sha256(hash) =>
+                    {
+                        (required_gate, rest) = (Some(*hash), tail)
+                    }
+                    ["--ask-task-sha256", hash, tail @ ..]
+                        if from_ask
+                            && hash.len() == 64
+                            && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        (ask_task_sha256, rest) = (Some(*hash), tail)
+                    }
                     // Internal: a session's cpt server starts this one to talk with (see cpt::mail).
                     ["--talk-peer-of", r, tail @ ..] if cpt::mail::valid_run(r) => (peer_of, rest) = (Some(*r), tail),
                     // Internal: a directing session's cpt server starts a member of its team.
@@ -854,6 +994,17 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let carried = cpt::mail::declared(&plan.root, &plan.compartment, &carries, &today)?;
             // The operator's gate: asked before the launch, kept in its record for the hook.
             let gate = cpt::gate::load(&config)?;
+            if let Some(expected) = required_gate {
+                cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
+                if ask_task_sha256.is_none() || ext_ref.is_none() {
+                    return Err("a required gate needs a referenced single-task launch".into());
+                }
+                if cpt::autonomy::held(&state, &[format!("company:{}", plan.compartment)])?
+                    .is_some()
+                {
+                    return Err("the compartment is held".into());
+                }
+            }
             if let Some(g) = &gate {
                 if g.at("launch") {
                     let request = json!({
@@ -907,6 +1058,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         [verb @ ("read" | "listen" | "watch" | "speak"), rest @ ..] if !rest.is_empty() => perceive_cmd(verb, rest, &cwd, env_session.as_deref()),
         ["generate", verb @ ("image" | "video" | "movie" | "music"), rest @ ..] if !rest.is_empty() => perceive_cmd(verb, rest, &cwd, env_session.as_deref()),
+        ["document", rest @ ..] if !rest.is_empty() => document_cmd(rest, &cwd, env_session.as_deref()),
         ["tools", rest @ ..] => tools_cmd(rest, env_session.as_deref(), &cwd),
         ["send", rest @ ..] => send_cmd(rest, env_session.as_deref(), &cwd),
         ["queue", rest @ ..] => queue_cmd(rest, env_session.as_deref(), &cwd),
@@ -1003,6 +1155,129 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        ["ext", "generation", rest @ ..] => {
+            operator_program("cpt ext generation", env_session.as_deref())?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let result = match rest {
+                ["list"] => {
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    let items: Vec<_> = cpt::generation_registry::load(&config)?.into_iter().map(|entry| {
+                        let mut value = entry.describe();
+                        let relative = format!("{}/{}.json", cpt::generation_registry::DIR, entry.engine.name);
+                        let digest = value["sha256"].as_str().unwrap_or_default();
+                        value["accepted"] = json!(cpt::ext::require_accepted_file(&state, &relative, digest).is_ok());
+                        value
+                    }).collect();
+                    json!({"items":items})
+                }
+                ["check", path] => cpt::generation_registry::check(&config, Path::new(path))?,
+                ["register", path, expected] => {
+                    people_only("cpt ext generation register", env_session.as_deref())?;
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    cpt::generation_registry::register(find_root(&cwd).as_deref(), &config, &state, Path::new(path), expected)?
+                }
+                _ => return Err("usage: cpt ext generation list | check <manifest.json> | register <manifest.json> <sha256>".into()),
+            };
+            print_json("cpt.generation-registry/1", &result);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["connections"] | ["connections", "list"] => {
+            let config = config_dir().ok_or("HOME is not set")?;
+            let c = cpt::connect::Connections::load(&config)?;
+            let mut items = Vec::new();
+            let builtin = [cpt::connect::CLAUDE, cpt::connect::CODEX, cpt::connect::DEVIN, cpt::connect::GROK, cpt::connect::AGY, cpt::connect::WEB, cpt::connect::CLAUDE_AI, cpt::connect::CHATGPT];
+            for (name, is_builtin) in builtin.iter().map(|n| (n.to_string(), true)).chain(c.names().into_iter().map(|n| (n, false))) {
+                let Some(k) = c.kind(&name) else { continue };
+                let v = match k {
+                    cpt::connect::Kind::Llm { agent, choice, .. } => json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "effort": choice.effort }),
+                    cpt::connect::Kind::Connector(_) => json!({ "kind": "connector" }),
+                    cpt::connect::Kind::Engine(_) => json!({ "kind": "engine" }),
+                    cpt::connect::Kind::Web => json!({ "kind": "web" }),
+                    cpt::connect::Kind::ClaudeAi => json!({ "kind": "claude-ai" }),
+                    cpt::connect::Kind::ChatGpt => json!({ "kind": "chatgpt" }),
+                    cpt::connect::Kind::Host => json!({ "kind": "host" }),
+                };
+                let mut v = v;
+                v["name"] = json!(name);
+                v["builtin"] = json!(is_builtin);
+                items.push(v);
+            }
+            print_json("cpt.connections/1", &json!({ "file": config.join(cpt::connect::CONNECTIONS_FILE), "items": items }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["connections", "check"] => {
+            // A candidate connections.toml ({"text": ...} on stdin): whether cpt would take it.
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt connections check reads {{\"text\": ...}}: {e}"))?;
+            let r = cpt::connect::Connections::parse(v["text"].as_str().unwrap_or_default());
+            print_json("cpt.connections-check/1", &json!({ "ok": r.is_ok(), "error": r.err() }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["models"] => {
+            let config = config_dir();
+            print_json("cpt.models/1", &cpt::context::windows(config.as_deref())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["label", "show"] => {
+            let root = root_of(None, &cwd)?;
+            print_json("cpt.labels/1", &json!({ "items": cpt::label::show(&root)? }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["label", "set", id] => {
+            people_only("cpt label set", env_session.as_deref())?;
+            let root = root_of(None, &cwd)?;
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let c = cpt::connect::Connections::load(&config)?;
+            let r = cpt::label::set(&root, id, v["text"].as_str().ok_or("text")?, v["was"].as_str(), &|n| c.kind(n).is_some(), &caller())?;
+            print_json("cpt.label-set/1", &r);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["console", rest @ ..] => {
+            let state = state_dir().ok_or("HOME is not set")?;
+            let root = find_root(&cwd);
+            match rest {
+                ["grant", "--pid", pid, more @ ..] => {
+                    // Only a person at a terminal gives a console the right to act for them.
+                    use std::io::IsTerminal;
+                    if env_session.is_some() || under_a_session() || !std::io::stdin().is_terminal() {
+                        return Err("cpt console grant is for a person at a terminal, outside cpt run".into());
+                    }
+                    let pid: u32 = pid.parse().map_err(|_| "--pid: a process id")?;
+                    let hours = match more {
+                        [] => 12,
+                        ["--hours", h] => h.parse().map_err(|_| "--hours: a number")?,
+                        _ => return Err(usage_of(&["console"])),
+                    };
+                    let root = root.ok_or("cpt console grant runs in a managed tree")?;
+                    let by = cpt::work::actor(true, None);
+                    let (g, token) = cpt::console::grant(&root, &state, pid, hours, &by)?;
+                    print_json("cpt.console-grant/1", &json!({ "grant": g.id, "token": token, "pid": g.pid, "expires": g.expires, "root": g.root }));
+                }
+                ["revoke", id] => {
+                    // The console ends its own grant; a person may end any.
+                    let own = std::env::var(cpt::console::ENV).ok().is_some_and(|v| v.split_once('.').is_some_and(|(i, _)| i == *id));
+                    if !own {
+                        people_only("cpt console revoke", env_session.as_deref())?;
+                    }
+                    let by = if own { "console".to_owned() } else { cpt::work::actor(true, None) };
+                    let gone = cpt::console::revoke(root.as_deref(), &state, id, &by)?;
+                    print_json("cpt.console-revoke/1", &json!({ "grant": id, "revoked": gone }));
+                }
+                [] | ["list"] => {
+                    let items: Vec<serde_json::Value> = cpt::console::list(&state)
+                        .into_iter()
+                        .map(|g| json!({ "grant": g.id, "pid": g.pid, "root": g.root, "by": g.by, "created": g.created, "expires": g.expires }))
+                        .collect();
+                    print_json("cpt.console-grants/1", &json!({ "items": items, "this": by_console() }));
+                }
+                _ => return Err(usage_of(&["console"])),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         ["ext", rest @ ..] => {
             let config = config_dir().ok_or("HOME is not set")?;
             match rest {
@@ -1020,6 +1295,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     let before = cpt::ext::accept(find_root(&cwd).as_deref(), &config, &state, &caller())?;
                     let (wrong, unpinned) = cpt::ext::check(&config)?;
                     print_json("cpt.ext-accept/1", &json!({ "accepted": true, "was": before, "wrong": wrong, "unpinned": unpinned }));
+                }
+                ["files"] => {
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    print_json("cpt.ext-files/1", &json!({ "config": config, "items": cpt::ext::files(&config, &state) }));
                 }
                 ["check"] => {
                     let (wrong, unpinned) = cpt::ext::check(&config)?;
@@ -1070,8 +1349,25 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                     (Some(r), Some(x)) => Some(cpt::perceive::choose_with(std::slice::from_ref(e), e.verb, x, r, Some(&reg)).is_ok()),
                     _ => None,
                 };
-                let why_not = cpt::perceive::usable(e, Some(&reg)).err();
-                let runs = if e.builtin { "this machine" } else { "a connection" };
+                let pending = e.generation_registration.as_ref().and_then(|registration| {
+                    cpt::ext::require_accepted_file(
+                        &state,
+                        &format!("{}/{}.json", cpt::generation_registry::DIR, e.name),
+                        &registration.manifest_sha256,
+                    )
+                    .err()
+                });
+                let usable = if pending.is_some() {
+                    Some(false)
+                } else {
+                    usable
+                };
+                let why_not = pending.or_else(|| cpt::perceive::usable(e, Some(&reg)).err());
+                let runs = if e.builtin {
+                    "this machine"
+                } else {
+                    "a connection"
+                };
                 rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs, "exts": e.exts, "tools": e.tools,
                                   "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
             }
@@ -1096,6 +1392,41 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ["work", rest @ ..] => work_cmd(rest, &cwd, env_session.as_deref()),
+        ["decisions", rest @ ..] => decisions_cmd(rest, &cwd, env_session.as_deref()),
+        ["agenda", rest @ ..] => agenda_cmd(rest, &cwd, env_session.as_deref()),
+        ["context", rest @ ..] => {
+            let (mut run, mut company, mut over, mut rest) = (None, None, None, rest);
+            loop {
+                match rest {
+                    ["--company", c, tail @ ..] => (company, rest) = (Some(cpt::CompartmentId::new(c)?), tail),
+                    ["--over", r, tail @ ..] => {
+                        let r: f64 = r.parse().ok().filter(|r: &f64| *r > 0.0 && *r <= 1.0).ok_or("--over is a share of the window, e.g. 0.8")?;
+                        (over, rest) = (Some(r), tail)
+                    }
+                    [r, tail @ ..] if run.is_none() && !r.starts_with('-') => (run, rest) = (Some(r.to_string()), tail),
+                    [] => break,
+                    _ => return Err(usage_of(&["context"])),
+                }
+            }
+            // A session sees its own run only: others' runs are other companies' business.
+            if env_session.is_some() || under_a_session() {
+                let own = std::env::var("CPT_RUN").map_err(|_| "cpt context in a session needs its run (CPT_RUN)".to_owned())?;
+                if run.as_ref().is_some_and(|r| r != &own) || company.is_some() {
+                    return Err("a session reads its own run's context only".into());
+                }
+                run = Some(own);
+            }
+            let root = cpt::find_root(&cwd).ok_or_else(|| not_managed(&cwd))?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let items = cpt::context::snapshots(&root, &config, &state, run.as_deref(), company.as_ref())?;
+            let mut v = json!({ "items": items });
+            if let Some(r) = over {
+                v["over"] = json!(items.iter().filter(|s| s.ratio.is_some_and(|x| x >= r)).map(|s| &s.run).collect::<Vec<_>>());
+            }
+            print_json("cpt.context/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
         ["cost", rest @ ..] => {
             if env_session.is_some() {
                 return Err("cpt cost reads every compartment's record; run it outside cpt run".into());
@@ -2277,12 +2608,354 @@ fn who_for<'a>(session: Option<&'a cpt::CompartmentId>, run: Option<&'a str>) ->
     hook::Who { claude_session: None, run, session }
 }
 
+/// `cpt document digest|patch|pdf ...` — write operations judged, audited and atomic
+/// (see cpt::document). Every receipt is `cpt.document-op/1`.
+fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    let session = hook::session_for(env_session, cwd)?;
+    let run = std::env::var("CPT_RUN").ok();
+    let who = who_for(session.as_ref(), run.as_deref());
+
+    let mut positional: Vec<&str> = Vec::new();
+    let mut out: Option<&str> = None;
+    let mut pages: Option<&str> = None;
+    let mut degrees: Option<&str> = None;
+    let mut force = false;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut cells: Vec<cpt_document::ops::CellSet> = Vec::new();
+    let mut sets: Vec<(String, String)> = Vec::new();
+    let (mut image_path, mut slides_spec, mut font_path, mut to_target) = (None, None, None, None);
+    let (mut password, mut owner_password) = (None, None);
+    let (mut x, mut y, mut width, mut height) = (None, None, None, None);
+    let (mut text, mut size, mut opacity) = (None, None, None);
+    let args = &rest[1..];
+    // pdf's sub-operation is positional too (extract/rotate/...).
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
+        match *a {
+            "-o" | "--out" => out = Some(val()?),
+            "--pages" => pages = Some(val()?),
+            "--degrees" => degrees = Some(val()?),
+            "--force" => force = true,
+            "--replace" => {
+                let v = val()?;
+                let (find, replace) = v.split_once('=').ok_or("--replace wants find=replace")?;
+                pairs.push((find.to_string(), replace.to_string()));
+            }
+            "--set-cell" => {
+                let v = val()?;
+                let (sheet_cell, value) = v.split_once('=').ok_or("--set-cell wants sheet:cell=value")?;
+                let (sheet, cell) = sheet_cell.split_once(':').ok_or("--set-cell wants sheet:cell=value")?;
+                let sheet = sheet.parse::<usize>().map_err(|_| "--set-cell sheet is a number".to_string())?;
+                cells.push(cpt_document::ops::CellSet { sheet, cell: cell.to_string(), value: value.to_string() });
+            }
+            "--set" => {
+                let v = val()?;
+                let (key, value) = v.split_once('=').ok_or("--set wants key=value")?;
+                sets.push((key.to_string(), value.to_string()));
+            }
+            "--to" => to_target = Some(val()?),
+            "--password" => password = Some(val()?),
+            "--owner-password" => owner_password = Some(val()?),
+            "--image" => image_path = Some(val()?),
+            "--slides" => slides_spec = Some(val()?),
+            "--font" => font_path = Some(val()?),
+            "--x" => x = Some(val()?),
+            "--y" => y = Some(val()?),
+            "--width" => width = Some(val()?),
+            "--height" => height = Some(val()?),
+            "--text" => text = Some(val()?),
+            "--size" => size = Some(val()?),
+            "--opacity" => opacity = Some(val()?),
+            w if !w.starts_with('-') => positional.push(w),
+            _ => return Err(usage_of(&["document"])),
+        }
+    }
+
+    let need_out = |positional: &[&str]| -> Result<PathBuf, String> {
+        let _ = positional;
+        Ok(cwd.join(out.ok_or("the operation needs an output file (-o)")?))
+    };
+
+    match rest[0] {
+        "digest" => {
+            if !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() || pages.is_some() || degrees.is_some() || out.is_some() {
+                return Err("cpt document digest takes only a file".into());
+            }
+            let file = positional.first().ok_or_else(|| usage_of(&["document"]))?;
+            let digest = cpt::document::digest(Path::new(file), cwd, &who)?;
+            print_json("", &digest);
+        }
+        "check" => {
+            if out.is_some() || pages.is_some() || degrees.is_some() || !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() {
+                return Err("cpt document check takes only a file".into());
+            }
+            let file = positional.first().ok_or_else(|| usage_of(&["document"]))?;
+            let result = cpt::document::check(Path::new(file), cwd, &who)?;
+            print_json("", &result);
+        }
+        "diff" => {
+            if out.is_some() || pages.is_some() || degrees.is_some() || !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() {
+                return Err("cpt document diff takes only two files".into());
+            }
+            let before = positional.first().ok_or_else(|| usage_of(&["document"]))?;
+            let after = positional.get(1).ok_or("cpt document diff takes a before and an after file")?;
+            let diff = cpt::document::diff(Path::new(before), Path::new(after), cwd, &who)?;
+            print_json("", &diff);
+        }
+        "pptx" => {
+            let sub = positional.first().copied().ok_or_else(|| usage_of(&["document", "pptx"]))?;
+            if sub != "filter" {
+                return Err(usage_of(&["document", "pptx"]));
+            }
+            let input = positional.get(1).ok_or("cpt document pptx filter needs an input file")?.to_string();
+            let spec = slides_spec.ok_or("--slides 2,4 names the slides to remove (1-based, presentation order)")?;
+            let output = need_out(&[])?;
+            let inputs = [Path::new(&input)];
+            let request = cpt::document::OpRequest { op: "pptx-filter", inputs: &[inputs[0]], output: &output, force };
+            let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                let count = slide_count(bytes[0])?;
+                let slides = cpt_document::ops::parse_page_spec(spec, count)?;
+                let one_based: Vec<usize> = slides.iter().map(|p| p + 1).collect();
+                let (out_bytes, report) = cpt_document::ops::pptx_remove_slides(bytes[0], &one_based)?;
+                Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+            })?;
+            print_json("", &cpt::document::receipt(receipt));
+        }
+        "render" => {
+            let input = positional.first().ok_or("cpt document render needs a markdown input file")?.to_string();
+            let to = to_target.map(str::to_string);
+            let output = need_out(&[])?;
+            let target = cpt_document::RenderTarget::parse(to.as_deref().ok_or("--to pptx|docx|xlsx|pdf is required")?)?;
+            // The markdown source is the input; a font, when given, is an audited input too.
+            let inputs_vec: Vec<&Path> = if let Some(f) = font_path { vec![Path::new(&input), Path::new(f)] } else { vec![Path::new(&input)] };
+            let is_design = Path::new(&input).extension().and_then(|x| x.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            let request = cpt::document::OpRequest { op: "render", inputs: &inputs_vec, output: &output, force };
+            let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                let markdown = String::from_utf8(bytes[0].to_vec()).map_err(|_| "the render input is not valid UTF-8".to_string())?;
+                let fonts: Vec<(String, Vec<u8>)> = if bytes.len() > 1 {
+                    let name = font_path.and_then(|f| Path::new(f).file_name()).and_then(|n| n.to_str()).unwrap_or("custom").to_string();
+                    vec![(name, bytes[1].to_vec())]
+                } else {
+                    Vec::new()
+                };
+                // A .json input is a design document (cpt.document-design/1, with the
+                // Kyberion shapes accepted by the adapter); anything else is Markdown.
+                let (out, report) = if is_design {
+                    let design = cpt_document::parse_design(&markdown)?;
+                    cpt_document::render_design(&design, target, &fonts)?
+                } else {
+                    cpt_document::render_markdown(&markdown, target, &fonts)?
+                };
+                Ok(cpt::document::OpResult { bytes: out, detail: serde_json::json!({ "target": target.extension(), "input": if is_design { "design" } else { "markdown" }, "notes": report.notes }) })
+            })?;
+            print_json("", &cpt::document::receipt(receipt));
+        }
+        "patch" => {
+            let input = positional.first().ok_or_else(|| usage_of(&["document"]))?.to_string();
+            let output = need_out(&[])?;
+            let ext = Path::new(&input).extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+            let format = cpt_document::ops::patchable_format(&ext).ok_or_else(|| format!("patch works on pptx/docx/xlsx, not .{ext}"))?;
+            if format == "xlsx" && (!pairs.is_empty() || cells.is_empty()) {
+                return Err("patching an xlsx takes --set-cell sheet:cell=value".into());
+            }
+            if format != "xlsx" && (!cells.is_empty() || pairs.is_empty()) {
+                return Err("patching a pptx/docx takes --replace find=replace".into());
+            }
+            let inputs = [Path::new(&input)];
+            let format = format.to_string();
+            let request = cpt::document::OpRequest { op: "patch", inputs: &[inputs[0]], output: &output, force };
+            let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                let (out_bytes, report) = if format == "xlsx" {
+                    cpt_document::ops::xlsx_set_cells(bytes[0], &cells)?
+                } else {
+                    cpt_document::ops::office_replace_text(bytes[0], &format, &pairs)?
+                };
+                Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+            })?;
+            print_json("", &cpt::document::receipt(receipt));
+        }
+        "pdf" => {
+            let sub = positional.first().copied().ok_or_else(|| usage_of(&["document", "pdf"]))?;
+            match sub {
+                "extract" | "delete" | "reorder" => {
+                    let input = positional.get(1).ok_or("cpt document pdf needs an input file")?.to_string();
+                    let spec = pages.ok_or("--pages 1-3,5 names what the operation keeps, drops or orders")?;
+                    let output = need_out(&[])?;
+                    let op = sub.to_string();
+                    let is_delete = op == "delete";
+                    let what: &'static str = if op == "reorder" { "reorder" } else { "extract" };
+                    let inputs = [Path::new(&input)];
+                    let request = cpt::document::OpRequest { op: &op, inputs: &[inputs[0]], output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let count = cpt_document::ops::pdf_page_count(bytes[0])?;
+                        let spec_pages = cpt_document::ops::parse_page_spec(spec, count)?;
+                        let (out_bytes, report) = if is_delete {
+                            cpt_document::ops::pdf_delete(bytes[0], &spec_pages)?
+                        } else {
+                            cpt_document::ops::pdf_select(bytes[0], &spec_pages, what)?
+                        };
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "rotate" => {
+                    let input = positional.get(1).ok_or("cpt document pdf rotate needs an input file")?.to_string();
+                    let degrees: i32 = degrees.ok_or("--degrees 90|180|270")?.parse().map_err(|_| "--degrees is a number".to_string())?;
+                    let output = need_out(&[])?;
+                    let inputs = [Path::new(&input)];
+                    let request = cpt::document::OpRequest { op: "rotate", inputs: &[inputs[0]], output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let spec_pages = match pages {
+                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
+                            None => None,
+                        };
+                        let (out_bytes, report) = cpt_document::ops::pdf_rotate(bytes[0], degrees, spec_pages.as_deref())?;
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "merge" => {
+                    let files: Vec<PathBuf> = positional[1..].iter().map(PathBuf::from).collect();
+                    if files.len() < 2 {
+                        return Err("cpt document pdf merge needs at least two input files".into());
+                    }
+                    let output = need_out(&[])?;
+                    let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                    let request = cpt::document::OpRequest { op: "merge", inputs: &refs, output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let inputs: Vec<&[u8]> = bytes.to_vec();
+                        let (out_bytes, report) = cpt_document::ops::pdf_merge(&inputs)?;
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "metadata" => {
+                    let input = positional.get(1).ok_or("cpt document pdf metadata needs an input file")?.to_string();
+                    if sets.is_empty() {
+                        return Err("pdf metadata takes --set title=... (author, subject, keywords, producer)".into());
+                    }
+                    let output = need_out(&[])?;
+                    let inputs = [Path::new(&input)];
+                    let request = cpt::document::OpRequest { op: "metadata", inputs: &[inputs[0]], output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let (out_bytes, report) = cpt_document::ops::pdf_metadata(bytes[0], &sets)?;
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "encrypt" | "decrypt" => {
+                    let input = positional.get(1).ok_or("the operation needs an input file")?.to_string();
+                    let output = need_out(&[])?;
+                    let inputs = [Path::new(&input)];
+                    let encrypting = sub == "encrypt";
+                    let request = cpt::document::OpRequest { op: sub, inputs: &inputs, output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let (out_bytes, report) = if encrypting {
+                            let user = password
+                                .map(str::to_string)
+                                .or_else(|| std::env::var("CPT_DOCUMENT_PASSWORD").ok())
+                                .ok_or("pdf encrypt needs --password or CPT_DOCUMENT_PASSWORD (the env var keeps the password out of the process list)")?;
+                            cpt_document::ops::pdf_encrypt(bytes[0], &user, owner_password.unwrap_or(""))?
+                        } else {
+                            let user = password.map(str::to_string).or_else(|| std::env::var("CPT_DOCUMENT_PASSWORD").ok());
+                            cpt_document::ops::pdf_decrypt_with_password(bytes[0], user.as_deref())?
+                        };
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "replace-text" => {
+                    let input = positional.get(1).ok_or("cpt document pdf replace-text needs an input file")?.to_string();
+                    if pairs.is_empty() {
+                        return Err("pdf replace-text takes --replace find=replace".into());
+                    }
+                    let output = need_out(&[])?;
+                    let inputs = [Path::new(&input)];
+                    let request = cpt::document::OpRequest { op: "replace-text", inputs: &inputs, output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let spec_pages = match pages {
+                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
+                            None => None,
+                        };
+                        let (out_bytes, report) = cpt_document::ops::pdf_replace_text(bytes[0], &pairs, spec_pages.as_deref())?;
+                        let mut detail = report.changed;
+                        detail["warnings"] = json!(report.warnings);
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "watermark" => {
+                    let input = positional.get(1).ok_or("cpt document pdf watermark needs an input file")?.to_string();
+                    let text = text.ok_or("--text is required")?.to_string();
+                    let font = font_path.ok_or("--font <ttf|otf> is required")?.to_string();
+                    let output = need_out(&[])?;
+                    let num = |v: Option<&str>, default: f32, name: &str| -> Result<f32, String> {
+                        v.map(|s| s.parse::<f32>().map_err(|_| format!("{name} is a number"))).transpose().map(|x| x.unwrap_or(default))
+                    };
+                    let size = num(size, 48.0, "--size")?;
+                    let opacity = num(opacity, 0.2, "--opacity")?;
+                    let degrees = num(degrees, 45.0, "--degrees")?;
+                    let inputs = [Path::new(&input), Path::new(&font)];
+                    let request = cpt::document::OpRequest { op: "watermark", inputs: &inputs, output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let spec_pages = match pages {
+                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
+                            None => None,
+                        };
+                        let (out_bytes, report) = cpt_document::ops::pdf_watermark_text(bytes[0], &text, bytes[1], size, opacity, degrees, spec_pages.as_deref())?;
+                        let mut detail = report.changed;
+                        detail["warnings"] = json!(report.warnings);
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                "stamp" => {
+                    let input = positional.get(1).ok_or("cpt document pdf stamp needs an input file")?.to_string();
+                    let image = image_path.ok_or("--image <png> is required")?.to_string();
+                    let output = need_out(&[])?;
+                    // The stamp image is an input of the operation: it is read and logged too.
+                    let inputs = [Path::new(&input), Path::new(&image)];
+                    let num = |v: Option<&str>, default: f32| -> Result<f32, String> { v.map(|s| s.parse::<f32>().map_err(|_| "coordinates are numbers".to_string())).transpose().map(|x| x.unwrap_or(default)) };
+                    let (x, y, width, height) = (num(x, 36.0)?, num(y, 36.0)?, num(width, 144.0)?, num(height, 0.0)?);
+                    let request = cpt::document::OpRequest { op: "stamp", inputs: &inputs, output: &output, force };
+                    let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
+                        let (pdf, png) = (bytes[0], bytes[1]);
+                        let height = if height > 0.0 {
+                            height
+                        } else {
+                            let (pw, ph) = cpt_document::ops::png_dimensions(png).ok_or("the stamp image is not a readable PNG")?;
+                            width * ph as f32 / pw as f32
+                        };
+                        let spec_pages = match pages {
+                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(pdf)?)?),
+                            None => None,
+                        };
+                        let (out_bytes, report) = cpt_document::ops::pdf_stamp_png(pdf, png, x, y, width, height, spec_pages.as_deref())?;
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                    })?;
+                    print_json("", &cpt::document::receipt(receipt));
+                }
+                _ => return Err(usage_of(&["document", "pdf"])),
+            }
+        }
+        _ => return Err(usage_of(&["document"])),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The slide count of a pptx package's bytes, for validating a --slides spec.
+fn slide_count(bytes: &[u8]) -> Result<usize, String> {
+    cpt_document::ops::pptx_slide_count(bytes)
+}
+
 /// `cpt read|listen|watch|speak <file>` and `cpt generate image|video|music <prompt>`, with
 /// `-o <file>`, `--engine <a,b>` and `--try first|chain|all`.
 fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
     let verb: cpt::perceive::Verb = verb.parse()?;
     let (mut file, mut out, mut engines, mut strategy) = (None, None, None, None);
     let (mut json_output, mut local_only, mut into) = (false, false, None);
+    let (mut images_dir, mut ocr) = (None, false);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
@@ -2293,6 +2966,8 @@ fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>
             "--json" => json_output = true,
             "--into" if verb == cpt::perceive::Verb::Read => into = Some(val()?),
             "--local" if verb == cpt::perceive::Verb::Read => local_only = true,
+            "--images" if verb == cpt::perceive::Verb::Read => images_dir = Some(val()?),
+            "--ocr" if verb == cpt::perceive::Verb::Read => ocr = true,
             w if !w.starts_with('-') && file.is_none() => file = Some(w),
             _ => return Err(usage_of(&[if verb.generates() { "generate" } else { verb.name() }])),
         }
@@ -2306,6 +2981,9 @@ fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>
     let env = cpt::perceive::Env { config_dir: config.as_deref(), state_dir: &state };
     let who = who_for(session.as_ref(), run.as_deref());
     if let Some(path) = into {
+        if images_dir.is_some() {
+            return Err("cpt read --into and --images are separate extraction modes".into());
+        }
         if !local_only || out.is_some() || env_session.is_some() || under_a_session() {
             return Err("cpt read --into requires --local and an operator process".into());
         }
@@ -2313,7 +2991,23 @@ fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>
         print_json("cpt.document-artifact/1", &receipt);
         return Ok(ExitCode::SUCCESS);
     }
-    let a = if local_only {
+    let is_url = file.starts_with("https://") || file.starts_with("http://");
+    if is_url
+        && (verb != cpt::perceive::Verb::Read
+            || out.is_some()
+            || images_dir.is_some()
+            || ocr
+            || into.is_some()
+            || local_only)
+    {
+        return Err(
+            "cpt read of a URL takes no -o/--images/--ocr/--into/--local (yet); fetch is read-only"
+                .into(),
+        );
+    }
+    let mut a = if is_url {
+        cpt::perceive::read_url(file, cwd, &who, &env)?
+    } else if local_only {
         if env_session.is_some() || under_a_session() {
             return Err("cpt read --local is for an operator process".into());
         }
@@ -2321,6 +3015,16 @@ fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>
     } else {
         cpt::perceive::act(verb, Path::new(file), out.map(Path::new), cwd, &who, &env, &pick)?
     };
+    if ocr {
+        cpt::perceive::apply_read_ocr(&mut a, Path::new(file), &who, &env)?;
+    }
+    if let Some(dir) = images_dir {
+        let written =
+            cpt::perceive::write_extracted_images(Path::new(file), Path::new(dir), cwd, &who)?;
+        if let Some(first) = a.results.first_mut() {
+            first.extracted_images = written;
+        }
+    }
     if !json_output && pick.strategy == cpt::perceive::Strategy::First {
         let p = &a.results[0];
         eprintln!("cpt: engine {} ({})", p.engine, if p.builtin { "on this machine" } else { "a connection the data's label allows" });
@@ -2342,6 +3046,13 @@ fn caller() -> String {
     } else {
         "program".into()
     }
+}
+
+fn valid_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// An id of the caller's own (`--ref`): a Kyberion task, a ticket.
@@ -2526,7 +3237,14 @@ fn hook_deadline() -> std::time::Duration {
 
 fn person(env_session: Option<&str>) -> bool {
     use std::io::IsTerminal;
-    env_session.is_none() && !under_a_session() && std::io::stdin().is_terminal()
+    env_session.is_none() && !under_a_session() && (std::io::stdin().is_terminal() || by_console())
+}
+
+/// Whether the person's console runs this cpt, with the grant the person gave it at a
+/// terminal (see `cpt::console`).
+fn by_console() -> bool {
+    std::env::var_os(cpt::console::ENV).is_some()
+        && state_dir().is_some_and(|s| cpt::console::held(&s, std::env::current_dir().ok().and_then(|d| find_root(&d)).as_deref()).is_some())
 }
 
 /// Whether this process runs under an agent session, though its variables were removed
@@ -2550,6 +3268,396 @@ fn ask(prompt: &str) -> Result<String, String> {
     let mut a = String::new();
     std::io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
     Ok(a.trim().to_owned())
+}
+
+fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::agenda::{self, Spec, Window};
+    let (verb, rest) = match rest.first().copied() {
+        Some(v @ ("add" | "change" | "done" | "reopen" | "cancel" | "accept" | "decline")) => (v, &rest[1..]),
+        _ => ("list", rest),
+    };
+    let mut words: Vec<&str> = Vec::new();
+    let mut flags: Vec<(String, String)> = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if let Some(f) = a.strip_prefix("--") {
+            if f == "all" || f == "here" {
+                flags.push((f.into(), String::new()));
+                continue;
+            }
+            let v = it.next().ok_or_else(|| format!("--{f} needs a value"))?;
+            flags.push((f.into(), (*v).to_owned()));
+        } else {
+            words.push(a);
+        }
+    }
+    let allowed: &[&str] = match verb {
+        "list" => &["company", "here", "from", "to", "all"],
+        "add" => &["company", "title", "at", "end", "kind", "ref", "note"],
+        "change" => &["title", "at", "end", "kind", "ref", "note"],
+        "accept" => &["title", "at", "end", "kind", "note"],
+        _ => &["reason"],
+    };
+    if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(&f.as_str())) {
+        return Err(format!("cpt agenda {verb} takes no --{f}; {}", usage_of(&["agenda", verb])));
+    }
+    let one = |k: &str| flags.iter().rev().find(|(f, _)| f == k).map(|(_, v)| v.clone());
+    let many = |k: &str| -> Option<Vec<String>> {
+        let v: Vec<String> = flags.iter().filter(|(f, _)| f == k).map(|(_, v)| v.clone()).collect();
+        (!v.is_empty()).then_some(v)
+    };
+    let root = root_of(None, cwd)?;
+    if verb != "list" {
+        people_only(&format!("cpt agenda {verb}"), env_session)?;
+    }
+    let spec = || Spec { kind: one("kind"), title: one("title"), at: one("at"), end: one("end"), refs: many("ref"), note: one("note") };
+    let by = caller();
+    let item = |i: agenda::Item| -> Result<ExitCode, String> {
+        print_json("cpt.agenda-entry/1", &serde_json::to_value(i).map_err(|e| e.to_string())?);
+        Ok(ExitCode::SUCCESS)
+    };
+    match (verb, words.as_slice()) {
+        ("list", []) => {
+            // An agent's session reads its own company's agenda only; outside sessions (the
+            // person, the console) every company's.
+            let in_session = env_session.is_some_and(|s| !s.is_empty()) || under_a_session();
+            let own = if in_session { Some(hook::session_for(env_session, cwd)?.ok_or("cpt agenda: a session reads its own company's agenda; this one has none")?) } else { None };
+            let mut companies = match (one("company"), one("here")) {
+                (Some(_), Some(_)) => return Err("cpt agenda: --company or --here, not both".into()),
+                (Some(c), None) => Some(vec![cpt::label::CompartmentId::new(&c)?]),
+                // The company of the folder it runs in (a program set up in one company's folder).
+                (None, Some(_)) => match cpt::locate::locate(cwd, cwd)?.location {
+                    cpt::locate::Location::Compartment { label, .. } => Some(vec![label.compartment]),
+                    _ => return Err("cpt agenda --here: run it inside a company's folder".into()),
+                },
+                (None, None) => None,
+            };
+            if let Some(o) = &own {
+                if companies.as_ref().is_some_and(|cs| cs.iter().any(|c| c != o)) {
+                    return Err(format!("a session of {o} reads {o}'s agenda only"));
+                }
+                companies = Some(vec![o.clone()]);
+            }
+            let day = |k: &str, default: i64| -> Result<i64, String> {
+                match one(k) {
+                    Some(t) => cpt::clock::parse(&t).ok_or(format!("--{k} {t:?}: YYYY-MM-DD, or a time with its zone")),
+                    None => Ok(default),
+                }
+            };
+            let now = cpt::clock::now_unix();
+            let w = Window { companies, from: Some(day("from", now - 7 * 86_400)?), to: Some(day("to", now + 90 * 86_400)?), closed: one("all").is_some() };
+            let items = agenda::list(&root, None, &w)?;
+            // What calendars proposed, waiting on the person.
+            let state = state_dir().ok_or("HOME is not set")?;
+            let all: Vec<cpt::label::CompartmentId> = cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).collect();
+            let proposals = cpt::agenda_in::waiting(&state, w.companies.as_deref().unwrap_or(&all))?;
+            print_json("cpt.agenda/1", &json!({ "now": cpt::clock::rfc3339(now), "from": w.from.map(cpt::clock::rfc3339), "to": w.to.map(cpt::clock::rfc3339), "items": items, "proposals": proposals }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ("accept", [pid]) => {
+            let state = state_dir().ok_or("HOME is not set")?;
+            item(cpt::agenda_in::accept(&root, &state, pid, &spec(), &by)?)
+        }
+        ("decline", [pid]) => {
+            let state = state_dir().ok_or("HOME is not set")?;
+            let p = cpt::agenda_in::decline(&root, &state, pid, one("reason").as_deref(), &by)?;
+            print_json("cpt.agenda-proposal/1", &serde_json::to_value(p).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ("add", []) => {
+            let c = one("company").ok_or("--company is needed")?;
+            let id = agenda::add(&root, &c, &spec(), &by)?;
+            item(agenda::list(&root, None, &Window { closed: true, ..Window::default() })?.into_iter().find(|i| i.id == id).ok_or("added, but not found")?)
+        }
+        ("change", [id]) => item(agenda::change(&root, id, &spec(), &by)?),
+        ("done", [id]) => item(agenda::mark(&root, id, "done", one("reason").as_deref(), &by)?),
+        ("reopen", [id]) => item(agenda::mark(&root, id, "open", one("reason").as_deref(), &by)?),
+        ("cancel", [id]) => item(agenda::mark(&root, id, "cancelled", one("reason").as_deref(), &by)?),
+        _ => Err(usage_of(&["agenda", verb])),
+    }
+}
+
+fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::ledger::{self, Actor, View};
+    let session = hook::session_for(env_session, cwd)?;
+    let p = cpt::work::place(session.as_ref(), cwd)?;
+    let run = std::env::var("CPT_RUN").ok();
+    let is_person = person(env_session);
+    let by = cpt::work::actor(is_person, run.as_deref());
+    let config = config_dir();
+    let verb = rest.first().copied().unwrap_or("list");
+    // Flags after the positional words; a flag may repeat (--evidence).
+    let (words, flags) = {
+        let mut words = Vec::new();
+        let mut flags: Vec<(String, String)> = Vec::new();
+        let mut it = rest.iter().skip(usize::from(!rest.is_empty()));
+        while let Some(a) = it.next() {
+            if let Some(f) = a.strip_prefix("--") {
+                if f == "all" {
+                    flags.push(("all".into(), String::new()));
+                    continue;
+                }
+                let v = it.next().ok_or(format!("{a} needs a value"))?;
+                flags.push((f.to_owned(), v.to_string()));
+            } else {
+                words.push(a.to_string());
+            }
+        }
+        (words, flags)
+    };
+    let one = |k: &str| -> Option<String> {
+        flags
+            .iter()
+            .rev()
+            .find(|(f, _)| f == k)
+            .map(|(_, v)| v.clone())
+    };
+    let many = |k: &str| -> Vec<String> {
+        flags
+            .iter()
+            .filter(|(f, _)| f == k)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let need = |k: &str| -> Result<String, String> { one(k).ok_or(format!("--{k} is required")) };
+    let allowed: &[&str] = match verb {
+        "list" => &["as-of", "known-at", "all"],
+        "show" => &["as-of", "known-at"],
+        "raise" => &["title", "subject", "ref"],
+        "propose" => &["value", "reason"],
+        "decide" => &[
+            "value",
+            "by",
+            "role",
+            "at",
+            "via",
+            "evidence",
+            "options",
+            "supersedes",
+            "change",
+            "reason",
+        ],
+        "confirm" => &["at", "evidence", "by", "role", "via"],
+        "reopen" | "withdraw" => &["at", "reason"],
+        "correct" => &[
+            "reason", "title", "value", "by", "role", "at", "via", "evidence",
+        ],
+        "affected" | "policy" => &[],
+        _ => return Err(usage_of(&["decisions", verb])),
+    };
+    if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(&f.as_str())) {
+        return Err(format!(
+            "cpt decisions {verb} takes no --{f}; {}",
+            usage_of(&["decisions", verb])
+        ));
+    }
+    if ledger::PERSON_ONLY.contains(&match verb {
+        "decide" => "decided",
+        "confirm" => "confirmed",
+        "reopen" => "reopened",
+        "withdraw" => "withdrawn",
+        "correct" => "corrected",
+        _ => "",
+    }) {
+        people_only(&format!("cpt decisions {verb}"), env_session)?;
+    }
+    // ledger.toml is one of the operator's files: the person is told when it changed since
+    // they accepted it (cpt ext accept); what runs on its own is refused.
+    if matches!(verb, "decide" | "confirm" | "correct" | "policy") {
+        extensions_ok(cwd, env_session)?;
+    }
+    let pol = || ledger::policy(config.as_deref(), &p.compartment);
+    let time = |k: &str| -> Result<Option<i64>, String> {
+        one(k).map(|t| ledger::when(&t).map(|(_, s)| s)).transpose()
+    };
+    let view = || -> Result<View, String> {
+        Ok(View {
+            as_of: time("as-of")?,
+            known_at: time("known-at")?,
+        })
+    };
+    let evidence = |pol: &ledger::Policy| -> Result<Vec<ledger::Evidence>, String> {
+        many("evidence")
+            .iter()
+            .map(|e| ledger::evidence(&p, pol, e))
+            .collect()
+    };
+    let actor = |k: &str| -> Result<Option<Actor>, String> {
+        one(k)
+            .map(|a| Actor::parse(&a, one("role").as_deref()))
+            .transpose()
+    };
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match (verb, words.as_slice()) {
+        ("list", w @ ([] | [_])) => {
+            let issues = ledger::issues(&p.root, &p.compartment, w.first().copied(), view()?)?;
+            let shown: Vec<&ledger::Issue> = issues
+                .iter()
+                .filter(|i| one("all").is_some() || i.state != "withdrawn")
+                .collect();
+            let carries: cpt::Origin = shown
+                .iter()
+                .flat_map(|i| i.carries.iter().cloned())
+                .collect();
+            ledger::note_read(
+                &p.root,
+                &p.compartment,
+                run.as_deref(),
+                "cpt decisions",
+                &carries,
+            )?;
+            print_json(
+                "cpt.decisions/1",
+                &json!(shown.iter().map(|i| ledger::summary(i)).collect::<Vec<_>>()),
+            );
+        }
+        ("show", [case, issue]) => {
+            let issues = ledger::issues(&p.root, &p.compartment, Some(case), view()?)?;
+            let i = issues
+                .into_iter()
+                .find(|i| &i.issue == issue)
+                .ok_or(format!("no issue {issue} in case {case} (at that time)"))?;
+            ledger::note_read(
+                &p.root,
+                &p.compartment,
+                run.as_deref(),
+                "cpt decisions",
+                &i.carries,
+            )?;
+            print_json(
+                "cpt.decision-issue/1",
+                &serde_json::to_value(&i).map_err(|e| e.to_string())?,
+            );
+        }
+        ("raise", [case]) => {
+            let carries = ledger::session_carries(&p.root, &p.compartment, run.as_deref())?;
+            let issue = ledger::raise(
+                &p,
+                case,
+                &need("title")?,
+                one("subject").as_deref(),
+                one("ref").as_deref(),
+                &by,
+                carries,
+            )?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "issue": issue, "event": "raised" }),
+            );
+        }
+        ("propose", [case, issue]) => {
+            let carries = ledger::session_carries(&p.root, &p.compartment, run.as_deref())?;
+            let id = ledger::propose(
+                &p,
+                case,
+                issue,
+                ledger::value(&need("value")?)?,
+                one("reason").as_deref(),
+                &by,
+                carries,
+            )?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "issue": issue, "id": id, "event": "proposed" }),
+            );
+        }
+        ("decide", [case, issue]) => {
+            let pol = pol()?;
+            let d = ledger::Decide {
+                value: ledger::value(&need("value")?)?,
+                options: one("options")
+                    .map(|o| {
+                        serde_json::from_str(&o).map_err(|e| format!("--options is JSON: {e}"))
+                    })
+                    .transpose()?,
+                decided_by: actor("by")?.ok_or(
+                    "--by <kind:id> is required: who decided (customer:acme/suzuki, member:taro)",
+                )?,
+                decided_at: need("at")?,
+                via: one("via"),
+                evidence: evidence(&pol)?,
+                supersedes: one("supersedes"),
+                change: one("change"),
+                reason: one("reason"),
+            };
+            let (id, assurance) = ledger::decide(&p, &pol, case, issue, d, &by)?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "issue": issue, "id": id, "event": "decided", "assurance": assurance,
+                "affected": ledger::affected(&p.root, &p.compartment)? }),
+            );
+        }
+        ("confirm", [case, issue]) => {
+            let pol = pol()?;
+            let id = ledger::confirm(
+                &p,
+                &pol,
+                case,
+                issue,
+                actor("by")?,
+                &need("at")?,
+                one("via").as_deref(),
+                evidence(&pol)?,
+                &by,
+            )?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "issue": issue, "id": id, "event": "confirmed" }),
+            );
+        }
+        ("reopen" | "withdraw", [case, issue]) => {
+            let kind = if verb == "reopen" {
+                "reopened"
+            } else {
+                "withdrawn"
+            };
+            let id = ledger::reopen_or_withdraw(
+                &p,
+                case,
+                issue,
+                kind,
+                &need("at")?,
+                &need("reason")?,
+                &by,
+            )?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "issue": issue, "id": id, "event": kind,
+                "affected": ledger::affected(&p.root, &p.compartment)? }),
+            );
+        }
+        ("correct", [case, event]) => {
+            let pol = pol()?;
+            let c = ledger::Correct {
+                title: one("title"),
+                value: one("value").map(|v| ledger::value(&v)).transpose()?,
+                decided_by: actor("by")?,
+                decided_at: one("at"),
+                via: one("via"),
+                evidence: if many("evidence").is_empty() {
+                    None
+                } else {
+                    Some(evidence(&pol)?)
+                },
+            };
+            let id = ledger::correct(&p, &pol, case, event, c, &need("reason")?, &by)?;
+            print_json(
+                "cpt.decision-event/1",
+                &json!({ "case": case, "target": event, "id": id, "event": "corrected",
+                "affected": ledger::affected(&p.root, &p.compartment)? }),
+            );
+        }
+        ("affected", []) => print_json(
+            "cpt.decisions-affected/1",
+            &json!(ledger::affected(&p.root, &p.compartment)?),
+        ),
+        ("policy", []) => print_json(
+            "cpt.decisions-policy/1",
+            &serde_json::to_value(pol()?).map_err(|e| e.to_string())?,
+        ),
+        _ => return Err(usage_of(&["decisions", verb])),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
@@ -2593,6 +3701,7 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
         ["open", args @ ..] => {
             let (mut goal, mut c, mut source_ref, mut source_hash) = (None, Vec::new(), None, None);
             let mut receipt = false;
+            let mut decisions: Vec<String> = Vec::new();
             let mut it = args.iter();
             while let Some(a) = it.next() {
                 let mut val = || it.next().map(|v| v.to_string()).ok_or(format!("{a} needs a value"));
@@ -2604,10 +3713,16 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
                     "--ask" => c.push(Criterion::Ask(val()?)),
                     "--ref" => source_ref = Some(val()?),
                     "--source-sha256" => source_hash = Some(val()?),
+                    "--decision" => decisions.push(val()?),
                     other => return Err(format!("unexpected argument {other:?}")),
                 }
             }
             let goal = goal.ok_or("--goal is required")?;
+            for d in &decisions {
+                if let Err(why) = cpt::ledger::stands(&p.root, &p.compartment, d)? {
+                    return Err(format!("{d} does not stand ({why})"));
+                }
+            }
             let id = match (source_ref, source_hash) {
                 (None, None) => work::open(&p, &goal, c, &by)?,
                 (Some(reference), Some(sha256)) if env_session.is_none() && !under_a_session() => {
@@ -2615,6 +3730,9 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
                 }
                 _ => return Err("referenced Work requires --ref and --source-sha256 from an operator process".into()),
             };
+            if !decisions.is_empty() {
+                work::basis(&p, &id, &decisions, &by)?;
+            }
             if receipt {
                 let w = work::show(&p, &id)?;
                 print_json("cpt.work-open/1", &json!({
@@ -2625,6 +3743,14 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
                 println!("{id}");
             }
         }
+        ["basis", id, decisions @ ..] if !decisions.is_empty() => {
+            let d: Vec<String> = decisions.iter().map(|x| x.to_string()).collect();
+            work::basis(&p, id, &d, &by)?;
+            print_json(
+                "cpt.work/1",
+                &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
+            );
+        }
         ["list"] => {
             let items: Vec<serde_json::Value> = work::load(&p.root, &p.compartment)?
                 .values()
@@ -2632,7 +3758,17 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
                 .collect();
             print_json("cpt.work-list/1", &json!(items));
         }
-        ["show", id] => print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?),
+        ["show", id] => print_json(
+            "cpt.work/1",
+            &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
+        ),
+        ["scope"] => {
+            operator_program("cpt work scope", env_session)?;
+            print_json(
+                "cpt.work-scope/1",
+                &json!({ "compartment": p.compartment, "managed_root": p.root }),
+            );
+        }
         ["inventory"] => {
             if env_session.is_some() || under_a_session() {
                 return Err("cpt work inventory is for an operator process".into());
@@ -2674,11 +3810,16 @@ fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
             let n: usize = n.parse().map_err(|_| "criterion must be a number")?;
             print_json("cpt.work/1", &serde_json::to_value(work::evidence(&p, id, n, &note_of(args)?, &by)?).map_err(|e| e.to_string())?);
         }
+        ["deliver", id, "--json"] => {
+            work::deliver(&p, id, "", &by)?;
+            print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
+        }
         ["deliver", id, args @ ..] => {
             work::deliver(&p, id, &note_of(args)?, &by)?;
             println!("{id} delivered");
         }
         ["review", id] => return review(&p, id, env_session),
+        ["review", id, flags @ ..] => return review_given(&p, id, flags, env_session),
         ["retract", id, "--reason", reason @ ..] if !reason.is_empty() => {
             if env_session.is_some() || under_a_session() {
                 return Err("cpt work retract is the operator's, outside cpt run".into());
@@ -3469,6 +4610,56 @@ fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<Exit
     Ok(if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
+/// The person's review given whole (from the person's console): the questions' answers
+/// and the verdict, without running the agent's checks.
+fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::work::{self, Criterion, Status, Verdict};
+    people_only("cpt work review", env_session)?;
+    let by = work::actor(true, None);
+    let (mut verdict, mut note, mut answers) = (None, String::new(), Vec::new());
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        let v = it.next().ok_or(format!("{f} needs a value"))?;
+        match *f {
+            "--verdict" => verdict = Some(*v),
+            "--note" => note = (*v).to_owned(),
+            "--answer" => {
+                let (i, a) = v.split_once('=').ok_or("--answer <i>=yes|no")?;
+                let i: usize = i.parse().map_err(|_| "--answer <i>=yes|no: i is the question's number")?;
+                answers.push((i, a == "yes"));
+            }
+            _ => return Err(usage_of(&["work", "review"])),
+        }
+    }
+    let v = match verdict {
+        Some("accept") => Verdict::Accept,
+        Some("rework") => Verdict::Rework,
+        Some("reject") => Verdict::Reject,
+        _ => return Err("--verdict accept, rework or reject".into()),
+    };
+    let w = work::show(p, id)?;
+    if w.status != Status::Delivered {
+        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status));
+    }
+    for (i, yes) in answers {
+        match w.criteria.get(i) {
+            Some(Criterion::Ask(_)) => work::check_result(p, id, i, yes, &format!("answer: {}", if yes { "y" } else { "n" }), &by)?,
+            _ => return Err(format!("--answer {i}: criterion {i} is not a question")),
+        }
+    }
+    let out = work::verdict(p, id, v, &note, &by)?;
+    let what = match v {
+        Verdict::Accept => "accept",
+        Verdict::Rework => "rework",
+        Verdict::Reject => "reject",
+    };
+    if let Some(state) = state_dir() {
+        cpt::autonomy::person_decided(&state, &["accept", "rework"], &format!("{}:{id}", p.compartment), what, &by)?;
+    }
+    print_json("cpt.work-review/1", &json!({ "work": id, "verdict": what, "accepted_into": out }));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// The person's review: artifacts and their origin, checks run after confirmation,
 /// questions answered, then the verdict.
 fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) -> Result<ExitCode, String> {
@@ -3597,7 +4788,8 @@ fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<&str>) -> R
     if tags.is_empty() {
         return Err(format!("{} carries no tag; nothing to release", r.path.display()));
     }
-    // Not at a terminal: a rule of the person's policy may, after its keys read the file.
+    // Not at a terminal: the person's console (as asked there), or a rule of the person's
+    // policy, after its keys read the file.
     if !std::io::stdin().is_terminal() {
         let owners: Vec<String> = tags.iter().map(|t| t.owner.to_string()).collect();
         let subject = r.path.display().to_string();

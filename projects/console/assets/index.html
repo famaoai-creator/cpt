@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>cpt console</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/design-tokens.css">
+<link rel="stylesheet" href="/ui/kyberion-ui.css">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">本文へ</a>
+<header class="top" role="banner">
+  <div class="brand"><span class="logo" aria-hidden="true">◧</span><span>cpt</span></div>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="レイアウト"></nav>
+  <div class="tools">
+    <span class="who" id="who"></span>
+    <span class="status" id="status" role="status" aria-live="polite"></span>
+    <button class="icon" id="btn-refresh" type="button" aria-label="読み直す" title="読み直す (r)">⟳</button>
+    <button class="icon" id="btn-pause" type="button" aria-label="自動更新を止める" title="自動更新 (p)">⏸</button>
+    <button class="icon" id="btn-palette" type="button" aria-label="コマンド" title="コマンド (Ctrl+K)">⌘</button>
+    <button class="icon" id="btn-theme" type="button" aria-label="テーマ" title="テーマ (t)">◐</button>
+    <button class="icon" id="btn-settings" type="button" aria-label="設定" title="設定 (,)">⚙</button>
+  </div>
+</header>
+<div class="shell">
+  <aside class="side" aria-label="会社">
+    <div class="side-title" id="side-title">会社</div>
+    <ul class="companies" id="companies"></ul>
+    <div class="side-foot" id="side-foot"></div>
+  </aside>
+  <main id="main" class="main" tabindex="-1">
+    <div class="problems" id="problems" hidden></div>
+    <div class="grid" id="grid"></div>
+  </main>
+</div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <h2 id="drawer-title"></h2>
+    <button class="icon" id="drawer-close" type="button" aria-label="閉じる">✕</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
+<dialog class="modal" id="modal"></dialog>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>

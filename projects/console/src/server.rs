@@ -1,0 +1,646 @@
+//! The GUI: a page served on 127.0.0.1 to the person's browser.
+//!
+//! * Only this machine: it listens on 127.0.0.1, and a request must name that host.
+//! * Only this page: the address carries a random key (after `#`, so it is not sent or
+//!   logged); the page sends it on every API call (`X-Cpt-Console`), and a request from
+//!   another site (`Origin`) is refused.
+//! * Only the page's own scripts: CSP `script-src 'self'`, no inline scripts; view scripts
+//!   of extensions are served only as pinned (`[[view]]`, SHA-256).
+//!
+//! API (JSON): `GET /api/console`, `GET /api/layout/<name>?company=`, `GET /api/panel?layout=&index=&company=`,
+//! `POST /api/act`, `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
+//! `PUT|DELETE /api/layouts/<name>`.
+
+use crate::config::{self, Config, Layout};
+use crate::model::Action;
+use crate::Console;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+const INDEX: &str = include_str!("../assets/index.html");
+const CSS: &str = include_str!("../assets/app.css");
+const JS: &str = include_str!("../assets/app.js");
+
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAX_BODY: usize = 1 << 20;
+
+pub struct Server {
+    pub listener: TcpListener,
+    pub key: String,
+    pub console: Arc<RwLock<Console>>,
+}
+
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+    fn q(&self, name: &str) -> Option<&str> {
+        self.query
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+pub struct Response {
+    pub status: u16,
+    pub kind: &'static str,
+    pub body: Vec<u8>,
+}
+
+fn ok_json(v: Value) -> Response {
+    Response {
+        status: 200,
+        kind: "application/json; charset=utf-8",
+        body: v.to_string().into_bytes(),
+    }
+}
+fn err(status: u16, msg: impl Into<String>) -> Response {
+    Response {
+        status,
+        kind: "application/json; charset=utf-8",
+        body: json!({ "error": msg.into() }).to_string().into_bytes(),
+    }
+}
+
+fn key() -> Result<String, String> {
+    let mut b = [0u8; 24];
+    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                match std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    .ok_or(())
+                {
+                    Ok(x) => {
+                        out.push(x);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn read_request(s: &mut TcpStream) -> Result<Request, String> {
+    let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+    let mut line = String::new();
+    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().ok_or("no method")?.to_owned();
+    let target = parts.next().ok_or("no target")?.to_owned();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).map_err(|e| e.to_string())? == 0 || h == "\r\n" || h == "\n" {
+            break;
+        }
+        if headers.len() > 100 || h.len() > 8192 {
+            return Err("headers too large".into());
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.trim().to_owned(), v.trim().to_owned()));
+        }
+    }
+    let len: usize = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    if len > MAX_BODY {
+        return Err("body too large".into());
+    }
+    let mut body = vec![0; len];
+    r.read_exact(&mut body).map_err(|e| e.to_string())?;
+    let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
+    let query = qs
+        .split('&')
+        .filter(|x| !x.is_empty())
+        .map(|kv| {
+            kv.split_once('=')
+                .map(|(k, v)| (decode(k), decode(v)))
+                .unwrap_or_else(|| (decode(kv), String::new()))
+        })
+        .collect();
+    Ok(Request {
+        method,
+        path: decode(path),
+        query,
+        headers,
+        body,
+    })
+}
+
+fn write_response(s: &mut TcpStream, r: &Response) {
+    let reason = match r.status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
+        r.status,
+        r.kind,
+        r.body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(&r.body);
+}
+
+impl Server {
+    pub fn bind(console: Console, port: u16) -> Result<Server, String> {
+        let listener =
+            TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+        Ok(Server {
+            listener,
+            key: key()?,
+            console: Arc::new(RwLock::new(console)),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.listener.local_addr().map(|a| a.port()).unwrap_or(0)
+    }
+
+    /// The address to open (the key after `#`).
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/#k={}", self.port(), self.key)
+    }
+
+    pub fn serve(self) -> Result<(), String> {
+        let port = self.port();
+        let key = Arc::new(self.key);
+        for s in self.listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let console = self.console.clone();
+            let key = key.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let r = match read_request(&mut s) {
+                    Ok(req) => handle(&console, &key, port, &req),
+                    Err(e) => err(400, e),
+                };
+                write_response(&mut s, &r);
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Whether a request may be answered: this host, no other site, and (for the API) the key.
+pub fn allowed(req: &Request, key: &str, port: u16) -> Result<(), String> {
+    let host = req.header("host").unwrap_or_default();
+    if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
+        return Err(format!("host {host:?} is not this console"));
+    }
+    if let Some(o) = req.header("origin") {
+        if o != format!("http://127.0.0.1:{port}") && o != format!("http://localhost:{port}") {
+            return Err(format!("requests from {o} are refused"));
+        }
+    }
+    if req
+        .header("sec-fetch-site")
+        .is_some_and(|s| s == "cross-site")
+    {
+        return Err("cross-site requests are refused".into());
+    }
+    if req.path.starts_with("/api/") {
+        let given = req.header("x-cpt-console").unwrap_or_default();
+        // Same length, compared in full.
+        if given.len() != key.len()
+            || given
+                .bytes()
+                .zip(key.bytes())
+                .fold(0u8, |a, (x, y)| a | (x ^ y))
+                != 0
+        {
+            return Err(
+                "the console's key is missing or wrong: open the address cpt-console printed"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn body_json(req: &Request) -> Result<Value, Response> {
+    serde_json::from_slice(&req.body).map_err(|e| err(400, format!("the body is not JSON: {e}")))
+}
+
+/// The settings file's text (the defaults when there is none yet).
+fn settings_text(c: &Console) -> String {
+    std::fs::read_to_string(&c.path).unwrap_or_else(|_| config::DEFAULT.to_owned())
+}
+
+/// Write `text` as the settings, if it holds; then read it again.
+fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
+    let mut c = match console.write() {
+        Ok(c) => c,
+        Err(_) => return err(500, "the console is not usable"),
+    };
+    let parsed = match Config::parse(text) {
+        Ok(p) => p,
+        Err(e) => return err(400, format!("not saved: {e}")),
+    };
+    let problems = parsed.problems(&c.panel_names());
+    if !problems.is_empty() {
+        return ok_json(json!({ "saved": false, "problems": problems }));
+    }
+    if let Some(d) = c.path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = c.path.with_extension("toml.tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &c.path)) {
+        return err(500, format!("{}: {e}", c.path.display()));
+    }
+    match c.reload() {
+        Ok(()) => ok_json(json!({ "saved": true, "problems": c.problems() })),
+        Err(e) => err(500, e),
+    }
+}
+
+/// Folders of the operator's files (as cpt governs them) a new file may be written in.
+const OPERATOR_DIRS: &[&str] = &[
+    "controls/",
+    "tool-runtimes/",
+    "ext/",
+    "generation-extensions/",
+];
+
+/// Where operator's file `file` is: one cpt lists (`cpt ext files`), or a new file in one of
+/// the governed folders. Only from a console that acts for the person.
+fn operator_path(c: &Console, file: &str) -> Result<std::path::PathBuf, String> {
+    if c.source.person.is_none() {
+        return Err(
+            "this console acts for no one: start it at a terminal to change the operator's files"
+                .into(),
+        );
+    }
+    let simple = |n: &str| {
+        !n.is_empty()
+            && !n.starts_with('.')
+            && n.chars()
+                .all(|x| x.is_ascii_alphanumeric() || "-_.".contains(x))
+    };
+    let v = c.source.json(None, &["ext", "files"], "cpt.ext-files/1")?;
+    let config = std::path::PathBuf::from(v["config"].as_str().ok_or("cpt gave no config folder")?);
+    let listed = v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["file"] == file);
+    let in_dir = OPERATOR_DIRS.iter().any(|d| {
+        file.strip_prefix(d)
+            .is_some_and(|n| simple(n) && (n.ends_with(".toml") || n.ends_with(".cedar")))
+    });
+    if file.contains("..")
+        || file.starts_with('/')
+        || !(listed || in_dir)
+        || file == "ext/accepted.json"
+    {
+        return Err(format!("{file:?} is not one of the operator's files"));
+    }
+    Ok(config.join(file))
+}
+
+pub(crate) fn write_operator(
+    c: &Console,
+    file: &str,
+    text: &str,
+) -> Result<std::path::PathBuf, String> {
+    let p = operator_path(c, file)?;
+    if file.ends_with(".toml") {
+        toml::from_str::<toml::Table>(text).map_err(|e| format!("{file}: not TOML: {e}"))?;
+    } else if file.ends_with(".json") {
+        serde_json::from_str::<Value>(text).map_err(|e| format!("{file}: not JSON: {e}"))?;
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let tmp = p.with_extension("console-tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, &p))
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(p)
+}
+
+pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) -> Response {
+    if let Err(e) = allowed(req, key, port) {
+        return err(403, e);
+    }
+    let read = || {
+        console
+            .read()
+            .map_err(|_| err(500, "the console is not usable"))
+    };
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") => Response {
+            status: 200,
+            kind: "text/html; charset=utf-8",
+            body: INDEX.as_bytes().to_vec(),
+        },
+        ("GET", "/app.css") => Response {
+            status: 200,
+            kind: "text/css; charset=utf-8",
+            body: CSS.as_bytes().to_vec(),
+        },
+        ("GET", "/app.js") => Response {
+            status: 200,
+            kind: "text/javascript; charset=utf-8",
+            body: JS.as_bytes().to_vec(),
+        },
+        ("GET", p) if p.starts_with("/ui/") => match crate::ui_assets::FILES
+            .iter()
+            .find(|(f, _, _)| p["/ui/".len()..] == **f)
+        {
+            Some((_, kind, body)) => Response {
+                status: 200,
+                kind,
+                body: body.to_vec(),
+            },
+            None => err(404, "no such file"),
+        },
+        ("GET", p) if p.starts_with("/views/") && p.ends_with(".js") => {
+            let name = &p["/views/".len()..p.len() - 3];
+            match read() {
+                Ok(c) => match c.ext.view_script(name) {
+                    Ok(b) => Response {
+                        status: 200,
+                        kind: "text/javascript; charset=utf-8",
+                        body: b,
+                    },
+                    Err(e) => Response {
+                        status: 404,
+                        kind: "text/javascript; charset=utf-8",
+                        body: format!("console.error({})", json!(e)).into_bytes(),
+                    },
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/console") => match read() {
+            Ok(c) => ok_json(c.describe()),
+            Err(r) => r,
+        },
+        ("GET", p) if p.starts_with("/api/layout/") => {
+            let name = &p["/api/layout/".len()..];
+            match read() {
+                Ok(c) => match c.layout(name, req.q("company")) {
+                    Ok(ps) => ok_json(
+                        json!({ "layout": name, "panels": ps.iter().map(|(s, p)| json!({ "spec": s, "panel": p })).collect::<Vec<_>>() }),
+                    ),
+                    Err(e) => err(404, e),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/panel") => {
+            let (Some(layout), Some(i)) = (
+                req.q("layout"),
+                req.q("index").and_then(|i| i.parse::<usize>().ok()),
+            ) else {
+                return err(400, "layout and index");
+            };
+            match read() {
+                Ok(c) => match c.config.layout.get(layout).and_then(|l| l.panel.get(i)) {
+                    Some(spec) => {
+                        ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("company")) }))
+                    }
+                    None => err(404, format!("no panel {i} in layout {layout}")),
+                },
+                Err(r) => r,
+            }
+        }
+        ("POST", "/api/act") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let action: Action = match serde_json::from_value(b["action"].clone()) {
+                Ok(a) => a,
+                Err(e) => return err(400, format!("not an action: {e}")),
+            };
+            match read() {
+                Ok(c) => match crate::actions::act(
+                    &c.source,
+                    &c.ext,
+                    c.config.surface.as_deref(),
+                    &action,
+                    &b["input"],
+                ) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => err(409, e),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/operator") => match read() {
+            Ok(c) => match c.source.json(None, &["ext", "files"], "cpt.ext-files/1") {
+                Ok(v) => ok_json(
+                    json!({ "files": v["items"], "config": v["config"], "person": c.source.person.is_some(), "status": c.source.json(None, &["ext", "status"], "cpt.ext-status/1").ok() }),
+                ),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        ("GET", "/api/operator/file") => match read() {
+            Ok(c) => match operator_path(&c, req.q("file").unwrap_or_default()) {
+                Ok(p) => ok_json(
+                    json!({ "file": req.q("file"), "path": p, "text": std::fs::read_to_string(&p).unwrap_or_default(), "exists": p.is_file() }),
+                ),
+                Err(e) => err(400, e),
+            },
+            Err(r) => r,
+        },
+        ("PUT", "/api/operator/file") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let (Some(file), Some(text)) = (b["file"].as_str(), b["text"].as_str()) else {
+                return err(400, "file and text");
+            };
+            match read() {
+                Ok(c) => match write_operator(&c, file, text) {
+                    Ok(p) => ok_json(json!({ "saved": true, "path": p })),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/llms") => match read() {
+            Ok(c) => {
+                let conn = c.source.json(None, &["connections"], "cpt.connections/1");
+                ok_json(json!({
+                    "person": c.source.person.is_some(),
+                    "connections": conn.as_ref().ok().map(|v| v["items"].clone()),
+                    "file": conn.as_ref().ok().map(|v| v["file"].clone()),
+                    "error": conn.err(),
+                    "detected": c.source.json(None, &["llms"], "cpt.llms/1").ok().map(|v| v["items"].clone()),
+                    "models": c.source.json(None, &["models"], "cpt.models/1").ok(),
+                    "status": c.source.json(None, &["ext", "status"], "cpt.ext-status/1").ok(),
+                }))
+            }
+            Err(r) => r,
+        },
+        ("PUT", "/api/llms") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::settings::put_llm(&c, &b) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("PUT", "/api/models") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::settings::put_window(&c, &b) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/labels") => match read() {
+            Ok(c) => match c.source.json(None, &["label", "show"], "cpt.labels/1") {
+                Ok(v) => ok_json(
+                    json!({ "items": v["items"], "person": c.source.person.is_some(),
+                    "names": c.source.json(None, &["connections"], "cpt.connections/1").ok().map(|v| v["items"].clone()) }),
+                ),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        ("PUT", p) if p.starts_with("/api/labels/") => {
+            let id = &p["/api/labels/".len()..];
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::settings::put_label(&c, id, &b) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/settings") => match read() {
+            Ok(c) => ok_json(
+                json!({ "text": settings_text(&c), "path": c.path, "exists": c.path.is_file() }),
+            ),
+            Err(r) => r,
+        },
+        ("PUT", "/api/settings") => match body_json(req) {
+            Ok(b) => match b["text"].as_str() {
+                Some(t) => save_settings(console, t),
+                None => err(400, "text"),
+            },
+            Err(r) => r,
+        },
+        ("POST", "/api/settings/value") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let Some(k) = b["key"].as_str() else {
+                return err(400, "key");
+            };
+            const SETTABLE: &[&str] = &[
+                "start",
+                "locale",
+                "surface",
+                "look.theme",
+                "look.density",
+                "look.accent",
+                "look.font_scale",
+                "refresh.seconds",
+                "refresh.paused",
+            ];
+            if !SETTABLE.contains(&k) && !k.starts_with("keys.") {
+                return err(
+                    400,
+                    format!(
+                        "{k} is changed in the file (settings: {})",
+                        SETTABLE.join(", ")
+                    ),
+                );
+            }
+            let text = match read() {
+                Ok(c) => settings_text(&c),
+                Err(r) => return r,
+            };
+            match config::set_value(&text, k, &b["value"]) {
+                Ok(t) => save_settings(console, &t),
+                Err(e) => err(400, e),
+            }
+        }
+        (m @ ("PUT" | "DELETE"), p) if p.starts_with("/api/layouts/") => {
+            let name = &p["/api/layouts/".len()..];
+            let text = match read() {
+                Ok(c) => settings_text(&c),
+                Err(r) => return r,
+            };
+            let new = if m == "DELETE" {
+                config::remove_layout(&text, name)
+            } else {
+                match body_json(req).and_then(|b| {
+                    serde_json::from_value::<Layout>(b["layout"].clone())
+                        .map_err(|e| err(400, format!("not a layout: {e}")))
+                }) {
+                    Ok(l) => config::set_layout(&text, name, &l),
+                    Err(r) => return r,
+                }
+            };
+            match new {
+                Ok(t) => save_settings(console, &t),
+                Err(e) => err(400, e),
+            }
+        }
+        ("GET" | "POST" | "PUT" | "DELETE", _) => {
+            err(404, format!("no {} {}", req.method, req.path))
+        }
+        _ => err(405, "method"),
+    }
+}

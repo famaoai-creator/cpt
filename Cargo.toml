@@ -6,14 +6,16 @@ description = "Minimal compartment model: per-folder labels decide who may read 
 license = "MIT"
 
 [workspace]
-members = [".", "crates/cpt-adapter", "crates/cpt-client", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections"]
+members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections", "projects/playground", "projects/voice", "projects/console"]
 
 [dependencies]
 cpt-adapter = { path = "crates/cpt-adapter" }
+cpt-document = { path = "crates/cpt-document" }
 wasmi = { version = "0.40", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+getrandom = "0.2"
 toml = "0.8"
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 ureq = { version = "3", features = ["json"] }

@@ -1,0 +1,337 @@
+# CPT Voice
+
+会議録音のマイク音声（左）と再生音（右）を別々に文字起こしする Rust プログラムです。[Playground の会議音声収集](../playground/README.md) と同じ 16 kHz ステレオ PCM16 WAV を入力とし、元の録音と同じ時間軸のトラック別 JSON を標準出力に返します。
+
+## 設定と実行
+
+運用者が CPT の設定ディレクトリの `ext/voice.toml` に、処理を許可した録音フォルダーとプロバイダーを設定します。コマンドで選んだプロバイダーを両トラックに適用します。
+
+```toml
+folder = "/absolute/path/to/meeting-recordings"
+
+[providers.local]
+adapter = "whisper-cpp"
+command = "/absolute/path/to/whisper-cli"
+model = "whisper-small"
+weights = "/absolute/path/to/ggml-small.bin"
+language = "ja"
+timeout_seconds = 600
+
+[providers.other]
+adapter = "command"
+command = "/absolute/path/to/stt-worker"
+model = "provider-model-id"
+language = "ja"
+```
+
+```sh
+cargo build --locked -p cpt -p cpt-voice
+target/debug/cpt-voice --settings "$PWD/target/debug/cpt" transcribe-meeting meeting.wav local
+python3 eval/voice-pilot.py
+```
+
+`whisper-cpp` では `weights` を差し替えてモデルを変更します。`command` は運用者が信頼するローカル実行ファイルです。設定で選んだワーカーは運用者権限で動きます。現段階の検証はローカル処理を対象とし、クラウド接続は送信許可の境界を実装する段階で扱います。
+
+会議の語彙をヒントとして与える場合は、`whisper-cpp` のプロバイダー設定に `initial_prompt` を指定できます。会議記録、段階型対話、段階型通訳の認識に適用します。人名や用語を指定した場合も、文字起こし結果は該当する音声と照合できます。
+
+## ワーカー契約
+
+`command` の引数は順に `cpt.voice-transcribe/1`、モデル ID、言語、トラック名（`microphone` または `playback`）、一時モノラル WAV の絶対パスです。ワーカーは成功時に標準出力へ JSON オブジェクトを一つ返します。
+
+```json
+{
+  "schema": "cpt.voice-transcript/1",
+  "segments": [{"start_ms": 120, "end_ms": 950, "text": "おはようございます"}]
+}
+```
+
+時刻は録音先頭からのミリ秒です。区間はトラック内で時刻順、重複なしとし、発話がなければ空配列を返します。成功した両トラックだけを `cpt.meeting-transcript/1` にまとめ、設定上のプロバイダー名・モデル名・言語、ステレオ PCM の SHA-256、元の録音の長さを添えます。ワーカー失敗・タイムアウト・範囲外の時刻がある場合は全体を失敗として返します。
+
+## 複数区間の会議記録
+
+`transcribe-timeline` は録音フォルダー相対の JSON とプロバイダー名を受け取ります。
+
+```json
+{
+  "schema": "cpt.voice-timeline/1",
+  "vad_peak": 100,
+  "captures": [
+    {"start_ms": 0, "wav": "first.wav"},
+    {"start_ms": 300000, "wav": "second.wav"}
+  ]
+}
+```
+
+PCM16 のピーク値を20ミリ秒ごとに測定し、設定値以上の区間を `activity` に記録します。200ミリ秒以下の無音を挟む活動区間は結合します。活動のないトラックは STT を省略します。既定では活動のあるトラック全体を STT に渡します。`ext/voice.toml` のトップレベルで `meeting_trim_padding_ms = 300` のように指定すると、最初と最後の活動の外側を指定ミリ秒だけ残して切り詰め、文字起こし時刻を元の録音に戻します。指定範囲は0〜2000ミリ秒です。`transcribe-timeline`、`transcribe-event`、`meeting-memo` に適用されます。ピーク値は発話の目安であり、環境音にも反応します。
+
+収録区間は時刻順で重複なし、最大256区間・会議開始から2時間以内です。出力の `cpt.meeting-timeline/1` では各収録の開始時刻と原本PCMのハッシュを保持し、文字起こし・活動区間の時刻を会議開始基準にそろえます。欠測区間は収録間の時間差として残ります。
+
+### 終了した録音イベントの文字起こし
+
+`cpt-voice --settings "$CPT" transcribe-event <event-id> <provider>` は、終了した録音イベントの監査記録を照合します。録音ディレクトリが Voice の `folder` と一致し、監査上のハッシュと一致する WAV を、会議開始からの収録要求時刻に沿って文字起こしします。従来の WAV に時刻が記録されていない場合は収録枠の開始時刻を使います。
+
+結果の `meeting_evidence` に、録音の欠測枠と画像を含む保存済み証拠の照合結果を残します。`unrecorded_audio_ranges_ms` には、会議開始を0とした録音のない概算区間を `[開始, 終了]` の対で返します。収録要求時刻を基準にするため、デバイスの起動遅延とハードウェアクロックの差は含みません。VAD のしきい値は Voice の `meeting_vad_peak` で指定できます。既定値は120です。
+
+### 過去の記録を参照して会議メモを提出
+
+Voice の設定ファイル `ext/voice.toml` のトップレベルに `knowledge = "/absolute/path/to/cpt-knowledge"` を設定します。
+
+```sh
+cpt-voice --settings "$CPT" meeting-memo <event-id> <provider> '会議 日程'
+```
+
+同じコンパートメントの過去メモを最大3件、版のハッシュを照合して参照します。確認用の下書きには、今回の自動文字起こしを録音名・時刻・トラック付きで載せ、過去の記録と収録の欠測枠を別々に記載します。収録要求時刻があるイベントでは、録音のない概算区間も載せます。実行結果の `work` が提出済みの Work ID です。受理はレビュー後に行います。同一の内容で再実行すると同じ Work が返ります。
+
+決定事項、担当・期限、未決事項の候補も抽出する場合は、Voice の同じ設定に以下を追加します。
+
+```toml
+[meeting_summary]
+command = "/absolute/path/to/meeting-summary-worker"
+model = "/absolute/path/to/local-mlx-checkpoint"
+language = "ja"
+```
+
+ワーカーには `cpt.meeting-summary/1` とモデル・言語を引数で渡します。標準入力の `text` には今回の文字起こしの `excerpts`（`id` と `text`）が入ります。ワーカーは `schema` と `items` を持つ JSON を返します。各候補には `kind`（`decision`・`action`・`open_question`）、引用先の `id`、逐語引用 `quote` を指定し、担当と期限が明記されていれば `assignee` と `due` を引用の部分文字列で返します。Voice は引用、担当、期限を検証し、録音名・時刻・トラックを付けます。分類と文字起こしはレビュー対象です。検証に失敗した応答で Work は提出されません。
+
+[MLX アダプター](adapters/meeting-summary-mlx.py) を使う場合は、`mlx_lm` を利用できる Python 環境でこのファイルを実行するラッパーを `command` に指定します。モデルはローカルの既存ディレクトリを指定します。日本語の未決事項は「未定です」「回答待ちで、」など、状態を明示する表現から抽出します。言外の保留や文脈をまたぐ訂正は、元の文字起こしで確認します。
+
+共有画面の文字を確認資料に含める場合は、収録設定で前面ウィンドウの撮影を許可し、Voice に OCR ワーカーを設定します。
+
+```toml
+[meeting_screen_ocr]
+command = "/absolute/path/to/cpt-meeting-screen-vision"
+language = "ja"
+```
+
+Voice は監査で照合できた会議ウィンドウの PNG だけを読み、渡すバイト列の SHA-256 を確認します。ワーカーには `cpt.meeting-screen-ocr/1 <language>` を引数に渡し、標準入力には PNG、標準出力には `{"schema":"cpt.meeting-screen-ocr/1","lines":[...]}` を使います。読み取った文字は録画枠と画像名を添え、発言に基づく決定候補とは別に記載します。OCR 設定が有効なときにワーカーが失敗した場合は、メモを提出せずにエラーを返します。
+
+macOS では、端末内で Vision を使う [OCR アダプター](adapters/meeting-screen-vision.swift) を使えます。 [Apple のテキスト認識仕様](https://developer.apple.com/documentation/vision/recognizing-text-in-images)
+
+```sh
+swiftc projects/voice/adapters/meeting-screen-vision.swift -framework Vision -o target/cpt-meeting-screen-vision
+```
+
+## 双方向ストリームのリプレイ
+
+`replay-cascade`、`replay-duplex`、`replay-translation` は、16 kHz モノラル PCM16 WAV を20ミリ秒ずつ実時間相当で読み、一つのワーカーと入出力を並行します。レポートに最初の音声到着時間、出力 PCM のハッシュ、字幕を記録します。
+
+```toml
+[streams.realtime]
+command = "/absolute/path/to/voice-stream-worker"
+model = "provider-model-id"
+language = "ja"
+target_language = "en"
+modes = ["cascade", "duplex", "translation"]
+```
+
+```sh
+target/debug/cpt-voice --settings "$PWD/target/debug/cpt" replay-translation input.wav realtime
+python3 eval/voice-stream-pilot.py
+```
+
+ワーカー引数は `cpt.voice-stream/1`, セッション ID, モード（`cascade` / `duplex` / `translation`）, モデル ID, 入力言語, 出力言語（対話では空文字）です。標準入出力のパケットは、種別1バイト、本文長4バイト（LE）、本文の順です。
+
+| 種別 | 本文 |
+|---|---|
+| 1 | 連番とストリーム開始からの時刻（各8バイト、LE、0開始、時刻は20ms刻み）、最大320サンプルの PCM16 LE |
+| 2 | 最大8192バイトの UTF-8 JSON。両方向で `{"type":"end"}`、ワーカー出力では `{"type":"caption","seq":0,"text":"字幕"}` も使用可能。字幕連番は単調増加。 |
+
+入力の end 後にワーカーは出力を確定し、end を送って正常終了します。終了イベントなしの切断、終了イベント後の追加データ、非ゼロ終了、連番の不整合は失敗になります。実デバイスでの入出力と外部送信の認可は今後の実機検証対象です。運用者が設定したローカル試験用ワーカーで検証しています。
+
+`--output result.wav` を加えると、受理した PCM を収録フォルダーに WAV として保存します。正常終了後に確定し、既存ファイルがあればエラーにします。
+
+### 段階型ワーカーのターン制御
+
+`cascade` のワーカー出力は、種別3の音声パケットを使います。本文は種別1の連番・時刻の後に応答 ID（8バイト LE）を置き、続けて PCM を送ります。種別2の制御イベントはすべて `id` に応答 ID を指定します。
+
+| `type` | 動作 |
+|---|---|
+| `response_begin` | 新しい応答を開始。ID は正の整数で、セッション内で増加。 |
+| `speech_candidate` | 出力を保留。応答あたり最大25フレーム（500ミリ秒）。 |
+| `speech_decision` | `verdict: "resume"` で保留した音声を出力、`verdict: "cancel"` で応答を破棄。遅着した旧応答の音声も破棄。 |
+| `response_end` | 応答を確定。保留中なら先に判定が必要。 |
+
+`caption` に `response_id` を付けると、現在の応答に属する字幕だけをレポートに残します。取り消し済みの応答から遅れて届いた字幕は、音声と同様に破棄します。ID を省略した既存ワーカーの字幕は従来の連番で処理します。
+
+先に受理した ID 付きの字幕には、応答終了後に `response_status` が付きます。`cancelled` は途中で取り消した応答、`completed` はワーカーが終了を通知した応答です。実際に出力した範囲は `response_timings` と保存 WAV で確認できます。
+
+試験ワーカーが発話兆候と確定判定を発行します。実 STT・推論・TTS をつなぐ段階型ワーカーでは、これらのイベントを VAD と部分 STT に結びつけます。 相づちの認識中に次の発話が入った場合は、次の発話の判定が済むまで旧応答の保留を続けます。
+
+## 半二重の STT → 推論 → TTS
+
+`replay-half-duplex` はモノラル WAV の発話を簡易 VAD で切り出し、別々のワーカーに順番に渡します。STT プロファイルは会議のものを再利用できます。各発話は30秒以内、入力は10分・64発話以内です。レポートの `processing_ms` は区間切り出しから合成検証までの時間です。
+
+```toml
+[cascade.local]
+stt = "local"
+vad_peak = 100
+
+[cascade.local.reasoning]
+command = "/absolute/path/to/reasoning-worker"
+model = "reasoning-model-id"
+
+[cascade.local.tts]
+command = "/absolute/path/to/tts-worker"
+model = "voice-model-id"
+```
+
+```sh
+target/debug/cpt-voice --settings "$PWD/target/debug/cpt" replay-half-duplex input.wav local --output answer.wav
+python3 eval/voice-cascade-pilot.py
+```
+
+推論の引数は `cpt.voice-reason/1 <model> <language>`、TTS の引数は `cpt.voice-tts/1 <model> <language> <output-wav>` です。両方とも標準入力で `{"text":"…"}` を読みます。推論は `{"schema":"cpt.voice-reply/1","text":"…"}` を標準出力へ、TTS は16 kHz モノラル PCM16 WAV を指定先に出します。各ターンの合成音声を連結し、全ターンの成功後に WAV を確定します。
+
+`[cascade.<プロファイル>.reasoning]` に `history_turns = 4` を指定すると、推論リクエストに `"history": ["先の発話", "直前の発話"]` が加わります。古い順に並ぶ過去のユーザー発話で、現在の発話は `text` に入ります。0〜16ターンを指定でき、既定の0では `history` を送りません。履歴は合計32 KiBまでをセッション内のメモリに保持し、TTSには渡しません。ライブ対話で相づちや再生音として除外した発話は履歴に入りません。
+
+Apple Silicon でローカル推論を使う場合は、`mlx-lm` が入った Python で [MLX 推論ワーカー](adapters/reason-mlx.py) を起動し、引数をそのまま渡す実行ファイルを推論の `command` に設定します。`model` にはローカルのチャットモデルディレクトリの絶対パスを指定します。
+
+推論設定に `persistent = true` を加えると、セッションの開始時にモデルを一度だけ読み込みます。対応ワーカーは `cpt.voice-reason-stream/1 <model> <language>` で起動し、準備後に `{"type":"ready"}` を1行で返します。その後は既存の要求と応答をそれぞれ JSON 1行でやり取りし、入力が閉じたら終了します。既定では従来の `cpt.voice-reason/1` を使い、リクエストごとにプロセスを起動します。
+
+## デバイスからのライブ入力
+
+`live-cascade`、`live-duplex`、`live-translation` は、WAV の代わりに CPT のイベント ID を受け取ります。ワーカーの `[streams.<profile>]` に `live = true` を追加し、CPT 側でイベントのストリームを許可して音源を選択します。登録コンパートメントから実行してください。 [CPT のイベント別収音](../playground/README.md#連続-pcm-の取得)
+
+```sh
+cpt-voice --settings /absolute/path/to/cpt live-duplex event-id realtime --output answer.wav
+```
+
+`[streams.<profile>]` に `input_track = "microphone"` または `input_track = "loopback"` を指定すると、登録した対応デバイスだけをモノラルで開き、20ミリ秒ずつワーカーに渡します。WASM ドライバーには単独収音を含むビルドが必要です。未指定時は既存のステレオ収音の左チャンネルを使用します。収音が正常終了した場合に限りワーカーへ終了イベントを渡します。許可失効やデバイス障害はセッション失敗になり、途中の応答 WAV は確定しません。出力はレポートと任意の WAV です。
+
+ライブコマンドに `--play` を付けると、応答 PCM を CPT の再生 seam へ送ります。CPT の会議設定で `ffplay` の絶対パスと、イベントの `playback = true` が必要です。再生先はこの実装では macOS の既定の出力です。発話の兆候で新規フレームを保留し、割り込み確定時は旧応答を破棄して再生プロセスを終了します。次の応答で再生を再開します。再生中にデバイスのバックエンドが終了した場合や、CPT が再生許可を取り消した場合は、応答の生成待ちも中断してセッションを失敗として終了します。OS とデバイスに渡った音声の実停止時間は実機での計測対象です。
+
+ライブでは `--play --output response.wav` を併用できます。再生経路に渡した応答 PCM を WAV に保存し、訳文の `source_window` から該当するサンプル範囲を確認できます。収音・生成・再生が正常終了した場合にだけ WAV が確定します。保存されるのは再生へ渡した PCM で、スピーカーから出た音をマイクで録ったものとは区別します。
+
+### 外部モデルの送信先
+
+運用者が信頼するストリームワーカーを外部モデルにつなぐ場合、`[streams.<profile>]` に `destination = "audio.example"` を指定します。同じ完全一致のホスト名を会議設定の該当イベントの `destinations` と、コンパートメントラベルの `allow` の両方に追加します。CPT が時間・状態・送信先を照合してからワーカーを起動し、送信先を `CPT_VOICE_DESTINATION` として渡します。外部接続では、ワーカーの起動待ちから収音終了後の応答待ちまで、送信許可を定期的に再確認します。ライブでは開始時と同じ登録版・収録枠・有効期限が必要です。ワーカーの起動が遅れて枠をまたいだときも、CPT が収音・再生デバイスを開く前に拒否します。許可が取り消された場合や枠が終了した場合はワーカーを停止し、途中の応答 WAV を確定しません。
+
+ライブ収音に加え、下記の対象ファイルを許可したイベントでリプレイできます。送信先照合は CPT からワーカーへ音声を引き渡す条件です。ワーカーのネットワークプロセスは運用者権限で実行されるため、ワーカー側でも指定先に接続先を固定してください。
+
+### OpenAI Realtime Translation アダプター
+
+`cpt-voice-openai-translate` は、CPT の 16 kHz PCM と翻訳 WebSocket の 24 kHz PCM を双方向に変換し、訳音声と字幕を返します。音声はプロバイダーが設定を受理した後に送り、終了時は残りの訳出を受け取ってから閉じます。TLS の接続先は `api.openai.com` です。
+
+```toml
+[streams.openai-translate]
+command = "/absolute/path/to/cpt-voice-openai-translate"
+modes = ["translation"]
+model = "gpt-realtime-translate"
+language = "ja"
+target_language = "en"
+destination = "api.openai.com"
+live = true
+await_ready = true
+```
+
+イベントの `destinations` とラベルの `allow` に `api.openai.com` が必要です。API キーは運用者の環境変数 `OPENAI_API_KEY` から読みます。翻訳元言語はモデルが音声から判定します。PCM の変換は線形補間です。
+
+API 仕様を再現した WebSocket で、設定・音声の送信・終了時の訳音声と字幕の回収を検証できます。 [Realtime Translation API](https://developers.openai.com/api/docs/guides/realtime-translation)
+
+### GPT-Live の全二重対話
+
+同じ OpenAI アダプターは `duplex` モードで GPT-Live のプライマリ WebSocket を使用します。モデルと応答言語はプロファイルで指定します。
+
+```toml
+[streams.openai-live]
+command = "/absolute/path/to/cpt-voice-openai-translate"
+modes = ["duplex"]
+model = "gpt-live-1.1"
+language = "ja"
+destination = "api.openai.com"
+live = true
+await_ready = true
+```
+
+```sh
+cpt-voice --settings /absolute/path/to/cpt live-duplex event-id openai-live --play
+```
+
+`session.started` を確認してから収音し、20ミリ秒単位で音声を送りながら応答を受信します。CPT が終了を要求した後は、プロバイダーが終了を確定するまで応答を回収します。モデルからクライアントへの処理委譲要求はエラーとして扱います。 [GPT-Live プライマリ WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket)
+
+### 内蔵の段階型ストリーミング
+
+`cascade_profile` を指定すると、`replay-cascade` / `live-cascade` で、半二重リプレイと同じ STT・推論・TTS の設定を使います。
+
+```toml
+[streams.local-conversation]
+cascade_profile = "local"
+modes = ["cascade"]
+language = "ja"
+live = true
+```
+
+マイク入力を20ミリ秒ずつ処理し、既定で500ミリ秒の無音で発話を区切ります。`[cascade.<profile>]` の `end_silence_ms`（100〜1500）で調整できます。応答音声の送出は、発話の兆候があれば保留します。確定した STT が空、所定の相づち、または応答テキストの一部なら再開し、別の発話を認識したら旧応答を取り消して次の応答へ進みます。この判定はテキスト照合による簡易方式です。音響エコーキャンセルと、環境別の誤停止率や実再生の停止時間は別途計測します。
+
+段階型のストリーム対話と通訳では、`vad_peak` に代えて `vad_rms` を指定できます。20ミリ秒フレーム全体の RMS を PCM16 の振幅（1〜32768）で評価するため、短いクリックがピークしきい値を超える環境で比較できます。
+
+段階型ストリームのレポートには `response_timings` と `interruption_timings` が含まれます。応答ごとに最後の音声検知フレームの終端（`input_end_sample`）、応答生成完了までの時間（`last_voice_to_response_ms`）、応答開始から最初の PCM までの時間、最初の有信号 PCM をホストが受け取った時刻（`first_signal_at_ms`）を記録します。`last_voice_to_signal_ms` は最後の検知フレームから最初の有信号 PCM までの概算です。割り込みでは候補から判定までと、再生使用時は停止要求をパイプに書くまでの時間を記録します。ヘッドセットやスピーカーで音が出る、または止まる時刻は、機材を含む別の計測値です。
+
+`output_start_sample` から `output_end_sample` の手前までが、保存 WAV に含まれる応答の範囲です。`first_signal_sample` はその範囲における最初の有信号フレームの先頭で、範囲と同じく出力全体を基準とします。途中で取り消した場合は、その時点までに出力したサンプルを記録します。
+
+### 同一音源での外部モデル比較
+
+録音済みのテスト WAV をコンパートメントの `work/` 配下に置き、CPT の会議設定のイベントに時刻、送信先、対象ファイルを登録します。コンパートメントの `allow` にも接続先が必要です。Voice の録音フォルダーから見た相対パスをコマンドに指定します。
+
+```toml
+[[grants]]
+event = "voice-benchmark"
+start_unix = 1796560000
+end_unix = 1796560300
+destinations = ["api.openai.com"]
+replay_files = ["work/voice/japanese.wav"]
+```
+
+```sh
+cpt-voice --settings /absolute/path/to/cpt replay-duplex japanese.wav openai-live   --event voice-benchmark --output duplex.wav
+cpt-voice --settings /absolute/path/to/cpt replay-translation japanese.wav openai-translate   --event voice-benchmark --output translated.wav
+```
+
+CPT は送信開始を監査に記録します。別のコンパートメントに属するファイルや許可リストにないファイルを拒否し、実行中も許可を定期確認します。イベントの時刻は上の例を置き換えてください。
+
+### ローカルの日本語→英語ストリーミング通訳
+
+`translation_profile` を指定すると、`replay-translation` / `live-translation` はローカルの Whisper 翻訳と TTS を使います。Whisper の重みは `[providers.<name>]` で、訳音声のモデルは TTS 設定で選びます。
+
+```toml
+[translation.local]
+stt = "whisper-ja"
+window_ms = 6000
+window_extension_ms = 1500
+vad_peak = 120
+
+[translation.local.tts]
+command = "/absolute/path/to/tts-worker"
+model = "english-voice"
+
+[streams.local-translate]
+translation_profile = "local"
+modes = ["translation"]
+language = "ja"
+target_language = "en"
+live = true
+```
+
+音声窓（基準は1〜8秒、20ミリ秒単位）を翻訳し、次の窓の収音中にも訳音声と字幕を出します。完全に無音と判定した窓は処理を省略します。Whisper のローカル経路では英語出力を使用します。窓をまたぐ話の文脈は引き継がないため、固有名詞や途中で分割された発話は品質評価の対象です。
+
+入力が翻訳窓の境界まで続く場合、`window_extension_ms` を指定すると、240ミリ秒の無音が続くか延長上限に達するまで待ちます。指定範囲は0〜4000ミリ秒の20ミリ秒刻みで、既定値は0です。発話を長く保てる分、最初の訳出が遅くなる場合があります。
+
+短い発話を基準窓の終わりまで待たずに訳出する場合は、`early_commit_silence_ms = 500` を指定できます。発話を検知したあと、指定時間の無音が続いた時点で処理を始めます。設定範囲は300〜2000ミリ秒の20ミリ秒刻みです。省略時は基準窓の途中では確定しません。話し手が文の途中で間を置く場合は、その位置で分かれることがあります。
+
+ローカル通訳の字幕には `source_window` が付きます。入力 PCM と出力 WAV の範囲は、どちらも16 kHz のサンプル番号で終了位置は範囲外です。`processing_ms` は入力窓の確定から訳音声の生成完了まで、`output_queue_ms` は生成完了から送出開始までの待ち時間です。`received_at_ms` はホストが字幕を受信した時刻で、スピーカーから音が出た時刻とは異なります。
+
+ローカルワーカーの `source_window.stages` には最後に音声を検知したフレームの終了サンプル、認識、テキスト翻訳、音声合成の処理時間が入ります。Whisper の直接翻訳では、認識と翻訳を合わせた時間が `recognition_ms` に入り、`text_translation_ms` は空欄です。
+
+翻訳テキストに別のモデルを使う場合は、`[translation.<profile>.translator]` に `command` と `model` を指定します。この経路では STT が認識した原文を翻訳ワーカーに渡し、訳文を TTS で読み上げます。ワーカーの引数は `cpt.voice-text-translate/1 <model> <source-language> <target-language>` です。標準入力で `{"text":"…"}` を読み、標準出力へ `{"schema":"cpt.voice-text-translation/1","text":"…"}` を返します。送信先を指定しないローカル用プロファイルで使用します。
+
+モデルの初期化が重い翻訳ワーカーは、同じ設定に `persistent = true` を指定するとセッション中に再利用できます。引数の版名は `cpt.voice-text-translate-stream/1` になり、ワーカーは初期化後に `{"type":"ready"}` を1行で出力します。その後は同じリクエスト形式と結果形式で1行ずつ入出力し、標準入力の EOF で正常終了します。
+
+Apple Silicon では、`mlx_lm` を利用できる Python で [ローカル MLX 翻訳ワーカー](adapters/translate-mlx.py) を起動できます。ローカルに用意した翻訳モデルの絶対パスを `model` に指定し、`persistent = true` を設定します。段階型で `include_source_text = true` を指定すると、翻訳モデルに渡した認識原文を字幕の `source_text` に記録します。既定では記録しません。2048バイトを超える原文は字幕から省略します。
+
+名前や用語の読みを指定する場合、MLX 翻訳ワーカーのラッパーで `--glossary /absolute/path/glossary.json` を ABI 引数の前に渡せます。用語集は `{"鈴木先生":"Professor Suzuki","田中さん":"Tanaka"}` のように、認識原文の表記を使う JSON オブジェクトです。長く一致する用語を先に置き換え、訳文で指定表記が必要な回数だけ確認できない場合は再試行します。再試行でも一致しないと翻訳セッションは失敗になります。音声認識で別の名前になった場合や、登録していない表記には適用されません。
+
+Apple Silicon でのローカル全二重対話には、英語の Moshiko 4-bit MLX を接続できます。`moshi-mlx` が入った Python で `adapters/moshi-mlx.py` を起動するラッパーを `command` に指定し、`model` にダウンロード済みモデルディレクトリの絶対パス、`modes = ["duplex"]`、`language = "en"`、`await_ready = true` を設定します。 [英語パイロット](../../eval/README.md#オフライン全二重対話の-moshi-パイロット)
+
+日本語の候補は LLM-jp-Moshi と Haru-4B です。LLM-jp-Moshi は MLX 4-bit に変換したチェックポイントを同じ `moshi-mlx.py` に渡します。Haru-4B は `haru-speech-mlx` を入れた Python から `adapters/haru-mlx.py` を起動し、公式チェックポイントのローカルディレクトリを渡します。どちらも `language = "ja"` を指定します。Haru ワーカーは起動時に8-bit量子化し、24 kHz のモデル音声を CPT の16 kHz PCM に変換します。 [日本語パイロット](../../eval/README.md#日本語全二重対話のパイロット)
+
+Haru の対話カードを指定する場合は、ラッパーで `CPT_HARU_CARD` にローカル JSON ファイルの絶対パスを設定します。JSON には `name`、`persona`、`relationship`、`situation` など、Haru のカード項目を指定します。未指定時は、指定言語に対応する公式の雑談カードを使用します。

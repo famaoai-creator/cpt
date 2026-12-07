@@ -298,3 +298,60 @@ impl fmt::Display for CompartmentId {
         f.write_str(&self.0)
     }
 }
+
+// ---- the person's changes to a label (`cpt label show | set`) ----
+
+/// The labels of tree `root`: each compartment's folder, its file's text and what it says.
+pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut out = Vec::new();
+    for (id, dir) in crate::run::compartments(root)? {
+        let file = dir.join(LABEL_FILE);
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let l = Label::parse(&text);
+        let summary = match &l {
+            Ok(l) => serde_json::json!({
+                "allow": l.allow, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
+                "roles": l.role.iter().map(|(n, r)| serde_json::json!({ "name": n, "llms": r.llms, "connections": r.connections, "write": r.write,
+                    "shell": r.shell, "instructions": r.instructions, "devices": r.devices })).collect::<Vec<_>>(),
+                "talk": l.talk.is_some(), "intake": l.intake.keys().collect::<Vec<_>>(), "recipe": l.recipe.keys().collect::<Vec<_>>(),
+                "channel": l.channel.keys().collect::<Vec<_>>(), "keep": l.keep.is_some(),
+            }),
+            Err(_) => serde_json::Value::Null,
+        };
+        out.push(serde_json::json!({ "compartment": id, "folder": dir, "file": file, "text": text,
+            "sha256": crate::audit::sha256_hex(text.as_bytes()), "label": summary, "error": l.err() }));
+    }
+    Ok(out)
+}
+
+/// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
+/// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
+/// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
+pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
+    let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+    let file = dir.join(LABEL_FILE);
+    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before_sha = crate::audit::sha256_hex(before.as_bytes());
+    if was.is_some_and(|w| w != before_sha) {
+        return Err(format!("{} changed since it was read: read it again", file.display()));
+    }
+    let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
+    if l.compartment != cid {
+        return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
+    }
+    if l.personal != Label::parse(&before).map(|b| b.personal).unwrap_or(l.personal) {
+        return Err("whether a compartment is the person's own (personal) is not changed here".into());
+    }
+    if let Some(n) = l.allow.iter().find(|n| !known(n)) {
+        return Err(format!("allow {n:?}: not defined in connections.toml (nor built in)"));
+    }
+    let after_sha = crate::audit::sha256_hex(text.as_bytes());
+    if after_sha == before_sha {
+        return Ok(serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }));
+    }
+    let tmp = dir.join(".label.toml.cpt-tmp");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("{}: {e}", file.display()))?;
+    crate::audit::append(root, &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
+        "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }))?;
+    Ok(serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }))
+}
