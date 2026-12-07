@@ -752,6 +752,33 @@ cpt generate video|music ...                                               # 動
 - **記録：** エンジンを動かすたびに、監査ログに、エンジンの名前、プロンプトのファイルの場所、書いたファイルを残します。プロンプトの本文は残しません。
 - **セッションからは** MCP の `generate`（`kind`、`path`、`out`、`engine`、`try`）で頼みます。役割の `write` の外には書けません。`read`・`listen`・`speak` も、`--engine` と `--try` を同じように受け付けます。
 
+### Apple Siliconで画像を生成する
+
+付属の [MFLUXアダプター](adapters/generation/macos/mflux.py) は、事前に用意した
+MFLUXとFLUX.1-schnellのローカル重みで512×512のPNGを作ります。
+ランタイムとモデルを配置して、`connections.toml` に実際の絶対パスを指定します。
+
+```toml
+[mflux-local]
+kind = "engine"
+verb = "image"
+exts = ["txt", "md"]
+platforms = ["darwin"]
+network = false
+command = ["/absolute/python3", "/absolute/cpt/adapters/generation/macos/mflux.py", "/absolute/mflux/bin/mflux-generate", "/absolute/flux-schnell-model", "{in}", "{out}"]
+
+[mflux-local.options]
+worker = "/absolute/cpt/adapters/generation/macos/mflux.py"
+runtime = "/absolute/mflux"
+weights = "/absolute/flux-schnell-model"
+```
+
+`options` の絶対パスはCPTのエンジン隔離内で読み取り可能になります。
+Python仮想環境や重みがシンボリックリンクを持つ場合は、必要な実行環境・
+モデルファイルの実体も個別に指定します。対象コンパートメントの
+`allow` に `mflux-local` を追加し、
+`cpt generate image prompt.txt -o image.png --engine mflux-local` で実行します。
+
 ### 生成拡張の登録（`cpt ext generation`）
 
 ComfyUI、モデル提供の生成ツール、HTTP API のアダプタは、共通の

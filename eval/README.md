@@ -277,3 +277,9 @@ python3 eval/voice-moshi-pilot.py --language ja \
   --python /absolute/path/to/moshi/bin/python --model /absolute/path/to/llm-jp-moshi-v1-mlx-q4 \
   --duration-seconds 16 --profile-frames --out target/voice-moshi-ja-16s.json
 ```
+
+### macOSのローカルメディアアダプター
+
+- `python3 eval/macos-voice-pilot.py target/debug` はシステム音声でのWAV出力、未登録音声の拒否、日英翻訳と英語音声出力を確認します。macOS 26以降のSDK、KyokoとSamantha、インストール済みの日英翻訳資産が必要です。`--apple-stt speech` / `--apple-stt dictation` または `--whisper-weights /path/to/model.bin` で、合成した日本語音声から実際の認識も行います。省略すると固定の認識結果を渡します。`--apple-reason` は利用可能なApple Intelligenceモデルを追加で有効にし、日時・否定・訂正の日本語応答も確認します。`--avspeech` を指定すると、同じ音声出力の検証をSwift版のTTSワーカーで行います。
+- `python3 eval/macos-document-ocr-pilot.py target/debug/cpt` は生成した表のPNGをCPT経由でOCRし、Markdownの行列とラベルによる拒否を確認します。macOS 26以降のSDKとPythonのPillowを使います。
+- `python3 eval/macos-mflux-pilot.py target/debug/cpt /path/to/mflux-generate /path/to/model` はCPTのネットワークを閉じたエンジンで512×512のPNG生成とラベルによる拒否を確認します。実行環境や重みのリンクに追加の読み取り許可が必要な場合は `--read-path` を指定できます。

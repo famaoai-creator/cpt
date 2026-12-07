@@ -335,3 +335,100 @@ Apple Silicon でのローカル全二重対話には、英語の Moshiko 4-bit 
 日本語の候補は LLM-jp-Moshi と Haru-4B です。LLM-jp-Moshi は MLX 4-bit に変換したチェックポイントを同じ `moshi-mlx.py` に渡します。Haru-4B は `haru-speech-mlx` を入れた Python から `adapters/haru-mlx.py` を起動し、公式チェックポイントのローカルディレクトリを渡します。どちらも `language = "ja"` を指定します。Haru ワーカーは起動時に8-bit量子化し、24 kHz のモデル音声を CPT の16 kHz PCM に変換します。 [日本語パイロット](../../eval/README.md#日本語全二重対話のパイロット)
 
 Haru の対話カードを指定する場合は、ラッパーで `CPT_HARU_CARD` にローカル JSON ファイルの絶対パスを設定します。JSON には `name`、`persona`、`relationship`、`situation` など、Haru のカード項目を指定します。未指定時は、指定言語に対応する公式の雑談カードを使用します。
+
+## macOS標準音声を会話と通訳に使う
+
+付属の [macOS TTSワーカー](adapters/macos/tts.py) は入力を `say` で合成し、
+`afconvert` で16 kHzモノラルPCM16 WAVに変換します。Python 3と、
+`say -v '?'` で列挙されるインストール済み音声を使用します。
+
+```toml
+[cascade.local.tts]
+command = "/absolute/path/to/cpt/projects/voice/adapters/macos/tts.py"
+model = "Kyoko"
+```
+
+通訳では同じ `command` を `[translation.<profile>.tts]` に指定し、
+訳出先の言語に合う音声を `model` に設定します。たとえば英語には
+インストール済みの `Samantha` を指定できます。
+
+### AVSpeechSynthesizerで合成する
+
+[Swift版のTTSワーカー](adapters/macos/tts-avspeech.swift) も同じVoice契約で使えます。
+AVSpeechSynthesizerが返す音声を保存し、合成完了の通知を受けてから
+`afconvert` で16 kHzモノラルPCM16 WAVに変換します。
+
+```sh
+swiftc -swift-version 5 projects/voice/adapters/macos/tts-avspeech.swift -o target/cpt-macos-avspeech
+```
+
+```toml
+[cascade.local.tts]
+command = "/absolute/path/to/cpt-macos-avspeech"
+model = "system"
+```
+
+`system` は指定言語のシステム音声です。特定の音声を使う場合は
+AVSpeechSynthesisVoiceの識別子を `model` に指定します。
+
+### macOS標準のテキスト翻訳
+
+macOS 26以降では、事前にインストールした言語資産を使う
+[Translationワーカー](adapters/macos/translate.swift) を選べます。
+
+```sh
+swiftc -parse-as-library projects/voice/adapters/macos/translate.swift -o target/cpt-macos-translate
+```
+
+```toml
+[translation.local.translator]
+command = "/absolute/path/to/cpt-macos-translate"
+model = "system"
+```
+
+同じ通訳プロファイルにSTTとTTSを設定します。言語ペアは
+`[streams.<profile>]` の `language` と `target_language` で指定します。
+ワーカー起動時に翻訳資産のインストール状態を確認します。
+
+### macOS標準の文字起こし
+
+macOS 26以降の [Speechワーカー](adapters/macos/transcribe.swift) は、
+インストール済みの言語資産を使い、WAVから時刻付きの文字起こしを返します。
+`model` には `speech`（SpeechTranscriber）または `dictation`
+（DictationTranscriber）を指定できます。
+
+```sh
+swiftc -parse-as-library projects/voice/adapters/macos/transcribe.swift -o target/cpt-macos-transcribe
+target/cpt-macos-transcribe --prepare speech ja
+```
+
+`--prepare` はOS管理の言語資産を必要に応じて取得します。
+文字起こしでは選択したモデルと言語の資産を起動時に照合します。
+
+```toml
+[providers.apple-ja]
+adapter = "command"
+command = "/absolute/path/to/cpt-macos-transcribe"
+model = "speech"
+language = "ja"
+```
+
+会議録音や、文字起こしとテキスト翻訳を別に設定する通訳プロファイルで
+`apple-ja` を使用できます。
+
+### Apple Intelligenceの端末内モデルで応答する
+
+macOS 26以降でApple Intelligenceのシステムモデルが利用可能な場合は、
+[Foundation Modelsワーカー](adapters/macos/reason.swift) を半二重対話の推論に使えます。
+設定した言語の利用可否を照合し、一回の呼び出しで短い応答を返します。
+
+```sh
+swiftc -parse-as-library projects/voice/adapters/macos/reason.swift -o target/cpt-macos-reason
+```
+
+```toml
+[cascade.local.reasoning]
+command = "/absolute/path/to/cpt-macos-reason"
+model = "system"
+history_turns = 4
+```
