@@ -677,7 +677,9 @@ mod tests {
         db.execute_batch(DDL).unwrap();
         db.execute_batch(WORK_REGISTRY).unwrap();
         db.execute_batch(WORK_APPROVALS).unwrap();
-        db.execute("INSERT INTO projects VALUES('p','t','o','tenant','/tree'),('other','t','o','tenant','/tree')", []).unwrap();
+        // An absolute path on this OS (on Windows, /tree has no drive and is not one).
+        let root = if cfg!(windows) { r"C:\tree" } else { "/tree" };
+        db.execute(&format!("INSERT INTO projects VALUES('p','t','o','tenant','{root}'),('other','t','o','tenant','{root}')"), []).unwrap();
         db.execute(
             "INSERT INTO charters VALUES('pilot','p','writer','local',100,2,'operator',NULL),
             ('wrong','other','writer','local',100,2,'operator',NULL)",
@@ -722,7 +724,7 @@ mod tests {
             schema: "cpt.gate/1".into(),
             point: Point::Launch,
             compartment: "tenant".into(),
-            managed_root: PathBuf::from("/tree"),
+            managed_root: PathBuf::from(root),
             reference: Some(reference),
             run: Some("run-1".into()),
             role: Some("writer".into()),

@@ -783,6 +783,13 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             for p in &c.private {
                 v.extend(["--tmpfs".into(), s(p)]);
             }
+            // The emptied places are closed for writing too (a tmpfs takes writes, which
+            // would vanish but tell the program it may write there). Last, once every
+            // mount point in them is made; bwrap's remount leaves the mounts in them as
+            // they are.
+            for p in c.hide.iter().chain(&c.private) {
+                v.extend(["--remount-ro".into(), s(p)]);
+            }
             v.push("--".into());
             v.extend(inner.iter().cloned());
             Some(v)
@@ -1005,6 +1012,9 @@ mod tests {
         let at = |w: &str| linux.iter().position(|a| a == w).unwrap();
         assert!(linux.contains(&"--unshare-net".to_owned()));
         assert!(at("/w") < at("/w/b") && at("/w/b") < at("/w/b/work") && at("/w/b/work") < at("/cfg"));
+        let ro: Vec<&str> = linux.windows(2).filter(|w| w[0] == "--remount-ro").map(|w| w[1].as_str()).collect();
+        assert_eq!(ro, ["/w", "/cfg"], "the emptied places are read-only");
+        assert!(linux.iter().rposition(|a| a == "--bind").unwrap() < at("--remount-ro"), "after every mount in them");
         assert!(confine_argv(Os::Linux, &c, &inner, None).is_none(), "no bwrap, no box");
         assert!(confine_argv(Os::Win32, &c, &inner, None).is_none());
     }
