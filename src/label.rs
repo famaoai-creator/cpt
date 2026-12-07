@@ -331,19 +331,28 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
-/// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
-/// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
-/// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
 /// Whether `text` gives compartment `id` no more than its label gives now: what a rule may
 /// change (`decision = "label"`). `None`: it only narrows (or changes nothing); `Some(what)`:
-/// the first thing it widens, which is the person's alone.
+/// the first thing it widens, which is the person's alone. A label that does not parse now
+/// gives nothing to compare with: repairing it is the person's.
 pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<String>, String> {
     let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let old = Label::parse(&before).map_err(|e| format!("{}: {e}", file.display()))?;
-    let new = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(wider(&old, &new))
+    let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
+    Ok(match Label::parse(&before) {
+        Ok(old) => wider(&old, &new),
+        Err(_) => Some("a label that does not parse now (its repair)".into()),
+    })
+}
+
+/// What `new` gives that `old` does not, as `narrows` says it (for a proposal's reader too).
+pub fn widens(old: &str, new: &str) -> Option<String> {
+    match (Label::parse(old), Label::parse(new)) {
+        (Ok(o), Ok(n)) => wider(&o, &n),
+        (Err(_), _) => Some("a label that does not parse now (its repair)".into()),
+        (_, Err(e)) => Some(format!("a label that does not parse: {e}")),
+    }
 }
 
 fn subset(new: &[String], old: &[String]) -> bool {
@@ -421,9 +430,15 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     if new.keep != old.keep {
         return say("keep");
     }
+    if !kept(&new.process, &old.process) {
+        return say("process");
+    }
     None
 }
 
+/// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
+/// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
+/// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
 pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
     let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
     let file = dir.join(LABEL_FILE);
@@ -470,5 +485,14 @@ mod narrowing {
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(), Some("role.writer"));
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
+    }
+
+    #[test]
+    fn a_rule_does_not_add_a_process_or_repair_a_broken_label() {
+        let old = Label::parse("compartment = \"b\"\nallow = [\"claude\"]\n").unwrap();
+        let with_process = Label::parse(&format!("compartment = \"b\"\nallow = [\"claude\"]\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{}\"\n", "a".repeat(64))).unwrap();
+        assert_eq!(wider(&old, &with_process).as_deref(), Some("process"));
+        assert_eq!(wider(&with_process, &old), None, "a process taken away only narrows");
+        assert!(widens("compartment = [", "compartment = \"b\"\nallow = []\n").is_some(), "repairing a broken label is the person's");
     }
 }

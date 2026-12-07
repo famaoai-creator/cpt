@@ -119,5 +119,5 @@ cpt-kyberion-migrate tenants apply   /path/to/kyberion /path/to/cpt/tree /absolu
 `knowledge/personal/tenants/*.json` の有効なテナント（`default` を除く）を、同じ名前のコンパートメントとして `cpt new` で作ります。計画は preview の SHA-256 で固定し、既にあるコンパートメントは触りません。
 
 - **作る：** `cpt new` と同じく、端末の人か、方針の `new` の live な規則があるプログラムだけが作れます。
-- **出してよい先（allow）：** テナントの `provider_attestations` で学習利用なし（`training_use = "none"`）と証明された LLM（いまは `claude`）を、`cpt new` が作ったばかりのラベルに書きます。ラベルの `allow` を広げるのは方針を書くことなので、**端末の人が実行したときだけ**書き、あわせて `writer` 役割（シェルなし・接続なし・`work/` だけ書く）を足します。プログラムから実行したときは、証明から出した `allow` をコメントとして残し、`allow = []` のままにします。
-- 証明の根拠（`basis`）と表示名は、ラベルのコメントに残ります。
+- **出してよい先（allow）：** テナントの `provider_attestations` で学習利用なし（`training_use = "none"`）と証明された LLM（いまは `claude`）と、`writer` 役割（シェルなし・接続なし・`work/` だけ書く）を足したラベルを、`cpt label propose` で案として出します。ラベルの `allow` を広げるのは人の判断なので、移行 CLI はラベルを書きません。人が `cpt queue` で `apply` と一語答えると適用されます。`cpt new` が作ったままでないラベル（すでに編集されたもの）には案を出しません。
+- 証明の根拠（`basis`）と表示名は、案のラベルのコメントと理由に残ります。改行などの制御文字は空白に置き換え、コメントから設定の行が生まれないようにします。

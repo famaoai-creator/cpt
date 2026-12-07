@@ -17,7 +17,7 @@ for line in sys.stdin:
         continue
     q = re.search(r"<question>\n(.*?)\n</question>", msg, re.S)
     if q:
-        answer = "ESCALATE: that is the person's decision" if "approve" in q.group(1) else "ANSWER: the minutes are in inbox/minutes.md"
+        answer = "ESCALATE: that is the person's decision" if "approve" in q.group(1) else "Probably next Tuesday" if "guess" in q.group(1) else "ANSWER: the minutes are in inbox/minutes.md"
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
         continue
     m = re.search(r"Read the file (.+?)\. Its contents", msg)
@@ -217,6 +217,30 @@ fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_th
     assert_eq!(t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").count(), 2);
     // The person still answers it at the terminal.
     assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
+}
+
+#[test]
+fn a_keys_reply_that_does_not_start_with_answer_stays_the_persons() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    let q = put_question(&t, "Can you guess when the release is?");
+    let (ok, _, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok, "{err}");
+    assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
+    let words: Vec<String> = t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(words, ["escalate"]);
+}
+
+#[test]
+fn an_answer_rule_that_fails_does_not_stop_the_rest_of_the_tick() {
+    let t = T::new();
+    // A key that writes may not answer: the rule fails, the tick goes on and says so.
+    t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nkeys = [\"writer\"]\nmode = \"live\"\n");
+    let q = put_question(&t, "Where are the minutes?");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("must only read") && out.contains("\"acts\"") && out.contains("\"matters\""), "{out}");
+    assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
 }
 
 #[test]

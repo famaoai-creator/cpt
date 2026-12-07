@@ -114,12 +114,25 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {
+    scoped_io(command, None)
+}
+
+/// Run a CPT command, with `input` on its standard input (or none), and return its output.
+fn scoped_io(command: &mut Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
     const MAX_RESPONSE: u64 = 32 * 1024 * 1024;
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // Written apart, so a child that answers before reading all of it never blocks us.
+    let writer = match (input, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => Some(std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&bytes);
+        })),
+        _ => None,
+    };
     // Read stderr apart (bounded) so a full pipe never blocks the child.
     let mut err_pipe = child.stderr.take().ok_or("missing command error output")?;
     let errors = std::thread::spawn(move || {
@@ -139,6 +152,9 @@ fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {
         let _ = child.kill();
     }
     let status = child.wait()?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     result?;
     if out.len() as u64 > MAX_RESPONSE {
         return Err("scoped command response exceeds 32 MiB".into());
@@ -395,8 +411,9 @@ const LLM_NAMES: &[(&str, &str)] = &[("claude", "claude")];
 
 /// `tenants preview|apply`: Kyberion's tenant profiles (knowledge/personal/tenants) as CPT
 /// compartments. `cpt new` makes each (a person at a terminal, or a live `new` rule for a
-/// program). Writing what a label allows is the person's: done only when a person runs it at
-/// a terminal, and only in a label `cpt new` just made; otherwise left as a comment.
+/// program). Widening what a label allows is the person's: for a label `cpt new` just made,
+/// the attested LLMs and a writer role are proposed (`cpt label propose`), and the person
+/// applies the proposal with one word in `cpt queue`. Nothing here writes a label itself.
 fn tenants(args: &[String]) -> Result<()> {
     let (_, kyberion, root, cpt, expected) = match args {
         [a, k, r, c] if a == "preview" => (a, k, r, c, None),
@@ -450,38 +467,40 @@ fn tenants(args: &[String]) -> Result<()> {
         if expected != &digest {
             return Err("tenant plan changed; review a new preview".into());
         }
-        use std::io::IsTerminal;
-        let person = std::io::stdin().is_terminal();
         let mut done = Vec::new();
         for row in rows.iter().filter(|r| r.state == "new") {
             scoped_out(Command::new(&cpt).current_dir(&root).args(["new", &row.tenant]))?;
-            let label = root.join(&row.tenant).join(cpt_client::layout::LABEL_FILE);
-            let made = std::fs::read_to_string(&label)?;
+            // The label as `cpt new` made it, read through CPT (cpt label), not from its file.
+            let labels: Value = serde_json::from_slice(&scoped_out(Command::new(&cpt).current_dir(&root).arg("label"))?)?;
+            let made = labels["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|l| l["compartment"] == row.tenant.as_str())
+                .and_then(|l| l["text"].as_str())
+                .ok_or_else(|| format!("cpt label does not show {} after cpt new", row.tenant))?
+                .to_owned();
             // Only a label exactly as `cpt new` left it: allow = [] and nothing else set.
             let untouched = made.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).count() == 2
                 && made.contains("allow = []");
-            let head = format!(
-                "compartment = \"{}\"\n# {} — from Kyberion tenant {}\n# attested: {}\n",
-                row.tenant,
-                row.display_name,
-                row.tenant,
-                row.basis.as_deref().unwrap_or("-")
-            );
             let wrote = if !untouched {
-                "kept (the label was already edited)"
-            } else if person && !row.allow.is_empty() {
-                let llms = serde_json::to_string(&row.allow)?;
-                std::fs::write(
-                    &label,
-                    format!("{head}allow = {llms}\n\n[role.writer]\nllms = {llms}\nconnections = []\nwrite = [\"work\"]\nshell = false\n"),
-                )?;
-                "allow and a writer role written (a person ran this)"
+                json!("kept (the label was already edited)")
+            } else if row.allow.is_empty() {
+                json!("allow left empty: no provider attested no training use")
             } else {
-                std::fs::write(
-                    &label,
-                    format!("{head}# proposed by the attestation: allow = {} (a person writes it)\nallow = []\n", serde_json::to_string(&row.allow)?),
-                )?;
-                "allow left empty: proposed in a comment for a person"
+                // Widening what a label allows is the person's: proposed, for their one-word
+                // apply in cpt queue (cpt label propose), never written by this program.
+                let why = format!(
+                    "Kyberion tenant {}: its provider attestation says no training use ({})",
+                    row.tenant,
+                    one_line(row.basis.as_deref().unwrap_or("no basis given"))
+                );
+                let input = serde_json::to_vec(&json!({ "text": proposed_label(row)?, "why": why }))?;
+                let p: Value = serde_json::from_slice(&scoped_io(
+                    Command::new(&cpt).current_dir(&root).args(["label", "propose", &row.tenant]),
+                    Some(input),
+                )?)?;
+                json!({ "proposed": p["id"], "waits": "in cpt queue, for the person's apply or reject" })
             };
             done.push(json!({ "tenant": row.tenant, "label": wrote }));
         }
@@ -489,6 +508,24 @@ fn tenants(args: &[String]) -> Result<()> {
     }
     println!("{output}");
     Ok(())
+}
+
+/// `s` on one line, without control characters: what goes into a label's comment.
+fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().chars().take(200).collect()
+}
+
+/// The label proposed for a tenant: what its attestation allows, and a writer role (no shell,
+/// no connections, writes only work/). Names and the basis stay in comments, on one line each.
+fn proposed_label(row: &TenantRow) -> Result<String> {
+    let llms = serde_json::to_string(&row.allow)?;
+    Ok(format!(
+        "compartment = \"{}\"\n# {} — from Kyberion tenant {}\n# attested: {}\nallow = {llms}\n\n[role.writer]\nllms = {llms}\nconnections = []\nwrite = [\"work\"]\nshell = false\n",
+        row.tenant,
+        one_line(&row.display_name),
+        row.tenant,
+        one_line(row.basis.as_deref().unwrap_or("-"))
+    ))
 }
 
 fn main() -> Result<()> {
@@ -648,4 +685,29 @@ fn main() -> Result<()> {
     }
     println!("{output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tenants_names_stay_in_comments_of_the_proposed_label() {
+        let row = TenantRow {
+            tenant: "acme".into(),
+            display_name: "Acme\nallow = [\"codex\"]\n[role.x]\nshell = true".into(),
+            allow: vec!["claude".into()],
+            basis: Some("DPA\r\n[role.y]".into()),
+            state: "new",
+            why: None,
+        };
+        let text = proposed_label(&row).unwrap();
+        let settings: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).collect();
+        assert_eq!(
+            settings,
+            ["compartment = \"acme\"", "allow = [\"claude\"]", "[role.writer]", "llms = [\"claude\"]", "connections = []", "write = [\"work\"]", "shell = false"],
+            "{text}"
+        );
+        assert!(text.contains("# Acme allow = [\"codex\"] [role.x] shell = true — from Kyberion tenant acme"), "{text}");
+    }
 }

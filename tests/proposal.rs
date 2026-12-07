@@ -58,3 +58,23 @@ fn a_proposal_written_against_an_older_label_or_policy_is_not_applied() {
     proposal::decide(&root, &state, &config, &r.id, "reject", "person:me", &|_| true).unwrap();
     assert!(!fs::read_to_string(config.join("autonomy.toml")).unwrap().contains("\"accept\""));
 }
+
+#[test]
+fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
+    let (_t, root, state, config) = tree();
+    let both = "compartment = \"company-b\"\nallow = [\"claude\"]\n[role.reader]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n";
+    fs::write(root.join("company-b/.label.toml"), both).unwrap();
+    // The writer's `connections = []` goes (every connection); the reader still has the same line.
+    let p = proposal::propose_label(&root, &state, "company-b", &both.replace("connections = []\nwrite = [\"work\"]", "write = [\"work\"]"), "needs Gmail", "program", 1).unwrap();
+    let qs = cpt::queue::sync(&root, &state, 2).unwrap();
+    let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
+    assert!(q.title.contains("- [role.writer] connections = []"), "{}", q.title);
+    assert!(q.title.contains("WIDENS role.writer"), "{}", q.title);
+    // A change larger than the person is shown is not proposed; a policy longer either.
+    let many: String = (0..41).map(|i| format!("[role.r{i}]\nshell = false\n")).collect();
+    assert!(proposal::propose_label(&root, &state, "company-b", &format!("{both}{many}"), "many roles", "program", 3).is_err());
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let rules = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n".repeat(11);
+    assert!(proposal::propose_policy(&config, &state, &b, &rules, "many rules", "program", 3).is_err());
+}

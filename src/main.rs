@@ -3450,8 +3450,7 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
     if !policy.rules.iter().any(|r| r.covers("answer")) {
         return Ok(Vec::new());
     }
-    let tried_path = state.join("autonomy").join("answers-tried.json");
-    let mut tried: std::collections::BTreeSet<String> = std::fs::read(&tried_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let tried = answers_tried(&state)?;
     let mut done = Vec::new();
     let open: Vec<cpt::queue::Question> = cpt::queue::all(&state)?
         .into_iter()
@@ -3467,8 +3466,10 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
             Considered::Rule(r) => r,
         };
         // Tried once, whatever comes of it: an answer asked for until one comes is chance.
-        tried.insert(q.id.clone());
-        cpt::channel::write_json(&tried_path, &json!(tried))?;
+        // Claimed under a lock: `cpt ask`'s answerer and a tick never both take it.
+        if !claim_answer(&state, &q.id)? {
+            continue;
+        }
         if ready.mode != Mode::Live {
             let out = cpt::autonomy::record(root, &state, &policy, &a, &ready, now)?;
             done.push(json!({ "question": q.id, "decision": "answer", "shadow": format!("{out:?}") }));
@@ -3492,8 +3493,9 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
                 None => false,
             };
             let text = h.answer.trim();
-            let escalated = text.split_whitespace().next().is_some_and(|w| w.trim_matches(|c: char| !c.is_alphabetic()).eq_ignore_ascii_case("escalate"));
-            let word = match (&h.error, foreign, escalated || text.is_empty()) {
+            // Only a reply that starts with ANSWER is an answer; anything else stays the person's.
+            let first = text.split_whitespace().next().map(|w| w.trim_matches(|c: char| !c.is_alphabetic()).to_ascii_uppercase());
+            let word = match (&h.error, foreign, first.as_deref() != Some("ANSWER")) {
                 (Some(_), _, _) => "none",
                 (None, true, _) => "foreign",
                 (None, false, true) => "escalate",
@@ -3505,7 +3507,7 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
                          "rule": ready.rule, "role": role, "word": word, "run": h.run, "error": h.error, "by": format!("policy:{}", ready.rule) }),
             )?;
             if word == "answer" {
-                let body = text.strip_prefix("ANSWER").or_else(|| text.strip_prefix("Answer")).unwrap_or(text).trim_start_matches([':', ' ', '\n']).to_owned();
+                let body = text.trim_start_matches(|c: char| !c.is_alphabetic()).get("ANSWER".len()..).unwrap_or_default().trim_start_matches([':', ' ', '\n', '*']).to_owned();
                 answered = Some((role.clone(), body));
                 break;
             }
@@ -3523,6 +3525,30 @@ fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec
         }
     }
     Ok(done)
+}
+
+fn answers_tried_file(state: &Path) -> PathBuf {
+    state.join("autonomy").join("answers-tried.json")
+}
+
+/// The questions an answer rule has tried.
+fn answers_tried(state: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(std::fs::read(answers_tried_file(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+}
+
+/// Take question `id` for an answer rule: false when another process took it first.
+fn claim_answer(state: &Path, id: &str) -> Result<bool, String> {
+    let file = answers_tried_file(state);
+    let dir = file.parent().expect("in a folder");
+    cpt::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".answers-tried.lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| format!("cannot lock the answers tried: {e}"))?;
+    let mut tried = answers_tried(state)?;
+    if !tried.insert(id.to_owned()) {
+        return Ok(false);
+    }
+    cpt::channel::write_json(&file, &json!(tried))?;
+    Ok(true)
 }
 
 /// The task of a key that answers a session's question.
@@ -4429,9 +4455,11 @@ fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
     cpt::judgment::refresh(root, &state)?;
     let acts = acts_tick(root, &config, &state)?;
     let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix())?;
-    // Sessions' questions an answer rule takes (after the flows: answers read from channels first).
-    for a in answer_by_rules(root, None)? {
-        done.push(a);
+    // Sessions' questions an answer rule takes (after the flows: answers read from channels
+    // first). A failure here is reported and does not stop the rest of the tick.
+    match answer_by_rules(root, None) {
+        Ok(answered) => done.extend(answered),
+        Err(e) => done.push(json!({ "decision": "answer", "error": e })),
     }
     Ok(json!({ "done": done, "flows": flows, "acts": acts, "matters": matters }))
 }

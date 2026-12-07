@@ -95,18 +95,43 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, String> {
     Ok(dir.join(LABEL_FILE))
 }
 
-/// The lines a change takes away (`-`) and adds (`+`), at most 40 of them: what the person reads.
-pub fn changes(before: &str, after: &str) -> Vec<String> {
-    let old: Vec<&str> = before.lines().collect();
-    let new: Vec<&str> = after.lines().collect();
-    let mut out: Vec<String> = old.iter().filter(|l| !new.contains(l)).map(|l| format!("- {l}")).collect();
-    out.extend(new.iter().filter(|l| !old.contains(l)).map(|l| format!("+ {l}")));
-    if out.len() > 40 {
-        let more = out.len() - 40;
-        out.truncate(40);
-        out.push(format!("… and {more} more lines"));
+/// The most lines a proposal may show the person: a larger change is split into proposals,
+/// so that nothing is applied that the person did not see.
+pub const MAX_SHOWN: usize = 40;
+
+/// Each setting of a TOML text with the table it is in (`[role.writer] shell = false`), so
+/// that a line moved or taken from one table is seen even when another table has the same.
+fn settings(text: &str) -> Vec<String> {
+    let mut table = String::new();
+    let mut out = Vec::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if l.starts_with('[') {
+            table = l.to_owned();
+            out.push(l.to_owned());
+        } else if table.is_empty() {
+            out.push(l.to_owned());
+        } else {
+            out.push(format!("{table} {l}"));
+        }
     }
     out
+}
+
+/// The settings a change takes away (`-`) and adds (`+`), each with its table: what the
+/// person reads. Comments are not shown.
+pub fn changes(before: &str, after: &str) -> Vec<String> {
+    let old = settings(before);
+    let new = settings(after);
+    let mut out: Vec<String> = old.iter().filter(|l| !new.contains(l)).map(|l| format!("- {l}")).collect();
+    out.extend(new.iter().filter(|l| !old.contains(l)).map(|l| format!("+ {l}")));
+    out
+}
+
+fn shown_in_full(lines: usize) -> Result<(), String> {
+    if lines > MAX_SHOWN {
+        return Err(format!("the change is {lines} lines, more than the {MAX_SHOWN} the person is shown: propose it in smaller parts"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +162,7 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
     if text == before {
         return Err("the proposed label is the label as it is: nothing to propose".into());
     }
+    shown_in_full(changes(&before, text).len())?;
     add(state, What::Label, id, text, sha(&before), why, by, now)
 }
 
@@ -180,6 +206,7 @@ pub fn propose_policy(config: &Path, state: &Path, shown_under: &CompartmentId, 
     if rules.trim().is_empty() {
         return Err("no rules to propose".into());
     }
+    shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
     add(state, What::Policy, shown_under.as_str(), rules, sha(&before), why, by, now)
 }
@@ -194,12 +221,26 @@ pub fn waiting(state: &Path) -> Result<Vec<Proposal>, String> {
 
 /// What the person reads in the queue: what changes, who asks, why.
 pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
-    let lines = match p.what {
-        What::Label => label_file(root, &p.compartment).ok().and_then(|f| fs::read_to_string(f).ok()).map(|b| changes(&b, &p.text)).unwrap_or_default(),
-        What::Policy => p.text.lines().map(|l| format!("+ {l}")).take(40).collect(),
+    let before = match p.what {
+        What::Label => label_file(root, &p.compartment).ok().and_then(|f| fs::read_to_string(f).ok()),
+        What::Policy => None,
     };
+    let mut lines = match (p.what, &before) {
+        (What::Label, Some(b)) => changes(b, &p.text),
+        (What::Label, None) => vec!["(the label cannot be read now: the proposal cannot be applied)".into()],
+        (What::Policy, _) => p.text.trim().lines().map(|l| format!("+ {l}")).collect(),
+    };
+    if lines.len() > MAX_SHOWN {
+        // Refused when proposed; a label changed since cannot be applied anyway.
+        let more = lines.len() - MAX_SHOWN;
+        lines.truncate(MAX_SHOWN);
+        lines.push(format!("… and {more} more lines (the label changed since: reject it)"));
+    }
     let head = match p.what {
-        What::Label => format!("change {}'s label", p.compartment),
+        What::Label => match before.as_deref().and_then(|b| crate::label::widens(b, &p.text)) {
+            Some(what) => format!("change {}'s label — it WIDENS {what}", p.compartment),
+            None => format!("change {}'s label (narrows it)", p.compartment),
+        },
         What::Policy => format!("add to your policy ({})", config.join(crate::autonomy::POLICY_FILE).display()),
     };
     format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
