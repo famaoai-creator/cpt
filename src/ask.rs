@@ -178,9 +178,12 @@ fn cpt_said(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> 
 }
 
 /// Start the agent through `cpt run`.
-fn start(r: &Request, agent_args: &[&str]) -> Result<Child, String> {
+fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, String> {
     let mut cmd = Command::new(r.cpt_exe);
     cmd.arg("run").arg("--client-cpt-ask");
+    if let Some(gate) = gate {
+        cmd.arg("--require-gate-sha256").arg(gate);
+    }
     if let [task] = r.tasks {
         if r.resume.is_none() && r.carries.is_empty() && r.peer_of.is_none() && r.delegated_by.is_none() {
             cmd.arg("--ask-task-sha256").arg(crate::audit::sha256_hex(task.as_bytes()));
@@ -395,12 +398,16 @@ pub struct Session {
 impl Session {
     /// Start the agent (through `cpt run`) and open its conversation. `r.tasks` is not used.
     pub fn open(r: &Request) -> Result<Self, String> {
+        Self::open_with_gate(r, None)
+    }
+
+    fn open_with_gate(r: &Request, gate: Option<&str>) -> Result<Self, String> {
         let root = crate::locate::find_root(r.cwd).ok_or("not inside a managed tree")?;
         let described = r.adapter.describe();
         let llm = r.llm.unwrap_or(&described.name).to_owned();
         let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
         let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
-        let mut child = start(r, &agent_args)?;
+        let mut child = start(r, &agent_args, gate)?;
         let rx = lines_of(&mut child)?;
         let said = cpt_said(&mut child);
         let wire = match protocol {
@@ -626,7 +633,12 @@ impl Session {
 
 /// Run the tasks, one turn each, in one launch.
 pub fn ask(r: &Request) -> Result<Asked, String> {
-    let mut s = Session::open(r)?;
+    ask_with_gate(r, None)
+}
+
+/// Run an ask that requires the configured launch and tool gate to match the command digest.
+pub fn ask_with_gate(r: &Request, gate: Option<&str>) -> Result<Asked, String> {
+    let mut s = Session::open_with_gate(r, gate)?;
     for task in r.tasks {
         if s.turn(task).error.is_some() {
             break;

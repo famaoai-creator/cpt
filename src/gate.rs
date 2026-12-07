@@ -98,6 +98,18 @@ impl Gate {
         self.points.iter().any(|p| p == point)
     }
 
+    /// Check that both launch and tool authorization use the required command.
+    pub fn require_command(gate: Option<&Self>, expected: &str) -> Result<(), String> {
+        let selected = gate
+            .filter(|g| !g.command.is_empty() && g.at("launch") && g.at("tool"))
+            .ok_or("the required launch and tool gate is not configured")?;
+        let command = serde_json::to_vec(&selected.command).map_err(|e| e.to_string())?;
+        if crate::audit::sha256_hex(&command) != expected {
+            return Err("the configured gate command does not match the required SHA-256".into());
+        }
+        Ok(())
+    }
+
     /// Ask the gate. `Ok(None)`: it allows; `Ok(Some(reason))`: it refuses (for any
     /// failure too).
     pub fn ask(&self, request: &Value) -> Option<String> {

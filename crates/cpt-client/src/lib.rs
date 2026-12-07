@@ -25,7 +25,7 @@
 //! ```
 
 use serde_json::{json, Value};
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -52,6 +52,12 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 /// The variables a cpt call keeps (the rest is cleared).
 const KEPT: &[&str] = &["PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "TMPDIR", "TEMP", "SystemRoot", "CPT_CONFIG_DIR", "CPT_STATE_DIR", "CPT_SECRET_BACKEND", "USER", "USERNAME",
     "CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"];
+
+/// The variables a program started for cpt's sake keeps (cpt's own folders, the user's
+/// basics), as they are in this process.
+pub fn kept_env() -> Vec<(String, std::ffi::OsString)> {
+    KEPT.iter().filter(|k| !k.starts_with("CPT_") || ["CPT_CONFIG_DIR", "CPT_STATE_DIR", "CPT_SECRET_BACKEND"].contains(k)).filter_map(|k| std::env::var_os(k).map(|v| (k.to_string(), v))).collect()
+}
 
 /// The cpt binary, and where it is run (a folder of the managed tree).
 #[derive(Debug, Clone)]
@@ -84,7 +90,10 @@ impl Cpt {
         self
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    /// The command that runs `cpt <args>` as this client does (cleared environment but for
+    /// what cpt reads, in its folder): for answers that are not one JSON (JSON lines, a
+    /// person's command with its own variables).
+    pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.exe);
         c.args(args).env_clear();
         for k in KEPT {
@@ -124,6 +133,44 @@ impl Cpt {
     /// Run `cpt <args>` with no input; its answer must be `schema`.
     pub fn call(&self, args: &[&str], schema: &str) -> Result<Answer, Error> {
         let out = self.command(args).stdin(Stdio::null()).output().map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        Self::finish(out, schema)
+    }
+
+    /// Run a single JSON command with a hard stdout limit and bounded diagnostics.
+    pub fn call_bounded(&self, args: &[&str], schema: &str, max_bytes: usize) -> Result<Answer, Error> {
+        let mut child = self.command(args)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?;
+        let drain = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            let mut kept = Vec::new();
+            stderr.by_ref().take(64 * 1024).read_to_end(&mut kept)?;
+            io::copy(&mut stderr, &mut io::sink())?;
+            Ok(kept)
+        });
+        let mut stdout = Vec::new();
+        let read = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?
+            .take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout);
+        if read.is_err() || stdout.len() > max_bytes {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| err("spawn", e.to_string()))?;
+        let stderr = drain.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?
+            .map_err(|e| err("spawn", e.to_string()))?;
+        read.map_err(|e| err("spawn", e.to_string()))?;
+        if stdout.len() > max_bytes {
+            return Err(err("protocol", "CPT response exceeds the output size limit"));
+        }
+        Self::finish(std::process::Output { status, stdout, stderr }, schema)
+    }
+
+    /// Run a versioned JSON command while preserving the person's terminal.
+    pub fn call_terminal(&self, args: &[&str], schema: &str) -> Result<Answer, Error> {
+        if !std::io::stdin().is_terminal() {
+            return Err(err("people_only", "this command requires a terminal"));
+        }
+        let out = self.command(args).stdin(Stdio::inherit()).stderr(Stdio::inherit())
+            .output().map_err(|e| err("spawn", e.to_string()))?;
         Self::finish(out, schema)
     }
 

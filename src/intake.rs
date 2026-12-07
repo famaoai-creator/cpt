@@ -136,6 +136,10 @@ pub struct Source {
     /// classifier (`"A社：建設、案件 X と Y の連絡"`).
     #[serde(default)]
     pub about: Option<String>,
+    /// The items are a calendar's events: each proposes what it changes on this company's
+    /// agenda, for a person to accept (`[intake.<name>.agenda]`, see `crate::agenda_in`).
+    #[serde(default)]
+    pub agenda: Option<crate::agenda_in::Map>,
 }
 
 fn fifty() -> u32 {
@@ -367,6 +371,12 @@ pub fn check(l: &Label) -> Result<(), String> {
     let allows = |n: &str| l.allow.iter().any(|a| crate::label::covers(a, n));
     for (name, s) in &l.intake {
         let bad = |why: String| Err(format!("intake '{name}': {why}"));
+        if let Some(m) = &s.agenda {
+            if s.kind == Kind::Device {
+                return bad("a device brings no calendar: agenda is for pull, drop and routed sources".into());
+            }
+            m.check().or_else(bad)?;
+        }
         if !name_ok(name) {
             return bad("use lowercase letters, digits, '-' and '_' in its name (at most 40)".into());
         }
@@ -844,14 +854,32 @@ pub const CAPTURE_BYTES: u64 = 64 << 20;
 /// [`crate::platform::record_argv`]). `input`: which microphone or camera; `seconds`: how
 /// long the microphone records.
 pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<Capture, String> {
+    capture_checked(device, input, seconds, None, false)?.ok_or_else(|| "capture did not match its window".into())
+}
+
+pub(crate) fn capture_meeting_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
+    capture_checked("window", None, 1, Some((app, title, timeout)), false)
+}
+
+pub(crate) fn confirm_meeting_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<bool, String> {
+    Ok(capture_checked("window", None, 1, Some((app, title, timeout)), true)?.is_some())
+}
+
+fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
+                   expected: Option<(&str, &str, std::time::Duration)>, probe_only: bool) -> Result<Option<Capture>, String> {
     use crate::platform::{parse_front_window, Os, Shot};
     use crate::seam::{Config, Req};
     use std::process::Command;
     use std::time::Duration;
+    let deadline = expected.map(|(_, _, timeout)| std::time::Instant::now() + timeout);
     let run = |argv: &[String], secs: u64| -> Result<String, String> {
         let mut c = Command::new(&argv[0]);
         c.args(&argv[1..]);
-        let o = crate::runtime::output_within(c, Duration::from_secs(secs))?;
+        let timeout = deadline.map_or(Duration::from_secs(secs), |end| end.saturating_duration_since(std::time::Instant::now()));
+        if timeout.is_zero() {
+            return Err("meeting window capture timed out".into());
+        }
+        let o = crate::runtime::output_within(c, timeout)?;
         if !o.status.success() {
             return Err(format!("{} failed: {}", argv[0], String::from_utf8_lossy(&o.stderr).trim()));
         }
@@ -869,12 +897,18 @@ pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<C
     let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
     let out = dir.join(format!("c.{ext}"));
     let mut window = None;
-    let r = (|| -> Result<Vec<u8>, String> {
+    let r = (|| -> Result<Option<Vec<u8>>, String> {
         let argv = match device {
             "screen" => backend.plan(&Req::Shot(&Shot::Screen), &out)?,
             "window" => {
                 let w = parse_front_window(Os::host(), &run(&backend.plan(&Req::Probe, &out)?, 30)?)?;
+                if expected.is_some_and(|(app, title, _)| w.app != app || w.title != title) {
+                    return Ok(None);
+                }
                 window = Some(w.clone());
+                if probe_only {
+                    return Ok(Some(Vec::new()));
+                }
                 backend.plan(&Req::Shot(&Shot::Window(w)), &out)?
             }
             _ => backend.plan(&Req::Record { input, seconds }, &out)?,
@@ -884,7 +918,7 @@ pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<C
         // picture may show another company's window. Look again; drop it if so.
         if let Some(before) = &window {
             let after = parse_front_window(Os::host(), &run(&backend.plan(&Req::Probe, &out)?, 30)?)?;
-            if after.app != before.app || after.title != before.title || after.bounds != before.bounds {
+            if after != *before {
                 return Err("the window in front changed during the capture: nothing kept (capture again)".into());
             }
         }
@@ -901,10 +935,10 @@ pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<C
         if !ok {
             return Err(format!("the {device} backend '{}' did not write a {ext} file", backend.id));
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     })();
     let _ = fs::remove_dir_all(&dir);
-    Ok(Capture { bytes: r?, ext, window })
+    Ok(r?.map(|bytes| Capture { bytes, ext, window }))
 }
 
 /// The company the person says they work for now (`cpt focus`): what window captures go
@@ -1077,6 +1111,17 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Company, source: &str, id: &str, hash: &
         }
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         write_new(&path, b)?;
+    }
+    // A calendar's events: proposals for the agenda (what cannot be read is said in the
+    // audit log; the item still lands).
+    if let Some(m) = to.label.intake.get(source).and_then(|s| s.agenda.as_ref()) {
+        if let Err(e) = crate::agenda_in::propose(ctx.root, ctx.state, &to.id, &to.dir, source, id, bytes, rel, m, ctx.now) {
+            crate::audit::append(
+                ctx.root,
+                &serde_json::json!({ "tool": "cpt intake", "access": crate::agenda_in::ACCESS, "allowed": false, "event": "agenda-unreadable",
+                                     "compartment": to.id.as_str(), "source": source, "path": rel, "error": error_class(&e) }),
+            )?;
+        }
     }
     let mut done = Works::load(ctx.state, &to.id, source)?;
     let s = sid(id);

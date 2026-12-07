@@ -178,14 +178,16 @@ def pilot(bin_dir):
             (other / ".label.toml").write_text('compartment = "other"\n')
             (other / "secret.md").write_text(SECRET)
             (folder / ".label.toml").write_text(
-                'compartment = "tenant"\nallow = ["local"]\n'
-                '[role.writer]\nllms = ["local"]\nwrite = ["work"]\nconnections = []\nshell = false\n'
+                'compartment = "tenant"\nallow = ["alternate", "local"]\n'
+                '[role.writer]\nllms = ["alternate", "local"]\nwrite = ["work"]\nconnections = []\nshell = false\n'
                 '[channel.results]\nkind = "program"\nbackend = "pilot"\nexact_review = true\nto = ["destination"]\n'
             )
             endpoint = f"http://127.0.0.1:{server.server_port}"
             (config / "connections.toml").write_text(
                 '[local]\nkind = "llm"\nagent = "api"\nmodel = "local"\n'
                 f'settings = {{ protocol = "openai", url = "{endpoint}/v1" }}\n'
+                '[alternate]\nkind = "llm"\nagent = "api"\nmodel = "alternate"\n'
+                f'settings = {{ protocol = "openai", url = "{endpoint}/unused" }}\n'
             )
             pin = hashlib.sha256(connections.read_bytes()).hexdigest()
             (config / "channels.toml").write_text(
@@ -222,6 +224,8 @@ def pilot(bin_dir):
                 start = time.monotonic()
                 out = subprocess.run(args, cwd=folder, env=env, capture_output=True, text=True, timeout=20, input=input_text)
                 require((out.returncode == 0) == expected, f"{args}: {out.stdout}\n{out.stderr}")
+                if not expected and args[-2:] == ("tick", "--live"):
+                    require(out.stdout.strip(), f"tick did not report a result: {out.stderr}")
                 if measure:
                     timings[measure] = round((time.monotonic() - start) * 1000, 1)
                 return out.stdout.strip()
@@ -244,11 +248,40 @@ def pilot(bin_dir):
             call(operator, "--settings", cpt, "attach", work)
             plan = json.loads(call(operator, "--settings", cpt, "plan", work, "writer"))
             call(operator, "--settings", cpt, "run", work, expected=False)
+            tick = [operator, "--settings", cpt, "tick"]
+            waiting = json.loads(call(*tick, "--live"))
+            require("action" not in waiting and any(item["next"] == "approval" for item in waiting["scanned"]),
+                    "the tick did not leave unapproved work waiting")
             require(server.model_requests == 0, "model was called without project approval")
             receipt = json.loads(call(operator, "--settings", cpt, "approve", work, "pilot-charter", expiry))
             require(receipt["ref"] == plan["attempt"]["ref"], "approval did not bind to the plan")
-            delivered = json.loads(call(operator, "--settings", cpt, "run", work, measure="authorized_run"))
-            require(delivered["status"] == "delivered" and server.inputs_verified, "Work did not deliver from verified inputs")
+            preview = json.loads(call(*tick))
+            require(preview["action"]["work"] == work and server.model_requests == 0,
+                    "preview did not identify the authorized work without launching it")
+            gate_file = config / "gate.toml"
+            gate_config = gate_file.read_text()
+            gate_file.unlink()
+            terminal([cpt, "ext", "accept"], folder, env)
+            failed = json.loads(call(*tick, "--live", expected=False))
+            require(failed["consecutive_failures"] == 1 and server.model_requests == 0,
+                    "missing gate did not fail closed")
+            gate_command = json.dumps([str(control), "gate", str(db)], separators=(",", ":"))
+            gate_digest = hashlib.sha256(gate_command.encode()).hexdigest()
+            call(cpt, "ask", "--role", "writer", "--ref", plan["attempt"]["ref"],
+                 "--require-gate-sha256", gate_digest, "Synthetic gate test", expected=False)
+            require(server.model_requests == 0, "the launch path allowed a missing required gate")
+            gate_file.write_text(gate_config)
+            terminal([cpt, "ext", "accept"], folder, env)
+            delivered = json.loads(call(*tick, "--live", measure="authorized_run"))
+            require(delivered["action"]["status"] == "delivered" and server.inputs_verified,
+                    "the scheduled tick did not deliver from verified inputs")
+            model_calls = server.model_requests
+            repeated = json.loads(call(*tick, "--live"))
+            require("action" not in repeated and server.model_requests == model_calls,
+                    "restarting a tick launched a second attempt")
+            health = json.loads(call(operator, "--settings", cpt, "tick-status"))["last"]
+            require(health["status"] == "ok" and health["last_success_at"] > 0
+                    and health["consecutive_failures"] == 0, "tick health did not recover")
             question = json.loads(call(workflow, "--settings", cpt, "request-review", work))
             repeated = json.loads(call(workflow, "--settings", cpt, "request-review", work))
             require(repeated == question, "retrying a review notice changed its identity")

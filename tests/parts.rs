@@ -176,6 +176,7 @@ fn fake(name: &str, builtin: bool) -> Engine {
         options: Default::default(),
         network: false,
         builtin,
+        generation_registration: None,
     }
 }
 
@@ -207,8 +208,16 @@ fn the_permission_includes_where_the_data_came_from() {
     let p = perceive::perceive(Verb::Read, &t.p("b/own.md"), None, &t.p("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.builtin), ("cloud-md", false));
     // A's shared file: A does not allow cloud-md, so the built-in reader is used.
-    let p = perceive::perceive(Verb::Read, &t.p("a/to-b/price.md"), None, &t.p("b"), &who, &env).unwrap();
-    assert_eq!((p.engine.as_str(), p.builtin), ("text", true));
+    let p = perceive::perceive(
+        Verb::Read,
+        &t.p("a/to-b/price.md"),
+        None,
+        &t.p("b"),
+        &who,
+        &env,
+    )
+    .unwrap();
+    assert_eq!((p.engine.as_str(), p.builtin), ("document", true));
     assert_eq!(p.text, "A price 42");
 }
 
@@ -248,7 +257,277 @@ fn office_files_are_read_without_extra_tools() {
     let b = Tree::b();
     let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
-    assert_eq!(p.text, "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n");
+    assert_eq!(
+        p.text,
+        "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n"
+    );
+    let document = p.document.expect("document metadata");
+    assert_eq!(document.schema, "cpt.document-read/1");
+    assert_eq!(document.format, "pptx");
+    assert_eq!(document.sections.len(), 2);
+    assert!(document.warnings.iter().any(|w| w.contains("incomplete")));
+}
+
+#[test]
+fn pdfs_are_read_by_the_builtin_document_engine() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let out = t.p("b/probe.pdf");
+    fs::copy(fixture, &out).unwrap();
+    let env = perceive::Env {
+        config_dir: None,
+        state_dir: &t.state,
+    };
+    let b = Tree::b();
+    let who = hook::Who {
+        claude_session: None,
+        run: None,
+        session: Some(&b),
+    };
+    let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
+    assert_eq!((p.engine.as_str(), p.builtin), ("document", true));
+    assert!(p.text.contains("これは PDF の本文です。"));
+    assert!(p.text.contains("| 売上 | 120 |"));
+    let document = p.document.expect("pdf document metadata");
+    assert_eq!(document.format, "pdf");
+    assert_eq!(document.title.as_deref(), Some("PDF題名"));
+    assert_eq!(document.sections.len(), 1);
+}
+
+#[test]
+fn embedded_image_extraction_is_a_judged_and_audited_write() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/cpt-document/tests/fixtures/deck-image.pptx");
+    let deck = t.p("b/deck-image.pptx");
+    fs::copy(fixture, &deck).unwrap();
+    let b = Tree::b();
+    let who = hook::Who {
+        claude_session: None,
+        run: Some("r1"),
+        session: Some(&b),
+    };
+
+    let written =
+        perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who).unwrap();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].format, "png");
+    assert!(
+        written[0].path.ends_with("extracted/office-image-001.png"),
+        "{}",
+        written[0].path.display()
+    );
+    assert!(
+        written[0].path.starts_with(t.p("b")),
+        "the write stays in the session's compartment"
+    );
+    assert!(fs::metadata(&written[0].path).is_ok());
+    assert!(written[0].bytes > 1000);
+
+    // A second run does not overwrite what is already there.
+    let err = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who)
+        .unwrap_err();
+    assert!(err.contains("already exists"), "{err}");
+
+    // Another company's compartment is not this session's to write.
+    let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who)
+        .unwrap_err();
+    assert!(
+        err.contains("may not write") || err.contains("denied") || !err.is_empty(),
+        "{err}"
+    );
+
+    let log = audit::read(&t.root, None, None).unwrap();
+    let image_events: Vec<_> = log
+        .iter()
+        .filter(|e| e["event"] == "document-image")
+        .collect();
+    assert!(!image_events.is_empty(), "every extracted image is audited");
+    assert!(image_events[0]["content_sha256"].as_str().is_some());
+    assert_eq!(image_events[0]["format"].as_str(), Some("png"));
+}
+
+#[test]
+fn url_read_is_refused_without_the_web_connection_before_any_network() {
+    let t = Tree::new();
+    let env = perceive::Env {
+        config_dir: None,
+        state_dir: &t.state,
+    };
+    let b = Tree::b();
+    let who = hook::Who {
+        claude_session: None,
+        run: Some("r1"),
+        session: Some(&b),
+    };
+    // company-b's label does not allow 'web': the fetch must be refused before connecting.
+    let err =
+        perceive::read_url("https://example.com/document.pdf", &t.p("b"), &who, &env).unwrap_err();
+    assert!(err.contains("'web'"), "{err}");
+    let log = audit::read(&t.root, None, None).unwrap();
+    let connect: Vec<_> = log
+        .iter()
+        .filter(|e| e["access"] == "connect" && e["connection"] == "web")
+        .collect();
+    assert!(!connect.is_empty(), "the refusal itself is audited");
+    assert_eq!(connect[0]["allowed"], false);
+}
+
+#[test]
+fn document_operations_are_judged_atomic_and_audited() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let input = t.p("b/report.pdf");
+    fs::copy(fixture, &input).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let output = t.p("b/work/renamed.pdf");
+    fs::create_dir_all(t.p("b/work")).unwrap();
+
+    let inputs: [&Path; 1] = [input.as_path()];
+    let request = cpt::document::OpRequest { op: "metadata", inputs: &inputs, output: &output, force: false };
+    let receipt = cpt::document::run_op(&request, &t.p("b"), &who, |bytes| {
+        let (out, report) = cpt_document::ops::pdf_metadata(bytes[0], &[("title".into(), "差し替え題名".into())])?;
+        Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
+    })
+    .unwrap();
+    assert_eq!(receipt["op"], "metadata");
+    assert!(receipt["artifact"]["sha256"].as_str().unwrap().len() == 64);
+    assert!(output.is_file(), "the artifact exists");
+    // No temporary sibling left behind.
+    assert!(!t.p("b/work").read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("cpt-tmp")));
+    // The output is a real PDF whose metadata changed.
+    let read = cpt_document::read_path(&output).unwrap();
+    assert_eq!(read.document.title.as_deref(), Some("差し替え題名"));
+
+    // Overwrite needs --force.
+    let request = cpt::document::OpRequest { op: "metadata", inputs: &inputs, output: &output, force: false };
+    let err = cpt::document::run_op(&request, &t.p("b"), &who, |bytes| {
+        let (out, report) = cpt_document::ops::pdf_metadata(bytes[0], &[("title".into(), "x".into())])?;
+        Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
+    })
+    .unwrap_err();
+    assert!(err.contains("--force"), "{err}");
+
+    // Another compartment is not writable.
+    let wrong = t.p("a/out.pdf");
+    let request = cpt::document::OpRequest { op: "metadata", inputs: &inputs, output: &wrong, force: false };
+    let err = cpt::document::run_op(&request, &t.p("b"), &who, |bytes| {
+        let (out, report) = cpt_document::ops::pdf_metadata(bytes[0], &[("title".into(), "x".into())])?;
+        Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
+    })
+    .unwrap_err();
+    assert!(!wrong.exists(), "nothing written in another compartment: {err}");
+
+    // Audit: the write was judged and the document-op event carries both hashes.
+    let log = audit::read(&t.root, None, None).unwrap();
+    let ops: Vec<_> = log.iter().filter(|e| e["event"] == "document-op").collect();
+    assert!(!ops.is_empty(), "document-op audited");
+    assert_eq!(ops[0]["op"], "metadata");
+    assert!(ops[0]["inputs"][0]["sha256"].as_str().is_some());
+    assert!(ops[0]["output_sha256"].as_str().is_some());
+    let writes: Vec<_> = log.iter().filter(|e| e["access"] == "write" && e["tool"] == "cpt document metadata").collect();
+    assert!(!writes.is_empty(), "the write itself is judged before bytes move");
+}
+
+#[test]
+fn document_digest_reports_structure_and_is_audited() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let input = t.p("b/report.pdf");
+    fs::copy(fixture, &input).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let digest = cpt::document::digest(&input, &t.p("b"), &who).unwrap();
+    assert_eq!(digest["schema"], "cpt.document-digest/1");
+    assert_eq!(digest["format"], "pdf");
+    assert_eq!(digest["title"], "PDF題名");
+    assert_eq!(digest["tables"], 1);
+    assert!(digest["input"]["sha256"].as_str().unwrap().len() == 64);
+    let log = audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|e| e["tool"] == "cpt document digest" && e["access"] == "read"));
+}
+
+#[test]
+fn document_diff_compares_as_cpt_reads_and_is_audited() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let before = t.p("b/before.pdf");
+    fs::copy(&fixture, &before).unwrap();
+    let after = t.p("b/after.pdf");
+    fs::copy(&fixture, &after).unwrap();
+    let bytes = fs::read(&after).unwrap();
+    let (changed, _) = cpt_document::ops::pdf_metadata(&bytes, &[("title".into(), "変わった題名".into())]).unwrap();
+    fs::write(&after, changed).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+
+    let diff = cpt::document::diff(&before, &after, &t.p("b"), &who).unwrap();
+    assert_eq!(diff["schema"], "cpt.document-diff/1");
+    assert_eq!(diff["format"]["same"], true);
+    assert_eq!(diff["title"]["same"], false);
+    assert_eq!(diff["identical"], false);
+    assert!(diff["text"]["added"].as_u64().unwrap_or(0) + diff["text"]["removed"].as_u64().unwrap_or(0) > 0);
+
+    let same = cpt::document::diff(&before, &before, &t.p("b"), &who).unwrap();
+    assert_eq!(same["identical"], true);
+    assert_eq!(same["text"]["hunks"].as_array().unwrap().len(), 0);
+
+    let log = audit::read(&t.root, None, None).unwrap();
+    let reads: Vec<_> = log.iter().filter(|e| e["tool"] == "cpt document diff" && e["access"] == "read").collect();
+    assert!(reads.len() >= 2, "both inputs are judged reads");
+}
+
+#[test]
+fn pdf_stamp_runs_as_a_governed_operation() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let input = t.p("b/report.pdf");
+    fs::copy(fixture, &input).unwrap();
+    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/pixel.png");
+    let stamp = t.p("b/stamp.png");
+    fs::copy(png, &stamp).unwrap();
+    fs::create_dir_all(t.p("b/work")).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+
+    let output = t.p("b/work/stamped.pdf");
+    let inputs: [&Path; 2] = [input.as_path(), stamp.as_path()];
+    let request = cpt::document::OpRequest { op: "stamp", inputs: &inputs, output: &output, force: false };
+    let receipt = cpt::document::run_op(&request, &t.p("b"), &who, |bytes| {
+        let (out, report) = cpt_document::ops::pdf_stamp_png(bytes[0], bytes[1], 36.0, 36.0, 100.0, 100.0, None)?;
+        Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
+    })
+    .unwrap();
+    assert_eq!(receipt["op"], "stamp");
+    assert_eq!(receipt["inputs"].as_array().unwrap().len(), 2, "the stamp image is an audited input");
+    let read = cpt_document::read_path(&output).unwrap();
+    assert_eq!(read.document.images.len(), 1);
+}
+
+#[test]
+fn pptx_filter_removes_slides_as_a_governed_operation() {
+    let t = Tree::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/deck-image.pptx");
+    let input = t.p("b/deck.pptx");
+    fs::copy(fixture, &input).unwrap();
+    fs::create_dir_all(t.p("b/work")).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+
+    let output = t.p("b/work/filtered.pptx");
+    let inputs: [&Path; 1] = [input.as_path()];
+    let request = cpt::document::OpRequest { op: "pptx-filter", inputs: &inputs, output: &output, force: false };
+    cpt::document::run_op(&request, &t.p("b"), &who, |bytes| {
+        let count = cpt_document::ops::pptx_slide_count(bytes[0])?;
+        assert_eq!(count, 1, "the fixture is a one-slide deck");
+        let (out, report) = cpt_document::ops::pptx_remove_slides(bytes[0], &[1])?;
+        Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
+    })
+    .unwrap_err();
+    // A one-slide deck cannot lose its only slide: the operation refuses before writing.
+    assert!(!output.exists());
 }
 
 #[test]

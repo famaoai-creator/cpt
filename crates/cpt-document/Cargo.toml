@@ -1,0 +1,21 @@
+[package]
+name = "cpt-document"
+version = "0.1.0"
+edition = "2021"
+description = "Governed document extraction and canonical Markdown for cpt"
+license = "MIT"
+
+[dependencies]
+office_oxide = "=0.1.17"
+pdf_oxide = { version = "=0.3.78", default-features = false, features = ["legacy-crypto", "rendering"] }
+scraper = "=0.29.0"
+csv = "=1.4.0"
+image = "=0.25.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+ttf-parser = { version = "=0.25.1", default-features = false }
+lopdf = { version = "=0.47.0", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

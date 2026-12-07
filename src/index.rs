@@ -38,7 +38,7 @@ const LOCK: &str = "index.lock";
 /// The JSON index of earlier versions: taken in once, then removed.
 const LEGACY: &str = "index.json";
 /// Bumped when what the index holds changes: an index of another version is rebuilt.
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 /// The version of the JSON index a legacy file or copy may have.
 const LEGACY_VERSION: u32 = 2;
 
@@ -126,6 +126,10 @@ CREATE TABLE IF NOT EXISTS links (conv TEXT NOT NULL, run TEXT NOT NULL, PRIMARY
 CREATE INDEX IF NOT EXISTS links_run ON links (run);
 CREATE TABLE IF NOT EXISTS works (seq INTEGER PRIMARY KEY, compartment TEXT, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS works_by_scope ON works(compartment, seq);
+CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, kase TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ledger_by_scope ON ledger(compartment, kase, seq);
+CREATE TABLE IF NOT EXISTS agenda (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS agenda_by_scope ON agenda(compartment, seq);
 CREATE TABLE IF NOT EXISTS recipe_adoptions (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, recipe TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS recipe_adoptions_by_scope ON recipe_adoptions(compartment, recipe, seq);
 CREATE INDEX IF NOT EXISTS works_source_reference ON works(json_extract(line, '$.source.reference'))
@@ -133,7 +137,17 @@ WHERE json_extract(line, '$.event') = 'open' AND json_extract(line, '$.source.re
 CREATE INDEX IF NOT EXISTS works_acceptance ON works(compartment, json_extract(line, '$.work'), seq)
 WHERE json_extract(line, '$.event') IN ('verdict', 'retract');
 ";
-const TABLES: &[&str] = &["meta", "files", "sessions", "launches", "links", "works", "recipe_adoptions"];
+const TABLES: &[&str] = &[
+    "meta",
+    "files",
+    "sessions",
+    "launches",
+    "links",
+    "works",
+    "recipe_adoptions",
+    "ledger",
+    "agenda",
+];
 
 fn open(p: &Path) -> Result<Connection, String> {
     let c = Connection::open(p).map_err(sql)?;
@@ -309,6 +323,25 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
         c.execute(
             "INSERT OR REPLACE INTO works (seq, compartment, line) VALUES (?1, ?2, ?3)",
             params![l["seq"].as_u64().unwrap_or(0) as i64, l["compartment"].as_str(), l.to_string()],
+        )
+        .map_err(sql)?;
+    }
+    if allowed && access == crate::ledger::ACCESS {
+        c.execute(
+            "INSERT OR REPLACE INTO ledger (seq, compartment, kase, line) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                l["seq"].as_u64().unwrap_or(0) as i64,
+                l["compartment"].as_str().unwrap_or_default(),
+                l["case"].as_str().unwrap_or_default(),
+                l.to_string()
+            ],
+        )
+        .map_err(sql)?;
+    }
+    if allowed && access == crate::agenda::ACCESS {
+        c.execute(
+            "INSERT OR REPLACE INTO agenda (seq, compartment, line) VALUES (?1, ?2, ?3)",
+            params![l["seq"].as_u64().unwrap_or(0) as i64, l["compartment"].as_str().unwrap_or_default(), l.to_string()],
         )
         .map_err(sql)?;
     }
@@ -744,7 +777,31 @@ impl Index {
         self.works_before(compartment, self.lines())
     }
 
-    pub(crate) fn works_before(&self, compartment: &str, cutoff: u64) -> Result<Vec<Value>, String> {
+    /// The ledger lines of `compartment` (of one case, when given), in order.
+    pub fn ledger(&self, compartment: &str, case: Option<&str>) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut s = c
+                .prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq")
+                .map_err(sql)?;
+            let rows = s.query_map(params![compartment, case], |r| r.get::<_, String>(0)).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    /// The agenda lines of `compartment`, in order.
+    pub fn agenda(&self, compartment: &str) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut s = c.prepare_cached("SELECT line FROM agenda WHERE compartment = ?1 ORDER BY seq").map_err(sql)?;
+            let rows = s.query_map([compartment], |r| r.get::<_, String>(0)).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    pub(crate) fn works_before(
+        &self,
+        compartment: &str,
+        cutoff: u64,
+    ) -> Result<Vec<Value>, String> {
         self.with(|c| {
             let mut s = c.prepare_cached("SELECT line FROM works WHERE compartment = ?1 AND seq < ?2 ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, cutoff], |r| r.get::<_, String>(0)).map_err(sql)?;

@@ -97,6 +97,11 @@ pub struct Reply {
     /// The API paused the turn and wants the same request again.
     pub paused: bool,
     pub usage: Usage,
+    /// Server-side compaction steps of the call (Anthropic's `compact_20260112`): their
+    /// tokens are not in the call's top-level usage, and they are billed. Kept as records
+    /// of their own (`<id>#compaction<n>`), so the call's record still shows the context
+    /// as it was after the summary.
+    pub compactions: Vec<Usage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,12 +211,30 @@ impl Protocol {
                 // As Claude Code records them (see the claude adapter).
                 usage.speed = u["speed"].as_str().map(str::to_owned);
                 usage.geo = u["inference_geo"].as_str().map(str::to_owned);
+                let compactions = u["iterations"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["type"] == "compaction")
+                    .enumerate()
+                    .map(|(n, i)| Usage {
+                        id: usage.id.as_ref().map(|id| format!("{id}#compaction{n}")),
+                        input: t(&i["input_tokens"]),
+                        output: t(&i["output_tokens"]),
+                        cache_read: t(&i["cache_read_input_tokens"]),
+                        cache_write: t(&i["cache_creation_input_tokens"]),
+                        cache_write_1h: 0,
+                        web_searches: 0,
+                        ..usage.clone()
+                    })
+                    .collect();
                 let stop = v["stop_reason"].as_str().unwrap_or_default();
                 let refused = (stop == "refusal").then(|| {
                     let d = &v["stop_details"];
                     format!("the model declined ({})", d["category"].as_str().or(d["explanation"].as_str()).unwrap_or("refusal"))
                 });
-                Ok(Reply { message: json!({ "role": "assistant", "content": content }), text, calls, refused, paused: stop == "pause_turn", usage })
+                // `compaction`: paused after a summary (pause_after_compaction); asked again.
+                Ok(Reply { message: json!({ "role": "assistant", "content": content }), text, calls, refused, paused: stop == "pause_turn" || stop == "compaction", usage, compactions })
             }
             Self::OpenAi => {
                 let choice = &v["choices"][0];
@@ -245,7 +268,7 @@ impl Protocol {
                     o.entry("content").or_insert(json!(""));
                 }
                 let refused = (choice["finish_reason"] == "content_filter").then(|| "the API filtered the answer".to_owned());
-                Ok(Reply { message, text: m["content"].as_str().unwrap_or_default().to_owned(), calls, refused, paused: false, usage })
+                Ok(Reply { message, text: m["content"].as_str().unwrap_or_default().to_owned(), calls, refused, paused: false, usage, compactions: Vec::new() })
             }
         }
     }
@@ -633,7 +656,7 @@ impl Agent {
         for _ in 0..MAX_STEPS {
             let v = self.post()?;
             let reply = self.protocol.reply(&v, &self.conversation, crate::clock::now_unix())?;
-            if let Err(e) = self.record(&reply.usage) {
+            if let Err(e) = reply.compactions.iter().chain([&reply.usage]).try_for_each(|u| self.record(u)) {
                 eprintln!("cpt agent: what this call used is not kept: {e}");
             }
             self.messages.push(reply.message.clone());

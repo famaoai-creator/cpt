@@ -61,3 +61,30 @@ cpt-operator --settings "$CPT" answer "$QUESTION_ID" yes
 ```
 
 `answer` は端末から実行します。CPT は回答元として `ext:operator` を記録します。Work の受理や送信確認は、それぞれの既存コマンドで行います。
+
+## 自律ループを定期実行する
+
+運用者が登録した Operator プロファイルと既存の Control gate を使います。
+`ext/operator.toml` の `[cpt].scopes` に対象コンパートメントを入れます。
+`gate.toml` の `command` は、プロファイルと同じ絶対パスで
+`[control, "gate", control_db]` と指定し、`launch` と `tool` を対象にします。
+
+```sh
+cpt-operator --settings "$CPT" tick          # 処理候補を表示
+cpt-operator --settings "$CPT" tick --live   # 最大1件を処理
+cpt-operator --settings "$CPT" tick-status   # 最後に保存した一巡の健康状態
+```
+
+`tick --live` は1回で終了するので、運用者の OS タイマーに登録できます。
+CPT コアの `intake schedule` は引き続き取り込み用です。Operator の
+`tick --live` は、別の OS ジョブとして絶対パスと必要な `CPT_CONFIG_DIR`・
+`CPT_STATE_DIR` を指定して実行します。
+
+- 一巡でプロジェクトに紐付いた候補を最大25件調べ、次回は続きから調べます。
+  実行するのは、現在の計画に対する Work 単位の承認がある起動（承認済みの LLM 接続を指定）か、実行済みで証跡を再検証できる提出です。
+- 起動の前に Control gate の設定を確認します。Workflow が予定の参照を予約し、
+  CPT は同じ gate の構成を起動時に照合します。Control の gate が承認を一度だけ消費します。
+- 承認待ち、前工程待ち、レビュー待ち、結果が確定していない試行は、報告の `next` に出ます。
+  中断した起動の自動再実行、判断の代行、外部への自動送信は行いません。
+- ツリー単位の `cpt store` に開始・終了時刻、最後に成功した時刻、連続失敗数、選択した案件を保存します。
+  Workflow ジャーナルの隣のロックで、同じジャーナルを使う一巡の重複を避けます。

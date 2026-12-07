@@ -1,0 +1,300 @@
+# CPT Playground
+
+Kyberion の Actuator Playground にあった、操作の探索、入力チェック、試行の記録、ドラフトの引き継ぎを CPT の公開 CLI で行う Rust プロジェクトです。対応する操作は `read-local`、`show-work`、`engines` です。
+
+`<config>/ext/playground.toml` に、試行場所と記録を許可する範囲を登録します。既存の登録構成から変更すると、無人呼び出しを再開する前に運用者の `cpt ext accept` が必要です。
+
+```toml
+folder = "/absolute/tree/company-a"
+
+[cpt]
+scopes = ["company-a"]
+```
+
+```sh
+cargo build --locked -p cpt -p cpt-playground --bins
+cpt-playground --settings "$CPT" list document
+cpt-playground --settings "$CPT" describe read-local
+cpt-playground --settings "$CPT" check read-local work/sample.md
+cpt-playground --settings "$CPT" dry-run read-local work/sample.md
+cpt-playground --settings "$CPT" record sample read-local work/sample.md
+cpt-playground --settings "$CPT" stage sample engines
+cpt-playground --settings "$CPT" sessions
+cpt-playground --settings "$CPT" emit sample
+cpt-playground --settings "$CPT" replay sample "$DRAFT_SHA256"
+cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observations.md
+```
+
+- `list`、`describe`、`check` は操作を呼び出しません。`check` は引数の形式を検査します。実ファイルの参照可否は `dry-run` で CPT が判断します。
+- `dry-run` は読み取り操作を試行し、結果を JSON で返します。文書には CPT のローカル抽出だけを使います。入力ファイルや Work は変更しません。CPT の監査は通常どおり残ります。
+- `stage` は引数だけを未試行として記録します。`record` は試行が成功した場合に操作、引数、結果の SHA-256 を保存します。結果本文はセッションに保存しません。同時編集はストアの版照合で検出します。ドラフトの記録は最大32ステップです。
+- `emit` はレビュー可能な JSON と SHA-256 を返します。`replay` は一致するドラフトの読み取りを再試行し、記録時の結果ハッシュとの差異を報告します。
+- `handoff` はレビューしたドラフトのハッシュを照合して Work を開きます。同じドラフトと成果物パスで再実行すると、既存の Work ID を返します。起動、プロジェクトへの紐付け、承認、受理は通常の Operator と Workflow の手続きで行います。
+
+操作と記録は、CPT が識別した管理ツリーとコンパートメントに結び付きます。ブラウザ操作、書き込みを伴う actuator、Kyberion の ADF 実行形式は、この実装の対応範囲外です。
+
+## 会議音声の収集（macOS）
+
+`<config>/ext/meeting-audio.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
+
+```toml
+folder = "/absolute/tree/company-a"
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+output = "work/meeting-audio"
+segment_seconds = 60
+
+[[grants]]
+event = "approved-meeting-occurrence"
+start_unix = 1796601600
+end_unix = 1796602500
+
+[cpt]
+scopes = ["company-a"]
+```
+
+```sh
+cpt-playground --settings "$CPT" meeting-audio devices
+cpt-playground --settings "$CPT" meeting-audio select approved-meeting-occurrence
+cpt-playground --settings "$CPT" meeting-audio capture approved-meeting-occurrence
+```
+
+`devices` の列挙には `folder`、`ffmpeg`、`[cpt].scopes` があれば使えます。FFmpeg が UID を報告しない場合は、入力を完全一致の `label` で指定できます。名前が重複すると拒否します。設定を更新したら必要に応じて `cpt ext accept` を実行します。
+
+`select` は一覧を表示し、マイクとスピーカー再生音の入力元を番号で選びます。引数で指定する場合は、イベント ID の後に一覧の `selector` をマイク、再生音の順に渡します。選択は端末で行い、ツリー・コンパートメント・イベントごとに保存します。その後の `capture` は保存した選択を使って無人で実行できます。従来の `microphone` と `loopback` の設定は、イベントごとの選択が無い場合の既定値として使えます。
+
+一覧の対象は、選択した seam が録音可能と報告した入力です。スピーカー側には、会議アプリの再生音が流れている仮想入力やモニター入力を選びます。物理スピーカーへの出力設定はOS側で行います。
+
+`capture` は端末入力なしで指定イベントの現在の区間を1回収集し、左にマイク、右に再生音を入れた16 kHz PCM WAV を保存します。出力ディレクトリは事前に作成してください。既存ファイルを上書きしません。応答の `peak_pcm` は両経路の入力レベルを確認するために使えます。
+
+音声バックエンドが予定のサンプル数に達する前に終了した場合は、終了コードが成功でも録音ファイルを確定しません。画面撮影済みの枠でも、条件を再確認して音声収録を再試行できます。
+
+録音の繰り返しには、このコマンドをイベント ID 付きで呼ぶスケジューラが必要です。現在の実装は区間ごとの録音で、タイマー遅延や機器の準備時間による欠測があり得ます。会議参加、カレンダーの読み取り、対象ウィンドウの確認、音声認識は別の処理です。実行側で、予定と実際の会議が一致することを確認してから呼び出してください。
+
+### 音声デバイスの WASM seam
+
+会議音声は既定で AVFoundation の組み込みドライバを使います。同じ実装を WASM としてビルドし、CPT の設定ディレクトリに置いて差し替えられます。
+
+```sh
+cargo build --locked --manifest-path drivers/builtin-wasm/Cargo.toml --release \
+  --target wasm32-unknown-unknown --features meeting-audio
+```
+
+```toml
+# <config>/devices.toml
+[meeting_audio]
+driver = "drivers/meeting-audio.wasm"
+sha256 = "<WASM ファイルの SHA-256>"
+```
+
+WASM ドライバは既存の CPT Driver ABI を使います。機器の列挙結果の読み取りと、FFmpeg コマンドの計画を返します。CPT ホストが機器 ID、実行計画、時間・出力上限、録音許可、保存先を検証します。現在の許可済みプロファイルは macOS の AVFoundation です。将来ほかの OS に対応する場合は、その OS のデバイスドライバとホストで許可する実行計画を追加します。
+
+### カメラ・OBS Virtual Camera
+
+同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`meeting-audio.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
+
+```sh
+cpt-playground --settings "$CPT" meeting-camera devices
+cpt-playground --settings "$CPT" meeting-camera select approved-meeting-occurrence
+cpt-playground --settings "$CPT" meeting-camera capture approved-meeting-occurrence
+```
+
+`select` では一覧の番号か、引数で `uid:…` / `label:…` を指定します。OBS を使う場合は、仮想カメラを OBS 側で有効にしてから一覧を取得します。`capture` は事前許可の時間内に JPEG を1枚保存します。同じ区間の画像は上書きしません。カメラアクセスの OS 権限は別途必要です。入力が30 fpsを受け付けない場合は、`meeting-audio.toml` のトップレベルに `camera_fps = 60` のように対応フレームレートを指定します。映像配信、動画の連続録画、OBS のシーン切り替えは別の処理です。
+
+
+### 収集前に機器を確認する
+
+```sh
+cpt-playground --settings "$CPT" meeting-audio probe approved-meeting-occurrence
+cpt-playground --settings "$CPT" meeting-camera probe approved-meeting-occurrence
+```
+
+`devices` は OS が列挙した候補を返します。`probe` は事前に許可した会議区間内で選択済みの機器を短時間だけ開き、ファイルを保存せずに結果を返します。音声は最大2秒で、マイクと再生音それぞれの信号の有無を返します。カメラは JPEG を1枚受信できたかを確認します。同じ区間に録音済みのファイルがあってもプローブできます。
+
+`usable` は試験時に両方の音声信号、またはカメラフレームを確認できた場合に `true` です。`no-signal` はデバイスを開けたものの、いずれかの音源に信号がなかったことを示します。再生音を確認するときは会議側で音が出ている状態で試します。`unavailable` は入力が見つからない、設定フレームレートに対応していないなどの理由を返します。音声品質や映像の内容は判定に含みません。
+
+### 連続 PCM の取得
+
+`cpt meeting-audio stream <event-id>` は、通常の収録と同じ seam/WASM とイベント別のデバイス選択を使います。イベントの `[[grants]]` に `stream = true` を明記し、端末で両方の音源を選択してから実行します。標準出力をパイプへ接続すると、16 kHz のステレオ PCM16 LE（左マイク、右ループバック）をヘッダーなしで送ります。
+
+`cpt meeting-audio stream-mono <event-id> microphone|loopback` は、選択した側のデバイスだけを開き、16 kHz のモノラル PCM16 LE を送ります。イベントの許可、失効、送信先の照合はステレオ収音と共通です。
+
+予定のサンプル数より手前で音源が終了すると、ステレオ・モノラルともにエラーを返します。受信済みの PCM がストリームに流れていても、Voice の応答 WAV は確定しません。
+
+### 予定からの自動収音
+
+`ext/playground.toml` に、自動収音へ進めるイベント ID と、スケジューラが更新するカレンダーのスナップショットを指定します。イベントの時刻とデバイス選択は、事前に `meeting-audio` 側で許可・設定します。
+
+```toml
+[meeting_tick]
+calendar_snapshot = "/absolute/path/to/calendar.json"
+events = ["release-weekly"]
+max_snapshot_age_seconds = 120
+```
+
+スナップショットは `cpt.meeting-calendar/1` の JSON で、`generated_at_unix` と `events` を持ちます。各イベントに `id`、`start_unix`、`end_unix`、`confirmed` を入れます。供給元は取消・延期を反映し、ファイルを原子的に置き換えます。
+
+`cpt-playground --settings "$CPT" meeting-tick` は候補だけを返します。OS タイマーで `meeting-tick --live` を呼ぶと、確定済みで時刻が許可と一致するイベントを収音します。CPT のイベントと区間の重複防止が働き、同じ録音は作り直しません。収録途中にコンパートメントが停止した場合や収録許可が失効した場合は、デバイスを閉じ、途中の音声・カメラ画像を保存しません。
+
+終了後のメモ提出も同じタイマーで実行する場合は、以下を追加します。`playground` の `[cpt].scopes` に対象コンパートメントを含め、Voice 側で録音ディレクトリ、STT プロバイダー、Knowledge を設定します。
+
+```toml
+[meeting_tick.memo]
+command = "/absolute/path/to/cpt-voice"
+provider = "local"
+history_query = "会議 日程"
+```
+
+スナップショットには提出が確認できるまで、終了済みの確定イベントも残します。終了時刻と許可が一致したイベントを `meeting-tick` は `memo-eligible` と表示し、`--live` は確認用メモを Work へ提出します。提出済みの Work ID はコンパートメントの CPT Store に記録され、次回は `already-submitted` が返ります。エラーはそのイベントの `memo-failed` として返り、次回の実行で再試行できます。OS タイマーの登録と、カレンダーからスナップショットを更新する処理は実行環境で設定します。
+
+#### cpt の予定（`cpt agenda`）から読む
+
+スナップショットやアダプターの代わりに、収録するコンパートメントの予定をそのまま使えます。`calendar_snapshot` と `calendar_provider` を削除し、次を設定します。
+
+```toml
+[meeting_tick]
+calendar_agenda = true
+events = ["release-weekly"]
+max_snapshot_age_seconds = 120
+```
+
+`meeting-tick` は `meeting-audio.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref meeting:<イベント ID>` を1つ持つ項目です。
+
+```sh
+cpt agenda add --company company-a --kind event --title "週次定例" \
+  --at 2026-12-08T10:00+09:00 --end 2026-12-08T11:00+09:00 --ref meeting:release-weekly
+```
+
+- 予定が開いている（または済み）なら確定、`cpt agenda cancel` で取りやめると `not-confirmed` になり、収録しません。
+- 時刻を変えた予定は、`meeting-audio.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
+- 取りやめた項目の代わりに新しい項目を足した場合は、新しい方を使います。取りやめていない項目が同じイベント ID に2つあると、どちらが正しいか決められないので、その回は失敗します。
+- 予定を足し、変えられるのは人だけです（端末か、人が許したコンソール）。`meeting-tick` は読むだけです。
+
+#### カレンダーに直接接続する
+
+ファイルの代わりに、その都度 `cpt.meeting-calendar/1` を標準出力へ返すコマンドを設定できます。`calendar_snapshot` を削除し、次を設定します。取得失敗、30秒を超えた取得、不正な JSON、古い予定では収録を開始しません。
+
+```toml
+[meeting_tick.calendar_provider]
+command = "/absolute/path/to/cpt-calendar-eventkit"
+args = ["/absolute/path/to/calendar-bindings.json"]
+```
+
+macOS 14 以降では [EventKit アダプター](calendar/eventkit.swift) が使えます。ビルド後、常駐実行と同じ場所に置いたバイナリで `--authorize` を一度対話実行します。EventKit では予定の読み取りにもカレンダーへのフルアクセス許可が必要です。アダプターが使用するのは読み取り操作です。 [Apple のアクセス仕様](https://developer.apple.com/documentation/EventKit/accessing-the-event-store)
+
+```sh
+swiftc -parse-as-library -target "$(uname -m)-apple-macosx14.0" -framework EventKit \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
+  -Xlinker projects/playground/calendar/EventKitInfo.plist \
+  projects/playground/calendar/eventkit.swift -o target/cpt-calendar-eventkit
+```
+
+`cpt-calendar-eventkit --check-permission` は予定を取得せず、`cpt.calendar-permission/1` として現在の権限を返します。`canReadEvents` が `true` の場合は終了コード0、読み取りできない場合は終了コード1です。常駐運用では、対話起動と常駐ジョブの両方で確認します。
+
+`--calendars` でカレンダー ID、`--events <calendar-id> <unix-seconds>` で指定時刻から24時間の予定と外部 ID を確認します。設定ファイルは `[{"id":"release-weekly","calendarIdentifier":"…","externalIdentifier":"…","startUnix":1796570000}]` の形です。通常実行で公開するのは、指定した予定の CPT ID、日時、確定状態だけです。取消・仮予定は対象外で、開始が移動した予定は新しい日時で収録を再承認します。
+
+#### Google カレンダーを読み取り専用で使う
+
+[Google Calendar アダプター](calendar/google.py) は、設定に登録した予定だけを `events.get` で取得します。常駐ジョブで使うアカウントに `https://www.googleapis.com/auth/calendar.events.readonly` を設定し、`tokenCommand` には短命なアクセストークンを標準出力に返すローカルコマンドを指定します。Google Calendar の予定 ID を指定し、定期予定では対象回の ID を使用します。 [Google の API 仕様](https://developers.google.com/workspace/calendar/api/v3/reference/events/get) · [読み取り専用スコープ](https://developers.google.com/workspace/calendar/api/auth)
+
+```json
+{
+  "tokenCommand": ["/absolute/path/to/calendar-token"],
+  "bindings": [
+    {"id": "release-weekly", "calendarId": "primary", "eventId": "google-event-id"}
+  ]
+}
+```
+
+たとえば、専用の OAuth クライアントで読み取り専用スコープを付けて用意した ADC を使う場合、`tokenCommand` に `["/absolute/path/to/gcloud", "auth", "application-default", "print-access-token", "--scopes=https://www.googleapis.com/auth/calendar.events.readonly"]` を指定できます。 [Google Cloud の OAuth クライアント設定](https://docs.cloud.google.com/sdk/gcloud/reference/auth/application-default/login) · [アクセストークンの発行](https://docs.cloud.google.com/sdk/gcloud/reference/auth/application-default/print-access-token)
+
+```toml
+[meeting_tick.calendar_provider]
+command = "/absolute/path/to/python3"
+args = ["/absolute/path/to/calendar/google.py", "/absolute/path/to/google-bindings.json"]
+```
+
+終了時刻が明確な時刻付きの予定が対象です。自分が参加を承諾した予定、または自分が主催する確定予定が収録候補になります。収録には日時が一致する CPT 側の許可も必要です。アダプターが返す情報は CPT ID、開始・終了時刻、確定状態です。Codex の Google カレンダー連携は対話中の読み取りに使えます。常駐ジョブは別に設定した読み取り専用の認証で動作します。
+
+#### macOS で定期実行する
+
+同じユーザーの GUI セッションで LaunchAgent を起動します。バイナリ、設定、ログ、保管先には、そのジョブから読める絶対パスを指定します。外付けボリューム上の実行ファイルは端末から動いていても LaunchAgent から開けない場合があります。マイクと画面収録の権限は、ジョブと同じ実行経路で確認します。
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>Label</key><string>com.cpt.playground.meeting</string>
+    <key>ProgramArguments</key><array>
+        <string>/absolute/path/to/cpt-playground</string>
+        <string>--settings</string><string>/absolute/path/to/cpt</string>
+        <string>meeting-tick</string><string>--live</string>
+    </array>
+    <key>WorkingDirectory</key><string>/absolute/path/to/compartment</string>
+    <key>EnvironmentVariables</key><dict>
+        <key>CPT_CONFIG_DIR</key><string>/absolute/path/to/config</string>
+        <key>CPT_STATE_DIR</key><string>/absolute/path/to/state</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>5</integer>
+    <key>StandardOutPath</key><string>/absolute/path/to/log/meeting-tick.jsonl</string>
+    <key>StandardErrorPath</key><string>/absolute/path/to/log/meeting-tick.err</string>
+</dict></plist>
+```
+
+例のポーリング周期は5秒です。周期を収録枠の `segment_seconds` より短くし、機器の準備と前面ウィンドウの照合にかかる時間を見込んで設定します。録音済みの枠は重複防止でスキップします。
+
+保存先をユーザーの `~/Library/LaunchAgents/com.cpt.playground.meeting.plist` とした場合は、`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.cpt.playground.meeting.plist"` で登録します。停止は `launchctl bootout "gui/$(id -u)/com.cpt.playground.meeting"` です。
+
+会議ウィンドウも撮影する場合は、録音許可と同じ `[[grants]]` に `window = { app = "Google Chrome", title = "会議ウィンドウの正確なタイトル" }` を追加します。前面ウィンドウのアプリ名とタイトルが両方一致したときだけ撮影し、撮影後にも同じウィンドウであることを確認して PNG を保存します。この指定があるイベントの自動収音には、同じ収録枠・録音設定で保存した PNG と、収音直前の前面ウィンドウの一致が必要です。画像を保存した後で音声収録に失敗した場合は、次の起動で同じ PNG の監査ハッシュと前面ウィンドウを照合し、枠内で録音を再試行できます。対応には CPT のウィンドウ用 seam と OS の画面収録権限が必要です。アプリの自動参加や対象タブの切り替えは行いません。
+
+Chrome では、表示中のタブのタイトルで照合します。保存する PNG はアドレスバーや他のタブの見出しを含むウィンドウ全体です。会議だけを含む専用ウィンドウを使うと、他のタブの見出しが映り込むのを避けられます。
+
+macOS で画面の領域座標から切り出す代わりに、前面アプリのウィンドウ ID を使うには [ウィンドウプローブ](screen/macos-front-window.swift) をビルドし、`devices.toml` に登録します。CPT は撮影前後でウィンドウを照合します。プローブは前面アプリの表示中のウィンドウを対象とし、タイトルや ID を取得できない場合はエラーを返します。 [Apple のウィンドウ順序の仕様](https://developer.apple.com/documentation/coregraphics/cgwindowlistoption/optiononscreenonly)
+
+```sh
+swiftc projects/playground/screen/macos-front-window.swift -o target/cpt-macos-front-window
+target/cpt-macos-front-window --check-permission
+```
+
+権限は起動元によって異なります。常駐実行を構成するときは、端末からの確認に加えて、常駐ジョブと同じ起動元で `--check-permission` を実行します。
+
+`--check-microphone-permission` は音声デバイスを開かず、実行した起動元でのマイク権限を `authorized`、`not-determined`、`denied`、`restricted` のいずれかで表示します。実際に選んだマイク・ループバックが音声を返すかは、既存の `meeting-audio probe` で確認できます。 [Apple のマイク権限仕様](https://developer.apple.com/documentation/bundleresources/requesting-authorization-for-media-capture-on-macos)
+
+macOS の許可画面を開くには、対話中に `--request-permission` を明示的に実行します。アプリとして許可を申請する場合は、以下のようにバンドルへまとめます。常駐設定の `probe` と `command` には、同じバンドル内の実行ファイルの絶対パスを設定します。許可後は常駐ジョブ側で再確認します。 [Apple の権限確認と要求](https://developer.apple.com/forums/thread/839069?answerId=898801022)
+
+```sh
+bundle_path="/absolute/path/to/CPT Window Capture.app"
+mkdir -p "$bundle_path/Contents/MacOS"
+cp projects/playground/screen/WindowCaptureInfo.plist "$bundle_path/Contents/Info.plist"
+swiftc -target "$(uname -m)-apple-macosx14.0" projects/playground/screen/macos-front-window.swift \
+  -o "$bundle_path/Contents/MacOS/cpt-macos-front-window"
+open -n "$bundle_path" --args --request-permission
+```
+
+同じバンドルでマイク権限を申請するには、対話中に `open -n "$bundle_path" --args --request-microphone-permission` を実行します。許可状態の確認と、FFmpeg を使う常駐ジョブでのデバイスプローブはそれぞれ実行します。
+
+```toml
+[backend.macos-window-id]
+device = "window"
+os = ["darwin"]
+probe = ["/absolute/path/to/cpt-macos-front-window"]
+command = ["/usr/sbin/screencapture", "-x", "-l", "{window_id}", "-t", "png", "{out}"]
+```
+
+macOS 14 以降では、`command` を下記に差し替えると、同じプローブ実行ファイルが ScreenCaptureKit で対象ウィンドウだけを撮影します。前面ウィンドウの ID・アプリ・タイトルを撮影前後に確認し、キャプチャ許可を確認できない場合はエラーを返します。 [Apple のウィンドウフィルター仕様](https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init%28desktopindependentwindow%3A%29?changes=latest_minor)
+
+```toml
+command = ["/absolute/path/to/cpt-macos-front-window", "--capture", "{window_id}", "{out}"]
+```
+
+ウィンドウ上部を保存前に除外するには、末尾に `"--crop-top-pixels", "100"` のように追加します。値は出力画像上のピクセル数です。ブラウザのツールバーの高さは表示倍率や設定に依存するため、録音に使う画面構成で試験撮影してから値を決めます。上端の指定で画像が空になる場合は保存を拒否します。
+
+単独収音に対応したドライバーでは、ステレオの配信と WAV 保存でも2つのデバイスを別々に開き、CPT がサンプル順に結合します。片側が途中で止まった場合はエラーになり、不足した音声を無音で埋めません。各デバイスの実際の開始時刻やハードウェアクロックの差は、この結合では補正しません。
+
+認識や再生の終了処理に時間を確保する場合は、イベントの `stream_tail_seconds` を指定できます。収音は許可枠の終了より指定秒数ぶん早く終わります。既定は2秒で、再生もイベントに設定された許可時刻までに終了します。
+
+一回のストリームは許可された収録スロット内に収まります。端末への直接出力は拒否します。コンパートメントの停止、登録ファイルの変更や削除、時間切れ、接続先の切断でデバイスを閉じます。CPT はストリーム開始と終了を監査に記録します。PCM は CPT の収録ファイルには保存されません。終了コードが非ゼロの場合は、途中まで受信した PCM を記録済みと扱わないでください。
+
+`cpt meeting-audio play <event-id>` は、登録済みのイベントの `playback = true` と設定の `ffplay` 絶対パスを使い、標準入力からモノラル PCM16 LE（16 kHz）を macOS の既定出力へ再生します。時間切れ、コンパートメントの停止、登録変更で再生バックエンドを終了します。WASM ドライバーを使う場合は再生 verb を含むビルドとその SHA-256 を登録してください。
+
+Voice の `--play` は同じ再生 seam の `play-controlled` を使います。標準入力のパケットは2バイトの LE 長さと、その長さの PCM 本文です。正の偶数長は640バイトまで、長さ0は再生プロセスの停止、65535は正常終了です。終了パケットなしの切断では再生プロセスを停止します。

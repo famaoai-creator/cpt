@@ -156,6 +156,8 @@ pub struct Engine {
     /// Ships with cpt and runs on this machine; otherwise a connection.
     #[serde(skip)]
     pub builtin: bool,
+    #[serde(skip)]
+    pub generation_registration: Option<crate::generation_registry::Registration>,
 }
 
 const AUDIO_VIDEO: &[&str] = &[
@@ -168,6 +170,7 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
         verb,
         exts: exts.iter().map(|s| (*s).into()).collect(),
         builtin: true,
+        generation_registration: None,
         command: command.iter().map(|s| (*s).into()).collect(),
         needs: needs.iter().map(|s| (*s).into()).collect(),
         tools: Vec::new(),
@@ -227,8 +230,33 @@ const IMAGES: &[&str] = &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "b
 pub fn builtin() -> Vec<Engine> {
     use Verb::*;
     vec![
-        e("text", Read, &["txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log"], &["internal:text"], &[]),
-        e("pdftotext", Read, &["pdf"], &["pdftotext", "-layout", "-enc", "UTF-8", "{in}", "-"], &[]).tools(&["poppler"]),
+        e(
+            "document",
+            Read,
+            &[
+                "pptx", "docx", "xlsx", "xlsm", "doc", "xls", "ppt", "pdf", "html", "htm", "txt",
+                "md", "markdown", "csv", "tsv", "json", "toml", "yaml", "yml", "log",
+            ],
+            &["internal:document"],
+            &[],
+        ),
+        e(
+            "text",
+            Read,
+            &[
+                "txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log",
+            ],
+            &["internal:text"],
+            &[],
+        ),
+        e(
+            "pdftotext",
+            Read,
+            &["pdf"],
+            &["pdftotext", "-layout", "-enc", "UTF-8", "{in}", "-"],
+            &[],
+        )
+        .tools(&["poppler"]),
         e(
             "textutil",
             Read,
@@ -319,7 +347,26 @@ pub struct Failed {
 
 /// The engines for `verb` and `ext` that are installed and that `rule` lets the data go
 /// to: those `named`, in that order, or else all of them (the operator's first).
-pub fn candidates<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, tools: Option<&Registry>, named: &[String]) -> Result<Candidates<'a>, String> {
+pub fn candidates<'a>(
+    all: &'a [Engine],
+    verb: Verb,
+    ext: &str,
+    rule: &Merged,
+    tools: Option<&Registry>,
+    named: &[String],
+) -> Result<Candidates<'a>, String> {
+    candidates_admitted(all, verb, ext, rule, tools, named, |_| Ok(()))
+}
+
+fn candidates_admitted<'a>(
+    all: &'a [Engine],
+    verb: Verb,
+    ext: &str,
+    rule: &Merged,
+    tools: Option<&Registry>,
+    named: &[String],
+    admit: impl Fn(&Engine) -> Result<(), String>,
+) -> Result<Candidates<'a>, String> {
     let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
     let fits: Vec<&Engine> = if named.is_empty() {
         all.iter().filter(fits_verb).collect()
@@ -355,9 +402,15 @@ pub fn candidates<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, t
     let (mut ok, mut excluded) = (Vec::new(), Vec::new());
     for e in fits {
         if !permitted(e) {
-            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
-        } else if let Err(why) = usable(e, tools) {
-            excluded.push(Failed { engine: e.name.clone(), why });
+            excluded.push(Failed {
+                engine: e.name.clone(),
+                why: "not in the data's allow list".into(),
+            });
+        } else if let Err(why) = admit(e).and_then(|_| usable(e, tools)) {
+            excluded.push(Failed {
+                engine: e.name.clone(),
+                why,
+            });
         } else {
             ok.push(e);
         }
@@ -403,11 +456,283 @@ pub struct Perceived {
     pub builtin: bool,
     /// Text for read and listen; the audio file for speak.
     pub text: String,
+    /// Structured document metadata when the document engine read the input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<cpt_document::DocumentRead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out: Option<PathBuf>,
+    /// Embedded images extracted by `cpt read --images`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extracted_images: Vec<WrittenImage>,
     /// The tool runtimes that ran: which program, its hash.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Used>,
+}
+
+/// One embedded image written by `cpt read --images`.
+#[derive(Debug, Clone, Serialize)]
+pub struct WrittenImage {
+    pub path: PathBuf,
+    pub location: String,
+    pub source: String,
+    pub format: String,
+    pub sha256: String,
+    pub bytes: usize,
+}
+
+/// Extract a document's embedded raster images into `dir`, with every directory/file
+/// write judged and recorded before bytes are written. Package member names are never
+/// used as output paths; `cpt-document` supplies generated safe names and bounded bytes.
+pub fn write_extracted_images(
+    input: &Path,
+    dir: &Path,
+    cwd: &Path,
+    who: &Who,
+) -> Result<Vec<WrittenImage>, String> {
+    let tool = "cpt read --images";
+    let extracted = cpt_document::extract_images(input)?;
+    if extracted.images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (dir_target, dir_decision) = judge(who.session, Access::Write, dir, cwd)?;
+    hook::record(tool, who, Access::Write, &dir_target, &dir_decision, cwd)?;
+    if !dir_decision.allowed {
+        return Err(dir_decision.reason);
+    }
+    if dir_target.path.exists() && !dir_target.path.is_dir() {
+        return Err(format!("{} is not a directory", dir_target.path.display()));
+    }
+    if !dir_target.path.exists() {
+        std::fs::create_dir_all(&dir_target.path)
+            .map_err(|e| format!("{}: {e}", dir_target.path.display()))?;
+    }
+    if !dir_target.path.is_dir() {
+        return Err(format!("{} is not a directory", dir_target.path.display()));
+    }
+
+    let mut planned = Vec::new();
+    for image in &extracted.images {
+        let path = dir_target.path.join(&image.suggested_name);
+        let (target, decision) = judge(who.session, Access::Write, &path, cwd)?;
+        if target.path != path {
+            return Err("image output path did not resolve inside the requested directory".into());
+        }
+        if target.path.exists() {
+            return Err(format!(
+                "{} already exists; image extraction does not overwrite",
+                path.display()
+            ));
+        }
+        if !decision.allowed {
+            hook::record(tool, who, Access::Write, &target, &decision, cwd)?;
+            return Err(decision.reason);
+        }
+        planned.push((image, target, decision));
+    }
+
+    let mut written = Vec::new();
+    for (image, target, decision) in planned {
+        hook::record(tool, who, Access::Write, &target, &decision, cwd)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target.path)
+            .map_err(|e| format!("{}: {e}", target.path.display()))?;
+        use std::io::Write;
+        file.write_all(&image.bytes)
+            .map_err(|e| format!("{}: {e}", target.path.display()))?;
+        let sha256 = crate::audit::sha256_hex(&image.bytes);
+        if let Some(root) = target.location.root() {
+            crate::audit::append(
+                root,
+                &serde_json::json!({ "tool": tool, "access": "write", "event": "document-image", "path": target.path,
+                    "compartment": target.location.compartment(), "input": input, "image_location": image.location,
+                    "image_source": image.source, "format": image.format, "content_sha256": sha256, "bytes": image.bytes.len(),
+                    "run": who.run, "session": who.session }),
+            )?;
+        }
+        written.push(WrittenImage {
+            path: target.path,
+            location: image.location.clone(),
+            source: image.source.clone(),
+            format: image.format.clone(),
+            sha256,
+            bytes: image.bytes.len(),
+        });
+    }
+    Ok(written)
+}
+
+/// Read a document straight from a public URL. The connection is a `web` connection:
+/// a compartment's session may make it only when its label allows `web`, and the
+/// request and what came back are audited before the document is read. The bytes land
+/// in cpt's scratch (never the managed tree), are read by cpt's own document engine
+/// — never an operator engine, so the fetch cannot become a quiet exfiltration path —
+/// and the scratch is removed when the read ends.
+pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, String> {
+    use crate::locate::locate;
+    let tool = "cpt read";
+    let mut root = None;
+    let mut compartment = None;
+    if let Ok(at) = locate(cwd, cwd) {
+        root = at.location.root().map(Path::to_path_buf);
+        compartment = at.location.compartment().cloned();
+    }
+    if let Some(session) = who.session {
+        // A session's fetch is the session compartment's connection: judge it by that
+        // compartment's own label wherever the operator happens to run the command.
+        let allowed = (|| -> Result<bool, String> {
+            let root = root
+                .clone()
+                .ok_or("the session is outside every managed tree")?;
+            let (_, dir) = crate::run::compartments(&root)?
+                .into_iter()
+                .find(|(id, _)| id == session)
+                .ok_or_else(|| {
+                    format!(
+                        "compartment '{session}' has no folder under {}",
+                        root.display()
+                    )
+                })?;
+            let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE))
+                .map_err(|e| format!("cannot read label: {e}"))?;
+            Ok(crate::label::Label::parse(&text)?
+                .allow
+                .iter()
+                .any(|n| crate::label::covers(n, "web")))
+        })();
+        match allowed {
+            Ok(true) => {}
+            verdict => {
+                let reason = match verdict {
+                    Ok(false) => format!("compartment '{session}' does not allow the connection 'web'. Put 'web' in the label's allow, or read a downloaded copy"),
+                    Err(e) => format!("the 'web' connection cannot be judged, so the fetch is refused: {e}"),
+                    _ => unreachable!(),
+                };
+                if let Some(root) = &root {
+                    let _ = crate::audit::append(
+                        root,
+                        &serde_json::json!({ "tool": tool, "access": "connect", "connection": "web", "allowed": false,
+                            "run": who.run, "session": session, "url": url, "reason": reason }),
+                    );
+                }
+                return Err(reason);
+            }
+        }
+    }
+    if let Some(root) = &root {
+        crate::audit::append(
+            root,
+            &serde_json::json!({ "tool": tool, "access": "connect", "connection": "web", "allowed": true,
+                "run": who.run, "session": who.session, "compartment": compartment, "url": url }),
+        )?;
+    }
+    let fetched = crate::webread::fetch(url)?;
+    let sha256 = crate::audit::sha256_hex(&fetched.bytes);
+    if let Some(root) = &root {
+        crate::audit::append(
+            root,
+            &serde_json::json!({ "tool": tool, "access": "connect", "event": "web-fetched", "connection": "web",
+                "run": who.run, "session": who.session, "url": url, "final_url": fetched.final_url, "status": fetched.status,
+                "content_type": fetched.content_type, "bytes": fetched.bytes.len(), "content_sha256": sha256,
+                "redirects": fetched.redirects.len() }),
+        )?;
+    }
+    let ext = crate::webread::extension_for(&fetched).ok_or_else(|| {
+        format!(
+            "{}: cannot tell what document this is (content type {:?})",
+            fetched.final_url, fetched.content_type
+        )
+    })?;
+    let scratch = Scratch(new_scratch(env)?);
+    let file = scratch.0.join(format!("url-document.{ext}"));
+    std::fs::write(&file, &fetched.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    let read = cpt_document::read_path(&file).map_err(|e| format!("{}: {e}", fetched.final_url))?;
+    let mut document = read.document;
+    document.warnings.push(format!(
+        "read from {} ({} bytes, sha256 {})",
+        fetched.final_url,
+        fetched.bytes.len(),
+        &sha256[..16]
+    ));
+    Ok(Acted {
+        verb: Verb::Read,
+        strategy: Strategy::First,
+        input: PathBuf::from(url),
+        compartment,
+        derived_from: Origin::default(),
+        results: vec![Perceived {
+            engine: "document".into(),
+            builtin: true,
+            text: read.markdown,
+            document: Some(document),
+            out: None,
+            extracted_images: Vec::new(),
+            tools: Vec::new(),
+        }],
+        failed: Vec::new(),
+        excluded: Vec::new(),
+    })
+}
+
+/// Re-read a document with OCR and replace the first result with what OCR found.
+/// Every image — a rendered PDF page or an embedded Office image — is one audited
+/// run of a local OCR engine (apple-vision or tesseract, never a network service)
+/// in the same box a standalone image read would use. Nothing is written outside
+/// cpt's scratch folders.
+pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> Result<(), String> {
+    let ext = input
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !cpt_document::supported_extension(&ext)
+        || !matches!(ext.as_str(), "pdf" | "pptx" | "docx" | "xlsx" | "xlsm")
+    {
+        return Err(format!("cpt read --ocr reads documents with images (pdf, pptx, docx, xlsx); .{ext} has no embedded images to recognize"));
+    }
+    let registry = Registry::load(env.config_dir, env.state_dir)?;
+    let engine = builtin()
+        .into_iter()
+        .filter(|e| matches!(e.name.as_str(), "apple-vision" | "tesseract"))
+        .find(|e| usable(e, Some(&registry)).is_ok())
+        .ok_or("--ocr needs a local OCR engine: swiftc on macOS (Vision) or a tesseract tool; neither is available")?;
+    let root = crate::locate::find_root(input);
+    let input_owned = input.to_path_buf();
+    let mut callback = |image: &cpt_document::OcrImage| -> Result<Option<String>, String> {
+        let scratch = Scratch(new_scratch(env)?);
+        let format: String = image
+            .format
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        let format = if format.is_empty() {
+            "png".to_string()
+        } else {
+            format
+        };
+        let file = scratch.0.join(format!("image.{format}"));
+        std::fs::write(&file, &image.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        if let Some(root) = &root {
+            crate::audit::append(
+                root,
+                &serde_json::json!({ "tool": "cpt read --ocr", "access": "engine", "event": "document-ocr",
+                    "engine": engine.name, "builtin": true, "run": who.run, "path": input_owned,
+                    "image_location": image.location, "image_source": image.source,
+                    "image_sha256": crate::audit::sha256_hex(&image.bytes), "box": "native", "network": engine.network }),
+            )?;
+        }
+        let output = run_engine(&engine, &file, None, env, &registry, root.as_deref())?;
+        let text = output.text.trim().to_string();
+        Ok((!text.is_empty()).then_some(text))
+    };
+    let read = cpt_document::read_path_with_options(input, Some(&mut callback))?;
+    if let Some(first) = acted.results.first_mut() {
+        first.text = read.markdown;
+        first.document = Some(read.document);
+    }
+    Ok(())
 }
 
 /// Where helper scripts and temporary files go.
@@ -534,7 +859,24 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     let ext = target.path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
     let all = if local_only { builtin() } else { engines(env.config_dir)? };
     let registry = Registry::load(env.config_dir, env.state_dir)?;
-    let c = candidates(&all, verb, &ext, &merged, Some(&registry), &pick.engines)?;
+    let c = candidates_admitted(
+        &all,
+        verb,
+        &ext,
+        &merged,
+        Some(&registry),
+        &pick.engines,
+        |engine| {
+            if let Some(registration) = &engine.generation_registration {
+                crate::ext::require_accepted_file(
+                    env.state_dir,
+                    &format!("{}/{}.json", crate::generation_registry::DIR, engine.name),
+                    &registration.manifest_sha256,
+                )?;
+            }
+            Ok(())
+        },
+    )?;
     let chosen: Vec<&Engine> = match pick.strategy {
         Strategy::First => vec![c.usable[0]],
         Strategy::Chain | Strategy::All => c.usable.clone(),
@@ -629,15 +971,23 @@ fn run_one(engine: &Engine, tool: &str, target: &crate::locate::Resolved, out: O
             )?;
         }
     }
-    let text = match prepared {
-        Some(p) => execute(p, registry, engine, root.as_deref(), env)?,
+    let output = match prepared {
+        Some(p) => EngineOutput::text(execute(p, registry, engine, root.as_deref(), env)?),
         None => run_engine(engine, &target.path, out, env, registry, root.as_deref())?,
     };
     let text = match out {
         Some(o) => format!("wrote {}", o.display()),
-        None => text,
+        None => output.text,
     };
-    Ok(Perceived { engine: engine.name.clone(), builtin: engine.builtin, text, out: out.map(Path::to_path_buf), tools: used })
+    Ok(Perceived {
+        engine: engine.name.clone(),
+        builtin: engine.builtin,
+        text,
+        document: output.document,
+        out: out.map(Path::to_path_buf),
+        extracted_images: Vec::new(),
+        tools: used,
+    })
 }
 
 const OCR_SWIFT: &str = r#"import Foundation
@@ -944,12 +1294,68 @@ fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
         .or_else(|| reg.facts.find(first))
 }
 
-fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry, root: Option<&Path>) -> Result<String, String> {
+struct EngineOutput {
+    text: String,
+    document: Option<cpt_document::DocumentRead>,
+}
+
+impl EngineOutput {
+    fn text(text: String) -> Self {
+        Self {
+            text,
+            document: None,
+        }
+    }
+}
+
+fn run_engine(
+    engine: &Engine,
+    input: &Path,
+    out: Option<&Path>,
+    env: &Env,
+    reg: &Registry,
+    root: Option<&Path>,
+) -> Result<EngineOutput, String> {
     match engine.command.first().map(String::as_str) {
         Some("internal:text") => {
-            return std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", input.display()))
+            return std::fs::read_to_string(input)
+                .map(EngineOutput::text)
+                .map_err(|e| format!("{}: {e}", input.display()))
         }
-        Some("internal:ooxml") => return ooxml(input),
+        Some("internal:document") => {
+            return match cpt_document::read_path(input) {
+                Ok(read) => Ok(EngineOutput {
+                    text: read.markdown,
+                    document: Some(read.document),
+                }),
+                Err(error)
+                    if input
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                        && !error.contains("password-protected") =>
+                {
+                    let Some(fallback) = builtin()
+                        .into_iter()
+                        .find(|engine| engine.name == "pdftotext")
+                    else {
+                        return Err(error);
+                    };
+                    if let Some(root) = root {
+                        crate::audit::append(
+                            root,
+                            &serde_json::json!({ "tool": "cpt read", "access": "engine", "event": "engine-fallback", "engine": fallback.name, "builtin": true,
+                                "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "why": error.clone() }),
+                        )?;
+                    }
+                    run_engine(&fallback, input, out, env, reg, root).map_err(|fallback_error| {
+                        format!("{error}; pdftotext fallback failed: {fallback_error}")
+                    })
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Some("internal:ooxml") => return ooxml(input).map(EngineOutput::text),
         _ => {}
     }
     let scratch = Scratch(new_scratch(env)?);
@@ -982,6 +1388,19 @@ fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg:
         Some(h) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
         _ => program_of(engine, reg).or_else(|| reg.facts.find(&argv[0])).ok_or_else(|| format!("cannot find {}", argv[0]))?,
     };
+    if let Some(pin) = engine
+        .generation_registration
+        .as_ref()
+        .and_then(|record| record.command_sha256.as_deref())
+    {
+        let hash = crate::runtime::sha256_file(&program)?;
+        if hash != pin {
+            return Err(format!(
+                "generation extension '{}': executable SHA-256 changed",
+                engine.name
+            ));
+        }
+    }
     extra.push(program.clone());
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
     let c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, root, env, reg);
@@ -997,7 +1416,9 @@ fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg:
     if let (Some(from), Some(to)) = (&made, out) {
         deliver(from, to)?;
     }
-    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    Ok(EngineOutput::text(
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    ))
 }
 
 /// Text of a .pptx (slide by slide) or .xlsx (sheet by sheet, tab-separated).

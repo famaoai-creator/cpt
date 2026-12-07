@@ -2,11 +2,13 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -303,7 +305,210 @@ fn approve(profile: &Profile, id: &str, charter: &str, expires: &str) -> Result<
     )
 }
 
-fn main() -> Result<()> {
+fn checked_launch(
+    profile: &Profile,
+    id: &str,
+    view: &Value,
+    pinned_gate: Option<&str>,
+) -> Result<Value> {
+    if view["next"] != "run"
+        || view["plan"]["project"] != profile.project
+        || view["authority"]["work"].as_str() != Some(id)
+        || view["authority"]["opened_sha256"] != view["opened_sha256"]
+    {
+        return Err("run requires a current approval for this attached Work".into());
+    }
+    let role = view["plan"]["role"].as_str().ok_or("plan has no role")?;
+    let mut cmd = Command::new(&profile.workflow);
+    cmd.args([&profile.cpt, &profile.folder, &profile.workflow_db]);
+    if let Some(gate) = pinned_gate {
+        let reference = view["attempt"]["ref"]
+            .as_str()
+            .ok_or("plan has no reference")?;
+        let llm = view["authority"]["llm"]
+            .as_str()
+            .ok_or("approval has no LLM connection")?;
+        cmd.args(["run-approved", id, role, reference, gate, llm]);
+    } else {
+        cmd.args(["run", id, role]);
+    }
+    let result = call(&mut cmd)?;
+    if result["schema"] != "cpt.workflow/1"
+        || result["work"] != id
+        || result["compartment"] != profile.compartment
+        || result["opened_sha256"] != view["opened_sha256"]
+    {
+        return Err("Workflow returned a mismatched result".into());
+    }
+    Ok(result)
+}
+
+fn timestamp() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn tick_store(profile: &Profile) -> cpt_client::Store {
+    cpt_client::Cpt::new(&profile.cpt)
+        .in_dir(&profile.folder)
+        .store("operator", &profile.compartment)
+        .tree_local()
+}
+
+fn tick(profile: &Profile, live: bool) -> Result<bool> {
+    const SCAN_LIMIT: usize = 25;
+    let key = format!("tick:{}", profile.project);
+    let store = tick_store(profile);
+    // A killed process releases this lock. The Workflow reservation itself remains durable.
+    let _lock = if live {
+        let parent = profile
+            .workflow_db
+            .parent()
+            .ok_or("workflow journal needs a parent")?
+            .canonicalize()?;
+        let journal = profile
+            .workflow_db
+            .file_name()
+            .ok_or("workflow journal needs a filename")?;
+        let lock = parent.join(journal).with_added_extension("tick.lock");
+        if cpt_client::layout::ruled_by_cpt(&parent)? || lock.is_symlink() {
+            return Err("keep the tick lock beside the journal in an operator-only directory outside managed trees".into());
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock)?;
+        match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                println!(
+                    "{}",
+                    json!({"schema":"cpt.operator-tick/1","project":profile.project,
+                    "status":"busy","at":timestamp()?})
+                );
+                return Ok(true);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+
+    let previous = if live { store.get(&key)?.value } else { None };
+    let started = timestamp()?;
+    let mut report = json!({"schema":"cpt.operator-tick/1","project":profile.project,
+        "compartment":profile.compartment,"started_at":started,"mode":if live {"live"} else {"preview"},
+        "status":"running","last_success_at":previous.as_ref().and_then(|state| state["last_success_at"].as_u64()),
+        "previous_incomplete":previous.as_ref().is_some_and(|state| state["status"] == "running")});
+    let cursor = previous
+        .as_ref()
+        .and_then(|state| state["cursor"].as_str())
+        .unwrap_or("");
+    report["cursor"] = json!(cursor);
+    let errors = previous
+        .as_ref()
+        .and_then(|state| state["consecutive_failures"].as_u64())
+        .unwrap_or(0);
+    report["consecutive_failures"] = json!(errors);
+    if live {
+        store.put(&key, &report)?;
+    }
+
+    let result = (|| -> Result<()> {
+        let board = board(profile)?;
+        report["stale_bindings"] = board["stale_bindings"].clone();
+        let mut candidates: Vec<&str> = board["items"]
+            .as_array()
+            .ok_or("invalid tick board")?
+            .iter()
+            .filter(|item| matches!(item["status"].as_str(), Some("open" | "delivered")))
+            .map(|item| item["work"].as_str().ok_or("tick candidate has no Work ID"))
+            .collect::<std::result::Result<_, _>>()?;
+        candidates.sort_unstable();
+        candidates.dedup();
+        let first = candidates.partition_point(|id| *id <= cursor);
+        candidates.rotate_left(first);
+        report["candidates"] = json!(candidates.len());
+        let mut scanned = Vec::new();
+        for id in candidates.into_iter().take(SCAN_LIMIT) {
+            report["cursor"] = json!(id);
+            let view = match now(profile, id) {
+                Ok(view) => view,
+                Err(_) => {
+                    scanned.push(
+                        json!({"work":id,"next":"inspect-evidence","outcome":"status-unavailable"}),
+                    );
+                    report["scanned"] = json!(scanned);
+                    return Err("Work status or scoped approval could not be verified".into());
+                }
+            };
+            let next = view["next"]
+                .as_str()
+                .ok_or("tick candidate has no next action")?;
+            scanned.push(json!({"work":id,"next":next,"ref":view["attempt"]["ref"]}));
+            report["scanned"] = json!(scanned);
+            if !matches!(next, "run" | "submit") {
+                continue;
+            }
+            report["action"] = json!({"work":id,"kind":next,"ref":view["attempt"]["ref"]});
+            if live {
+                if next == "run" {
+                    let gate =
+                        serde_json::to_vec(&(&profile.control, "gate", &profile.control_db))?;
+                    let digest = format!("{:x}", Sha256::digest(gate));
+                    let gate_check = cpt_client::Cpt::new(&profile.cpt)
+                        .in_dir(&profile.folder)
+                        .call(&["gate", "check-command", &digest], "cpt.gate-command/1")?;
+                    if !gate_check.held || gate_check.value["sha256"] != digest {
+                        return Err("CPT did not confirm the configured Control gate".into());
+                    }
+                    store.put(&key, &report)?;
+                    let result = checked_launch(profile, id, &view, Some(&digest))?;
+                    report["action"]["status"] = result["status"].clone();
+                } else {
+                    store.put(&key, &report)?;
+                    let result = call(
+                        Command::new(&profile.workflow)
+                            .args([&profile.cpt, &profile.folder, &profile.workflow_db])
+                            .args(["submit", id]),
+                    )?;
+                    if result["schema"] != "cpt.workflow/1"
+                        || result["work"] != id
+                        || result["compartment"] != profile.compartment
+                        || result["opened_sha256"] != view["opened_sha256"]
+                    {
+                        return Err("Workflow returned a mismatched submission".into());
+                    }
+                    report["action"]["status"] = result["status"].clone();
+                }
+            }
+            break;
+        }
+        if report["scanned"].is_null() {
+            report["scanned"] = json!([]);
+        }
+        Ok(())
+    })();
+
+    let finished = timestamp()?;
+    report["finished_at"] = json!(finished);
+    if let Err(error) = &result {
+        report["status"] = json!("failed");
+        report["error"] = json!(error.to_string());
+        report["consecutive_failures"] = json!(errors.saturating_add(1));
+    } else {
+        report["status"] = json!("ok");
+        report["last_success_at"] = json!(finished);
+        report["consecutive_failures"] = json!(0);
+    }
+    if live {
+        store.put(&key, &report)?;
+    }
+    println!("{report}");
+    Ok(result.is_ok())
+}
+
+fn main() -> Result<std::process::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (verb, config, rest, registered) = match args.as_slice() {
         [flag, cpt, verb, rest @ ..] if flag == "--settings" => (verb, cpt, rest, true),
@@ -336,7 +541,7 @@ fn main() -> Result<()> {
             }
             _ => return Err("expected questions or answer <id> <word> [note]".into()),
         }
-        return Ok(());
+        return Ok(std::process::ExitCode::SUCCESS);
     }
     if [
         "CPT_SESSION",
@@ -361,6 +566,28 @@ fn main() -> Result<()> {
         toml::from_str(&std::fs::read_to_string(Path::new(config))?)?
     };
     profile.validate()?;
+    if verb == "tick" {
+        let live = match rest {
+            [] => false,
+            [flag] if flag == "--live" => true,
+            _ => return Err("expected tick [--live]".into()),
+        };
+        return Ok(if tick(&profile, live)? {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        });
+    }
+    if verb == "tick-status" && rest.is_empty() {
+        let saved = tick_store(&profile)
+            .get(&format!("tick:{}", profile.project))?
+            .value;
+        println!(
+            "{}",
+            json!({"schema":"cpt.operator-tick-status/1","project":profile.project,"last":saved})
+        );
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     if verb == "board" {
         let board = board(&profile)?;
         match rest {
@@ -391,7 +618,7 @@ fn main() -> Result<()> {
             }
             _ => return Err("usage: cpt-operator board <profile.toml> [--json]".into()),
         }
-        return Ok(());
+        return Ok(std::process::ExitCode::SUCCESS);
     }
     let [id, options @ ..] = rest else {
         return Err("expected CPT Work ID".into());
@@ -426,23 +653,10 @@ fn main() -> Result<()> {
             );
         }
         ("now", [json_flag]) if json_flag == "--json" => println!("{}", now(&profile, id)?),
-        ("run", []) => {
-            let view = now(&profile, id)?;
-            if view["next"] != "run"
-                || view["plan"]["project"] != profile.project
-                || view["authority"]["work"].as_str() != Some(id.as_str())
-                || view["authority"]["opened_sha256"] != view["opened_sha256"]
-            {
-                return Err("run requires a current approval for this attached Work".into());
-            }
-            let role = view["plan"]["role"].as_str().ok_or("plan has no role")?;
-            let result = call(
-                Command::new(&profile.workflow)
-                    .args([&profile.cpt, &profile.folder, &profile.workflow_db])
-                    .args(["run", id, role]),
-            )?;
-            println!("{result}");
-        }
+        ("run", []) => println!(
+            "{}",
+            checked_launch(&profile, id, &now(&profile, id)?, None)?
+        ),
         ("stop", []) => {
             if now(&profile, id)?["next"] != "stop-or-inspect" {
                 return Err("the profile has no uniquely correlated unstopped run".into());
@@ -471,5 +685,5 @@ fn main() -> Result<()> {
         }
         _ => return Err("unknown operator command or option".into()),
     }
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
