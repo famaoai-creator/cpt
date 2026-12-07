@@ -2276,6 +2276,46 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 - `{work}` は、そのコンパートメントの `work/<コネクタ名>/` です。cpt が作ります。
 - **今の限り：** ブラウザそのものは OS の囲いに入れていません。通信先を絞るのは、ブラウザの代理（proxy）の設定と、中継の引数の検査です。
 
+#### 本人のブラウザとつなぐ（Browser Bridge 拡張、self だけ）
+
+上の `cpt-browser` は、cpt が自分で起動するブラウザ（専用のプロファイル）を動かします。本人が普段使っている Chrome・Edge（そのサインインのまま）とつなぐには、拡張 [`projects/browser/extension/`](projects/browser/extension/) と、`cpt-browser` のもう2つの役割を使います。どちらも本人のものなので、self だけです。
+
+1. 拡張を入れる：`chrome://extensions` で「デベロッパーモード」を入れ、「パッケージ化されていない拡張機能を読み込む」で `projects/browser/extension/` を選びます。表示される ID（a〜p の32文字）を控えます。
+2. ブラウザに cpt を教える（本人が一度だけ）：
+
+   ```sh
+   cpt-browser install-host --extension-id <ID> \
+     --mailbox <config>/secrets/self/browser-bridge \
+     --inbox <self のフォルダ>/inbox/browser
+   ```
+
+   起動用のスクリプトと Native Messaging の定義（`com.cpt.browser_bridge`、その拡張の ID だけが起動できる）を置き、入っているブラウザ（Chrome・Edge・Chromium）に知らせます。macOS と Linux は各ブラウザの `NativeMessagingHosts/`、Windows はレジストリ（`HKCU\Software\…\NativeMessagingHosts`）です。拡張はポートを開かず、ブラウザが起動したこのプログラムとだけ話します。
+3. self のラベルに、送られたページの入口と、セッションの道具を足します：
+
+   ```toml
+   # self/.label.toml
+   [intake.browser]
+   kind = "drop"                                   # 拡張から送ったページが inbox/browser/ に入る
+   ```
+
+   ```toml
+   # connections.toml
+   [browser-bridge]
+   kind = "connector"
+   command = "/absolute/path/to/cpt-browser"
+   args = ["bridge", "--mailbox", "{secrets}/browser-bridge"]
+   personal = true
+   reads = ["bridge_observe", "bridge_infer", "bridge_notify", "bridge_inspect", "bridge_result"]
+   ```
+
+できること：
+
+- **送る（本人から）：** サイドパネルの「このページを cpt（self）に送る」か右クリックで、個人情報を除いたページの本文（3万文字まで）を `inbox/browser/<時刻>-<id>.md` に置きます。頭に、目的（`intent`：やりたいこと／`knowledge`：知識）、サイト（origin）、題名、メモを書きます。あとは cpt の取り込みと振り分け（`cpt intake dispatch`）でコンパートメントに渡ります。Kyberion にあった区分（personal・confidential・public・tenant）の選択は、振り分けが代わるので出しません。
+- **頼む（self のセッションから）：** `bridge_observe`（つないだタブを見せてもらう。理由を添え、サイトを絞れます）、`bridge_infer`（ブラウザに入っている AI で、この機械の中で要約・分類・抽出・翻訳など）、`bridge_notify`（サイドパネルに知らせる）。依頼はメールボックス（self の `{secrets}/browser-bridge`）で待ち、拡張が取りに来ます。本人がサイドパネルで許したときだけ答えが返ります。許さなければ `declined`、時間切れなら `expired` です。`wait_seconds`（既定120秒）を過ぎたら、`bridge_result` で後から聞けます。答えは64 KiB まで、見せたタブが依頼のサイトでなければ受け取りません。
+- **ページの構造（`bridge_inspect`）：** 入力欄・ボタン・見出し・リンクを、セッションが示す6文字のペアリングコードを本人がサイドパネルに打つことで渡します。コードが合うセッションにだけ届き、一度受け取ると消えます。サイトを絞れます。
+- 拡張の画面には、手元の AI（Chrome の Built-in AI）と、ページが出す WebMCP の道具の表示もそのまま入っています。
+- **まだ無いもの：** 記録した操作を手順にして、承認のうえ本人のブラウザで再生すること（Kyberion の procedure・lease・receipt）と、セッションが本人のブラウザを1手ずつ動かすこと（`control_step`）は次の段階です。それらの要求には `not_supported` と答えます。
+
 ### LLM が使っている MCP を見つける（`cpt connectors`）
 
 ```sh

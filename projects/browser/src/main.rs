@@ -3,12 +3,16 @@
 //!
 //! ```text
 //! cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--headless]
+//! cpt-browser bridge --mailbox <dir>                      the person's own browser (see bridge.rs)
+//! cpt-browser host --mailbox <dir> --inbox <dir>          its Native Messaging host (Chrome starts it)
+//! cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
 //! ```
 //!
 //! It is a connector of cpt's personal compartment (`self`): cpt starts it behind its bridge
 //! (`cpt __mcp-bridge`), which decides each call and fills `{secrets}`, `{work}` and
 //! `{proxy}`. The tools work on references (`e12`) from the last snapshot, never on CSS
 //! selectors, and run no script a caller gives: what the page says is data, not orders.
+mod bridge;
 mod cdp;
 
 use cdp::{Browser, Launch};
@@ -340,40 +344,30 @@ fn answer(id: &Value, result: Value) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
 }
 
-fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let (launch, out) = match parse(&args) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("cpt-browser: {e}");
-            return std::process::ExitCode::from(2);
-        }
-    };
-    let mut server = Server { launch, out, browser: None };
+/// The value of `--flag` in `args`.
+fn flag(args: &[String], name: &str) -> Option<PathBuf> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(PathBuf::from)
+}
+
+/// Serve MCP over stdio with `tools`, each call answered by `call`.
+fn serve(name: &str, tools: Vec<Value>, mut call: impl FnMut(&str, &Value) -> Result<String, String>) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let msg: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else { continue };
         let reply = match msg["method"].as_str().unwrap_or_default() {
             "initialize" => answer(
                 &id,
                 json!({ "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} },
-                        "serverInfo": { "name": "cpt-browser", "version": env!("CARGO_PKG_VERSION") } }),
+                        "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") } }),
             ),
             "ping" => answer(&id, json!({})),
-            "tools/list" => answer(&id, json!({ "tools": tools() })),
+            "tools/list" => answer(&id, json!({ "tools": tools })),
             "tools/call" => {
-                let name = msg["params"]["name"].as_str().unwrap_or_default();
                 let args = msg["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
-                match server.call(name, &args) {
+                match call(msg["params"]["name"].as_str().unwrap_or_default(), &args) {
                     Ok(t) => answer(&id, json!({ "content": [{ "type": "text", "text": t }] })),
                     Err(e) => answer(&id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
                 }
@@ -384,10 +378,49 @@ fn main() -> std::process::ExitCode {
             break;
         }
     }
-    if let Some(b) = server.browser.take() {
-        b.close();
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let need = |name: &str| flag(args, name).ok_or_else(|| format!("{name} <dir>"));
+    match args.first().map(String::as_str) {
+        Some("bridge") => {
+            let mb = bridge::Mailbox::new(&need("--mailbox")?)?;
+            serve("cpt-browser-bridge", bridge::tools(), |name, a| bridge::call(&mb, name, a));
+            Ok(())
+        }
+        // Chrome adds the extension's origin (and on Windows --parent-window=...): ignored.
+        Some("host") => bridge::host(bridge::Mailbox::new(&need("--mailbox")?)?, need("--inbox")?),
+        Some("install-host") => {
+            let id = args.iter().position(|a| a == "--extension-id").and_then(|i| args.get(i + 1)).ok_or("--extension-id <id from chrome://extensions>")?;
+            let mailbox = need("--mailbox")?;
+            let dir = flag(args, "--dir").unwrap_or_else(|| mailbox.join("host"));
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            for line in bridge::install(&dir, &exe, &mailbox, &need("--inbox")?, id)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        _ => {
+            let (launch, out) = parse(args)?;
+            let mut server = Server { launch, out, browser: None };
+            serve("cpt-browser", tools(), |name, a| server.call(name, a));
+            if let Some(b) = server.browser.take() {
+                b.close();
+            }
+            Ok(())
+        }
     }
-    std::process::ExitCode::SUCCESS
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("cpt-browser: {e}");
+            std::process::ExitCode::from(2)
+        }
+    }
 }
 
 #[cfg(test)]

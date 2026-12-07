@@ -17,3 +17,13 @@ cpt での使い方（`personal = true` で self だけ、`hosts` と `{proxy}`�
 道具：`browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_select`、`browser_press_key`、`browser_screenshot`、`browser_tabs`、`browser_switch_tab`、`browser_new_tab`、`browser_back`、`browser_wait`。要素は直前の `browser_snapshot` の参照（`e12`）で指し、CSS セレクタや任意のスクリプトは受け付けません。
 
 テスト（`cargo test -p cpt-browser`）は、入っているブラウザを画面なしで動かします。ブラウザが無ければ飛ばします。
+
+## 本人のブラウザ（Browser Bridge）
+
+```sh
+cpt-browser bridge --mailbox <dir>                  # self のセッションの MCP サーバ（bridge_*）
+cpt-browser host --mailbox <dir> --inbox <dir>      # 拡張の Native Messaging host（ブラウザが起動する）
+cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
+```
+
+`extension/` は、Kyberion の Browser Bridge 拡張（MV3）を cpt 用にしたものです（名前、host 名 `com.cpt.browser_bridge`、区分の選択を外し、特定サイトの権限を除きました）。host は Rust で、Node は要りません。受け付けるのは `ping`・`poll_requests`・`respond_request`・`watch_mailbox`・`keepalive`・`send_page`・`submit_inspection` で、ほかは `not_supported` と答えます。使い方は cpt の README の「本人のブラウザとつなぐ」にあります。
