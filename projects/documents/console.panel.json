@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "documents",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Documents",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "文書からテキストを抽出",
+          "subtitle": "cpt-documents \"$CPT\" \"$COMPARTMENT_DIR\" work/input.md",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-documents \"$CPT\" \"$COMPARTMENT_DIR\" work/input.md"
+            }
+          ]
+        },
+        {
+          "title": "抽出結果を保存",
+          "subtitle": "cpt-documents \"$CPT\" \"$COMPARTMENT_DIR\" work/input.md --into work/extracted.txt",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-documents \"$CPT\" \"$COMPARTMENT_DIR\" work/input.md --into work/extracted.txt"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

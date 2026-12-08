@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "operator",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Operator",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "作業ボードを表示",
+          "subtitle": "cpt-operator board \"$PROFILE\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-operator board \"$PROFILE\""
+            }
+          ]
+        },
+        {
+          "title": "作業の進捗を確認",
+          "subtitle": "cpt-operator now \"$PROFILE\" \"$WORK_ID\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-operator now \"$PROFILE\" \"$WORK_ID\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

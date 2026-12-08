@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "playground",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Playground",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "文書生成レシピの一覧",
+          "subtitle": "cpt-playground --settings \"$CPT\" list document",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-playground --settings \"$CPT\" list document"
+            }
+          ]
+        },
+        {
+          "title": "試行セッションの一覧",
+          "subtitle": "cpt-playground --settings \"$CPT\" sessions",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-playground --settings \"$CPT\" sessions"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "connections",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Connections",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "送信前の内容を確認",
+          "subtitle": "cpt-connections \"$CPT\" \"$COMPARTMENT_DIR\" inspect \"$ENVELOPE_ID\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-connections \"$CPT\" \"$COMPARTMENT_DIR\" inspect \"$ENVELOPE_ID\""
+            }
+          ]
+        },
+        {
+          "title": "送信状態を確認",
+          "subtitle": "cpt-connections \"$CPT\" \"$COMPARTMENT_DIR\" status \"$ENVELOPE_ID\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-connections \"$CPT\" \"$COMPARTMENT_DIR\" status \"$ENVELOPE_ID\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

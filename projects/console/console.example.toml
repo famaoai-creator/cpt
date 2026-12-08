@@ -173,3 +173,6 @@ rows = 2
 use = "agreements"
 span = 4
 rows = 2
+
+# `cpt-console project-panel install <file>` adds [layout.projects] and one
+# [[layout.projects.panel]] for each installed project panel.

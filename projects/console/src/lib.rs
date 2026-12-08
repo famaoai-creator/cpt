@@ -3,6 +3,7 @@
 //! * [`config`]: the settings (`<config>/console.toml`), shared by the GUI and the text views;
 //! * [`model`]: what a panel shows (`cpt.panel/1`) and what a person may do (actions);
 //! * [`panels`]: the built-in panels, made from cpt's answers;
+//! * [`project_panel`]: projects' static panel contributions, installed as governed files;
 //! * [`extension`]: entry points (`<config>/ext/console.toml`, governed): panel programs,
 //!   view scripts, the terminal;
 //! * [`actions`]: what is done for the person, checked again here;
@@ -14,6 +15,7 @@ pub mod config;
 pub mod extension;
 pub mod model;
 pub mod panels;
+pub mod project_panel;
 pub mod server;
 pub mod settings;
 pub mod source;

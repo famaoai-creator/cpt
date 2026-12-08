@@ -1,0 +1,59 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "console",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Console",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "設定とパネルを確認",
+          "subtitle": "cpt-console check",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-console check"
+            }
+          ]
+        },
+        {
+          "title": "GUI を閲覧モードで開く",
+          "subtitle": "cpt-console gui --view-only",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-console gui --view-only"
+            }
+          ]
+        },
+        {
+          "title": "プロジェクトパネルを検査",
+          "subtitle": "cpt-console project-panel check \"$PANEL_JSON\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-console project-panel check \"$PANEL_JSON\""
+            }
+          ]
+        },
+        {
+          "title": "プロジェクトパネルを登録",
+          "subtitle": "cpt-console project-panel install \"$PANEL_JSON\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-console project-panel install \"$PANEL_JSON\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
