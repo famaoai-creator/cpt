@@ -276,3 +276,29 @@ fn a_proposed_grant_never_names_a_program_in_the_tree_or_cpts_folders() {
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
     assert!(q.title.contains("NAMES PATHS") && q.title.contains("/usr/bin/caffeinate"), "{}", q.title);
 }
+
+#[test]
+fn a_proposed_grant_gives_programs_by_absolute_path_and_the_queue_flags_words_that_are_programs() {
+    let t = T::new();
+    cpt::ext::standing(Some(&t.root), &t.config, &t.state).unwrap();
+    // Relative to a home or the current folder, or a command that is not absolute: refused.
+    for (line, shown) in [
+        ("keep_awake = \"~/bin/awake\"\n", "~/bin/awake"),
+        ("keep_awake = \"./awake.sh\"\n", "./awake.sh"),
+        ("ffmpeg = \"../bin/ffmpeg\"\n", "../bin/ffmpeg"),
+        ("command = [\"python3\", \"x.py\"]\n", "python3"),
+        ("command = \"bin/worker\"\n", "bin/worker"),
+    ] {
+        let err = t.propose(&format!("{line}{}", grant("[\"company-a\"]")), "why").unwrap_err();
+        assert!(err.contains(shown) && err.contains("give the absolute path"), "{err}");
+    }
+    // Absolute: proposed. A word that is a program on PATH, and a relative path, are named in
+    // the queue for the person.
+    let text = format!("ffmpeg = \"/opt/homebrew/bin/ffmpeg\"\nkeep_awake = \"sh\"\noutput = \"work/meetings\"\n{}", grant("[\"company-a\"]"));
+    let p = t.propose(&text, "record").unwrap();
+    let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
+    let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
+    assert!(q.title.contains("NAMES PATHS") && q.title.contains("/opt/homebrew/bin/ffmpeg"), "{}", q.title);
+    assert!(q.title.contains("NOT ABSOLUTE") && q.title.contains("sh (/") && q.title.contains("work/meetings"), "{}", q.title);
+    assert!(!q.title.contains("only-in-the-body.example (") && !q.title.contains("weekly ("), "{}", q.title);
+}

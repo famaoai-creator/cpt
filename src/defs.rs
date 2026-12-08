@@ -210,6 +210,28 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
     String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", r.path.display()))
 }
 
+/// Definition `text` (read from `file`), checked by the filters as an inbox item is (stage
+/// `intake`, as `cpt act read` checks what comes in): every session of `c` reads its
+/// definitions, so text a filter finds anything in (injected instructions, a secret) does
+/// not become one until a person lets it through (`cpt filter pass`); refused text never.
+pub fn filtered(root: &Path, config: &Path, state: &Path, c: &CompartmentId, file: &Path, text: &str) -> Result<(), String> {
+    let o = crate::filter::check(root, config, state, c, "intake", text.as_bytes(), json!({ "definition": file }))?;
+    match o.effective() {
+        crate::filter::Verdict::Pass => Ok(()),
+        crate::filter::Verdict::Refuse => Err(format!(
+            "a filter refuses {} ({}): it does not become a definition of '{c}'; change the text (cpt filter list {c} shows what was found)",
+            file.display(),
+            o.flags().join(", ")
+        )),
+        _ => Err(format!(
+            "a filter found {} in {}: a definition every session of '{c}' reads is not taken from it as is; read it, and if it is right a person lets it through with cpt filter pass {c} {} --reason \"…\", then runs this again",
+            o.flags().join(", "),
+            file.display(),
+            o.sha256
+        )),
+    }
+}
+
 /// How [`put`] writes.
 #[derive(Debug, Clone, Copy)]
 pub enum Put<'a> {

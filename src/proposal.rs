@@ -308,8 +308,18 @@ pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, 
     // A program a grant names (keep_awake, ffmpeg, ...) runs as the person, outside every
     // box: never one in the tree, cpt's configuration or its state, which sessions write or
     // which hold what they must not change.
-    for path in paths_in(text) {
-        let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    // A path is given whole: cpt checks where it leads only when it is absolute. `~/x`,
+    // `./x`, `../x`, and a `command` that is not absolute, would lead wherever the program
+    // that reads the grant happens to run, so they are refused.
+    let named = paths_in(text);
+    if let Some(v) = named.unanchored.first() {
+        return Err(format!(
+            "the proposed grant names {v:?}, a path relative to a home or the current folder (or a command that is not absolute): give the absolute path (e.g. /usr/bin/caffeinate), so the person sees where it leads"
+        ));
+    }
+    let on_path: Vec<std::path::PathBuf> = named.on_path.iter().map(|(_, p)| p.clone()).collect();
+    for path in named.absolute.iter().chain(&on_path) {
+        let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
         if [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d)) {
             return Err(format!("the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them", path.display()));
         }
@@ -379,26 +389,82 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             &sha(&p.text)[..12]
         ),
     };
-    let programs: Vec<String> = if p.what == What::Ext { paths_in(&p.text).iter().map(|x| x.display().to_string()).collect() } else { Vec::new() };
+    let named = if p.what == What::Ext { paths_in(&p.text) } else { Named::default() };
+    let programs: Vec<String> = named.absolute.iter().map(|x| x.display().to_string()).collect();
     let head = if programs.is_empty() { head } else { format!("{head} — it NAMES PATHS cpt may run or read: {}", programs.join(", ")) };
+    // Words that are also programs on PATH, and relative paths: where they lead is the
+    // extension's to decide, so the person is told.
+    let loose: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w} ({})", p.display())).chain(named.relative.iter().cloned()).collect();
+    let head = if loose.is_empty() { head } else { format!("{head} — it NAMES PROGRAMS OR PATHS NOT ABSOLUTE (cpt does not check where they lead): {}", loose.join(", ")) };
     format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
 }
 
-/// The absolute paths an extension grant's text names (any string value, at any depth).
-fn paths_in(text: &str) -> Vec<std::path::PathBuf> {
-    fn walk(v: &toml::Value, out: &mut Vec<std::path::PathBuf>) {
+/// What an extension grant's text names (any string value, at any depth).
+#[derive(Default)]
+struct Named {
+    /// Absolute paths.
+    absolute: Vec<std::path::PathBuf>,
+    /// `~…`, `./…`, `../…`, and a `command` (or a `command` list's first word) that is not
+    /// absolute: refused when proposed.
+    unanchored: Vec<String>,
+    /// Other relative paths (with a `/`).
+    relative: Vec<String>,
+    /// Single words that are programs on PATH, with the one found.
+    on_path: Vec<(String, std::path::PathBuf)>,
+}
+
+fn paths_in(text: &str) -> Named {
+    fn one(s: &str, command: bool, out: &mut Named) {
+        let p = Path::new(s);
+        if p.is_absolute() {
+            out.absolute.push(s.into());
+        } else if command || s.starts_with('~') || s == "." || s == ".." || s.starts_with("./") || s.starts_with("../") {
+            out.unanchored.push(s.into());
+        } else if s.contains('/') && !s.contains("://") && !s.chars().any(char::is_whitespace) {
+            out.relative.push(s.into());
+        } else if let Some(found) = program_on_path(s) {
+            out.on_path.push((s.into(), found));
+        }
+    }
+    fn walk(key: &str, v: &toml::Value, out: &mut Named) {
         match v {
-            toml::Value::String(s) if Path::new(s).is_absolute() => out.push(s.into()),
-            toml::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
-            toml::Value::Table(t) => t.values().for_each(|x| walk(x, out)),
+            toml::Value::String(s) => one(s, key == "command", out),
+            toml::Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    match x {
+                        toml::Value::String(s) => one(s, key == "command" && i == 0, out),
+                        _ => walk("", x, out),
+                    }
+                }
+            }
+            toml::Value::Table(t) => t.iter().for_each(|(k, x)| walk(k, x, out)),
             _ => {}
         }
     }
-    let mut out = Vec::new();
+    let mut out = Named::default();
     if let Ok(v) = text.parse::<toml::Value>() {
-        walk(&v, &mut out);
+        walk("", &v, &mut out);
     }
     out
+}
+
+/// The program a single word names on PATH, if any.
+fn program_on_path(word: &str) -> Option<std::path::PathBuf> {
+    if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c == '/') {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(word)).find(|p| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            p.is_file()
+        }
+    })
 }
 
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.

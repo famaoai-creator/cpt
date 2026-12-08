@@ -48,6 +48,9 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             }
             let text = defs::read_source(&root, &c, Path::new(file), cwd)?;
             let h = defs::check(&text)?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            defs::filtered(&root, &config, &state, &c, Path::new(file), &text)?;
             let by = decide(&c, &format!("{}/{}", h.kind, h.name), &format!("def {verb}"))?;
             let how = if verb == "add" { defs::Put::Add } else { defs::Put::Change { was: one("was") } };
             print_json("cpt.def/1", &defs::put(&root, &c, &text, how, &by)?);
