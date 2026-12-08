@@ -1,0 +1,17 @@
+schema = "cpt.minutes-format/1"
+name = "default"
+description = "例：架空のコンパートメント example-co の議事録の書き方"
+language = "ja"
+title = "{meeting} 議事録（{date}）"
+header_fields = ["日時", "場所", "出席者", "記録者", "録音"]
+sections = ["要旨", "議題と議論", "決定事項", "宿題", "未決事項", "次回"]
+time_citation = "[HH:MM]"
+speaker_unknown = "（話者不明）"
+decision_rule = "参加者が合意・承認をはっきり述べたときだけ決定と書く。反対が無かっただけ、話が次へ進んだだけのものは未決事項に書く"
+action_columns = ["内容", "担当", "期限", "根拠の時刻"]
+
+[[rule]]
+text = "敬称は「さん」に統一する"
+
+[[rule]]
+text = "数字と日付は発言のとおりに書き、計算や推測で補わない"

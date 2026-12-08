@@ -70,11 +70,11 @@ fn servers_are_found_with_their_names_and_secrets_become_references() {
 #[test]
 fn claude_ais_connectors_are_read_from_claude_mcp_list() {
     let answer = "Checking MCP server health…\n\nclaude.ai Claude Docs: https://api.anthropic.com/x - ✔ Connected\nclaude.ai Google Drive: https://drive.example/x - ✘ Failed to connect\nplugin:foo:bar: npx foo - ✔ Connected\n";
-    let k = mcp_find::claude_ai_connectors(answer);
+    let k = cpt::adapter::builtin::claude_ai::connectors(answer);
     assert_eq!(k.len(), 2);
-    assert_eq!((k[0].allow_name.as_str(), k[0].connected), ("claude-ai:Claude_Docs", true));
-    assert_eq!((k[1].allow_name.as_str(), k[1].connected), ("claude-ai:Google_Drive", false));
-    assert!(cpt::label::covers("claude-ai:google-drive", &k[1].allow_name));
+    assert_eq!((k[0].allow.as_str(), k[0].connected), ("claude-ai:Claude_Docs", true));
+    assert_eq!((k[1].allow.as_str(), k[1].connected), ("claude-ai:Google_Drive", false));
+    assert!(cpt::label::covers("claude-ai:google-drive", &k[1].allow));
 }
 
 #[test]

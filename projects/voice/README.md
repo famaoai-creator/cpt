@@ -30,9 +30,21 @@ target/debug/cpt-voice --settings "$PWD/target/debug/cpt" transcribe-meeting mee
 python3 eval/voice-pilot.py
 ```
 
+ワーカー（`command`）は、`PATH`、`HOME`、`USER`、ロケール（`LANG`、`LC_*`）、`TMPDIR`、`TZ` だけの環境で動きます。ほかに要る変数（クラウドの API キーなど）は、そのプロバイダーやストリームの設定に `env = ["名前"]` と書きます（16個まで）。
+
 `whisper-cpp` では `weights` を差し替えてモデルを変更します。`command` は運用者が信頼するローカル実行ファイルです。設定で選んだワーカーは運用者権限で動きます。現段階の検証はローカル処理を対象とし、クラウド接続は送信許可の境界を実装する段階で扱います。
 
 会議の語彙をヒントとして与える場合は、`whisper-cpp` のプロバイダー設定に `initial_prompt` を指定できます。会議記録、段階型対話、段階型通訳の認識に適用します。人名や用語を指定した場合も、文字起こし結果は該当する音声と照合できます。
+
+文字起こし（`<イベント>-<開始>-transcript.*`）は、`cpt-voice --settings <cpt> transcripts-expire <日数>` で、その日数より前に書いたものを消します。Playground の `meeting-tick` は、`meeting-audio.toml` に `keep_days` があると、録音（`cpt meeting-audio expire`）と一緒にこれを毎回呼びます（`cpt.meeting-transcripts-expired/1`）。
+
+会議ごとの語彙は、`transcribe-meeting` と `transcribe-event` に `--prompt-file <名前>.txt` で渡します。ファイルは Voice の `folder` の中の `.txt`（名前だけ。`..` やフォルダは断ります）です。空白をまとめ、先頭から1024バイトまで（文字の途中では切りません）を、プロバイダーの `initial_prompt` の後ろに足して whisper.cpp の `--prompt` にします（全体で4096バイトまで）。Whisper はプロンプトの後ろの数百トークンしか読まず、長すぎると語を聞く代わりに繰り返すため、上限を設けています。`whisper-cpp` 以外のプロバイダー（ワーカー契約）では断ります。議事録キットの `meeting-hint.py` が、コンパートメントの `cpt.glossary/1` と会議の資料からこのファイルを作ります（`kits/meeting-minutes/README.md`）。
+
+```sh
+python3 <config>/kits/meeting-minutes/bin/meeting-hint.py --glossary glossary.json \
+  --materials <c>/inbox/materials/<イベント>--materials.json --out "$VOICE_FOLDER/hint-<イベント>.txt"
+cpt-voice --settings "$CPT" transcribe-event <イベント> local --prompt-file hint-<イベント>.txt
+```
 
 ## ワーカー契約
 
@@ -68,9 +80,27 @@ PCM16 のピーク値を20ミリ秒ごとに測定し、設定値以上の区間
 
 ### 終了した録音イベントの文字起こし
 
-`cpt-voice --settings "$CPT" transcribe-event <event-id> <provider>` は、終了した録音イベントの監査記録を照合します。録音ディレクトリが Voice の `folder` と一致し、監査上のハッシュと一致する WAV を、会議開始からの収録要求時刻に沿って文字起こしします。従来の WAV に時刻が記録されていない場合は収録枠の開始時刻を使います。
+`cpt-voice --settings "$CPT" transcribe-event <event-id> <provider>` は、終了した録音イベントの監査記録を照合します。録音ディレクトリが Voice の `folder` と一致し、監査上のハッシュと一致する WAV を、会議開始からの収録要求時刻に沿って文字起こしします。従来の WAV に時刻が記録されていない場合は収録枠の開始時刻を使います。cpt の `tracks = "split"` で区間がトラックごとのモノラル WAV（証拠の `track = "mic" | "loopback"`）なら、同じ枠の2つのファイルを1つの区間として、それぞれのハッシュを確かめてからトラックごとに文字起こしします（`source_wav` はマイク、`source_loopback_wav` は再生音のファイル。`source_pcm_sha256` はステレオで録った場合と同じ値です）。片方のトラックしか無い枠は文字起こしせず、欠測区間に入ります。`cpt meeting-audio done` で早く終わった会議は、その時点で `ended` になるので、予定の終わりを待たずに文字起こしできます。
 
 結果の `meeting_evidence` に、録音の欠測枠と画像を含む保存済み証拠の照合結果を残します。`unrecorded_audio_ranges_ms` には、会議開始を0とした録音のない概算区間を `[開始, 終了]` の対で返します。収録要求時刻を基準にするため、デバイスの起動遅延とハードウェアクロックの差は含みません。VAD のしきい値は Voice の `meeting_vad_peak` で指定できます。既定値は120です。
+
+### 録音しながらの文字起こし（`transcribe-progress`）
+
+`cpt-voice --settings "$CPT" transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <開始> <終了>]` は、録音中の会議でも、cpt が監査ログで確かめた閉じた区間（`verified`）を文字起こしし、会議ごとの文字起こしに足します。証拠は `cpt meeting-audio evidence` が答えたもの（会議の許可か、規則の録音が始まった常設の許可で cpt が認めたもの）だけを読み、録音ディレクトリが Voice の `folder` と一致し、`--window` を付けたときはその回の開始・終了と一致しなければ断ります（`meeting-memo` と同じ）。会議の終わりは待ちません。
+
+```toml
+[meeting_transcript]
+utc_offset_minutes = 540        # 行の時刻（その日の時刻）の UTC からのずれ。日本は540
+languages = ["ja", "en"]        # 省略時はプロバイダーの language だけ
+```
+
+- **一度だけ**：区間はハッシュ（ステレオはその WAV、トラック別は `<マイク>+<再生音>`）で覚え、言語ごとに一度だけ文字起こしします。記録 `<イベント>-<開始>-transcript.json` は区間ごとに書き足し、途中で止まっても（失敗、クラッシュ）、もう一度実行すれば残りから続けます。同じ会議を2つ同時に処理しないよう、`<イベント>-<開始>-transcript.lock` をロックします（使用中なら `busy`。ロックはプロセスが終われば OS が外します）。
+- **ファイル**（Voice の `folder`、録音と同じ場所）：言語ごとに原本 `<イベント>-<開始>-transcript.<言語>.md` と整形版 `….<言語>.clean.md`。原本は1発言1行の `[HH:MM:SS] mic: …`（その日の時刻。区間の収録要求時刻に発言の位置を足したもの）で、トラックは `mic`（マイク、左）と `loopback`（再生音、右）です。区間ごとに `<!-- segment HH:MM:SS sha256:… -->` の行が付きます。原本は記録から作り直すだけで、整形の結果で書き換えることはありません。
+- **英語**：2つ目の言語は `en` だけで、`whisper-cpp` のプロバイダーに限ります。Whisper は英語へしか訳さないため、元の言語の音声を `-l <元の言語> -tr` で訳したもの（英語の文字起こしではなく英訳）です。`--prompt-file` のヒント（用語集の表記）は元の言語の文字起こしにだけ渡し、訳には渡しません（訳文に日本語の語を引き込まないため）。
+- **整形版**：原本の行から機械的に作ります。消すのは、句読点で区切られた句がまるごと言いよどみのもの（えー、えーと、えっと、あのー、まあ、なんか、うーん、んー、あー など。英語の um、uh、erm、hmm は語ごと、you know は句がまるごとのとき）、続けて繰り返した同じ句（「はい、はい、はい」は「はい」）、2文字以上の同じ語を3回以上続けたもの（「はいはいはい」は「はい」。「いろいろ」は残す）、英語の同じ語の3回以上の繰り返し、同じトラックで3行以上続いた同じ行（2行目から）、無音で Whisper が書く定型文（「ご視聴ありがとうございました」など）と、括弧だけの行（`[音楽]`）です。「はい、承知しました」や1つだけの「はい」（返事）は残し、「あの件」のように句の一部のものは消しません。コンパートメントの `cpt.glossary/1` と `cpt.minutes-format/1` の定義に `fillers = ["…"]` を書くと、既定の一覧に足します（`cpt def list` / `show` で読みます。1語32文字まで、合わせて256まで）。
+- 結果は `cpt.meeting-transcript-progress/1`（`added`：今回足した区間×言語の数、`complete`：会議が終わり、閉じた区間をすべての言語で文字起こしした、`files`：言語ごとのファイル名と SHA-256）。
+
+Playground の `meeting-tick` に `[meeting_tick.transcribe]` を書くと、録音のたびに呼びます（`projects/playground/README.md`）。
 
 ### 過去の記録を参照して会議メモを提出
 
@@ -222,9 +252,10 @@ target_language = "en"
 destination = "api.openai.com"
 live = true
 await_ready = true
+env = ["OPENAI_API_KEY"]    # ワーカーに渡す環境変数
 ```
 
-イベントの `destinations` とラベルの `allow` に `api.openai.com` が必要です。API キーは運用者の環境変数 `OPENAI_API_KEY` から読みます。翻訳元言語はモデルが音声から判定します。PCM の変換は線形補間です。
+イベントの `destinations` とラベルの `allow` に `api.openai.com` が必要です。API キーは運用者の環境変数 `OPENAI_API_KEY` から読みます。ワーカーには、`PATH`、`HOME`、ロケール、`TMPDIR` などのほかは、設定の `env` に書いた変数だけを渡します（cpt の変数や、ほかの秘密は渡しません）。`env` を書かないと、キーが届かず `missing_credentials` になります。翻訳元言語はモデルが音声から判定します。PCM の変換は線形補間です。
 
 API 仕様を再現した WebSocket で、設定・音声の送信・終了時の訳音声と字幕の回収を検証できます。 [Realtime Translation API](https://developers.openai.com/api/docs/guides/realtime-translation)
 
@@ -235,6 +266,7 @@ API 仕様を再現した WebSocket で、設定・音声の送信・終了時�
 ```toml
 [streams.openai-live]
 command = "/absolute/path/to/cpt-voice-openai-translate"
+env = ["OPENAI_API_KEY"]
 modes = ["duplex"]
 model = "gpt-live-1.1"
 language = "ja"

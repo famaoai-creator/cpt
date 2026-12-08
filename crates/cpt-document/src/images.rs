@@ -177,3 +177,54 @@ pub fn extract_images(path: &Path) -> Result<ExtractedImages, String> {
         _ => Ok(ExtractedImages::default()),
     }
 }
+
+/// A picture's difference hash: the picture in grey, shrunk to 9×8, one bit per pair of
+/// neighbours (is the left one brighter). Near-identical pictures (the same slide shown
+/// again, a cursor moved) differ in few bits; another slide in many. PNG and JPEG only,
+/// at most 16 megapixels.
+pub fn image_fingerprint(bytes: &[u8]) -> Result<u64, String> {
+    let format = image::guess_format(bytes).map_err(|e| format!("not a picture: {e}"))?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err("a fingerprint is taken of a PNG or a JPEG".into());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_PIXELS * 4 + (1 << 20));
+    reader.limits(limits);
+    let (w, h) = reader.into_dimensions().map_err(|e| format!("picture: {e}"))?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err("the picture is empty or larger than 16 megapixels".into());
+    }
+    let picture = image::load_from_memory_with_format(bytes, format).map_err(|e| format!("picture: {e}"))?;
+    let small = image::imageops::resize(&picture.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
+    let mut hash = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            hash = (hash << 1) | u64::from(small.get_pixel(x, y)[0] > small.get_pixel(x + 1, y)[0]);
+        }
+    }
+    Ok(hash)
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::image_fingerprint;
+
+    fn png(f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
+        let img = image::GrayImage::from_fn(64, 48, |x, y| image::Luma([f(x, y)]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn the_same_picture_has_the_same_fingerprint_and_another_slide_a_distant_one() {
+        let a = png(|x, _| (x * 4) as u8);
+        let nudged = png(|x, y| (x * 4) as u8 + u8::from(x == 3 && y == 3));
+        let b = png(|x, _| 255 - (x * 4) as u8);
+        let (fa, fn_, fb) = (image_fingerprint(&a).unwrap(), image_fingerprint(&nudged).unwrap(), image_fingerprint(&b).unwrap());
+        assert!((fa ^ fn_).count_ones() <= 2);
+        assert!((fa ^ fb).count_ones() > 32);
+        assert!(image_fingerprint(b"not a picture").is_err());
+    }
+}

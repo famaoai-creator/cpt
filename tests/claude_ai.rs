@@ -155,7 +155,7 @@ fn another_llm_calls_one_allowed_connector_through_the_compartments_claude() {
     // A tool that changes something has no person to approve it here: refused.
     let (ok, out) = text(&t.mcp(None, &[call("claude_ai_call", json!({ "connector": "Gmail", "tool": "send_message", "arguments": {} }))])[0]);
     assert!(!ok && out.contains("only reads") && t.ran().is_none(), "{out}");
-    use cpt::claude_ai::reads;
+    use cpt::adapter::builtin::claude_ai::reads;
     for r in ["search_threads", "getThread", "listLabels", "mcp__claude_ai_Gmail__get_profile", "guide"] {
         assert!(reads(r), "{r}");
     }
@@ -190,12 +190,12 @@ fn the_label_must_allow_claude_too_and_a_role_narrows() {
     let t = tree("\"codex\"");
     let list = t.mcp(None, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
     assert!(!list[0].to_string().contains("claude_ai_call"));
-    assert_eq!(cpt::claude_ai::server_name("Google Drive"), "claude_ai_Google_Drive");
-    assert_eq!(cpt::claude_ai::server_name("Monday.com"), "claude_ai_Monday_com");
-    assert_eq!(cpt::claude_ai::allow_name(&cpt::claude_ai::server_name("Monday.com")), "claude-ai:Monday_com");
-    let list = cpt::mcp_find::claude_ai_connectors("claude.ai Google Drive: https://x - ✓ Connected\nclaude.ai Monday.com: https://y - ✓ Connected\n");
-    assert_eq!(cpt::claude_ai::find(&list, "google-drive").map(|c| c.name.as_str()), Some("Google Drive"));
-    assert_eq!(cpt::claude_ai::find(&list, "claude-ai:Monday_com").map(|c| c.name.as_str()), Some("Monday.com"));
-    assert!(cpt::claude_ai::find(&list, "google").is_none());
+    assert_eq!(cpt::adapter::builtin::claude_ai::server_name("Google Drive"), "claude_ai_Google_Drive");
+    assert_eq!(cpt::adapter::builtin::claude_ai::server_name("Monday.com"), "claude_ai_Monday_com");
+    assert_eq!(cpt::adapter::builtin::claude_ai::allow_name(&cpt::adapter::builtin::claude_ai::server_name("Monday.com")), "claude-ai:Monday_com");
+    let list = cpt::adapter::builtin::claude_ai::connectors("claude.ai Google Drive: https://x - ✓ Connected\nclaude.ai Monday.com: https://y - ✓ Connected\n");
+    assert_eq!(cpt::adapter::builtin::claude_ai::find(&list, "google-drive").map(|c| c.name.as_str()), Some("Google Drive"));
+    assert_eq!(cpt::adapter::builtin::claude_ai::find(&list, "claude-ai:Monday_com").map(|c| c.name.as_str()), Some("Monday.com"));
+    assert!(cpt::adapter::builtin::claude_ai::find(&list, "google").is_none());
     let _ = Path::new("");
 }

@@ -1,0 +1,330 @@
+//! `cpt secret` and `cpt tools`, and running a program with a compartment's secrets.
+
+use crate::*;
+
+/// Every secret `connections.toml` names, with the definitions that name it.
+pub(crate) fn secret_uses(config: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
+    std::fs::read_to_string(config.join(cpt::connect::CONNECTIONS_FILE))
+        .map(|t| cpt::connect::Connections::secret_uses(&t))
+        .unwrap_or_default()
+}
+
+/// The allow list of compartment `id`'s label in the tree around `cwd` (empty if none is found).
+pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Vec<String> {
+    let Some(root) = find_root(cwd) else { return Vec::new() };
+    cpt::run::compartments(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(c, _)| c == id)
+        .and_then(|(_, d)| std::fs::read_to_string(d.join(cpt::label::LABEL_FILE)).ok())
+        .and_then(|t| cpt::label::Label::parse(&t).ok())
+        .map(|l| l.allow)
+        .unwrap_or_default()
+}
+
+/// `cpt secret`: each compartment's secrets, in the OS's credential store.
+pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    let config = config_dir().ok_or("HOME is not set")?;
+    let store = cpt::secrets::Store::host(&config)?;
+    let compartment = |name: &str| -> Result<cpt::CompartmentId, String> {
+        let id = cpt::CompartmentId::new(name)?;
+        known_compartment(id.as_str(), cwd)?;
+        // From inside a session, only its own compartment's names.
+        if let Some(own) = env_session.filter(|s| *s != id.as_str()) {
+            return Err(format!("a session of '{own}' sees only its own compartment's secrets"));
+        }
+        Ok(id)
+    };
+    let record = |action: &str, id: &cpt::CompartmentId, name: &str| -> Result<(), String> {
+        if let Some(root) = find_root(cwd) {
+            audit::append(&root, &json!({ "tool": "cpt secret", "access": "secret", "event": "secret", "action": action, "compartment": id,
+                                          "name": name, "store": store.backend().describe(), "by": caller() }))?;
+        }
+        Ok(())
+    };
+    match rest {
+        [] | ["list"] | ["list", _] => {
+            let ids: Vec<cpt::CompartmentId> = match (rest.get(1), env_session) {
+                (Some(c), _) => vec![compartment(c)?],
+                (None, Some(own)) => vec![cpt::CompartmentId::new(own)?],
+                (None, None) => {
+                    let root = root_of(None, cwd)?;
+                    cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).filter(|c| !c.is_common()).collect()
+                }
+            };
+            let mut items = Vec::new();
+            let mut needed = Vec::new();
+            let uses = secret_uses(&config);
+            for id in ids {
+                let stored: Vec<String> = store.list(&id)?.into_iter().map(|i| {
+                    items.push(json!({ "compartment": id, "name": i.name, "store": i.backend.describe(), "service": cpt::secrets::service(&config, &id), "added": i.added,
+                                       "used_by": uses.get(&i.name).cloned().unwrap_or_default() }));
+                    i.name
+                }).collect();
+                // What the connections this compartment's label allows need and it has not stored.
+                let allow = label_allow(&id, cwd);
+                for (secret, users) in &uses {
+                    let wanted: Vec<&String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).collect();
+                    if !wanted.is_empty() && !stored.contains(secret) {
+                        needed.push(json!({ "compartment": id, "name": secret, "used_by": wanted, "set_with": format!("cpt secret set {id} {secret}") }));
+                    }
+                }
+                // And the tokens of its channels.
+                if let Ok(root) = root_of(None, cwd) {
+                    if let Some(c) = cpt::intake::compartments(&root).ok().and_then(|cs| cs.into_iter().find(|c| c.id == id)) {
+                        for (name, ch) in &c.label.channel {
+                            if let Some(t) = ch.token.as_ref().filter(|t| !stored.contains(t)) {
+                                needed.push(json!({ "compartment": id, "name": t, "used_by": [format!("channel {name}")], "set_with": format!("cpt secret set {id} {t}") }));
+                            }
+                        }
+                    }
+                }
+            }
+            print_json("cpt.secrets/1", &json!({ "store": store.backend().describe(), "items": items, "missing": needed }));
+        }
+        ["set", c, name] => {
+            people_only("cpt secret set", env_session)?;
+            let id = compartment(c)?;
+            cpt::secrets::valid_name(name)?;
+            let value = rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string())?;
+            store.set(&id, name, value.trim_end_matches(['\r', '\n']))?;
+            record("set", &id, name)?;
+            eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
+            // A name nothing uses is often a typo: say so (it is stored all the same).
+            match secret_uses(&config).get(*name) {
+                None => eprintln!(
+                    "cpt: note: no definition in {} uses '{name}' yet ({{secret:{name}}} in a connector, or key_secret = \"{name}\")",
+                    config.join(cpt::connect::CONNECTIONS_FILE).display()
+                ),
+                Some(users) => {
+                    let allow = label_allow(&id, cwd);
+                    if !users.iter().any(|u| allow.iter().any(|a| cpt::label::covers(a, u))) {
+                        eprintln!("cpt: note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", "));
+                    }
+                }
+            }
+        }
+        ["remove", c, name] => {
+            let id = compartment(c)?;
+            let subject = format!("{id}/{name}");
+            let a = cpt::autonomy::Ask { decision: "secret-remove", compartment: id.as_str(), subject: &subject, what: "remove", ..Default::default() };
+            person_or_rule("cpt secret remove", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
+            if !store.remove(&id, name)? {
+                return Err(format!("compartment '{id}' has no secret '{name}'"));
+            }
+            record("remove", &id, name)?;
+            eprintln!("cpt: removed {name} of '{id}'");
+        }
+        _ => return Err(usage_of(&[["secret"].as_slice(), rest].concat())),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Start a connector with `{secret:<name>}` in its environment replaced by its compartment's
+/// values. Only for the compartment its session runs (`CPT_SESSION`, which cpt puts in the
+/// connector's definition); the values never touch a file. A session's own shell cannot
+/// get here usefully: its sandbox closes the keychain and cpt's config folder.
+/// `cpt __mcp-bridge <compartment>`: a connector of the compartment's session, behind cpt's bridge.
+/// A remote one's URL and headers (`CPT_MCP_URL`, `CPT_MCP_HEADERS`) are filled with its
+/// secrets here, in memory; a command one (`CPT_MCP_COMMAND`, `CPT_MCP_ARGS`, `CPT_MCP_ENV`)
+/// is started as the bridge's child, its `{secret:}` values filled in its environment.
+/// Either way the bridge checks every `tools/call` against the launch's gate policies
+/// (`CPT_RUN`, `CPT_ROOT` name the launch) before it reaches the connector.
+pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
+    let id = cpt::CompartmentId::new(compartment)?;
+    if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
+        return Err(format!("the secrets of '{id}' are for a connector of its own session"));
+    }
+    let store = cpt::secrets::Store::host(&config_dir().ok_or("HOME is not set")?)?;
+    let env = |k: &str| std::env::var(k).ok();
+    let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
+    let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &env));
+    if let Ok(command) = std::env::var("CPT_MCP_COMMAND") {
+        let mut args: Vec<String> = serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
+        // A connector with hosts reaches them through cpt's door only: the door is opened
+        // here, its passages recorded under the launch, and it closes with the bridge.
+        let root = env("CPT_ROOT").filter(|r| !r.is_empty()).map(PathBuf::from);
+        let mut door = None;
+        if let Some(h) = env("CPT_MCP_HOSTS") {
+            let hosts: Vec<String> = serde_json::from_str(&h).map_err(|e| format!("CPT_MCP_HOSTS: {e}"))?;
+            let root = root.as_deref().ok_or("a connector with hosts runs in a managed tree, where its passages are recorded")?;
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find cpt itself: {e}"))?;
+            let run = env("CPT_RUN").filter(|r| !r.is_empty()).unwrap_or_else(|| format!("connector:{name}"));
+            door = Some(cpt::egress::Door::open_with(&exe, &hosts, root, &run, id.as_str())?);
+        }
+        let proxy = door.as_ref().map(|d| format!("http://127.0.0.1:{}", d.port));
+        let uses = |p: &str| args.iter().any(|a| a.contains(p)) || std::env::var("CPT_MCP_ENV").is_ok_and(|e| e.contains(p));
+        let compartment_dir = if uses("{work}") || uses("{compartment}") {
+            let root = root.as_deref().ok_or("{compartment} and {work} are the compartment's folders: the connector runs in a managed tree")?;
+            Some(cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{id}' in the tree"))?)
+        } else {
+            None
+        };
+        let work = if uses("{work}") {
+            let dir = compartment_dir.as_ref().expect("compartment_dir is present when {work} is used");
+            let w = dir.join("work").join(&name);
+            std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
+            Some(w.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let place = |s: &str| -> String {
+            let mut s = s.to_owned();
+            if let Some(p) = &proxy {
+                s = s.replace("{proxy}", p);
+            }
+            if let Some(w) = &work {
+                s = s.replace("{work}", w);
+            }
+            if let Some(d) = &compartment_dir {
+                s = s.replace("{compartment}", &d.to_string_lossy());
+            }
+            s
+        };
+        for a in args.iter_mut() {
+            *a = place(a);
+        }
+        let raw: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&std::env::var("CPT_MCP_ENV").unwrap_or_else(|_| "{}".into())).map_err(|e| format!("CPT_MCP_ENV: {e}"))?;
+        let mut env_pairs = Vec::new();
+        let mut values = Vec::new();
+        for (k, v) in raw {
+            let v = v.as_str().ok_or_else(|| format!("env {k}: not text"))?;
+            for name in cpt::secrets::references(v) {
+                values.push(store.get(&id, &name)?);
+            }
+            env_pairs.push((k.clone(), place(&cpt::secrets::fill(&store, &id, v).map_err(|e| format!("env {k}: {e}"))?)));
+        }
+        if let Some(d) = &door {
+            env_pairs.extend(d.env().into_iter().map(|(k, v)| (k, v.to_string_lossy().into_owned())));
+        }
+        cpt::mcp_bridge::run_stdio(&command, &args, &env_pairs, &values, policy)?;
+        drop(door);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let url = cpt::secrets::fill(&store, &id, &std::env::var("CPT_MCP_URL").map_err(|_| "CPT_MCP_URL is not set")?)?;
+    let transport = cpt::mcp_bridge::Transport::parse(&std::env::var("CPT_MCP_TYPE").unwrap_or_default())?;
+    let raw: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::env::var("CPT_MCP_HEADERS").unwrap_or_else(|_| "{}".into())).map_err(|e| format!("CPT_MCP_HEADERS: {e}"))?;
+    let mut headers = Vec::new();
+    let mut values = Vec::new();
+    for name in cpt::secrets::references(&std::env::var("CPT_MCP_URL").unwrap_or_default()) {
+        values.push(store.get(&id, &name)?);
+    }
+    for (k, v) in raw {
+        let v = v.as_str().ok_or_else(|| format!("header {k}: not text"))?;
+        for name in cpt::secrets::references(v) {
+            values.push(store.get(&id, &name)?);
+        }
+        headers.push((k.clone(), cpt::secrets::fill(&store, &id, v).map_err(|e| format!("header {k}: {e}"))?));
+    }
+    cpt::mcp_bridge::run(&url, transport, &headers, &values, policy)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> Result<ExitCode, String> {
+    let id = cpt::CompartmentId::new(compartment)?;
+    if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
+        return Err(format!("the secrets of '{id}' are for a connector of its own session"));
+    }
+    let config = config_dir().ok_or("HOME is not set")?;
+    let store = cpt::secrets::Store::host(&config)?;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    for (k, v) in std::env::vars() {
+        if v.contains("{secret:") {
+            cmd.env(&k, cpt::secrets::fill(&store, &id, &v).map_err(|e| format!("{k}: {e}"))?);
+        }
+    }
+    let e = cpt::platform::exec(cmd);
+    Err(format!("cannot start {program}: {e}"))
+}
+
+/// `cpt tools`: the managed tool runtimes of this machine.
+pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    let state = state_dir().ok_or("HOME is not set")?;
+    let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
+    let ids = |names: &[&str]| -> Result<Vec<&cpt::runtime::Record>, String> {
+        if names.is_empty() {
+            return Err("name a tool: cpt tools lists them".into());
+        }
+        names.iter().map(|n| reg.get(n)).collect()
+    };
+    // Installing, pinning and removing change what reads every compartment's data: a person's
+    // act, recorded with the machine's tools and in this tree's audit log.
+    let record = |event: &str, r: &cpt::runtime::Record, detail: serde_json::Value| -> Result<(), String> {
+        let line = json!({ "time": cpt::clock::now_unix(), "event": event, "tool_id": r.tool_id, "by": caller(), "detail": detail });
+        let journal = reg.root.join("journal.jsonl");
+        std::fs::create_dir_all(&reg.root).map_err(|e| e.to_string())?;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&journal).map_err(|e| e.to_string())?;
+        writeln!(f, "{line}").map_err(|e| e.to_string())?;
+        if let Some(root) = find_root(cwd) {
+            audit::append(&root, &json!({ "tool": "cpt tools", "access": "tools", "event": event, "tool_id": r.tool_id,
+                                          "by": caller(), "detail": detail }))?;
+        }
+        Ok(())
+    };
+    match rest {
+        [] | ["list"] => {
+            let rows: Vec<_> = reg.records.values().map(|r| reg.status(r)).collect();
+            print_json("cpt.tools/1", &json!({ "platform": reg.facts.os.name(), "arch": reg.arch, "root": reg.root, "items": rows }));
+        }
+        ["check", names @ ..] => {
+            let rows: Vec<_> = ids(names)?
+                .into_iter()
+                .map(|r| match reg.check(r) {
+                    Ok(v) => json!({ "tool_id": r.tool_id, "ok": true, "output": v, "status": reg.status(r) }),
+                    Err(e) => json!({ "tool_id": r.tool_id, "ok": false, "error": e, "status": reg.status(r) }),
+                })
+                .collect();
+            let all_ok = rows.iter().all(|r| r["ok"] == true);
+            print_json("cpt.tools-check/1", &json!(rows));
+            return Ok(if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) });
+        }
+        ["plan", names @ ..] => {
+            let rows: Vec<_> = ids(names)?
+                .into_iter()
+                .map(|r| match reg.plan(r) {
+                    Ok(p) => json!({ "tool_id": r.tool_id, "plan": p }),
+                    Err(e) => json!({ "tool_id": r.tool_id, "error": e }),
+                })
+                .collect();
+            print_json("cpt.tools-plan/1", &json!(rows));
+        }
+        [verb @ ("install" | "pin" | "remove"), names @ ..] => {
+            let mut rows = Vec::new();
+            for r in ids(names)? {
+                // A rule installs only what a hash pins and no administrator runs.
+                let pinned = r.managed_binary.as_ref().is_some_and(|mb| mb.archive.as_deref() != Some("pkg")) && r.before_install.is_empty() && r.after_install.is_empty();
+                let a = cpt::autonomy::Ask { decision: "tools", compartment: "*", subject: &r.tool_id, what: verb, tool: Some(&r.tool_id), ..Default::default() };
+                let what = format!("cpt tools {verb} {}", r.tool_id);
+                let (_, by_rule) = person_or_rule(&what, &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
+                if by_rule && *verb == "install" && !pinned {
+                    return Err(format!("{what} is for a person at a terminal: its install is not a hash-pinned download (or needs the administrator)"));
+                }
+                let row = match *verb {
+                    "install" => {
+                        eprintln!("cpt: installing {} ({})", r.tool_id, r.display_name);
+                        let st = reg.install(r)?;
+                        record("install", r, json!(st))?;
+                        json!(st)
+                    }
+                    "pin" => {
+                        let st = reg.pin(r)?;
+                        record("pin", r, json!(st))?;
+                        json!(st)
+                    }
+                    _ => {
+                        let removed = reg.remove(r)?;
+                        record("remove", r, json!({ "removed": removed }))?;
+                        json!({ "tool_id": r.tool_id, "removed": removed })
+                    }
+                };
+                rows.push(row);
+            }
+            print_json(&format!("cpt.tools-{verb}/1"), &json!(rows));
+        }
+        _ => return Err(usage_of(&[["tools"].as_slice(), rest].concat())),
+    }
+    Ok(ExitCode::SUCCESS)
+}

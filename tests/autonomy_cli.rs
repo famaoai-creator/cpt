@@ -284,7 +284,9 @@ fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, Strin
 }
 
 #[test]
-fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
+/// A rule never marks a meeting (`meeting:`) on the agenda, even beside a record rule: a
+/// record rule starts only from the entry a calendar made (tests/rule_recording.rs).
+fn an_agenda_rule_never_puts_a_meeting_on_it_even_beside_a_record_rule() {
     let t = T::new();
     let add = |r: Option<&str>| {
         let mut a = vec!["agenda", "add", "--compartment", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
@@ -294,7 +296,8 @@ fn a_rule_keeps_the_agenda_but_never_puts_a_meeting_on_it() {
         t.cpt_in(".", &a, None)
     };
     assert!(!add(None).0, "no rule: the person's");
-    t.policy("[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    t.policy("[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-b\"\nmode = \"live\"\n\
+              [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\nmode = \"live\"\n");
     let (ok, out, err) = add(None);
     assert!(ok, "{err}");
     assert!(out.contains("policy:"), "{out}");

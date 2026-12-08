@@ -104,10 +104,19 @@ pub fn registered(config: &Path, name: &str) -> Result<Registered, String> {
         }
         Err(e) => return Err(format!("{}: {e}", file.display())),
     };
+    parse_registration(name, &bytes, file)
+}
+
+/// A registration from its bytes, checked as cpt reads `<config>/ext/<name>.toml` (`file`
+/// names it in errors). A proposed registration (`cpt ext propose`) is checked with this too.
+pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Registered, String> {
+    if !valid_name(name) {
+        return Err(format!("invalid extension name {name:?}: lowercase letters, digits and '-'"));
+    }
     if bytes.len() > 256 << 10 {
         return Err(format!("{}: larger than 256 KiB", file.display()));
     }
-    let text = String::from_utf8(bytes.clone()).map_err(|_| format!("{}: not UTF-8", file.display()))?;
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| format!("{}: not UTF-8", file.display()))?;
     let mut table: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let cpt: CptPart = match table.remove("cpt") {
         Some(v) => v.try_into().map_err(|e| format!("{}: [cpt]: {e}", file.display()))?,
@@ -119,7 +128,7 @@ pub fn registered(config: &Path, name: &str) -> Result<Registered, String> {
         }
     }
     let settings = serde_json::to_value(&table).map_err(|e| e.to_string())?;
-    Ok(Registered { name: name.into(), settings, scopes: cpt.scopes, surface: cpt.surface, file, sha256: crate::audit::sha256_hex(&bytes) })
+    Ok(Registered { name: name.into(), settings, scopes: cpt.scopes, surface: cpt.surface, file, sha256: crate::audit::sha256_hex(bytes) })
 }
 
 /// Every registered extension (a file that does not parse is an error, named).

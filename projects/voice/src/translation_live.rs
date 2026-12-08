@@ -152,6 +152,7 @@ pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()
                                 stt.language,
                                 target,
                             ],
+                            &super::worker_env(config)?,
                         ),
                     )
                     .await

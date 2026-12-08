@@ -1,0 +1,563 @@
+//! `cpt run`, `cpt ask`, `cpt hook`, `cpt context`, `cpt sessions` and `cpt tell`: starting agents and what they see.
+
+use crate::*;
+
+/// `cpt run ...`.
+pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["run", rest @ ..] => {
+            if env_session.is_some() {
+                return Err("cpt run starts an agent; a session (CPT_SESSION is set) does not start others".into());
+            }
+            let (mut print_only, mut llm, mut rest, mut from_ask, mut model, mut effort, mut peer_of, mut role) = (false, None, rest, false, None, None, None, None);
+            let (mut ext_ref, mut carries): (Option<&str>, Vec<String>) = (None, Vec::new());
+            let mut delegated_by: Option<&str> = None;
+            let mut ask_task_sha256: Option<&str> = None;
+            let mut required_gate = None;
+            loop {
+                match rest {
+                    ["--print", tail @ ..] => (print_only, rest) = (true, tail),
+                    // Internal: `cpt ask` is the client (see below).
+                    ["--client-cpt-ask", tail @ ..] => (from_ask, rest) = (true, tail),
+                    ["--require-gate-sha256", hash, tail @ ..]
+                        if from_ask && valid_sha256(hash) =>
+                    {
+                        (required_gate, rest) = (Some(*hash), tail)
+                    }
+                    ["--ask-task-sha256", hash, tail @ ..]
+                        if from_ask
+                            && hash.len() == 64
+                            && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        (ask_task_sha256, rest) = (Some(*hash), tail)
+                    }
+                    // Internal: a session's cpt server starts this one to talk with (see cpt::mail).
+                    ["--talk-peer-of", r, tail @ ..] if cpt::mail::valid_run(r) => (peer_of, rest) = (Some(*r), tail),
+                    // Internal: a directing session's cpt server starts a member of its team.
+                    ["--delegated-by", r, tail @ ..] if cpt::mail::valid_run(r) => (delegated_by, rest) = (Some(*r), tail),
+                    ["--llm", name, tail @ ..] => (llm, rest) = (Some(*name), tail),
+                    ["--model", m, tail @ ..] => (model, rest) = (Some(*m), tail),
+                    ["--effort", e, tail @ ..] => (effort, rest) = (Some(*e), tail),
+                    ["--role", r, tail @ ..] => (role, rest) = (Some(*r), tail),
+                    ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
+                    ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),
+                    _ => break,
+                }
+            }
+            if let Some(r) = ext_ref {
+                if !valid_ref(r) {
+                    return Err(format!("--ref {r:?}: letters, digits and . _ : / - (at most 128)"));
+                }
+            }
+            let extra: Vec<&str> = match rest {
+                ["--", tail @ ..] => tail.to_vec(),
+                [] => Vec::new(),
+                _ => return Err("usage: cpt run [--print] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--ref <id>] [--carries <owner>:<agreement>]... [-- <agent args>...]".into()),
+            };
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
+            let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+            let today = match find_root(&cwd) {
+                Some(r) => cpt::clock::today(&r)?,
+                None => cpt::clock::date(cpt::clock::now_unix()),
+            };
+            let config = config_dir().ok_or("HOME is not set")?;
+            let connections = cpt::connect::Connections::load(&config)?;
+            let agents = state_dir().ok_or("HOME is not set")?.join("agents");
+            let run_id = format!("run-{}-{}", cpt::clock::now_unix(), std::process::id());
+            let mut pass_env: Vec<(String, String)> = ["CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_WHISPER_MODEL", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
+                .iter()
+                .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+                .collect();
+            if let Some(d) = delegated_by {
+                // Only a running directing session with a live grant, in this compartment,
+                // for a role of its team.
+                let root = find_root(&cwd).ok_or("not inside a managed tree")?;
+                let state = state_dir().ok_or("HOME is not set")?;
+                let Some((_, g)) = cpt::orchestrate::grant_of_run(&root, &state, d, cpt::clock::now_unix()) else {
+                    return Err(format!("--delegated-by {d}: no directing session with a live grant"));
+                };
+                let here = locate(&cwd, &cwd)?.location.compartment().cloned();
+                if !from_ask || here.as_ref() != Some(&g.compartment) || !role.is_some_and(|r: &str| g.team.iter().any(|t| t == r)) {
+                    return Err("--delegated-by is cpt's own: a member of the team, in its compartment".into());
+                }
+            }
+            if let Some(p) = peer_of {
+                if !from_ask {
+                    return Err("--talk-peer-of is cpt's own".into());
+                }
+                pass_env.push((cpt::mail::PEER_OF_ENV.to_owned(), p.to_owned()));
+            }
+            let plan = cpt::run::plan(&cpt::run::Input {
+                role,
+                cwd: &cwd,
+                cpt_exe: &exe,
+                home: &home,
+                today: &today,
+                run_id: &run_id,
+                connections: &connections,
+                llm,
+                model,
+                effort,
+                pass_env: &pass_env,
+                agents: &agents,
+                config_dir: &config,
+            })?;
+            let described = plan.adapter.describe();
+            let refusals = &described.refusals;
+            if let Some(bad) = refused_arg(refusals, &extra, from_ask) {
+                return Err(format!("{}'s '{bad}' is not run as a compartment: {}", plan.agent_display, refusals.why));
+            }
+            if print_only {
+                let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
+                let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
+                print_json("cpt.run-plan/1", &json!({ "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
+                                    "notes": plan.notes, "settings": plan.settings, "mcp": plan.mcp,
+                                    "env": plan.env, "args": plan.args, "files": files, "skills": skills }));
+                return Ok(ExitCode::SUCCESS);
+            }
+            cpt::platform::create_private_dir(&plan.agent_home).map_err(|e| format!("cannot create {}: {e}", plan.agent_home.display()))?;
+            // The settings cpt wrote in the agent's folder at its last launch: changed since?
+            // (Only cpt's own: the agent rewrites some of the others itself.)
+            let own: Vec<PathBuf> = plan.files.iter().map(|(f, _)| f.clone()).filter(|f| f.starts_with(&plan.agent_home)).collect();
+            let before = cpt::run::fingerprint(&own);
+            let last = cpt::index::load(&plan.root)?
+                .launches()?
+                .into_iter()
+                .rev()
+                .find(|(_, e)| e.start["agent_home"] == json!(plan.agent_home) && e.start["protected_sha256"].is_object());
+            if let Some((last_run, e)) = last {
+                let then: std::collections::BTreeMap<String, String> = serde_json::from_value(e.start["protected_sha256"].clone()).unwrap_or_default();
+                let changed: Vec<&String> = then.keys().chain(before.keys()).filter(|k| then.get(*k) != before.get(*k)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                if !changed.is_empty() {
+                    eprintln!("cpt: the agent's settings changed since launch {last_run}: {}", changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+                    eprintln!("cpt:   cpt writes its own again; check the others (the agent itself may have changed them)");
+                    audit::append(&plan.root, &json!({ "tool": "cpt run", "access": "note", "compartment": plan.compartment,
+                        "note": "the agent's settings changed between launches", "since": last_run, "changed": changed }))?;
+                }
+            }
+            for (f, text) in &plan.files {
+                if let Some(d) = f.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+                }
+                std::fs::write(f, text).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
+            }
+            cpt::skills::place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            // The log checked before a launch: the seals, and the open segment line by line
+            // (the hook then reads only what is appended). A full segment is sealed.
+            audit::verify_open(&plan.root).map_err(|e| format!("the audit log cannot be trusted, so nothing starts: {e}"))?;
+            cpt::index::load(&plan.root).map_err(|e| format!("the audit log cannot be trusted, so nothing starts: {e}"))?;
+            if let Some(s) = cpt::index::seal(&plan.root, false)? {
+                eprintln!("cpt: the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1);
+            }
+            // What ended launches left in the state folder and the mailboxes, after 30 days.
+            let _ = cpt::life::tidy(&plan.root, &state, 30);
+            for gone in cpt::life::sweep(&plan.root, &plan.compartment, Some(&state))? {
+                eprintln!("cpt: session {gone} ended without a record; marked aborted");
+            }
+            // exec keeps this process id, so the recorded pid is the agent's.
+            // What earlier sessions of this compartment used, before their agent prunes it.
+            if let Err(e) = cpt::usage::settle(&plan.root, &config, &state, Some(&plan.compartment)) {
+                eprintln!("cpt: what earlier sessions used is not recorded yet: {e}");
+            }
+            // The operator's budget for the compartment, this month.
+            if let Some(b) = cpt::budget::standing(&plan.root, &config, plan.compartment.as_str(), &today)? {
+                // What a model without a price cost is not known: a budget that cannot be
+                // checked is not a budget.
+                if !b.unpriced.is_empty() {
+                    return Err(format!(
+                        "compartment '{}' has a budget but used models without a price this month ({}): add them to the \
+                         price list (prices.toml), then start again",
+                        plan.compartment,
+                        b.unpriced.join(", ")
+                    ));
+                }
+                if b.left <= 0.0 {
+                    return Err(format!(
+                        "compartment '{}' has spent its budget for {} ({:.2} of {:.2} {}); nothing starts until next month or a larger budget",
+                        plan.compartment,
+                        b.month,
+                        b.spent,
+                        b.monthly,
+                        b.currency.as_deref().unwrap_or("")
+                    ));
+                }
+                eprintln!("cpt: budget {}: {:.2} of {:.2} {} spent", b.month, b.spent, b.monthly, b.currency.as_deref().unwrap_or(""));
+            }
+            let mut more = serde_json::Map::new();
+            more.insert("agent".into(), json!(described.name));
+            more.insert("agent_home".into(), json!(plan.agent_home));
+            if let Some(m) = &plan.model {
+                more.insert("model".into(), json!(m));
+            }
+            if let Some(e) = &plan.effort {
+                more.insert("effort".into(), json!(e));
+            }
+            if let Some(p) = peer_of {
+                more.insert("peer_of".into(), json!(p));
+            }
+            if let Some(d) = delegated_by {
+                more.insert("delegated_by".into(), json!(d));
+            }
+            if let Some(r) = &plan.role {
+                more.insert("role".into(), json!(r));
+            }
+            if let Some(r) = ext_ref {
+                more.insert("ref".into(), json!(r));
+            }
+            if let Some(hash) = ask_task_sha256 {
+                more.insert("task_sha256".into(), json!(hash));
+            }
+            // What the person's (or the operator's tool's) words carry in, declared.
+            let carried = cpt::mail::declared(&plan.root, &plan.compartment, &carries, &today)?;
+            // The operator's gate: asked before the launch, kept in its record for the hook.
+            let gate = cpt::gate::load(&config)?;
+            if let Some(expected) = required_gate {
+                cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
+                if ask_task_sha256.is_none() || ext_ref.is_none() {
+                    return Err("a required gate needs a referenced single-task launch".into());
+                }
+                if cpt::autonomy::held(&state, &[format!("compartment:{}", plan.compartment)])?
+                    .is_some()
+                {
+                    return Err("the compartment is held".into());
+                }
+            }
+            if let Some(g) = &gate {
+                if g.at("launch") {
+                    let request = json!({
+                        "point": "launch", "run": run_id, "compartment": plan.compartment, "llm": plan.llm, "agent": described.name,
+                        "model": plan.model, "effort": plan.effort, "role": plan.role, "ref": ext_ref, "peer_of": peer_of,
+                        "task_sha256": ask_task_sha256,
+                        "retention": plan.contract.retention.map(|r| r.to_string()), "routing": plan.contract.routing,
+                    });
+                    if let Some(why) = cpt::gate::consult(&plan.root, g, request) {
+                        return Err(why);
+                    }
+                }
+                more.insert("gate".into(), json!(g));
+            }
+            // What cpt wrote for the agent, so that cpt's own agent can tell its settings
+            // from a copy someone else wrote.
+            let written: serde_json::Map<String, serde_json::Value> =
+                plan.files.iter().map(|(f, text)| (f.display().to_string(), json!(cpt::audit::sha256_hex(text.as_bytes())))).collect();
+            more.insert("files_sha256".into(), json!(written));
+            more.insert("protected".into(), json!(plan.protected));
+            if !plan.skills.is_empty() {
+                let skills: serde_json::Map<String, serde_json::Value> = plan.skills.iter().map(|s| (s.name.clone(), json!({ "from": s.from, "sha256": s.sha256 }))).collect();
+                more.insert("skills".into(), json!(skills));
+            }
+            // The connector tools that only read: the only ones the session calls itself.
+            more.insert("reads".into(), json!(cpt::connect::Connections::load(&config)?.reads));
+            more.insert("protected_sha256".into(), json!(cpt::run::fingerprint(&own)));
+            // What the folder holds now, so that what shell commands write can be tagged: taken
+            // before the start is recorded, so whoever sees the start (a talk waiting to begin)
+            // knows the folder was looked at before anything the launch could be told.
+            cpt::diff::baseline(&plan.root, &state, &run_id, &plan.dir)?;
+            cpt::life::start_with(&plan.root, &plan.compartment, &run_id, &plan.llm, std::process::id(), more)?;
+            cpt::mail::take_in(&plan.root, &plan.compartment, &run_id, &carried, "what the words it was started with carry, as declared (--carries)")?;
+            eprintln!("cpt: starting {} as compartment '{}' ({run_id})", plan.agent, plan.compartment);
+            for n in &plan.notes {
+                eprintln!("cpt:   {n}");
+            }
+            // `cpt`: cpt's own agent, this very binary.
+            let program = std::env::var(&described.program_var).unwrap_or_else(|_| {
+                if described.program == "cpt" { exe.to_string_lossy().into_owned() } else { described.program.clone() }
+            });
+            let mut cmd = std::process::Command::new(&program);
+            cmd.args(&plan.args).args(&extra);
+            // The agent gets the contract's environment, not the shell's: no other LLM
+            // credentials, and nothing of an agent session this was started from (its
+            // messaging socket would be a way out of the compartment).
+            for (k, _) in std::env::vars() {
+                if cpt::run::INHERITED_PREFIXES.iter().any(|p| k.starts_with(p)) {
+                    cmd.env_remove(&k);
+                }
+            }
+            cmd.envs(plan.env.iter().map(|(k, v)| (k, v)));
+            let err = cpt::platform::exec(cmd); // only returns on failure
+            cpt::life::end(&plan.root, &run_id, "failed to start")?;
+            Err(format!("cannot start {program}: {err}"))
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt ask ...`.
+pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["ask", rest @ ..] => {
+            if env_session.is_some() {
+                return Err("cpt ask starts an agent; a session (CPT_SESSION is set) does not start others".into());
+            }
+            let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) =
+                (None, None, rest, None, None, None);
+            let (mut ext_ref, mut carries, mut required_gate) = (None, Vec::new(), None);
+            loop {
+                match rest {
+                    ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => {
+                        (required_gate, rest) = (Some(*hash), tail)
+                    }
+                    ["--require-gate-sha256", ..] => {
+                        return Err("expected a lowercase gate SHA-256".into())
+                    }
+                    ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
+                    ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),
+                    ["--llm", name, tail @ ..] => (llm, rest) = (Some(*name), tail),
+                    ["--role", r, tail @ ..] => (role, rest) = (Some(*r), tail),
+                    ["--model", m, tail @ ..] => (model, rest) = (Some(*m), tail),
+                    ["--effort", e, tail @ ..] => (effort, rest) = (Some(*e), tail),
+                    ["--resume", id, tail @ ..] => (resume, rest) = (Some(*id), tail),
+                    _ => break,
+                }
+            }
+            if rest.is_empty() {
+                return Err("usage: cpt ask [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]".into());
+            }
+            let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+            let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
+            let exe = cpt::ask::exe()?;
+            // While the session works, its questions that an answer rule takes are answered
+            // (the session waits for them with ask_answers). Nothing without such a rule.
+            let answering = answerer_while(&cwd);
+            let asked = cpt::ask::ask_with_gate(
+                &cpt::ask::Request {
+                    cpt_exe: &exe,
+                    cwd: &cwd,
+                    llm: Some(&chosen_name),
+                    model,
+                    effort,
+                    role,
+                    ext_ref,
+                    carries: &carries,
+                    adapter: &*adapter,
+                    resume,
+                    tasks: &tasks,
+                    turn_timeout: std::time::Duration::from_secs(600),
+                    state_dir: state_dir().as_deref(),
+                    peer_of: None,
+                    delegated_by: None,
+                },
+                required_gate,
+            )?;
+            if let Some((stop, join)) = answering {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = join.join();
+            }
+            let failed =
+                asked.turns.iter().any(|t| t.error.is_some()) || asked.turns.len() < tasks.len();
+            let mut report = json!(asked);
+            report["schema"] = json!("cpt.ask/1");
+            if let Some(r) = ext_ref {
+                report["ref"] = json!(r);
+            }
+            print_json("cpt.ask/1", &report);
+            Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt hook ...`.
+pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["hook", which @ ..] if hook_adapter(which).is_some() => {
+            let adapter = match hook_adapter(which).expect("checked") {
+                Ok(a) => a,
+                // No adapter, no answer the agent understands: say no the common way.
+                Err(e) => {
+                    let reason = format!("cannot load the adapter, refusing: {e}");
+                    println!("{}", hook::deny(&reason));
+                    eprintln!("{reason}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            // One deadline for the whole check, below the agents' own limits on a hook (an
+            // agent that gives up on a hook runs the tool): past it, the answer is no.
+            let late = adapter.render(Some("cpt's check did not finish in time, so the call is refused; try again"));
+            std::thread::spawn(move || {
+                std::thread::sleep(hook_deadline());
+                if !HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    if let Some(s) = late.stdout {
+                        println!("{s}");
+                    }
+                    eprintln!("{}", late.stderr.unwrap_or_else(|| "cpt: the hook's check timed out; refused".into()));
+                    std::process::exit(late.exit.into());
+                }
+            });
+            let mut input = String::new();
+            let read = std::io::stdin().take(hook::MAX_INPUT_BYTES as u64 + 1).read_to_string(&mut input);
+            let out = match read {
+                Ok(_) => {
+                    let state_dir = state_dir();
+                    let run = std::env::var("CPT_RUN").ok();
+                    let agent_home = std::env::var_os(cpt::run::AGENT_HOME_ENV).map(PathBuf::from);
+                    let role = std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty());
+                    let tree_root = std::env::var_os(hook::ROOT_ENV).filter(|r| !r.is_empty()).map(PathBuf::from);
+                    let private: Vec<PathBuf> = std::env::var(cpt::run::PRIVATE_ENV)
+                        .unwrap_or_default()
+                        .lines()
+                        .filter(|l| !l.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                    let env = hook::HookEnv {
+                        session: env_session.as_deref(),
+                        state_dir: state_dir.as_deref(),
+                        run: run.as_deref(),
+                        agent_home: agent_home.as_deref(),
+                        private: &private,
+                        role: role.as_deref(),
+                        // From the launch's record (see cpt::hook).
+                        protected: &[],
+                        root: tree_root.as_deref(),
+                        reads: None,
+                    };
+                    hook::run(&*adapter, &input, &env, &std::env::current_dir().unwrap_or_default())
+                }
+                Err(e) => adapter.render(Some(&format!("cannot read hook input, refusing: {e}"))),
+            };
+            if HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                // The deadline passed: its refusal is being given.
+                loop {
+                    std::thread::park();
+                }
+            }
+            if let Some(s) = out.stdout {
+                println!("{s}");
+            }
+            if let Some(s) = out.stderr {
+                eprintln!("{s}");
+            }
+            Ok(ExitCode::from(out.exit))
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt context ...`.
+pub(crate) fn context_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["context", rest @ ..] => {
+            let (mut run, mut compartment, mut over, mut rest) = (None, None, None, rest);
+            loop {
+                match rest {
+                    ["--compartment", c, tail @ ..] => (compartment, rest) = (Some(cpt::CompartmentId::new(c)?), tail),
+                    ["--over", r, tail @ ..] => {
+                        let r: f64 = r.parse().ok().filter(|r: &f64| *r > 0.0 && *r <= 1.0).ok_or("--over is a share of the window, e.g. 0.8")?;
+                        (over, rest) = (Some(r), tail)
+                    }
+                    [r, tail @ ..] if run.is_none() && !r.starts_with('-') => (run, rest) = (Some(r.to_string()), tail),
+                    [] => break,
+                    _ => return Err(usage_of(&["context"])),
+                }
+            }
+            // A session sees its own run only: others' runs are other compartments' business.
+            if env_session.is_some() || under_a_session() {
+                let own = std::env::var("CPT_RUN").map_err(|_| "cpt context in a session needs its run (CPT_RUN)".to_owned())?;
+                if run.as_ref().is_some_and(|r| r != &own) || compartment.is_some() {
+                    return Err("a session reads its own run's context only".into());
+                }
+                run = Some(own);
+            }
+            let root = cpt::find_root(&cwd).ok_or_else(|| not_managed(&cwd))?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let items = cpt::context::snapshots(&root, &config, &state, run.as_deref(), compartment.as_ref())?;
+            let mut v = json!({ "items": items });
+            if let Some(r) = over {
+                v["over"] = json!(items.iter().filter(|s| s.ratio.is_some_and(|x| x >= r)).map(|s| &s.run).collect::<Vec<_>>());
+            }
+            print_json("cpt.context/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt sessions ...`.
+pub(crate) fn sessions_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["sessions", "--ref", reference] => {
+            if env_session.is_some() || under_a_session() || !valid_ref(reference) {
+                return Err("cpt sessions --ref requires an operator process and a valid reference".into());
+            }
+            let located = locate(&cwd, &cwd)?;
+            let Location::Compartment { label, root, .. } = located.location else {
+                return Err("run cpt sessions --ref inside the intended compartment".into());
+            };
+            let items = cpt::index::load(&root)?.launches_by_ref(&label.compartment, reference)?;
+            print_json("cpt.sessions-ref/1", &json!({
+                "compartment": label.compartment, "ref": reference, "items": items,
+            }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["sessions", rest @ ..] => {
+            let root = root_of(None, &cwd)?;
+            // A running session whose process is gone is recorded as aborted first.
+            let state = state_dir();
+            for (id, _) in cpt::run::compartments(&root)? {
+                cpt::life::sweep(&root, &id, state.as_deref())?;
+            }
+            let all = cpt::life::runs(&root)?;
+            let only = rest.first().map(|n| cpt::CompartmentId::new(n)).transpose()?;
+            if let Some(o) = &only {
+                known_compartment(o.as_str(), &cwd)?;
+            }
+            let rows: Vec<_> = all.iter().filter(|r| only.as_ref().is_none_or(|o| &r.compartment == o)).collect();
+            print_json("cpt.sessions/1", &serde_json::to_value(rows).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt tell ...`.
+pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["tell", run, rest @ ..] => {
+            if env_session.is_some() {
+                return Err("cpt tell is the operator's; a session talks with talk_send".into());
+            }
+            let (mut carries, mut nothing, mut rest) = (Vec::new(), false, rest);
+            loop {
+                match rest {
+                    ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),
+                    ["--carries-nothing", tail @ ..] => (nothing, rest) = (true, tail),
+                    _ => break,
+                }
+            }
+            if rest.is_empty() || (carries.is_empty() != nothing) {
+                return Err("usage: cpt tell <run> (--carries <owner>:<agreement>... | --carries-nothing) <text>...: \
+                            say what the words carry of other compartments, or that they carry nothing"
+                    .into());
+            }
+            let root = root_of(None, &cwd)?;
+            let r = cpt::life::runs(&root)?.into_iter().find(|r| r.run == *run).ok_or_else(|| format!("no run '{run}'; cpt sessions lists them"))?;
+            let today = cpt::clock::today(&root)?;
+            let carried = cpt::mail::declared(&root, &r.compartment, &carries, &today)?;
+            let id = cpt::mail::tell(&root, run, &rest.join(" "), &carried, &caller())?;
+            print_json("cpt.tell/1", &json!({ "schema": "cpt.tell/1", "run": run, "message": id, "carries": carried }));
+            Ok(ExitCode::SUCCESS)
+        }
+        // cpt's own agent, for an LLM's API; started by cpt run (see cpt::agent).
+        _ => Err(usage_of(&a)),
+    }
+}

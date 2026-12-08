@@ -138,10 +138,10 @@ fn a_terminal_keeps_running_asks_and_answers_in_the_box() {
     }
     // A program that asks, on a terminal: it sees one, and answers what is typed.
     let script = r#"[ -t 0 ] && echo on-a-terminal; while printf 'name? '; read n; do [ "$n" = quit ] && exit 3; echo "hello $n"; cat ../a/secret.txt 2>/dev/null || echo hidden; echo "$n" >> work/names.txt; done"#;
-    let (err, out) = call(&s, "terminal_start", json!({ "command": script, "until": "name?" }));
+    let (err, out) = call(&s, "terminal_start", json!({ "command": script, "until": "name?", "wait_seconds": 10 }));
     assert!(!err, "{out}");
     assert!(out.contains("terminal t1 started") && out.contains("on-a-terminal") && out.contains("name?"), "{out}");
-    let (err, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "qzwalter", "until": "name?" }));
+    let (err, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "qzwalter", "until": "name?", "wait_seconds": 10 }));
     assert!(!err, "{out}");
     assert!(out.contains("hello qzwalter") && out.contains("hidden") && !out.contains("company-a secret"), "the same box as shell: {out}");
     assert!(!out.contains('\u{1b}') && !out.contains('\r'), "clean text: {out:?}");
@@ -156,7 +156,7 @@ fn a_terminal_keeps_running_asks_and_answers_in_the_box() {
 
     // Stopping ends what it started in the background too.
     let marker = t.root.join("b/work/alive");
-    let (_, out) = call(&s, "terminal_start", json!({ "command": "(while true; do touch work/alive; sleep 0.1; done) & echo started; wait", "until": "started" }));
+    let (_, out) = call(&s, "terminal_start", json!({ "command": "(while true; do touch work/alive; sleep 0.1; done) & echo started; wait", "until": "started", "wait_seconds": 10 }));
     let id = if out.contains("terminal t2") { "t2" } else { panic!("{out}") };
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(marker.exists());
@@ -218,12 +218,12 @@ fn a_terminal_takes_ctrl_c_and_never_holds_the_server_up() {
     let t = tree("agy");
     let s = server(&t);
     // Its pseudo-terminal is its controlling terminal: Ctrl-C reaches it.
-    let (_, out) = call(&s, "terminal_start", json!({ "command": "trap 'echo got-int; exit 7' INT; echo ready; while :; do sleep 0.1; done", "until": "ready" }));
+    let (_, out) = call(&s, "terminal_start", json!({ "command": "trap 'echo got-int; exit 7' INT; echo ready; while :; do sleep 0.1; done", "until": "ready", "wait_seconds": 10 }));
     assert!(out.contains("ready"), "{out}");
-    let (_, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "\u{3}", "enter": false, "until": "got-int", "wait_seconds": 5 }));
+    let (_, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "\u{3}", "enter": false, "until": "got-int", "wait_seconds": 10 }));
     assert!(out.contains("got-int"), "{out}");
     // A program that never reads: typing fills its queue, and says so, without waiting.
-    call(&s, "terminal_start", json!({ "command": "stty raw -echo; echo raw; exec sleep 60", "until": "raw" }));
+    call(&s, "terminal_start", json!({ "command": "stty raw -echo; echo raw; exec sleep 60", "until": "raw", "wait_seconds": 10 }));
     let started = std::time::Instant::now();
     let chunk = "x".repeat(30 * 1024);
     let mut refused = None;

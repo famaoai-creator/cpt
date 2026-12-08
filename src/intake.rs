@@ -276,16 +276,14 @@ impl Source {
         Some((CompartmentId::new(c).ok()?, s.to_owned()))
     }
 
-    /// The LLM sign-in a pull source reads through.
-    pub fn sign_in(&self) -> Option<&'static str> {
+    /// The LLM sign-in a pull source reads through (its adapter's name), and how: the
+    /// adapter whose hosted connectors `from` names one of.
+    pub fn sign_in(&self) -> Option<(String, &'static dyn crate::adapter::Adapter, crate::hosted::Hosted)> {
         let f = self.from.as_deref()?;
-        if f.starts_with("chatgpt:") {
-            Some(crate::connect::CODEX)
-        } else if f.starts_with("claude-ai:") {
-            Some(crate::connect::CLAUDE)
-        } else {
-            None
+        if !f.contains(':') {
+            return None;
         }
+        crate::hosted::of_allow(f).map(|(a, h)| (a.describe().name, a, h))
     }
 }
 
@@ -389,7 +387,8 @@ pub fn check(l: &Label) -> Result<(), String> {
         }
         if let Some(e) = &s.every {
             let secs = duration(e)?;
-            let least = if s.sign_in() == Some(crate::connect::CLAUDE) { 15 * 60 } else { 60 };
+            // A read that runs a model costs: not as often.
+            let least = if s.sign_in().is_some_and(|(_, _, h)| h.model_per_call) { 15 * 60 } else { 60 };
             if secs < least {
                 return bad(format!("every {e}: at least {}m for this source", least / 60));
             }
@@ -435,7 +434,8 @@ pub fn check(l: &Label) -> Result<(), String> {
             Kind::Pull => {
                 let Some(from) = &s.from else { return bad("a pull source needs from (a connection the label allows)".into()) };
                 if s.sign_in().is_none() {
-                    return bad(format!("from '{from}': cpt reads chatgpt:<app> and claude-ai:<name> sources (other connectors: not yet)"));
+                    let kinds: Vec<String> = crate::hosted::all().into_iter().map(|(_, h)| format!("{}:<name>", h.kind)).collect();
+                    return bad(format!("from '{from}': cpt reads {} sources (other connectors: not yet)", kinds.join(" and ")));
                 }
                 if !allows(from) {
                     return bad(format!("from '{from}' is not in allow"));
@@ -576,7 +576,7 @@ pub fn check(l: &Label) -> Result<(), String> {
             let probe = a.replace("{source}", "s").replace("{sid}", "i").replace("{path}", "p");
             let p = Path::new(&probe);
             let first = p.components().next().and_then(|c| c.as_os_str().to_str()).unwrap_or_default();
-            if p.is_absolute() || probe.contains("..") || [crate::life::INBOX, crate::life::OUT, crate::life::SHARE].contains(&first) || a.contains("{path}") {
+            if p.is_absolute() || probe.contains("..") || crate::life::FIXED.contains(&first) || a.contains("{path}") {
                 return bad(format!("artifact {a:?}: a path in the compartment that sessions write (work/...), without {{path}}"));
             }
         }
@@ -878,6 +878,40 @@ pub(crate) fn confirm_meeting_window(app: &str, title: &str, timeout: std::time:
     Ok(capture_checked("window", None, 1, Some((app, title, timeout)), true)?.is_some())
 }
 
+/// A window of `app` whose title holds `title`, in front or not, through the `app-window`
+/// seam (`devices.toml`): its PNG and the window the backend says it took. None when the
+/// backend took another app's window, or one whose title does not hold `title`.
+pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
+    use crate::platform::{parse_front_window, Os};
+    let backend = crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref())?.here("app-window")?;
+    let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
+    let out = dir.join("c.png");
+    let r = (|| -> Result<Option<Capture>, String> {
+        let argv = backend.plan(&crate::seam::Req::ShotOf { app, title }, &out)?;
+        let mut c = std::process::Command::new(&argv[0]);
+        c.args(&argv[1..]);
+        let o = crate::runtime::output_within(c, timeout)?;
+        if !o.status.success() {
+            return Err(format!("the app-window backend '{}' failed: {}", backend.id, String::from_utf8_lossy(&o.stderr).trim()));
+        }
+        let took = parse_front_window(Os::host(), &String::from_utf8_lossy(&o.stdout))?;
+        if took.app != app || !took.title.contains(title) {
+            return Ok(None);
+        }
+        let m = fs::symlink_metadata(&out).map_err(|_| format!("the app-window backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
+        if !m.is_file() || m.len() > CAPTURE_BYTES {
+            return Err("the capture is not a plain file of at most 64 MiB".into());
+        }
+        let bytes = fs::read(&out).map_err(|e| e.to_string())?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(format!("the app-window backend '{}' did not write a png file", backend.id));
+        }
+        Ok(Some(Capture { bytes, ext: "png", window: Some(took) }))
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    r
+}
+
 fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
                    expected: Option<(&str, &str, std::time::Duration)>, probe_only: bool) -> Result<Option<Capture>, String> {
     use crate::platform::{parse_front_window, Os, Shot};
@@ -898,7 +932,7 @@ fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    if device == "speaker" || !crate::seam::DEVICES.contains(&device) {
+    if device == "speaker" || device == "app-window" || !crate::seam::DEVICES.contains(&device) {
         return Err(format!("cpt does not capture '{device}'"));
     }
     let backend = Config::load(crate::secrets::config_dir_from_env().as_deref())?.here(device)?;
@@ -1009,8 +1043,8 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
         .map(|_| ())
 }
 
-/// Reads through the compartment's own sign-ins: ChatGPT apps through Codex's app-server (no
-/// model), claude.ai connectors through a one-call Claude run.
+/// Reads through the compartment's own sign-ins: the connectors their vendors host, as each
+/// agent's adapter says (see [`crate::hosted`]).
 pub struct SignIns;
 
 impl Reader for SignIns {
@@ -1022,40 +1056,26 @@ impl Reader for SignIns {
         let from = s.from.as_deref().unwrap_or_default();
         let tool = s.tool.as_deref().unwrap_or_default();
         let args = serde_json::to_value(&s.args.0).map_err(|e| e.to_string())?;
-        let llm = s.sign_in().ok_or("not a source cpt reads")?;
-        if !c.label.allow.iter().any(|a| a == llm) {
+        let (llm, adapter, h) = s.sign_in().ok_or("not a source cpt reads")?;
+        if !c.label.allow.contains(&llm) {
             return Err(format!("the label allows '{from}' but not '{llm}', the sign-in it is read through"));
         }
         let state = state_of_env().ok_or("HOME is not set")?;
-        if let Some(app) = from.strip_prefix("chatgpt:") {
-            let codex = crate::platform::Facts::host().find("codex").ok_or("Codex (codex) is not installed on this machine")?;
-            let mut server = crate::chatgpt::Server::start(&codex, &crate::chatgpt::codex_home(&state, &c.id), &c.id)?;
-            let app = server.app(app)?;
-            let tools = server.tools(&app)?;
-            match tools.iter().find(|t| t.name == tool) {
-                None => return Err(format!("'{tool}' is not a tool of {}", app.name)),
-                Some(t) if !t.read_only => return Err(format!("'{tool}' may change something (OpenAI does not mark it read-only): intake only reads")),
-                Some(_) => {}
-            }
-            let r = server.call_tool(&app, tool, &args)?;
-            if r["isError"] == true {
-                return Err(format!("the app failed: {}", crate::chatgpt::text_of(&r).chars().take(300).collect::<String>()));
-            }
-            return answer_data(&r["structuredContent"], &r["content"]);
+        let connector = from.strip_prefix(&format!("{}:", h.kind)).unwrap_or_default();
+        let mut u = crate::hosted::Use::open(adapter, &state, &c.id)?;
+        let crate::hosted::Answer::Found { connector, tool: t } = u.run(&crate::hosted::Op::Find { connector: connector.into(), tool: tool.into() })? else {
+            return Err("the sign-in answered something else than the tool".into());
+        };
+        if !t.read_only {
+            return Err(format!("cpt cannot tell that '{tool}' only reads ({} is how it can): intake only reads", h.read_only_by));
         }
-        let name = from.strip_prefix("claude-ai:").unwrap_or_default();
-        let claude = crate::platform::Facts::host().find("claude").ok_or("Claude Code (claude) is not installed on this machine")?;
-        let home = state.join("agents").join(c.id.as_str());
-        let list = crate::claude_ai::connectors(&claude, &home)?;
-        let k = crate::claude_ai::find(&list, name).ok_or_else(|| format!("'{name}' is not a claude.ai connector of this compartment's Claude sign-in"))?;
-        let full = crate::claude_ai::tool_of(&crate::claude_ai::server_name(&k.name), tool)?;
-        if !crate::claude_ai::reads(&full) {
-            return Err(format!("cpt cannot tell that '{tool}' only reads: intake only reads"));
+        let crate::hosted::Answer::Called { called } = u.run(&crate::hosted::Op::Call { connector, tool: t.name, args })? else {
+            return Err("the sign-in answered something else than the call".into());
+        };
+        if called.is_error {
+            return Err(format!("the connector failed: {}", called.text().chars().take(300).collect::<String>()));
         }
-        let out = crate::claude_ai::run(&claude, &home, &crate::claude_ai::call_argv(&full, &args))?;
-        // An answer too large for the agent to pass on is read back by `run`.
-        let content = crate::claude_ai::parse_call(&out, &full, &args)?;
-        answer_data(&Value::Null, &content)
+        answer_data(&called.structured, &called.content)
     }
 }
 
@@ -1064,7 +1084,7 @@ fn answer_data(structured: &Value, content: &Value) -> Result<Value, String> {
     if !structured.is_null() {
         return Ok(structured.clone());
     }
-    let t = crate::claude_ai::text_of(content);
+    let t = crate::hosted::text_of(content);
     // What came instead is said (its start only): an agent's note that the answer was too
     // large, say, tells the person to ask for less (a smaller page) in the source's args.
     serde_json::from_str(t.trim()).map_err(|_| {
@@ -1673,20 +1693,19 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
             let mut missing: Vec<String> = Vec::new();
             match s.kind {
                 Kind::Pull => {
-                    let llm = s.sign_in().unwrap_or_default();
-                    if !c.label.allow.iter().any(|a| a == llm) {
-                        missing.push(format!("'{llm}' in the label's allow (the sign-in '{}' is read through)", s.from.as_deref().unwrap_or_default()));
-                    }
-                    let (program, signed) = if llm == crate::connect::CODEX {
-                        ("codex", crate::chatgpt::codex_home(state, &c.id).join("auth.json").exists())
-                    } else {
-                        ("claude", state.join("agents").join(c.id.as_str()).is_dir())
-                    };
-                    if crate::platform::Facts::host().find(program).is_none() {
-                        missing.push(format!("{program} installed on this machine"));
-                    }
-                    if !signed {
-                        missing.push(format!("a sign-in: a person runs cpt run --llm {llm} in '{}' and signs in", c.id));
+                    match s.sign_in() {
+                        None => missing.push(format!("a source cpt reads (from '{}')", s.from.as_deref().unwrap_or_default())),
+                        Some((llm, adapter, h)) => {
+                            if !c.label.allow.contains(&llm) {
+                                missing.push(format!("'{llm}' in the label's allow (the sign-in '{}' is read through)", s.from.as_deref().unwrap_or_default()));
+                            }
+                            if crate::adapter::program_path(adapter).is_none() {
+                                missing.push(format!("{} installed on this machine", adapter.describe().program));
+                            }
+                            if !crate::hosted::signed_in(adapter, &h, state, &c.id) {
+                                missing.push(format!("a sign-in: a person runs cpt run --llm {llm} in '{}' and signs in", c.id));
+                            }
+                        }
                     }
                     for r in &s.route {
                         let accepts = all.iter().any(|x| {

@@ -3,7 +3,7 @@
 //! label needs.
 //!
 //! Three kinds of evidence, none of which reveals a secret:
-//! * agent CLIs on PATH (or where Claude Code installs itself), by `--version`;
+//! * agent CLIs on PATH (or where their adapter says they install themselves), by `--version`;
 //! * API keys and cloud settings in the environment, by name only, and AWS profiles by
 //!   their names in `~/.aws/config`;
 //! * LLM servers on this machine (Ollama, LM Studio, llama.cpp), by their model lists on
@@ -78,22 +78,12 @@ const AGENTS: &[(&str, &str, &[&str])] = &[
     ("codex", "codex", &["--version"]),
     ("gemini", "gemini", &["--version"]),
     ("grok", "grok", &["--version"]),
-    // Cursor's agent is now Grok's: `cursor-agent` links to the same program, found once.
-    ("grok", "cursor-agent", &["--version"]),
+    // Cursor's agent CLI, under the built-in adapter that runs it (not Grok Build's).
+    ("cursor", "cursor-agent", &["--version"]),
     ("opencode", "opencode", &["--version"]),
     ("devin", "devin", &["--version"]),
     ("agy", "agy", &["--help"]),
 ];
-
-/// Where Claude Code installs itself when it is not on PATH (a daemon's PATH is short).
-fn claude_fallbacks(home: &Path) -> Vec<PathBuf> {
-    vec![
-        home.join(".local/bin/claude"),
-        home.join(".claude/local/claude"),
-        PathBuf::from("/opt/homebrew/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-    ]
-}
 
 pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
@@ -103,8 +93,9 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
             continue;
         }
         let mut candidates: Vec<PathBuf> = on_path(program, path_var).into_iter().collect();
-        if *name == "claude" {
-            candidates.extend(claude_fallbacks(home).into_iter().filter(|p| p.is_file()));
+        // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
+        if let Some(a) = crate::adapter::by_name(name) {
+            candidates.extend(crate::adapter::install_paths(a, Some(home)).into_iter().filter(|p| p.is_file()));
         }
         let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
             continue;

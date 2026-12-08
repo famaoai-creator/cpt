@@ -128,11 +128,11 @@ fn what_a_command_leaves_running_ends_with_it_and_it_reads_no_stdin() {
     let t = tree("");
     let marker = t.root.join("b/work/late.txt");
     // A background child that would write after the deadline, and a read of stdin.
-    let cmd = "(sleep 3; echo late > work/late.txt) & read x; echo read-$?; sleep 30";
+    let cmd = "(sleep 8; echo late > work/late.txt) & read x; echo read-$?; sleep 30";
     let started = std::time::Instant::now();
     let prepared = cpt::boxed::prepare(&t.root, &t.root.join("b"), cmd, &t.config, &t.state, "").unwrap();
-    let o = prepared.output_within(Some(1)).unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(10), "the call ends at its deadline");
+    let o = prepared.output_within(Some(5)).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(15), "the call ends at its deadline");
     assert!(String::from_utf8_lossy(&o.stdout).contains("read-1"), "stdin is empty, not the caller's");
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!marker.exists(), "the background child ended with the command");

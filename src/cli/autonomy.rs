@@ -1,0 +1,181 @@
+//! `cpt autonomy`: the rules that decide for a person, and their tick.
+
+use crate::*;
+
+/// `cpt autonomy`: the person's policy, what it decided, and the samples to check.
+pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt autonomy is the operator's, outside cpt run".into());
+    }
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let policy = cpt::autonomy::load(&config)?;
+    match args {
+        [] | ["show"] => {
+            print_json("cpt.autonomy/1", &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "policy": policy,
+                "holds": cpt::autonomy::holds(&state)?, "delegable": cpt::autonomy::DELEGABLE,
+                "planned": cpt::autonomy::PLANNED, "never": cpt::autonomy::NEVER }));
+        }
+        ["digest", rest @ ..] => {
+            let since = match rest {
+                [] => cpt::clock::rfc3339(cpt::clock::now_unix() - 86_400),
+                ["--since", d] => since_arg(d)?,
+                _ => return Err(usage_of(&["autonomy", "digest"])),
+            };
+            print_json("cpt.autonomy-digest/1", &cpt::autonomy::digest(&state, &policy, &since)?);
+        }
+        ["samples"] => print_json("cpt.autonomy-samples/1", &json!(cpt::autonomy::samples(&state)?)),
+        ["schema", kind] => {
+            let k = match *kind {
+                "pack" => cpt::cedar::Kind::Pack,
+                "gate" => cpt::cedar::Kind::Gate,
+                _ => return Err(usage_of(&["autonomy", "schema"])),
+            };
+            print!("{}", k.schema_text());
+        }
+        ["verify", "--prove", rest @ ..] => {
+            let which = match rest {
+                [] => cpt::analyze::default_solver(),
+                ["--solver", w] => w.to_string(),
+                _ => return Err(usage_of(&["autonomy", "verify"])),
+            };
+            let props = std::fs::read_to_string(config.join(cpt::analyze::PROPERTIES_FILE)).ok();
+            let gate = cpt::gate::load(&config)?.and_then(|g| g.cedar);
+            let r = cpt::analyze::prove(&policy, props.as_deref(), gate.as_deref(), &which)?;
+            let ok = r.ok;
+            print_json("cpt.autonomy-proof/1", &json!(r));
+            if !ok {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        ["verify"] => {
+            // Reading them checked them: forbid only, valid against the schemas in strict mode.
+            let gate = cpt::gate::load(&config)?;
+            let packs: serde_json::Map<String, serde_json::Value> = policy
+                .packs
+                .keys()
+                .map(|n| (n.clone(), json!({ "toml": config.join("controls").join(format!("{n}.toml")).is_file(), "cedar": policy.cedar_policies.get(n) })))
+                .collect();
+            let gate_cedar = match gate.as_ref().and_then(|g| g.cedar.as_deref()) {
+                Some(t) => Some(cpt::cedar::Forbids::parse(cpt::cedar::Kind::Gate, t, "gate.cedar")?.names),
+                None => None,
+            };
+            // Inside a tree: what the policy names must be there.
+            let unmatched = match root_of(None, cwd) {
+                Ok(root) => cpt::autonomy::unmatched(&policy, &cpt::intake::compartments(&root)?),
+                Err(_) => Vec::new(),
+            };
+            let ok = unmatched.is_empty();
+            print_json("cpt.autonomy-verify/1", &json!({
+                "ok": ok, "owner": policy.owner, "rules": policy.rules.len(), "dropped": policy.dropped, "packs": packs,
+                "gate": gate.as_ref().map(|g| json!({ "program": !g.command.is_empty(), "points": g.points, "cedar": gate_cedar })),
+                "unmatched": unmatched,
+                "note": "control packs and the gate only forbid: they cannot widen what cpt or the rules allow",
+            }));
+            if !ok {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        ["tick", dir @ ..] if dir.len() <= 1 => {
+            let root = root_of(dir.first().copied(), cwd)?;
+            print_json("cpt.autonomy-tick/1", &autonomy_tick(&root)?);
+        }
+        ["propose"] => {
+            // Rules for the person's policy, which waits for their apply or reject in the queue.
+            use std::io::Read;
+            let root = root_of(None, cwd)?;
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
+            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+            // Shown under the person's own compartment, else the session's, else the first.
+            let all = cpt::intake::compartments(&root)?;
+            let under = all.iter().find(|c| c.label.personal).or_else(|| all.iter().find(|c| env_session.is_some_and(|s| c.id.as_str() == s))).or(all.first()).map(|c| c.id.clone()).ok_or("no active compartment to show it under")?;
+            let p = cpt::proposal::propose_policy(&config, &state, &under, v["rules"].as_str().ok_or("rules")?, v["why"].as_str().unwrap_or_default(), &proposer(env_session), cpt::clock::now_unix())?;
+            cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
+            print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
+            eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
+        }
+        ["check", n, verdict, rest @ ..] => {
+            people_only("cpt autonomy check", env_session)?;
+            let n: u64 = n.parse().map_err(|_| "the decision's number, from cpt autonomy samples")?;
+            let agree = match *verdict {
+                "agree" => true,
+                "disagree" => false,
+                _ => return Err(usage_of(&["autonomy", "check"])),
+            };
+            let note = match rest {
+                [] => String::new(),
+                ["--note", t @ ..] => t.join(" "),
+                _ => return Err(usage_of(&["autonomy", "check"])),
+            };
+            let root = root_of(None, cwd)?;
+            let held = cpt::autonomy::check(&root, &state, &policy, n, agree, &note, &cpt::work::actor(true, None))?;
+            print_json("cpt.autonomy-check/1", &json!({ "n": n, "agreed": agree, "held": held }));
+        }
+        _ => return Err(usage_of(&["autonomy", args.first().copied().unwrap_or("")])),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What cpt does on its own when the person's rules say so: dispose of what ended
+/// agreements left, prune sealed log segments past a rule's keep_days. Only rules decide
+/// here, even when a person runs it.
+pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let policy = cpt::autonomy::load(&config)?;
+    let today = cpt::clock::today(root)?;
+    let mut done = Vec::new();
+    if policy.rules.iter().any(|r| r.covers("dispose")) {
+        for ag in cpt::agreement::load(root)?.into_iter().filter(|a| !a.in_force(&today)) {
+            let h = cpt::dispose::holdings(root, &ag.id, &today)?;
+            if h.held.is_empty() && h.conversations.iter().all(|c| c.records.is_empty()) {
+                continue;
+            }
+            if h.conversations.iter().any(|c| c.running) {
+                done.push(json!({ "decision": "dispose", "agreement": ag.id, "skipped": "sessions that took it in are running" }));
+                continue;
+            }
+            let a = cpt::autonomy::Ask { decision: "dispose", compartment: h.reader.as_str(), subject: &ag.id, what: "dispose", ..Default::default() };
+            match by_rule("dispose", &a, root, None) {
+                Ok(by) => {
+                    cpt::usage::settle(root, &config, &state, None).map_err(|e| format!("usage could not be recorded first, so nothing is deleted: {e}"))?;
+                    let d = cpt::dispose::dispose(root, &ag.id, &today, &by)?;
+                    done.push(json!({ "decision": "dispose", "agreement": ag.id, "by": by, "result": d }));
+                }
+                Err(e) => done.push(json!({ "decision": "dispose", "agreement": ag.id, "not_done": e })),
+            }
+        }
+    }
+    let t = cpt::autonomy::days_of(&today).ok_or("today is no date")?;
+    for keep in policy.rules.iter().filter(|r| r.covers("prune")).filter_map(|r| r.rule.keep_days) {
+        let before = cpt::clock::date((t - keep as i64) * 86_400);
+        let seals = audit::seals(root)?;
+        let n = seals.iter().filter(|s| s.to.as_str() < before.as_str() && audit::segment_path(root, s).exists()).count();
+        if n == 0 {
+            continue;
+        }
+        let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: &before, what: "prune", age_days: Some(keep), ..Default::default() };
+        match by_rule("prune", &a, root, None) {
+            Ok(by) => {
+                audit::verify(root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
+                let gone = audit::prune(root, &before, &by, &mut |s| cpt::index::ensure_checkpoint(root, s))?;
+                done.push(json!({ "decision": "prune", "before": before, "by": by, "removed": gone }));
+            }
+            Err(e) => done.push(json!({ "decision": "prune", "before": before, "not_done": e })),
+        }
+    }
+    let flows = flows_tick(root, &config, &state, &policy)?;
+    // The keys' records, where rules read them (key_record, context.keys_weakest).
+    cpt::judgment::refresh(root, &state)?;
+    let acts = acts_tick(root, &config, &state)?;
+    let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix())?;
+    // Sessions' questions an answer rule takes (after the flows: answers read from channels
+    // first). A failure here is reported and does not stop the rest of the tick.
+    match answer_by_rules(root, None) {
+        Ok(answered) => done.extend(answered),
+        Err(e) => done.push(json!({ "decision": "answer", "error": e })),
+    }
+    Ok(json!({ "done": done, "flows": flows, "acts": acts, "matters": matters }))
+}

@@ -1,0 +1,15 @@
+schema = "cpt.design/1"
+name = "plain-blue"
+description = "例：架空のコンパートメント example-co の議事録の見た目"
+footer = "Example Co. 社内資料"
+
+[tokens]
+color_text = "#222222"
+color_background = "#ffffff"
+color_accent = "#1f4e79"
+color_muted = "#6b7280"
+color_rule = "#d1d5db"
+font_body = "'Hiragino Sans', 'Noto Sans JP', sans-serif"
+font_heading = "'Hiragino Sans', 'Noto Sans JP', sans-serif"
+font_mono = "Menlo, monospace"
+size_base = "15px"

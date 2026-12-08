@@ -38,6 +38,14 @@ pub enum Request {
     /// as nothing to explain.
     ExplainFailure { error: String },
     SpilledResult { text: String },
+    TranslateHook { payload: Value },
+    /// Like `ExplainFailure`, a module built before these answers them as bad requests:
+    /// the host reads that as no hosted connectors.
+    Hosted,
+    InstallPaths,
+    HostedStep { op: Box<crate::hosted::Op>, so_far: Vec<Value>, run_dir: String },
+    HostedAllow { wanted: String },
+    HostedGuard { name: String, path: String, home: String, text: String },
 }
 
 /// Answer one request: the guest side of the protocol.
@@ -52,6 +60,15 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
         Ok(Request::Usage { source, file, records }) => adapter.usage(source, &file, &records).map(|u| json!(u)),
         Ok(Request::ExplainFailure { error }) => Ok(json!(adapter.explain_failure(&error))),
         Ok(Request::SpilledResult { text }) => Ok(json!(adapter.spilled_result(&text))),
+        Ok(Request::TranslateHook { mut payload }) => {
+            adapter.translate_hook(&mut payload);
+            Ok(payload)
+        }
+        Ok(Request::Hosted) => Ok(json!(adapter.hosted())),
+        Ok(Request::InstallPaths) => Ok(json!(adapter.install_paths())),
+        Ok(Request::HostedStep { op, so_far, run_dir }) => adapter.hosted_step(&op, &so_far, &run_dir).map(|s| json!(s)),
+        Ok(Request::HostedAllow { wanted }) => Ok(json!(adapter.hosted_allow(&wanted))),
+        Ok(Request::HostedGuard { name, path, home, text }) => Ok(json!(adapter.hosted_guard(&name, &path, &home, &text))),
     };
     let v = match answer {
         Ok(v) => json!({ "ok": v }),

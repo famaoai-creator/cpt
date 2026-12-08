@@ -124,7 +124,7 @@ fn another_llm_reads_an_allowed_chatgpt_app_without_a_model() {
 
     // A tool that changes something, one that does not exist, another app: refused before any call.
     let (ok, out) = text(&t.mcp(&[call("chatgpt_call", json!({ "connector": "Gmail", "tool": "send_email", "arguments": {} }))])[0]);
-    assert!(!ok && out.contains("may change something") && !t.got().contains("tool/call"), "{out}");
+    assert!(!ok && out.contains("only reads") && out.contains("OpenAI marks it read-only") && !t.got().contains("tool/call"), "{out}");
     let (ok, out) = text(&t.mcp(&[call("chatgpt_call", json!({ "connector": "Gmail", "tool": "nope" }))])[0]);
     assert!(!ok && out.contains("not a tool of Gmail"), "{out}");
     let (ok, out) = text(&t.mcp(&[call("chatgpt_tools", json!({ "connector": "Plugin Management" }))])[0]);
@@ -141,7 +141,7 @@ fn another_llm_reads_an_allowed_chatgpt_app_without_a_model() {
 fn the_label_must_allow_codex_too() {
     let t = tree("\"claude\", \"chatgpt\"");
     let (ok, out) = text(&t.mcp(&[call("chatgpt_tools", json!({ "connector": "Gmail" }))])[0]);
-    assert!(!ok && out.contains("chatgpt:<app> and codex"), "{out}");
+    assert!(!ok && out.contains("chatgpt:<name> and codex"), "{out}");
     let list = t.mcp(&[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })]);
     assert!(!list[0].to_string().contains("chatgpt_call"), "not offered where no call can be allowed");
     assert!(t.got().is_empty());

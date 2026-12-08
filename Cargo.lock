@@ -744,6 +744,7 @@ dependencies = [
  "cpt-client",
  "cpt-document",
  "getrandom 0.2.17",
+ "image",
  "keyring",
  "rpassword",
  "rusqlite",
@@ -766,6 +767,16 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "cpt-box"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

@@ -1,11 +1,9 @@
 //! Finding the MCP servers the LLMs on this machine are connected to, so that a person
 //! can make them cpt connectors (`connections.toml`) and allow them per compartment.
 //!
-//! * **Local definitions**: Claude Code (`~/.claude.json`, user and project scope;
-//!   `.mcp.json`), Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), Gemini
-//!   CLI (`~/.gemini/settings.json`), Claude Desktop. Read, never started.
-//! * **claude.ai connectors** of a compartment's Claude sign-in: `claude mcp list` with that
-//!   compartment's `CLAUDE_CONFIG_DIR` (it checks each connector's health; no model is called).
+//! * **Local definitions**: the files [`crate::adapter::mcp_configs::known`] names (Claude
+//!   Code, Codex, Cursor, Gemini CLI, Claude Desktop). Read, never started.
+//! * The connectors an agent's own sign-in reaches are its adapter's: see [`crate::hosted`].
 //!
 //! What is found is shown by name, program and the *names* of its variables and headers;
 //! no value is ever printed. The suggested definition copies what is plainly not a secret
@@ -13,6 +11,7 @@
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use crate::adapter::mcp_configs::{Format, McpConfig};
 use std::path::{Path, PathBuf};
 
 /// One server found in an LLM's configuration.
@@ -42,7 +41,7 @@ pub struct FoundServer {
 }
 
 /// Names cpt gives a meaning of its own: a found server is never suggested under one.
-const BUILT_IN: &[&str] = &["claude", "codex", "devin", "grok", "agy", "claude-ai", "chatgpt", "web", "cpt"];
+const BUILT_IN: &[&str] = &["claude", "codex", "devin", "grok", "cursor", "agy", "claude-ai", "chatgpt", "web", "cpt"];
 
 /// A name usable in `connections.toml` and a label's allow: lower case letters, digits and
 /// `-`, at most 40. A name that comes out empty (`メール`) becomes `mcp-<hash>`; a built-in
@@ -171,7 +170,7 @@ fn secret_name_for(conn: &str, part: &str) -> String {
 }
 
 /// One server definition (`command`/`args`/`env`, or `url`/`type`/`headers`) as found.
-fn server(source: &str, file: &Path, project: Option<&str>, name: &str, def: &Map<String, Value>) -> FoundServer {
+fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name: &str, def: &Map<String, Value>) -> FoundServer {
     let conn = conn_name(name);
     let mut review = Vec::new();
     let mut secrets = Vec::new();
@@ -187,7 +186,7 @@ fn server(source: &str, file: &Path, project: Option<&str>, name: &str, def: &Ma
         .map(|h| h.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect())
         .unwrap_or_default();
     let header_names: Vec<String> = headers.iter().map(|(k, _)| k.clone()).collect();
-    // Gemini CLI: `url` is the SSE transport, `httpUrl` streamable HTTP.
+    // `url` is the program's own default transport (`url_type`); `httpUrl` streamable HTTP.
     let (url, url_key) = ["httpUrl", "url", "serverUrl"].iter().find_map(|k| def.get(*k).and_then(Value::as_str).map(|u| (Some(u), *k))).unwrap_or((None, ""));
     let mut lines = Vec::new();
     if name != conn {
@@ -252,7 +251,7 @@ fn server(source: &str, file: &Path, project: Option<&str>, name: &str, def: &Ma
             };
             lines.push(format!("url = {}", toml_str(&full)));
             let t = def.get("type").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| {
-                if source == "gemini" && url_key == "url" { "sse".to_owned() } else { "http".to_owned() }
+                if url_key == "url" { url_type.to_owned() } else { "http".to_owned() }
             });
             lines.push(format!("type = {}", toml_str(&t)));
             (t, shown)
@@ -341,82 +340,47 @@ fn body(connection: &str) -> String {
     connection.lines().filter(|l| !l.starts_with('[') && !l.starts_with('#')).collect::<Vec<_>>().join("\n")
 }
 
-fn servers_of(source: &str, file: &Path, project: Option<&str>, m: Option<&Value>, out: &mut Vec<FoundServer>) {
+fn servers_of(cfg: &McpConfig, file: &Path, project: Option<&str>, m: Option<&Value>, out: &mut Vec<FoundServer>) {
     if let Some(Value::Object(servers)) = m {
         for (name, def) in servers {
             if let Value::Object(d) = def {
-                out.push(server(source, file, project, name, d));
+                out.push(server(&cfg.source, &cfg.url_type, file, project, name, d));
             }
         }
     }
 }
 
-fn json_file(p: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+fn config_file(p: &Path, format: Format) -> Option<Value> {
+    let text = std::fs::read_to_string(p).ok()?;
+    match format {
+        Format::Json => serde_json::from_str(&text).ok(),
+        Format::Toml => serde_json::to_value(toml::from_str::<toml::Table>(&text).ok()?).ok(),
+    }
 }
 
 /// Every server defined in the LLMs' configurations under `home`, and in the `.mcp.json`
 /// of `project` (a folder) and its parents.
 pub fn local(home: &Path, project: Option<&Path>) -> Vec<FoundServer> {
     let mut out = Vec::new();
-    let claude = home.join(".claude.json");
-    if let Some(c) = json_file(&claude) {
-        servers_of("claude-code", &claude, None, c.get("mcpServers"), &mut out);
-        if let Some(Value::Object(projects)) = c.get("projects") {
-            for (p, v) in projects {
-                servers_of("claude-code", &claude, Some(p), v.get("mcpServers"), &mut out);
+    for cfg in crate::adapter::mcp_configs::known() {
+        let files: Vec<(PathBuf, Option<String>)> = if cfg.in_project {
+            project.map(|dir| dir.ancestors().map(|d| (d.join(&cfg.file), Some(d.to_string_lossy().into_owned()))).collect()).unwrap_or_default()
+        } else {
+            vec![(home.join(&cfg.file), None)]
+        };
+        for (f, in_project) in files {
+            let Some(c) = config_file(&f, cfg.format) else { continue };
+            servers_of(&cfg, &f, in_project.as_deref(), c.get(&cfg.key), &mut out);
+            if cfg.per_project {
+                if let Some(Value::Object(projects)) = c.get("projects") {
+                    for (p, v) in projects {
+                        servers_of(&cfg, &f, Some(p), v.get(&cfg.key), &mut out);
+                    }
+                }
             }
-        }
-    }
-    if let Some(dir) = project {
-        for d in dir.ancestors() {
-            let f = d.join(".mcp.json");
-            if let Some(c) = json_file(&f) {
-                servers_of("claude-code", &f, Some(&d.to_string_lossy()), c.get("mcpServers"), &mut out);
-            }
-        }
-    }
-    let codex = home.join(".codex/config.toml");
-    if let Some(t) = std::fs::read_to_string(&codex).ok().and_then(|s| toml::from_str::<toml::Table>(&s).ok()) {
-        let v = serde_json::to_value(t.get("mcp_servers")).ok();
-        servers_of("codex", &codex, None, v.as_ref(), &mut out);
-    }
-    for (source, f) in [
-        ("cursor", home.join(".cursor/mcp.json")),
-        ("gemini", home.join(".gemini/settings.json")),
-        ("claude-desktop", home.join("Library/Application Support/Claude/claude_desktop_config.json")),
-        ("claude-desktop", home.join(".config/Claude/claude_desktop_config.json")),
-    ] {
-        if let Some(c) = json_file(&f) {
-            servers_of(source, &f, None, c.get("mcpServers"), &mut out);
         }
     }
     tell_apart(&mut out);
     out
 }
 
-/// A claude.ai connector of a compartment's sign-in.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ClaudeAiConnector {
-    pub name: String,
-    /// What a label allows to use it: `claude-ai:<name>`.
-    pub allow_name: String,
-    pub connected: bool,
-}
-
-/// The claude.ai connectors in `claude mcp list`'s answer (`claude.ai <Name>: <url> - <status>`).
-pub fn claude_ai_connectors(answer: &str) -> Vec<ClaudeAiConnector> {
-    answer
-        .lines()
-        .filter_map(|l| {
-            let rest = l.trim().strip_prefix("claude.ai ")?;
-            let (name, after) = rest.split_once(": ")?;
-            let status = after.rsplit_once(" - ").map_or("", |(_, s)| s);
-            Some(ClaudeAiConnector {
-                name: name.to_owned(),
-                allow_name: crate::claude_ai::allow_name(&crate::claude_ai::server_name(name)),
-                connected: status.contains("Connected") || status.contains('✔') || status.contains('✓'),
-            })
-        })
-        .collect()
-}

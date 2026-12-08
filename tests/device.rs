@@ -206,7 +206,8 @@ fn the_commands_are_the_persons() {
     assert_eq!((v["personal"].clone(), v["focus"]["compartment"].clone()), (json!(["self"]), json!("company-b")));
     assert!(v["sources"].as_array().unwrap().iter().any(|s| s["source"] == "screen-in" && s["armed"] == true));
     let v: Value = serde_json::from_slice(&cpt(&["device", "list"], None).stdout).unwrap();
-    assert_eq!(v["items"].as_array().unwrap().len(), 5);
+    // screen, window, app-window (a meeting's window, in front or not), microphone, camera, speaker.
+    assert_eq!(v["items"].as_array().unwrap().len(), 6);
 }
 
 const MIC: &str = r#"personal = true

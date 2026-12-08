@@ -1,0 +1,286 @@
+//! `cpt audit`, `cpt gate`, `cpt agreement` and `cpt hold`: the record, the gates and the safety stops.
+
+use crate::*;
+
+/// `cpt audit ...`.
+pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["audit", "verify", rest @ ..] => {
+            let root = root_of(rest.first().copied(), &cwd)?;
+            match audit::verify(&root).and_then(|v| cpt::index::rebuild(&root).map(|d| (v, d))) {
+                Ok((v, index_disagreed)) => {
+                    if index_disagreed {
+                        eprintln!("cpt: the log's index disagreed with the log; rebuilt from the log");
+                        audit::append(&root, &json!({ "tool": "cpt audit verify", "access": "note", "note": "the index of the audit log disagreed with the log and was rebuilt" }))?;
+                    }
+                    print_json("cpt.audit-verify/1", &json!({ "schema": "cpt.audit-verify/1", "ok": true, "log": audit::log_path(&root), "lines": v.lines, "head": v.head,
+                                        "sealed_segments": v.segments, "kept_segments": v.kept }));
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(e) => {
+                    print_json("cpt.audit-verify/1", &json!({ "schema": "cpt.audit-verify/1", "ok": false, "log": audit::log_path(&root), "error": e }));
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        ["audit", "stats", rest @ ..] => {
+            let root = root_of(rest.first().copied(), &cwd)?;
+            let mut v = cpt::index::stats(&root)?;
+            v["schema"] = json!("cpt.audit-stats/1");
+            print_json("cpt.audit-stats/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["audit", "seal", rest @ ..] => {
+            let root = root_of(rest.first().copied(), &cwd)?;
+            audit::verify_open(&root)?;
+            match cpt::index::seal(&root, true)? {
+                Some(s) => print_json("cpt.audit-seal/1", &json!({ "schema": "cpt.audit-seal/1", "sealed": s })),
+                None => print_json("cpt.audit-seal/1", &json!({ "schema": "cpt.audit-seal/1", "sealed": null })),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["audit", "prune", "--before", before, rest @ ..] => {
+            let root = root_of(rest.first().copied(), &cwd)?;
+            if !cpt::clock::is_date(before) {
+                return Err(format!("--before takes a date YYYY-MM-DD, not {before:?}"));
+            }
+            let age = cpt::autonomy::days_of(&cpt::clock::today(&root)?).zip(cpt::autonomy::days_of(before)).map(|(t, b)| (t - b).max(0) as u32);
+            let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: before, what: "prune", age_days: age, ..Default::default() };
+            let (by, rule) = person_or_rule("cpt audit prune", &a, env_session.as_deref(), &root, None)?;
+            audit::verify(&root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
+            let seals = audit::seals(&root)?;
+            let would: Vec<&audit::Seal> = seals.iter().filter(|s| s.to.as_str() < *before && audit::segment_path(&root, s).exists()).collect();
+            if would.is_empty() {
+                eprintln!("cpt: no sealed segment ends before {before}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            eprintln!("cpt: {} sealed segment(s) of the audit log end before {before}:", would.len());
+            for s in &would {
+                eprintln!("cpt:   {} ({} to {}, {} bytes)", s.file_name(), s.from, s.to, s.bytes);
+            }
+            eprintln!("cpt: their seals stay, and what the index holds (tags, launches, usage) is kept; their lines are gone");
+            if !rule && ask("remove them? type the date to confirm: ")? != *before {
+                eprintln!("cpt: nothing removed");
+                return Ok(ExitCode::from(1));
+            }
+            let gone = audit::prune(&root, before, &by, &mut |s| cpt::index::ensure_checkpoint(&root, s))?;
+            print_json("cpt.audit-prune/1", &json!({ "schema": "cpt.audit-prune/1", "removed": gone }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["audit", "follow", rest @ ..] => {
+            let (mut from, mut dir) = (None, None);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match *arg {
+                    "--from" => {
+                        let v = it.next().ok_or("--from needs a line number")?;
+                        from = Some(v.parse::<usize>().map_err(|_| format!("--from needs a line number (0 or more), not '{v}'"))?)
+                    }
+                    d if dir.is_none() => dir = Some(d),
+                    other => return Err(format!("unexpected argument {other:?}")),
+                }
+            }
+            cpt::audit::follow(&root_of(dir, &cwd)?, from, &mut std::io::stdout())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["audit", "show", rest @ ..] => {
+            let (mut agreement, mut last, mut dir) = (None, None, None);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                match *arg {
+                    "--agreement" => agreement = Some(*it.next().ok_or("--agreement needs an id")?),
+                    "-n" => {
+                        let v = it.next().ok_or("-n needs a number")?;
+                        last = Some(v.parse::<usize>().map_err(|_| format!("-n needs a number of lines, not '{v}'"))?)
+                    }
+                    d if dir.is_none() => dir = Some(d),
+                    other => return Err(format!("unexpected argument {other:?}")),
+                }
+            }
+            let root = root_of(dir, &cwd)?;
+            // As `cpt audit follow` gives them: the line's number (from 1) and the event.
+            for line in audit::read(&root, agreement, last)? {
+                let n = line["seq"].as_u64().map(|s| s + 1);
+                println!("{}", json!({ "schema": "cpt.audit-show/1", "line": n, "event": line }));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt gate ...`.
+pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["gate", "check-command", expected] if valid_sha256(expected) => {
+            operator_program("cpt gate check-command", env_session.as_deref())?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let gate = cpt::gate::load(&config)?;
+            cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
+            print_json(
+                "cpt.gate-command/1",
+                &json!({"sha256":expected,"points":["launch","tool"]}),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ["gate", "replay", rest @ ..] => {
+            // Reading the log and judging it is a person's work, not a session's.
+            operator_program("cpt gate replay", env_session.as_deref())?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let mut cedar_file: Option<String> = None;
+            let mut since: Option<i64> = None;
+            let mut rest = rest;
+            loop {
+                match rest {
+                    ["--cedar", f, tail @ ..] => {
+                        cedar_file = Some((*f).to_owned());
+                        rest = tail;
+                    }
+                    ["--since", d, tail @ ..] => {
+                        since = Some(d.parse::<i64>().map_err(|_| format!("--since takes a number of days, not {d:?}"))?);
+                        rest = tail;
+                    }
+                    [] => break,
+                    _ => return Err("usage: cpt gate replay [--cedar <file>] [--since <days>]".into()),
+                }
+            }
+            let cedar = match &cedar_file {
+                Some(f) => std::fs::read_to_string(f).map_err(|e| format!("cannot read {f}: {e}"))?,
+                None => match std::fs::read_to_string(config.join(cpt::gate::CEDAR_FILE)) {
+                    Ok(t) => t,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(format!("no gate.cedar in {} and no --cedar given", config.display()))
+                    }
+                    Err(e) => return Err(format!("cannot read gate.cedar: {e}")),
+                },
+            };
+            let root = root_of(None, &cwd)?;
+            let report = cpt::gate::replay(&root, &cedar, since)?;
+            print_json("cpt.gate-replay/1", &report);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt agreement ...`.
+pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["agreement", "holdings", id] => {
+            if env_session.is_some() {
+                return Err("cpt agreement holdings lists across compartments; run it outside cpt run".into());
+            }
+            let root = root_of(None, &cwd)?;
+            let h = cpt::dispose::holdings(&root, id, &cpt::clock::today(&root)?)?;
+            print_json("cpt.holdings/1", &serde_json::to_value(&h).map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["agreement", "dispose", id] => {
+            let root = root_of(None, &cwd)?;
+            let today = cpt::clock::today(&root)?;
+            let h = cpt::dispose::holdings(&root, id, &today)?;
+            let a = cpt::autonomy::Ask { decision: "dispose", compartment: h.reader.as_str(), subject: id, what: "dispose", ..Default::default() };
+            let (by, rule) = person_or_rule("cpt agreement dispose", &a, env_session.as_deref(), &root, None)?;
+            eprintln!(
+                "cpt: agreement '{id}' ({} → {}): {} file(s) and {} conversation record(s) to delete",
+                h.owner,
+                h.reader,
+                h.held.len(),
+                h.conversations.iter().map(|c| c.records.len()).sum::<usize>()
+            );
+            for x in &h.held {
+                eprintln!("cpt:   {} {}{}", x.kind, x.path.display(), if x.also.is_empty() { String::new() } else { format!(" (also carries {} other tag(s))", x.also.len()) });
+            }
+            for c in &h.conversations {
+                for r in &c.records {
+                    eprintln!("cpt:   conversation {} ({})", r.display(), c.run);
+                }
+            }
+            if !rule && ask("delete them? type the agreement id to confirm: ")? != *id {
+                eprintln!("cpt: nothing deleted");
+                return Ok(ExitCode::from(1));
+            }
+            // What the sessions used goes into the log first: some records deleted hold it.
+            if let (Some(config), Some(state)) = (config_dir(), state_dir()) {
+                if let Err(e) = cpt::usage::settle(&root, &config, &state, None) {
+                    return Err(format!("what the sessions used could not be recorded first, so nothing is deleted: {e}"));
+                }
+            }
+            let d = cpt::dispose::dispose(&root, id, &today, &by)?;
+            print_json("cpt.disposed/1", &serde_json::to_value(&d).map_err(|e| e.to_string())?);
+            Ok(if d.kept.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        ["agreement", "list"] => {
+            let root = root_of(None, &cwd)?;
+            let today = cpt::clock::today(&root)?;
+            let dirs = cpt::run::compartments(&root)?;
+            let items: Vec<serde_json::Value> = cpt::agreement::load(&root)?
+                .iter()
+                .map(|x| {
+                    let folder = dirs.iter().find(|(c, _)| c == &x.owner).map(|(_, d)| d.join(&x.path));
+                    json!({ "id": x.id, "owner": x.owner, "reader": x.reader, "path": x.path, "until": x.until,
+                            "in_force": x.in_force(&today), "folder": folder, "folder_exists": folder.as_ref().is_some_and(|f| f.is_dir()) })
+                })
+                .collect();
+            print_json("cpt.agreements/1", &json!(items));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt hold ...`.
+pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["hold"] | ["hold", "list"] => {
+            let state = state_dir().ok_or("HOME is not set")?;
+            print_json("cpt.holds/1", &json!(cpt::autonomy::holds(&state)?));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["hold", scope, rest @ ..] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt hold is the operator's: a session tells the person what should stop".into());
+            }
+            let (stop, rest) = match rest {
+                ["--stop", r @ ..] => (true, r),
+                r => (false, r),
+            };
+            let reason = match rest {
+                ["--reason", r @ ..] if !r.is_empty() => r.join(" "),
+                _ => return Err(usage_of(&["hold"])),
+            };
+            let root = root_of(None, &cwd)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let set = cpt::autonomy::hold(&root, &state, scope, &reason, &caller())?;
+            // --stop: the sessions running in its scope stop too.
+            let mut stopped = Vec::new();
+            if stop {
+                let compartment = scope.strip_prefix("compartment:");
+                if *scope != "all" && compartment.is_none() {
+                    return Err("--stop is for all or compartment:<c>: other scopes name no sessions".into());
+                }
+                for r in cpt::life::runs(&root)?.into_iter().filter(|r| r.status == cpt::life::RunStatus::Running) {
+                    if compartment.is_none_or(|c| r.compartment.as_str() == c) {
+                        cpt::life::stop(&root, &r.run, &format!("hold {scope}: {reason}"), &caller())?;
+                        stopped.push(r.run);
+                    }
+                }
+            }
+            print_json("cpt.hold/1", &json!({ "scope": scope, "held": true, "new": set, "stopped": stopped }));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}

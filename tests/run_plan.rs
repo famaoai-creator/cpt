@@ -251,8 +251,8 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     assert!(run::plan(&i).unwrap_err().contains("lists MCP servers"));
     fs::write(agents.join("company-b/.claude.json"), r#"{"mcpServers":{},"projects":{}}"#).unwrap();
     let p = run::plan(&i).unwrap();
-    // One line on claude.ai, naming what is kept.
-    let lines: Vec<&String> = p.notes.iter().filter(|n| n.starts_with("claude.ai:")).collect();
+    // One line on claude-ai, naming what is kept.
+    let lines: Vec<&String> = p.notes.iter().filter(|n| n.starts_with("claude-ai:")).collect();
     assert!(lines.len() == 1 && lines[0].contains("only Gmail"), "{:?}", p.notes);
     // Plugins could bring servers of their own: refused too.
     fs::write(agents.join("company-b/settings.json"), r#"{"enabledPlugins":{"x@y":true}}"#).unwrap();

@@ -84,6 +84,19 @@ fn a_backend_definition_says_only_what_its_device_takes() {
     assert!(bad(&one("command = [\"grim\", \"{out}\"]").replace("linux", "beos")).contains("os"));
 }
 
+#[test]
+fn an_app_window_backend_is_the_operators_and_takes_the_app_and_a_title_part() {
+    // No built-in: a system takes a background window only through the operator's program.
+    assert!(pick(&Config::default(), Os::Darwin, "app-window", &["screencapture", "osascript"], &[]).unwrap_err().contains("no app-window backend"));
+    let c = Config::parse("[backend.sck]\ndevice = \"app-window\"\nos = [\"darwin\"]\ncommand = [\"/opt/w\", \"{app}\", \"{title}\", \"{out}\"]\n").unwrap();
+    let b = c.choose(Os::Darwin, "app-window", &|_| true, &|_| false).unwrap();
+    let argv = b.plan(&Req::ShotOf { app: "com.microsoft.teams2", title: "" }, Path::new("/tmp/o.png")).unwrap();
+    assert_eq!(argv, ["/opt/w", "com.microsoft.teams2", "", "/tmp/o.png"]);
+    // It names the app; it is given no place or id of a front window, and needs no probe.
+    let bad = Config::parse("[backend.sck]\ndevice = \"app-window\"\nos = [\"darwin\"]\ncommand = [\"/opt/w\", \"{window_id}\", \"{out}\"]\n").unwrap_err();
+    assert!(bad.contains("placeholders are {out}, {app}, {title}"), "{bad}");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {

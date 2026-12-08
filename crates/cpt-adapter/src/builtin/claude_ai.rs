@@ -1,7 +1,7 @@
-//! A compartment's claude.ai connectors used from a session of another LLM (Codex, Devin, ...):
-//! cpt runs the compartment's own Claude sign-in headless, lets it call exactly one connector
-//! tool, and hands back the tool's raw result, never a model's summary of it. Kyberion's
-//! hosted tools, kept to one compartment's sign-in.
+//! claude.ai's connectors of a compartment's Claude sign-in, read from a session of another
+//! LLM (Codex, Devin, ...): cpt runs the compartment's own Claude headless, lets it call
+//! exactly one connector tool, and hands back the tool's raw result, never a model's summary
+//! of it.
 //!
 //! * The run loads no settings of the person's or the compartment's (`--setting-sources
 //!   project` in an empty folder), refuses every tool not named (`--permission-mode
@@ -12,24 +12,38 @@
 //!   model is asked only to reply, and may call no tool.
 //! * Claude Code connects claude.ai connectors in the background; the run waits for them
 //!   (`MCP_CONNECTION_NONBLOCKING=false`), or its first turn would not see them.
-//!
-//! * Only tools that read: a call through cpt has no person to approve it (in a Claude
-//!   session the person approves each connector call), so a tool whose name has a verb
-//!   that changes something, or no verb cpt knows, is refused ([`reads`]).
+//! * The connectors themselves are listed with `claude mcp list` (no model).
+//! * Only tools that read: a tool whose name has a verb that changes something, or no verb
+//!   this knows, is marked as not read-only ([`reads`]), and cpt does not call it.
 //!
 //! The arguments and the result pass through Claude, so the label must allow `claude` as
-//! well as the connector (`claude-ai:<name>`); [`crate::mcp`] checks both and records each
-//! call in the audit log.
+//! well as the connector (`claude-ai:<name>`); cpt checks both and records each call.
 
+use crate::hosted::{key, text_of, Answer, Called, Connector, Hosted, Op, RunOut, Step, Tool};
+use crate::{Adapter, CLAUDE_AI};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The model of the headless run: it only copies arguments.
 pub const MODEL: &str = "haiku";
 
-/// How long one run may take.
-pub const LIMIT: Duration = Duration::from_secs(170);
+/// What cpt needs to reach them.
+pub fn hosted() -> Hosted {
+    Hosted {
+        kind: CLAUDE_AI.into(),
+        noun: "claude.ai connector".into(),
+        provider: "Anthropic".into(),
+        home_var: "CLAUDE_CONFIG_DIR".into(),
+        env: vec![("MCP_CONNECTION_NONBLOCKING".into(), "false".into())],
+        signed_in: String::new(),
+        guard: crate::strings(&[".claude.json", "settings.json"]),
+        // Its project folder (the transcript and saved answers), named after the run's folder.
+        leftovers: crate::strings(&["projects"]),
+        session: None,
+        limit_secs: 170,
+        model_per_call: true,
+        read_only_by: "its name shows it only reads (get, list, search, read, ...; nothing that creates, sends, updates or deletes)".into(),
+    }
+}
 
 /// Built-ins that write, execute, schedule, message or reach the network: refused on top
 /// of `dontAsk`.
@@ -100,16 +114,35 @@ pub fn server_name(display: &str) -> String {
 
 /// The connection name a label allows for it: `claude-ai:<Name>`.
 pub fn allow_name(server: &str) -> String {
-    format!("claude-ai:{}", server.strip_prefix("claude_ai_").unwrap_or(server))
+    format!("{CLAUDE_AI}:{}", server.strip_prefix("claude_ai_").unwrap_or(server))
+}
+
+/// The claude.ai connectors in `claude mcp list`'s answer (`claude.ai <Name>: <url> - <status>`).
+pub fn connectors(answer: &str) -> Vec<Connector> {
+    answer
+        .lines()
+        .filter_map(|l| {
+            let rest = l.trim().strip_prefix("claude.ai ")?;
+            let (name, after) = rest.split_once(": ")?;
+            let status = after.rsplit_once(" - ").map_or("", |(_, s)| s);
+            Some(Connector {
+                id: name.to_owned(),
+                name: name.to_owned(),
+                allow: allow_name(&server_name(name)),
+                connected: status.contains("Connected") || status.contains('✔') || status.contains('✓'),
+                vendor_own: false,
+            })
+        })
+        .collect()
 }
 
 /// The connector of `list` that `wanted` names (its display name, its server or allow
 /// name, compared by letters and digits without case).
-pub fn find<'a>(list: &'a [crate::mcp_find::ClaudeAiConnector], wanted: &str) -> Option<&'a crate::mcp_find::ClaudeAiConnector> {
+pub fn find<'a>(list: &'a [Connector], wanted: &str) -> Option<&'a Connector> {
     let w = wanted.trim();
     let w = w.strip_prefix("claude-ai:").or_else(|| w.strip_prefix("claude_ai_")).unwrap_or(w);
-    let key = crate::label::connector_key(w);
-    list.iter().find(|c| !key.is_empty() && crate::label::connector_key(&c.name) == key)
+    let k = key(w);
+    list.iter().find(|c| !k.is_empty() && key(&c.name) == k)
 }
 
 /// `mcp__<server>__<tool>`, from the tool's short or full name; it must be the server's.
@@ -145,7 +178,7 @@ pub fn call_argv(tool: &str, args: &Value) -> Vec<String> {
     // ToolSearch loads a deferred tool; parse_call ignores its calls.
     a.extend(hardening(&[tool, "ToolSearch"], 4));
     // The session is kept until the run ends, so an answer saved to a file is still there to
-    // read back; `run` then removes what the run left.
+    // read back; cpt then removes what the run left (`leftovers`).
     a.retain(|x| x != "--no-session-persistence");
     a
 }
@@ -188,7 +221,8 @@ pub fn cost(stdout: &str) -> Option<f64> {
     records(stdout).iter().find(|r| r["type"] == "result").and_then(|r| r["total_cost_usd"].as_f64())
 }
 
-/// The raw content of the one call of `tool` with `args`; an error if the run did anything else.
+/// The raw content of the one call of `tool` with `args`; an error if the run did anything
+/// else, or the connector failed.
 pub fn parse_call(stdout: &str, tool: &str, args: &Value) -> Result<Value, String> {
     let list = records(stdout);
     let calls: Vec<_> = uses(&list).into_iter().filter(|(_, n, _)| n != "ToolSearch").collect();
@@ -209,14 +243,6 @@ pub fn parse_call(stdout: &str, tool: &str, args: &Value) -> Result<Value, Strin
         Value::Array(a) => Value::Array(a.clone()),
         other => json!([{ "type": "text", "text": text_of(other) }]),
     })
-}
-
-pub fn text_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Array(a) => a.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        other => other.to_string(),
-    }
 }
 
 /// The tools of `server` named at the run's start, and the connector's status there
@@ -249,96 +275,108 @@ pub fn parse_tools(stdout: &str, server: &str) -> Result<(Vec<String>, Option<St
     Ok((names, status))
 }
 
-/// Before running the compartment's Claude: it has signed in, it defines no MCP servers of its
-/// own (they would start outside any sandbox: this run cannot use --strict-mcp-config,
-/// which drops the claude.ai connectors too), and a fresh empty folder to run in.
-fn start_checks(agent_home: &Path) -> Result<PathBuf, String> {
-    if !agent_home.is_dir() {
-        return Err("the compartment has not signed in to Claude here: a person adds 'claude' to its label's allow if needed, runs cpt run --llm claude in it, then /login".into());
+/// A run's stdout, or why it gave none.
+fn stdout_of(v: &Value, what: &str) -> Result<String, String> {
+    let r = RunOut::of(v);
+    if r.stdout.trim().is_empty() && !r.ok() {
+        return Err(format!("{what} stopped ({}): {}", r.code.map_or("killed".to_owned(), |c| format!("exit {c}")), r.why(500)));
     }
-    crate::run::own_mcp_servers(agent_home)?;
-    crate::platform::fresh_private_dir("cpt-claude-ai").map_err(|e| format!("cannot make a temp folder: {e}"))
+    Ok(r.stdout.to_owned())
 }
 
-/// The claude.ai connectors of the compartment's sign-in (`claude mcp list`; no model).
-pub fn connectors(claude: &Path, agent_home: &Path) -> Result<Vec<crate::mcp_find::ClaudeAiConnector>, String> {
-    let empty = start_checks(agent_home)?;
-    let mut c = std::process::Command::new(claude);
-    c.args(["mcp", "list"]).current_dir(&empty);
-    for (k, _) in std::env::vars() {
-        if crate::run::INHERITED_PREFIXES.iter().any(|p| k.starts_with(p)) {
-            c.env_remove(&k);
+/// The connector `wanted` names, from the first step's `claude mcp list`.
+fn the_connector(listed: &Value, wanted: &str) -> Result<Connector, String> {
+    let list = connectors(&stdout_of(listed, "claude mcp list")?);
+    find(&list, wanted).cloned().ok_or_else(|| {
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        format!("'{wanted}' is not a claude.ai connector of this compartment's Claude sign-in (it has: {})", names.join(", "))
+    })
+}
+
+fn list_step() -> Step {
+    Step::Run { argv: crate::strings(&["mcp", "list"]) }
+}
+
+/// The next step of `op` (see [`crate::hosted`]).
+pub fn step(adapter: &dyn Adapter, op: &Op, so_far: &[Value]) -> Result<Step, String> {
+    let done = |answer| Ok(Step::Done { answer });
+    match (op, so_far) {
+        (Op::List, []) | (Op::Tools { .. }, []) | (Op::Find { .. }, []) => Ok(list_step()),
+        (Op::List, [listed]) => {
+            let out = stdout_of(listed, "claude mcp list")?;
+            done(Answer::Connectors { connectors: connectors(&out) })
         }
-    }
-    c.env("CLAUDE_CONFIG_DIR", agent_home);
-    let o = crate::runtime::output_within(c, Duration::from_secs(120));
-    let _ = std::fs::remove_dir_all(&empty);
-    let o = o?;
-    let list = crate::mcp_find::claude_ai_connectors(&String::from_utf8_lossy(&o.stdout));
-    if list.is_empty() && !o.status.success() {
-        return Err(format!("claude mcp list failed ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect::<String>()));
-    }
-    Ok(list)
-}
-
-/// Run the compartment's Claude (`agent_home`, its `CLAUDE_CONFIG_DIR`) with `argv` in an
-/// empty folder, without the environment's LLM settings. Its stdout.
-/// The run's output with each tool answer the agent spilled to a file (as its adapter
-/// tells) put back in place of the agent's note.
-fn unspill(stdout: &str, agent_home: &Path) -> String {
-    let Some(adapter) = crate::adapter::for_agent(crate::connect::Agent::Claude) else { return stdout.to_owned() };
-    stdout
-        .lines()
-        .map(|line| {
-            let Ok(mut r) = serde_json::from_str::<Value>(line) else { return line.to_owned() };
-            let mut changed = false;
-            if let Some(blocks) = r["message"]["content"].as_array_mut() {
-                for b in blocks.iter_mut().filter(|b| b["type"] == "tool_result") {
-                    if let Ok(Some(body)) = crate::adapter::read_spilled(adapter, &text_of(&b["content"]), agent_home) {
-                        b["content"] = json!([{ "type": "text", "text": body }]);
-                        changed = true;
-                    }
+        (Op::Tools { connector }, [listed]) => {
+            the_connector(listed, connector)?;
+            Ok(Step::Run { argv: tools_argv() })
+        }
+        (Op::Tools { connector }, [listed, run]) => {
+            let c = the_connector(listed, connector)?;
+            let server = server_name(&c.name);
+            let (names, status) = parse_tools(&stdout_of(run, "claude")?, &server)?;
+            let prefix = format!("mcp__{server}__");
+            let tools = names
+                .into_iter()
+                .map(|n| Tool { shown: n[prefix.len()..].to_owned(), read_only: reads(&n), name: n, description: String::new() })
+                .collect();
+            done(Answer::Tools { connector: c, tools, status })
+        }
+        (Op::Find { connector, tool }, [listed]) => {
+            let c = the_connector(listed, connector)?;
+            let full = tool_of(&server_name(&c.name), tool)?;
+            let shown = full.rsplit("__").next().unwrap_or(&full).to_owned();
+            done(Answer::Found { connector: c, tool: Tool { read_only: reads(&full), shown, name: full, description: String::new() } })
+        }
+        (Op::Call { tool, args, .. }, []) => Ok(Step::Run { argv: call_argv(tool, args) }),
+        (Op::Call { tool, args, .. }, [run, rest @ ..]) => {
+            let out = stdout_of(run, "claude")?;
+            let cost_usd = cost(&out);
+            let content = parse_call(&out, tool, args)?;
+            // An answer too large for the agent to pass on is read back from where it saved it.
+            match rest {
+                [] => match adapter.spilled_result(&text_of(&content)) {
+                    Some(_) => Ok(Step::ReadSpilled { text: text_of(&content) }),
+                    None => done(Answer::Called { called: Called { content, structured: Value::Null, is_error: false, cost_usd } }),
+                },
+                [body] => {
+                    let content = match body.as_str() {
+                        Some(b) => json!([{ "type": "text", "text": b }]),
+                        None => content,
+                    };
+                    done(Answer::Called { called: Called { content, structured: Value::Null, is_error: false, cost_usd } })
                 }
+                _ => Err("the call took more steps than it has".into()),
             }
-            if changed { r.to_string() } else { line.to_owned() }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// What a run in `cwd` left in the sign-in's folder: its project folder (its transcript and
-/// saved answers), named after the run's own temporary folder.
-fn forget_run(agent_home: &Path, cwd: &Path) {
-    let Some(mark) = cwd.file_name().and_then(|n| n.to_str()) else { return };
-    let Ok(dirs) = std::fs::read_dir(agent_home.join("projects")) else { return };
-    for d in dirs.flatten() {
-        if d.file_name().to_str().is_some_and(|n| n.ends_with(mark)) {
-            let _ = std::fs::remove_dir_all(d.path());
         }
+        _ => Err("the exchange took more steps than it has".into()),
     }
 }
 
-pub fn run(claude: &Path, agent_home: &Path, argv: &[String]) -> Result<String, String> {
-    let empty = start_checks(agent_home)?;
-    let mut c = std::process::Command::new(claude);
-    c.args(argv).current_dir(&empty).stdin(std::process::Stdio::null());
-    for (k, _) in std::env::vars() {
-        if crate::run::INHERITED_PREFIXES.iter().any(|p| k.starts_with(p)) {
-            c.env_remove(&k);
+/// Refuse while the compartment's Claude folder defines MCP servers or turns on plugins:
+/// they would start outside any sandbox (a run that keeps the claude.ai connectors cannot use
+/// `--strict-mcp-config`, which drops them too).
+pub fn guard(name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+    match name {
+        ".claude.json" => {
+            let v: Value = match serde_json::from_str(text) {
+                Ok(v) => v,
+                Err(e) => return Some(format!("{path}: {e}")),
+            };
+            let has = |m: &Value| m["mcpServers"].as_object().is_some_and(|o| !o.is_empty());
+            let in_projects = v["projects"].as_object().is_some_and(|p| p.values().any(has));
+            (has(&v) || in_projects).then(|| {
+                format!(
+                    "{path} lists MCP servers (claude mcp add) that Claude Code would start outside cpt's rules: a person removes them \
+                     (CLAUDE_CONFIG_DIR={home} claude mcp remove <name>) or turns them into cpt connectors (cpt connectors prints entries)"
+                )
+            })
         }
+        "settings.json" => {
+            let v: Value = serde_json::from_str(text).unwrap_or_default();
+            v["enabledPlugins"].as_object().is_some_and(|p| p.values().any(|x| x != false)).then(|| {
+                format!("{path} turns on Claude Code plugins, which can bring MCP servers Claude Code would start outside cpt's rules: a person turns them off there")
+            })
+        }
+        _ => None,
     }
-    c.env("CLAUDE_CONFIG_DIR", agent_home).env("MCP_CONNECTION_NONBLOCKING", "false");
-    let o = crate::runtime::output_within(c, LIMIT);
-    let o = o.map(|o| (String::from_utf8_lossy(&o.stdout).into_owned(), o));
-    // Answers the agent saved to files (too large to pass on) are read back into the run's
-    // output, then everything the run left in the sign-in's folder goes: the compartment's data
-    // does not stay behind there.
-    let o = o.map(|(out, o)| (unspill(&out, agent_home), o));
-    forget_run(agent_home, &empty);
-    let _ = std::fs::remove_dir_all(&empty);
-    let (out, o) = o?;
-    if out.trim().is_empty() && !o.status.success() {
-        return Err(format!("claude stopped ({}): {}", o.status, String::from_utf8_lossy(&o.stderr).trim().chars().take(500).collect::<String>()));
-    }
-    Ok(out)
 }

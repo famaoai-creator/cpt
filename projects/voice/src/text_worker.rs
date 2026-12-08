@@ -2,7 +2,7 @@ use super::Result;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 pub(super) struct PersistentTextWorker {
     process: Child,
@@ -11,8 +11,8 @@ pub(super) struct PersistentTextWorker {
 }
 
 impl PersistentTextWorker {
-    pub(super) async fn start(command: &str, args: &[&str]) -> Result<Self> {
-        let mut process = Command::new(command)
+    pub(super) async fn start(command: &str, args: &[&str], env: &[String]) -> Result<Self> {
+        let mut process = super::worker(command, env)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,7 +106,7 @@ mod tests {
                     printf '{"turn":%s}\n' "$i"
                 done
             "#;
-            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script])
+            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[])
                 .await
                 .unwrap();
             for turn in [1, 2] {
@@ -119,7 +119,7 @@ mod tests {
             worker.finish().await.unwrap();
 
             let script = format!("{script}\nprintf 'unexpected\\n'");
-            let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script])
+            let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[])
                 .await
                 .unwrap();
             assert!(worker.finish().await.is_err());

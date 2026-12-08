@@ -14,6 +14,8 @@
 //! [[rule]]
 //! decision = "accept"        # accept | rework | dispatch | share | release | dispose | prune
 //!                            # | tools | schedule | new | close | secret-remove | capture
+//!                            # | send | act | answer | agenda | knowledge | label | define
+//!                            # | record
 //! compartment = "company-b"  # or "*"
 //! recipe = "digest"          # accept/rework: only works of this recipe
 //! mode = "live"              # shadow (the default) | live
@@ -22,6 +24,11 @@
 //! hours = "09:00-19:00"      # only then
 //! daily = 20                 # at most this many a day
 //! sample = 0.05              # this share of live decisions goes to the person afterwards
+//!
+//! # record: start recording a meeting the calendar scheduled (see `cpt meeting-audio`)
+//! # compartment (one), source = "<compartment>/<calendar source>" and daily are required;
+//! # lead_minutes (<= 10, default 0), grace_minutes (<= 15, default 5), overrun_minutes
+//! # (<= 30, default 0) bound when it may start and when it stops.
 //!
 //! [breaker]
 //! failures = 3               # handoffs of one recipe failing in a row: hold the recipe
@@ -52,14 +59,20 @@ pub const CEDAR_FILE: &str = "autonomy.cedar";
 pub const CONTROLS_DIR: &str = "controls";
 
 /// The decisions a rule may delegate.
-pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer", "agenda", "knowledge", "label"];
+pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer", "agenda", "knowledge", "label", "define", "record"];
+/// record: the most a rule may start before a meeting's scheduled start, after it, and
+/// record past its scheduled end (minutes); the most meetings a day it may start.
+pub const RECORD_LEAD_MAX: u32 = 10;
+pub const RECORD_GRACE_MAX: u32 = 15;
+pub const RECORD_OVERRUN_MAX: u32 = 30;
+pub const RECORD_DAILY_MAX: u32 = 20;
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the compartment's files.
 pub const KEYED: &[&str] = &["share", "release", "send", "act", "answer", "knowledge"];
 /// What a policy never delegates: the person answers for these.
-pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin"];
+pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin", "ext"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -117,6 +130,23 @@ pub struct Rule {
     /// goes live (see `crate::judgment`); until then it runs in the shadow, its keys asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_record: Option<KeyRecord>,
+    /// record: how long before the scheduled start it may start (minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_minutes: Option<u32>,
+    /// record: how long after the scheduled start it may still start (minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_minutes: Option<u32>,
+    /// record: how long past the scheduled end the recording may run (minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun_minutes: Option<u32>,
+}
+
+impl Rule {
+    /// record: (lead, grace, overrun) in seconds, with their defaults.
+    pub fn record_window(&self) -> (i64, i64, i64) {
+        let m = |x: Option<u32>, d: u32| i64::from(x.unwrap_or(d)) * 60;
+        (m(self.lead_minutes, 0), m(self.grace_minutes, 5), m(self.overrun_minutes, 0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -502,7 +532,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         let d = r.decision.as_str();
         let misplaced = [
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
-            ("source", r.source.is_some(), &["dispatch", "capture"][..]),
+            ("source", r.source.is_some(), &["dispatch", "capture", "record"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
             ("to", !r.to.is_empty(), &["share", "send", "act"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
@@ -511,6 +541,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
             ("irreversible", r.irreversible, &["act"][..]),
             ("key_record", r.key_record.is_some(), KEYED),
+            ("lead_minutes", r.lead_minutes.is_some(), &["record"][..]),
+            ("grace_minutes", r.grace_minutes.is_some(), &["record"][..]),
+            ("overrun_minutes", r.overrun_minutes.is_some(), &["record"][..]),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
@@ -523,6 +556,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         if d == "prune" && (r.keep_days.is_none() || r.compartment != "*") {
             return Err(format!("{}: a prune rule names keep_days, and is for the whole tree (compartment = \"*\")", path.display()));
+        }
+        if d == "record" {
+            check_record(&r).map_err(|e| format!("{}: a record rule {e}", path.display()))?;
         }
         if let Some((name, _)) = packs.iter().find(|(_, p)| p.forbid.contains(&r.decision)) {
             dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
@@ -571,6 +607,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 delete_data: false,
                 tools: Vec::new(),
                 key_record: None,
+                lead_minutes: None,
+                grace_minutes: None,
+                overrun_minutes: None,
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
                 irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
                     None | Some("false") => false,
@@ -590,6 +629,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             if spec.actions.iter().any(|a| a == "release") && rule.keys.is_empty() {
                 return Err(format!("{origin}: rule {}: a release rule names @keys (roles whose agents read the file first)", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "record") {
+                return Err(format!("{origin}: rule {}: a record rule is written in {POLICY_FILE} (cpt checks its calendar source, start window and daily cap); Cedar may forbid record", spec.name));
             }
             if spec.actions.iter().any(|a| a == "prune") && rule.keep_days.is_none() {
                 return Err(format!("{origin}: rule {}: a prune rule names @keep_days", spec.name));
@@ -635,6 +677,27 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
     };
     Ok(Policy { owner: f.owner, tz, tz_minutes, packs, rules, dropped, breaker, sha256, cedar, cedar_policies, via: f.via, remind })
+}
+
+/// What a record rule must say: one compartment, a calendar source of it, a daily cap, and
+/// a start window and overrun within cpt's caps.
+fn check_record(r: &Rule) -> Result<(), String> {
+    if r.compartment == "*" {
+        return Err("names one compartment (compartment = \"<c>\"), not every one".into());
+    }
+    match r.source.as_deref().and_then(|s| s.split_once('/')) {
+        Some((c, name)) if c == r.compartment && !name.is_empty() && !name.contains('/') => {}
+        _ => return Err(format!("names the calendar it starts from: source = \"{}/<calendar source>\"", r.compartment)),
+    }
+    if !r.daily.is_some_and(|d| (1..=RECORD_DAILY_MAX).contains(&d)) {
+        return Err(format!("names daily, 1 to {RECORD_DAILY_MAX} meetings a day"));
+    }
+    for (k, v, max) in [("lead_minutes", r.lead_minutes, RECORD_LEAD_MAX), ("grace_minutes", r.grace_minutes, RECORD_GRACE_MAX), ("overrun_minutes", r.overrun_minutes, RECORD_OVERRUN_MAX)] {
+        if v.is_some_and(|v| v > max) {
+            return Err(format!("{k} is at most {max}"));
+        }
+    }
+    Ok(())
 }
 
 /// A rule with the TOML packs folded in.
@@ -874,6 +937,8 @@ pub struct Ask<'a> {
     pub matter: Option<(&'a str, &'a str, Vec<String>)>,
     /// act, send: what cpt's filters found that still counts (`injection`, `secret`, ...).
     pub flags: Vec<String>,
+    /// record: when the thing is scheduled (unix seconds, start and end), as its calendar says.
+    pub scheduled: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -941,6 +1006,7 @@ fn matches(r: &Rule, a: &Ask) -> bool {
         && r.keep_days.is_none_or(|k| a.age_days.is_some_and(|d| d >= k))
         && (r.tools.is_empty() || a.tool.is_some_and(|t| r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))))
         && (a.effect != Some("irreversible") || r.irreversible)
+        && (a.decision != "record" || a.scheduled.is_some())
 }
 
 /// The scopes a decision falls under, for holds.
@@ -1020,6 +1086,19 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
     }
     if let Some(w) = e.windows.iter().find(|w| !in_window(w, minute)) {
         return Ok(Considered::Person(format!("outside the hours {w}")));
+    }
+    // record: only a scheduled meeting, only around its start, never once it is over.
+    if a.decision == "record" {
+        let Some((start, end)) = a.scheduled else {
+            return Ok(Considered::Person("a record rule starts only what the calendar scheduled".into()));
+        };
+        let (lead, grace, overrun) = e.rule.record_window();
+        if now < start - lead || now > start + grace {
+            return Ok(Considered::Person(format!("outside the start window ({} min before to {} min after the scheduled start)", lead / 60, grace / 60)));
+        }
+        if now >= end + overrun {
+            return Ok(Considered::Person("the meeting is over (its scheduled end and the rule's overrun passed)".into()));
+        }
     }
     let live_today = live_today_of(&e.id);
     if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
@@ -1107,6 +1186,14 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         if let Some(h) = held(state, &r.scopes)? {
             return Ok(Outcome::Person { why: format!("held ({}): {}", h.scope, h.reason) });
         }
+        // One meeting is one recording: a second process starting the same meeting takes
+        // the decision that stands, and the meeting counts once toward `daily`.
+        if a.decision == "record" {
+            if let Some(d) = l.iter().rev().find(|d| d.rule == r.rule && d.decision == a.decision && d.subject == a.subject && d.mode == Mode::Live) {
+                let by = format!("policy:{} (owner {})", r.rule, p.owner.clone().unwrap_or_default());
+                return Ok(Outcome::Live { rule: r.rule.clone(), by, sampled: d.sampled });
+            }
+        }
         let live_today = l.iter().filter(|d| d.rule == r.rule && d.mode == Mode::Live && d.day == today).count() as u32;
         if let Some(cap) = r.daily.filter(|c| live_today >= *c) {
             return Ok(Outcome::Person { why: format!("{cap} decided today already (daily)") });
@@ -1150,6 +1237,51 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled },
         Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() },
     })
+}
+
+/// The live decision a rule took on `subject` (what it started: a recording), if one did.
+pub fn live_on(state: &Path, decision: &str, subject: &str) -> Result<Option<Decided>, String> {
+    Ok(ledger(state)?.into_iter().rev().find(|d| d.decision == decision && d.subject == subject && d.mode == Mode::Live))
+}
+
+/// Whether what rule `rule` started on `a` may go on: the rule is still in the policy, live,
+/// nothing holds it, and no Cedar pack forbids it or keeps it in the shadow. `Some(why)`
+/// when it may not.
+pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<String>, String> {
+    let Some(e) = p.rules.iter().find(|e| e.id == rule && e.covers(a.decision)) else {
+        return Ok(Some(format!("rule {rule} is no longer in the policy")));
+    };
+    if e.rule.mode != Mode::Live || e.shadowed_by.is_some() {
+        return Ok(Some(format!("rule {rule} is no longer live")));
+    }
+    let mut scopes = scopes_of(a);
+    scopes.push(format!("rule:{rule}"));
+    if let Some(h) = held(state, &scopes)? {
+        return Ok(Some(format!("held ({}): {}", h.scope, h.reason)));
+    }
+    // A Cedar pack the person added since the start stops it, as it would have refused it:
+    // a forbid, or a pack that keeps the rule in the shadow (it is no longer live).
+    if !p.cedar.is_empty() {
+        let now = crate::clock::now_unix();
+        let local = now + p.tz_minutes * 60;
+        let minute = (local.rem_euclid(86_400) / 60) as u32;
+        let today = crate::clock::date(local);
+        let l = ledger(state)?;
+        // As when it was decided: this decision is not yet among the day's.
+        let live_today = (l.iter().filter(|d| d.rule == e.id && d.mode == Mode::Live && d.day == today).count() as u32).saturating_sub(1);
+        let ctx = decision_context(a, e, minute, local, live_today, agreed_in_a_row(&l, &e.id), crate::judgment::weakest(state, &e.rule.keys, a.compartment, a.decision));
+        let actor = a.actor.unwrap_or("cpt");
+        let resource = if a.compartment.is_empty() { "*" } else { a.compartment };
+        for (name, f) in &p.cedar {
+            match f.check(("Cpt::Actor", actor), a.decision, ("Cpt::Compartment", resource), ctx.clone()) {
+                Err(err) => return Ok(Some(format!("pack '{name}': {err}"))),
+                Ok(Some(x)) if x.shadow_only => return Ok(Some(format!("pack '{name}' keeps rule {rule} in the shadow ({}): {}", x.by.join(", "), x.reason))),
+                Ok(Some(x)) => return Ok(Some(format!("pack '{name}' forbids it ({}): {}", x.by.join(", "), x.reason))),
+                Ok(None) => {}
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The first word of an agent's answer, past markdown (`**OK.**`): ok, concerns, or none.
@@ -1228,15 +1360,26 @@ pub fn check(root: &Path, state: &Path, p: &Policy, n: u64, agree: bool, note: &
 /// After a handoff of a recipe's work: count failures in a row, and hold the recipe when
 /// they reach the breaker's limit. Returns the hold's scope when one was set.
 pub fn handoff_outcome(root: &Path, state: &Path, p: &Policy, compartment: &str, recipe: &str, delivered: bool) -> Result<Option<String>, String> {
+    failures_in_a_row(root, state, p, &format!("{compartment}/{recipe}"), "recipe", delivered, "handoffs failed")
+}
+
+/// After what a live rule started (a recording) ended: count failures in a row, and hold
+/// the rule when they reach the breaker's limit. Returns the hold's scope when one was set.
+pub fn rule_outcome(root: &Path, state: &Path, p: &Policy, rule: &str, ok: bool) -> Result<Option<String>, String> {
+    failures_in_a_row(root, state, p, rule, "rule", ok, "runs it started failed")
+}
+
+fn failures_in_a_row(root: &Path, state: &Path, p: &Policy, key: &str, kind: &str, ok: bool, what: &str) -> Result<Option<String>, String> {
     let path = dir(state).join("failures.json");
-    let key = format!("{compartment}/{recipe}");
+    // Recipes keep their old key (`<c>/<recipe>`); rules are `rule:<id>`.
+    let key = if kind == "recipe" { key.to_owned() } else { format!("{kind}:{key}") };
     let n = {
         let _l = lock(state)?;
         let mut m: BTreeMap<String, u32> = match fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
             Err(_) => BTreeMap::new(),
         };
-        let n = if delivered { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
+        let n = if ok { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
         if n == 0 {
             m.remove(&key);
         } else {
@@ -1248,8 +1391,8 @@ pub fn handoff_outcome(root: &Path, state: &Path, p: &Policy, compartment: &str,
     if n == 0 || n < p.breaker.failures() {
         return Ok(None);
     }
-    let scope = format!("recipe:{key}");
-    let set = hold(root, state, &scope, &format!("breaker: {n} handoffs failed in a row"), "breaker")?;
+    let scope = if kind == "recipe" { format!("recipe:{key}") } else { key };
+    let set = hold(root, state, &scope, &format!("breaker: {n} {what} in a row"), "breaker")?;
     Ok(set.then_some(scope))
 }
 
@@ -1445,13 +1588,117 @@ mod tests {
             POLICY_FILE,
             "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nrecipe = \"r\"\nhours = \"22:00-06:00\"\ndaily = 3\n\
              [[rule]]\ndecision = \"share\"\nto = [\"company-c\"]\nkeys = [\"k\"]\n[[rule]]\ndecision = \"release\"\nfrom = [\"company-a\"]\nkeys = [\"k\"]\n\
-             [[rule]]\ndecision = \"prune\"\nkeep_days = 30\n[[rule]]\ndecision = \"close\"\ncompartment = \"company-x\"\n[[rule]]\ndecision = \"tools\"\ntools = [\"ffmpeg\"]\n",
+             [[rule]]\ndecision = \"prune\"\nkeep_days = 30\n[[rule]]\ndecision = \"close\"\ncompartment = \"company-x\"\n[[rule]]\ndecision = \"tools\"\ntools = [\"ffmpeg\"]\n\
+             [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\n",
         );
         let p = load(&d).unwrap();
         for e in &p.rules {
             let text = as_cedar(e);
             crate::cedar::Bound::new(&text, &e.id).unwrap_or_else(|err| panic!("{text}\n{err}"));
         }
+    }
+
+    const RECORD: &str = "owner = \"P\"\n[[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\nlead_minutes = 5\n";
+
+    #[test]
+    fn a_record_rule_names_one_compartment_its_calendar_a_daily_cap_and_bounded_windows() {
+        let d = tmp("record-load");
+        write(&d, POLICY_FILE, RECORD);
+        let p = load(&d).unwrap();
+        assert_eq!((p.rules.len(), p.rules[0].rule.mode), (1, Mode::Shadow), "a new record rule starts in the shadow");
+        assert_eq!(p.rules[0].rule.record_window(), (300, 300, 0));
+        for (bad, why) in [
+            (RECORD.replace("compartment = \"company-b\"", "compartment = \"*\""), "one compartment"),
+            (RECORD.replace("source = \"company-b/cal\"\n", ""), "calendar"),
+            (RECORD.replace("company-b/cal", "company-c/cal"), "calendar"),
+            (RECORD.replace("daily = 1\n", ""), "daily"),
+            (RECORD.replace("daily = 1", "daily = 21"), "daily"),
+            (RECORD.replace("lead_minutes = 5", "lead_minutes = 11"), "lead_minutes is at most 10"),
+            (format!("{RECORD}grace_minutes = 16\n"), "grace_minutes is at most 15"),
+            (format!("{RECORD}overrun_minutes = 31\n"), "overrun_minutes is at most 30"),
+            (RECORD.replace("lead_minutes", "lead_minute"), "unknown field"),
+            ("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nlead_minutes = 5\n".to_owned(), "lead_minutes is for record"),
+        ] {
+            write(&d, POLICY_FILE, &bad);
+            let e = load(&d).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        // A Cedar rule may not take it (cpt checks the window and the cap); a Cedar forbid may.
+        write(&d, POLICY_FILE, "owner = \"P\"\n");
+        write(&d, CEDAR_FILE, "permit (principal, action == Cpt::Action::\"record\", resource);");
+        assert!(load(&d).unwrap_err().contains("record rule is written in"));
+        write(&d, CEDAR_FILE, "forbid (principal, action == Cpt::Action::\"record\", resource == Cpt::Compartment::\"company-b\");");
+        assert!(load(&d).is_ok());
+    }
+
+    #[test]
+    fn a_record_rule_starts_a_scheduled_meeting_only_in_its_window_and_daily_cap() {
+        let d = tmp("record-window");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, &format!("{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        let start = 1_765_000_000;
+        let rec = |subject: &'static str, compartment: &'static str, scheduled: Option<(i64, i64)>| Ask {
+            decision: "record", compartment, source: Some(if compartment == "company-b" { "company-b/cal" } else { "company-c/cal" }), subject, what: "record", scheduled, ..Default::default()
+        };
+        let m = rec("company-b:meeting:m1@1", "company-b", Some((start, start + 3600)));
+        let person = |now| matches!(consider(&state, &p, &m, now).unwrap(), Considered::Person(_));
+        assert!(person(start - 301), "before the lead");
+        assert!(!person(start - 299) && !person(start + 299));
+        assert!(person(start + 301), "past the grace");
+        assert!(matches!(consider(&state, &p, &rec("company-b:meeting:x@1", "company-b", None), start).unwrap(), Considered::Person(_)), "not scheduled");
+        assert!(matches!(consider(&state, &p, &rec("company-c:meeting:m1@1", "company-c", Some((start, start + 3600))), start).unwrap(), Considered::Person(_)), "another compartment");
+        let over = consider(&state, &p, &rec("company-b:meeting:m2@1", "company-b", Some((start - 120, start - 60))), start).unwrap();
+        assert!(matches!(&over, Considered::Person(why) if why.contains("over")), "{over:?}");
+        assert!(matches!(decide(&root, &state, &p, &m, start).unwrap(), Outcome::Live { .. }));
+        let second = decide(&root, &state, &p, &rec("company-b:meeting:m3@1", "company-b", Some((start, start + 600))), start).unwrap();
+        assert!(matches!(&second, Outcome::Person { why } if why.contains("daily")), "{second:?}");
+        // What it started goes on while the rule is live and nothing holds it.
+        assert_eq!(live_on(&state, "record", "company-b:meeting:m1@1").unwrap().unwrap().rule, p.rules[0].id);
+        assert_eq!(goes_on(&state, &p, &m, &p.rules[0].id).unwrap(), None);
+        hold(&root, &state, "decision:record", "not today", "person").unwrap();
+        assert!(goes_on(&state, &p, &m, &p.rules[0].id).unwrap().unwrap().contains("held"));
+        // Failures in a row hold the rule.
+        unhold(&root, &state, "decision:record", "person").unwrap();
+        assert_eq!(rule_outcome(&root, &state, &p, &p.rules[0].id, false).unwrap(), None);
+        assert_eq!(rule_outcome(&root, &state, &p, &p.rules[0].id, false).unwrap(), None);
+        let scope = rule_outcome(&root, &state, &p, &p.rules[0].id, false).unwrap().unwrap();
+        assert_eq!(scope, format!("rule:{}", p.rules[0].id));
+    }
+
+    #[test]
+    fn a_second_start_of_one_meeting_takes_the_decision_that_stands() {
+        let d = tmp("record-once");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, &format!("{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        let start = 1_765_000_000;
+        let m = Ask { decision: "record", compartment: "company-b", source: Some("company-b/cal"), subject: "company-b:meeting:m1@1", what: "record", scheduled: Some((start, start + 3600)), ..Default::default() };
+        // Two processes considered it before either recorded: both record, one decision stands.
+        let Considered::Rule(r) = consider(&state, &p, &m, start).unwrap() else { panic!("a rule decides it") };
+        assert!(matches!(record(&root, &state, &p, &m, &r, start).unwrap(), Outcome::Live { .. }));
+        assert!(matches!(record(&root, &state, &p, &m, &r, start + 1).unwrap(), Outcome::Live { .. }));
+        assert_eq!(ledger(&state).unwrap().iter().filter(|d| d.decision == "record").count(), 1);
+    }
+
+    #[test]
+    fn a_cedar_forbid_added_after_the_start_stops_what_the_rule_started() {
+        let d = tmp("record-forbid");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, &format!("{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        let start = 1_765_000_000;
+        let m = Ask { decision: "record", compartment: "company-b", source: Some("company-b/cal"), subject: "company-b:meeting:m1@1", what: "record", scheduled: Some((start, start + 3600)), actor: Some("program"), ..Default::default() };
+        assert!(matches!(decide(&root, &state, &p, &m, start).unwrap(), Outcome::Live { .. }));
+        assert_eq!(goes_on(&state, &p, &m, &p.rules[0].id).unwrap(), None);
+        write(&cfg, "controls/no-rec.cedar", "@id(\"no-recording-b\")\nforbid (principal, action == Cpt::Action::\"record\", resource == Cpt::Compartment::\"company-b\");\n");
+        write(&cfg, POLICY_FILE, &format!("packs = [\"no-rec\"]\n{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        let why = goes_on(&state, &p, &m, &p.rules[0].id).unwrap().expect("the forbid stops it");
+        assert!(why.contains("no-recording-b"), "{why}");
     }
 
     fn ask<'a>(subject: &'a str) -> Ask<'a> {

@@ -19,7 +19,9 @@
 //!   points here). `cpt share` places it, only from `out/`, and only when the result carries
 //!   no third compartment's information.
 //!
-//! Sessions write none of `inbox/`, `out/`, `share/`; people and cpt's own steps do.
+//! * `defs/`: the compartment's definitions (see [`crate::defs`]), placed by `cpt def`.
+//!
+//! Sessions write none of `inbox/`, `out/`, `share/`, `defs/`; people and cpt's own steps do.
 
 use crate::audit;
 use crate::label::{CompartmentId, Label, Status, LABEL_FILE};
@@ -34,6 +36,8 @@ pub const INBOX: &str = "inbox";
 pub const WORK: &str = "work";
 pub const OUT: &str = "out";
 pub const SHARE: &str = "share";
+/// The areas of a compartment that sessions do not write.
+pub const FIXED: [&str; 4] = [INBOX, OUT, SHARE, crate::defs::DIR];
 
 /// The fixed area of a compartment that `path` falls in and sessions do not write.
 pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'static str)> {
@@ -42,6 +46,7 @@ pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'stat
         Component::Normal(n) if n == INBOX => Some((INBOX, "originals that came in")),
         Component::Normal(n) if n == OUT => Some((OUT, "accepted results")),
         Component::Normal(n) if n == SHARE => Some((SHARE, "what is shown to other compartments")),
+        Component::Normal(n) if n == crate::defs::DIR => Some((crate::defs::DIR, "the compartment's definitions (cpt def)")),
         _ => None,
     }
 }

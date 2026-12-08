@@ -11,7 +11,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 pub(super) const MAX_TURN_SAMPLES: u32 = SAMPLE_RATE * 30;
@@ -29,6 +28,7 @@ pub(super) struct Worker<'a> {
     model: &'a str,
     history_turns: usize,
     persistent: bool,
+    env: Vec<String>,
 }
 
 impl<'a> Worker<'a> {
@@ -50,6 +50,7 @@ impl<'a> Worker<'a> {
                 .get("persistent")
                 .map_or(Some(false), Value::as_bool)
                 .ok_or("persistent must be boolean")?,
+            env: super::worker_env(config)?,
         })
     }
 
@@ -61,6 +62,7 @@ impl<'a> Worker<'a> {
                     PersistentTextWorker::start(
                         self.command,
                         &["cpt.voice-reason-stream/1", self.model, language],
+                        &self.env,
                     ),
                 )
                 .await
@@ -108,7 +110,7 @@ impl<'a> Worker<'a> {
         {
             return Err("turn text exceeded 32 KiB".into());
         }
-        let mut command = Command::new(self.command);
+        let mut command = super::worker(self.command, &self.env);
         command.args([abi, self.model, language]).args(args);
         let mut child = command
             .stdin(Stdio::piped())

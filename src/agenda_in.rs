@@ -527,6 +527,64 @@ pub fn propose(
     Ok(made)
 }
 
+/// An open entry of compartment `c`'s agenda that a calendar scheduled: its id, the
+/// calendar source, and its start and end (unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calendared {
+    pub entry: String,
+    pub source: String,
+    pub start_unix: i64,
+    pub end_unix: i64,
+    /// The neighbours on the same agenda (other timed events, not cancelled): the latest end
+    /// of those starting before this one, and the earliest start of those starting after
+    /// it. A recording's margins stop at them, so two meetings are never recorded as one.
+    pub before_end: Option<i64>,
+    pub after_start: Option<i64>,
+}
+
+/// The one open entry of `c`'s agenda carrying `intake:<source>/<event>` (`event` as
+/// [`reference`] names it), whose time is still the time the calendar proposed and was
+/// accepted (an entry moved by hand, or one whose proposal is no longer kept, is not). An
+/// error says why there is none.
+pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> Result<Calendared, String> {
+    let tail = format!("/{event}");
+    let entries = agenda::list(root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() })?;
+    let mine: Vec<(&Item, &str)> = entries
+        .iter()
+        .filter(|i| i.state == "open")
+        .filter_map(|i| i.refs.iter().find_map(|r| r.strip_prefix("intake:")?.strip_suffix(tail.as_str()).filter(|s| !s.is_empty() && !s.contains('/'))).map(|s| (i, s)))
+        .collect();
+    let [(item, source)] = mine.as_slice() else {
+        return Err(if mine.is_empty() {
+            format!("no open entry of {c}'s agenda comes from a calendar event {event}")
+        } else {
+            format!("more than one open entry of {c}'s agenda comes from calendar event {event}")
+        });
+    };
+    let (Some(end_unix), false, "event") = (item.end_unix, item.all_day, item.kind.as_str()) else {
+        return Err(format!("agenda entry {} is not an event with a time and an end", item.id));
+    };
+    let r = format!("intake:{source}{tail}");
+    let accepted = load(state, c.as_str())?.into_iter().rev().find(|p| p.r#ref == r && p.state == State::Accepted);
+    match accepted {
+        Some(p) if p.action != Action::Cancel && p.start == item.start && p.end == item.end => {
+            let others = || {
+                entries.iter().filter(|i| i.id != item.id && i.state != "cancelled" && i.kind == "event" && !i.all_day).filter_map(|i| Some((i.start_unix, i.end_unix?)))
+            };
+            Ok(Calendared {
+                entry: item.id.clone(),
+                source: (*source).to_owned(),
+                start_unix: item.start_unix,
+                end_unix,
+                before_end: others().filter(|(s, _)| *s < item.start_unix).map(|(_, e)| e).max(),
+                after_start: others().map(|(s, _)| s).filter(|s| *s > item.start_unix).min(),
+            })
+        }
+        Some(_) => Err(format!("agenda entry {} does not keep the time its calendar proposed", item.id)),
+        None => Err(format!("agenda entry {} was not accepted from its calendar's proposal (or it is no longer kept)", item.id)),
+    }
+}
+
 /// The proposals waiting on the person (of these compartments).
 pub fn waiting(state: &Path, compartments: &[CompartmentId]) -> Result<Vec<Proposal>, String> {
     let mut out = Vec::new();

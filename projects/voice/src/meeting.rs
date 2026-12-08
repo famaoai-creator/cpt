@@ -1,4 +1,4 @@
-use super::{transcribe, Cpt, Result, MAX_RESPONSE, MAX_SECONDS, SAMPLE_RATE};
+use super::{transcribe_recording_as, Cpt, Recording, Result, MAX_RESPONSE, MAX_SECONDS, SAMPLE_RATE};
 use hound::WavReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7,18 +7,24 @@ use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Timeline {
-    schema: String,
-    vad_peak: u16,
-    captures: Vec<Capture>,
+pub(super) struct Timeline {
+    pub(super) schema: String,
+    pub(super) vad_peak: u16,
+    pub(super) captures: Vec<Capture>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-struct Capture {
-    start_ms: u64,
-    wav: String,
-    sha256: Option<String>,
+pub(super) struct Capture {
+    pub(super) start_ms: u64,
+    /// The stereo recording, or with `loopback_wav`, the microphone's track.
+    pub(super) wav: String,
+    pub(super) sha256: Option<String>,
+    /// The loopback's track of a recording kept as one file per track.
+    #[serde(default)]
+    pub(super) loopback_wav: Option<String>,
+    #[serde(default)]
+    pub(super) loopback_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -77,7 +83,7 @@ pub(super) fn timeline(
     if bytes.len() > 64 * 1024 {
         return Err("meeting timeline exceeded 64 KiB".into());
     }
-    transcribe_intervals(settings, folder, serde_json::from_slice(&bytes)?, provider)
+    transcribe_intervals(settings, folder, serde_json::from_slice(&bytes)?, provider, false)
 }
 
 pub(super) fn event(
@@ -92,6 +98,19 @@ pub(super) fn event(
 }
 
 fn event_evidence(cpt: &Cpt, folder: &Path, event: &str) -> Result<Value> {
+    let evidence = recording_evidence(cpt, folder, event)?;
+    if evidence["ended"] != true {
+        return Err(
+            "event must have ended and its recording directory must match the Voice folder".into(),
+        );
+    }
+    Ok(evidence)
+}
+
+/// cpt's evidence of `event`, ended or still recording: it must hold (cpt authorizes it by
+/// the meeting's grant or the standing grant its recording started under), name the event,
+/// and its recording directory must be the Voice folder.
+pub(super) fn recording_evidence(cpt: &Cpt, folder: &Path, event: &str) -> Result<Value> {
     let answer = cpt.clone().in_dir(folder).call_bounded(
         &["meeting-audio", "evidence", event],
         "cpt.meeting-audio/1",
@@ -100,11 +119,10 @@ fn event_evidence(cpt: &Cpt, folder: &Path, event: &str) -> Result<Value> {
     let evidence = answer.value;
     if !answer.held
         || evidence["event"] != event
-        || evidence["ended"] != true
         || evidence["folder"].as_str().map(Path::new) != Some(folder)
     {
         return Err(
-            "event must have ended and its recording directory must match the Voice folder".into(),
+            "cpt did not authorize the meeting's evidence, or its recording directory is not the Voice folder".into(),
         );
     }
     Ok(evidence)
@@ -125,7 +143,53 @@ fn transcribe_evidence(
         .and_then(|end| end.checked_mul(1000))
         .and_then(|end| end.checked_sub(start_ms))
         .ok_or("event end missing or invalid")?;
-    let mut captures = Vec::new();
+    let captures = closed_segments(&evidence, start_ms)?;
+    let vad_peak = vad_peak(settings)?;
+    let mut output = if captures.is_empty() {
+        json!({
+            "schema": "cpt.meeting-timeline/1",
+            "duration_ms": 0,
+            "vad_peak": vad_peak,
+            "captures": [],
+        })
+    } else {
+        let manifest = Timeline {
+            schema: "cpt.voice-timeline/1".into(),
+            vad_peak,
+            captures,
+        };
+        transcribe_intervals(settings, folder, manifest, provider, false)?
+    };
+    output["unrecorded_audio_ranges_ms"] = json!(unrecorded_audio_ranges(
+        output["captures"]
+            .as_array()
+            .ok_or("transcript captures missing")?,
+        end_ms,
+    )?);
+    output["meeting_evidence"] = evidence;
+    if serde_json::to_vec(&output)?.len() > MAX_RESPONSE {
+        return Err("meeting transcript and evidence exceeded 4 MiB".into());
+    }
+    Ok(output)
+}
+
+/// The VAD threshold of meeting recordings (`meeting_vad_peak`, default 120).
+pub(super) fn vad_peak(settings: &Value) -> Result<u16> {
+    Ok(settings
+        .get("meeting_vad_peak")
+        .map_or(Some(120), Value::as_u64)
+        .filter(|level| (1..=32768).contains(level))
+        .ok_or("invalid meeting_vad_peak")? as u16)
+}
+
+/// The closed segments of a meeting's evidence (its verified audio), in time order, their
+/// start in milliseconds from `start_ms` (the meeting's start).
+pub(super) fn closed_segments(evidence: &Value, start_ms: u64) -> Result<Vec<Capture>> {
+    // A segment is its stereo file, or its two track files (`track`: mic, loopback). A slot
+    // with one track only is not transcribed (its time is unrecorded).
+    // (requested unix, [stereo, mic, loopback] as (file, sha256)) per slot.
+    type SlotFiles = (u64, [Option<(String, String)>; 3]);
+    let mut slots: std::collections::BTreeMap<u64, SlotFiles> = std::collections::BTreeMap::new();
     for entry in evidence["artifacts"]
         .as_array()
         .ok_or("event artifacts missing")?
@@ -149,45 +213,42 @@ fn transcribe_evidence(
         let sha256 = entry["sha256"]
             .as_str()
             .ok_or("artifact identity missing")?;
-        captures.push(Capture {
-            start_ms: requested_ms
-                .checked_sub(start_ms)
-                .ok_or("artifact predates meeting")?,
-            wav: file.into(),
-            sha256: Some(sha256.into()),
-        });
-    }
-    let vad_peak = settings
-        .get("meeting_vad_peak")
-        .map_or(Some(120), Value::as_u64)
-        .filter(|level| (1..=32768).contains(level))
-        .ok_or("invalid meeting_vad_peak")? as u16;
-    let mut output = if captures.is_empty() {
-        json!({
-            "schema": "cpt.meeting-timeline/1",
-            "duration_ms": 0,
-            "vad_peak": vad_peak,
-            "captures": [],
-        })
-    } else {
-        let manifest = Timeline {
-            schema: "cpt.voice-timeline/1".into(),
-            vad_peak,
-            captures,
+        let place = match entry.get("track").map(Value::as_str) {
+            None => 0,
+            Some(Some("mic")) => 1,
+            Some(Some("loopback")) => 2,
+            Some(_) => return Err("artifact names an unknown track".into()),
         };
-        transcribe_intervals(settings, folder, manifest, provider)?
-    };
-    output["unrecorded_audio_ranges_ms"] = json!(unrecorded_audio_ranges(
-        output["captures"]
-            .as_array()
-            .ok_or("transcript captures missing")?,
-        end_ms,
-    )?);
-    output["meeting_evidence"] = evidence;
-    if serde_json::to_vec(&output)?.len() > MAX_RESPONSE {
-        return Err("meeting transcript and evidence exceeded 4 MiB".into());
+        let slot = slots.entry(slot_ms).or_insert((requested_ms, [None, None, None]));
+        if place != 0 && slot.0 != requested_ms {
+            return Err("the tracks of one segment were captured at different times".into());
+        }
+        slot.1[place] = Some((file.into(), sha256.into()));
     }
-    Ok(output)
+    let mut captures = Vec::new();
+    for (requested_ms, files) in slots.into_values() {
+        let start_ms = requested_ms
+            .checked_sub(start_ms)
+            .ok_or("artifact predates meeting")?;
+        match files {
+            [Some((wav, sha256)), _, _] => captures.push(Capture {
+                start_ms,
+                wav,
+                sha256: Some(sha256),
+                loopback_wav: None,
+                loopback_sha256: None,
+            }),
+            [None, Some((wav, sha256)), Some((loopback, loopback_sha256))] => captures.push(Capture {
+                start_ms,
+                wav,
+                sha256: Some(sha256),
+                loopback_wav: Some(loopback),
+                loopback_sha256: Some(loopback_sha256),
+            }),
+            _ => {}
+        }
+    }
+    Ok(captures)
 }
 
 fn unrecorded_audio_ranges(captures: &[Value], end_ms: u64) -> Result<Vec<[u64; 2]>> {
@@ -361,11 +422,16 @@ pub(super) fn memo(
         writeln!(markdown, "照合済みの音声記録なし")?;
     }
     for capture in captures {
-        let source = capture["source_wav"].as_str().ok_or("source WAV missing")?;
+        let stereo = capture["source_wav"].as_str().ok_or("source WAV missing")?;
         for track in capture["tracks"]
             .as_array()
             .ok_or("transcript tracks missing")?
         {
+            // A recording kept per track: the playback's words come from the loopback's file.
+            let source = match capture["source_loopback_wav"].as_str() {
+                Some(loopback) if track["track"] == "playback" => loopback,
+                _ => stereo,
+            };
             for segment in track["segments"]
                 .as_array()
                 .ok_or("transcript segments missing")?
@@ -498,11 +564,12 @@ fn verify_capture(wav: &Path, expected: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn transcribe_intervals(
+pub(super) fn transcribe_intervals(
     settings: &Value,
     folder: &Path,
     manifest: Timeline,
     provider: &str,
+    translate: bool,
 ) -> Result<Value> {
     if manifest.schema != "cpt.voice-timeline/1"
         || !(1..=256).contains(&manifest.captures.len())
@@ -516,6 +583,11 @@ fn transcribe_intervals(
         let wav = recording(folder, &capture.wav)?;
         let reader = WavReader::open(&wav)?;
         let duration_ms = (u64::from(reader.duration()) * 1000).div_ceil(u64::from(SAMPLE_RATE));
+        let loopback = match (&capture.loopback_wav, capture.loopback_sha256) {
+            (Some(file), sha256) => Some((recording(folder, file)?, sha256)),
+            (None, None) => None,
+            (None, Some(_)) => return Err("a loopback track's identity without its file".into()),
+        };
         let end = capture
             .start_ms
             .checked_add(duration_ms)
@@ -526,16 +598,28 @@ fn transcribe_intervals(
         {
             return Err("timeline captures must be ordered, disjoint and within two hours".into());
         }
-        intervals.push((capture.start_ms, duration_ms, wav, capture.sha256));
+        intervals.push((capture.start_ms, duration_ms, wav, capture.sha256, loopback));
         previous_end = end;
     }
 
     let mut captures = Vec::with_capacity(intervals.len());
     let mut output_bytes = 0;
-    for (start_ms, duration_ms, wav, sha256) in intervals {
-        verify_capture(&wav, sha256.as_deref())?;
-        let mut transcript = transcribe(settings, &wav, provider, Some(manifest.vad_peak))?;
-        verify_capture(&wav, sha256.as_deref())?;
+    for (start_ms, duration_ms, wav, sha256, loopback) in intervals {
+        let check = || -> Result<()> {
+            verify_capture(&wav, sha256.as_deref())?;
+            if let Some((file, sha256)) = &loopback {
+                verify_capture(file, sha256.as_deref())?;
+            }
+            Ok(())
+        };
+        check()?;
+        let source = match &loopback {
+            Some((file, _)) => Recording::Split([&wav, file]),
+            None => Recording::Stereo(&wav),
+        };
+        let mut transcript =
+            transcribe_recording_as(settings, source, provider, Some(manifest.vad_peak), translate)?;
+        check()?;
         if transcript["duration_ms"].as_u64() != Some(duration_ms) {
             return Err("recording duration changed while processing timeline".into());
         }
@@ -544,6 +628,10 @@ fn transcribe_intervals(
             .strip_prefix(folder)?
             .to_str()
             .ok_or("invalid WAV path")?);
+        if let Some((file, _)) = &loopback {
+            transcript["source_loopback_wav"] =
+                json!(file.strip_prefix(folder)?.to_str().ok_or("invalid WAV path")?);
+        }
         for track in transcript["tracks"]
             .as_array_mut()
             .ok_or("missing tracks")?
@@ -576,6 +664,43 @@ fn transcribe_intervals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_segment_kept_per_track_is_one_capture_of_both_files() {
+        use hound::{SampleFormat, WavSpec, WavWriter};
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().canonicalize().unwrap();
+        let exe = dir.join("whisper-stub");
+        std::fs::write(&exe, "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\nprintf '{\"transcription\":[]}' > \"$out.json\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("weights.bin"), b"w").unwrap();
+        let settings = json!({ "providers": { "local": { "adapter": "whisper-cpp", "command": exe, "weights": dir.join("weights.bin"),
+                                                         "model": "m", "language": "ja" } } });
+        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut artifacts = Vec::new();
+        for track in ["loopback", "mic"] {
+            let file = format!("w-1000-{track}.wav");
+            let mut w = WavWriter::create(dir.join(&file), spec).unwrap();
+            for _ in 0..SAMPLE_RATE {
+                w.write_sample(0i16).unwrap();
+            }
+            w.finalize().unwrap();
+            use sha2::Digest;
+            let sha = format!("{:x}", sha2::Sha256::digest(std::fs::read(dir.join(&file)).unwrap()));
+            artifacts.push(json!({"kind":"audio","slot":1000,"track":track,"file":file,"status":"verified","sha256":sha,"capture_requested_unix_ms":1_000_500}));
+        }
+        let evidence = |artifacts: Vec<Value>| json!({"event":"w","start_unix":1000,"end_unix":1060,"ended":true,"artifacts":artifacts});
+        let out = transcribe_evidence(&settings, &dir, evidence(artifacts.clone()), "local").unwrap();
+        let captures = out["captures"].as_array().unwrap();
+        assert_eq!(captures.len(), 1, "{out}");
+        assert_eq!((captures[0]["source_wav"].as_str(), captures[0]["source_loopback_wav"].as_str()), (Some("w-1000-mic.wav"), Some("w-1000-loopback.wav")));
+        assert_eq!((captures[0]["start_ms"].as_u64(), captures[0]["tracks"].as_array().unwrap().len()), (Some(500), 2));
+        // One track alone is not a segment: its time is unrecorded.
+        let out = transcribe_evidence(&settings, &dir, evidence(artifacts[..1].to_vec()), "local").unwrap();
+        assert_eq!(out["unrecorded_audio_ranges_ms"], json!([[0, 60_000]]), "{out}");
+    }
 
     #[test]
     fn missing_ranges_include_late_start_between_captures_and_meeting_end() {

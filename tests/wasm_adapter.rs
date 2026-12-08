@@ -171,7 +171,7 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         r#"{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":7}}}"#.to_owned(),
         r#"{"sessionId":"s","turns":[{"turnNumber":1,"endedAt":"2026-12-05T10:00:00Z","modelUsage":{"grok-4.7":{"inputTokens":10,"outputTokens":2,"cachedReadTokens":4}}}]}"#.to_owned(),
     ];
-    for (name, agent) in [("claude", Agent::Claude), ("codex", Agent::Codex), ("devin", Agent::Devin), ("grok", Agent::Grok), ("agy", Agent::Agy), ("api", Agent::Api)] {
+    for (name, agent) in [("claude", Agent::Claude), ("codex", Agent::Codex), ("devin", Agent::Devin), ("grok", Agent::Grok), ("cursor", Agent::Cursor), ("agy", Agent::Agy), ("api", Agent::Api)] {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}-wasm.wasm"));
         let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
         let b = adapter::for_agent(agent).unwrap();
@@ -192,10 +192,30 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         for (tool, input) in &tools {
             assert_eq!(w.classify(tool, input, cwd), b.classify(tool, input, cwd), "{name}: {tool}");
         }
-        assert_eq!(w.render(Some("closed")), b.render(Some("closed")), "{name}");
-        assert_eq!(w.render(None), b.render(None), "{name}");
+        // The hook's answer as the agent reads it: JSON compared as JSON (a module's serde_json
+        // may keep another key order).
+        let read = |h: cpt::adapter::HookOut| {
+            let out = h.stdout.as_deref().map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap_or_else(|_| json!(s)));
+            (out, h.stderr, h.exit)
+        };
+        assert_eq!(read(w.render(Some("closed"))), read(b.render(Some("closed"))), "{name}");
+        assert_eq!(read(w.render(None)), read(b.render(None)), "{name}");
         for i in 0..db.usage.len() {
             assert_eq!(w.usage(i, "x/s.jsonl", &records).unwrap(), b.usage(i, "x/s.jsonl", &records).unwrap(), "{name}: usage {i}");
         }
+        // Where it installs itself, and the connectors its sign-in reaches, step by step.
+        assert_eq!(w.install_paths(), b.install_paths(), "{name}: install paths");
+        assert_eq!(w.hosted(), b.hosted(), "{name}: hosted");
+        assert_eq!(w.hosted_allow("Google Drive"), b.hosted_allow("Google Drive"), "{name}: hosted allow");
+        let listed = json!({ "stdout": "claude.ai Gmail: https://g - ✓ Connected\n", "stderr": "", "code": 0 });
+        for (op, so_far) in [
+            (cpt::hosted::Op::List, vec![]),
+            (cpt::hosted::Op::Find { connector: "Gmail".into(), tool: "search_threads".into() }, vec![listed.clone()]),
+            (cpt::hosted::Op::Find { connector: "Gmail".into(), tool: "send".into() }, vec![listed]),
+        ] {
+            assert_eq!(json!(w.hosted_step(&op, &so_far, "/r").ok()), json!(b.hosted_step(&op, &so_far, "/r").ok()), "{name}: {op:?}");
+        }
+        let claude_json = r#"{"mcpServers":{"x":{"command":"x"}}}"#;
+        assert_eq!(w.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), b.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), "{name}: guard");
     }
 }

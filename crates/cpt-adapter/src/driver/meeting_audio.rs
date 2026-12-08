@@ -8,6 +8,15 @@ pub const CAPTURE_MONO: &str = "meeting-audio-capture-mono";
 pub const CAMERAS: &str = "meeting-camera-inventory";
 pub const PLAY: &str = "meeting-audio-playback";
 pub const FRAME: &str = "meeting-camera-frame";
+/// Declares that the capture verbs take 3–300 s at once (`SEGMENT_SECONDS_MAX`). A driver
+/// built before it plans at most `SEGMENT_SECONDS_LEGACY` s; the host refuses longer
+/// segments with it instead of asking.
+pub const SEGMENTS_300: &str = "meeting-audio-segments-300";
+/// Keep the machine from idle sleep while a capture runs: a program that holds the
+/// assertion until the host ends it or the process `pid` exits (macOS: `caffeinate`).
+pub const KEEP_AWAKE: &str = "meeting-audio-keep-awake";
+pub const SEGMENT_SECONDS_MAX: u32 = 300;
+pub const SEGMENT_SECONDS_LEGACY: u32 = 60;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +39,8 @@ impl Driver for AvFoundation {
                 CAMERAS.into(),
                 FRAME.into(),
                 PLAY.into(),
+                SEGMENTS_300.into(),
+                KEEP_AWAKE.into(),
             ],
             tools: vec!["ffmpeg".into(), "ffplay".into()],
             platforms: vec!["darwin".into()],
@@ -61,8 +72,8 @@ impl Driver for AvFoundation {
                 let microphone = number("microphone")?;
                 let loopback = number("loopback")?;
                 let seconds = number("seconds")?;
-                if microphone == loopback || !(1..=60).contains(&seconds) {
-                    return Err("audio planning needs distinct devices and 1–60 seconds".into());
+                if microphone == loopback || !(1..=SEGMENT_SECONDS_MAX).contains(&seconds) {
+                    return Err("audio planning needs distinct devices and 1–300 seconds".into());
                 }
                 let graph = "[0:a]aresample=16000,aformat=channel_layouts=mono[mic];[1:a]aresample=16000,aformat=channel_layouts=mono[loop];[mic][loop]join=inputs=2:channel_layout=stereo:map=0.0-FL|1.0-FR[mix]";
                 strings(&[
@@ -101,8 +112,8 @@ impl Driver for AvFoundation {
                     .options
                     .get("seconds")
                     .and_then(|value| value.parse::<u32>().ok())
-                    .filter(|seconds| (1..=60).contains(seconds))
-                    .ok_or("mono capture requires 1–60 seconds")?;
+                    .filter(|seconds| (1..=SEGMENT_SECONDS_MAX).contains(seconds))
+                    .ok_or("mono capture requires 1–300 seconds")?;
                 strings(&[
                     "-hide_banner",
                     "-loglevel",
@@ -186,6 +197,24 @@ impl Driver for AvFoundation {
                     "pipe:1",
                 ])
             }
+            KEEP_AWAKE => {
+                let pid = job
+                    .options
+                    .get("pid")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|pid| *pid > 0)
+                    .ok_or("keeping awake requires the capturing process id")?;
+                // -i: no idle sleep; -w: only while that process lives.
+                return Ok(Plan {
+                    steps: vec![Step {
+                        tool: "caffeinate".into(),
+                        program: "caffeinate".into(),
+                        args: strings(&["-i", "-w", &pid.to_string()]),
+                        env: Default::default(),
+                    }],
+                    result: STDOUT.into(),
+                });
+            }
             _ => return Err("unsupported meeting audio verb".into()),
         };
         let tool = if job.verb == PLAY { "ffplay" } else { "ffmpeg" };
@@ -253,4 +282,37 @@ impl Driver for AvFoundation {
 
 fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|word| (*word).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(verb: &str, options: &[(&str, &str)]) -> Job {
+        let mut job = Job { verb: verb.into(), ..Job::default() };
+        job.host.os = "darwin".into();
+        job.options.extend(options.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        job
+    }
+
+    #[test]
+    fn a_capture_plans_up_to_300_seconds_and_refuses_301() {
+        for verb in [CAPTURE, CAPTURE_MONO] {
+            let plan = |seconds: &str| {
+                AvFoundation.plan(&job(verb, &[("microphone", "0"), ("loopback", "1"), ("input", "0"), ("seconds", seconds)]))
+            };
+            let args = plan("300").unwrap().steps[0].args.clone();
+            assert!(args.windows(2).any(|w| w == ["-t", "300"]), "{verb}: {args:?}");
+            assert!(plan("301").is_err() && plan("0").is_err(), "{verb}");
+        }
+        assert!(AvFoundation.describe().verbs.iter().any(|v| v == SEGMENTS_300));
+    }
+
+    #[test]
+    fn keeping_awake_is_bound_to_the_capturing_process() {
+        let plan = AvFoundation.plan(&job(KEEP_AWAKE, &[("pid", "4242")])).unwrap();
+        assert_eq!(plan.steps[0].args, ["-i", "-w", "4242"]);
+        assert!(AvFoundation.plan(&job(KEEP_AWAKE, &[])).is_err());
+        assert!(AvFoundation.plan(&job(KEEP_AWAKE, &[("pid", "0")])).is_err());
+    }
 }

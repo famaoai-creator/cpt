@@ -73,6 +73,7 @@ impl Adapter for Devin {
             efforts: Vec::new(),
             protected: crate::strings(&["config/devin/"]),
             skills: Vec::new(),
+            shell_mediated: false,
             usage: vec![UsageSource { glob: "data/devin/cli/sessions.db".into(), sqlite: Some(USAGE_QUERY.into()) }],
         }
     }

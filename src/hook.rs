@@ -101,6 +101,8 @@ pub fn devin(input: &str, env: &HookEnv, cwd: &Path) -> Option<String> {
 
 /// The hook of `cpt hook <agent>`: the decision, said the way the agent understands.
 pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
+    let translated = translated(adapter, input);
+    let input = translated.as_str();
     // Antigravity (whose payload has only `hookEventName`) goes on with `continue`; the
     // others with Claude Code's `block`. Told by the payload, not by the adapter's name, so
     // a loaded adapter answers as the built-in one.
@@ -195,6 +197,7 @@ pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path)
             return Err("hook input too large".to_owned());
         }
         let mut v: Value = serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
+        adapter.translate_hook(&mut v);
         as_claude(&mut v);
         if v["cwd"].as_str().is_none_or(str::is_empty) {
             let dir = adapter.describe().cwd_env.and_then(std::env::var_os).map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
@@ -207,6 +210,18 @@ pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path)
         Ok(Ok(Some(reason))) => Some(reason),
         Ok(Err(e)) => Some(format!("compartment check failed, refusing: {e}")),
         Err(_) => Some("compartment check crashed, refusing".to_owned()),
+    }
+}
+
+/// The payload as the adapter's translation puts it (see [`Adapter::translate_hook`]); the
+/// input as it came when it is not JSON, so that the check refuses it as it always has.
+fn translated(adapter: &dyn Adapter, input: &str) -> String {
+    match serde_json::from_str::<Value>(input) {
+        Ok(mut v) => {
+            adapter.translate_hook(&mut v);
+            v.to_string()
+        }
+        Err(_) => input.to_owned(),
     }
 }
 

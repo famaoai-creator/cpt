@@ -13,6 +13,15 @@
 //!
 //! Proposals live in `<state>/proposals.json`, outside the tree: sessions cannot read or write
 //! them there.
+//!
+//! An **extension grant** (`<config>/ext/<name>.toml`, e.g. a meeting-audio grant) may be
+//! proposed too (`cpt ext propose`), for the proposer's own compartment only: the proposed
+//! file's `[cpt] scopes` must be exactly that compartment (not `*`, not `operator`, not
+//! another), it is no surface, and a file it replaces must be scoped the same way. It is
+//! checked with the parser cpt reads registrations with, audited by its sha256 (never its
+//! text), and applying it (the person's alone, at the terminal or the console, never a rule)
+//! writes the file and accepts that one file as `cpt ext accept` does. Applying checks the
+//! text against the sha256 audited when it was proposed: a proposal changed since is refused.
 use crate::label::{CompartmentId, Label, LABEL_FILE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,6 +35,8 @@ pub enum What {
     Label,
     /// Rules (TOML) added at the end of the person's policy (`autonomy.toml`).
     Policy,
+    /// The whole new text of an extension's registration (`<config>/ext/<name>.toml`).
+    Ext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +62,9 @@ pub struct Proposal {
     pub state: State,
     #[serde(default)]
     pub decided_by: Option<String>,
+    /// For an extension grant: the extension's name (`<config>/ext/<name>.toml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
 }
 
 impl Proposal {
@@ -59,6 +73,7 @@ impl Proposal {
         match self.what {
             What::Label => "label",
             What::Policy => "policy",
+            What::Ext => "ext",
         }
     }
 }
@@ -134,20 +149,39 @@ fn shown_in_full(lines: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Add a proposal; the same one waiting already is that one (`false`: not new).
 #[allow(clippy::too_many_arguments)]
-fn add(state: &Path, what: What, compartment: &str, text: &str, base: String, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
+fn add(state: &Path, what: What, compartment: &str, ext: Option<&str>, text: &str, base: String, why: &str, by: &str, now: i64) -> Result<(Proposal, bool), String> {
     if why.trim().is_empty() {
         return Err("say why: the person reads it before deciding".into());
     }
     locked(state, |s| {
-        if let Some(p) = s.items.iter().find(|p| p.state == State::Proposed && p.what == what && p.compartment == compartment && p.text == text) {
-            return Ok(p.clone());
+        if let Some(p) = s.items.iter().find(|p| p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text) {
+            return Ok((p.clone(), false));
+        }
+        if what == What::Ext {
+            let n = s.items.iter().filter(|p| p.state == State::Proposed && p.what == What::Ext && p.compartment == compartment).count();
+            if n >= MAX_EXT_WAITING {
+                return Err(format!("{compartment} has {n} extension grants waiting on the person already (at most {MAX_EXT_WAITING}): wait for their answer"));
+            }
         }
         s.next = s.next.max(1);
-        let p = Proposal { id: format!("p{}", s.next), what, compartment: compartment.into(), text: text.into(), base_sha256: base, why: why.trim().into(), by: by.into(), created: now, state: State::Proposed, decided_by: None };
+        let p = Proposal {
+            id: format!("p{}", s.next),
+            what,
+            compartment: compartment.into(),
+            text: text.into(),
+            base_sha256: base,
+            why: why.trim().into(),
+            by: by.into(),
+            created: now,
+            state: State::Proposed,
+            decided_by: None,
+            ext: ext.map(str::to_owned),
+        };
         s.next += 1;
         s.items.push(p.clone());
-        Ok(p)
+        Ok((p, true))
     })
 }
 
@@ -163,7 +197,7 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
         return Err("the proposed label is the label as it is: nothing to propose".into());
     }
     shown_in_full(changes(&before, text).len())?;
-    add(state, What::Label, id, text, sha(&before), why, by, now)
+    add(state, What::Label, id, None, text, sha(&before), why, by, now).map(|x| x.0)
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
@@ -208,7 +242,100 @@ pub fn propose_policy(config: &Path, state: &Path, shown_under: &CompartmentId, 
     }
     shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
-    add(state, What::Policy, shown_under.as_str(), rules, sha(&before), why, by, now)
+    add(state, What::Policy, shown_under.as_str(), None, rules, sha(&before), why, by, now).map(|x| x.0)
+}
+
+/// The largest extension grant that may be proposed (bytes).
+pub const MAX_EXT_BYTES: usize = 16 << 10;
+/// At most this many extension grants of one compartment wait on the person at once.
+pub const MAX_EXT_WAITING: usize = 3;
+
+fn ext_relative(name: &str) -> String {
+    format!("{}/{name}.toml", crate::store::EXT_DIR)
+}
+
+/// The registration `text` of extension `name`, checked as cpt reads it, and scoped to
+/// compartment `c` alone: what a compartment's proposal may grant.
+fn ext_for(config: &Path, name: &str, text: &str, c: &str) -> Result<(), String> {
+    if text.len() > MAX_EXT_BYTES {
+        return Err(format!("the proposed grant is {} bytes, more than {MAX_EXT_BYTES}: propose a smaller one", text.len()));
+    }
+    let r = crate::store::parse_registration(name, text.as_bytes(), config.join(ext_relative(name))).map_err(|e| format!("the proposed grant: {e}"))?;
+    scoped_to(&r, c).map_err(|e| format!("the proposed grant {e}"))
+}
+
+fn scoped_to(r: &crate::store::Registered, c: &str) -> Result<(), String> {
+    if r.scopes.is_empty() || r.scopes.iter().any(|s| s != c) {
+        return Err(format!(
+            "has [cpt] scopes = {:?}: a proposal of {c} grants for {c} alone (scopes = [\"{c}\"]); a wider grant is the person's to write",
+            r.scopes
+        ));
+    }
+    if r.surface {
+        return Err("is a surface (it would answer the person's questions): the person registers a surface themselves".into());
+    }
+    Ok(())
+}
+
+/// The extension's registration as it is now (`None`: there is none), checked to be scoped
+/// to `c` alone: a proposal of `c` does not replace a grant of other scopes.
+fn ext_now(config: &Path, name: &str, c: &str) -> Result<Option<String>, String> {
+    let path = config.join(ext_relative(name));
+    let before = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let r = crate::store::parse_registration(name, before.as_bytes(), path.clone())?;
+    scoped_to(&r, c).map_err(|e| format!("{} {e}: it is not {c}'s to replace", path.display()))?;
+    Ok(Some(before))
+}
+
+/// Propose `text` as the whole registration of extension `name` (`<config>/ext/<name>.toml`),
+/// granting for compartment `c` alone. Nothing is active until the person applies it.
+#[allow(clippy::too_many_arguments)]
+pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, name: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
+    if !root.join(crate::ROOT_FILE).is_file() {
+        return Err(format!("{} is not a managed tree: a proposed grant is audited there", root.display()));
+    }
+    if !crate::run::compartments(root)?.iter().any(|(x, _)| x == c) {
+        return Err(format!("no compartment {c} in {}", root.display()));
+    }
+    if why.contains('\n') {
+        return Err("give the reason in one line".into());
+    }
+    ext_for(config, name, text, c.as_str())?;
+    // A program a grant names (keep_awake, ffmpeg, ...) runs as the person, outside every
+    // box: never one in the tree, cpt's configuration or its state, which sessions write or
+    // which hold what they must not change.
+    for path in paths_in(text) {
+        let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d)) {
+            return Err(format!("the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them", path.display()));
+        }
+    }
+    let before = ext_now(config, name, c.as_str())?;
+    if before.as_deref() == Some(text) {
+        return Err("the proposed grant is the registration as it is: nothing to propose".into());
+    }
+    shown_in_full(changes(before.as_deref().unwrap_or_default(), text).len())?;
+    let base = before.as_deref().map(sha).unwrap_or_default();
+    let (p, new) = add(state, What::Ext, c.as_str(), Some(name), text, base.clone(), why, by, now)?;
+    if new {
+        crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "ext-proposed", "proposal": p.id, "compartment": c,
+            "extension": name, "file": ext_relative(name), "sha256": sha(text), "before_sha256": base, "by": by }))?;
+    }
+    Ok(p)
+}
+
+/// The sha256 audited when extension grant `id` was proposed (fail closed: none, none).
+fn audited_ext_sha(root: &Path, id: &str) -> Result<String, String> {
+    crate::audit::read(root, None, None)?
+        .into_iter()
+        .rev()
+        .find(|e| e["event"] == "ext-proposed" && e["proposal"] == id)
+        .and_then(|e| e["sha256"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("{id} is not in the audit log as proposed: not applied"))
 }
 
 /// The proposals that wait on the person.
@@ -221,13 +348,15 @@ pub fn waiting(state: &Path) -> Result<Vec<Proposal>, String> {
 
 /// What the person reads in the queue: what changes, who asks, why.
 pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
+    let name = p.ext.as_deref().unwrap_or_default();
     let before = match p.what {
         What::Label => label_file(root, &p.compartment).ok().and_then(|f| fs::read_to_string(f).ok()),
         What::Policy => None,
+        What::Ext => Some(fs::read_to_string(config.join(ext_relative(name))).unwrap_or_default()),
     };
     let mut lines = match (p.what, &before) {
-        (What::Label, Some(b)) => changes(b, &p.text),
-        (What::Label, None) => vec!["(the label cannot be read now: the proposal cannot be applied)".into()],
+        (What::Label | What::Ext, Some(b)) => changes(b, &p.text),
+        (What::Label | What::Ext, None) => vec!["(the label cannot be read now: the proposal cannot be applied)".into()],
         (What::Policy, _) => p.text.trim().lines().map(|l| format!("+ {l}")).collect(),
     };
     if lines.len() > MAX_SHOWN {
@@ -242,8 +371,34 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             None => format!("change {}'s label (narrows it)", p.compartment),
         },
         What::Policy => format!("add to your policy ({})", config.join(crate::autonomy::POLICY_FILE).display()),
+        What::Ext => format!(
+            "{} the extension grant {} for {} and accept it (sha256 {}): yours alone, at the terminal",
+            if before.as_deref().is_some_and(|b| !b.is_empty()) { "replace" } else { "write" },
+            config.join(ext_relative(name)).display(),
+            p.compartment,
+            &sha(&p.text)[..12]
+        ),
     };
+    let programs: Vec<String> = if p.what == What::Ext { paths_in(&p.text).iter().map(|x| x.display().to_string()).collect() } else { Vec::new() };
+    let head = if programs.is_empty() { head } else { format!("{head} — it NAMES PATHS cpt may run or read: {}", programs.join(", ")) };
     format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
+}
+
+/// The absolute paths an extension grant's text names (any string value, at any depth).
+fn paths_in(text: &str) -> Vec<std::path::PathBuf> {
+    fn walk(v: &toml::Value, out: &mut Vec<std::path::PathBuf>) {
+        match v {
+            toml::Value::String(s) if Path::new(s).is_absolute() => out.push(s.into()),
+            toml::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            toml::Value::Table(t) => t.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(v) = text.parse::<toml::Value>() {
+        walk(&v, &mut out);
+    }
+    out
 }
 
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
@@ -260,6 +415,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
     if word == "apply" && by.contains('@') {
         let widens = match p.what {
             What::Policy => Some("a rule of the policy".to_owned()),
+            What::Ext => Some("an extension grant".to_owned()),
             What::Label => {
                 let before = label_file(root, &p.compartment).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())))?;
                 crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
@@ -270,6 +426,11 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         }
     }
     let result = match word {
+        "reject" if p.what == What::Ext => {
+            crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": false, "event": "ext-proposal-rejected", "proposal": id,
+                "compartment": p.compartment, "extension": p.ext, "sha256": sha(&p.text), "by": by }))?;
+            json!({ "proposal": id, "rejected": true })
+        }
         "reject" => json!({ "proposal": id, "rejected": true }),
         "apply" => match p.what {
             What::Label => {
@@ -290,6 +451,27 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 }
                 json!({ "proposal": id, "policy": path, "sha256": sha(&after) })
             }
+            What::Ext => {
+                let name = p.ext.as_deref().ok_or_else(|| format!("{id} names no extension"))?;
+                // Checked again as when proposed, then against the sha256 audited then.
+                ext_for(config, name, &p.text, &p.compartment)?;
+                if audited_ext_sha(root, id)? != sha(&p.text) {
+                    return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
+                }
+                let before = ext_now(config, name, &p.compartment)?;
+                if before.as_deref().map(sha).unwrap_or_default() != p.base_sha256 {
+                    return Err(format!("{} changed since {id} was written: ask for it again", ext_relative(name)));
+                }
+                // The other files keep their standing; this one is accepted as written.
+                crate::ext::standing(Some(root), config, state)?;
+                let dir = config.join(crate::store::EXT_DIR);
+                crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let path = config.join(ext_relative(name));
+                let tmp = dir.join(format!(".{name}.cpt-tmp"));
+                fs::write(&tmp, &p.text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), by, id)?;
+                json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
+            }
         },
         _ => return Err("apply or reject".into()),
     };
@@ -297,6 +479,10 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
             x.state = if word == "apply" { State::Applied } else { State::Rejected };
             x.decided_by = Some(by.into());
+            // A rejected grant is discarded: only its sha256 stays, in the audit log.
+            if x.what == What::Ext && word == "reject" {
+                x.text.clear();
+            }
         }
         Ok(())
     })?;

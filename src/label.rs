@@ -149,9 +149,9 @@ impl Role {
     }
 }
 
-/// Whether the allow entry `entry` covers the connection `name`: the same name, or
-/// `claude-ai` (every connector of the claude.ai account) for `claude-ai:<connector>`, or
-/// `chatgpt` (every app of the ChatGPT sign-in) for `chatgpt:<app>`. One connector is
+/// Whether the allow entry `entry` covers the connection `name`: the same name, or a
+/// sign-in's whole kind for one of its connectors (`claude-ai` for `claude-ai:<connector>`,
+/// `chatgpt` for `chatgpt:<app>`: the kinds are the adapters', see [`crate::hosted`]). One connector is
 /// matched exactly, comparing only its letters and digits, without case
 /// (`claude-ai:google-drive` covers `claude-ai:Google_Drive`, `claude-ai:Monday.com`
 /// covers `claude-ai:Monday_com`); `chatgpt:google` does not cover `chatgpt:google_drive`.
@@ -159,7 +159,7 @@ pub fn covers(entry: &str, name: &str) -> bool {
     if entry == name {
         return true;
     }
-    for whole in ["claude-ai", "chatgpt"] {
+    for whole in crate::hosted::kinds() {
         let prefix = format!("{whole}:");
         if let Some(n) = name.strip_prefix(&prefix) {
             return entry == whole || entry.strip_prefix(&prefix).is_some_and(|e| !connector_key(e).is_empty() && connector_key(e) == connector_key(n));
@@ -176,7 +176,7 @@ pub fn connector_key(s: &str) -> String {
 /// For a role: whether `role_entry` narrows the label's `label_entry` (a role that uses
 /// `claude-ai:Gmail` keeps the label's `claude-ai` for the launch; the hook narrows each call).
 pub fn narrows_to(role_entry: &str, label_entry: &str) -> bool {
-    covers(role_entry, label_entry) || ["claude-ai", "chatgpt"].iter().any(|w| label_entry == *w && role_entry.starts_with(&format!("{w}:")))
+    covers(role_entry, label_entry) || crate::hosted::kinds().iter().any(|w| label_entry == w && role_entry.starts_with(&format!("{w}:")))
 }
 
 fn clean_relative(p: &str) -> bool {

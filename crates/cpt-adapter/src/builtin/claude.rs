@@ -86,6 +86,7 @@ impl Adapter for Claude {
             protected: crate::strings(&["settings.json", "settings.local.json", ".claude.json", "plugins/", "projects/*/*.jsonl"]),
             // `CLAUDE_CONFIG_DIR/skills`: the person's skills.
             skills: crate::strings(&["skills/"]),
+            shell_mediated: false,
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
             ..Describe::default()
         }
@@ -244,5 +245,27 @@ impl Adapter for Claude {
         let end = [".txt", ".json"].iter().filter_map(|x| rest.find(x).map(|i| i + x.len())).min()?;
         let path = &rest[..end];
         (path.starts_with('/') || path.get(1..3) == Some(":\\")).then(|| path.to_owned())
+    }
+
+    /// Where Claude Code installs itself.
+    fn install_paths(&self) -> Vec<String> {
+        strings(&["~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"])
+    }
+
+    fn hosted(&self) -> Option<crate::hosted::Hosted> {
+        Some(super::claude_ai::hosted())
+    }
+
+    fn hosted_step(&self, op: &crate::hosted::Op, so_far: &[Value], _run_dir: &str) -> Result<crate::hosted::Step, String> {
+        super::claude_ai::step(self, op, so_far)
+    }
+
+    fn hosted_allow(&self, wanted: &str) -> Option<String> {
+        let w = wanted.trim();
+        Some(format!("{}:{}", crate::CLAUDE_AI, w.strip_prefix("claude-ai:").unwrap_or(w)))
+    }
+
+    fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+        super::claude_ai::guard(name, path, home, text)
     }
 }

@@ -1,0 +1,40 @@
+{
+ "schema": "cpt.meeting-transcript/1",
+ "source_pcm_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+ "duration_ms": 360000,
+ "provider": "fixture",
+ "model": "none",
+ "language": "ja",
+ "tracks": [
+  {
+   "track": "microphone",
+   "segments": [
+    {
+     "start_ms": 20000,
+     "end_ms": 25000,
+     "text": "山田です。今日は準備の見積もりの件です。"
+    },
+    {
+     "start_ms": 120000,
+     "end_ms": 126000,
+     "text": "こもりさんからも意見をもらっています。日程の再確認が必要とのことです。"
+    }
+   ]
+  },
+  {
+   "track": "loopback",
+   "segments": [
+    {
+     "start_ms": 60000,
+     "end_ms": 66000,
+     "text": "準備は来週で間に合うと思います。"
+    },
+    {
+     "start_ms": 180000,
+     "end_ms": 185000,
+     "text": "ほしのです。見積もりは22日までに出します。"
+    }
+   ]
+  }
+ ]
+}
