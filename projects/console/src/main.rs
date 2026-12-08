@@ -213,13 +213,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 .map_err(|e| format!("{}: {e}", registration.display()))?;
             // Check the whole batch before writing anything. One bad file should not leave
             // the earlier panels half-installed.
-            let paths: Vec<&std::path::Path> = files
-                .iter()
-                .map(|file| std::path::Path::new(file))
-                .collect();
+            let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
             let checked = cpt_console::project_panel::read_contributions(&paths, &views)?;
-            let contributions: Vec<(&str, _)> =
-                files.iter().map(|file| *file).zip(checked).collect();
+            let contributions: Vec<(&str, _)> = files.iter().copied().zip(checked).collect();
             // Establish cpt's extension baseline only after the batch is known to be valid,
             // but before writing governed files. Otherwise, on a first-ever cpt use, the
             // newly installed files themselves would become that baseline.
