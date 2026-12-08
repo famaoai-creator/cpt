@@ -453,3 +453,26 @@ fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_recei
     assert_eq!(m["state"], "done", "{m}");
     assert_eq!(m["facts"][0]["level"], "received");
 }
+
+
+#[test]
+fn a_broken_label_is_reported_instead_of_disappearing_from_matter_and_process_views() {
+    let t = T::new();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        "compartment = \"company-b\"
+allow = [\"claude\"]
+[role.implementer]
+connections = [\"dev\"]
+",
+    )
+    .unwrap();
+    let (ok, v, _) = t.cpt(&["matter", "tick"], None);
+    assert!(!ok, "a broken label is a failure, not an empty successful tick");
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().any(|x| x["compartment"] == "b" && x["label_error"].as_str().is_some_and(|e| e.contains("not in allow"))), "{v}");
+    let (ok, v, _) = t.cpt(&["process", "list"], None);
+    assert!(ok, "process list still prints the compartments that parse");
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().any(|x| x["compartment"] == "b" && x["label_error"].as_str().is_some()), "{v}");
+}

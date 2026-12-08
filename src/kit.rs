@@ -46,6 +46,11 @@ pub struct Kit {
     /// Skill folders of the kit, each placed at the same path in `common/knowledge/`.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Programs of the kit (connector helpers and other governed programs), placed under
+    /// `<config>/kits/<name>/` at the same relative path. They are not sources: cpt does
+    /// not run them as fact programs.
+    #[serde(default)]
+    pub programs: Vec<String>,
 }
 
 /// What the kit asks the person to grant, as the text of each file.
@@ -80,6 +85,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         return Err("kit.toml: name is lowercase letters, digits, '-', '_' and '.'".into());
     }
     let mut processes = Vec::new();
+    let mut declarations = Vec::new();
     for f in &k.processes {
         if !rel_ok(f) {
             return Err(format!("kit.toml: process {f:?} is a path in the kit's folder, without '..'"));
@@ -89,6 +95,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         if !r.ok {
             return Err(format!("{f}: {}", r.failed.join("; ")));
         }
+        declarations.push((f.clone(), r.sha256.clone(), crate::process::Process::parse(&t)?));
         processes.push(json!({ "file": f, "process": r.process, "version": r.version, "sha256": r.sha256 }));
     }
     let mut sources = Vec::new();
@@ -111,6 +118,72 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
             toml::from_str::<toml::Table>(t).map_err(|e| format!("kit.toml: request.{what} is not TOML: {e}"))?;
         }
     }
+    // Semantic preflight: the requested label must parse once cpt fills the process pins.
+    // This catches a role that widens the label (a connection or LLM missing from allow)
+    // before the kit is installed and before the broken compartment silently disappears.
+    if let Some(t) = &k.request.label {
+        let mut v: toml::Value = toml::from_str(t).map_err(|e| format!("kit.toml: request.label is not TOML: {e}"))?;
+        if let Some(ps) = v.get_mut("process").and_then(toml::Value::as_table_mut) {
+            for (name, u) in ps.iter_mut() {
+                let Some(file) = u.get("file").and_then(toml::Value::as_str) else { continue };
+                if let Some((_, sha, _)) = declarations.iter().find(|(f, _, _)| Path::new(f).file_name().is_some_and(|b| b == Path::new(file))) {
+                    let bad_pin = u.get("sha256").and_then(toml::Value::as_str).is_none_or(|x| x.len() != 64 || !x.chars().all(|c| c.is_ascii_hexdigit()));
+                    if bad_pin {
+                        u.as_table_mut().ok_or_else(|| format!("kit.toml: request.label process '{name}' is not a table"))?.insert("sha256".into(), toml::Value::String(sha.clone()));
+                    }
+                }
+            }
+        }
+        let filled = toml::to_string(&v).map_err(|e| e.to_string())?;
+        crate::label::Label::parse(&format!("compartment = \"kit-check\"\n{filled}")).map_err(|e| format!("kit.toml: request.label, with its process pins filled: {e}"))?;
+    }
+    // A connector program inside the kit must be one of its installed programs, and every
+    // write a process may ask of a connector the kit declares must have an effect entry.
+    if let Some(t) = &k.request.connections {
+        let conns: toml::Value = toml::from_str(t).map_err(|e| format!("kit.toml: request.connections is not TOML: {e}"))?;
+        let prefix = format!("<config>/kits/{}/", k.name);
+        if let Some(cs) = conns.as_table() {
+            for (cname, c) in cs {
+                // A kit may complete a connector the operator already declared, so effects
+                // alone still make its part connector-shaped.
+                if c.get("kind").and_then(toml::Value::as_str) != Some("connector") && c.get("effects").is_none() {
+                    continue;
+                }
+                if let Some(args) = c.get("args").and_then(toml::Value::as_array) {
+                    for a in args.iter().filter_map(toml::Value::as_str) {
+                        if let Some(rel) = a.strip_prefix(&prefix) {
+                            if !k.programs.iter().any(|p| p == rel) {
+                                return Err(format!("kit.toml: connector '{cname}' uses {a:?}, but {rel:?} is not in programs = [...], so install would not place it"));
+                            }
+                        }
+                    }
+                }
+                for (_, _, p) in &declarations {
+                    for st in p.state.values() {
+                        for a in &st.actions {
+                            let Some((cn, tool)) = a.tool.split_once(':') else { continue };
+                            if cn != cname {
+                                continue;
+                            }
+                            let effects = c.get("effects").and_then(toml::Value::as_table);
+                            let covered = effects.is_some_and(|es| es.keys().any(|p| p == tool || (p.ends_with('*') && tool.starts_with(p.trim_end_matches('*')))));
+                            if !covered {
+                                return Err(format!("kit.toml: process '{}' may ask for {}, but connector '{cname}' declares no effect covering '{tool}'", p.name, a.tool));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut programs = Vec::new();
+    for f in &k.programs {
+        if !rel_ok(f) {
+            return Err(format!("kit.toml: program {f:?} is a path in the kit's folder, without '..'"));
+        }
+        let sha = crate::runtime::sha256_file(&dir.join(f)).map_err(|e| format!("program {f}: {e}"))?;
+        programs.push(json!({ "program": f, "sha256": sha }));
+    }
     let mut skills = Vec::new();
     for f in &k.skills {
         if !crate::skills::knowledge_path_ok(f) {
@@ -119,7 +192,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         let (files, sha) = crate::skills::fingerprint(&dir.join(f)).map_err(|e| format!("skill {f}: {e}"))?;
         skills.push(json!({ "skill": f, "files": files.len(), "sha256": sha }));
     }
-    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources, "skills": skills });
+    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources, "skills": skills, "programs": programs });
     Ok((k, info))
 }
 
@@ -163,6 +236,13 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
             }
         }
         entries.insert(id.clone(), toml::Value::Table(e));
+    }
+    for f in &k.programs {
+        let target = home.join(f);
+        let new = fs::read(dir.join(f)).map_err(|e| format!("{}: {e}", dir.join(f).display()))?;
+        if target.exists() && fs::read(&target).ok().as_deref() != Some(&new[..]) {
+            return Err(format!("{} exists with other content: cpt does not overwrite a program", target.display()));
+        }
     }
     // Skills go to common's knowledge: the tree is needed, and one of the same name must be
     // the same skill.
@@ -216,6 +296,14 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         fs::copy(dir.join(prog), &target).map_err(|e| format!("{}: {e}", target.display()))?;
         wrote.push(target.display().to_string());
     }
+    for f in &k.programs {
+        let target = home.join(f);
+        if let Some(p) = target.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::copy(dir.join(f), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        wrote.push(target.display().to_string());
+    }
     for (f, target) in &new_skills {
         crate::skills::copy_to(&dir.join(f), target)?;
         wrote.push(target.display().to_string());
@@ -250,7 +338,16 @@ const NARROWING: &[&str] = &["keys", "key_record", "windows", "daily", "sample",
 /// narrows), values equal.
 fn says(have: &toml::Value, want: &toml::Value) -> bool {
     match (have, want) {
-        (toml::Value::Table(h), toml::Value::Table(w)) => w.iter().all(|(k, v)| h.get(k).is_some_and(|x| says(x, v))),
+        (toml::Value::Table(h), toml::Value::Table(w)) => w.iter().all(|(k, v)| {
+            h.get(k).is_some_and(|x| {
+                if k == "allow" {
+                    if let (toml::Value::Array(h), toml::Value::Array(w)) = (x, v) {
+                        return w.iter().all(|n| h.contains(n));
+                    }
+                }
+                says(x, v)
+            })
+        }),
         (toml::Value::Array(h), toml::Value::Array(w)) if w.iter().all(toml::Value::is_table) => w.iter().all(|v| {
             h.iter().any(|x| {
                 says(x, v)
@@ -270,9 +367,17 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
     let home = installed_dir(config, name);
     let (k, info) = load_installed(&home)?;
     let file = |p: &Path| -> toml::Value { toml::Value::Table(fs::read_to_string(p).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()) };
+    let fill = |t: &str| -> String {
+        let t = t.replace("<config>", &config.display().to_string());
+        match compartment {
+            Some(c) => t.replace("<compartment>", c.id.as_str()),
+            None => t,
+        }
+    };
     let mut out = Vec::new();
     // The label: the kit's own tables, and the pins of its declarations (cpt fills the hash).
-    let mut label: toml::Table = k.request.label.as_deref().map(toml::from_str).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    let label_text = k.request.label.as_deref().map(&fill);
+    let mut label: toml::Table = label_text.as_deref().map(toml::from_str).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
     for p in info["processes"].as_array().into_iter().flatten() {
         let mut pin = toml::Table::new();
         let base = Path::new(p["file"].as_str().unwrap_or_default()).file_name().and_then(|b| b.to_str()).unwrap_or_default().to_owned();
@@ -289,8 +394,9 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
                          "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
     }
     for (what, path, text) in [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)] {
-        if let Some(t) = text {
-            let want: toml::Value = toml::Value::Table(toml::from_str(t).map_err(|e| e.to_string())?);
+        if let Some(raw) = text {
+            let t = fill(raw);
+            let want: toml::Value = toml::Value::Table(toml::from_str(&t).map_err(|e| e.to_string())?);
             out.push(json!({ "request": what, "file": path.display().to_string(), "adopted": says(&file(&path), &want), "text": t }));
         }
     }

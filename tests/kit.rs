@@ -35,6 +35,7 @@ name = "software-factory"
 version = 1
 description = "issue -> PR -> CI -> merge"
 processes = ["processes/fix-issue.toml"]
+programs = ["bin/dev-tool"]
 
 [source.gh]
 command = ["bin/gh-checks"]
@@ -84,6 +85,7 @@ impl T {
         fs::write(kit.join("kit.toml"), KIT).unwrap();
         fs::write(kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
         fs::write(kit.join("bin/gh-checks"), "#!/bin/sh\necho '{\"facts\":[]}'\n").unwrap();
+    fs::write(kit.join("bin/dev-tool"), "# connector helper\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(kit.join("bin/gh-checks"), fs::Permissions::from_mode(0o755)).unwrap();
         T { _t: t, base, root, config, state, kit }
@@ -123,6 +125,7 @@ fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
     let sources = fs::read_to_string(t.config.join("sources.toml")).unwrap();
     let installed = t.config.join("kits/software-factory/bin/gh-checks");
     assert!(installed.is_file() && sources.contains(&installed.display().to_string()) && sources.contains("api.github.com"), "{sources}");
+    assert_eq!(fs::read_to_string(t.config.join("kits/software-factory/bin/dev-tool")).unwrap(), "# connector helper\n");
     assert_eq!(cpt::matter::sources(&t.config).unwrap()["gh"].sha256, cpt::runtime::sha256_file(&installed).unwrap());
     // Nothing that grants was written.
     assert!(!t.config.join("autonomy.toml").exists() && !t.config.join("connections.toml").exists());
@@ -164,4 +167,26 @@ fn a_kit_that_pins_its_own_programs_or_reaches_outside_its_folder_is_refused() {
     fs::write(t.kit.join("kit.toml"), KIT.replace("processes = [\"processes/fix-issue.toml\"]", "processes = [\"../x.toml\"]")).unwrap();
     let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
     assert!(!ok && all.contains("without '..'"), "{all}");
+}
+
+
+#[test]
+fn kit_check_catches_a_label_or_connector_request_that_would_not_run() {
+    let t = T::new();
+    // A role may narrow the label, never widen it: dev must be in allow.
+    let with_role = KIT.replace("[intake.issues]", "[role.implementer]\nconnections = [\"dev\"]\n\n[intake.issues]");
+    fs::write(t.kit.join("kit.toml"), with_role).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(!ok && all.contains("not in allow"), "{all}");
+    // A process action on a connector the kit declares needs a covering effect.
+    fs::write(t.kit.join("kit.toml"), KIT).unwrap();
+    fs::write(t.kit.join("processes/fix-issue.toml"), PROCESS.replace("work = \"fix\"", "work = \"fix\"\nactions = [\"github:delete_repo\"]")).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(!ok && all.contains("declares no effect"), "{all}");
+    // A connector helper under <config>/kits/<name>/ must be listed in programs.
+    fs::write(t.kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
+    let bad = KIT.replace("connections = \"\"\"\n[github]", "connections = \"\"\"\n[helper]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"<config>/kits/software-factory/bin/not-installed.py\"]\n\n[github]");
+    fs::write(t.kit.join("kit.toml"), bad).unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(!ok && all.contains("not in programs"), "{all}");
 }

@@ -1139,7 +1139,7 @@ rounds   = 3              # 1件の作業を渡す回数の上限（最初と、
   - 受理（accept）は、これまでどおり人だけが決めます。
 - **確認役（`review = "<役割>"`）：** 提出された作業を、別の役割のエージェントが新しい会話で読み、`OK` か `CONCERNS` で始まる意見を返します。意見の本文は作業の中身を引用するので、監査ログには入れず、cpt の状態フォルダ（`<state>/advice/<コンパートメント>/`、本人だけが読める）に置きます。ログには、判定とハッシュと文字数だけを残します。`cpt work review` の画面に、判定と本文が出ます。確認役は何も決めず、何も変えません。そのため、確認役の役割は読むだけ（`write = []`、`shell = false`、`connections = []`）でなければならず、作成役（`run`）と同じ役割にはできません。`cpt work stats` には、意見のついた数と `CONCERNS` の数が出ます。
 - **rework：** `cpt work review` で rework にすると、作業はまた「待っている」に戻ります。次は同じ会話を続け、人の理由をそのまま伝えます。役割を変えて渡すとき（`cpt work run --role <別の役割> <id>`）は、新しい会話で始めます。`rounds` を使い切った作業は、もう自動では渡しません。
-- **失敗：** 起動に失敗したり（予算の上限など）、成果物が書かれなかったりした作業は、開いたまま残します。自動ではもう一度渡しません。`cpt work stats` の `stuck` に出るので、人が理由を見て、`cpt work run <id>` で渡し直すか、reject します。
+- **失敗：** 起動自体がエラーになった作業は、何も届いていないので `rounds` と `daily` の範囲で自動的に渡し直します。回り切ったもの、および起動は終わったのに成果物が書かれなかったものは、開いたまま残します。`cpt work stats` の `stuck` に出るので、人が理由を見て、`cpt work run <id>` で渡し直すか、reject します。
 - **同時に1つ：** 1つのコンパートメントで、作業を渡すのは同時に1つだけです。鍵を取ってから作業を読み直すので、2つの `cpt work run` が同じ作業を二重に渡すことはありません。1回に渡す数は、コンパートメントごとに3件までです（`--limit`）。予算（`budgets.toml`）を超えたコンパートメントでは起動しません。
 - **作業の番号：** 番号は鍵の中で決めるので、取り込みとセッションが同時に作業を開いても重なりません。
 - **記録：** 渡すたびに、監査ログに `handoff` の行を残します。行には、役割、LLM、会話、その起動（`cpt run` の記録）、エラーが入ります。作業を開いた行には、レシピの名前と版（`reply@2`）が入ります。
@@ -1711,6 +1711,7 @@ cpt matter abandon <c>/<id> --reason …
 cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
 ```
 
+- **壊れたラベルは隠しません**：コンパートメントの `.label.toml` が parse できないとき、`cpt matter tick` はそのコンパートメントを静かに抜かさず `label_error` を出し、`cpt process list` にも同じ行を出します。動くほかのコンパートメントの案件はそのまま進めます。
 - **記録**：監査ログに `"access": "matter"` の行（open、move、work、fact、abandon）として残り、コンパートメントごとに索引で畳みます。
 - **move の行**：cpt が進めた move には、原因の参照、宣言の sha256、`by = "cpt"` が入ります。
 - **源の実行**：源を実行した記録は `"access": "matter-source"` の行に残ります。
@@ -1744,7 +1745,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
 - **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
 - **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
-- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。
+- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。
 - **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
 - **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかの判断は、これまでどおり `send` の規則です。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
@@ -1783,6 +1784,7 @@ schema = "cpt.kit/1"
 name = "software-factory"
 version = 1
 processes = ["processes/fix-issue.toml"]
+programs = ["bin/dev-mcp.py"]       # コネクタの助プログラムなど：kits/<名前>/bin/dev-mcp.py に入れる
 skills = ["skills/fix-issue"]        # common/knowledge/skills/fix-issue に入れる（上の「skills」）
 
 [source.gh]
@@ -1808,14 +1810,14 @@ mode = "live"
 ```
 
 ```sh
-cpt kit check <dir>                          # 形の検査、工程の sha256、プログラムの sha256
+cpt kit check <dir>                          # 形と意味の検査、工程の sha256、プログラムの sha256
 cpt kit install <dir>                        # 工程を processes/ へ、プログラムを kits/<名前>/ へ、源を sources.toml へ（固定して）
 cpt kit status <名前> [--compartment <c>]        # 要求ごとに、人のファイルにもう書いてあるかと、採るための文
 cpt kit list
 ```
 
-- **入れるもの**：狭めるもの（工程）と計算するもの（固定した源）だけです。どれも運用者の管理下のファイルなので、人が `cpt ext accept` するまで、ひとりでに動くものは止まります。
-- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。
+- **入れるもの**：狭めるもの（工程）と計算するもの（固定した源）、キット自身のプログラム（`programs`。コネクタの助プログラムなど）だけです。どれも運用者の管理下のファイルなので、人が `cpt ext accept` するまで、ひとりでに動くものは止まります。`cpt kit check` は、要求ラベルが工程の sha256 を埋めると parse できること、役割が `allow` を広げていないこと、キット内のコネクタプログラムが `programs` にあること、工程の `actions` に対応する `effects` があることも確かめます。
+- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。
 - **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
 
 - **コンパートメントをまたぐ案件**：まだありません。1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（`docs/case-draft.md` 9.4）。
@@ -2296,7 +2298,7 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 
 - cpt は、そのコネクタを動かす中継（`cpt __mcp-bridge`）の中で出口（egress proxy）を開き、その番地を `{proxy}` と `HTTPS_PROXY` などで渡します。出口は `hosts` にしか通さず、通したものも断ったものも監査ログに残します（`access = "egress"`）。この機械や社内網の番地には通しません。`cpt-browser` は `--proxy` を受けると、この機械の番地への要求も出口に送り、WebRTC が出口を通らずに UDP を送ることも止めます。
 - 中継は呼び出しの引数（値とキー）も見て、`file:`・`chrome:`・`view-source:`・`data:`・`javascript:` などの URL（`about:blank` は除く）、`file:/` を含む文字列、`hosts` にない `http(s)`・`ws(s)` の URL と `//ホスト` を断ります。ブラウザと同じに、タブと改行を除き `\` を `/` と読んでから調べます。断った呼び出しはコネクタに届きません。
-- `{work}` は、そのコンパートメントの `work/<コネクタ名>/` です。cpt が作ります。
+- `{work}` は、そのコンパートメントの `work/<コネクタ名>/` です。cpt が作ります。`{compartment}` はコンパートメントのフォルダそのものです。コマンドの引数と `env` の値のどちらでも使え、`cpt act` がセッションの外でコネクタを呼ぶときにも同じ場所へ展開されます。
 - **今の限り：** ブラウザそのものは OS の囲いに入れていません。通信先を絞るのは、ブラウザの代理（proxy）の設定と、中継の引数の検査です。`hosts` が効くのは、コネクタが渡された出口（`{proxy}`・`HTTPS_PROXY`）を使う間だけです。出口を使わずに直接つなぐコネクタは絞れないので、`hosts` を書くのは出口を使うと分かっているコネクタ（`cpt-browser --proxy` など）にします。
 
 #### 本人のブラウザとつなぐ（Browser Bridge 拡張、self だけ）

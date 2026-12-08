@@ -743,11 +743,68 @@ fn enter(root: &Path, c: &Compartment, p: &Process, m: &Matter, note: Option<&st
     Ok(Some(w))
 }
 
+/// Whether this entry of the state already has its `do` write recorded as an action.
+/// A request that failed before its envelope was written leaves none, so it may be tried
+/// again after the operator repairs the cause and lifts the hold. A withdrawn or finished
+/// write has an envelope and is never made twice by this path.
+fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Vec<(crate::act::Envelope, crate::act::Fate)>, String> {
+    let entered_at = crate::clock::parse(&m.entered_at).unwrap_or(0);
+    let mut out = Vec::new();
+    for (id, fate) in crate::act::fates(state, &c.id)? {
+        let Ok(e) = crate::act::load(root, &c.id, &id) else { continue };
+        if e.matter.as_deref() != Some(m.id.as_str()) || e.action() != tool || e.matter_state.as_deref() != Some(m.state.as_str()) {
+            continue;
+        }
+        // Actions written before matter_entry existed are matched by time as closely as
+        // the old records allow.
+        if e.matter_entry == Some(m.entered_seq) || (e.matter_entry.is_none() && e.created >= entered_at) {
+            out.push((e, fate));
+        }
+    }
+    Ok(out)
+}
+
+fn unheld_after(root: &Path, c: &Compartment, m: &Matter, at: Option<i64>) -> Result<bool, String> {
+    let Some(at) = at else { return Ok(false) };
+    let scope = format!("matter:{}/{}", c.id, m.id);
+    for l in crate::audit::read(root, None, None)? {
+        if l["event"] == "unhold" && l["scope"] == scope && l["time"].as_str().and_then(crate::clock::parse).is_some_and(|t| t >= at) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
+    // A done reversible write whose connector answered with an error may be asked again
+    // after the matter's hold is lifted. An unknown answer is never repeated: whether the
+    // write happened is not known.
+    for (e, f) in do_acts(root, state, c, m, tool)? {
+        let retriable = f.status == crate::act::Status::Done && f.outcome.as_deref() == Some("error") && e.effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?;
+        if !retriable {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn do_errored(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
+    for (_, f) in do_acts(root, state, c, m, tool)? {
+        if f.status == crate::act::Status::Done && matches!(f.outcome.as_deref(), Some("error" | "unknown")) && !unheld_after(root, c, m, f.at)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What entering a state does besides its work: the write it declares (`do`), asked for
 /// by cpt through the same decision as any write (inline under a live rule, else waiting).
 fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
     let Some(s) = p.state.get(&m.state) else { return Ok(None) };
     let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
+    if do_already_asked(root, state, c, m, tool)? {
+        return Ok(None);
+    }
     let a = s.action(tool).ok_or("do names no action")?;
     let args = crate::process::args_filled(&a.args, &m.vars)?;
     let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
@@ -779,6 +836,9 @@ fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> 
 /// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
 pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value, String> {
     let mut out = Vec::new();
+    for (dir, e) in crate::intake::broken_labels(root) {
+        out.push(json!({ "compartment": dir, "label_error": e, "error": "a label that parses" }));
+    }
     let srcs = sources(config);
     for c in crate::intake::compartments(root)? {
         for name in c.label.process.keys() {
@@ -833,8 +893,29 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
         if crate::autonomy::held(state, &scopes(&c.id, name, &id))?.is_some() {
             continue;
         }
-        // Ask the sources the leaving edges wait on, when due.
+        // A state-entry write whose first request failed before an envelope existed is
+        // asked for again here; one already recorded (waiting, executing, done or
+        // withdrawn) is not duplicated.
         let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
+        let errored = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
+            Some(tool) => do_errored(root, state, c, &m, tool)?,
+            None => false,
+        };
+        if errored {
+            hold(root, state, &c.id, &id, "its state's write (do) ended in error or its answer is unknown")?;
+            errors.push(json!({ "matter": id, "error": "its state's write (do) ended in error or its answer is unknown" }));
+            continue;
+        }
+        match on_enter(root, config, state, c, &p, &m) {
+            Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
+            Ok(None) => {}
+            Err(e) => {
+                hold(root, state, &c.id, &id, &format!("its state's write (do) cannot be asked for: {e}"))?;
+                errors.push(json!({ "matter": id, "error": e }));
+                continue;
+            }
+        }
+        // Ask the sources the leaving edges wait on, when due.
         let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (_, e) in p.leaving(&m.state) {
             if let Some(f) = &e.cause.fact {

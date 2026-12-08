@@ -642,3 +642,54 @@ fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_th
     assert_eq!(v["done"]["withdrawn"], true, "{v}");
     assert!(t.seen().is_empty());
 }
+
+
+#[test]
+fn a_states_do_is_asked_again_after_its_first_request_failed_before_recording() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    // Break the connection declaration before merge is entered: the do cannot even be
+    // requested, so there is no pending envelope to repair or deliver.
+    fs::write(
+        t.config.join("connections.toml"),
+        format!(
+            "[fake]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"{}\", \"{}\"]\nreads = [\"search\"]\neffects = {{ \"create_*\" = \"reversible\" }}\n",
+            t.base.join("fake.py").display(),
+            t.base.join("seen.jsonl").display()
+        ),
+    )
+    .unwrap();
+    let (ok, v, _) = t.cpt(&["matter", "tick"]);
+    assert!(!ok && v["items"][0]["errors"][0]["error"].as_str().is_some_and(|e| e.contains("not among its declared effects")), "{v}");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["state"].as_str(), Some("merge"), "{m}");
+    assert!(t.acts().iter().all(|a| a["tool"] != "fake:merge"), "no half-made merge request is left");
+    assert!(cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"));
+    // Repair the declaration, lift the hold and let the irreversible write run inline.
+    fs::write(
+        t.config.join("connections.toml"),
+        format!(
+            "[fake]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"{}\", \"{}\"]\nreads = [\"search\"]\neffects = {{ \"create_*\" = \"reversible\", \"merge\" = \"irreversible\" }}\n",
+            t.base.join("fake.py").display(),
+            t.base.join("seen.jsonl").display()
+        ),
+    )
+    .unwrap();
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen()[1], json!({ "tool": "merge", "args": { "pr": "7" } }));
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!((m["state"].as_str(), m["status"].as_str()), (Some("done"), Some("done")), "{m}");
+    // The same state entry never asks twice: a further tick adds no duplicate merge.
+    let n = t.seen().len();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().len(), n);
+}
