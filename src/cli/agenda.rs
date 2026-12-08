@@ -42,7 +42,8 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
     let spec = || Spec { kind: one("kind"), title: one("title"), at: one("at"), end: one("end"), refs: many("ref"), note: one("note") };
     // The person, or a live `agenda` rule for the compartment (a program: Kyberion, a scheduler).
     // A rule never puts a meeting (`meeting:`) on the agenda; a `record` rule starts from the
-    // entry a calendar made instead (see `record_start`).
+    // entry a calendar made instead (see `record_start`): by default only one a person
+    // accepted; one this rule accepts only if the record rule says `rule_accepted = true`.
     let by = if verb == "list" {
         caller()
     } else {

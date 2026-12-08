@@ -597,6 +597,9 @@ pub fn run(
     // rule starts, under the person's standing grant (`rule_record`), audio only.
     let synthesized;
     let mut ruled: Option<RuleStart> = None;
+    // The calendar entry a rule's recording follows: its segment stops when the rule may
+    // no longer go on (see `running`).
+    let mut ruled_calendared: Option<crate::agenda_in::Calendared> = None;
     let mut screen_rule: Option<String> = None;
     let grant = match (grants.next(), hook) {
         (Some(grant), _) => grant,
@@ -661,6 +664,9 @@ pub fn run(
                     "scheduled_start":calendared.start_unix,"scheduled_end":calendared.end_unix,"from":synthesized.start_unix,"until":synthesized.end_unix,
                     "rule":start.rule,"by":start.by,"policy_sha256":start.policy_sha256,"registration_sha256":reg.sha256}),
                 )?;
+            }
+            if start.rule.is_some() {
+                ruled_calendared = Some(calendared);
             }
             ruled = Some(start);
             &synthesized
@@ -986,6 +992,11 @@ pub fn run(
         return Err("not enough time remains in this authorized recording segment".into());
     }
     let scope = [format!("compartment:{}", place.compartment)];
+    // A rule's recording goes on only while the rule may (live, no hold on it, its decision
+    // or its source, no Cedar forbid): checked as at a segment's start, at most once a second
+    // (it reads the policy), so a hold or a forbid stops the segment, not only the next one.
+    let rule_goes_on = hook.zip(ruled_calendared.as_ref());
+    let rule_checked = std::cell::Cell::new(None::<std::time::Instant>);
     // What keeps a segment authorized while it runs. A stop (`cpt meeting-audio stop` or
     // `done`) is not among them: it closes the segment, keeping what it recorded until then.
     let running = || -> Result<(), String> {
@@ -1004,6 +1015,12 @@ pub fn run(
             || store::registered(config, "meeting-audio")?.sha256 != reg.sha256
         {
             return Err("meeting capture authorization expired or was revoked".into());
+        }
+        if let Some((hook, calendared)) = rule_goes_on {
+            if rule_checked.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                (hook.goes_on)(event, calendared)?;
+                rule_checked.set(Some(std::time::Instant::now()));
+            }
         }
         Ok(())
     };

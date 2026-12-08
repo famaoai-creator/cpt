@@ -28,7 +28,9 @@
 //! # record: start recording a meeting the calendar scheduled (see `cpt meeting-audio`)
 //! # compartment (one), source = "<compartment>/<calendar source>" and daily are required;
 //! # lead_minutes (<= 10, default 0), grace_minutes (<= 15, default 5), overrun_minutes
-//! # (<= 30, default 0) bound when it may start and when it stops.
+//! # (<= 30, default 0) bound when it may start and when it stops. It starts only
+//! # meetings a person accepted onto the agenda; rule_accepted = true lets it start those an
+//! # agenda rule accepted too.
 //!
 //! [breaker]
 //! failures = 3               # handoffs of one recipe failing in a row: hold the recipe
@@ -139,6 +141,10 @@ pub struct Rule {
     /// record: how long past the scheduled end the recording may run (minutes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrun_minutes: Option<u32>,
+    /// record: also starts meetings whose calendar entry a rule (`agenda`) accepted; without
+    /// it, only those a person accepted, so a person is in the chain before the microphone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rule_accepted: bool,
 }
 
 impl Rule {
@@ -544,6 +550,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("lead_minutes", r.lead_minutes.is_some(), &["record"][..]),
             ("grace_minutes", r.grace_minutes.is_some(), &["record"][..]),
             ("overrun_minutes", r.overrun_minutes.is_some(), &["record"][..]),
+            ("rule_accepted", r.rule_accepted, &["record"][..]),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
@@ -610,6 +617,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 lead_minutes: None,
                 grace_minutes: None,
                 overrun_minutes: None,
+                rule_accepted: false,
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
                 irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
                     None | Some("false") => false,
@@ -939,13 +947,23 @@ pub struct Ask<'a> {
     pub flags: Vec<String>,
     /// record: when the thing is scheduled (unix seconds, start and end), as its calendar says.
     pub scheduled: Option<(i64, i64)>,
+    /// record: a rule, not a person, accepted the calendar entry onto the agenda.
+    pub rule_accepted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "as", rename_all = "lowercase")]
 pub enum Outcome {
     /// Decide it now, in the rule's name.
-    Live { rule: String, by: String, sampled: bool },
+    Live {
+        rule: String,
+        by: String,
+        sampled: bool,
+        /// record: the decision another process took on the same meeting stands; this one
+        /// decided nothing new (it is not a second start).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
     /// The person decides; what the rule would have decided is recorded.
     Shadow { rule: String, why: String },
     /// No rule decides: the person does.
@@ -1099,6 +1117,9 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         if now >= end + overrun {
             return Ok(Considered::Person("the meeting is over (its scheduled end and the rule's overrun passed)".into()));
         }
+        if let Some(why) = not_after_rule_accept(e, a) {
+            return Ok(Considered::Person(why));
+        }
     }
     let live_today = live_today_of(&e.id);
     if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
@@ -1139,6 +1160,14 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         }
     }
     Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), record_keys: e.rule.key_record.is_some(), sample: e.rule.sample, daily: e.rule.daily, scopes }))
+}
+
+/// record: why rule `e` does not start a meeting whose calendar entry a rule accepted (it
+/// follows only a person's accept unless it says `rule_accepted = true`), if it does not.
+fn not_after_rule_accept(e: &Effective, a: &Ask) -> Option<String> {
+    (a.decision == "record" && a.rule_accepted && !e.rule.rule_accepted).then(|| {
+        format!("a rule, not a person, accepted this meeting onto the agenda, and rule {} starts only meetings a person accepted: accept it yourself (cpt agenda accept), or write rule_accepted = true in the record rule of autonomy.toml", e.id)
+    })
 }
 
 /// The context of a decision for Cedar (see `schemas/cpt-decisions.cedarschema`).
@@ -1191,7 +1220,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         if a.decision == "record" {
             if let Some(d) = l.iter().rev().find(|d| d.rule == r.rule && d.decision == a.decision && d.subject == a.subject && d.mode == Mode::Live) {
                 let by = format!("policy:{} (owner {})", r.rule, p.owner.clone().unwrap_or_default());
-                return Ok(Outcome::Live { rule: r.rule.clone(), by, sampled: d.sampled });
+                return Ok(Outcome::Live { rule: r.rule.clone(), by, sampled: d.sampled, again: true });
             }
         }
         let live_today = l.iter().filter(|d| d.rule == r.rule && d.mode == Mode::Live && d.day == today).count() as u32;
@@ -1234,7 +1263,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
                  "keys": r.keys, "policy_sha256": p.sha256, "n": n, "by": by }),
     )?;
     Ok(match mode {
-        Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled },
+        Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled, again: false },
         Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() },
     })
 }
@@ -1254,6 +1283,9 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
     if e.rule.mode != Mode::Live || e.shadowed_by.is_some() {
         return Ok(Some(format!("rule {rule} is no longer live")));
     }
+    if let Some(why) = not_after_rule_accept(e, a) {
+        return Ok(Some(why));
+    }
     let mut scopes = scopes_of(a);
     scopes.push(format!("rule:{rule}"));
     if let Some(h) = held(state, &scopes)? {
@@ -1267,8 +1299,11 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
         let minute = (local.rem_euclid(86_400) / 60) as u32;
         let today = crate::clock::date(local);
         let l = ledger(state)?;
-        // As when it was decided: this decision is not yet among the day's.
-        let live_today = (l.iter().filter(|d| d.rule == e.id && d.mode == Mode::Live && d.day == today).count() as u32).saturating_sub(1);
+        // As when it was decided: this decision is not yet among the day's (if it was taken
+        // today: a meeting past midnight was started yesterday, and today's all count).
+        let today_of = |d: &Decided| d.rule == e.id && d.mode == Mode::Live && d.day == today;
+        let started_today = l.iter().rev().find(|d| d.rule == e.id && d.decision == a.decision && d.subject == a.subject && d.mode == Mode::Live).is_some_and(today_of);
+        let live_today = l.iter().filter(|d| today_of(d)).count() as u32 - u32::from(started_today);
         let ctx = decision_context(a, e, minute, local, live_today, agreed_in_a_row(&l, &e.id), crate::judgment::weakest(state, &e.rule.keys, a.compartment, a.decision));
         let actor = a.actor.unwrap_or("cpt");
         let resource = if a.compartment.is_empty() { "*" } else { a.compartment };
@@ -1618,6 +1653,7 @@ mod tests {
             (format!("{RECORD}overrun_minutes = 31\n"), "overrun_minutes is at most 30"),
             (RECORD.replace("lead_minutes", "lead_minute"), "unknown field"),
             ("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nlead_minutes = 5\n".to_owned(), "lead_minutes is for record"),
+            ("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nrule_accepted = true\n".to_owned(), "rule_accepted is for record"),
         ] {
             write(&d, POLICY_FILE, &bad);
             let e = load(&d).unwrap_err();
@@ -1681,6 +1717,47 @@ mod tests {
         assert!(matches!(record(&root, &state, &p, &m, &r, start).unwrap(), Outcome::Live { .. }));
         assert!(matches!(record(&root, &state, &p, &m, &r, start + 1).unwrap(), Outcome::Live { .. }));
         assert_eq!(ledger(&state).unwrap().iter().filter(|d| d.decision == "record").count(), 1);
+    }
+
+    #[test]
+    fn a_second_start_of_one_meeting_at_once_is_not_a_fresh_start() {
+        let d = tmp("record-again");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, &format!("{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        let start = 1_765_000_000;
+        let m = Ask { decision: "record", compartment: "company-b", source: Some("company-b/cal"), subject: "company-b:meeting:m1@1", what: "record", scheduled: Some((start, start + 3600)), ..Default::default() };
+        let Considered::Rule(r) = consider(&state, &p, &m, start).unwrap() else { panic!("a rule decides it") };
+        // The first decides (a fresh start); the second, at once, takes that decision.
+        assert!(matches!(record(&root, &state, &p, &m, &r, start).unwrap(), Outcome::Live { again: false, .. }));
+        assert!(matches!(record(&root, &state, &p, &m, &r, start).unwrap(), Outcome::Live { again: true, .. }));
+        let decided = crate::audit::read(&root, None, None).unwrap().iter().filter(|l| l["event"] == "decided").count();
+        assert_eq!(decided, 1);
+    }
+
+    #[test]
+    fn a_meeting_started_yesterday_goes_on_counted_against_all_of_todays_starts() {
+        let d = tmp("record-midnight");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, "controls/one-a-day.cedar", "@id(\"one-a-day\")\nforbid (principal, action == Cpt::Action::\"record\", resource) when { context.decided_today >= 1 };\n");
+        write(&cfg, POLICY_FILE, &format!("packs = [\"one-a-day\"]\n{}mode = \"live\"\n", RECORD.replace("daily = 1", "daily = 5")));
+        let p = load(&cfg).unwrap();
+        let rule = p.rules[0].id.clone();
+        let local = crate::clock::now_unix() + p.tz_minutes * 60;
+        let started = |n: u64, day: String, subject: &str| Decided {
+            n, at: String::new(), day, rule: rule.clone(), decision: "record".into(), compartment: "company-b".into(), subject: subject.into(),
+            what: "record".into(), mode: Mode::Live, sampled: false, agreed: None, checked_by: None, note: None,
+        };
+        // Last night's meeting runs past midnight; this morning's started today.
+        write_json(&ledger_path(&state), &vec![started(1, crate::clock::date(local - 86_400), "company-b:meeting:night@1"), started(2, crate::clock::date(local), "company-b:meeting:morning@2")]).unwrap();
+        let ask = |subject| Ask { decision: "record", compartment: "company-b", source: Some("company-b/cal"), subject, what: "record", scheduled: Some((0, 1)), actor: Some("program"), ..Default::default() };
+        // This morning's: decided as the first today, it goes on.
+        assert_eq!(goes_on(&state, &p, &ask("company-b:meeting:morning@2"), &rule).unwrap(), None);
+        // Last night's: today already has one start, so the forbid stops it.
+        let why = goes_on(&state, &p, &ask("company-b:meeting:night@1"), &rule).unwrap().expect("the forbid counts this morning's");
+        assert!(why.contains("one-a-day"), "{why}");
     }
 
     #[test]

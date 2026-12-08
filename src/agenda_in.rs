@@ -540,6 +540,9 @@ pub struct Calendared {
     /// it. A recording's margins stop at them, so two meetings are never recorded as one.
     pub before_end: Option<i64>,
     pub after_start: Option<i64>,
+    /// Who accepted the calendar's proposal onto the agenda (`person:…`, or a rule's
+    /// `policy:…`; empty if not kept). A record rule follows a rule's accept only when it says so.
+    pub accepted_by: String,
 }
 
 /// The one open entry of `c`'s agenda carrying `intake:<source>/<event>` (`event` as
@@ -578,6 +581,7 @@ pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> 
                 end_unix,
                 before_end: others().filter(|(s, _)| *s < item.start_unix).map(|(_, e)| e).max(),
                 after_start: others().map(|(s, _)| s).filter(|s| *s > item.start_unix).min(),
+                accepted_by: p.decided_by.clone().unwrap_or_default(),
             })
         }
         Some(_) => Err(format!("agenda entry {} does not keep the time its calendar proposed", item.id)),
