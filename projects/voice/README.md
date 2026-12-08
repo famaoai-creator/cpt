@@ -390,6 +390,37 @@ model = "system"
 `[streams.<profile>]` の `language` と `target_language` で指定します。
 ワーカー起動時に翻訳資産のインストール状態を確認します。
 
+### Cohere Transcribe 2（Apple Silicon）
+
+[Cohere Transcribe 2 の 2B MLX 6-bit 版](https://huggingface.co/mlx-community/cohere-transcribe-2.0-6bit) を、ローカルの `command` プロバイダーとして使えます。Python 3.12 の仮想環境とモデルは、チェックアウトの外に置けます。以下のリビジョンで動作を確認しています。
+
+```sh
+uv venv --python 3.12 /absolute/path/to/cohere-venv
+uv pip install --python /absolute/path/to/cohere-venv/bin/python \
+  'mlx-audio @ git+https://github.com/Blaizzy/mlx-audio.git@41fef3e98702bf59c75f2994a6227afdffefa62d'
+/absolute/path/to/cohere-venv/bin/hf download mlx-community/cohere-transcribe-2.0-6bit \
+  --revision 5084d9c8cb806833dbd92568fb333dfb12a4c49a \
+  --local-dir /absolute/path/to/cohere-transcribe-2.0-6bit
+```
+
+次のラッパーを実行可能にし、`ext/voice.toml` の `command` にその絶対パスを指定します。
+
+```sh
+#!/bin/sh
+exec /absolute/path/to/cohere-venv/bin/python \
+  /absolute/path/to/cpt/projects/voice/adapters/cohere-transcribe-mlx.py "$@"
+```
+
+```toml
+[providers.cohere-2b]
+adapter = "command"
+command = "/absolute/path/to/cohere-transcribe"
+model = "/absolute/path/to/cohere-transcribe-2.0-6bit"
+language = "ja"
+```
+
+設定を `cpt ext accept` で承認し、録音フォルダー内の WAV を `transcribe-meeting meeting.wav cohere-2b` で処理します。モデルは指定したローカルディレクトリから読み込みます。CPT Voice には区間ごとの開始・終了時刻と整形済みのテキストを返します。
+
 ### macOS標準の文字起こし
 
 macOS 26以降の [Speechワーカー](adapters/macos/transcribe.swift) は、
