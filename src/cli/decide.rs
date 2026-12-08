@@ -33,7 +33,7 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
     let subject = format!("{compartment}:meeting:{event}@{}", c.start_unix);
-    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), ..Default::default() };
+    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), ..Default::default() };
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let rule_of = |p: &cpt::autonomy::Policy, id: &str, by: String, fresh: bool| -> Result<RuleStart, String> {
@@ -65,12 +65,19 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
             }
         }
     }
-    let (by, by_a_rule) = person_or_rule("cpt meeting-audio capture of a meeting without a grant of its own", &a, env_session, &place.root, None)?;
-    if !by_a_rule {
+    let what = "cpt meeting-audio capture of a meeting without a grant of its own";
+    if person(env_session) || env_session.is_some() || under_a_session() {
+        // The person (a session is refused): a rule decides only for a program, below.
+        let (by, _) = person_or_rule(what, &a, env_session, &place.root, None)?;
         return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
     }
+    // A program, by a live rule. Two processes starting the same meeting at once: the one
+    // whose decision stands starts it; the other goes on with it (one start row).
+    let mut a = a.clone();
+    a.actor = Some("program");
+    let (by, again) = by_rule_again(what, &a, &place.root, None)?;
     let id = by.strip_prefix("policy:").and_then(|x| x.split(' ').next()).ok_or("a rule decided, but its id is not in its name")?.to_owned();
-    rule_of(&cpt::autonomy::load(&config)?, &id, by, true)
+    rule_of(&cpt::autonomy::load(&config)?, &id, by, !again)
 }
 
 /// Whether the recording a live `record` rule started of `event` may go on now (the rule is
@@ -86,7 +93,7 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
     let state = state_dir().ok_or("HOME is not set")?;
     let d = cpt::autonomy::live_on(&state, "record", &subject)?.ok_or_else(|| format!("no live record rule's decision stands for {event}"))?;
     let p = cpt::autonomy::load(&config)?;
-    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), actor: Some("program"), ..Default::default() };
+    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), actor: Some("program"), ..Default::default() };
     match cpt::autonomy::goes_on(&state, &p, &a, &d.rule)? {
         Some(why) => Err(format!("recording {event} that rule {} started stops: {why}", d.rule)),
         None => Ok(()),
@@ -127,6 +134,12 @@ pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option
 
 /// Only a live rule (and its keys): what cpt does on its own (`cpt autonomy tick`).
 pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<String, String> {
+    by_rule_again(what, a, root, keys).map(|(by, _)| by)
+}
+
+/// [`by_rule`], and whether the rule's decision was taken already (another process started
+/// the same meeting at once: its decision stands, this one decided nothing new).
+fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), String> {
     use cpt::autonomy::{Considered, Mode, Outcome};
     // The decision goes into a tree's audit log: outside one, only the person decides.
     if !root.join(ROOT_FILE).is_file() {
@@ -151,7 +164,7 @@ pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Opt
         }
     }
     match cpt::autonomy::record(root, &state, &policy, a, &ready, now)? {
-        Outcome::Live { by, .. } => Ok(by),
+        Outcome::Live { by, again, .. } => Ok((by, again)),
         Outcome::Shadow { rule, why } => Err(format!("{what} is for a person at a terminal: rule {rule} runs in the shadow ({why}), and what it would do is recorded; cpt autonomy digest shows how often it agreed with you, and mode = \"live\" in autonomy.toml lets it decide")),
         Outcome::Person { why } => Err(format!("{what} is for a person at a terminal ({why})")),
     }

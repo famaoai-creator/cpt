@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The stand-in FFmpeg: lists two inputs, and gives silence of the planned length (or fails
-/// while a `fail` file is next to it).
+/// while a `fail` file is next to it, or records on without giving anything while a `slow`
+/// file is).
 const FFMPEG: &str = r#"#!/bin/sh
 case "$*" in *list_devices*)
   printf '[av] AVFoundation audio devices:\n[av] [0] Mic [uid:mic]\n[av] [1] Loop [uid:loop]\n' >&2; exit 1;;
 esac
 [ -e "$(dirname "$0")/fail" ] && exit 1
+[ -e "$(dirname "$0")/slow" ] && exec sleep 60
 n=0; prev=""; per=4
 for a in "$@"; do [ "$prev" = "-t" ] && n=$a; [ "$a" = "-ac" ] && per=2; prev=$a; done
 head -c $((n * 16000 * per)) /dev/zero
@@ -63,6 +65,10 @@ impl T {
     /// A meeting the calendar of `c` scheduled `start`..`end` seconds from now, accepted by the
     /// person onto the agenda. Its event id.
     fn meeting(&self, c: &str, uid: &str, start: i64, end: i64) -> String {
+        self.meeting_by(c, uid, start, end, "person:t")
+    }
+    /// The same, accepted onto the agenda by `by`.
+    fn meeting_by(&self, c: &str, uid: &str, start: i64, end: i64, by: &str) -> String {
         let now = cpt::clock::now_unix();
         let ics_time = |t: i64| cpt::clock::rfc3339(now + t).replace(['-', ':'], "");
         let ics = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{uid}\nSUMMARY:Weekly\nDTSTART:{}\nDTEND:{}\nEND:VEVENT\nEND:VCALENDAR\n", ics_time(start), ics_time(end));
@@ -71,11 +77,15 @@ impl T {
         let dir = self.root.join(c);
         cpt::agenda_in::propose(&self.root, &self.state, &id, &dir, "cal", uid, Some(ics.as_bytes()), "x.ics", &map, now).unwrap();
         for p in cpt::agenda_in::waiting(&self.state, std::slice::from_ref(&id)).unwrap() {
-            cpt::agenda_in::accept(&self.root, &self.state, &p.id, &cpt::agenda::Spec::default(), "person:t").unwrap();
+            cpt::agenda_in::accept(&self.root, &self.state, &p.id, &cpt::agenda::Spec::default(), by).unwrap();
         }
         cpt::intake::sid(uid)
     }
     fn cpt(&self, args: &[&str], person: bool) -> (bool, Value, String) {
+        let out = self.command(args, person).output().unwrap();
+        (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+    fn command(&self, args: &[&str], person: bool) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
         cmd.args(args)
             .current_dir(self.root.join("company-a"))
@@ -93,8 +103,7 @@ impl T {
             self.w(&self.state.join("console-grants/g-0a1b.json"), &g.to_string());
             cmd.env("CPT_CONSOLE_GRANT", "g-0a1b.s3cret");
         }
-        let out = cmd.output().unwrap();
-        (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned())
+        cmd
     }
     fn capture(&self, event: &str) -> (bool, Value, String) {
         self.cpt(&["meeting-audio", "capture", event], false)
@@ -299,6 +308,62 @@ fn a_rules_recording_stops_at_the_scheduled_end_and_its_overrun() {
     let (ok, v, err) = t.capture(&m);
     assert!(ok, "{err}");
     assert!(v["frames"].as_u64().unwrap() <= 20 * 16000, "{v}");
+    let (_, end) = scheduled(&t, &m);
+    assert_eq!(started_span(&t, &m).unwrap().1, end);
+    // With a minute's overrun: past the scheduled end, and stopped a minute after it.
+    let t = T::new(true);
+    t.policy(&RULE.replace("mode = ", "overrun_minutes = 1
+mode = "));
+    let m = t.meeting("company-a", "short@a", -1, 20);
+    let (ok, v, err) = t.capture(&m);
+    assert!(ok, "{err}");
+    assert!(v["frames"].as_u64().unwrap() > 40 * 16000, "{v}");
+    let (_, end) = scheduled(&t, &m);
+    assert_eq!(started_span(&t, &m).unwrap().1, end + 60);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hold_on_record_decisions_stops_a_rules_segment_while_it_records() {
+    let t = T::new(true);
+    t.policy(RULE);
+    let m = t.meeting("company-a", "weekly@a", -1, 1800);
+    t.w(&t.ffmpeg.with_file_name("slow"), "");
+    let mut child = t.command(&["meeting-audio", "capture", &m], false).spawn().unwrap();
+    let waited = std::time::Instant::now();
+    while t.rows("meeting-audio-start") == 0 {
+        assert!(waited.elapsed() < std::time::Duration::from_secs(20), "the segment did not start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // It records: nothing stops it on its own.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(child.try_wait().unwrap().is_none(), "the segment goes on while nothing holds the rule");
+    cpt::autonomy::hold(&t.root, &t.state, "decision:record", "not today", "person:t").unwrap();
+    let held = std::time::Instant::now();
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("held (decision:record)"), "{err}");
+    assert!(held.elapsed() < std::time::Duration::from_secs(10), "stopped within the segment, not at its end");
+    assert_eq!(t.wavs(), 0, "a revoked segment keeps nothing");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_rule_starts_a_meeting_a_rule_accepted_only_when_it_says_rule_accepted() {
+    let t = T::new(true);
+    t.policy(&format!("{RULE}[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-a\"\nmode = \"live\"\n"));
+    let agenda_rule = cpt::autonomy::load(&t.config).unwrap().rules.iter().find(|e| e.rule.decision == "agenda").unwrap().id.clone();
+    let by = format!("policy:{agenda_rule} (owner P)");
+    let m = t.meeting_by("company-a", "weekly@a", -1, 1800, &by);
+    let (ok, _, err) = t.capture(&m);
+    assert!(!ok && err.contains("rule_accepted = true"), "{err}");
+    assert_eq!((t.wavs(), t.rows("meeting-record-start")), (0, 0));
+    assert!(cpt::autonomy::ledger(&t.state).unwrap().iter().all(|d| d.decision != "record"), "nothing was decided");
+    // The person writes that the record rule follows the agenda rule's accepts too.
+    t.policy(&format!("{}[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-a\"\nmode = \"live\"\n", RULE.replace("mode = ", "rule_accepted = true\nmode = ")));
+    let (ok, v, err) = t.capture(&m);
+    assert!(ok, "{err}");
+    assert_eq!(v["status"], "recorded", "{v}");
 }
 
 #[cfg(target_os = "macos")]
