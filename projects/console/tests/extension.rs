@@ -93,7 +93,7 @@ fn what_a_program_writes_is_checked() {
         { "name": "bad", "command": [bad], "sha256": sha256_file(Path::new(&bad)).unwrap() },
         { "name": "shell", "command": [shell], "sha256": sha256_file(Path::new(&shell)).unwrap() },
         { "name": "slow", "command": [slow], "sha256": sha256_file(Path::new(&slow)).unwrap(), "timeout": 1 },
-        { "name": "relative", "command": ["crm"], "sha256": "00" },
+        { "name": "relative", "command": ["crm"], "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
     ]));
     assert_eq!(x.panels.len(), 3);
     assert!(
@@ -114,4 +114,153 @@ fn what_a_program_writes_is_checked() {
         .run_panel(&src, "slow", &json!({}))
         .unwrap_err()
         .contains("longer than"));
+}
+
+#[test]
+fn a_static_panel_loads_through_the_pinned_file_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Source {
+        exe: "/nonexistent/cpt".into(),
+        root: dir.path().into(),
+        compartments: vec![],
+        person: None,
+    };
+    let file = dir.path().join("panel.json");
+    std::fs::write(
+        &file,
+        r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#,
+    )
+    .unwrap();
+    let x = ext(json!([{
+        "name": "project-documents",
+        "file": file,
+        "sha256": sha256_file(&file).unwrap().to_uppercase(),
+    }]));
+    assert!(x.problems.is_empty(), "{:?}", x.problems);
+    let panel = x.run_panel(&src, "project-documents", &json!({})).unwrap();
+    assert!(matches!(panel.view, View::List { items, .. } if !items.is_empty()));
+
+    std::fs::write(&file, "{}").unwrap();
+    assert!(x
+        .run_panel(&src, "project-documents", &json!({}))
+        .unwrap_err()
+        .contains("changed since it was pinned"));
+}
+
+#[test]
+fn a_relative_static_panel_is_resolved_beside_the_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("ext");
+    std::fs::create_dir_all(base.join("console/panels")).unwrap();
+    let file = base.join("console/panels/documents.json");
+    std::fs::write(
+        &file,
+        r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#,
+    )
+    .unwrap();
+    let x = Extensions::from_settings_at(
+        &json!({ "settings": { "panel": [{
+            "name": "project-documents",
+            "file": "console/panels/documents.json",
+            "sha256": sha256_file(&file).unwrap(),
+        }] } }),
+        Some(&base),
+    );
+    assert!(x.problems.is_empty(), "{:?}", x.problems);
+    assert_eq!(x.panels[0].file.as_deref(), Some(file.as_path()));
+
+    let bad = Extensions::from_settings_at(
+        &json!({ "settings": { "panel": [{
+            "name": "escape",
+            "file": "../outside.json",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        }] } }),
+        Some(&base),
+    );
+    assert!(bad.panels.is_empty());
+    assert!(
+        bad.problems.iter().any(|p| p.contains("inside")),
+        "{:?}",
+        bad.problems
+    );
+
+    let no_base = Extensions::from_settings(&json!({ "settings": { "panel": [{
+            "name": "relative",
+            "file": "console/panels/documents.json",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        }] } }));
+    assert!(no_base.panels.is_empty());
+    assert!(no_base
+        .problems
+        .iter()
+        .any(|p| p.contains("registration file's location")));
+
+    let wrong_shape = Extensions::from_settings_at(
+        &json!({ "settings": { "panel": [
+            { "name": "neither", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+            { "name": "both", "file": "x.json", "command": ["/bin/x"], "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+        ] } }),
+        Some(&base),
+    );
+    assert!(wrong_shape.panels.is_empty());
+    assert!(wrong_shape
+        .problems
+        .iter()
+        .any(|p| p.contains("file or command")));
+    assert!(wrong_shape
+        .problems
+        .iter()
+        .any(|p| p.contains("alternatives")));
+}
+
+#[test]
+fn a_static_panel_pin_is_of_the_whole_file_and_the_size_limit_still_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Source {
+        exe: "/nonexistent/cpt".into(),
+        root: dir.path().into(),
+        compartments: vec![],
+        person: None,
+    };
+    let file = dir.path().join("too-large.json");
+    std::fs::write(&file, vec![b'0'; (1 << 20) + 1]).unwrap();
+    let x = ext(json!([{
+        "name": "large",
+        "file": file,
+        "sha256": sha256_file(dir.path().join("too-large.json").as_path()).unwrap(),
+    }]));
+    let e = x.run_panel(&src, "large", &json!({})).unwrap_err();
+    assert!(e.contains("exceeds 1 MiB"), "{e}");
+}
+
+#[test]
+fn a_malformed_pin_is_a_settings_problem_before_anything_runs() {
+    let x = ext(json!([{ "name": "bad-pin", "command": ["/bin/x"], "sha256": "00" }]));
+    assert!(x.panels.is_empty());
+    assert!(x
+        .problems
+        .iter()
+        .any(|p| p.contains("64 hexadecimal digits")));
+}
+
+#[test]
+fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = Source {
+        exe: "/nonexistent/cpt".into(),
+        root: dir.path().into(),
+        compartments: vec![],
+        person: None,
+    };
+    let large = program(dir.path(), "large-output", "yes x | head -c 1048577");
+    let pin = sha256_file(Path::new(&large)).unwrap();
+    let x = ext(json!([{
+        "name": "large-output",
+        "command": [large],
+        "sha256": pin,
+    }]));
+    assert!(x
+        .run_panel(&src, "large-output", &json!({}))
+        .unwrap_err()
+        .contains("exceeds 1 MiB"));
 }

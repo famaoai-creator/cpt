@@ -105,6 +105,9 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
         "{head}{}",
         rule.repeat(w.saturating_sub(width(&head)))
     ));
+    if let Some(hint) = &p.hint {
+        out.push(format!("  {}", fit(hint, w.saturating_sub(2)).trim_end()));
+    }
     match &p.view {
         View::Table {
             columns,
@@ -288,5 +291,18 @@ mod tests {
         assert_eq!(fit("ab", 4), "ab  ");
         assert_eq!(cell(&serde_json::json!(0.81), "ratio"), "81%");
         assert_eq!(cell(&serde_json::json!(152000), "tokens"), "152k");
+    }
+
+    #[test]
+    fn a_panel_hint_is_shown_in_the_text_face_too() {
+        let p: Panel = serde_json::from_value(serde_json::json!({
+            "schema": crate::model::SCHEMA,
+            "title": "Documents",
+            "hint": "replace the placeholders before running",
+            "view": { "type": "text", "text": "body" }
+        }))
+        .unwrap();
+        let lines = render(&p, 60, true);
+        assert!(lines.iter().any(|l| l.contains("replace the placeholders")));
     }
 }

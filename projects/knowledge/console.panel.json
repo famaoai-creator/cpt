@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "knowledge",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Knowledge",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "ナレッジを検索",
+          "subtitle": "cpt-knowledge \"$CPT\" \"$COMPARTMENT_DIR\" search \"$QUERY\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-knowledge \"$CPT\" \"$COMPARTMENT_DIR\" search \"$QUERY\""
+            }
+          ]
+        },
+        {
+          "title": "レシピの採用後を計測",
+          "subtitle": "cpt-knowledge \"$CPT\" \"$COMPARTMENT_DIR\" measure reply@2",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-knowledge \"$CPT\" \"$COMPARTMENT_DIR\" measure reply@2"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

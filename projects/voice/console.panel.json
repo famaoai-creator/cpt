@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "voice",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Voice",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "会議音声を文字起こし",
+          "subtitle": "cpt-voice --settings \"$CPT\" transcribe-meeting meeting.wav local",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-voice --settings \"$CPT\" transcribe-meeting meeting.wav local"
+            }
+          ]
+        },
+        {
+          "title": "監査済み録音を文字起こし",
+          "subtitle": "cpt-voice --settings \"$CPT\" transcribe-event \"$EVENT_ID\" \"$PROVIDER\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-voice --settings \"$CPT\" transcribe-event \"$EVENT_ID\" \"$PROVIDER\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

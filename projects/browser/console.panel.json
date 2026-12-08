@@ -1,0 +1,37 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "browser",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Browser",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "専用ブラウザを起動",
+          "subtitle": "cpt-browser --profile \"$PROFILE_DIR\" --out \"$OUT_DIR\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-browser --profile \"$PROFILE_DIR\" --out \"$OUT_DIR\""
+            }
+          ]
+        },
+        {
+          "title": "ブラウザ連携を起動",
+          "subtitle": "cpt-browser bridge --mailbox \"$MAILBOX_DIR\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-browser bridge --mailbox \"$MAILBOX_DIR\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

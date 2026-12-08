@@ -1,0 +1,26 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "control",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Control",
+    "hint": "コマンド中の $CPT などは、そのまま実行せず、実際のパスや値に置き換えます。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "承認状態を確認",
+          "subtitle": "cpt-control status \"$DB\" \"$REF\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-control status \"$DB\" \"$REF\""
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

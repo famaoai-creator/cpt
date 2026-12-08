@@ -6,6 +6,8 @@
 //!   cpt-console panel <name> [--compartment C] [--json]
 //!                                            one panel (built-in or ext:<name>)
 //!   cpt-console check                        what is wrong with the settings
+//!   cpt-console project-panel check <file>     check a project panel contribution
+//!   cpt-console project-panel install <file>... install them (the person then runs cpt ext accept; --no-layout only registers)
 //!   cpt-console init [--force]               write <config>/console.toml with comments
 //!   cpt-console path                         where the settings are
 //!
@@ -26,6 +28,8 @@ const USAGE: &str = "cpt-console: the person's console for cpt
   cpt-console panel <name> [--compartment C] [--json]
                                                one panel (built-in or ext:<name>)
   cpt-console check                            what is wrong with the settings
+  cpt-console project-panel check <file>       check a cpt.console-project-panel/1 file
+  cpt-console project-panel install <file>...   install into <config>/ext/console* (then: cpt ext accept); --no-layout only registers
   cpt-console init [--force]                   write <config>/console.toml, with comments
   cpt-console path                             where the settings are
 
@@ -121,6 +125,140 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             std::fs::write(&path, config::DEFAULT)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             println!("{}", path.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        ["project-panel", "check", file] => {
+            let files_answer = cpt_client::Cpt::new(&exe)
+                .call(&["ext", "files"], "cpt.ext-files/1")
+                .map_err(|e| e.to_string())?;
+            let config = files_answer.value["config"]
+                .as_str()
+                .map(std::path::PathBuf::from)
+                .ok_or("cpt did not say where its configuration is")?;
+            let registration = config.join("ext").join("console.toml");
+            let text = cpt_console::project_panel::read_registration(&registration)?;
+            let views = cpt_console::project_panel::registered_views(&text)
+                .map_err(|e| format!("{}: {e}", registration.display()))?;
+            let c =
+                cpt_console::project_panel::read_contribution(std::path::Path::new(file), &views)?;
+            let installation = cpt_console::project_panel::installation_status(&c, &text, &config)
+                .map_err(|e| format!("{}: {e}", registration.display()))?;
+            println!("ok       {} ({})", c.project, c.panel.title);
+            println!(
+                "install  {} ({}, sha256 {})",
+                installation.state.word(),
+                installation.panel,
+                installation.sha256
+            );
+
+            let asset_file = format!("ext/console/panels/{}.json", c.project);
+            let state_of = |name: &str| {
+                files_answer.value["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|x| x["file"].as_str() == Some(name))
+                    .and_then(|x| x["state"].as_str())
+                    .unwrap_or("absent")
+            };
+            let registration_state = state_of("ext/console.toml");
+            let asset_state = state_of(&asset_file);
+            let asset_relevant = !matches!(
+                installation.state,
+                cpt_console::project_panel::InstallState::NotRegistered
+                    | cpt_console::project_panel::InstallState::RegistrationConflict
+            );
+            let governed_pending = installation.state
+                != cpt_console::project_panel::InstallState::NotRegistered
+                && (registration_state != "accepted"
+                    || (asset_relevant && asset_state != "accepted"));
+            if installation.state == cpt_console::project_panel::InstallState::NotRegistered {
+                println!("governed not-installed");
+            } else if governed_pending {
+                println!(
+                    "governed pending (ext/console.toml: {registration_state}; {asset_file}: {asset_state})"
+                );
+            } else {
+                println!("governed accepted");
+            }
+
+            match installation.state {
+                cpt_console::project_panel::InstallState::Current => {
+                    if governed_pending {
+                        println!("next       look at the change, then run: cpt ext accept")
+                    }
+                }
+                cpt_console::project_panel::InstallState::NotRegistered => {
+                    println!("next       install it: cpt-console project-panel install {file}")
+                }
+                cpt_console::project_panel::InstallState::UpdateAvailable => {
+                    println!("next       install this version again: cpt-console project-panel install {file}")
+                }
+                cpt_console::project_panel::InstallState::AssetMissing => {
+                    println!("next       restore it with: cpt-console project-panel install {file}")
+                }
+                cpt_console::project_panel::InstallState::RegistrationConflict => println!(
+                    "next       ext:{} names another file; review {} before installing",
+                    installation.panel,
+                    registration.display()
+                ),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["project-panel", "install", files @ ..] if !files.is_empty() => {
+            let config = cpt_console::source::config_folder(&exe)?;
+            let registration = config.join("ext").join("console.toml");
+            let old_registration = cpt_console::project_panel::read_registration(&registration)?;
+            let views = cpt_console::project_panel::registered_views(&old_registration)
+                .map_err(|e| format!("{}: {e}", registration.display()))?;
+            // Check the whole batch before writing anything. One bad file should not leave
+            // the earlier panels half-installed.
+            let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
+            let checked = cpt_console::project_panel::read_contributions(&paths, &views)?;
+            let contributions: Vec<(&str, _)> = files.iter().copied().zip(checked).collect();
+            // Establish cpt's extension baseline only after the batch is known to be valid,
+            // but before writing governed files. Otherwise, on a first-ever cpt use, the
+            // newly installed files themselves would become that baseline.
+            cpt_client::Cpt::new(&exe)
+                .call(&["ext", "status"], "cpt.ext-status/1")
+                .map_err(|e| e.to_string())?;
+            let mut installed = Vec::new();
+            for (file, c) in &contributions {
+                installed.push(
+                    cpt_console::project_panel::install_contribution_with_layout(
+                        c,
+                        &path,
+                        &config,
+                        !a.has("--no-layout"),
+                    )
+                    .map_err(|e| format!("{file}: {e}"))?,
+                );
+            }
+            for one in &installed {
+                println!(
+                    "installed  {} as ext:{} ({})",
+                    one.project,
+                    one.panel,
+                    if a.has("--no-layout") {
+                        "layout untouched"
+                    } else if one.layout_added {
+                        "layout added"
+                    } else {
+                        "already in layout"
+                    }
+                );
+            }
+            if let Some(one) = installed.first() {
+                println!(
+                    "assets     {}",
+                    one.asset.parent().unwrap_or(one.asset.as_path()).display()
+                );
+                println!("registration {}", one.registration.display());
+                if !a.has("--no-layout") {
+                    println!("settings   {}", one.settings.display());
+                }
+            }
+            println!("next       look at the change, then run: cpt ext accept");
             Ok(ExitCode::SUCCESS)
         }
         ["check"] => {

@@ -93,8 +93,61 @@ scopes = ["company-a"]
 ```
 
 - **パネルのプログラム**は標準入力で `{"schema":"cpt.panel-request/1","panel":…,"filter":…,"options":…,"locale":…,"compartment":…}` を受け取り、`cpt.panel/1` を1つ書きます。ツリーのフォルダで、環境変数を消して動き、1 MiB・タイムアウトで打ち切ります。書いたものは検査します（色調・列の種類・action の種類）。
+- **パネルのファイル**は `[[panel]]` に `file` と `sha256` を指定します。`file` と `command` はどちらか一方を指定します。`sha256` は 64 桁の十六進数です（大文字でも照合できます）。`file` は絶対パス、または `ext/console.toml` からの相対パスです（`..` で外へは出られません）。Console は最大 1 MiB の `cpt.panel/1` を読み、読んだ bytes そのもののハッシュとパネルの内容を検査します。ファイルのパネルは静的です：filter・compartment・locale の request は渡されません。
 - **表示スクリプト**は `CptConsole.registerView(type, (el, view, ctx) => …)` / `registerCell(kind, fn)` / `CptConsole.h(...)` / `CptConsole.kb(type, props, ...子)`（キットの部品1つ）/ `CptConsole.renderA2UI(el, components, {onAction})` を使います。固定した sha256 と違えば配りません。
 - **スクリプトなしで部品を使う**：パネルのプログラムは `{"type": "a2ui", "components": [...], "text": "…"}` を書けます。部品は Kyberion の `kyberion-base` カタログ（`ui:*`、平らな一覧で子は id で指す、500 個まで）。`{"id": "cpt.action", "payload": {"index": n}}` の action はそのパネルの `actions[n]` を実行し、それ以外の action は何もしません。テキストの顔は `text` を出します。
+
+### プロジェクトのパネルを追加する
+
+各プロジェクトは `projects/<名前>/console.panel.json` に、自分の静的パネルを **contribution** として置けます。これはそのまま実行対象の `cpt.panel/1` ではなく、プロジェクト名と種類を持つ `cpt.console-project-panel/1` です。
+
+```json
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "documents",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Documents",
+    "hint": "コマンド中の $CPT などは実際の値に置き換えます。",
+    "view": { "type": "list", "items": [] }
+  }
+}
+```
+
+登録は Console のコマンドで行います。
+
+```sh
+cpt-console project-panel check projects/documents/console.panel.json
+cpt-console project-panel install projects/documents/console.panel.json
+# まとめて入れるとき（shell がファイル列挙を行い、Console は与えられたファイルだけを読む）:
+cpt-console project-panel install projects/*/console.panel.json
+# 変更内容を見て、端末で:
+cpt ext accept
+```
+
+`install` は次を行います。
+
+1. batch 内のすべての contribution を先に読み、project 名・kind・`cpt.panel/1` の内容を検査します。1つでも不正なら、どの panel も書きません。同じ project を2つ同時に渡すこともできません。
+2. panel 本体を `<config>/ext/console/panels/<project>.json` にコピーします。checkout の絶対パスは登録に残りません。
+3. `<config>/ext/console.toml` に `[[panel]] name = "project-<project>"` を登録し、`file = "console/panels/<project>.json"` と sha256 を書きます。同じ panel は二重に追加せず、前の登録を置き換えます。登録ファイルは cpt と同じ 256 KiB 上限で読みます。
+4. `<config>/console.toml` に `[layout.projects]` とその panel を追加します。新しく作る layout のタイトルは `locale` に合わせます。すでに配置されていれば変えません。登録だけ行いたいときは `cpt-console project-panel install --no-layout ...` を使います。
+
+`<config>/ext/` の下は cpt が governed files として fingerprint するので、コピー後の panel や登録が変わると `cpt ext status` に出て、人が `cpt ext accept` するまで自動利用は止まります。`install` は承認しません。panel を置く governed folder が実フォルダではなくリンクや普通のファイルだった場合、install は拒否します。fingerprint の対象外へ panel が逃げるのを防ぐためです。
+
+`project-panel check` は contribution 自体の検査に加えて、現在の登録状態を表示します。表示する sha256 は元ファイルの見た目ではなく、install が書く正規化した panel JSON のハッシュです。
+
+- `not-installed`: まだ登録されていません
+- `current`: 登録済み asset と sha256 が contribution と一致しています
+- `update-available`: contribution・asset・pin のどれかがずれています。同じコマンドで再 install できます
+- `asset-missing`: 登録だけ残っていて asset がありません
+- `registration-conflict`: 同じ panel 名が別の file を指しています。install 前に `<config>/ext/console.toml` を確認してください
+
+あわせて `governed accepted` / `governed pending` を表示します。`current` でも `pending` の間は、人が変更を見て `cpt ext accept` するまで使えません。
+
+パネルを更新するときは同じコマンドで再 install し、差分を確認して `cpt ext accept` します。GUI の Projects タブ、`cpt-console show projects`、個別の `cpt-console panel ext:project-documents --json` で表示できます。`panel.hint` は GUI とテキスト表示の両方に出ます。コマンド例に `$CPT` などの placeholder を含めるときは、hint で実際の値に置き換えることを案内してください。
+
+静的パネルはプロジェクトの入口やコマンド案内に向きます。compartment や filter に応じた live data を出すパネルは、上記の `command` panel としてプロジェクト側に実装してください。独自の描画が必要な場合は `[[view]]` を使います。
 
 ## 画面の部品（Kyberion の UI キット）
 
