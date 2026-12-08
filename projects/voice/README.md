@@ -421,6 +421,26 @@ language = "ja"
 
 設定を `cpt ext accept` で承認し、録音フォルダー内の WAV を `transcribe-meeting meeting.wav cohere-2b` で処理します。モデルは指定したローカルディレクトリから読み込みます。CPT Voice には区間ごとの開始・終了時刻と整形済みのテキストを返します。
 
+#### Nano を追加する
+
+[Cohere Transcribe 2 Nano の MLX 6-bit 版](https://huggingface.co/mlx-community/cohere-transcribe-2.0-nano-6bit) も同じ仮想環境とラッパーを使えます。
+
+```sh
+/absolute/path/to/cohere-venv/bin/hf download mlx-community/cohere-transcribe-2.0-nano-6bit \
+  --revision bcfe9cf6e6e81ee292267957db51aca8709ed5f6 \
+  --local-dir /absolute/path/to/cohere-transcribe-2.0-nano-6bit
+```
+
+```toml
+[providers.cohere-nano]
+adapter = "command"
+command = "/absolute/path/to/cohere-transcribe"
+model = "/absolute/path/to/cohere-transcribe-2.0-nano-6bit"
+language = "ja"
+```
+
+設定の承認後、同じ録音を `transcribe-meeting meeting.wav cohere-nano` で処理できます。通常版は `cohere-2b` で選べます。
+
 ### macOS標準の文字起こし
 
 macOS 26以降の [Speechワーカー](adapters/macos/transcribe.swift) は、
