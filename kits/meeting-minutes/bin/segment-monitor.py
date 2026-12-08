@@ -27,7 +27,7 @@ import wave
 
 # What the kit's programs share (kitlib.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, FOUND  # noqa: E402
+from kitlib import fail, run, FOUND  # noqa: E402
 
 
 TRACKS = ("microphone", "loopback")
@@ -49,25 +49,36 @@ def loudness(ch):
 
 
 def read_pcm(path, channels):
+    """The file's samples and its sample rate."""
     with wave.open(path, "rb") as w:
         if w.getnchannels() != channels or w.getsampwidth() != 2:
             raise ValueError("not 16-bit " + ("stereo" if channels == 2 else "mono"))
+        rate = w.getframerate()
+        if rate <= 0:
+            raise ValueError("no sample rate")
         frames = w.readframes(w.getnframes())
     samples = array.array("h")
     samples.frombytes(frames)
     if sys.byteorder != "little":
         samples.byteswap()
-    return samples
+    return samples, rate
 
 
 def measure(path):
-    samples = read_pcm(path, 2)
-    return {name: loudness(samples[i::2]) for i, name in enumerate(TRACKS)}, len(samples) // 2
+    """Each track's loudness, and the seconds the segment lasts."""
+    samples, rate = read_pcm(path, 2)
+    return {name: loudness(samples[i::2]) for i, name in enumerate(TRACKS)}, len(samples) / 2 / rate
 
 
 def measure_track(path):
-    samples = read_pcm(path, 1)
-    return loudness(samples), len(samples)
+    samples, rate = read_pcm(path, 1)
+    return loudness(samples), len(samples) / rate
+
+
+def slot_of(a):
+    """An artifact's slot (its start, a whole number), or None when it names none."""
+    s = a.get("slot")
+    return s if isinstance(s, int) and not isinstance(s, bool) else None
 
 
 def checked(folder, a):
@@ -90,11 +101,15 @@ def main(argv):
     it = iter(argv)
     for a in it:
         if a == "--last":
-            last = int(next(it, "0"))
+            v = next(it, "")
+            last = int(v) if v.isdigit() else 0
             if last < 1:
                 fail("--last is a positive number")
         elif a == "--silence-dbfs":
-            level = float(next(it, "-50"))
+            try:
+                level = float(next(it, "-50"))
+            except ValueError:
+                fail("--silence-dbfs is a number (e.g. -50)")
         elif a == "--strict":
             strict = True
         elif a == "--evidence":
@@ -111,12 +126,13 @@ def main(argv):
     folder = ev.get("folder")
     if not isinstance(folder, str) or not os.path.isabs(folder):
         fail("evidence names no absolute recording folder")
-    audio = sorted((a for a in ev["artifacts"] if a.get("kind") == "audio"), key=lambda a: a.get("slot", 0))
-    # One segment per slot: its stereo file, or its track files.
+    audio = [a for a in ev["artifacts"] if isinstance(a, dict) and a.get("kind") == "audio"]
+    # One segment per slot: its stereo file, or its track files. One without a slot sorts
+    # first (it is never the latest).
     slots = {}
     for a in audio:
-        slots.setdefault(a.get("slot"), []).append(a)
-    segments = sorted(slots.items(), key=lambda kv: kv[0] if isinstance(kv[0], int) else 0)
+        slots.setdefault(slot_of(a), []).append(a)
+    segments = sorted(slots.items(), key=lambda kv: (kv[0] is not None, kv[0] or 0))
     if last:
         segments = segments[-last:]
         audio = [a for _, parts in segments for a in parts]
@@ -127,20 +143,20 @@ def main(argv):
         if split and any(a.get("track") not in SPLIT for a in split):
             fail(f"evidence names an unknown track at {slot}")
         try:
-            problem, tracks, frames = None, {}, 0
+            problem, tracks, seconds = None, {}, 0
             if split:
                 item["layout"] = "split"
                 for a in sorted(split, key=lambda a: a.get("track")):
                     path, problem = checked(folder, a)
                     if problem:
                         break
-                    tracks[SPLIT[a["track"]]], frames = measure_track(path)
+                    tracks[SPLIT[a["track"]]], seconds = measure_track(path)
                 if not problem and set(tracks) != set(TRACKS):
                     problem = "incomplete"
             else:
                 path, problem = checked(folder, parts[0])
                 if not problem:
-                    tracks, frames = measure(path)
+                    tracks, seconds = measure(path)
         except (OSError, ValueError, EOFError, wave.Error) as e:
             item["status"] = "unreadable"
             item["error"] = str(e)
@@ -155,7 +171,7 @@ def main(argv):
         silent = [t for t in TRACKS if tracks[t]["peak_dbfs"] < level]
         for t in TRACKS:
             tracks[t]["silent"] = t in silent
-        item.update({"tracks": tracks, "seconds": round(frames / 16000, 2)})
+        item.update({"tracks": tracks, "seconds": round(seconds, 2)})
         if len(silent) == 2:
             item["status"] = "silent"
             warnings.append(f"segment at {slot} is silent on both tracks (peak below {level} dBFS): check the microphone and the meeting's audio output now")
@@ -167,13 +183,13 @@ def main(argv):
         items.append(item)
     # A slot is past once a later segment was recorded, or the meeting ended: only those
     # count as missing (the slot under way is not).
-    latest = max((a.get("slot", 0) for a in ev["artifacts"] if a.get("kind") == "audio"), default=None)
+    latest = max((slot_of(a) for a in ev["artifacts"] if isinstance(a, dict) and a.get("kind") == "audio" and slot_of(a) is not None), default=None)
     starts = [
         s for s in ev.get("missing_audio_slots", [])
         if isinstance(s, int) and (ev.get("ended") is True or (latest is not None and s < latest))
     ]
     if last:
-        known = [a.get("slot") for a in audio]
+        known = [s for s in map(slot_of, audio) if s is not None]
         floor = min(known) if known else None
         starts = [s for s in starts if floor is None or s >= floor]
     for s in starts:
@@ -188,8 +204,8 @@ def main(argv):
         "ok": not warnings,
     }
     print(json.dumps(report, ensure_ascii=False))
-    sys.exit(FOUND if strict and warnings else 0)
+    return FOUND if strict and warnings else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    run(main, sys.argv[1:])

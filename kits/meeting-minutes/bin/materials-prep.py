@@ -46,7 +46,7 @@ import sys
 
 # What the kit's programs share (kitlib.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail  # noqa: E402
+from kitlib import fail, run  # noqa: E402
 
 
 MAX_FILE = 16 << 20
@@ -89,11 +89,12 @@ def sid(text):
 
 
 def take_of(s):
-    """How many items a source takes: 0..MAX_TAKE (3 when not given)."""
-    try:
-        return max(0, min(int(s.get("take", 3)), MAX_TAKE))
-    except (TypeError, ValueError):
-        return 0
+    """How many items a source takes: 0..MAX_TAKE (3 when not given; more is MAX_TAKE). None
+    when `take` is not a whole number of 0 or more (the source's error)."""
+    v = s.get("take", 3)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        return None
+    return min(v, MAX_TAKE)
 
 
 def safe_name(name):
@@ -248,6 +249,10 @@ def main():
                 out["errors"].append({**label, "error": "kind is 1 to 40 of a-z, 0-9, - and _"})
                 continue
             how = s.get("how", "")
+            take = take_of(s)
+            if take is None and how != "person":
+                out["errors"].append({**label, "error": f"take {s.get('take')!r}: a whole number, 0 to {MAX_TAKE}"})
+                continue
             fresh = s.get("fresh")
             limit = seconds(fresh) if fresh else None
             if fresh and limit is None:
@@ -273,7 +278,7 @@ def main():
                     key=os.path.getmtime, reverse=True) if os.path.isdir(path) else []
                 # A link inside the compartment to a file outside it is not listed.
                 files = [p for p in files if os.path.realpath(p).startswith(comp_real + os.sep)]
-                for p in files[: take_of(s)]:
+                for p in files[:take]:
                     t = datetime.datetime.fromtimestamp(os.path.getmtime(p), datetime.timezone.utc)
                     row = {**label, "how": "file", "path": os.path.relpath(os.path.realpath(p), comp_real), "sha256": sha256_file(p), "bytes": os.path.getsize(p)}
                     (out["stale"] if is_stale(t) else out["items"]).append(row)
@@ -318,7 +323,7 @@ def main():
             if not isinstance(found, list):
                 out["errors"].append({**label, "error": "the search's answer has no list at " + s.get("items", "/items")})
                 continue
-            for item in found[: take_of(s)]:
+            for item in found[:take]:
                 iid = pointer(item, s.get("id", "/id"))
                 if not isinstance(iid, (str, int)):
                     continue
@@ -364,4 +369,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run(main)

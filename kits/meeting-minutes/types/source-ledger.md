@@ -13,7 +13,7 @@
 | `source.args` | 表 | `connector:` の探す道具の引数。文字の中に会議の値 `{title}`（件名）、`{date}`（開始日 `YYYY-MM-DD`）、`{event}`（イベント ID）を書けます。それ以外の `{…}` は断ります |
 | `source.items` / `source.id` | 文字 | 探す道具の答えの、項目の並び（JSON pointer、既定 `/items`）と項目の ID（既定 `/id`） |
 | `source.where` | 文字 | `file` のとき：コンパートメントの中のパス（ファイルかフォルダ）。外を指すと断ります |
-| `source.take` | 数 | 何件まで取るか（既定3、10まで） |
+| `source.take` | 数 | 何件まで取るか（0以上の整数。既定3、10を超えると10）。整数でなければ、その取り込み元は誤り（`errors`）です |
 | `source.fresh` | 文字 | 会議の開始からどれだけ前までのものを使うか（`30d`、`12h`、`90m`）。古いものは `stale` に出し、取りません |
 | `source.confirm` | 真偽 | `true` なら、探す前に人が確かめます（`cpt dialog` の確認が人の質問キューに入り、人が yes と答えるまで何も取りません） |
 | `source.note` | 文字 | 任意 |

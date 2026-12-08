@@ -262,6 +262,15 @@ fn act_read_calls_only_a_connector_s_reads_and_box_stays_in_the_granted_folder()
     assert_eq!(code, Some(2), "{all}");
     assert!(v["errors"].as_array().unwrap().iter().any(|e| e["kind"] == "meeting-deck" && e["error"].as_str().unwrap().contains("not among the folders granted")), "{all}");
     assert!(!t.drop_files("b").iter().any(|f| f.contains("人事")));
+    // Nor can its file be fetched by id: Box refuses 2001, outside the grant, and its bytes
+    // landed nowhere.
+    let (ok, v, all) = t.cpt(&["act", "read", "example-co", "--tool", "box:box_download", "--args", "{\"id\":\"2001\"}", "--ext", "materials-prep"]);
+    assert!(!ok && v["values"].is_null() && all.contains("file 2001 is outside the folders granted"), "{all}");
+    let (ok, _, all) = t.cpt(&["act", "read", "example-co", "--tool", "box:box_download", "--args", "{\"id\":\"1001\"}", "--ext", "materials-prep"]);
+    assert!(ok, "a granted file is fetched the same way: {all}");
+    for f in t.drop_files("b") {
+        assert_ne!(fs::read(t.root.join("b/inbox/materials").join(&f)).unwrap(), b"HR!!", "{f}");
+    }
 }
 
 #[test]
@@ -330,8 +339,27 @@ fn act_read_keeps_out_an_answer_a_filter_holds_and_names_the_program_that_asked(
     // --ext names the program that asked; one not registered for the compartment is refused.
     let (_, _, all) = t.cpt(&["act", "read", "example-co", "--tool", "box:box_search", "--args", "{\"query\":\"x\"}", "--ext", "materials-prep"]);
     assert!(t.log().contains("program:materials-prep"), "{all}");
-    let (ok, _, all) = t.cpt(&["act", "read", "other-co", "--tool", "box:box_search", "--ext", "materials-prep"]);
-    assert!(!ok, "{all}");
-    let (ok, _, all) = t.cpt(&["act", "read", "example-co", "--tool", "box:box_search", "--ext", "nobody"]);
-    assert!(!ok, "{all}");
+    // other-co now allows Box: it reads, but not as materials-prep, which is not registered for it.
+    fs::write(t.root.join("x/.label.toml"), "compartment = \"other-co\"\nallow = [\"box\"]\n").unwrap();
+    let args = ["--tool", "box:box_search", "--args", "{\"query\":\"週次定例\"}"];
+    let (ok, _, all) = t.cpt(&[&["act", "read", "other-co"][..], &args].concat());
+    assert!(ok, "{all}");
+    let (ok, _, all) = t.cpt(&[&["act", "read", "other-co"][..], &args, &["--ext", "materials-prep"]].concat());
+    assert!(!ok && all.contains("extension 'materials-prep' may not keep state for 'other-co'"), "{all}");
+    let (ok, _, all) = t.cpt(&[&["act", "read", "example-co"][..], &args, &["--ext", "nobody"]].concat());
+    assert!(!ok && all.contains("extension 'nobody' is not registered"), "{all}");
+}
+
+#[test]
+fn a_ledger_source_whose_take_is_not_a_whole_number_is_an_error_not_zero() {
+    let t = T::new();
+    let ledger = "schema = \"cpt.source-ledger/1\"\nname = \"default\"\n\n[[source]]\nkind = \"notes\"\nhow = \"file\"\nwhere = \"notes\"\ntake = \"three\"\n\n[[source]]\nkind = \"agenda\"\nhow = \"file\"\nwhere = \"notes\"\ntake = 1\n";
+    fs::create_dir_all(t.root.join("b/notes")).unwrap();
+    fs::write(t.root.join("b/notes/a.txt"), "a").unwrap();
+    let c = cpt::CompartmentId::new("example-co").unwrap();
+    cpt::defs::put(&t.root, &c, ledger, cpt::defs::Put::Add, "person:me").unwrap();
+    let (code, v, all) = t.prep("example-co");
+    assert_eq!(code, Some(2), "{all}");
+    assert!(v["errors"].as_array().unwrap().iter().any(|e| e["kind"] == "notes" && e["error"].as_str().unwrap().contains("take")), "{all}");
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "agenda" && i["path"] == "notes/a.txt"), "{all}");
 }

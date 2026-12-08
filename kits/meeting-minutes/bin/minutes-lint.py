@@ -32,7 +32,7 @@ import sys
 
 # What the kit's programs share (kitlib.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, load_def, FOUND  # noqa: E402
+from kitlib import fail, list_of, load_def, read_text, run, FOUND  # noqa: E402
 
 
 SILENCE = [
@@ -95,26 +95,22 @@ def main(argv):
         fail("usage: minutes-lint.py <minutes.md> --format <def> [--glossary <def>]...")
     fmt = load_def(fmt_path, "cpt.minutes-format/1")
     glossaries = [load_def(p, "cpt.glossary/1") for p in glossary_paths]
-    try:
-        with open(args[0], "rb") as f:
-            raw = f.read(4 * 1024 * 1024 + 1)
-    except OSError as e:
-        fail(f"{args[0]}: {e}")
-    if len(raw) > 4 * 1024 * 1024:
-        fail("minutes are at most 4 MiB")
-    lines = raw.decode("utf-8").splitlines()
+    lines = read_text(args[0], 4 * 1024 * 1024, "the minutes").splitlines()
 
     findings = []
 
     def find(rule, line, message):
         findings.append({"rule": rule, "line": line, "message": message})
 
-    sections = [str(s) for s in fmt.get("sections", [])]
+    def listed(key, default):
+        return [str(s) for s in list_of(fmt, key, fmt_path)] if key in fmt else default
+
+    sections = listed("sections", [])
     honorific = str(fmt.get("honorific", "さん"))
     unconfirmed = str(fmt.get("unconfirmed_mark", "（表記未確認）"))
     decision_section = str(fmt.get("decision_section", "決定事項"))
-    cited = [str(s) for s in fmt.get("cited_sections", [s for s in CITED if s in sections])]
-    silence = [str(s) for s in fmt.get("silent_approval_phrases", SILENCE)]
+    cited = listed("cited_sections", [s for s in CITED if s in sections])
+    silence = listed("silent_approval_phrases", SILENCE)
     when = time_pattern(str(fmt.get("time_citation", "[HH:MM]")))
 
     # Sections (level-2 headings) and where each runs.
@@ -133,7 +129,7 @@ def main(argv):
     # Header fields: before the first section.
     first = heads[0][0] if heads else len(lines)
     header = lines[:first]
-    for field in [str(f) for f in fmt.get("header_fields", [])]:
+    for field in listed("header_fields", []):
         if not any(re.match(rf"^\s*[-*]?\s*{re.escape(field)}\s*[：:]", l) for l in header):
             find("header-missing", None, f"the header field 「{field}」 is missing")
 
@@ -148,8 +144,8 @@ def main(argv):
                 if name and not re.match(r"^\d", name):
                     known.add(name)
     misheard = []
-    for g in glossaries:
-        for term in g.get("term", []):
+    for g, path in zip(glossaries, glossary_paths):
+        for term in list_of(g, "term", path):
             if not isinstance(term, dict):
                 continue
             means, say = str(term.get("means", "")), str(term.get("say", ""))
@@ -199,8 +195,8 @@ def main(argv):
         "ok": not findings,
     }
     print(json.dumps(report, ensure_ascii=False))
-    sys.exit(FOUND if findings else 0)
+    return FOUND if findings else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    run(main, sys.argv[1:])

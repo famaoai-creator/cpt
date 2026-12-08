@@ -24,7 +24,7 @@ import sys
 
 # What the kit's programs share (kitlib.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, load_def  # noqa: E402
+from kitlib import fail, list_of, load_def, read_text, run  # noqa: E402
 
 
 TOKENS = {
@@ -50,7 +50,49 @@ def safe(value):
     return v
 
 
-def inline(text):
+def redact(fragment, terms, mark):
+    """`fragment` (HTML that inline() made) with each of `terms` in its text replaced by
+    `mark`: matched in the text as read, so emphasis or code inside a term (プロジェクト**青葉**)
+    does not keep it. The tags stay; a term's text in later tags is emptied."""
+    if not terms:
+        return fragment
+    parts = re.split(r"(<[^>]*>)", fragment)
+    texts = [i for i in range(0, len(parts), 2)]
+    plain = [html.unescape(parts[i]) for i in texts]
+    joined = "".join(plain)
+    # Where each text part starts in the joined text.
+    starts, at = [], 0
+    for p in plain:
+        starts.append(at)
+        at += len(p)
+    spans, pos = [], 0
+    while True:
+        hits = [(joined.find(t, pos), t) for t in terms if t and joined.find(t, pos) >= 0]
+        if not hits:
+            break
+        i, t = min(hits, key=lambda h: (h[0], -len(h[1])))
+        spans.append((i, i + len(t)))
+        pos = i + len(t)
+    if not spans:
+        return fragment
+    out = []
+    for k, p in enumerate(plain):
+        a, b = starts[k], starts[k] + len(p)
+        new = []
+        for j, ch in enumerate(p):
+            g = a + j
+            span = next((s for s in spans if s[0] <= g < s[1]), None)
+            if span is None:
+                new.append(ch)
+            elif g == span[0]:
+                new.append(mark)
+        out.append("".join(new))
+    for k, i in enumerate(texts):
+        parts[i] = html.escape(out[k], quote=False)
+    return "".join(parts)
+
+
+def inline(text, terms=(), mark=""):
     # Links and images become text: the page loads nothing and links nowhere.
     text = re.sub(r"!\[([^\]]*)\]\(([^)]*)\)", lambda m: f"[image: {m.group(1)}]", text)
     text = re.sub(r"\[([^\]]+)\]\(([^)]*)\)", lambda m: m.group(1), text)
@@ -60,13 +102,14 @@ def inline(text):
     out = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", out)
     # Time citations [12:34] or [00:12:34] stand out.
     out = re.sub(r"\[(\d{1,2}:\d{2}(?::\d{2})?)\]", r'<span class="t">[\1]</span>', out)
-    return out
+    return redact(out, terms, mark)
 
 
-def apply_edition(lines, edition):
-    """Drop sections the edition leaves out, and blocks marked for another audience."""
-    drop = set(edition.get("drop_sections", []))
-    marked = edition.get("drop_marked", [])
+def apply_edition(lines, edition, path):
+    """Drop sections the edition leaves out, and blocks marked for another audience (its
+    redact_terms are redacted when the lines are made HTML)."""
+    drop = set(str(s) for s in list_of(edition, "drop_sections", path))
+    marked = [str(s) for s in list_of(edition, "drop_marked", path)]
     out, skipping, skip_level, in_marked = [], False, 0, None
     for line in lines:
         m = re.match(r"^(#{1,6})\s+(.*)$", line)
@@ -83,18 +126,19 @@ def apply_edition(lines, edition):
             continue
         if skipping or in_marked:
             continue
-        for term in edition.get("redact_terms", []):
-            line = line.replace(term, edition.get("redact_with", "■■■"))
         out.append(line)
     return out
 
 
-def markdown(lines):
+def markdown(lines, terms=(), mark=""):
     body, para, lists, table = [], [], [], []
+
+    def inline_(text):
+        return inline(text, terms, mark)
 
     def flush_para():
         if para:
-            body.append("<p>" + " ".join(inline(p) for p in para) + "</p>")
+            body.append("<p>" + " ".join(inline_(p) for p in para) + "</p>")
             para.clear()
 
     def flush_lists():
@@ -106,9 +150,9 @@ def markdown(lines):
             return
         rows = [r for r in table if not re.match(r"^\|?\s*:?-{2,}", r)]
         cells = lambda r: [c.strip() for c in r.strip().strip("|").split("|")]
-        body.append("<table><thead><tr>" + "".join(f"<th>{inline(c)}</th>" for c in cells(rows[0])) + "</tr></thead><tbody>")
+        body.append("<table><thead><tr>" + "".join(f"<th>{inline_(c)}</th>" for c in cells(rows[0])) + "</tr></thead><tbody>")
         for r in rows[1:]:
-            body.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in cells(r)) + "</tr>")
+            body.append("<tr>" + "".join(f"<td>{inline_(c)}</td>" for c in cells(r)) + "</tr>")
         body.append("</tbody></table>")
         table.clear()
 
@@ -125,7 +169,7 @@ def markdown(lines):
         if h:
             flush_para(); flush_lists()
             n = len(h.group(1))
-            body.append(f"<h{n}>{inline(h.group(2))}</h{n}>")
+            body.append(f"<h{n}>{inline_(h.group(2))}</h{n}>")
         elif li:
             flush_para()
             kind = "ol" if li.group(1)[0].isdigit() else "ul"
@@ -133,10 +177,10 @@ def markdown(lines):
                 flush_lists()
                 body.append(f"<{kind}>")
                 lists.append(kind)
-            body.append(f"<li>{inline(li.group(2))}</li>")
+            body.append(f"<li>{inline_(li.group(2))}</li>")
         elif line.startswith(">"):
             flush_para(); flush_lists()
-            body.append(f"<blockquote>{inline(line.lstrip('> '))}</blockquote>")
+            body.append(f"<blockquote>{inline_(line.lstrip('> '))}</blockquote>")
         elif not line.strip():
             flush_para(); flush_lists()
         else:
@@ -157,15 +201,13 @@ def main(argv):
     if len(args) != 2:
         fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>]")
     source, target = args
-    with open(source, "rb") as f:
-        raw = f.read(4 * 1024 * 1024 + 1)
-    if len(raw) > 4 * 1024 * 1024:
-        fail("minutes are at most 4 MiB")
-    lines = raw.decode("utf-8").splitlines()
+    lines = read_text(source, 4 * 1024 * 1024, "the minutes").splitlines()
     design = load_def(opts["design"], "cpt.design/1") if "design" in opts else None
     edition = load_def(opts["edition"], "cpt.edition/1") if "edition" in opts else None
     if edition:
-        lines = apply_edition(lines, edition)
+        lines = apply_edition(lines, edition, opts["edition"])
+    terms = [str(t) for t in list_of(edition, "redact_terms", opts["edition"]) if str(t)] if edition else []
+    mark = str((edition or {}).get("redact_with", "■■■"))
     tokens = (design or {}).get("tokens", {})
     ignored = []
     css_vars = []
@@ -180,6 +222,7 @@ def main(argv):
         css_vars.append(f"{var}: {value};")
     ignored += [k for k in tokens if k not in TOKENS]
     title = next((re.sub(r"^#\s+", "", l) for l in lines if l.startswith("# ")), "Minutes")
+    title = html.unescape(re.sub(r"<[^>]*>", "", inline(title, terms, mark)))
     banner = (edition or {}).get("banner") or ""
     footer = str((design or {}).get("footer", ""))
     style = (
@@ -199,7 +242,7 @@ def main(argv):
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
         f"<title>{html.escape(title)}</title><style>{style}</style></head><body>\n"
         + (f"<p class=\"banner\">{html.escape(str(banner))}</p>\n" if banner else "")
-        + markdown(lines)
+        + markdown(lines, terms, mark)
         + (f"\n<footer>{html.escape(footer)}</footer>" if footer else "")
         + "\n</body></html>\n"
     )
@@ -217,4 +260,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    run(main, sys.argv[1:])

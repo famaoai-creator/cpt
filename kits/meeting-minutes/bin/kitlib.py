@@ -28,17 +28,47 @@ def fail(message):
     sys.exit(ERROR)
 
 
-def load_def(path, want):
-    """The content of definition `path` of type `want` (e.g. cpt.minutes-format/1): cpt def
-    show's JSON (its `content`), or the definition's TOML."""
+def run(main, *args):
+    """Run a program's `main`: what it returns is the exit code; anything it did not expect is
+    an error (exit 2, cpt.error/1), never a finding."""
+    try:
+        code = main(*args)
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except Exception as e:  # noqa: BLE001 - the last guard: an error, not a traceback
+        fail(f"unexpected {type(e).__name__}: {e}")
+    sys.exit(code or DONE)
+
+
+def read_text(path, limit, what):
+    """The text of file `path` (UTF-8, at most `limit` bytes); else an error naming `what`."""
     try:
         with open(path, "rb") as f:
-            raw = f.read(MAX_DEF + 1)
+            raw = f.read(limit + 1)
     except OSError as e:
         fail(f"{path}: {e}")
-    if len(raw) > MAX_DEF:
-        fail(f"{path}: a definition is at most 256 KiB")
-    text = raw.decode("utf-8")
+    if len(raw) > limit:
+        fail(f"{path}: {what} is at most {limit // 1024} KiB")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        fail(f"{path}: {what} is not UTF-8 ({e.reason} at byte {e.start})")
+
+
+def list_of(content, key, path):
+    """The list at `key` of a definition (empty when absent); an error when it is not a list."""
+    v = content.get(key, [])
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        fail(f"{path}: {key} is a list")
+    return v
+
+
+def load_def(path, want):
+    """The content of definition `path` of type `want` (e.g. cpt.minutes-format/1; None: any
+    JSON or TOML): cpt def show's JSON (its `content`), or the definition's TOML."""
+    text = read_text(path, MAX_DEF, "a definition")
     try:
         doc = json.loads(text)
         content = doc.get("content") if isinstance(doc, dict) and "content" in doc else doc
@@ -49,6 +79,6 @@ def load_def(path, want):
             content = tomllib.loads(text)
         except tomllib.TOMLDecodeError as e:
             fail(f"{path}: {e}")
-    if not isinstance(content, dict) or content.get("schema") != want:
+    if want is not None and (not isinstance(content, dict) or content.get("schema") != want):
         fail(f"{path}: expected a {want} definition")
     return content
