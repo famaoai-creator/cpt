@@ -24,39 +24,13 @@ import os
 import re
 import sys
 
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
-
 # What the kit's programs share (kitlib.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail  # noqa: E402
+from kitlib import fail, list_of, load_def, run  # noqa: E402
 
 
 LIMIT = 1024
 PROPER = re.compile(r"[一-龥々〆ヵヶ]|[ァ-ヴー]{2,}|[A-Z][A-Za-z0-9]+")
-
-
-def load(path, want=None):
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(256 * 1024 + 1)
-    except OSError as e:
-        fail(f"{path}: {e}")
-    if len(raw) > 256 * 1024:
-        fail(f"{path}: larger than 256 KiB")
-    text = raw.decode("utf-8")
-    try:
-        doc = json.loads(text)
-        content = doc.get("content") if isinstance(doc, dict) and "content" in doc else doc
-    except json.JSONDecodeError:
-        if tomllib is None:
-            fail(f"{path}: give cpt def show's JSON (this Python reads no TOML)")
-        content = tomllib.loads(text)
-    if want and (not isinstance(content, dict) or content.get("schema") != want):
-        fail(f"{path}: expected a {want} definition")
-    return content
 
 
 def proper_words(text):
@@ -90,17 +64,17 @@ def main():
     order = {"person": 0, "org": 1, "term": 2}
     terms = []
     for g in globs:
-        for t in load(g, "cpt.glossary/1").get("term", []) or []:
+        for t in list_of(load_def(g, "cpt.glossary/1"), "term", g):
             if isinstance(t, dict) and isinstance(t.get("means"), str):
                 terms.append((order.get(t.get("kind"), 3), t["means"].strip()))
     words += [m for _, m in sorted(terms, key=lambda x: x[0])]
     if materials:
-        m = load(materials)
+        m = load_def(materials, None)
         if not isinstance(m, dict) or m.get("schema") != "cpt.materials/1":
             fail(f"{materials}: expected materials-prep's cpt.materials/1 record")
         words += proper_words((m.get("meeting") or {}).get("title") or "")
-        for i in m.get("items", []):
-            name = i.get("name") or ""
+        for i in list_of(m, "items", materials):
+            name = (i.get("name") if isinstance(i, dict) else None) or ""
             words += proper_words(os.path.splitext(name)[0])
     seen, kept, size = set(), [], 0
     for w in words:
@@ -122,4 +96,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run(main)

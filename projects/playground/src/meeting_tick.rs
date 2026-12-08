@@ -336,7 +336,13 @@ impl Transcribe {
         let store = client.store("playground", compartment).tree_local();
         let key = format!("meeting-transcript:{}:{}:{}", event.id, span.0, span.1);
         if let Some(receipt) = store.get(&key)?.value {
-            return Ok(json!({"status":"already-transcribed","files":receipt["files"]}));
+            // The receipt outlives the files: Voice removes them after keep_days.
+            let folder = Cpt::path_setting(&evidence.value, "folder")?;
+            return Ok(if transcript_kept(std::path::Path::new(folder), &receipt["files"]) {
+                json!({"status":"already-transcribed","files":receipt["files"]})
+            } else {
+                json!({"status":"transcript-expired","note":"it was transcribed, and its files have since been removed from Voice's folder (keep_days)"})
+            });
         }
         let (start, end) = (span.0.to_string(), span.1.to_string());
         let mut args = vec!["--settings", exe, "transcribe-progress", &event.id, &self.provider];
@@ -366,6 +372,19 @@ impl Transcribe {
         }
         Ok(out)
     }
+}
+
+/// Whether the transcript files a receipt names (`{<lang>: {raw, clean, ...}}`, names in
+/// Voice's `folder`) are all still there.
+fn transcript_kept(folder: &std::path::Path, files: &Value) -> bool {
+    let Some(langs) = files.as_object().filter(|l| !l.is_empty()) else { return false };
+    langs.values().all(|f| {
+        ["raw", "clean"].iter().all(|k| {
+            f[*k].as_str().is_some_and(|name| {
+                !name.is_empty() && !name.contains('/') && folder.join(name).symlink_metadata().is_ok_and(|m| m.is_file())
+            })
+        })
+    })
 }
 
 /// Whether recorded `span` is this occurrence: the scheduled times for a granted meeting; for
@@ -649,6 +668,22 @@ mod tests {
     fn item(id: &str, refs: &[&str], state: &str, start: i64) -> Value {
         json!({"id": id, "kind": "event", "all_day": false, "refs": refs, "state": state,
             "start_unix": start, "end_unix": start + 3600})
+    }
+
+    #[test]
+    fn a_receipt_whose_transcript_files_expired_is_not_already_transcribed() {
+        let dir = std::env::temp_dir().join(format!("cpt-playground-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = json!({"ja": {"raw": "m-1-transcript.ja.md", "clean": "m-1-transcript.ja.clean.md", "segments": 1}});
+        for name in ["m-1-transcript.ja.md", "m-1-transcript.ja.clean.md"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        assert!(transcript_kept(&dir, &files));
+        std::fs::remove_file(dir.join("m-1-transcript.ja.md")).unwrap();
+        assert!(!transcript_kept(&dir, &files));
+        assert!(!transcript_kept(&dir, &json!({})));
+        assert!(!transcript_kept(&dir, &json!({"ja": {"raw": "../x", "clean": "m-1-transcript.ja.clean.md"}})));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

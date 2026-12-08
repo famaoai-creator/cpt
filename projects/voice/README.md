@@ -36,7 +36,7 @@ python3 eval/voice-pilot.py
 
 会議の語彙をヒントとして与える場合は、`whisper-cpp` のプロバイダー設定に `initial_prompt` を指定できます。会議記録、段階型対話、段階型通訳の認識に適用します。人名や用語を指定した場合も、文字起こし結果は該当する音声と照合できます。
 
-文字起こし（`<イベント>-<開始>-transcript.*`）は、`cpt-voice --settings <cpt> transcripts-expire <日数>` で、その日数より前に書いたものを消します。Playground の `meeting-tick` は、`meeting-audio.toml` に `keep_days` があると、録音（`cpt meeting-audio expire`）と一緒にこれを毎回呼びます（`cpt.meeting-transcripts-expired/1`）。
+文字起こし（`<イベント>-<開始>-transcript.*`）は、`cpt-voice --settings <cpt> transcripts-expire <日数>` で、その日数より前に書いたものを消します。文字起こしの途中の回が持っているロック（`.lock`）は消しません。Playground の `meeting-tick` は、`meeting-audio.toml` に `keep_days` があると、録音（`cpt meeting-audio expire`）と一緒にこれを毎回呼びます（`cpt.meeting-transcripts-expired/1`）。
 
 会議ごとの語彙は、`transcribe-meeting` と `transcribe-event` に `--prompt-file <名前>.txt` で渡します。ファイルは Voice の `folder` の中の `.txt`（名前だけ。`..` やフォルダは断ります）です。空白をまとめ、先頭から1024バイトまで（文字の途中では切りません）を、プロバイダーの `initial_prompt` の後ろに足して whisper.cpp の `--prompt` にします（全体で4096バイトまで）。Whisper はプロンプトの後ろの数百トークンしか読まず、長すぎると語を聞く代わりに繰り返すため、上限を設けています。`whisper-cpp` 以外のプロバイダー（ワーカー契約）では断ります。議事録キットの `meeting-hint.py` が、コンパートメントの `cpt.glossary/1` と会議の資料からこのファイルを作ります（`kits/meeting-minutes/README.md`）。
 

@@ -73,6 +73,18 @@ pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Va
         if !transcript || !meta.is_file() || meta.modified()? >= before {
             continue;
         }
+        // A lock's time never changes while a run holds it: a held lock stays. Taking it
+        // here keeps a run from starting on it until it is gone.
+        let _held = if name.ends_with("-transcript.lock") {
+            let lock = std::fs::OpenOptions::new().write(true).open(entry.path())?;
+            match lock.try_lock() {
+                Ok(()) => Some(lock),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        } else {
+            None
+        };
         std::fs::remove_file(entry.path())?;
         removed.push(name);
     }
@@ -642,6 +654,22 @@ mod expire_tests {
         assert_eq!(v["removed"].as_array().unwrap().len(), 4, "{v}");
         assert!(dir.path().join("m-1.wav").exists() && dir.path().join("notes.md").exists());
         assert!(expire(dir.path(), 0, now).is_err());
+    }
+
+    #[test]
+    fn a_lock_a_run_still_holds_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m-1-transcript.lock");
+        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
+        held.try_lock().unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2 * 86_400);
+        let v = expire(dir.path(), 1, later).unwrap();
+        assert_eq!(v["removed"].as_array().unwrap().len(), 0, "{v}");
+        assert!(path.exists());
+        // Once the run lets go, the old lock goes.
+        drop(held);
+        let v = expire(dir.path(), 1, later).unwrap();
+        assert_eq!(v["removed"], serde_json::json!(["m-1-transcript.lock"]), "{v}");
     }
 }
 

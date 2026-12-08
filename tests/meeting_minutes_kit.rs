@@ -159,7 +159,12 @@ fn wav(path: &Path, seconds: usize, amplitude: i16) {
 
 /// The same, the microphone (left) at `mic` and the loopback (right) at `loopback`.
 fn wav_tracks(path: &Path, seconds: usize, mic: i16, loopback: i16) {
-    let frames = seconds * 16000;
+    wav_at(path, 16000, seconds, mic, loopback);
+}
+
+/// A stereo PCM16 WAV of `rate` samples a second.
+fn wav_at(path: &Path, rate: u32, seconds: usize, mic: i16, loopback: i16) {
+    let frames = seconds * rate as usize;
     let mut pcm = Vec::with_capacity(frames * 4);
     for i in 0..frames {
         let sign = if (i / 20) % 2 == 0 { 1 } else { -1 };
@@ -173,8 +178,8 @@ fn wav_tracks(path: &Path, seconds: usize, mic: i16, loopback: i16) {
     w.extend(16u32.to_le_bytes());
     w.extend(1u16.to_le_bytes());
     w.extend(2u16.to_le_bytes());
-    w.extend(16000u32.to_le_bytes());
-    w.extend(64000u32.to_le_bytes());
+    w.extend(rate.to_le_bytes());
+    w.extend((rate * 4).to_le_bytes());
     w.extend(4u16.to_le_bytes());
     w.extend(16u16.to_le_bytes());
     w.extend(b"data");
@@ -392,11 +397,90 @@ fn the_compartments_definitions_from_cpt_def_show_drive_the_edition_and_the_lint
     assert!(ok && v["edition"] == "official", "{all}");
     let html = fs::read_to_string(&out).unwrap();
     assert!(!html.contains("社内メモ") && !html.contains("人数は次回") && html.contains("決定事項"), "{html}");
-    let (ok, _, all) = program("render-minutes.py", &[&example("minutes.md"), out.to_str().unwrap()], None);
-    assert!(ok && fs::read_to_string(&out).unwrap().contains("社内メモ"), "{all}");
+    let internal = example("edition-internal.toml");
+    let (ok, v, all) = program("render-minutes.py", &[&example("minutes.md"), out.to_str().unwrap(), "--edition", &internal], None);
+    assert!(ok && v["edition"] == "internal", "{all}");
+    let html = fs::read_to_string(&out).unwrap();
+    assert!(html.contains("社内版") && html.contains("社内メモ") && html.contains("人数は次回") && html.contains("未決事項"), "{html}");
     // With the glossary, a person only it knows is known, and its misheard form is caught.
     let (code, rules, all) = lint("minutes-glossary.md", &["--format", &format]);
     assert_eq!((code, rules), (Some(1), vec!["unknown-name".to_owned(), "unknown-name".to_owned()]), "{all}");
     let (code, rules, all) = lint("minutes-glossary.md", &["--format", &format, "--glossary", &glossary]);
     assert_eq!((code, rules), (Some(1), vec!["glossary-spelling".to_owned()]), "{all}");
+}
+
+#[test]
+fn the_segment_monitor_times_a_segment_by_its_own_rate_and_takes_one_without_a_slot() {
+    let t = T::new();
+    let folder = t.base.join("meetings");
+    fs::create_dir_all(&folder).unwrap();
+    wav_at(&folder.join("weekly-1000.wav"), 48000, 2, 8000, 3000);
+    let sha = cpt::audit::sha256_hex(&fs::read(folder.join("weekly-1000.wav")).unwrap());
+    let artifact = json!({"kind": "audio", "slot": 1000, "file": "weekly-1000.wav", "status": "verified", "sha256": sha});
+    let mut slotless = artifact.clone();
+    slotless.as_object_mut().unwrap().remove("slot");
+    let evidence = json!({"schema": "cpt.meeting-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
+                          "ended": false, "missing_audio_slots": [1060], "artifacts": [artifact, slotless]})
+    .to_string();
+    // 2 seconds at 48 kHz are 2 seconds, not 6.
+    let (code, v, all) = program_code("segment-monitor.py", &[], Some(&evidence));
+    assert_eq!(code, Some(0), "{all}");
+    let timed = v["items"].as_array().unwrap().iter().find(|i| i["slot"] == 1000).expect("the segment at 1000");
+    assert_eq!((timed["status"].as_str(), timed["seconds"].as_f64()), (Some("ok"), Some(2.0)), "{v}");
+    // --last with an artifact that names no slot: the latest segment, not a crash.
+    let (code, v, all) = program_code("segment-monitor.py", &["--last", "1"], Some(&evidence));
+    assert_eq!(code, Some(0), "{all}");
+    assert_eq!((v["items"].as_array().unwrap().len(), &v["items"][0]["slot"]), (1, &json!(1000)), "{v}");
+}
+
+#[test]
+fn the_official_edition_redacts_a_term_split_by_emphasis_or_code() {
+    let t = T::new();
+    let minutes = t.base.join("minutes.md");
+    fs::write(&minutes, "# 定例\n\n## 要旨\n\nプロジェクト**青葉**の日程。\n\n- `プロジェクト青葉` と プロジェクト*青*`葉` の件\n").unwrap();
+    let out = t.base.join("official.html");
+    let (ok, _, all) = program("render-minutes.py", &[minutes.to_str().unwrap(), out.to_str().unwrap(), "--edition", &example("edition-official.toml")], None);
+    assert!(ok, "{all}");
+    let html = fs::read_to_string(&out).unwrap();
+    let body = html.split("<body>").nth(1).unwrap();
+    assert!(!body.contains("青葉") && !body.contains("青<") && !body.contains(">葉"), "{html}");
+    assert_eq!(body.matches("（非公開）").count(), 3, "{html}");
+    assert!(body.contains("の日程") && body.contains("の件"), "the rest stays: {html}");
+}
+
+#[test]
+fn the_kit_s_programs_report_bad_input_as_an_error_not_a_finding() {
+    let t = T::new();
+    let format = example("minutes-format.toml");
+    let error = |(code, v, all): (Option<i32>, Value, String)| {
+        assert_eq!((code, &v), (Some(2), &Value::Null), "{all}");
+        assert!(all.contains("cpt.error/1") && !all.contains("Traceback"), "{all}");
+        all
+    };
+    // Minutes and definitions that are not UTF-8.
+    let latin1 = t.base.join("latin1.md");
+    fs::write(&latin1, b"# Minutes \xe9t\xe9\n").unwrap();
+    let all = error(program_code("minutes-lint.py", &[latin1.to_str().unwrap(), "--format", &format], None));
+    assert!(all.contains("not UTF-8"), "{all}");
+    let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", latin1.to_str().unwrap()], None));
+    assert!(all.contains("not UTF-8"), "{all}");
+    let out = t.base.join("out.html");
+    error(program_code("render-minutes.py", &[latin1.to_str().unwrap(), out.to_str().unwrap()], None));
+    // Minutes that are not there.
+    error(program_code("render-minutes.py", &[t.base.join("none.md").to_str().unwrap(), out.to_str().unwrap()], None));
+    // Definitions whose lists are not lists.
+    let def = |name: &str, content: Value| {
+        let file = t.base.join(name);
+        fs::write(&file, json!({"schema": "cpt.def-show/1", "content": content}).to_string()).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let bad_format = def("format.json", json!({"schema": "cpt.minutes-format/1", "name": "x", "sections": "要旨"}));
+    let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", &bad_format], None));
+    assert!(all.contains("sections is a list"), "{all}");
+    let bad_glossary = def("glossary.json", json!({"schema": "cpt.glossary/1", "name": "g", "term": {"say": "a", "means": "b"}}));
+    let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", &format, "--glossary", &bad_glossary], None));
+    assert!(all.contains("term is a list"), "{all}");
+    let bad_edition = def("edition.json", json!({"schema": "cpt.edition/1", "name": "e", "redact_terms": "青葉"}));
+    error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--edition", &bad_edition], None));
+    error(program_code("meeting-hint.py", &["--out", out.to_str().unwrap(), "--glossary", &bad_glossary], None));
 }

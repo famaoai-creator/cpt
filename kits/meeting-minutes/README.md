@@ -6,7 +6,7 @@
 
 ## プログラムの約束
 
-`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、資料を取れなかった源がある）です。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。共通の部分（エラーの出し方、定義の読み方）は `bin/kitlib.py` にまとめてあり、キットと一緒に置かれます。
+`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う、資料を取れなかった源がある）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。共通の部分（エラーの出し方、定義の読み方）は `bin/kitlib.py` にまとめてあり、キットと一緒に置かれます。
 
 ## 入れる
 
@@ -84,7 +84,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
      | python3 <config>/kits/meeting-minutes/bin/segment-monitor.py --last 3
    ```
 
-   cpt が監査ログで確かめた区間（`verified`）だけを、ハッシュを確かめ直してから読み、トラックごとのピークと RMS（dBFS）を返します（`cpt.segment-monitor/1`）。ステレオの区間も、トラック別（`split`）の区間も読みます。トラック別では、同じ枠の2つのファイルを1つの区間として見て（`layout = "split"`）、片方しか無ければ `incomplete` とします。両トラックとも `--silence-dbfs`（既定 -50）より小さい区間は `silent`、片方だけなら `one-track-silent`（マイクの消音や、再生音が録れていない）、もう過ぎたのに録れていない枠は `missing_slots` として `warnings` に出します。見張るだけで、録音を始めたり止めたりはしません。`--strict` を付けると、警告があるとき終了コード1です（タイマーから知らせに回すとき）。
+   cpt が監査ログで確かめた区間（`verified`）だけを、ハッシュを確かめ直してから読み、トラックごとのピークと RMS（dBFS）を返します（`cpt.segment-monitor/1`）。ステレオの区間も、トラック別（`split`）の区間も読みます。長さ（`seconds`）はファイルのサンプリング周波数で計ります。トラック別では、同じ枠の2つのファイルを1つの区間として見て（`layout = "split"`）、片方しか無ければ `incomplete` とします。両トラックとも `--silence-dbfs`（既定 -50）より小さい区間は `silent`、片方だけなら `one-track-silent`（マイクの消音や、再生音が録れていない）、もう過ぎたのに録れていない枠は `missing_slots` として `warnings` に出します。見張るだけで、録音を始めたり止めたりはしません。`--strict` を付けると、警告があるとき終了コード1です（タイマーから知らせに回すとき）。
 4. **録音しながら文字起こし**：閉じた区間を、会議の終わりを待たずに文字起こしします（Voice の `transcribe-progress`、`projects/voice/README.md`「録音しながらの文字起こし」）。Playground の `meeting-tick` に `[meeting_tick.transcribe]` を書けば、録音のたびに続けて呼びます。区間ごとにハッシュで覚えて一度だけ、言語ごとに（`languages = ["ja", "en"]`。英語は Whisper が日本語の音声から訳したもの）、原本 `<イベント>-<開始>-transcript.<言語>.md` と整形版 `….<言語>.clean.md` を録音と同じ場所に書き足します。行は `[HH:MM:SS] mic|loopback: …`（その日の時刻と、マイク・再生音のトラック）です。整形版は、言いよどみ（えー、あのー、まあ、um など。コンパートメントの `cpt.glossary/1` か `cpt.minutes-format/1` の `fillers` で足せます）、続けて繰り返した句、同じ行の繰り返し、無音で出る定型文（「ご視聴ありがとうございました」）を機械的に除いたもので、返事の「はい」は残します。原本は記録としてそのまま残ります。
 5. **スリープ防止**：キットではなく、会議音声のドライバーがします（機器と OS は seam を通すため）。人が受け入れた `meeting-audio.toml` に `keep_awake = "/usr/bin/caffeinate"` を書くと、区間を録っている間だけ Mac のアイドルスリープを止め、区間が終われば戻します。始めと終わりは監査ログに `meeting-audio-keep-awake` として残ります（本体 README「録音の区間とトラック」）。蓋を閉じたときのスリープは止めません。
 
@@ -125,7 +125,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
    ```
 
    デザインが無ければ素の HTML です。出力は外部のものを何も読み込みません（スタイルシート、スクリプト、フォント、画像へのリンクなし。Content-Security-Policy で読み込みを禁止。議事録の中のリンクは文字として出します）。`url(`、`@import`、`://` を含むデザインの値は使わず、`ignored_tokens` に出します。結果は `cpt.minutes-render/1`（出力のパスと SHA-256）です。
-7. **版**：`--edition <cpt.edition/1 の定義>` で、社内版・公式版を作ります。`drop_sections` の節、`<!-- internal -->`〜`<!-- /internal -->` のように印を付けた部分を外し、`redact_terms` を伏せ、`banner` を上に出します。版も同じ成果物からの派生で、版ごとの Work はありません。社外へ出すのは、今までどおり `cpt release` などの判断を通します。
+7. **版**：`--edition <cpt.edition/1 の定義>` で、社内版・公式版を作ります。`drop_sections` の節、`<!-- internal -->`〜`<!-- /internal -->` のように印を付けた部分を外し、`redact_terms` を伏せ（強調やコードで語が分かれていても、読める文字の上で伏せます。例：`プロジェクト**青葉**`）、`banner` を上に出します。版も同じ成果物からの派生で、版ごとの Work はありません。社外へ出すのは、今までどおり `cpt release` などの判断を通します。
 
 ## 議事録の決まり（skill に書いたこと）
 
