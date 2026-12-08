@@ -146,32 +146,50 @@ impl Use {
                         return Err("the adapter asked for a run in a session".into());
                     }
                     // Each run has the whole limit: a run per step.
-                    let o = crate::runtime::output_within(self.command(&argv), Duration::from_secs(self.hosted.limit_secs));
-                    self.forget_runs();
-                    let o = o?;
+                    // What the run left (an answer it saved to a file among it) stays until
+                    // the exchange ends: a later step may read it back (`Drop` removes it).
+                    let o = crate::runtime::output_within(self.command(&argv), Duration::from_secs(self.hosted.limit_secs))?;
                     json!({ "stdout": String::from_utf8_lossy(&o.stdout), "stderr": String::from_utf8_lossy(&o.stderr), "code": o.status.code() })
                 }
                 Step::Request { method, params } => self.session.as_mut().ok_or("the adapter asked for a request without a session")?.call(&method, params)?,
-                Step::ReadSpilled { text } => match crate::adapter::read_spilled(self.adapter, &text, &self.home)? {
-                    Some(body) => Value::String(body),
-                    None => Value::Null,
-                },
+                // Only what this exchange's runs left is read: the note is the connector's
+                // answer, so it may name any file, the sign-in's own among them.
+                Step::ReadSpilled { text } => {
+                    let named = self.adapter.spilled_result(&text).and_then(|n| Path::new(&n).canonicalize().ok());
+                    let within = named.and_then(|n| self.runs_left().into_iter().find(|d| d.canonicalize().is_ok_and(|d| n.starts_with(d))));
+                    match within {
+                        Some(within) => crate::adapter::read_spilled(self.adapter, &text, &within)?.map_or(Value::Null, Value::String),
+                        None if self.adapter.spilled_result(&text).is_some() => {
+                            return Err("the agent says its answer is in a file this exchange's runs did not leave: not read".into())
+                        }
+                        None => Value::Null,
+                    }
+                }
             };
             so_far.push(got);
         }
         Err(format!("the {} exchange did not end in {MAX_STEPS} steps", self.hosted.kind))
     }
 
-    /// What a run in the run folder left in the sign-in's folder: entries named after it.
-    fn forget_runs(&self) {
-        let Some(mark) = self.run_dir.file_name().and_then(|n| n.to_str()) else { return };
+    /// What runs in the run folder left in the sign-in's folder: entries named after it.
+    fn runs_left(&self) -> Vec<PathBuf> {
+        let Some(mark) = self.run_dir.file_name().and_then(|n| n.to_str()) else { return Vec::new() };
+        let mut left = Vec::new();
         for l in &self.hosted.leftovers {
             let Ok(dirs) = std::fs::read_dir(self.home.join(l)) else { continue };
             for d in dirs.flatten() {
-                if d.file_name().to_str().is_some_and(|n| n.ends_with(mark)) {
-                    let _ = std::fs::remove_dir_all(d.path());
+                let real_dir = d.file_type().is_ok_and(|t| t.is_dir());
+                if real_dir && d.file_name().to_str().is_some_and(|n| n.ends_with(mark)) {
+                    left.push(d.path());
                 }
             }
+        }
+        left
+    }
+
+    fn forget_runs(&self) {
+        for d in self.runs_left() {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
 }

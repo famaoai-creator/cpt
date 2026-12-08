@@ -28,7 +28,7 @@ For each [[source]] of a ledger:
 An item older than `fresh` (e.g. "30d", "12h") before the meeting's start is listed as
 stale, not fetched.
 
-Fetched files land as <drop>/<event-sid>--<kind>--<name>, and the record of the run as
+Fetched files land as <drop>/<event-sid>--<kind>--<source-id>--<name>, and the record of the run as
 <drop>/<event-sid>--materials.json (cpt.materials/1: what, from which connector and tool,
 the source's id, sha256, bytes). cpt intake poll takes them in (and logs their hashes); the
 source has no recipe, so no Work opens for them: they are material for the minutes Work.
@@ -86,6 +86,14 @@ def sid(text):
     if s != text:
         s = f"{s[:55]}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
     return s
+
+
+def take_of(s):
+    """How many items a source takes: 0..MAX_TAKE (3 when not given)."""
+    try:
+        return max(0, min(int(s.get("take", 3)), MAX_TAKE))
+    except (TypeError, ValueError):
+        return 0
 
 
 def safe_name(name):
@@ -255,16 +263,19 @@ def main():
             if how == "file":
                 where = s.get("where", "")
                 comp_dir = os.path.dirname(os.path.dirname(drop.rstrip("/")))
-                path = os.path.normpath(os.path.join(comp_dir, where))
-                if os.path.isabs(where) or not path.startswith(comp_dir + os.sep):
+                comp_real = os.path.realpath(comp_dir)
+                path = os.path.realpath(os.path.join(comp_dir, where))
+                if os.path.isabs(where) or not path.startswith(comp_real + os.sep):
                     out["errors"].append({**label, "error": "where is a path inside the compartment"})
                     continue
                 files = [path] if os.path.isfile(path) else sorted(
                     (os.path.join(path, f) for f in os.listdir(path) if not f.startswith(".") and os.path.isfile(os.path.join(path, f))),
                     key=os.path.getmtime, reverse=True) if os.path.isdir(path) else []
-                for p in files[: min(int(s.get("take", 3)), MAX_TAKE)]:
+                # A link inside the compartment to a file outside it is not listed.
+                files = [p for p in files if os.path.realpath(p).startswith(comp_real + os.sep)]
+                for p in files[: take_of(s)]:
                     t = datetime.datetime.fromtimestamp(os.path.getmtime(p), datetime.timezone.utc)
-                    row = {**label, "how": "file", "path": os.path.relpath(p, comp_dir), "sha256": sha256_file(p), "bytes": os.path.getsize(p)}
+                    row = {**label, "how": "file", "path": os.path.relpath(os.path.realpath(p), comp_real), "sha256": sha256_file(p), "bytes": os.path.getsize(p)}
                     (out["stale"] if is_stale(t) else out["items"]).append(row)
                 continue
             m = re.fullmatch(r"connector:([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)", how)
@@ -307,7 +318,7 @@ def main():
             if not isinstance(found, list):
                 out["errors"].append({**label, "error": "the search's answer has no list at " + s.get("items", "/items")})
                 continue
-            for item in found[: min(int(s.get("take", 3)), MAX_TAKE)]:
+            for item in found[: take_of(s)]:
                 iid = pointer(item, s.get("id", "/id"))
                 if not isinstance(iid, (str, int)):
                     continue
@@ -330,7 +341,8 @@ def main():
                 if len(data) > MAX_FILE or (vals.get("sha256") and vals["sha256"] != digest):
                     out["errors"].append({**label, "source_id": iid, "error": "too large, or not the sha256 the connector gave"})
                     continue
-                name = f"{esid}--{kind}--{safe_name(str(vals.get('name') or iid))}"
+                # The source id keeps two items of one name (in two folders) apart.
+                name = f"{esid}--{kind}--{safe_name(iid)}--{safe_name(str(vals.get('name') or iid))}"
                 path = os.path.join(drop, name)
                 if not (os.path.isfile(path) and sha256_file(path) == digest):
                     write_new(path, data)

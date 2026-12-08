@@ -145,8 +145,8 @@ fn render_minutes_writes_self_contained_html_with_or_without_a_design() {
     assert_fetches_nothing(&html);
     // The official edition leaves out the open questions and the internal part, and redacts.
     let official = t.base.join("official.html");
-    let edition = kit_dir().join("examples/edition-official.toml");
-    let (ok, v, all) = program("render-minutes.py", &[minutes.to_str().unwrap(), official.to_str().unwrap(), "--edition", edition.to_str().unwrap()], None);
+    let edition = example("edition-official.toml");
+    let (ok, v, all) = program("render-minutes.py", &[minutes.to_str().unwrap(), official.to_str().unwrap(), "--edition", &edition], None);
     assert!(ok && v["edition"] == "official", "{all}");
     let html = fs::read_to_string(&official).unwrap();
     assert!(html.contains("公式版") && !html.contains("未決事項") && !html.contains("社内メモ") && !html.contains("プロジェクト青葉"), "{html}");
@@ -304,8 +304,17 @@ fn fixture(name: &str) -> String {
     kit_dir().join("eval/fixtures").join(name).to_str().unwrap().to_owned()
 }
 
+/// A kit example by name; a TOML definition is given as `cpt def show`'s JSON, as cpt
+/// itself hands it over (the kit's Python need not read TOML).
 fn example(name: &str) -> String {
-    kit_dir().join("examples").join(name).to_str().unwrap().to_owned()
+    let path = kit_dir().join("examples").join(name);
+    if path.extension().is_none_or(|x| x != "toml") {
+        return path.to_str().unwrap().to_owned();
+    }
+    let content = toml::from_str::<toml::Table>(&fs::read_to_string(&path).unwrap()).unwrap();
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}.json", std::process::id()));
+    fs::write(&out, json!({"schema": "cpt.def-show/1", "content": content}).to_string()).unwrap();
+    out.to_str().unwrap().to_owned()
 }
 
 /// minutes-lint on a fixture: its exit code and the rules it found.

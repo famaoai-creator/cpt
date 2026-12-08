@@ -72,6 +72,9 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     let own = hook::session_for(env_session.as_deref(), &cwd)?;
                     let c = match (asked.map(cpt::CompartmentId::new).transpose()?, own) {
                         (Some(a), Some(o)) if a != o && in_session => return Err(format!("a session of {o} proposes grants for {o} only, not {a}")),
+                        (Some(a), None) if in_session => {
+                            return Err(format!("cpt ext propose: this session's compartment is not known, so it proposes no grant (not for {a}); run it in the compartment's folder"))
+                        }
                         (Some(a), _) => a,
                         (None, Some(o)) => o,
                         (None, None) => return Err("cpt ext propose: name the compartment it grants for (--compartment <c>), or run it inside one".into()),

@@ -182,6 +182,20 @@ fn a_grant_for_another_compartment_or_every_one_is_not_proposed() {
     let (ok, v, err) = t.cpt_in("company-a", &["ext", "propose", "recorder.toml", "--why", "daily standup"], Some("company-a"));
     assert!(ok, "{err}");
     assert_eq!((v["what"].as_str(), v["ext"].as_str(), v["compartment"].as_str()), (Some("ext"), Some("recorder"), Some("company-a")), "{v}");
+    // A session whose compartment cpt cannot tell (outside every compartment) names none.
+    t.w(&t.root.join("recorder.toml"), &grant("[\"company-b\"]"));
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["ext", "propose", "recorder.toml", "--compartment", "company-b", "--why", "x"])
+        .current_dir(&t.root)
+        .env_remove("CPT_SESSION")
+        .env("CPT_RUN", "r1")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("compartment is not known"), "{err}");
 }
 
 #[test]
