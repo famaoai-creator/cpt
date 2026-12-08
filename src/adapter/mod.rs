@@ -44,7 +44,9 @@ pub fn program_path_on(a: &dyn Adapter, path: Option<&std::ffi::OsStr>, home: Op
     crate::platform::Facts::host().find_on(&a.describe().program, path).or_else(|| install_paths(a, home).into_iter().find(|p| p.is_file()))
 }
 
-/// [`Adapter::install_paths`] with `~/` read as `home` (left out without one).
+/// [`Adapter::install_paths`] with `~/` read as `home` (left out without one). An entry
+/// that is not absolute then (or climbs with `..`) is left out: it would be found from
+/// whatever folder cpt runs in.
 pub fn install_paths(a: &dyn Adapter, home: Option<&Path>) -> Vec<std::path::PathBuf> {
     a.install_paths()
         .iter()
@@ -52,6 +54,7 @@ pub fn install_paths(a: &dyn Adapter, home: Option<&Path>) -> Vec<std::path::Pat
             Some(rest) => home.map(|h| h.join(rest)),
             None => Some(std::path::PathBuf::from(p)),
         })
+        .filter(|p| p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir)))
         .collect()
 }
 

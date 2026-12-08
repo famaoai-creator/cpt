@@ -235,13 +235,21 @@ pub struct Input<'a> {
 /// `CPT_AGENT_HOME`.
 pub const PRIVATE_ENV: &str = "CPT_PRIVATE";
 
-/// Variables of the starting shell an agent does not inherit: agent sessions' own
-/// (Claude Code's messaging socket and session ids, Codex's) and LLM credentials. An LLM
-/// contract sets what its sessions need in `env`.
-pub const INHERITED_PREFIXES: &[&str] = &[
-    "CLAUDECODE", "CLAUDE_", "CODEX_", "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY",
-    "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX", "XAI_", "OPENROUTER_", "DEVIN_", "WINDSURF_", "CODEIUM_", "CURSOR_",
+/// LLM credentials and cpt's own variables: the starting shell's are not inherited.
+const CREDENTIAL_PREFIXES: &[&str] = &[
+    "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX",
+    "XAI_", "OPENROUTER_",
 ];
+
+/// Prefixes of the variables of the starting shell an agent does not inherit: agent
+/// sessions' own, as each built-in adapter names them (Claude Code's messaging socket and
+/// session ids, Codex's; [`crate::adapter::Describe::own_env`]), and LLM credentials. An LLM
+/// contract sets what its sessions need in `env`.
+pub fn inherited_prefixes() -> Vec<String> {
+    let mut out: Vec<String> = crate::adapter::all().iter().flat_map(|a| a.describe().own_env).collect();
+    out.extend(CREDENTIAL_PREFIXES.iter().map(|p| (*p).to_owned()));
+    out
+}
 pub const AGENT_HOME_ENV: &str = "CPT_AGENT_HOME";
 
 /// Plan a session for the compartment that contains `cwd`.
@@ -506,7 +514,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     if let Some(r) = i.role {
         hook_env.push((crate::label::ROLE_ENV.to_owned(), r.to_owned()));
     }
-    // cpt's own settings, for the hook (the shell's are not inherited; see INHERITED_PREFIXES).
+    // cpt's own settings, for the hook (the shell's are not inherited; see inherited_prefixes).
     hook_env.extend(i.pass_env.iter().cloned());
     let mut env: Vec<(String, String)> = llm_env.into_iter().collect();
     env.extend(hook_env.iter().cloned());

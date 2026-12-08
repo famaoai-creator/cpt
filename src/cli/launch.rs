@@ -272,8 +272,9 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // The agent gets the contract's environment, not the shell's: no other LLM
             // credentials, and nothing of an agent session this was started from (its
             // messaging socket would be a way out of the compartment).
+            let inherited = cpt::run::inherited_prefixes();
             for (k, _) in std::env::vars() {
-                if cpt::run::INHERITED_PREFIXES.iter().any(|p| k.starts_with(p)) {
+                if inherited.iter().any(|p| k.starts_with(p.as_str())) {
                     cmd.env_remove(&k);
                 }
             }

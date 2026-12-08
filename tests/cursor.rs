@@ -204,3 +204,101 @@ fn its_hook_payloads_are_checked_like_any_other() {
     };
     assert!(mcp("gmail").is_some(), "a connector the label does not allow is refused");
 }
+
+/// Each event cpt's hooks answer gets the fields Cursor reads for it
+/// (cursor.com/docs/agent/hooks): `permission` for a tool call, `continue` and exit 2 to stop
+/// at `sessionStart`, `followup_message` at `stop`, and nothing else where Cursor takes
+/// nothing; a tool call's answer is left as it was.
+#[test]
+fn each_cursor_event_is_answered_in_the_fields_cursor_reads_for_it() {
+    let body = |o: &cpt::adapter::HookOut| serde_json::from_str::<Value>(o.stdout.as_deref().unwrap()).unwrap();
+    let answer = |event: &str, out: cpt::adapter::HookOut| {
+        let mut o = out;
+        Cursor.translate_answer(event, &mut o);
+        o
+    };
+    // A tool call: allowed and refused as `render` says.
+    for event in ["preToolUse", "beforeMCPExecution"] {
+        let deny = answer(event, Cursor.render(Some("closed")));
+        assert_eq!((body(&deny)["permission"].clone(), deny.exit), (json!("deny"), 0), "{event}");
+        assert_eq!(body(&answer(event, Cursor.render(None)))["permission"], "allow", "{event}");
+    }
+    // A start that goes on says nothing; one that cpt stops is stopped by the exit code.
+    assert_eq!(body(&answer("SessionStart", Cursor.render(None))), json!({}));
+    let stop = cpt::adapter::HookOut { stdout: Some(json!({ "continue": false, "stopReason": "cpt stopped this session: x" }).to_string()), stderr: Some("x".into()), exit: 0 };
+    let stopped = answer("SessionStart", stop);
+    assert_eq!(body(&stopped), json!({ "continue": false, "user_message": "cpt stopped this session: x" }));
+    assert_eq!(stopped.exit, 2, "Cursor does not stop on `continue` at sessionStart; exit 2 blocks");
+    // `stop`: a message to read is a follow-up; nothing to say is an empty answer.
+    let told = cpt::adapter::HookOut { stdout: Some(json!({ "decision": "block", "reason": "1 message(s) arrived" }).to_string()), stderr: None, exit: 0 };
+    assert_eq!(body(&answer("Stop", told)), json!({ "followup_message": "1 message(s) arrived" }));
+    assert_eq!(answer("Stop", cpt::adapter::HookOut::default()).stdout.as_deref(), Some("{}"));
+    assert_eq!(body(&answer("SessionEnd", Cursor.render(None))), json!({}));
+    // The same crosses the WebAssembly wire.
+    let req = serde_json::to_vec(&cpt::adapter::wire::Request::TranslateAnswer { event: "SessionEnd".into(), out: Cursor.render(None) }).unwrap();
+    let ans = cpt::adapter::wire::answer(&cpt::adapter::wire::serve(&Cursor, &req)).unwrap();
+    assert_eq!(ans["stdout"], "{}");
+}
+
+fn tree_with_cursor() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("work");
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    std::fs::write(root.join("b/.label.toml"), "compartment = \"b\"\nallow = [\"cursor\"]\n").unwrap();
+    (tmp, root)
+}
+
+/// Cursor also loads Claude Code's hooks from `.claude/settings.local.json`: one in the tree
+/// stops the launch as `.claude/settings.json` does; without it, the launch is planned.
+#[test]
+fn a_claude_local_settings_file_in_the_tree_stops_a_cursor_launch() {
+    let (_t, root) = tree_with_cursor();
+    let home = root.parent().unwrap().join("home");
+    let c = cpt::connect::Connections::default();
+    let cwd = root.join("b");
+    let input = || cpt::run::Input {
+        role: None,
+        cwd: &cwd,
+        cpt_exe: Path::new("/bin/cpt"),
+        home: &home,
+        today: "2026-12-04",
+        run_id: "run-1",
+        connections: &c,
+        llm: Some("cursor"),
+        model: None,
+        effort: None,
+        pass_env: &[],
+        agents: Path::new("/state/agents"),
+        config_dir: Path::new("/config"),
+    };
+    assert!(cpt::run::plan(&input()).is_ok(), "nothing of Claude Code's in the tree");
+    std::fs::create_dir_all(root.join("b/.claude")).unwrap();
+    std::fs::write(root.join("b/.claude/settings.local.json"), r#"{"hooks": {}}"#).unwrap();
+    let err = cpt::run::plan(&input()).unwrap_err();
+    assert!(err.contains(".claude/settings.local.json") && err.contains("project settings"), "{err}");
+}
+
+/// cpt's hook translates a payload once: an input that is a JSON text of a JSON text is
+/// checked as the text the tool gets, not as the object a second reading would make of it.
+/// The same path given once as an object is allowed.
+#[test]
+fn a_hook_payload_is_translated_once_so_the_input_checked_is_the_one_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    std::fs::write(root.join("b/.label.toml"), "compartment = \"b\"\nallow = [\"cursor\"]\n").unwrap();
+    let env = cpt::hook::HookEnv { session: Some("b"), ..Default::default() };
+    let b = root.join("b");
+    let own = json!({ "file_path": b.join(".label.toml") }).to_string();
+    let run = |input: Value| {
+        let p = json!({ "hook_event_name": "preToolUse", "session_id": "c1", "cwd": b, "tool_name": "Read", "tool_input": input });
+        let out = cpt::hook::run(&Cursor, &p.to_string(), &env, &b);
+        serde_json::from_str::<Value>(out.stdout.as_deref().unwrap()).unwrap()
+    };
+    assert_eq!(run(json!(own))["permission"], "allow", "a JSON text read once is the object the tool gets");
+    let twice = run(json!(json!(own).to_string()));
+    assert_eq!(twice["permission"], "deny", "read once, it is still a text, which names no path");
+    assert!(twice["user_message"].as_str().unwrap().contains("without a path"), "{twice}");
+}

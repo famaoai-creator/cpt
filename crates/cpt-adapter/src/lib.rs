@@ -231,6 +231,15 @@ pub struct Describe {
     /// it a shell run in cpt's box instead. False: its own shell stays, and no second one.
     #[serde(default)]
     pub shell_mediated: bool,
+    /// The arguments that make the program say it runs (`--version`), for `cpt llms`; empty:
+    /// cpt does not look for it.
+    #[serde(default)]
+    pub probe: Vec<String>,
+    /// Prefixes of the variables the agent's own sessions set (their ids, sockets, settings):
+    /// no agent cpt starts inherits them from the shell, so a session started from one of
+    /// the agent's does not reach back into it.
+    #[serde(default)]
+    pub own_env: Vec<String>,
 }
 
 /// Records of use the agent keeps: files matching `glob` (relative to the agent's
@@ -294,10 +303,17 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     /// What a tool call reaches. `cwd` is the session's directory.
     fn classify(&self, tool: &str, input: &Value, cwd: &Path) -> Result<Reach, String>;
     /// Puts a hook's payload in the terms cpt reads (the event's name, `cwd`, a tool's name
-    /// and input as objects), whatever the agent named them. Idempotent; nothing by default.
+    /// and input as objects), whatever the agent named them. cpt applies it once to each
+    /// payload; nothing by default.
     fn translate_hook(&self, _payload: &mut Value) {}
     /// The hook's answer: `None` lets the call go on, `Some(reason)` refuses it.
     fn render(&self, deny: Option<&str>) -> HookOut;
+    /// Puts the hook's answer to `event` (as [`Adapter::translate_hook`] named it) in the
+    /// agent's terms. cpt answers the events that are not a tool call (`SessionStart`,
+    /// `SessionEnd`, `Stop`) in Claude Code's: `{"continue": false, "stopReason"}` stops the
+    /// session, `{"decision", "reason"}` at `Stop` tells it something before it stops.
+    /// Nothing by default.
+    fn translate_answer(&self, _event: &str, _out: &mut HookOut) {}
     /// Arguments that start the agent for `cpt ask`, and how to talk to it then.
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
         None

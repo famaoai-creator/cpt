@@ -350,12 +350,12 @@ cpt run --llm cursor -- -p "見積書を作って"   # 一回きり
 
 | 仕組み | Cursor Agent での形 |
 |---|---|
-| フック | `hooks.json` の `preToolUse`（すべてのツールの前、MCP の呼び出しは `beforeMCPExecution`）、開始時、終了時、止まる前（`stop`）。`{"permission": "deny"}` で断り、フックが動かなければ止める（`failClosed`） |
+| フック | `hooks.json` の `preToolUse`（すべてのツールの前、MCP の呼び出しは `beforeMCPExecution`）、開始時、終了時、止まる前（`stop`）。ツールの呼び出しは `{"permission": "deny"}` で断り、フックが動かなければ止める（`failClosed`）。ほかのイベントは Cursor がそのイベントで読む欄で答える：開始時に止めるときは `{"continue": false}` と終了コード 2、止まる前に知らせることがあれば `followup_message`、何もなければ `{}` |
 | 設定 | `CURSOR_CONFIG_DIR` の `cli-config.json`（拒否ルール）と `mcp.json`（cpt と、ラベルが許すコネクタだけ）。ほかの Cursor の設定は読ませない |
 | シェル | **使わせない**。Cursor のサンドボックスは cpt の監査ログや契約で開いたフォルダを閉じきれないため。シェルの代わりに、cpt の MCP サーバ（`cpt`）の `shell` を使えます |
 | ファイル操作 | `Read`・`Write`・`StrReplace`・`Delete`・`Grep`・`Glob` を、1回ずつフックで判断する |
 | 承認 | 尋ねない（`--force`、`--trust`、`--approve-mcps`）。判断はすべてフックが行う |
-| プロジェクト設定 | `.cursor/hooks.json`、`.cursor/cli-config.json`、`.cursor/mcp.json`、`.claude/settings.json` などがあると起動を断る |
+| プロジェクト設定 | `.cursor/hooks.json`、`.cursor/cli-config.json`、`.cursor/mcp.json`、`.claude/settings.json`、`.claude/settings.local.json`（Cursor は Claude Code のフックも読むため）などがあると起動を断る |
 
 `cpt ask` からは、Cursor の ACP サーバ（`cursor-agent acp`）と話します。
 
@@ -453,9 +453,10 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 | `explain_failure(error)` | `cpt ask` のターンが失敗したとき、エージェント自身の言葉に「何をすれば直るか」を足す（任意。既定は何も足さない）。たとえば Claude Code の adapter は、未サインインを `cpt run` と `/login` の案内に直す。WASM の adapter にも同じ要求が届き、この要求を知らない古いモジュールは「足すことなし」として扱う |
 | `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
 | `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
-| `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン）を判定する |
+| `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
+| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message` など。既定は直さない）。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
 
-`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。`cpt connectors` が読む MCP の設定ファイルの場所は、`cpt-adapter` の `mcp_configs` の表にまとめてあり、プログラムを足すときは表に1行足します。
+`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所は、`cpt-adapter` の `mcp_configs` の表にまとめてあり、プログラムを足すときは表に1行足します。
 
 adapter は入出力をしません。ファイルを読まず、何も起動せず、何も書きません。判断（パスごとの可否、記録、由来の印）も本体に残します。受け渡すデータはすべてシリアライズできるので、adapter を WebAssembly などで外から渡す形にも広げられます。ただし adapter は信頼される側です。翻訳を間違えればコンパートメントのフォルダが開いてしまうので、新しい adapter は `cpt-eval` を通してから採用します。
 
@@ -1021,7 +1022,7 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 
 次の3種類を調べ、`connections.toml` にまだ無いものについて、そのまま貼れる定義を表示します。キーの値は表示しません。
 
-- エージェント CLI（claude、codex、gemini、cursor-agent など）：`--version` を実行して確かめる。`cursor-agent` は組み込みの Cursor Agent の名前 `cursor` で出し、`cpt run --llm cursor` で使えます（`grok` とは別扱い）
+- エージェント CLI（claude、codex、gemini、cursor-agent など）：`--version` を実行して確かめる（組み込みのエージェントは、プログラムの名前と確かめ方を adapter の `Describe` の `probe` が示す。Antigravity は `--help`）。`cursor-agent` は組み込みの Cursor Agent の名前 `cursor` で出し、`cpt run --llm cursor` で使えます（`grok` とは別扱い）
 - クラウド：環境変数のキー名、`~/.aws/config` のプロファイル名（Bedrock）、Vertex の設定
 - この機械で動く LLM サーバ（Ollama、LM Studio、llama.cpp）：localhost のモデル一覧
 
@@ -2567,7 +2568,7 @@ cpt connectors claude-ai company-b   # B社の Claude サインインの claude.
 - **`chatgpt_call {connector, tool, arguments}`**：道具を Codex の app-server から直接呼び、その答えを返します（`mcpServer/tool/call`）。実行のために一時的なスレッドを作りますが、ターンは実行しないのでモデルは動かず、費用もかかりません。答えは本文と、データの入った `structuredContent` の両方を返します。
 - 道具の名前は、一覧の名前でも、セッションで見える形（`mcp__codex_apps__gmail__search_emails`・`gmail.search_emails`・`gmail_search_emails`）でもよく、一覧にある道具に当たる読み方を使います。
 - 一度の使用は全体で150秒までです（Codex が cpt の道具を待つのは200秒）。app-server からの問い合わせ（承認など）には「答えない」と返します。
-- **起動の仕方**：app-server は空のフォルダ（毎回新しく作る、本人だけが読めるもの）で起動します。コンパートメントの `CODEX_HOME` を使い、apps を有効にし、設定にある MCP サーバとフックは読ませず（`-c mcp_servers={} -c features.hooks=false`）、シェルの LLM の設定も渡しません。
+- **起動の仕方**：app-server は空のフォルダ（毎回新しく作る、本人だけが読めるもの）で起動します。コンパートメントの `CODEX_HOME` を使い、apps を有効にし、設定にある MCP サーバとフックは読ませず（`-c mcp_servers={} -c features.hooks=false`）、シェルの LLM の設定も渡しません。`-c mcp_servers={}` は設定ファイルのサーバに重ねられるだけで消せないため、その `config.toml` に cpt 自身のもの（`cpt`）と止めたもの（`enabled = false`）以外の MCP サーバがあるとき、または読めないときは使わずに断ります。ラベルのコネクタも、Codex を起動するたびにこのファイルに書かれるので、ChatGPT のアプリは、MCP のコネクタを許していないコンパートメントで使います。
 - **読む道具だけ**：OpenAI が読むだけと示した道具（`isReadOnly`）だけを呼びます。送信や変更をする道具は、人が1回ずつ確認する Codex のセッションで使います。
 - **ラベルが `codex` も許していること**が条件です。そのコンパートメントの OpenAI のサインインを使うからです。役割で使うときは、役割もそのアプリと `codex` の両方を使える必要があります。
 - 許可も拒否も、監査ログに `chatgpt:<アプリ>`（`"via": "chatgpt_call"`）として残ります。引数はハッシュだけです。claude.ai と同じく、許可は呼ぶ前に、結果（`outcome`）は呼んだ後に残します。
@@ -2596,7 +2597,7 @@ Kyberion の secret-actuator にあたるものです。OS ごとの違いは `c
 - `cpt close` は、そのコンパートメントの秘密を保管庫から全部消してから、フォルダを消します。
 - 値を読むのは cpt だけで、渡す先は、API エージェントのキー（`key_secret`）とコネクタの環境（`{secret:…}`）に限ります。エージェントのシェルからは、キーチェーンのファイルも cpt の設定フォルダも閉じているので読めません。
 - macOS では、キーチェーンの項目は保存したプログラム（cpt）を信頼する形で作られます。ほかのプログラムが読もうとすると確認の画面が出ます。cpt を作り直すと cpt 自身も確認を求められることがあるので、そのときは「常に許可」を選んでください。
-- `cpt run` は、ラベルが claude.ai のコネクタを許していなければ `--strict-mcp-config` で起動します。セッションに見えるのは cpt とそのコンパートメントが許したコネクタだけで、普段の `~/.claude.json` や `.mcp.json` の MCP サーバは読み込まれません。claude.ai のコネクタを許すときはこのフラグを外すので、代わりに、作業フォルダから `/` までの `.mcp.json`、そのコンパートメントの `.claude.json` の MCP サーバ、有効なプラグイン（`settings.json` の `enabledPlugins`）のどれかがあれば起動を断ります。
+- `cpt run` は、ラベルが claude.ai のコネクタを許していなければ `--strict-mcp-config` で起動します。セッションに見えるのは cpt とそのコンパートメントが許したコネクタだけで、普段の `~/.claude.json` や `.mcp.json` の MCP サーバは読み込まれません。claude.ai のコネクタを許すときはこのフラグを外すので、代わりに、作業フォルダから `/` までの `.mcp.json`、そのコンパートメントの `.claude.json` の MCP サーバ、有効なプラグイン（`settings.json` の `enabledPlugins`）のどれかがあれば起動を断ります。これらのファイルが、あるのに読めない（権限が無い、UTF-8 でない、JSON として読めない）ときも断ります。
 - 秘密の値は1回だけ埋めます。値の中に `{secret:…}` と書いてあっても、それはそのまま渡ります。
 
 **分かっている限界**：

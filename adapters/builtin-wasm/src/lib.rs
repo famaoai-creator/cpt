@@ -47,6 +47,9 @@ impl Adapter for Wasm {
     fn translate_hook(&self, payload: &mut Value) {
         Inner.translate_hook(payload);
     }
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        Inner.translate_answer(event, out);
+    }
     fn explain_failure(&self, error: &str) -> Option<String> {
         Inner.explain_failure(error)
     }

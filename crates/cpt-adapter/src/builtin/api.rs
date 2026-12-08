@@ -70,6 +70,8 @@ impl Adapter for Api {
             protected: crate::strings(&["agent.json"]),
             skills: Vec::new(),
             shell_mediated: false,
+            probe: Vec::new(),
+            own_env: Vec::new(),
             usage: vec![UsageSource { glob: format!("{CONVERSATIONS}/*.usage.jsonl"), sqlite: None }],
         }
     }

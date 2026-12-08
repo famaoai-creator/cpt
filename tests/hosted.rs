@@ -133,3 +133,113 @@ fn a_labels_hosted_names_come_from_the_adapters_and_nothing_else_is_one() {
     assert_eq!(near_miss("anthropic").as_deref(), Some("claude"));
     assert_eq!(near_miss("devin:gmail"), None);
 }
+
+/// Codex's app-server merges `-c mcp_servers={}` into its config's servers, so a config that
+/// defines servers of its own stops a ChatGPT use (as does one cpt cannot read); cpt's own
+/// server, one turned off, and none at all let it go on.
+#[test]
+fn a_codex_config_with_its_own_mcp_servers_stops_a_chatgpt_use_and_a_clean_one_does_not() {
+    let codex = adapter::by_name("codex").unwrap();
+    let h = codex.hosted().unwrap();
+    assert_eq!(h.guard, ["config.toml"]);
+    let home = tempfile::tempdir().unwrap();
+    assert!(cpt::hosted::guard(codex, &h, home.path()).is_ok(), "no config at all");
+    let cfg = home.path().join("config.toml");
+    let ok = [
+        "model = \"m\"\n",
+        "[mcp_servers.cpt]\ncommand = \"/bin/cpt\"\nargs = [\"mcp\"]\n",
+        "[mcp_servers.x]\ncommand = \"x\"\nenabled = false\n",
+        "mcp_servers = {}\n",
+    ];
+    for text in ok {
+        fs::write(&cfg, text).unwrap();
+        assert!(cpt::hosted::guard(codex, &h, home.path()).is_ok(), "{text}");
+    }
+    let refused = [
+        ("[mcp_servers.cpt]\ncommand = \"/bin/cpt\"\n[mcp_servers.gmail]\nurl = \"https://g.example/mcp\"\n", "gmail"),
+        ("[profiles.p.mcp_servers.x]\ncommand = \"x\"\n", "(x)"),
+        ("mcp_servers = 1\n", "mcp_servers"),
+        ("[mcp_servers\n", "config.toml"),
+    ];
+    for (text, says) in refused {
+        fs::write(&cfg, text).unwrap();
+        let err = cpt::hosted::guard(codex, &h, home.path()).unwrap_err();
+        assert!(err.contains(says), "{text}: {err}");
+    }
+}
+
+/// A guard file cpt cannot read as text, or whose settings cannot be parsed, is not taken as
+/// safe; a missing one has nothing to check.
+#[test]
+fn a_guard_file_that_cannot_be_read_or_parsed_stops_the_use() {
+    use std::os::unix::fs::PermissionsExt;
+    let claude = adapter::by_name("claude").unwrap();
+    let h = claude.hosted().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    assert!(cpt::hosted::guard(claude, &h, home.path()).is_ok(), "neither file is there");
+    let settings = home.path().join("settings.json");
+    fs::write(&settings, r#"{"enabledPlugins": {"p@m": false}}"#).unwrap();
+    assert!(cpt::hosted::guard(claude, &h, home.path()).is_ok());
+    fs::write(&settings, "{ not json").unwrap();
+    assert!(cpt::hosted::guard(claude, &h, home.path()).unwrap_err().contains("settings.json"), "unparseable settings");
+    fs::write(&settings, [0xffu8, 0xfe, b'{', b'}']).unwrap();
+    assert!(cpt::hosted::guard(claude, &h, home.path()).unwrap_err().contains("UTF-8"));
+    fs::write(&settings, "{}").unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway; everyone else is refused.
+    if fs::read(&settings).is_err() {
+        assert!(cpt::hosted::guard(claude, &h, home.path()).unwrap_err().contains("settings.json"), "unreadable settings");
+    }
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(cpt::hosted::guard(claude, &h, home.path()).is_ok());
+}
+
+/// A claude.ai call runs only a tool of the connector it names, whatever asked for it: a
+/// tool of another connector is refused before the run is planned.
+#[test]
+fn a_claude_ai_call_runs_only_a_tool_of_its_own_connector() {
+    let claude = adapter::by_name("claude").unwrap();
+    let gmail = cpt::hosted::Connector { id: "Gmail".into(), name: "Gmail".into(), allow: "claude-ai:Gmail".into(), connected: true, vendor_own: false };
+    let call = |tool: &str| claude.hosted_step(&Op::Call { connector: gmail.clone(), tool: tool.into(), args: json!({}) }, &[], "/r");
+    let Step::Run { argv } = call("mcp__claude_ai_Gmail__search_threads").unwrap() else { panic!() };
+    assert!(argv.iter().any(|a| a == "mcp__claude_ai_Gmail__search_threads"));
+    let Step::Run { argv } = call("search_threads").unwrap() else { panic!() };
+    assert!(argv.iter().any(|a| a == "mcp__claude_ai_Gmail__search_threads"), "a short name is the connector's tool");
+    assert!(call("mcp__claude_ai_Drive__delete_file").unwrap_err().contains("not a tool of"));
+    assert!(call("mcp__claude_ai_Gmail__x y").is_err());
+    // The answer is read for the same tool.
+    let done = json!({ "stdout": "", "stderr": "", "code": 0 });
+    assert!(claude.hosted_step(&Op::Call { connector: gmail, tool: "mcp__other__t".into(), args: json!({}) }, &[done], "/r").unwrap_err().contains("not a tool of"));
+}
+
+#[derive(Debug)]
+struct Installs(Vec<String>);
+
+impl Adapter for Installs {
+    fn describe(&self) -> adapter::Describe {
+        adapter::Describe { name: "installs".into(), program: "nowhere-xyz".into(), ..Default::default() }
+    }
+    fn launch(&self, _: &adapter::Rules) -> Result<adapter::Launch, String> {
+        Err("no".into())
+    }
+    fn classify(&self, _: &str, _: &Value, _: &std::path::Path) -> Result<adapter::Reach, String> {
+        Ok(adapter::Reach::Unknown)
+    }
+    fn render(&self, _: Option<&str>) -> adapter::HookOut {
+        adapter::HookOut::default()
+    }
+    fn install_paths(&self) -> Vec<String> {
+        self.0.clone()
+    }
+}
+
+/// An install place that is not absolute (nor `~/`) would be found from whatever folder cpt
+/// runs in: it is left out; absolute and `~/` places are kept.
+#[test]
+fn an_install_place_that_is_not_absolute_is_ignored() {
+    let home = tempfile::tempdir().unwrap();
+    let a = Installs(["~/.local/bin/x", "/opt/x/bin/x", "bin/x", "./x", "x", "/opt/../tmp/x", "~/../x"].map(String::from).to_vec());
+    assert_eq!(adapter::install_paths(&a, Some(home.path())), [home.path().join(".local/bin/x"), std::path::PathBuf::from("/opt/x/bin/x")]);
+    // Without a home, `~/` places are left out too.
+    assert_eq!(adapter::install_paths(&a, None), [std::path::PathBuf::from("/opt/x/bin/x")]);
+}

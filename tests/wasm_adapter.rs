@@ -219,3 +219,25 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         assert_eq!(w.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), b.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), "{name}: guard");
     }
 }
+
+/// A hook's answer to an event other than a tool call is said in the agent's terms by a
+/// module as by the built-in adapter (Cursor's `followup_message` at `stop`); an agent with
+/// nothing to change keeps cpt's answer as it was.
+#[test]
+fn a_module_says_an_events_answer_in_its_agents_terms_like_the_built_in_one() {
+    let told = adapter::HookOut { stdout: Some(json!({ "decision": "block", "reason": "read them" }).to_string()), stderr: None, exit: 0 };
+    for name in ["cursor", "claude"] {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}-wasm.wasm"));
+        let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
+        let b = adapter::by_name(name).unwrap();
+        let (mut ow, mut ob) = (told.clone(), told.clone());
+        w.translate_answer("Stop", &mut ow);
+        b.translate_answer("Stop", &mut ob);
+        assert_eq!(ow, ob, "{name}");
+        if name == "cursor" {
+            assert_eq!(ow.stdout.as_deref(), Some(r#"{"followup_message":"read them"}"#));
+        } else {
+            assert_eq!(ow, told, "Claude Code reads cpt's answer as it is");
+        }
+    }
+}

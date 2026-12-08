@@ -327,11 +327,13 @@ pub fn step(adapter: &dyn Adapter, op: &Op, so_far: &[Value]) -> Result<Step, St
             let shown = full.rsplit("__").next().unwrap_or(&full).to_owned();
             done(Answer::Found { connector: c, tool: Tool { read_only: reads(&full), shown, name: full, description: String::new() } })
         }
-        (Op::Call { tool, args, .. }, []) => Ok(Step::Run { argv: call_argv(tool, args) }),
-        (Op::Call { tool, args, .. }, [run, rest @ ..]) => {
+        // The tool is the connector's, whoever asked: the run may call only it.
+        (Op::Call { connector, tool, args }, []) => Ok(Step::Run { argv: call_argv(&tool_of(&server_name(&connector.name), tool)?, args) }),
+        (Op::Call { connector, tool, args }, [run, rest @ ..]) => {
+            let tool = tool_of(&server_name(&connector.name), tool)?;
             let out = stdout_of(run, "claude")?;
             let cost_usd = cost(&out);
-            let content = parse_call(&out, tool, args)?;
+            let content = parse_call(&out, &tool, args)?;
             // An answer too large for the agent to pass on is read back from where it saved it.
             match rest {
                 [] => match adapter.spilled_result(&text_of(&content)) {
@@ -372,7 +374,10 @@ pub fn guard(name: &str, path: &str, home: &str, text: &str) -> Option<String> {
             })
         }
         "settings.json" => {
-            let v: Value = serde_json::from_str(text).unwrap_or_default();
+            let v: Value = match serde_json::from_str(text) {
+                Ok(v) => v,
+                Err(e) => return Some(format!("{path}: {e}")),
+            };
             v["enabledPlugins"].as_object().is_some_and(|p| p.values().any(|x| x != false)).then(|| {
                 format!("{path} turns on Claude Code plugins, which can bring MCP servers Claude Code would start outside cpt's rules: a person turns them off there")
             })

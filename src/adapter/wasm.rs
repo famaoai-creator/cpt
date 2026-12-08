@@ -168,6 +168,11 @@ impl Adapter for WasmAdapter {
             *payload = translated;
         }
     }
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        if let Ok(translated) = self.call::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
+            *out = translated;
+        }
+    }
     fn install_paths(&self) -> Vec<String> {
         self.call(&Request::InstallPaths).unwrap_or_default()
     }

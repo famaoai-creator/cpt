@@ -44,3 +44,38 @@ fn grok_is_still_listed_as_grok_when_its_own_program_is_installed() {
     assert_eq!(found[0].allow_name.as_deref(), Some("grok"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The programs `cpt llms` looks for, how it asks them, and the variables no session
+/// inherits are the built-in adapters' to say: an agent's program answers its adapter's
+/// probe (Antigravity's `--help`), an adapter with no probe (the API's `cpt`) is not looked
+/// for, and each agent's own variables are among those left out of a session.
+#[test]
+fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
+    let dir = std::env::temp_dir().join(format!("cpt-detect-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["agy", "cpt"] {
+        let program = dir.join(name);
+        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --help ] && echo 'usage' && exit 0\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let found = detect::agents(&home(), Some(dir.as_os_str()));
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["agy"], "agy answers --help; cpt is not an agent to look for");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let inherited = cpt::run::inherited_prefixes();
+    for a in cpt::adapter::all() {
+        for p in a.describe().own_env {
+            assert!(inherited.contains(&p), "{p}");
+        }
+    }
+    let was = [
+        "CLAUDECODE", "CLAUDE_", "CODEX_", "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX", "XAI_", "OPENROUTER_", "DEVIN_", "WINDSURF_", "CODEIUM_", "CURSOR_",
+    ];
+    let mut now = inherited.clone();
+    now.sort();
+    let mut was: Vec<String> = was.map(String::from).to_vec();
+    was.sort();
+    assert_eq!(now, was, "the same variables as when core listed them");
+    assert!(!inherited.iter().any(|p| "PATH".starts_with(p.as_str()) || "HOME".starts_with(p.as_str())));
+}

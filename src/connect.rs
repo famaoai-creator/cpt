@@ -70,6 +70,17 @@ pub const CURSOR: &str = "cursor";
 pub const AGY: &str = "agy";
 pub const WEB: &str = "web";
 
+/// The LLMs a label allows by their built-in name, with no connection defined: each the
+/// name of the built-in adapter of its agent.
+pub const BUILT_IN_LLMS: &[(&str, Agent)] =
+    &[(CLAUDE, Agent::Claude), (CODEX, Agent::Codex), (DEVIN, Agent::Devin), (GROK, Agent::Grok), (CURSOR, Agent::Cursor), (AGY, Agent::Agy)];
+
+/// The names cpt gives a meaning of its own, besides the sign-ins' connectors: the built-in
+/// LLMs, the web and cpt itself.
+pub fn built_in_names() -> Vec<&'static str> {
+    BUILT_IN_LLMS.iter().map(|(n, _)| *n).chain([WEB, "cpt"]).collect()
+}
+
 
 /// The agent program `cpt run` starts for an LLM.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -302,7 +313,7 @@ impl Connections {
             }
         }
         for (name, v) in table {
-            if !valid_name(&name) || [CLAUDE, CODEX, DEVIN, GROK, CURSOR, AGY, WEB, "cpt"].contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
+            if !valid_name(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
                 return Err(format!("'{name}' cannot be defined: use letters, digits, '-' and '_', and not a built-in name"));
             }
             let toml::Value::Table(mut t) = v else { return Err(format!("'{name}' must be a table")) };
@@ -391,13 +402,10 @@ impl Connections {
 
     /// What `name` is, or `None` if nobody defines it.
     pub fn kind(&self, name: &str) -> Option<Kind> {
+        if let Some((_, agent)) = BUILT_IN_LLMS.iter().find(|(n, _)| *n == name) {
+            return Some(Kind::Llm { agent: *agent, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() });
+        }
         match name {
-            CLAUDE => Some(Kind::Llm { agent: Agent::Claude, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
-            CODEX => Some(Kind::Llm { agent: Agent::Codex, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
-            DEVIN => Some(Kind::Llm { agent: Agent::Devin, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
-            GROK => Some(Kind::Llm { agent: Agent::Grok, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
-            CURSOR => Some(Kind::Llm { agent: Agent::Cursor, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
-            AGY => Some(Kind::Llm { agent: Agent::Agy, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() }),
             // A sign-in's connectors (`claude-ai`), or one of them (`claude-ai:Gmail`,
             // `claude-ai:Monday.com`, `chatgpt:gmail`), before the rule that makes a name with a
             // dot a host.
@@ -477,9 +485,9 @@ pub fn near_miss(n: &str) -> Option<String> {
         None => (n, None),
     };
     let key = crate::label::connector_key(head);
-    let built: &[&str] = match tail {
-        Some(_) => &[],
-        None => &[CLAUDE, CODEX, DEVIN, GROK, CURSOR, AGY, WEB],
+    let built: Vec<&str> = match tail {
+        Some(_) => Vec::new(),
+        None => built_in_names().into_iter().filter(|n| *n != "cpt").collect(),
     };
     // A sign-in's kind, or its vendor's name (`openai:gmail` → `chatgpt:gmail`; `anthropic`
     // alone → `claude`, the vendor's LLM).
