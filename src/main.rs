@@ -2741,9 +2741,14 @@ fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
         }
         let proxy = door.as_ref().map(|d| format!("http://127.0.0.1:{}", d.port));
         let uses = |p: &str| args.iter().any(|a| a.contains(p)) || std::env::var("CPT_MCP_ENV").is_ok_and(|e| e.contains(p));
+        let compartment_dir = if uses("{work}") || uses("{compartment}") {
+            let root = root.as_deref().ok_or("{compartment} and {work} are the compartment's folders: the connector runs in a managed tree")?;
+            Some(cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{id}' in the tree"))?)
+        } else {
+            None
+        };
         let work = if uses("{work}") {
-            let root = root.as_deref().ok_or("{work} is the compartment's work folder: the connector runs in a managed tree")?;
-            let dir = cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{id}' in the tree"))?;
+            let dir = compartment_dir.as_ref().expect("compartment_dir is present when {work} is used");
             let w = dir.join("work").join(&name);
             std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
             Some(w.to_string_lossy().into_owned())
@@ -2757,6 +2762,9 @@ fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
             }
             if let Some(w) = &work {
                 s = s.replace("{work}", w);
+            }
+            if let Some(d) = &compartment_dir {
+                s = s.replace("{compartment}", &d.to_string_lossy());
             }
             s
         };
@@ -4640,6 +4648,9 @@ fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<E
             let root = root_of(None, cwd)?;
             let config = config_dir().ok_or("HOME is not set")?;
             let mut out = Vec::new();
+            for (dir, e) in cpt::intake::broken_labels(&root) {
+                out.push(json!({ "compartment": dir, "label_error": e, "ok": false, "error": "a label that parses" }));
+            }
             for c in cpt::intake::compartments(&root)? {
                 for (name, u) in &c.label.process {
                     let r = cpt::matter::declaration(&config, &c, name);

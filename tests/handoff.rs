@@ -171,10 +171,15 @@ fn an_agent_that_writes_nothing_or_fails_leaves_the_work_open_and_shown() {
     let ran = t.run(Pick::Due(3), &failing);
     assert_eq!((ran[0].outcome, ran[0].status), ("error", Status::Open));
     assert_eq!(t.work("w2").last_error.as_deref(), Some("budget reached"));
-    // Neither goes round again by itself; stats show them as stuck.
+    // The failed handoff is due for a bounded retry; the one whose agent finished but wrote
+    // nothing stays stuck for a person.
+    assert!(t.work("w2").due && !t.work("w1").due);
+    let ran = t.run(Pick::Due(3), &Fake::new(true));
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].work, "w2");
     assert!(t.run(Pick::Due(3), &Fake::new(true)).is_empty());
     let st = handoff::stats(&t.root, None).unwrap();
-    assert_eq!(st[0]["stuck"], json!(["w1", "w2"]));
+    assert_eq!(st[0]["stuck"], json!(["w1"]));
 }
 
 #[test]

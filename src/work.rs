@@ -244,7 +244,10 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                     "handoff" => {
                         w.handoffs += 1;
                         w.handed_at.push(l["time"].as_str().unwrap_or_default().to_owned());
-                        w.due = false;
+                        // A handoff that ended in error delivered nothing, so the work is due
+                        // for a bounded retry (rounds and the recipe's daily limit still apply).
+                        // A completed turn that simply wrote nothing stays stuck for a person.
+                        w.due = l["error"].is_string() && w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
                         if let Some(c) = l["conversation"].as_str() {
                             w.conversation = Some(c.to_owned());
                         }

@@ -1,0 +1,43 @@
+schema = "cpt.process/1"
+name = "develop"
+version = 1
+start = "implement"
+final = ["done", "dropped"]
+open_on = { inbox = "issues" }
+
+# implement: the implementer writes or changes code in the checkout inside the
+# compartment. It has no shell: builds and tests run only through the dev connector,
+# every one an audited act. rework stays inside the work (rounds), so a reviewer's
+# CONCERNS do not move the matter; only accept does.
+[state.implement]
+work = "fix"
+max_visits = 3
+
+[[edge]]
+from = "implement"
+to = "verify"
+cause = { work = "accepted" }
+
+# verify: cpt itself asks for one full test run of the checkout. The connector answers
+# structuredContent { status = "success" | "failure" }; the act gate decides, and the
+# result becomes the cause. No LLM involved.
+[state.verify]
+actions = ["dev:cargo_test"]
+do = "dev:cargo_test"
+timeout = "30m"
+
+[[edge]]
+from = "verify"
+to = "done"
+cause = { act = "dev:cargo_test", is = { status = "success" } }
+
+[[edge]]
+from = "verify"
+to = "implement"
+cause = { act = "dev:cargo_test", is = { status = "failure" } }
+note = "the full test run failed: read the failure in the run's acts (cpt act list) and fix it"
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }

@@ -71,6 +71,9 @@ pub struct Envelope {
     /// The matter's state when it was asked: its answer moves that state only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matter_state: Option<String>,
+    /// The matter log's sequence when its state was entered: a re-entry is a new request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_entry: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     pub by: String,
@@ -180,6 +183,7 @@ pub struct MatterCtx {
     pub state: String,
     pub visited: Vec<String>,
     pub vars: BTreeMap<String, String>,
+    pub entered_seq: u64,
 }
 
 /// Why a matter's write may not be asked for now; the matter's state when it may.
@@ -197,7 +201,7 @@ pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId
         return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state));
     };
     crate::process::args_bound(&allowed.args, args, &m.vars).map_err(|why| format!("matter {matter}, state {}: {action}: {why}", m.state))?;
-    Ok(MatterCtx { id: m.id.clone(), process: m.process.clone(), state: m.state.clone(), visited: m.visits.keys().cloned().collect(), vars: m.vars.clone() })
+    Ok(MatterCtx { id: m.id.clone(), process: m.process.clone(), state: m.state.clone(), visited: m.visits.keys().cloned().collect(), vars: m.vars.clone(), entered_seq: m.entered_seq })
 }
 
 /// The decision for one write, before anything is called.
@@ -316,6 +320,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
         effect: r.effect,
         matter: r.matter.map(str::to_owned),
         matter_state: mctx.as_ref().map(|m| m.state.clone()),
+        matter_entry: mctx.as_ref().map(|m| m.entered_seq),
         run: r.run.map(str::to_owned),
         by: r.by.into(),
         created: r.now,
@@ -586,7 +591,7 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN");
     for (k, v) in spec["env"].as_object().into_iter().flatten() {
         if let Some(v) = v.as_str() {
-            if k != "CPT_RUN" && k != "CPT_ROOT" {
+            if k != "CPT_RUN" {
                 cmd.env(k, v);
             }
         }

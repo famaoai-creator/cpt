@@ -1,0 +1,54 @@
+schema = "cpt.kit/1"
+name = "software-factory"
+version = 1
+description = "Continuous development loop: an issue opens a matter, the implementer (no shell) changes the checkout and builds/tests only through the dev connector's audited acts; after accept, cpt runs one full verification itself and loops failures back."
+processes = ["processes/develop.toml"]
+skills = ["skills/rust-implementer"]
+programs = ["bin/dev-mcp.py"]
+
+[request]
+label = """
+allow = ["claude", "dev"]
+
+[intake.issues]
+kind = "drop"
+
+[recipe.fix]
+goal = "Read the issue {path}. Work in the checkout at repo/. {why}"
+artifact = ["work/changes/{sid}.md"]
+run = "implementer"
+review = "implementer-check"
+rounds = 3
+daily = 5
+
+[role.implementer]
+write = ["repo", "work"]
+shell = false
+connections = ["dev"]
+skills = ["rust-implementer"]
+
+[role.implementer-check]
+write = []
+shell = false
+connections = []
+
+[process.develop]
+file = "develop.toml"
+sha256 = "filled-by-cpt-kit-status"
+"""
+connections = """
+[dev]
+kind = "connector"
+command = "python3"
+args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
+effects = { "cargo_test" = "reversible" }
+env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo" }
+"""
+autonomy = """
+# The verification test run is local, reversible, and bounded by the connector.
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["cargo_test"]
+mode = "live"
+"""
