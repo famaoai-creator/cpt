@@ -46,6 +46,9 @@ pub enum Request {
     HostedStep { op: Box<crate::hosted::Op>, so_far: Vec<Value>, run_dir: String },
     HostedAllow { wanted: String },
     HostedGuard { name: String, path: String, home: String, text: String },
+    /// A module built before this answers it as a bad request: the host keeps the answer as
+    /// it was.
+    TranslateAnswer { event: String, out: crate::HookOut },
 }
 
 /// Answer one request: the guest side of the protocol.
@@ -69,6 +72,10 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
         Ok(Request::HostedStep { op, so_far, run_dir }) => adapter.hosted_step(&op, &so_far, &run_dir).map(|s| json!(s)),
         Ok(Request::HostedAllow { wanted }) => Ok(json!(adapter.hosted_allow(&wanted))),
         Ok(Request::HostedGuard { name, path, home, text }) => Ok(json!(adapter.hosted_guard(&name, &path, &home, &text))),
+        Ok(Request::TranslateAnswer { event, mut out }) => {
+            adapter.translate_answer(&event, &mut out);
+            Ok(json!(out))
+        }
     };
     let v = match answer {
         Ok(v) => json!({ "ok": v }),

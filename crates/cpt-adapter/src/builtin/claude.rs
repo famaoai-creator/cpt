@@ -87,6 +87,8 @@ impl Adapter for Claude {
             // `CLAUDE_CONFIG_DIR/skills`: the person's skills.
             skills: crate::strings(&["skills/"]),
             shell_mediated: false,
+            probe: strings(&["--version"]),
+            own_env: strings(&["CLAUDECODE", "CLAUDE_"]),
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
             ..Describe::default()
         }

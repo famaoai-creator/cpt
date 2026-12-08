@@ -108,15 +108,24 @@ pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -
     // a loaded adapter answers as the built-in one.
     let antigravity = serde_json::from_str::<Value>(input).is_ok_and(|v| v.get("hook_event_name").is_none() && v.get("hookEventName").is_some());
     let go_on = if antigravity { "continue" } else { "block" };
-    if let Some(out) = stop_with(input, env, hook_cwd, go_on) {
-        return out;
-    }
     let event = serde_json::from_str::<Value>(input).ok().and_then(|mut v| {
         as_claude(&mut v);
         v["hook_event_name"].as_str().map(str::to_owned)
     });
-    let verdict = check(adapter, input, env, hook_cwd);
-    match (event.as_deref(), verdict) {
+    let mut out = stop_with(input, env, hook_cwd, go_on).unwrap_or_else(|| decide(adapter, input, event.as_deref(), env, hook_cwd));
+    // Said the way the agent reads an answer to this event (see [`Adapter::translate_answer`]).
+    if let Some(e) = event.as_deref() {
+        adapter.translate_answer(e, &mut out);
+    }
+    out
+}
+
+/// The answer to an event other than `Stop`, from a payload already translated.
+fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv, hook_cwd: &Path) -> HookOut {
+    // Translated once: an adapter's translation need not be idempotent, and the input
+    // checked must be the one the agent runs.
+    let verdict = check_with(adapter, input, env, hook_cwd, false);
+    match (event, verdict) {
         // A start or a shell command that could not be checked and recorded: the session
         // does not go on untagged. Agents that ignore the answer here meet the mark at
         // their next tool call.
@@ -191,13 +200,20 @@ fn stop_with(input: &str, env: &HookEnv, hook_cwd: &Path, go_on: &str) -> Option
 /// not reach the process exit. A payload with no `cwd` gets the directory the agent names
 /// in its variable (see [`crate::adapter::Describe::cwd_env`]), else the hook's own.
 pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<String> {
+    check_with(adapter, input, env, hook_cwd, true)
+}
+
+/// [`check`], with the adapter's translation applied first (`translate`) or already applied.
+fn check_with(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path, translate: bool) -> Option<String> {
     // Adapters keep no state, so nothing is left half-changed by a panic.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if input.len() > MAX_INPUT_BYTES {
             return Err("hook input too large".to_owned());
         }
         let mut v: Value = serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
-        adapter.translate_hook(&mut v);
+        if translate {
+            adapter.translate_hook(&mut v);
+        }
         as_claude(&mut v);
         if v["cwd"].as_str().is_none_or(str::is_empty) {
             let dir = adapter.describe().cwd_env.and_then(std::env::var_os).map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
@@ -216,6 +232,9 @@ pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path)
 /// The payload as the adapter's translation puts it (see [`Adapter::translate_hook`]); the
 /// input as it came when it is not JSON, so that the check refuses it as it always has.
 fn translated(adapter: &dyn Adapter, input: &str) -> String {
+    if input.len() > MAX_INPUT_BYTES {
+        return input.to_owned();
+    }
     match serde_json::from_str::<Value>(input) {
         Ok(mut v) => {
             adapter.translate_hook(&mut v);

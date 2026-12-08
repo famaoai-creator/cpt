@@ -62,10 +62,15 @@ pub fn signed_in(adapter: &dyn Adapter, h: &Hosted, state_dir: &Path, compartmen
 pub fn guard(adapter: &dyn Adapter, h: &Hosted, home: &Path) -> Result<(), String> {
     for name in &h.guard {
         let f = home.join(name);
-        if let Ok(text) = std::fs::read_to_string(&f) {
-            if let Some(why) = adapter.hosted_guard(name, &f.display().to_string(), &home.display().to_string(), &text) {
-                return Err(why);
-            }
+        // A file that is not there has nothing to check; one that is there but cannot be
+        // read (or is not text) is not taken as safe.
+        let text = match std::fs::read(&f) {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text, so cpt cannot check it", f.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}; cpt checks it before each use, so a person makes it readable or removes it", f.display())),
+        };
+        if let Some(why) = adapter.hosted_guard(name, &f.display().to_string(), &home.display().to_string(), &text) {
+            return Err(why);
         }
     }
     Ok(())
@@ -122,8 +127,9 @@ impl Use {
     fn command(&self, argv: &[String]) -> Command {
         let mut c = Command::new(&self.program);
         c.args(argv).current_dir(&self.run_dir);
+        let inherited = crate::run::inherited_prefixes();
         for (k, _) in std::env::vars() {
-            if crate::run::INHERITED_PREFIXES.iter().any(|p| k.starts_with(p)) {
+            if inherited.iter().any(|p| k.starts_with(p.as_str())) {
                 c.env_remove(&k);
             }
         }

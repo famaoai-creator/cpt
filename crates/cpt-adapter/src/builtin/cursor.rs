@@ -8,8 +8,9 @@
 //! compartment's rules (as with Grok). The file tools are checked one call at a time by the
 //! hook, the cpt tools run through cpt's MCP server, and the connectors the label allows.
 //!
-//! Its hooks answer in JSON on stdout (`{"permission": "deny"}` refuses). A hook that cannot
-//! run is a failure Cursor stops on (`failClosed`).
+//! Its hooks answer in JSON on stdout, each event in its own fields (see `translate_answer`):
+//! `{"permission": "deny"}` refuses a tool call. A hook that cannot run is a failure Cursor
+//! stops on (`failClosed`).
 
 use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Refusals, Rules};
 use serde_json::{json, Value};
@@ -57,8 +58,12 @@ impl Adapter for Cursor {
                 // Its ACP server (`cursor-agent acp`), for cpt ask.
                 ask_only: strings(&["acp"]),
                 // Cursor reads these from the working directory up; their hooks, servers and
-                // permissions would sit beside or above cpt's.
-                project_files: strings(&[".cursor/hooks.json", ".cursor/cli-config.json", ".cursor/cli.json", ".cursor/mcp.json", ".claude/settings.json"]),
+                // permissions would sit beside or above cpt's (it loads Claude Code's hooks
+                // too, from both of its project settings files).
+                project_files: strings(&[
+                    ".cursor/hooks.json", ".cursor/cli-config.json", ".cursor/cli.json", ".cursor/mcp.json", ".claude/settings.json",
+                    ".claude/settings.local.json",
+                ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (other folders, approval modes, sandbox \
                       settings, workspace trust, or project settings beside cpt's); choose a model with cpt run --model"
                     .into(),
@@ -69,6 +74,8 @@ impl Adapter for Cursor {
             protected: strings(&[".cursor/hooks.json", ".cursor/cli-config.json", ".cursor/cli.json", ".cursor/mcp.json"]),
             skills: Vec::new(),
             shell_mediated: true,
+            probe: strings(&["--version"]),
+            own_env: strings(&["CURSOR_"]),
             usage: Vec::new(),
         }
     }
@@ -183,6 +190,28 @@ impl Adapter for Cursor {
             None => json!({ "permission": "allow" }),
         };
         HookOut { stdout: Some(body.to_string()), stderr: deny.map(|r| r.replace('\n', " ")), exit: 0 }
+    }
+
+    /// The answers to its other events, in their own fields (cursor.com/docs/agent/hooks):
+    /// `sessionStart` takes `continue` and `user_message` but does not stop on them, so a
+    /// stop also exits 2, which blocks; `stop` tells the session with `followup_message`;
+    /// `sessionEnd` takes nothing. `preToolUse` and `beforeMCPExecution` keep `render`'s.
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        let said: Value = out.stdout.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+        let body = match event {
+            "SessionStart" if said["continue"] == false => {
+                let why = said["stopReason"].as_str().unwrap_or("cpt stopped this session");
+                out.exit = 2;
+                json!({ "continue": false, "user_message": why })
+            }
+            "Stop" => match said["reason"].as_str() {
+                Some(text) => json!({ "followup_message": text }),
+                None => json!({}),
+            },
+            "SessionStart" | "SessionEnd" => json!({}),
+            _ => return,
+        };
+        out.stdout = Some(body.to_string());
     }
 
     /// Its ACP server (`cursor-agent acp`); cpt ask resumes with `session/load`.

@@ -77,6 +77,8 @@ impl Adapter for Grok {
             protected: crate::strings(&[".grok/config.toml", ".grok/settings.json", ".grok/hooks/"]),
             skills: Vec::new(),
             shell_mediated: true,
+            probe: strings(&["--version"]),
+            own_env: Vec::new(),
             usage: vec![
                 UsageSource { glob: ".grok/sessions/*/*/usage.json".into(), sqlite: None },
                 UsageSource { glob: ".grok/agent-host/sessions/*/usage.json".into(), sqlite: None },

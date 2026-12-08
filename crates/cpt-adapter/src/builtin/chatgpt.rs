@@ -10,7 +10,8 @@
 //!   own answer. It needs a thread; an ephemeral one is started, and no turn is run.
 //!
 //! The app-server is started in an empty folder with the compartment's `CODEX_HOME`, apps on,
-//! no MCP servers and no hooks of its config. Only tools OpenAI marks read-only are called
+//! no MCP servers and no hooks of its config; a config that defines MCP servers stops the use
+//! ([`guard`]). Only tools OpenAI marks read-only are called
 //! this way: a call through cpt has no person to approve it.
 
 use crate::hosted::{key, Answer, Called, Connector, Hosted, Message, Op, Session, Step, Tool};
@@ -26,7 +27,7 @@ pub fn hosted() -> Hosted {
         home_var: "CODEX_HOME".into(),
         env: Vec::new(),
         signed_in: "auth.json".into(),
-        guard: Vec::new(),
+        guard: crate::strings(&["config.toml"]),
         leftovers: Vec::new(),
         session: Some(Session {
             argv: crate::strings(&["app-server", "-c", "features.apps=true", "-c", "features.hooks=false", "-c", "mcp_servers={}"]),
@@ -43,6 +44,44 @@ pub fn hosted() -> Hosted {
         model_per_call: false,
         read_only_by: "OpenAI marks it read-only".into(),
     }
+}
+
+/// Refuse while the compartment's Codex config defines MCP servers other than cpt's own (or
+/// cannot be read): `-c mcp_servers={}` is merged into the file's servers and does not clear
+/// them, so the app-server would start them outside cpt's rules. cpt's own server (`cpt`,
+/// which cpt writes at each launch of Codex) and a server turned off (`enabled = false`)
+/// start nothing of anyone else's.
+pub fn guard(name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+    if name != "config.toml" {
+        return None;
+    }
+    let v: toml::Table = match toml::from_str(text) {
+        Ok(v) => v,
+        Err(e) => return Some(format!("{path}: {e}")),
+    };
+    let servers = |t: &toml::Table| -> Vec<String> {
+        match t.get("mcp_servers").map(toml::Value::as_table) {
+            None => Vec::new(),
+            Some(None) => vec!["mcp_servers".into()],
+            Some(Some(m)) => m
+                .iter()
+                .filter(|(n, d)| *n != "cpt" && d.get("enabled").and_then(toml::Value::as_bool) != Some(false))
+                .map(|(n, _)| n.clone())
+                .collect(),
+        }
+    };
+    let mut found = servers(&v);
+    if let Some(p) = v.get("profiles").and_then(toml::Value::as_table) {
+        found.extend(p.values().filter_map(toml::Value::as_table).flat_map(servers));
+    }
+    (!found.is_empty()).then(|| {
+        format!(
+            "{path} defines MCP servers ({}) that Codex's app-server would start outside cpt's rules: ChatGPT apps are used \
+             from a compartment whose Codex config has none but cpt's; a person removes them (CODEX_HOME={home} codex mcp remove \
+             <name>), or takes the connectors that bring them out of the label",
+            found.join(", ")
+        )
+    })
 }
 
 /// The name Codex gives an app's tools: its name in lower case, other characters `_`.

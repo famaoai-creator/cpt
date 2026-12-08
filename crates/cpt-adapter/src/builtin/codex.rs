@@ -68,6 +68,8 @@ impl Adapter for Codex {
             // `CODEX_HOME/skills`: the person's skills.
             skills: crate::strings(&["skills/"]),
             shell_mediated: false,
+            probe: strings(&["--version"]),
+            own_env: strings(&["CODEX_"]),
             usage: vec![UsageSource { glob: "sessions/**/*.jsonl".into(), sqlite: None }],
         }
     }
@@ -212,6 +214,10 @@ impl Adapter for Codex {
     fn hosted_allow(&self, wanted: &str) -> Option<String> {
         let w = wanted.trim();
         Some(format!("{}:{}", crate::CHATGPT, super::chatgpt::slug(w.strip_prefix("chatgpt:").unwrap_or(w))))
+    }
+
+    fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+        super::chatgpt::guard(name, path, home, text)
     }
 }
 

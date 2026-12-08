@@ -170,7 +170,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
             let config = config_dir().ok_or("HOME is not set")?;
             let c = cpt::connect::Connections::load(&config)?;
             let mut items = Vec::new();
-            let mut builtin: Vec<String> = [cpt::connect::CLAUDE, cpt::connect::CODEX, cpt::connect::DEVIN, cpt::connect::GROK, cpt::connect::CURSOR, cpt::connect::AGY, cpt::connect::WEB].map(str::to_owned).to_vec();
+            let mut builtin: Vec<String> = cpt::connect::built_in_names().into_iter().filter(|n| *n != "cpt").map(str::to_owned).collect();
             builtin.extend(cpt::hosted::kinds());
             for (name, is_builtin) in builtin.into_iter().map(|n| (n, true)).chain(c.names().into_iter().map(|n| (n, false))) {
                 let Some(k) = c.kind(&name) else { continue };

@@ -40,8 +40,11 @@ pub struct FoundServer {
     pub review: Vec<String>,
 }
 
-/// Names cpt gives a meaning of its own: a found server is never suggested under one.
-const BUILT_IN: &[&str] = &["claude", "codex", "devin", "grok", "cursor", "agy", "claude-ai", "chatgpt", "web", "cpt"];
+/// Names cpt gives a meaning of its own (a found server is never suggested under one): the
+/// built-in names and the sign-ins' connectors.
+fn built_in(name: &str) -> bool {
+    crate::connect::built_in_names().contains(&name) || crate::hosted::kinds().iter().any(|k| k == name)
+}
 
 /// A name usable in `connections.toml` and a label's allow: lower case letters, digits and
 /// `-`, at most 40. A name that comes out empty (`メール`) becomes `mcp-<hash>`; a built-in
@@ -56,7 +59,7 @@ pub fn conn_name(s: &str) -> String {
     if out.is_empty() {
         return format!("mcp-{}", &crate::audit::sha256_hex(s.as_bytes())[..8]);
     }
-    if BUILT_IN.contains(&out.as_str()) {
+    if built_in(&out) {
         out.push_str("-mcp");
     }
     out
