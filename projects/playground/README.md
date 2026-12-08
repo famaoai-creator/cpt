@@ -156,7 +156,7 @@ prompt_file = "hint-release-weekly.txt"   # 任意：Voice の folder の .txt�
 ```
 
 - `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt meeting-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、`cpt-voice transcribe-progress <イベント> <provider> --window <開始> <終了>` を呼び、閉じた区間を文字起こしします。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
-- 会議が終わると（`memo-eligible`、メモの設定が無ければ `transcribe-eligible`）、最後の区間までを文字起こししてから、メモを提出します。全部を文字起こしし終えると、コンパートメントの CPT Store に記録し、次からは `already-transcribed` です。
+- 会議が終わると（`memo-eligible`、メモの設定が無ければ `transcribe-eligible`）、最後の区間までを文字起こししてから、メモを提出します。全部を文字起こしし終えると、コンパートメントの CPT Store に記録し、次からは `already-transcribed` です。その文字起こしのファイルが保存期間（`keep_days`）を過ぎて Voice の folder から消えていれば、`transcript-expired` と答え、ファイル名は示しません。
 
 #### cpt の予定（`cpt agenda`）から読む
 
