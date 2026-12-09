@@ -52,6 +52,20 @@ struct Settings {
     max_open: i64,
     max_turns: usize,
     daily_turns: i64,
+    /// The improvement loop, when the person turned it on (`[improve]`).
+    improve: Option<Improve>,
+}
+
+/// The improvement loop (`[improve]` in the desk's settings): a recipe whose works are
+/// accepted the first time less often than `below`, over at least `min_decided` decided
+/// works, gets a thread of `role` (one that may write the compartment's procedures) to
+/// improve its procedure. After the change, as many decided works again tell whether it
+/// helped; a change that made it worse gets a thread to undo it.
+#[derive(Debug, Clone, PartialEq)]
+struct Improve {
+    role: String,
+    min_decided: i64,
+    below: f64,
 }
 
 impl Settings {
@@ -73,6 +87,28 @@ impl Settings {
                 Some(x) => x.as_i64().filter(|n| (1..=max).contains(n)).ok_or_else(|| format!("desk settings: {k} is 1 to {max}").into()),
             }
         };
+        let improve = match v.get("improve") {
+            None => None,
+            Some(i) => {
+                let t = i.as_object().ok_or("desk settings: improve is a table")?;
+                if let Some(k) = t.keys().find(|k| !["role", "min_decided", "below"].contains(&k.as_str())) {
+                    return Err(format!("desk settings: improve.{k} is not a setting (role, min_decided, below)").into());
+                }
+                let role = i["role"].as_str().ok_or("desk settings: improve.role (a thread role that may write the procedures)")?.to_owned();
+                if !roles.contains(&role) {
+                    return Err(format!("desk settings: improve.role {role:?} is not in roles").into());
+                }
+                let min_decided = match i.get("min_decided") {
+                    None => 5,
+                    Some(x) => x.as_i64().filter(|n| (1..=100).contains(n)).ok_or("desk settings: improve.min_decided is 1 to 100")?,
+                };
+                let below = match i.get("below") {
+                    None => 0.7,
+                    Some(x) => x.as_f64().filter(|b| *b > 0.0 && *b <= 1.0).ok_or("desk settings: improve.below is over 0, at most 1")?,
+                };
+                Some(Improve { role, min_decided, below })
+            }
+        };
         Ok(Settings {
             compartment,
             coordinator,
@@ -82,6 +118,7 @@ impl Settings {
             max_open: int("max_open", 8, 50)?,
             max_turns: int("max_turns", 3, 20)? as usize,
             daily_turns: int("daily_turns", 50, 1000)?,
+            improve,
         })
     }
 }
@@ -105,6 +142,9 @@ trait Host: Agent {
     fn log_end(&self) -> Result<i64>;
     /// The compartment's audit events from line `from` to now: (line, event).
     fn events(&self, from: i64) -> Result<Vec<(i64, Value)>>;
+    /// How the compartment's works went per recipe version (`cpt work stats`), only those
+    /// opened at or after audit line `since` when given.
+    fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>>;
 }
 
 /// At most this many of the compartment's events are read per tick (the rest the next).
@@ -160,6 +200,15 @@ impl Host for Cpt {
         }
         Ok(out)
     }
+    fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>> {
+        let since = since.map(|l| l.to_string());
+        let mut args = vec!["work", "stats", "--compartment", self.1.as_str()];
+        if let Some(l) = &since {
+            args.extend(["--since-line", l.as_str()]);
+        }
+        let a = self.0.call(&args, "cpt.work-stats/1")?.value;
+        Ok(a["items"].as_array().cloned().unwrap_or_default())
+    }
 }
 
 fn now() -> i64 {
@@ -203,6 +252,16 @@ fn steps() -> Vec<(i64, Sql)> {
             sql("CREATE TABLE watches (thread TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (thread, source)); \
                  CREATE TABLE wakes (seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, text TEXT NOT NULL); \
                  CREATE TABLE cursor (name TEXT PRIMARY KEY, line INTEGER NOT NULL)"),
+        ),
+        (
+            3,
+            // The improvement loop: one row per change asked of a recipe's procedure, with
+            // the first-time acceptance before it and where the audit log was when its thread
+            // was done (settled: works opened from there on count for after); outcome once as
+            // many works were decided.
+            sql("CREATE TABLE improvements (seq INTEGER PRIMARY KEY, recipe TEXT NOT NULL, kind TEXT NOT NULL, \
+                 thread TEXT NOT NULL, baseline REAL NOT NULL, since_line INTEGER NOT NULL, at INTEGER NOT NULL, \
+                 settled INTEGER NOT NULL DEFAULT 0, after REAL, outcome TEXT)"),
         ),
     ]
 }
@@ -329,29 +388,41 @@ fn thread(db: &dyn Db, id: &str) -> Result<Option<Value>> {
     Ok(db.query(sql("SELECT * FROM threads WHERE id = ?1"), &[json!(id)])?.into_iter().next())
 }
 
+/// The next thread's id and the statement that opens it (queued with its goal), or why no
+/// thread opens (`max_open`). Two processes opening at once: one statement fails (the id is
+/// taken) and nothing of its transaction is kept.
+fn open_thread(db: &dyn Db, s: &Settings, title: &str, role: &str, goal: &str) -> Result<std::result::Result<(String, Statement), String>> {
+    let open = db.query(sql("SELECT count(*) AS n FROM threads WHERE status <> 'closed'"), &[])?;
+    if open[0]["n"].as_i64().unwrap_or_default() >= s.max_open {
+        return Ok(Err(format!("{} threads are open (max_open)", s.max_open)));
+    }
+    let n = db.query(sql("SELECT count(*) AS n FROM threads"), &[])?[0]["n"].as_i64().unwrap_or_default();
+    let id = format!("t{}", n + 1);
+    let t = now();
+    let statement = Statement::new(sql("INSERT INTO threads (id, title, role, status, pending, created, updated) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?5)"))
+        .param(id.as_str())
+        .param(title)
+        .param(role)
+        .param(goal)
+        .param(t)
+        .changed(1);
+    Ok(Ok((id, statement)))
+}
+
 /// Carry out one checked action: what was done, or why not.
 fn apply(db: &dyn Db, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
     let t = now();
     Ok(match a {
-        Action::Open { title, role, goal } => {
-            let open = db.query(sql("SELECT count(*) AS n FROM threads WHERE status <> 'closed'"), &[])?;
-            if open[0]["n"].as_i64().unwrap_or_default() >= s.max_open {
-                return Ok(Err(format!("{} threads are open (max_open)", s.max_open)));
+        Action::Open { title, role, goal } => match open_thread(db, s, title, role, goal)? {
+            Ok((id, statement)) => {
+                if one(db, statement)? {
+                    Ok(format!("opened {id}"))
+                } else {
+                    Err("could not open the thread".into())
+                }
             }
-            let n = db.query(sql("SELECT count(*) AS n FROM threads"), &[])?[0]["n"].as_i64().unwrap_or_default();
-            let id = format!("t{}", n + 1);
-            let made = one(
-                db,
-                Statement::new(sql("INSERT INTO threads (id, title, role, status, pending, created, updated) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?5)"))
-                    .param(id.as_str())
-                    .param(title.as_str())
-                    .param(role.as_str())
-                    .param(goal.as_str())
-                    .param(t)
-                    .changed(1),
-            )?;
-            if made { Ok(format!("opened {id}")) } else { Err("could not open the thread".into()) }
-        }
+            Err(why) => Err(why),
+        },
         Action::Continue { thread: id, say } => {
             let done = one(
                 db,
@@ -426,7 +497,7 @@ fn sweep(db: &dyn Db) -> Result<Vec<String>> {
                 .param(id)
                 .param(claim)
                 .changed(1),
-            Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log")).param(at).param(FOUND).param(text).changed(1),
+            line_statement(&text),
         ])?;
         if t.committed {
             marked.push(id.to_owned());
@@ -747,6 +818,150 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
     Ok(answer)
 }
 
+/// The improvement loop's step, in a tick (see [`Improve`]). It opens at most one thread per
+/// recipe at a time, and judges a change only on works opened after it. What it found goes
+/// to the coordinator as a line (as a cut-off turn does), for the person to hear.
+fn improve(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+    let Some(imp) = &s.improve else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    let decided = |r: &Value| r["accepted"].as_i64().unwrap_or(0) + r["rejected"].as_i64().unwrap_or(0);
+    let rate = |r: &Value| r["accepted_first_time"].as_f64();
+    // 1. Changes waiting for their outcome: judged once enough works since were decided.
+    let waiting = db.query(sql("SELECT seq, recipe, kind, thread, baseline, since_line, settled FROM improvements WHERE outcome IS NULL ORDER BY seq"), &[])?;
+    for w in &waiting {
+        let (Some(seq), Some(recipe), Some(base), Some(since)) = (w["seq"].as_i64(), w["recipe"].as_str(), w["baseline"].as_f64(), w["since_line"].as_i64()) else { continue };
+        // Not before the thread that made the change is done with it.
+        let busy = thread(db, w["thread"].as_str().unwrap_or_default())?.is_some_and(|t| matches!(t["status"].as_str(), Some("queued" | "running")));
+        if busy {
+            continue;
+        }
+        // The change is in place from here: what opens from now on counts for after (works
+        // opened while the thread was at it ran by the old procedure, or half of it).
+        if w["settled"].as_i64() == Some(0) {
+            db.tx(&[Statement::new(sql("UPDATE improvements SET settled = 1, since_line = ?2 WHERE seq = ?1 AND settled = 0")).param(seq).param(host.log_end()?)])?;
+            continue;
+        }
+        let rows = host.work_stats(Some(since))?;
+        let Some(row) = rows.iter().find(|r| r["recipe"] == recipe) else { continue };
+        let (Some(after), true) = (rate(row), decided(row) >= imp.min_decided) else { continue };
+        let outcome = if after >= base { "kept" } else { "worse" };
+        let thread_id = w["thread"].as_str().unwrap_or_default();
+        let text = format!("the change {thread_id} made to the procedure of {recipe} ({}): first-time acceptance {base:.2} before, {after:.2} over the {} works decided since: {}",
+            w["kind"].as_str().unwrap_or_default(), decided(row), match (outcome, w["kind"].as_str()) {
+            ("kept", _) => "kept",
+            (_, Some("improve")) => "worse, a thread was opened to undo it",
+            _ => "worse even after the undo: the person should look at this recipe",
+        });
+        // The outcome and its line for the coordinator in one transaction: judged once, and
+        // told once (model F11).
+        let t = db.tx(&[
+            Statement::new(sql("UPDATE improvements SET after = ?2, outcome = ?3 WHERE seq = ?1 AND outcome IS NULL")).param(seq).param(after).param(outcome).changed(1),
+            line_statement(&text),
+        ])?;
+        if !t.committed {
+            continue;
+        }
+        out.push(json!({"recipe": recipe, "thread": thread_id, "before": base, "after": after, "outcome": outcome}));
+        // An undo that did no better is told, not undone in turn: the person looks.
+        if outcome == "worse" && w["kind"] == "improve" {
+            let goal = format!(
+                "Thread {thread_id} changed the procedure that recipe {recipe} runs by. Since then, first-time acceptance went from {base:.2} to {after:.2} \
+                 over {} decided works. Undo that change: put the procedure back as it was before it (see what {thread_id} reported it changed). \
+                 Change nothing else. Report what you put back.",
+                decided(row)
+            );
+            if let Some(v) = ask_change(db, host, s, imp, recipe, "undo", after, &goal, None)? {
+                out.push(v);
+            }
+        }
+    }
+    // 2. Recipes that do poorly, with no change waiting: a change is asked for.
+    let pending: Vec<String> = db
+        .query(sql("SELECT recipe FROM improvements WHERE outcome IS NULL"), &[])?
+        .iter()
+        .filter_map(|r| r["recipe"].as_str().map(str::to_owned))
+        .collect();
+    // Works since the recipe's last change only: what came before it was already judged.
+    let last: Vec<Value> = db.query(sql("SELECT recipe, max(since_line) AS since FROM improvements GROUP BY recipe"), &[])?;
+    let all = host.work_stats(None)?;
+    for row in &all {
+        let Some(recipe) = row["recipe"].as_str() else { continue };
+        if recipe == "(by hand)" || pending.iter().any(|p| p == recipe) {
+            continue;
+        }
+        let since = last.iter().find(|l| l["recipe"] == recipe).and_then(|l| l["since"].as_i64());
+        let row = match since {
+            Some(l) => match host.work_stats(Some(l))?.into_iter().find(|r| r["recipe"] == recipe) {
+                Some(r) => r,
+                None => continue,
+            },
+            None => row.clone(),
+        };
+        let Some(r) = rate(&row) else { continue };
+        if decided(&row) < imp.min_decided || r >= imp.below {
+            continue;
+        }
+        let notes: Vec<String> = row["review_notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+        let goal = format!(
+            "Works of recipe {recipe} are accepted the first time only {r:.2} of the time ({} decided; reworks {}, rejected {}). \
+             The reviewers said:\n{}\n\
+             Improve the procedure this recipe's role works by (its instructions under roles/), so that its works are accepted the first time. \
+             Change only what these reasons call for, keep the rest as it is, and report exactly what you changed (before and after), \
+             so that the change can be undone if it does not help.",
+            decided(&row),
+            row["reworks"].as_i64().unwrap_or(0),
+            row["rejected"].as_i64().unwrap_or(0),
+            if notes.is_empty() { "(no notes)".to_owned() } else { notes.iter().map(|n| format!("- {}", clip(n, 300))).collect::<Vec<_>>().join("\n") }
+        );
+        let line = format!("works of {recipe} were accepted the first time {r:.2} of the time (under {:.2}): thread {{thread}} was opened to improve its procedure", imp.below);
+        if let Some(v) = ask_change(db, host, s, imp, recipe, "improve", r, &goal, Some(&line))? {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+/// Open the thread that changes a recipe's procedure and record the change, in one
+/// transaction: only when no change of that recipe is waiting (two ticks at once, as when a
+/// lane ran out, ask once), and never a thread without its record or a record without its
+/// thread.
+#[allow(clippy::too_many_arguments)]
+fn ask_change(db: &dyn Db, host: &dyn Host, s: &Settings, imp: &Improve, recipe: &str, kind: &str, baseline: f64, goal: &str, line: Option<&str>) -> Result<Option<Value>> {
+    let title = clip(&format!("{kind} procedure of {recipe}"), 80);
+    let (id, open) = match open_thread(db, s, &title, &imp.role, goal)? {
+        Ok(x) => x,
+        Err(why) => return Ok(Some(json!({"recipe": recipe, "kind": kind, "refused": why}))),
+    };
+    let since = host.log_end()?;
+    let mut statements = vec![
+        Statement::new(sql("INSERT INTO improvements (recipe, kind, thread, baseline, since_line, at) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM improvements WHERE recipe = ?1 AND outcome IS NULL)"))
+        .param(recipe)
+        .param(kind)
+        .param(id.as_str())
+        .param(baseline)
+        .param(since)
+        .param(now())
+        .changed(1),
+        open,
+    ];
+    if let Some(l) = line {
+        statements.push(line_statement(&l.replace("{thread}", &id)));
+    }
+    let t = db.tx(&statements)?;
+    Ok(t.committed.then(|| json!({"recipe": recipe, "kind": kind, "thread": id, "before": baseline})))
+}
+
+/// A line for the coordinator from the desk itself (told at its next answer), as a
+/// statement of a transaction that changes what it tells.
+fn line_statement(text: &str) -> Statement {
+    Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
+        .param(now())
+        .param(FOUND)
+        .param(clip(text, MAX_TEXT))
+        .changed(1)
+}
+
 /// What an OS timer runs: the queued turns, and the coordinator's word on them.
 fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
     db.migrate(&steps())?;
@@ -764,6 +979,10 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
         answer["interrupted"] = json!(interrupted);
     }
     answer["woke"] = json!(wake(db, host)?);
+    let improved = improve(db, host, s)?;
+    if !improved.is_empty() {
+        answer["improve"] = json!(improved);
+    }
     let ran = run_threads(db, host, s)?;
     answer["ran"] = json!(ran);
     // The coordinator hears of reports, and of turns cut off (told once: also those a
@@ -987,6 +1206,8 @@ mod tests {
         holds: Vec<String>,
         /// The compartment's audit log: (line, event).
         log: RefCell<Vec<(i64, Value)>>,
+        /// Decided works: (recipe, the log line it opened at, accepted the first time).
+        works: RefCell<Vec<(String, i64, bool)>>,
     }
 
     impl Scripted {
@@ -996,6 +1217,7 @@ mod tests {
                 told: RefCell::new(Vec::new()),
                 holds: Vec::new(),
                 log: RefCell::new(Vec::new()),
+                works: RefCell::new(Vec::new()),
             }
         }
     }
@@ -1021,6 +1243,31 @@ mod tests {
         }
         fn events(&self, from: i64) -> Result<Vec<(i64, Value)>> {
             Ok(self.log.borrow().iter().filter(|(l, _)| *l >= from).cloned().collect())
+        }
+        fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>> {
+            let mut by: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
+            for (r, _, first) in self.works.borrow().iter().filter(|(_, l, _)| since.is_none_or(|s| *l >= s)) {
+                let e = by.entry(r.clone()).or_default();
+                e.0 += 1;
+                e.1 += i64::from(*first);
+            }
+            Ok(by
+                .into_iter()
+                .map(|(r, (n, first))| json!({"recipe": r, "accepted": n, "rejected": 0, "reworks": n - first,
+                    "accepted_first_time": first as f64 / n as f64, "review_notes": ["w1: verdict rework: wrong tone"]}))
+                .collect())
+        }
+    }
+
+    impl Scripted {
+        /// `n` works of `recipe` decided, `first` of them accepted the first time, opened now.
+        fn decided(&self, recipe: &str, n: usize, first: usize) {
+            let mut log = self.log.borrow_mut();
+            for i in 0..n {
+                let line = log.len() as i64 + 1;
+                log.push((line, json!({"tool": "cpt work", "event": "open"})));
+                self.works.borrow_mut().push((recipe.to_owned(), line, i < first));
+            }
         }
     }
 
@@ -1273,6 +1520,65 @@ mod tests {
         let told = host.told.borrow();
         assert!(told[0].2.contains("the person by hand: closed t1"), "{}", told[0].2);
         assert!(!told[1].2.contains("by hand"), "{}", told[1].2);
+    }
+
+    #[test]
+    fn a_recipe_that_does_poorly_gets_its_procedure_improved_and_a_change_that_hurt_undone() {
+        let db = db();
+        let mut s = settings();
+        s.improve = Some(Improve { role: "writer".into(), min_decided: 4, below: 0.7 });
+        let host = Scripted::new(&[]);
+        // Too few decided works, or doing well: nothing.
+        host.decided("reply@1", 3, 1);
+        host.decided("summary@1", 5, 5);
+        assert!(improve(&db, &host, &s).unwrap().is_empty());
+        host.decided("reply@1", 1, 0);
+        // 1 of 4 the first time: a thread to improve the procedure, once.
+        let first = improve(&db, &host, &s).unwrap();
+        assert_eq!((first[0]["recipe"].clone(), first[0]["kind"].clone(), first[0]["thread"].clone()), (json!("reply@1"), json!("improve"), json!("t1")));
+        let goal = thread(&db, "t1").unwrap().unwrap()["pending"].as_str().unwrap().to_owned();
+        assert!(goal.contains("0.25") && goal.contains("wrong tone") && goal.contains("before and after"), "{goal}");
+        assert!(improve(&db, &host, &s).unwrap().is_empty(), "one change at a time per recipe");
+        // Not judged while its thread is at work; works opened meanwhile do not count.
+        host.decided("reply@1", 4, 4);
+        assert!(improve(&db, &host, &s).unwrap().is_empty());
+        db.tx(&[Statement::new(sql("UPDATE threads SET status = 'idle' WHERE id = 't1'"))]).unwrap();
+        assert!(improve(&db, &host, &s).unwrap().is_empty(), "settles where after starts");
+        // Nor before enough works came after it.
+        host.decided("reply@1", 3, 0);
+        assert!(improve(&db, &host, &s).unwrap().is_empty());
+        // After: 0 of 4 the first time, worse than 0.25: a thread to undo it.
+        host.decided("reply@1", 1, 0);
+        let judged = improve(&db, &host, &s).unwrap();
+        assert_eq!(judged[0]["outcome"], "worse", "{judged:?}");
+        assert_eq!((judged[1]["kind"].clone(), judged[1]["thread"].clone()), (json!("undo"), json!("t2")));
+        assert!(thread(&db, "t2").unwrap().unwrap()["pending"].as_str().unwrap().contains("Undo that change"));
+        // The coordinator hears both, once.
+        let lines = found(&db).unwrap();
+        assert!(lines.iter().any(|l| l.contains("t1 was opened")) && lines.iter().any(|l| l.contains("worse")), "{lines:?}");
+        // The undo is judged like any change: kept when it does no worse.
+        db.tx(&[Statement::new(sql("UPDATE threads SET status = 'idle' WHERE id = 't2'"))]).unwrap();
+        improve(&db, &host, &s).unwrap();
+        host.decided("reply@1", 4, 4);
+        let undone = improve(&db, &host, &s).unwrap();
+        assert_eq!(undone[0]["outcome"], "kept", "{undone:?}");
+        // Since then it does well: nothing more is asked.
+        assert!(improve(&db, &host, &s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_improvement_settings_are_checked() {
+        let base = json!({"compartment": "c", "roles": ["writer", "improver"]});
+        let with = |i: Value| {
+            let mut v = base.clone();
+            v["improve"] = i;
+            Settings::from(&v)
+        };
+        assert_eq!(with(json!({"role": "improver"})).unwrap().improve, Some(Improve { role: "improver".into(), min_decided: 5, below: 0.7 }));
+        for bad in [json!({"role": "ghost"}), json!({}), json!({"role": "improver", "below": 1.5}), json!({"role": "improver", "min_decided": 0}), json!({"role": "improver", "every": 1})] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(Settings::from(&base).unwrap().improve, None);
     }
 
     #[test]

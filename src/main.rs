@@ -253,8 +253,11 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
                                            (due: waits for its agent; stuck: handed on, nothing came;
                                            delivered: waits for your review), its round, the advice,
                                            and what to run next. Ids as compartment:w3, which run takes
-  cpt work stats [--compartment <c>] [<dir>]   each recipe version: accepted the first time, reworks,
+  cpt work stats [--compartment <c>] [--since-line <n>] [<dir>]
+                                           each recipe version: accepted the first time, reworks,
                                            rejects, the reviewers' notes, works stuck after a handoff
+                                           (--since-line: only works opened at or after that audit
+                                           log line, to compare before and after a change)
   cpt unhold <scope>                       lift a hold
   cpt autonomy check <n> agree|disagree [--note <text>...]
                                            your check of a sampled decision (a disagreement can trip the
