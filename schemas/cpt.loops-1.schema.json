@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.loops/1",
   "title": "cpt loop list/status result",
-  "description": "Each loop of <config>/loops.toml, its runs and whether it stalled, and the watch's standing (cpt loop [list] | status [<name>]; status exits 1 when one stalled or the watch is late).",
+  "description": "Each loop of <config>/loops.toml, its runs and whether it stalled, and the watch's standing (cpt loop [list] | status [<name>]; status exits 1 when a loop it shows stalled or the watch is late).",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,

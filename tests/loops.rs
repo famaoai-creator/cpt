@@ -167,8 +167,8 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     let (ok, v, err) = t.cpt(&["loop", "list"]);
     assert!(ok, "list is not a check: {err}");
     assert!(v["watch"]["late"].as_str().unwrap().contains("watch is not"), "{v}");
-    let (ok, _, err) = t.cpt(&["loop", "status", "x"]);
-    assert!(!ok, "{err}");
+    let (ok, v, err) = t.cpt(&["loop", "status", "x"]);
+    assert!(!ok && v["watch"]["late"].is_string(), "{err} {v}");
 
     let (ok, v, err) = t.cpt(&["loop", "watch"]);
     assert!(ok, "{err}");
@@ -186,6 +186,11 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     let (ok, v, _) = t.cpt(&["loop", "watch", "schedule"]);
     let text = v["files"][0]["text"].as_str().unwrap_or_default();
     assert!(ok && v["every_seconds"] == 600 && text.contains("watch"), "{v}");
+    // Its OS job's name is one no loop's can take, a loop named watch included.
+    fs::write(t.config.join("loops.toml"), "[loop.watch]\ncompartment = \"acme\"\nprogram = \"/bin/sh\"\nevery = \"5m\"\n").unwrap();
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let (_, l, _) = t.cpt(&["loop", "schedule", "watch"]);
+    assert!(v["name"].as_str().unwrap().contains("loopwatch-") && l["name"] != v["name"], "{v} {l}");
     let (ok, _, err) = t.cpt(&["loop", "watch", "schedule", "install"]);
     assert!(!ok && err.contains("for a person"), "{err}");
 }

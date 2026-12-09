@@ -17,6 +17,12 @@ Invariants:
   * a change is judged once (one outcome, one line for the coordinator);
   * a change is judged only on works opened after it settled.
 
+The loop over time (`cycle_model`): one recipe, any judgment (kept or worse) each time, a
+poor recipe asked again in a later tick. Invariants: at most MAX_ATTEMPTS improvements are
+asked of a recipe, and once an undo did not help, nothing more is asked (the recipe is
+stopped and goes to the person). Known-bad: no cap (the first version: improve, worse, undo,
+improve again, forever), and an undo that did not help not stopping it.
+
 Known-bad variants: the insert without NOT EXISTS (two ticks that both looked ask twice), the
 thread in a transaction of its own (killed between: a thread with no record), the judgment
 without `outcome IS NULL` (two ticks judge it twice), judged before it settled.
@@ -98,6 +104,41 @@ def model(not_exists=True, one_tx=True, judge_once=True, wait_settle=True):
     return init, actions, invariant
 
 
+MAX_ATTEMPTS = 3
+
+
+def cycle_model(cap=True, stop_on_failed_undo=True):
+    # (attempts, waiting kind or None, stopped, asked after a failed undo)
+    init = (0, None, False, False)
+
+    def actions(s):
+        attempts, waiting, stopped, after_stop = s
+        out = []
+        if waiting == "improve":
+            out.append(("judged kept", (attempts, None, stopped, after_stop)))
+            out.append(("judged worse: an undo opens in the same transaction", (attempts, "undo", stopped, after_stop)))
+        elif waiting == "undo":
+            out.append(("undo judged kept", (attempts, None, stopped, after_stop)))
+            out.append(("undo judged worse", (attempts, None, stopped or stop_on_failed_undo, after_stop or not stop_on_failed_undo)))
+        elif not stopped:
+            if attempts < MAX_ATTEMPTS or not cap:
+                if attempts <= MAX_ATTEMPTS:  # keep the search finite; one past the cap is enough to see it
+                    out.append(("a later tick asks an improvement", (attempts + 1, "improve", stopped, after_stop and True)))
+            else:
+                out.append(("out of attempts: stopped, the person is told", (attempts, None, True, after_stop)))
+        return out
+
+    def invariant(s):
+        attempts, waiting, stopped, after_stop = s
+        if attempts > MAX_ATTEMPTS:
+            return f"{attempts} improvements asked of one recipe"
+        if after_stop and waiting == "improve":
+            return "an improvement asked after an undo did not help"
+        return None
+
+    return init, actions, invariant
+
+
 if __name__ == "__main__":
     ok = True
     print("F11 cpt-desk improvement loop: one waiting change per recipe, with its thread, judged once, after it settled")
@@ -106,4 +147,7 @@ if __name__ == "__main__":
     ok &= not report("judgment without outcome IS NULL (expect a counterexample)", check(*model(judge_once=False)))
     ok &= not report("judged before it settled (expect a counterexample)", check(*model(wait_settle=False)))
     ok &= report("improve and ask_change as in cpt-desk", check(*model()))
+    ok &= not report("over time, no cap on attempts (expect a counterexample)", check(*cycle_model(cap=False)))
+    ok &= not report("over time, a failed undo does not stop it (expect a counterexample)", check(*cycle_model(stop_on_failed_undo=False)))
+    ok &= report("over time, as in cpt-desk: at most 3 attempts, stopped after a failed undo", check(*cycle_model()))
     sys.exit(0 if ok else 1)

@@ -42,8 +42,13 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
         ["status", name] => {
             let v = cpt::loops::status(&state, &find(name)?, now);
             let stalled = !v["stalled"].is_null();
-            print_json("cpt.loops/1", &json!({ "items": [v] }));
-            Ok(if stalled { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            // The watch is what tells this loop's stall too: its lateness counts here as well.
+            let late = cpt::loops::watch_late(&state, &loops, now);
+            if let Some(why) = &late {
+                eprintln!("cpt: {why}");
+            }
+            print_json("cpt.loops/1", &json!({ "items": [v], "watch": watch_view(&state, late.as_deref()) }));
+            Ok(if stalled || late.is_some() { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["run", name] => {
             let l = find(name)?;
@@ -69,13 +74,27 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                 ("install", _) => {
                     cpt::loops::mark_installed(&state, &l.name, Some(now))?;
                     // A loop alone cannot tell that it stopped: its first schedule brings
-                    // the watch with it (one OS job for every loop).
+                    // the watch with it (one OS job for every loop). The loop stands even if
+                    // the watch cannot be installed now (another decision: a rule for this
+                    // loop's schedule may not cover it); cpt loop status says so.
                     if cpt::loops::watch_record(&state).installed_at.is_none() {
-                        watch_schedule("install", &program, &root, &state, env_session)?;
-                        cpt::loops::mark_watch_installed(&state, Some(now))?;
+                        match watch_schedule("install", &program, &root, &state, env_session) {
+                            Ok(_) => cpt::loops::mark_watch_installed(&state, Some(now))?,
+                            Err(e) => eprintln!("cpt: the loop is scheduled, but its watch is not ({e}); cpt loop watch schedule install puts it in place"),
+                        }
                     }
                 }
-                _ => cpt::loops::mark_installed(&state, &l.name, None)?,
+                _ => {
+                    cpt::loops::mark_installed(&state, &l.name, None)?;
+                    // The last scheduled loop gone: its watch goes too (nothing left to watch).
+                    let others = loops.iter().any(|o| cpt::loops::record(&state, &o.name).installed_at.is_some());
+                    if !others && cpt::loops::watch_record(&state).installed_at.is_some() {
+                        match watch_schedule("remove", &program, &root, &state, env_session) {
+                            Ok(_) => cpt::loops::mark_watch_installed(&state, None)?,
+                            Err(e) => eprintln!("cpt: no loop is scheduled now, but its watch could not be removed ({e}); cpt loop watch schedule remove"),
+                        }
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -94,7 +113,9 @@ fn schedule_action(action: &[&str]) -> Option<&'static str> {
 
 /// The watch's OS job: `cpt loop watch` every [`cpt::loops::WATCH_EVERY`].
 fn watch_schedule(action: &str, program: &Path, root: &Path, state: &Path, env_session: Option<&str>) -> Result<Option<serde_json::Value>, CptError> {
-    let key = format!("loop-watch-{}", &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8]);
+    // One watch per state folder (its record is there), under a name no loop's job can take
+    // (a loop's is loop-<name>-…).
+    let key = format!("loopwatch-{}", &cpt::audit::sha256_hex(state.to_string_lossy().as_bytes())[..8]);
     let args = vec!["loop".to_owned(), "watch".to_owned()];
     let log = state.join("loops").join("_watch.log");
     let os = OsJob { key: &key, program, args: &args, every: cpt::loops::WATCH_EVERY as u64, log: &log, workdir: root, script_dir: &state.join("loops") };

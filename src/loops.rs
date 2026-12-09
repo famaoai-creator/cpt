@@ -366,7 +366,7 @@ pub fn watch(state: &Path, config: &Path, now: i64) -> Result<Value, String> {
     let informed = inform_stalled(state, config, now)?;
     let stalled: Vec<_> = loops.iter().filter(|l| stalled(l, &record(state, &l.name), now).is_some()).map(|l| l.name.clone()).collect();
     update_watch(state, |w| w.last_at = Some(now))?;
-    Ok(json!({ "at": now, "loops": loops.len(), "stalled": stalled, "informed": informed }))
+    Ok(json!({ "at": now, "loop_count": loops.len(), "stalled": stalled, "informed": informed }))
 }
 
 /// Why the watch cannot be counted on, if it cannot: a loop is scheduled but no watch is,

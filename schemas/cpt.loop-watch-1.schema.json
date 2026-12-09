@@ -9,7 +9,7 @@
   "required": [
     "schema",
     "at",
-    "loops",
+    "loop_count",
     "stalled",
     "informed"
   ],
@@ -18,9 +18,6 @@
       "const": "cpt.loop-watch/1"
     },
     "at": {
-      "type": "integer"
-    },
-    "loops": {
       "type": "integer"
     },
     "stalled": {
@@ -34,6 +31,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "loop_count": {
+      "type": "integer"
     }
   }
 }
