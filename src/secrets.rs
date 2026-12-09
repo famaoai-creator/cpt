@@ -196,15 +196,20 @@ impl Store {
 
     /// The value of `name` of compartment `id`.
     pub fn get(&self, id: &CompartmentId, name: &str) -> Result<String, String> {
+        self.read(id, name)?.ok_or_else(|| format!("compartment '{id}' has no secret '{name}': a person stores it with: cpt secret set {id} {name}"))
+    }
+
+    /// The value of `name` of compartment `id`: `None` when none is stored, an error when
+    /// the store cannot say (locked, unreadable).
+    pub fn read(&self, id: &CompartmentId, name: &str) -> Result<Option<String>, String> {
         valid_name(name)?;
-        let missing = || format!("compartment '{id}' has no secret '{name}': a person stores it with: cpt secret set {id} {name}");
         match self.backend {
             Backend::OsStore => match self.entry(id, name)?.get_password() {
-                Ok(v) => Ok(v),
-                Err(keyring::Error::NoEntry) => Err(missing()),
+                Ok(v) => Ok(Some(v)),
+                Err(keyring::Error::NoEntry) => Ok(None),
                 Err(e) => Err(format!("cannot read {name} of '{id}' from {}: {e}", self.backend.describe())),
             },
-            Backend::File => self.values(id)?.get(name).and_then(|v| v.as_str()).map(str::to_owned).ok_or_else(missing),
+            Backend::File => Ok(self.values(id)?.get(name).and_then(|v| v.as_str()).map(str::to_owned)),
         }
     }
 

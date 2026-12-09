@@ -956,6 +956,25 @@ pub fn probe_with(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_opened_where_it_is_named_and_not_through_a_link_on_its_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("a/notes")).unwrap();
+        std::fs::create_dir_all(base.join("b/notes")).unwrap();
+        std::fs::write(base.join("a/notes/n.md"), "A's").unwrap();
+        std::fs::write(base.join("b/notes/n.md"), "B's").unwrap();
+        assert!(open_in_place(&base.join("a/notes/n.md")).is_ok());
+        // The same name, with a folder on the way turned into a link to B's: not opened.
+        std::fs::rename(base.join("a/notes"), base.join("a/kept")).unwrap();
+        std::os::unix::fs::symlink(base.join("b/notes"), base.join("a/notes")).unwrap();
+        assert!(std::fs::File::open(base.join("a/notes/n.md")).is_ok(), "an open that follows links reaches B's");
+        assert!(open_in_place(&base.join("a/notes/n.md")).is_err());
+        std::os::unix::fs::symlink(base.join("b/notes/n.md"), base.join("a/kept/m.md")).unwrap();
+        assert!(open_in_place(&base.join("a/kept/m.md")).is_err(), "nor the file itself as a link");
+    }
+
     #[test]
     fn each_os_lays_out_programs_its_own_way() {
         let w = Facts::of(Os::Win32);
@@ -1324,6 +1343,41 @@ pub fn speak_argv(os: Os, file: &Path) -> Result<Vec<String>, String> {
         }
         Os::Unknown => Err("cpt does not know how this system speaks".into()),
     }
+}
+
+/// Open `path`, an absolute path without links, for reading, where it is: each folder on
+/// the way is opened by its handle with `O_NOFOLLOW`, so a link anywhere on the path (put
+/// there at any moment, even between checks of the path) fails the open instead of leading
+/// elsewhere. Not a FIFO's open that waits (`O_NONBLOCK`); the caller checks it is a file.
+#[cfg(unix)]
+pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::io::{Error, ErrorKind};
+    use std::path::Component;
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut names = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(n) => names.push(n),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path without '.' or '..'")),
+        }
+    }
+    let Some((last, folders)) = names.split_last().filter(|_| path.is_absolute()) else {
+        return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path to a file"));
+    };
+    let mut dir = open("/", dir_flags, Mode::empty())?;
+    for name in folders {
+        dir = openat(&dir, *name, dir_flags, Mode::empty())?;
+    }
+    Ok(openat(&dir, *last, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?.into())
+}
+
+/// Elsewhere (Windows), links need a privilege a session does not have: the path's checks
+/// around the open stand alone.
+#[cfg(not(unix))]
+pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Whether this platform can publish a new file using checked directory handles.

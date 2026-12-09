@@ -529,7 +529,9 @@ pub(crate) fn open_artifact(path: &Path) -> Result<std::fs::File, String> {
     if real != path {
         return Err(format!("{} now leads to {}; artifacts are read only where they were named", path.display(), real.display()));
     }
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Opened without following any link: checks of the path alone can be raced (a folder on
+    // the way turned into a link to another compartment between them and back).
+    let file = crate::platform::open_in_place(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let opened = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
     if !opened.is_file() || crate::platform::file_id(&meta) != crate::platform::file_id(&opened)
         || path.canonicalize().ok().as_deref() != Some(path)
@@ -683,9 +685,11 @@ pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<
     }
     let mut out = Vec::new();
     if v == Verdict::Accept {
-        for c in &w.criteria {
+        for (i, c) in w.criteria.iter().enumerate() {
             if let Criterion::Artifact(path) = c {
-                out.push(crate::life::promote(&p.root, &p.dir, &p.compartment, path, by)?);
+                // The bytes the gaps were checked on: a write since is not accepted with them.
+                let reviewed = w.evidence.get(&i).and_then(|e| e.sha256.as_deref());
+                out.push(crate::life::promote(&p.root, &p.dir, &p.compartment, path, by, reviewed)?);
             }
         }
     }
