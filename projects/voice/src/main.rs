@@ -728,6 +728,8 @@ fn transcribe_recording_as(
 
 #[cfg(test)]
 mod worker_env_tests {
+    // The worker is /usr/bin/env: Unix only.
+    #[cfg(unix)]
     #[test]
     fn a_worker_sees_only_the_environment_it_needs() {
         // SAFETY: tests of this module set no variable another test reads.

@@ -117,6 +117,7 @@ impl T {
     fn wavs(&self) -> usize {
         fs::read_dir(self.root.join("company-a/work/meetings")).unwrap().count()
     }
+    #[cfg(target_os = "macos")]
     fn rule(&self) -> String {
         cpt::autonomy::load(&self.config).unwrap().rules[0].id.clone()
     }
@@ -396,12 +397,14 @@ fn a_calendar_meeting_nobody_started_has_no_evidence_without_a_grant() {
 }
 
 /// The scheduled start and end of a calendar meeting, as cpt reads its agenda.
+#[cfg(target_os = "macos")]
 fn scheduled(t: &T, event: &str) -> (i64, i64) {
     let c = cpt::agenda_in::calendared(&t.root, &t.state, &cpt::CompartmentId::new("company-a").unwrap(), event).unwrap();
     (c.start_unix, c.end_unix)
 }
 
 /// The span `meeting-record-start` gave `event`: (from, until).
+#[cfg(target_os = "macos")]
 fn started_span(t: &T, event: &str) -> Option<(i64, i64)> {
     t.log().iter().find(|l| l["event"] == "meeting-record-start" && l["meeting"] == event).map(|l| (l["from"].as_i64().unwrap(), l["until"].as_i64().unwrap()))
 }

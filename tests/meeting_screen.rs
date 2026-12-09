@@ -32,6 +32,7 @@ head -c $((n * 16000 * per)) /dev/zero
 "#;
 
 const TEAMS: &str = "com.microsoft.teams2";
+#[cfg(target_os = "macos")]
 const RULE: &str = "[[rule]]\ndecision = \"record\"\ncompartment = \"company-a\"\nsource = \"company-a/cal\"\ndaily = 2\nlead_minutes = 5\ngrace_minutes = 5\nmode = \"live\"\n";
 
 struct T {
@@ -119,6 +120,7 @@ impl T {
         cpt::audit::read(&self.root, None, None).unwrap()
     }
     /// A meeting the calendar scheduled now, accepted onto the agenda: its event id.
+    #[cfg(target_os = "macos")]
     fn meeting(&self, uid: &str) -> String {
         let now = cpt::clock::now_unix();
         let ics_time = |t: i64| cpt::clock::rfc3339(now + t).replace(['-', ':'], "");
