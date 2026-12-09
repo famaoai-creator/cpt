@@ -8,6 +8,7 @@ cpt-console check         # 設定の問題、見つけた cpt・ツリー・コ
 cpt-console gui           # GUI（127.0.0.1 のみ。アドレスを表示してブラウザで開く）
 cpt-console show work     # レイアウトをテキストで（TUI の出発点）
 cpt-console panel decisions --json   # パネル1つを cpt.panel/1 で
+cpt-console review <c> <work>        # 成果物のレビューの回の履歴（--reason で最新の回の差し戻し理由）
 ```
 
 管理ツリーの中（またはその下）で起動します。`root` / `cpt` は設定でも指定できます。
@@ -21,6 +22,7 @@ cpt-console panel decisions --json   # パネル1つを cpt.panel/1 で
 | 組み込みパネル | cpt の JSON から作る：summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions | `src/panels.rs` |
 | 拡張 | パネルを書くプログラム、表示スクリプト、端末の開き方（`ext/console.toml`、承認制） | `src/extension.rs` |
 | 操作 | 顔から来た action をここでもう一度確かめて実行 | `src/actions.rs` |
+| レビュー | Work の成果物のレビュー：回を新しいファイルで1つずつ書く、履歴、描いたページの枠 | `src/review.rs` |
 | 顔 | GUI（`src/server.rs` + `assets/`）、テキスト（`src/text.rs`） | |
 | 部品 | Kyberion の UI キット（A2UI `kyberion-base` の描画部品、KDS のトークンと CSS）の写し | `assets/kyberion-ui/`, `src/ui_assets.rs`, `tools/sync-kyberion-ui.py` |
 
@@ -129,11 +131,13 @@ cpt ext accept
 `install` は次を行います。
 
 1. batch 内のすべての contribution を先に読み、project 名・kind・`cpt.panel/1` の内容を検査します。1つでも不正なら、どの panel も書きません。同じ project を2つ同時に渡すこともできません。
-2. panel 本体を `<config>/ext/console/panels/<project>.json` にコピーします。checkout の絶対パスは登録に残りません。
+2. panel 本体を `<config>/ext/console/panels/<project>.json` に置きます（2 と 3 は cpt に頼んで書きます：`cpt config put`）。checkout の絶対パスは登録に残りません。
 3. `<config>/ext/console.toml` に `[[panel]] name = "project-<project>"` を登録し、`file = "console/panels/<project>.json"` と sha256 を書きます。同じ panel は二重に追加せず、前の登録を置き換えます。登録ファイルは cpt と同じ 256 KiB 上限で読みます。
 4. `<config>/console.toml` に `[layout.projects]` とその panel を追加します。新しく作る layout のタイトルは `locale` に合わせます。すでに配置されていれば変えません。登録だけ行いたいときは `cpt-console project-panel install --no-layout ...` を使います。
 
-`<config>/ext/` の下は cpt が governed files として fingerprint するので、コピー後の panel や登録が変わると `cpt ext status` に出て、人が `cpt ext accept` するまで自動利用は止まります。`install` は承認しません。panel を置く governed folder が実フォルダではなくリンクや普通のファイルだった場合、install は拒否します。fingerprint の対象外へ panel が逃げるのを防ぐためです。
+コンソールは cpt の設定フォルダーに自分では書きません。登録の読み書きも、GUI の「設定」で LLM の契約（`connections.toml`）やモデルの大きさ（`models.toml`）を変えるのも、運用者のファイルの直接編集も、`cpt config get` と `cpt config put` を通します。cpt が、運用者のファイルであること、リンクを通らないこと、cpt がそのファイルを読むときの読み方で読めることを確かめ、まとめて書きます。読んだあとに別の書き手が変えていれば、上書きしません（画面の直接編集も登録も、読んだときの sha256 を `if_sha256` で渡します。無かったファイルは `""`）。cpt の答えに書いた場所が無ければ、保存できたとは言いません。
+
+`<config>/ext/` の下は cpt が governed files として fingerprint するので、コピー後の panel や登録が変わると `cpt ext status` に出て、人が `cpt ext accept` するまで自動利用は止まります。`install` は承認しません。panel を置く governed folder が実フォルダではなくリンクだった場合、cpt が拒否します。fingerprint の対象外へ panel が逃げるのを防ぐためです。
 
 `project-panel check` は contribution 自体の検査に加えて、現在の登録状態を表示します。表示する sha256 は元ファイルの見た目ではなく、install が書く正規化した panel JSON のハッシュです。
 
@@ -168,6 +172,21 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 取り込んだカレンダーからの候補（`cpt agenda` の `proposals`）は点線で出ます。人の許可があれば「受け入れる」（件名・日時を直してから）と「見送る」、見るだけの画面ではそのコマンドのコピーです。
 
 `calendar` 表示は拡張のパネルも使えます：`{"type": "calendar", "entries": [{"key", "start", "end"?, "title", "subtitle"?, "tone"?, "badges"?, "compartment"?, "pending"?, "actions"?, "detail"?}]}`（`pending`：まだ予定ではない候補、点線）。`start`/`end` は `YYYY-MM-DD`（その日まる1日）か、ゾーン付きの RFC 3339 です。
+
+## 成果物のレビュー（`review`）
+
+作業パネルで届いた（`delivered`）Work には「レビューする」が出ます。成果物の Markdown（レシピの `artifact` の `.md`。議事録なら `work/minutes/<sid>.md`）を1行ずつ出し、同じ名前の `.html`（`render-minutes` などで描いたもの）が横にあれば「見た目を見る」で枠の中に出します。
+
+- **直す・コメントする**：行をクリックして書き直し、行の中の文を選んで「選んだ文にコメント」（キーボードで押したときは、そのときの選択を使います。選択は1回使うと消えます）。保存すると **新しいレビューの回** を1つ書きます。前の回は上書きしません。
+- **置き場所**：そのコンパートメントの取り込み元 `reviews`（ラベルに `[intake.reviews]` `kind = "drop"`。レシピは付けない）の、cpt が示すフォルダ（`cpt intake status` の `drop_into`）に `<名前>--<work>--review-NNN.json`。Work の id が名前に入るので、同じファイル名の成果物（`work/minutes/s1.md` と `work/summary/s1.md`）でも回は混ざりません。数えるのも出すのも、中身の `work` と `artifact` がその Work と成果物のものだけです（前の形 `<名前>--review-NNN.json` も、中身がその Work を指していれば読みます）。回の番号は、ある回と、ログで答えた `## Round N` のうち大きいほうの次です。受信箱の保持期限（`[keep] inbox`）で古い回が消えても、ログで答えた番号を使い直しません。点で始まる一時ファイルに書いてから、名前が無いときだけリンクします。ほかの場所には書きません。`cpt intake poll` が取り込み、ハッシュを監査ログに残します。レシピが無いので Work は開きません（成果物1つに Work 1つ）。
+- **中身**（`cpt.artifact-review/1`）：回、いつ、成果物の sha256（横の HTML があればその sha256）、コメント（`line`、選んだ文 `quote`、`note`、その行 `context`）、修正（`line`、`before`、`after`）、`"reviewer": "person"`。`before` と `context` はコンソールが読んだファイルから作り、画面が送ったものは使いません。
+- **確かめること**：保存できるのは人の許可のあるコンソール（端末から `cpt-console gui`）だけです。画面を開いた後で成果物が変わっていたら保存せず開き直しを求めます。選んだ文がその行に無い、表の区切りやコメント行を直す、空のコメント、制御文字、多すぎる指摘（500件まで）は断ります。
+- **判定**：差し戻しは今までどおり人の `cpt work review <id> --verdict rework`（このコンソールの「判定する」、または端末）です。最新の回から作った理由（「レビュー第N回（inbox/reviews/…）：コメントN件・本文の修正N件。すべてを … に反映し、…review-log.md の「## Round N」に…」）が、判定の欄にあらかじめ入っています。コピーもできます。
+- **履歴**：「これまでのレビュー」に、回・いつ・コメント数・修正数・対応済みか（書き手が成果物の横の `<名前>.review-log.md` に `## Round N` を書いたか）・レビューした版の sha256 を出します。テキストでは `cpt-console review <コンパートメント> <work>`（`cpt.artifact-review-history/1`）、最新の回の理由だけなら `--reason`。
+- **読むファイルの守り**：成果物、描いたページ、回、ログは、読むその時に、リンクでないこと、コンパートメントのフォルダの中で、その中に入れ子になった別のコンパートメント（`cpt label show` が示すもの）の中でないことを確かめ、開いたファイルが確かめたファイルと同じであること（Unix では dev・inode）を確かめてから読みます。画面を開いた後や枠のアドレスを渡した後でリンクに差し替えられたファイルは読みません。取り込み元のフォルダは、作る前と作った後に確かめます。
+- **描いたページの守り**：枠のページは、API の鍵で取った1回限りのアドレス（60秒）で配り、`sandbox`（スクリプトは動かない）と `default-src 'none'`（何も読み込まない。インラインのスタイルだけ）の CSP を付けます。コンソールのページの CSP は `frame-src 'self'` だけ広げました。
+
+議事録キットでの使い方は `kits/meeting-minutes/README.md` の「会議の後：レビューと更新」です。
 
 ## 人の判断は端末で
 

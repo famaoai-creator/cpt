@@ -6,7 +6,7 @@
 
 use crate::{
     claude_deny, glob_reach, mcp_server_of, path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut,
-    Launch, Reach, Refusals, Rules, Usage, UsageSource,
+    Launch, McpLoading, ModelLimit, Reach, Refusals, Rules, Usage, UsageSource,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -27,6 +27,32 @@ const SHELL: &[&str] = &["Bash", "BashOutput", "KillShell"];
 const INSIDE: &[&str] = &[
     "Task", "Agent", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
     "TaskOutput", "TaskStop", "TodoWrite", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "ToolSearch", "Skill",
+];
+
+/// Context windows of the Claude models (platform.claude.com, models overview, 2026-12):
+/// id, input tokens, output tokens.
+const CLAUDE_MODELS: &[(&str, u64, u64)] = &[
+    ("claude-fable-5-2", 1_000_000, 128_000),
+    ("claude-fable-5-1", 1_000_000, 128_000),
+    ("claude-fable-5", 1_000_000, 128_000),
+    ("claude-mythos-5-2", 1_000_000, 128_000),
+    ("claude-mythos-5-1", 1_000_000, 128_000),
+    ("claude-mythos-5", 1_000_000, 128_000),
+    ("claude-opus-5-5", 1_000_000, 128_000),
+    ("claude-opus-5", 1_000_000, 128_000),
+    ("claude-sonnet-5-5", 1_000_000, 128_000),
+    ("claude-sonnet-5", 1_000_000, 128_000),
+    ("claude-haiku-5-5", 1_000_000, 128_000),
+    ("claude-opus-4-8", 1_000_000, 128_000),
+    ("claude-opus-4-7", 1_000_000, 128_000),
+    ("claude-opus-4-6", 1_000_000, 128_000),
+    ("claude-sonnet-4-6", 1_000_000, 128_000),
+    ("claude-opus-4-5", 200_000, 64_000),
+    ("claude-opus-4-1", 200_000, 32_000),
+    ("claude-opus-4", 200_000, 32_000),
+    ("claude-sonnet-4-5", 200_000, 64_000),
+    ("claude-sonnet-4", 200_000, 64_000),
+    ("claude-haiku-4-5", 200_000, 64_000),
 ];
 
 /// The usage on one transcript line of Claude Code (also Claude Code's `result` events).
@@ -89,9 +115,68 @@ impl Adapter for Claude {
             shell_mediated: false,
             probe: strings(&["--version"]),
             own_env: strings(&["CLAUDECODE", "CLAUDE_"]),
+            headless: strings(&["-p", "{prompt}", "--permission-mode", "acceptEdits", "--output-format", "json"]),
+            credentials: strings(&["ANTHROPIC_", "AWS_", "VERTEX", "GOOGLE_APPLICATION_CREDENTIALS"]),
+            sign_in: true,
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
+            instructions: strings(&[
+                "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands",
+            ]),
+            model_limits: CLAUDE_MODELS.iter().map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o) }).collect(),
+            // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
+            // starts the servers of .mcp.json files up to / and of its folder's .claude.json.
+            mcp: Some(McpLoading {
+                project_files: strings(&[".mcp.json"]),
+                config_arg: Some("--mcp-config".into()),
+                strict_arg: Some("--strict-mcp-config".into()),
+            }),
             ..Describe::default()
         }
+    }
+
+    /// The backends Claude Code can talk to: an API key (through a helper, never in the
+    /// file), Bedrock by an AWS profile, Vertex, and local servers that speak the
+    /// Anthropic API.
+    fn detect(&self) -> Vec<crate::detect::Sign> {
+        use crate::detect::Sign;
+        let server = |name: &str, port: u16, path: &str| Sign::Server {
+            name: name.into(),
+            port,
+            path: path.into(),
+            detail: "model '${model}' on localhost:${port} (data stays on this machine; Claude Code needs the server's Anthropic-compatible API)".into(),
+            connection: "[${name}]\nkind = \"llm\"\nenv = { ANTHROPIC_BASE_URL = \"http://localhost:${port}\", ANTHROPIC_AUTH_TOKEN = \"${server}\" }\nmodel = \"${model}\"\nmodels = [\"${model}\"]\n".into(),
+        };
+        vec![
+            Sign::Env {
+                name: "anthropic-api".into(),
+                any: strings(&["ANTHROPIC_API_KEY"]),
+                detail: "ANTHROPIC_API_KEY is set (value not shown)".into(),
+                connection: Some(
+                    "[anthropic-api]\nkind = \"llm\"\n# keep the key out of this file: store it in the keychain under cpt-anthropic-api\n\
+                     settings = { apiKeyHelper = \"security find-generic-password -s cpt-anthropic-api -w\" }\n"
+                        .into(),
+                ),
+            },
+            Sign::Profiles {
+                name: "bedrock".into(),
+                file: ".aws/config".into(),
+                prefix: "profile ".into(),
+                detail: "AWS profile '${profile}' in ~/.aws/config (Bedrock, if the account has it)".into(),
+                connection: "[${name}]\nkind = \"llm\"\nenv = { CLAUDE_CODE_USE_BEDROCK = \"1\", AWS_PROFILE = \"${profile}\" }\n".into(),
+            },
+            Sign::Env {
+                name: "vertex".into(),
+                any: strings(&["CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_VERTEX_PROJECT_ID"]),
+                detail: "Vertex AI settings in the environment".into(),
+                connection: Some(
+                    "[vertex]\nkind = \"llm\"\nenv = { CLAUDE_CODE_USE_VERTEX = \"1\", ANTHROPIC_VERTEX_PROJECT_ID = \"${ANTHROPIC_VERTEX_PROJECT_ID:-<project>}\", CLOUD_ML_REGION = \"${CLOUD_ML_REGION:-<region>}\" }\n"
+                        .into(),
+                ),
+            },
+            server("ollama", 11434, "/api/tags"),
+            server("lmstudio", 1234, "/v1/models"),
+            server("llamacpp", 8080, "/v1/models"),
+        ]
     }
 
     fn launch(&self, r: &Rules) -> Result<Launch, String> {

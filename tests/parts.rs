@@ -83,7 +83,7 @@ fn connections_are_defined_once_and_checked() {
     assert!(matches!(c.kind("b-api"), Some(connect::Kind::Llm { .. })));
     assert!(matches!(c.kind("gmail"), Some(connect::Kind::Connector(_))));
     assert_eq!(c.engines().len(), 1);
-    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Claude, wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default(), contract: Default::default() }));
+    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Builtin("claude"), wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default(), contract: Default::default() }));
     assert_eq!(c.kind("web"), Some(connect::Kind::Web));
     assert_eq!(c.kind("*.example.co.jp"), Some(connect::Kind::Host));
     assert_eq!(c.kind("nobody"), None);
@@ -92,12 +92,12 @@ fn connections_are_defined_once_and_checked() {
     assert!(c.resolve(&label).unwrap_err().contains("'gmial'"), "a typo opens nothing");
 
     let bad = |s: &str| connect::Connections::parse(s).unwrap_err();
-    assert!(bad("[x]\nkind = \"llm\"\nsettings = { sandbox = { enabled = false } }\n").contains("sandbox"));
-    assert!(bad("[web]\nkind = \"llm\"\n").contains("built-in"));
-    assert!(bad("[cpt]\nkind = \"connector\"\ncommand = \"x\"\n").contains("built-in"));
-    assert!(bad("[mail]\nkind = \"connector\"\nargs = []\n").contains("command or a url"));
-    assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = []\ncommand = []\nsends = \"any\"\n").contains("sends"));
-    assert!(bad("[x]\nkind = \"magic\"\n").contains("magic"));
+    assert!(bad("[x]\nkind = \"llm\"\nsettings = { sandbox = { enabled = false } }\n").message.contains("sandbox"));
+    assert!(bad("[web]\nkind = \"llm\"\n").message.contains("built-in"));
+    assert!(bad("[cpt]\nkind = \"connector\"\ncommand = \"x\"\n").message.contains("built-in"));
+    assert!(bad("[mail]\nkind = \"connector\"\nargs = []\n").message.contains("command or a url"));
+    assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = []\ncommand = []\nsends = \"any\"\n").message.contains("sends"));
+    assert!(bad("[x]\nkind = \"magic\"\n").message.contains("magic"));
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn run_passes_route_network_run_id_and_the_mcp_server() {
     // company-a's label allows a connection nobody defines.
     let cwd = t.p("a");
     let err = run::plan(&run::Input { cwd: &cwd, ..input }).unwrap_err();
-    assert!(err.contains("'a-llm'"), "{err}");
+    assert!(err.message.contains("'a-llm'"), "{err}");
 }
 
 // ---- perception ----------------------------------------------------------------------
@@ -185,6 +185,7 @@ fn fake(name: &str, builtin: bool) -> Engine {
         network: false,
         hosts: Vec::new(),
         builtin,
+        roles: Vec::new(),
         generation_registration: None,
     }
 }
@@ -337,13 +338,13 @@ fn embedded_image_extraction_is_a_judged_and_audited_write() {
     // A second run does not overwrite what is already there.
     let err = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who)
         .unwrap_err();
-    assert!(err.contains("already exists"), "{err}");
+    assert!(err.message.contains("already exists"), "{err}");
 
     // Another compartment's compartment is not this session's to write.
     let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who)
         .unwrap_err();
     assert!(
-        err.contains("may not write") || err.contains("denied") || !err.is_empty(),
+        err.message.contains("may not write") || err.message.contains("denied") || !err.message.is_empty(),
         "{err}"
     );
 
@@ -373,7 +374,7 @@ fn url_read_is_refused_without_the_web_connection_before_any_network() {
     // company-b's label does not allow 'web': the fetch must be refused before connecting.
     let err =
         perceive::read_url("https://example.com/document.pdf", &t.p("b"), &who, &env).unwrap_err();
-    assert!(err.contains("'web'"), "{err}");
+    assert!(err.message.contains("'web'"), "{err}");
     let log = audit::read(&t.root, None, None).unwrap();
     let connect: Vec<_> = log
         .iter()
@@ -417,7 +418,7 @@ fn document_operations_are_judged_atomic_and_audited() {
         Ok(cpt::document::OpResult { bytes: out, detail: report.changed })
     })
     .unwrap_err();
-    assert!(err.contains("--force"), "{err}");
+    assert!(err.message.contains("--force"), "{err}");
 
     // Another compartment is not writable.
     let wrong = t.p("a/out.pdf");
@@ -808,7 +809,7 @@ fn detection_suggests_connections_without_revealing_secrets() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join(".aws")).unwrap();
     fs::write(home.path().join(".aws/config"), "[default]\nregion = x\n[profile Company A]\nregion = ap-northeast-1\n[sso-session s]\n").unwrap();
-    assert_eq!(detect::aws_profiles(&fs::read_to_string(home.path().join(".aws/config")).unwrap()), ["default", "Company A"]);
+    assert_eq!(detect::profiles(&fs::read_to_string(home.path().join(".aws/config")).unwrap(), "profile "), ["default", "Company A"]);
 
     let env = |k: &str| match k {
         "ANTHROPIC_API_KEY" => Some("sk-secret-value".to_owned()),
@@ -891,4 +892,29 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     use cpt::label::covers;
     assert!(covers("claude-ai", "claude-ai:X") && covers("claude-ai:x", "claude-ai:X") && !covers("claude-ai:X", "claude-ai"));
     assert!(!covers("claude-ai:", "claude-ai:X") && !covers("gmail", "claude-ai:gmail"));
+}
+
+/// The built-in engines that run tools are the adapter crate's table, in its order, with
+/// what else cpt may use them for (`ocr`, `fallback`); the source of cpt's own helper
+/// programs, and how they are compiled, are the adapter crate's too.
+#[test]
+fn the_built_in_tool_engines_are_the_adapter_crates_table() {
+    use cpt::adapter::driver::engines::{self, Entry};
+    let all = perceive::builtin();
+    let names: Vec<&str> = all.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(&names[..3], ["document", "text", "ooxml"], "cpt's own readers first");
+    let mut table = Vec::new();
+    for entry in engines::table() {
+        match entry {
+            Entry::Tool(t) => table.push(t.name),
+            Entry::Drivers => table.extend(cpt_adapter::driver::builtin::NAMES.iter().map(|n| (*n).to_owned())),
+        }
+    }
+    assert_eq!(names[3..].to_vec(), table.iter().map(String::as_str).collect::<Vec<_>>());
+    let role = |r: &str| all.iter().filter(|e| e.roles.iter().any(|x| x == r)).map(|e| e.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(role("ocr"), ["apple-vision", "tesseract"]);
+    assert_eq!(role("fallback"), ["pdftotext"]);
+    let h = engines::helper("ocr").unwrap();
+    assert!(h.source.contains("VNRecognizeTextRequest") && h.compile.contains(&"{src}".to_owned()));
+    assert!(engines::helper("nope").is_none());
 }

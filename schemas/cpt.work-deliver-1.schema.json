@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-deliver/1",
+  "title": "cpt work deliver --json result",
+  "description": "The Work was delivered. Read by projects/voice and projects/workflow.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "work",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-deliver/1"
+    },
+    "work": {
+      "type": "string"
+    },
+    "status": {
+      "const": "delivered"
+    }
+  }
+}

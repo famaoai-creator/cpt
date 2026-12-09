@@ -272,6 +272,13 @@ pub enum Action {
     },
     /// Copy text (an id, a command) for the person.
     Copy { label: String, text: String },
+    /// Open the review of a Work's artifact (the face's own page; saving a round is checked
+    /// again by the console, `crate::review`).
+    Review {
+        label: String,
+        compartment: String,
+        work: String,
+    },
     /// One of the person's commands (`cpt queue answer`, `cpt work review`, `cpt ext accept`,
     /// `cpt decisions decide`, ...), run as the person through the console's grant. The
     /// form's fields become the command's flags (or its last words); which commands and

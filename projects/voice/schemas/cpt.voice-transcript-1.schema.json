@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-transcript/1",
+  "title": "Voice transcription worker reply",
+  "description": "Reply of an STT worker (adapters/cohere-transcribe-mlx.py, adapters/macos/transcribe.swift).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "segments"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-transcript/1"
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_ms",
+          "end_ms",
+          "text"
+        ],
+        "properties": {
+          "start_ms": {
+            "type": "integer"
+          },
+          "end_ms": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

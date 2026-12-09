@@ -3,14 +3,14 @@
 use crate::*;
 
 /// `--name value` flags and plain words of a command's arguments.
-pub(crate) fn flags_of<'a>(args: &[&'a str], allowed: &[&str], what: &str) -> Result<(Vec<&'a str>, std::collections::BTreeMap<String, String>), String> {
+pub(crate) fn flags_of<'a>(args: &[&'a str], allowed: &[&str], what: &str) -> Result<(Vec<&'a str>, std::collections::BTreeMap<String, String>), CptError> {
     let mut words = Vec::new();
     let mut flags = std::collections::BTreeMap::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if let Some(f) = a.strip_prefix("--") {
             if !allowed.contains(&f) {
-                return Err(format!("{what} takes no --{f}"));
+                return Err(format!("{what} takes no --{f}").into());
             }
             let v = it.next().ok_or_else(|| format!("--{f} needs a value"))?;
             flags.insert(f.to_owned(), (*v).to_owned());
@@ -22,14 +22,14 @@ pub(crate) fn flags_of<'a>(args: &[&'a str], allowed: &[&str], what: &str) -> Re
 }
 
 /// `<c>/<id>`: a compartment and a matter of it.
-pub(crate) fn matter_ref(s: &str, root: &Path) -> Result<(cpt::intake::Compartment, String), String> {
+pub(crate) fn matter_ref(s: &str, root: &Path) -> Result<(cpt::intake::Compartment, String), CptError> {
     let (c, m) = s.split_once('/').ok_or_else(|| format!("{s:?}: write <compartment>/<matter>"))?;
-    let c = cpt::intake::compartments(root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?;
+    let c = cpt::intake::compartments(root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
     Ok((c, m.to_owned()))
 }
 
 /// `cpt process check | list`.
-pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt process", env_session)?;
     match args {
         ["check", rest @ ..] => {
@@ -39,7 +39,7 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
             let recipes = match flags.get("compartment") {
                 Some(c) => {
                     let root = root_of(None, cwd)?;
-                    let c = cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?;
+                    let c = cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
                     Some(c.label.recipe.keys().cloned().collect())
                 }
                 None => None,
@@ -54,7 +54,7 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
             let [file] = words[..] else { return Err(usage_of(&["process", "replay"])) };
             let c = flags.get("compartment").ok_or("cpt process replay <file> --compartment <c>")?;
             let root = root_of(None, cwd)?;
-            let compartment = cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?;
+            let compartment = cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
             let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?;
             let r = cpt::process::check(&text, Some(&compartment.label.recipe.keys().cloned().collect()))?;
             if !r.ok {
@@ -89,7 +89,7 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
 }
 
 /// `cpt matter list | show | tick | move | abandon`.
-pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt matter", env_session)?;
     let root = root_of(None, cwd)?;
     let config = config_dir().ok_or("HOME is not set")?;
@@ -127,7 +127,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
         }
         ["show", r] => {
             let (c, id) = matter_ref(r, &root)?;
-            let m = cpt::matter::load(&root, &c.id)?.remove(&id).ok_or_else(|| format!("no matter {r}"))?;
+            let m = cpt::matter::load(&root, &c.id)?.remove(&id).ok_or_else(|| CptError::not_found(format!("no matter {r}")))?;
             let held = cpt::autonomy::held(&state, &cpt::matter::scopes(&c.id, &m.process, &m.id))?;
             let mut v = json!(m);
             v["held"] = json!(held.map(|h| json!({ "scope": h.scope, "reason": h.reason })));
@@ -163,7 +163,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 }
 
 /// The waiting writes a live rule decides (its keys read the action first), made now.
-pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serde_json::Value, String> {
+pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serde_json::Value, CptError> {
     let mut out = Vec::new();
     for (e, f) in cpt::act::pending(root, state)? {
         if f.shadowed {
@@ -188,10 +188,10 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
             }
             Err(why) => {
-                if why.contains("shadow") {
+                if why.message.contains("shadow") {
                     let _ = cpt::act::mark_shadowed(state, &e.compartment, &e.id);
                 }
-                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why.message }));
             }
         }
     }
@@ -199,7 +199,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
 }
 
 /// `cpt judgment stats | list`.
-pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt judgment", env_session)?;
     let root = root_of(None, cwd)?;
     let state = state_dir().ok_or("HOME is not set")?;
@@ -224,7 +224,7 @@ pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 }
 
 /// `cpt filter check | list | pass`.
-pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt filter", env_session)?;
     let root = root_of(None, cwd)?;
     let config = config_dir().ok_or("HOME is not set")?;
@@ -235,7 +235,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let c = cpt::CompartmentId::new(c)?;
             let stage = flags.get("stage").map(String::as_str).unwrap_or("intake");
             if !cpt::filter::STAGES.contains(&stage) {
-                return Err(format!("--stage is one of {}", cpt::filter::STAGES.join(", ")));
+                return Err(format!("--stage is one of {}", cpt::filter::STAGES.join(", ")).into());
             }
             let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             let o = cpt::filter::check(&root, &config, &state, &c, stage, &bytes, json!({ "file": file }))?;
@@ -257,7 +257,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["pass", c, sha, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["reason"], "cpt filter pass")?;
             if !person(env_session) {
-                return Err("cpt filter pass is for a person at a terminal: a rule does not let through what a filter holds".into());
+                return Err(CptError::people_only("cpt filter pass is for a person at a terminal: a rule does not let through what a filter holds"));
             }
             let reason = flags.get("reason").ok_or("--reason <why it may pass>")?;
             let by = cpt::work::actor(true, None);
@@ -270,7 +270,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 }
 
 /// `cpt kit check | install | status | list`.
-pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt kit", env_session)?;
     let config = config_dir().ok_or("HOME is not set")?;
     match args {
@@ -291,7 +291,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let [name] = words[..] else { return Err(usage_of(&["kit", "status"])) };
             let root = root_of(None, cwd)?;
             let compartment = match flags.get("compartment") {
-                Some(c) => Some(cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?),
+                Some(c) => Some(cpt::intake::compartments(&root)?.into_iter().find(|x| x.id.as_str() == c).ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?),
                 None => None,
             };
             let v = cpt::kit::status(&root, &config, name, compartment.as_ref())?;
@@ -308,7 +308,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
 }
 
 /// `cpt act list | show | request | read | deliver | withdraw`.
-pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt act", env_session)?;
     let root = root_of(None, cwd)?;
     let config = config_dir().ok_or("HOME is not set")?;
@@ -343,7 +343,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let e = cpt::act::load(&root, &c, &id)?;
             // Held by a filter: let through first, before anyone decides the write.
             if let Some(why) = cpt::filter::person_only_any(&cpt::act::filtered_now(&state, &e)) {
-                return Err(format!("{why}; cpt filter list --compartment {c} shows it"));
+                return Err(format!("{why}; cpt filter list --compartment {c} shows it").into());
             }
             let mctx = e.matter.as_deref().map(|m| cpt::act::matter_allows(&root, &config, &state, &c, m, &e.action(), &e.args)).transpose()?;
             let subject = format!("{c}:{id}");
@@ -422,7 +422,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
 }
 
 /// `cpt fact record <c>/<id> --name <fact> --value <json>`.
-pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt fact record", env_session)?;
     let (words, flags) = flags_of(args, &["name", "value"], "cpt fact record")?;
     let [r] = words[..] else { return Err(usage_of(&["fact", "record"])) };
@@ -442,7 +442,7 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 
 /// The three flows, once: read the channels (answers, words for the converse roles, the
 /// inbox), deliver the envelopes live rules decide, and post the questions that wait.
-pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt::autonomy::Policy) -> Result<serde_json::Value, String> {
+pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt::autonomy::Policy) -> Result<serde_json::Value, CptError> {
     // One round at a time: a watch and a schedule (or a slow round and the next) must not
     // read the same messages or decide the same envelopes twice.
     let dir = state.join("flows");
@@ -451,7 +451,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({ "skipped": "another round of the flows is running" })),
-        Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock the flows: {e}")),
+        Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock the flows: {e}").into()),
     }
     let now = cpt::clock::now_unix();
     let answer = |c: &cpt::CompartmentId, name: &str, m: &cpt::channel::Msg, qid: &str| -> Result<serde_json::Value, String> {
@@ -483,7 +483,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             }
             Err(e) => {
                 reply(&format!("cpt: {qid} — not done: {e}"));
-                Err(e)
+                Err(e.into())
             }
         }
     };

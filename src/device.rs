@@ -14,15 +14,15 @@ use std::time::Duration;
 pub const SPEAK_CHARS: usize = 2000;
 
 /// Whether `me` (as `role`) may use `device` now, and why not.
-pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str) -> Result<(), String> {
+pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str) -> Result<(), crate::CptError> {
     let all = compartments(root)?;
-    let mine = all.iter().find(|c| &c.id == me).ok_or_else(|| format!("'{me}' is not an active compartment"))?;
+    let mine = all.iter().find(|c| &c.id == me).ok_or_else(|| crate::CptError::not_found(format!("'{me}' is not an active compartment")))?;
     if !mine.label.devices.iter().any(|d| d == device) {
-        return Err(format!("'{me}' does not take the {device}: its label's devices does not name it"));
+        return Err(format!("'{me}' does not take the {device}: its label's devices does not name it").into());
     }
     if let Some(r) = role {
         if !mine.label.role(r)?.uses_device(device) {
-            return Err(format!("the role '{r}' does not use the {device}"));
+            return Err(format!("the role '{r}' does not use the {device}").into());
         }
     }
     if mine.label.personal {
@@ -31,8 +31,8 @@ pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str
     let lender: Vec<_> = all.iter().filter(|c| c.label.personal).collect();
     match lender.as_slice() {
         [p] if p.label.lend.get(device).is_some_and(|to| to.contains(me)) => Ok(()),
-        [p] => Err(format!("the personal compartment '{}' does not lend the {device} to '{me}' ([lend] {device} = [...])", p.id)),
-        [] => Err(format!("no personal compartment lends the {device}")),
+        [p] => Err(format!("the personal compartment '{}' does not lend the {device} to '{me}' ([lend] {device} = [...])", p.id).into()),
+        [] => Err(format!("no personal compartment lends the {device}").into()),
         _ => Err("more than one compartment says personal = true".into()),
     }
 }

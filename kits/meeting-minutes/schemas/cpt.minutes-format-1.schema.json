@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-format/1",
+  "title": "How minutes are written (definition)",
+  "description": "Read by minutes-lint.py and the minutes writer. The core names cpt.minutes-format/1 only as an example in src/defs.rs and never reads its content. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML (src/defs.rs); the rest is this kit's business (kits/meeting-minutes/types/minutes-format.md).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-format/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "header_fields": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "time_citation": {
+      "type": "string"
+    },
+    "speaker_unknown": {
+      "type": "string"
+    },
+    "decision_rule": {
+      "type": "string"
+    },
+    "action_columns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rule": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "decision_section": {
+      "type": "string"
+    },
+    "cited_sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "honorific": {
+      "type": "string"
+    },
+    "unconfirmed_mark": {
+      "type": "string"
+    },
+    "silent_approval_phrases": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "fillers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

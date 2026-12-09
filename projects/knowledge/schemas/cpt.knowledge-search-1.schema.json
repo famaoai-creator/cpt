@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-search/1",
+  "title": "cpt-knowledge search (answer)",
+  "description": "Answer of cpt-knowledge search over the core's cpt.knowledge-snapshot/1. Read by projects/voice.",
+  "x-owner": "projects/knowledge",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "scanned",
+    "matches"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.knowledge-search/1"
+    },
+    "compartment": {
+      "type": "string",
+      "description": "the scope searched"
+    },
+    "scanned": {
+      "type": "integer",
+      "description": "notes scanned"
+    },
+    "matches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "derived_from": {},
+          "score": {
+            "type": "integer"
+          }
+        }
+      },
+      "description": "best first, at most a fixed limit"
+    }
+  },
+  "additionalProperties": true
+}

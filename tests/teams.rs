@@ -149,7 +149,7 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
     let p = classify::proposals(&t.root, &t.state).unwrap();
     assert_eq!((p.len(), p[0]["proposed"].clone()), (1, json!("company-c")));
     let item = p[0]["item"].as_str().unwrap().to_owned();
-    assert!(classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-x").unwrap()), "p").unwrap_err().contains("does not accept"));
+    assert!(classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-x").unwrap()), "p").unwrap_err().message.contains("does not accept"));
     classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-c").unwrap()), "person:test").unwrap();
     assert_eq!(t.inbox("company-c", "from-me"), 1);
     assert!(classify::proposals(&t.root, &t.state).unwrap().is_empty());

@@ -311,8 +311,8 @@ pub(super) fn run(
                     };
 
                 let mut player = if let Some((cpt, event, true)) = device {
-                    let mut command = Command::new(cpt);
-                    command.args(["meeting-audio", "play-controlled", event]);
+                    let mut command =
+                        Cpt::new(cpt).async_command(&["meeting-audio", "play-controlled", event]);
                     if let Some(authorization) = &authorized {
                         authorization.bind(&mut command);
                     }
@@ -515,35 +515,34 @@ struct ExternalPermit<'a> {
 
 impl ExternalPermit<'_> {
     async fn check(&self, begin: bool) -> Result<AudioAuthorization> {
-        let mut command = Command::new(self.cpt);
         let verb = match (self.path, begin) {
             (Some(_), true) => "begin-replay",
             (Some(_), false) => "check-replay",
             (None, _) => "check-stream",
         };
-        command.args(["meeting-audio", verb, self.event, "--to", self.host]);
+        let mut args = vec!["meeting-audio", verb, self.event, "--to", self.host];
         if let Some(path) = self.path {
-            command.arg("--file").arg(path);
+            args.extend(["--file", path.to_str().ok_or("replay path must be UTF-8")?]);
         }
+        // cpt is stopped when the check times out (the future is dropped).
         let answer = tokio::time::timeout(
             Duration::from_secs(1),
-            command
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+            Cpt::new(self.cpt).call_async(&args, "cpt.meeting-audio/1", 64 * 1024),
         )
         .await
-        .map_err(|_| "CPT audio authorization check timed out")??;
-        if !answer.status.success() {
-            return Err(if self.path.is_some() {
-                "CPT refused or revoked authorization for this external replay"
-            } else {
-                "CPT refused the audio destination for this event or revoked live authorization"
+        .map_err(|_| "CPT audio authorization check timed out")?;
+        let response = match answer {
+            Ok(answer) if answer.held => answer.value,
+            other => {
+                let why = other.err().map(|e| format!(": {e}")).unwrap_or_default();
+                return Err(if self.path.is_some() {
+                    format!("CPT refused or revoked authorization for this external replay{why}")
+                } else {
+                    format!("CPT refused the audio destination for this event or revoked live authorization{why}")
+                }
+                .into());
             }
-            .into());
-        }
-        let response: Value = serde_json::from_slice(&answer.stdout)?;
+        };
         if response["schema"] != "cpt.meeting-audio/1"
             || response["event"] != self.event
             || response["destination"] != self.host
@@ -598,12 +597,12 @@ async fn send_device(
     input_track: Option<&str>,
     authorization: Option<&AudioAuthorization>,
 ) -> Result<(u64, u64)> {
-    let mut command = Command::new(cpt);
-    if let Some(track) = input_track {
-        command.args(["meeting-audio", "stream-mono", event, track]);
-    } else {
-        command.args(["meeting-audio", "stream", event]);
-    }
+    let mut command = match input_track {
+        Some(track) => {
+            Cpt::new(cpt).async_command(&["meeting-audio", "stream-mono", event, track])
+        }
+        None => Cpt::new(cpt).async_command(&["meeting-audio", "stream", event]),
+    };
     if let Some(host) = destination {
         command.args(["--to", host]);
     }

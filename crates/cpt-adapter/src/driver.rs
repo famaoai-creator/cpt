@@ -16,7 +16,10 @@
 //! ([`export_driver!`](crate::export_driver)), loaded like an adapter: pinned by hash,
 //! importing nothing, fresh for every call.
 
+pub mod devices;
+pub mod engines;
 pub mod meeting_audio;
+pub mod runtimes;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -102,6 +105,13 @@ pub trait Driver {
     /// The text the result stands for. By default, the result as it is.
     fn read(&self, _job: &Job, raw: &str) -> Result<String, String> {
         Ok(raw.to_owned())
+    }
+    /// Options a built-in driver takes from cpt's environment when the operator leaves them
+    /// unset: option -> variable (`model` -> `CPT_WHISPER_MODEL`). cpt reads them, and
+    /// `cpt run` passes them on to sessions. Not on the wire: a module never reads cpt's
+    /// environment.
+    fn env_options(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
     }
 }
 
@@ -228,7 +238,14 @@ pub mod builtin {
             // One segment per line, with the spaces whisper puts before each.
             Ok(raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
         }
+
+        fn env_options(&self) -> BTreeMap<String, String> {
+            BTreeMap::from([("model".into(), "CPT_WHISPER_MODEL".into())])
+        }
     }
+
+    /// The built-in drivers' names: each is also a built-in engine of its own name.
+    pub const NAMES: &[&str] = &["whisper.cpp"];
 
     /// The built-in driver called `name`.
     pub fn by_name(name: &str) -> Option<Box<dyn Driver>> {
@@ -236,5 +253,13 @@ pub mod builtin {
             "whisper.cpp" => Some(Box::new(WhisperCpp)),
             _ => None,
         }
+    }
+
+    /// The variables of cpt's environment the built-in drivers read (to pass on to sessions).
+    pub fn env_vars() -> Vec<String> {
+        let mut v: Vec<String> = NAMES.iter().filter_map(|n| by_name(n)).flat_map(|d| d.env_options().into_values()).collect();
+        v.sort();
+        v.dedup();
+        v
     }
 }

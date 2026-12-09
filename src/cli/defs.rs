@@ -5,7 +5,7 @@ use crate::*;
 /// `cpt def`: a compartment's typed definitions. Adding, changing and removing one is the
 /// person's, or a live `define` rule's for that compartment; a session reads its own
 /// compartment's (and common's) only.
-pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::defs;
     let verb = rest.first().copied().unwrap_or("list");
     let rest = rest.get(1..).unwrap_or_default();
@@ -24,16 +24,16 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         _ => &[],
     };
     if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(f)) {
-        return Err(format!("cpt def {verb} takes no --{f}; {}", usage_of(&["def", verb])));
+        return Err(format!("cpt def {verb} takes no --{f}; {}", usage_of(&["def", verb])).into());
     }
     let one = |k: &str| flags.iter().rev().find(|(f, _)| *f == k).map(|(_, v)| *v);
     let root = root_of(None, cwd)?;
     let in_session = env_session.is_some_and(|s| !s.is_empty()) || under_a_session();
     // The person, or a live `define` rule for the compartment; never a session, which is told
     // so before cpt reads any file for it.
-    let decide = |c: &cpt::CompartmentId, subject: &str, what: &str| -> Result<String, String> {
+    let decide = |c: &cpt::CompartmentId, subject: &str, what: &str| -> Result<String, CptError> {
         if in_session {
-            return Err(format!("cpt def {verb} is for a person at a terminal, outside cpt run: a session never does it"));
+            return Err(CptError::people_only(format!("cpt def {verb} is for a person at a terminal, outside cpt run: a session never does it")));
         }
         let subject = format!("{c}:{subject}");
         let a = cpt::autonomy::Ask { decision: defs::ACCESS, compartment: c.as_str(), subject: &subject, what, ..Default::default() };
@@ -44,7 +44,7 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         ("add" | "change", [c, file]) => {
             let c = id(c)?;
             if in_session {
-                return Err(format!("cpt def {verb} is for a person at a terminal, outside cpt run: a session never does it"));
+                return Err(CptError::people_only(format!("cpt def {verb} is for a person at a terminal, outside cpt run: a session never does it")));
             }
             let text = defs::read_source(&root, &c, Path::new(file), cwd)?;
             let h = defs::check(&text)?;
@@ -69,7 +69,7 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let readable = if in_session {
                 let own = hook::session_for(env_session, cwd)?.ok_or("cpt def: a session reads its own compartment's definitions; this one has none")?;
                 if let Some(c) = asked.as_ref().filter(|c| **c != own && !c.is_common()) {
-                    return Err(format!("a session of {own} may not read {c}'s definitions: it reads its own and common's"));
+                    return Err(CptError::refused(format!("a session of {own} may not read {c}'s definitions: it reads its own and common's")));
                 }
                 let mut v = vec![own];
                 v.extend(cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).filter(|c| c.is_common()));
@@ -87,7 +87,7 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 (None, r) => r,
             };
             if let Some(c) = scope.iter().flatten().find(|c| !cpt::run::compartments(&root).is_ok_and(|all| all.iter().any(|(x, _)| x == *c))) {
-                return Err(format!("no compartment '{c}'"));
+                return Err(CptError::not_found(format!("no compartment '{c}'")));
             }
             print_json("cpt.def-list/1", &json!({ "items": defs::list(&root, scope.as_deref(), one("type"))? }));
             Ok(ExitCode::SUCCESS)

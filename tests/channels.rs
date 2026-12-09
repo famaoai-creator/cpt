@@ -2,7 +2,8 @@
 //! (never with another compartment's information); the person's questions go to the compartment's
 //! own channel and a reply answers only where the policy says; what people write lands in
 //! the inbox, or a converse role answers it (its answer is an envelope too). Slack is a
-//! fake server here, reached the way the real one is.
+//! fake server here, reached the way the real one is: through the channel program bundled
+//! with cpt (`cpt-channel-slack`), whose API base the operator's channels.toml sets.
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,6 +12,27 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+
+/// The Slack program, beside cpt as installed (its own crate, adapters/channel-slack):
+/// built once here when this package's tests run alone.
+fn slack_exe() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let exe = Path::new(env!("CARGO_BIN_EXE_cpt")).with_file_name(format!("cpt-channel-slack{}", std::env::consts::EXE_SUFFIX));
+            if !exe.is_file() {
+                let release = exe.parent().is_some_and(|d| d.ends_with("release"));
+                let mut c = Command::new(env!("CARGO"));
+                c.args(["build", "-q", "-p", "cpt-channel-slack"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+                if release {
+                    c.arg("--release");
+                }
+                assert!(c.status().unwrap().success(), "cannot build cpt-channel-slack");
+            }
+            exe
+        })
+        .clone()
+}
 
 #[derive(Default)]
 struct Slack {
@@ -127,12 +149,17 @@ impl T {
         );
         t.w(&t.agent, &format!("#!/bin/sh\nexec python3 -c '{}' \"$@\"\n", AGENT.replace('\'', "'\\''")));
         Command::new("chmod").arg("+x").arg(&t.agent).status().unwrap();
+        t.w(&t.config.join("channels.toml"), &t.slack_backend());
         fs::create_dir_all(&t.state).unwrap();
         let store = cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File);
         for c in ["company-b", "company-c"] {
             store.set(&cpt::CompartmentId::new(c).unwrap(), "slack-bot", "xoxb-test-token").unwrap();
         }
         t
+    }
+    /// The bundled Slack program, pointed at the fake server.
+    fn slack_backend(&self) -> String {
+        format!("[backend.slack]\ncommand = [{:?}]\nenv = {{ CPT_SLACK_API = {:?} }}\n", slack_exe(), self.base)
     }
     fn label_b(&self, channel: &str) {
         self.w(&self.root.join("company-b/.label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = \"slack\"\ntoken = \"slack-bot\"\n{channel}"));
@@ -153,7 +180,6 @@ impl T {
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_SECRET_BACKEND", "file")
-            .env("CPT_SLACK_API", &self.base)
             .env("CPT_CLAUDE", &self.agent)
             .stdin(Stdio::null())
             .output()
@@ -307,7 +333,7 @@ fn words_on_a_channel_land_in_the_inbox_or_the_converse_role_answers_them() {
 #[test]
 fn a_label_checks_its_channels() {
     let bad = |ch: &str| cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{ch}")).unwrap_err();
-    assert!(bad("[channel.x]\nkind = \"slack\"\n").contains("names the secret of its token"));
+    assert!(bad("[channel.x]\nkind = \"Slack API\"\n").contains("bundled with cpt"), "{}", bad("[channel.x]\nkind = \"Slack API\"\n"));
     assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nquestions = \"D1\"\n").contains("name the person's id"));
     assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\ninbox = \"nope\"\n").contains("not a drop source"));
     assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://example.com\"\n").contains("https"));
@@ -411,7 +437,7 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
     t.w(&prog, PROGRAM);
     let sha = cpt::runtime::sha256_file(&prog).unwrap();
     let py = cpt::platform::Facts::host().find("python3").unwrap();
-    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()));
+    t.w(&t.config.join("channels.toml"), &format!("{}[backend.chan]\ncommand = [{:?}, {:?}]\n", t.slack_backend(), py.display().to_string(), prog.display().to_string()));
     t.w(
         &t.root.join("company-c/.label.toml"),
         "compartment = \"company-c\"\nallow = []\n[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n",
@@ -445,10 +471,10 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
     assert!(first["leaked"].is_null(), "{first}");
 
     // Pinned: a changed program is not run.
-    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}, {:?}]\nsha256 = \"{sha}\"\n", prog.display().to_string(), prog.display().to_string()));
+    t.w(&t.config.join("channels.toml"), &format!("{}[backend.chan]\ncommand = [{:?}, {:?}]\nsha256 = \"{sha}\"\n", t.slack_backend(), prog.display().to_string(), prog.display().to_string()));
     let (ok, out, _) = t.cpt("", &["ext", "check"]);
     assert!(ok && !out.contains("'chan': its program is not pinned"), "{out}");
-    t.w(&t.config.join("channels.toml"), &format!("[backend.chan]\ncommand = [{:?}]\nsha256 = \"{}\"\n", prog.display().to_string(), "0".repeat(64)));
+    t.w(&t.config.join("channels.toml"), &format!("{}[backend.chan]\ncommand = [{:?}]\nsha256 = \"{}\"\n", t.slack_backend(), prog.display().to_string(), "0".repeat(64)));
     let (ok, out, _) = t.cpt("", &["ext", "check"]);
     assert!(!ok && out.contains("pinned 0000"), "{out}");
     cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "second", Default::default(), "person:p", 2).unwrap();
@@ -583,7 +609,7 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
     )
     .unwrap();
     let e = cpt::knowledge::promote(&t.root, &t.state, &t.config, &b, "a-prices.md", None, "person:test").unwrap_err();
-    assert!(e.contains("never becomes common"), "{e}");
+    assert!(e.message.contains("never becomes common"), "{e}");
     assert!(!t.root.join("common/knowledge/a-prices.md").exists());
 }
 
@@ -618,13 +644,19 @@ fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
     assert!(channel::deliver(&t.root, &t.state, &t.config, &envelope, "policy:test", now).is_err());
     t.w(&label, &format!("{setup}exact_review = true\n"));
     configure("cat >/dev/null; exit 1");
-    assert!(deliver(&preview).unwrap_err().contains("changed since review"));
+    assert!(deliver(&preview).unwrap_err().message.contains("changed since review"));
     assert_eq!(channel::fates(&t.state, &compartment).unwrap()[&envelope.id].status, Status::Pending);
     let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &envelope.id).unwrap();
+    // A hold on sending stops even a reviewed delivery, as a refusal.
+    assert!(cpt::autonomy::hold(&t.root, &t.state, "decision:send", "checking", "person:test").unwrap());
+    let held = deliver(&preview).unwrap_err();
+    assert!(held.message.contains("held by scope decision:send") && held.kind == cpt::ErrorKind::Refused, "{held:?}");
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "decision:send", "person:test").unwrap());
+    assert_eq!(channel::fates(&t.state, &compartment).unwrap()[&envelope.id].status, Status::Pending);
     assert!(deliver(&preview).is_err());
     assert_eq!(channel::fates(&t.state, &compartment).unwrap()[&envelope.id].status, Status::Sending);
     assert_eq!(make("approved content").unwrap().id, envelope.id);
-    assert!(deliver(&preview).unwrap_err().contains("not pending"));
+    assert!(deliver(&preview).unwrap_err().message.contains("not pending"));
 }
 
 #[cfg(unix)]
@@ -650,7 +682,8 @@ fn an_envelope_rewritten_in_its_folder_after_cpt_send_wrote_it_is_not_sent() {
     std::fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
     let (_, read) = channel::load_envelope(&t.root, &compartment, &e.id).unwrap();
     let err = channel::deliver(&t.root, &t.state, &t.config, &read, "person:test", now).unwrap_err();
-    assert!(err.contains("changed since cpt send wrote it"), "{err}");
+    assert!(err.message.contains("changed since cpt send wrote it"), "{err}");
+    assert_eq!(err.kind, cpt::ErrorKind::Refused);
     assert!(!posted.exists(), "nothing went out");
 }
 
@@ -686,12 +719,12 @@ fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_acce
     );
     t.w(&output, "changed output");
     let refused = deliver(&original, &preview).unwrap_err();
-    assert!(refused.contains("differs from its evidence"), "{refused}");
+    assert!(refused.message.contains("differs from its evidence"), "{refused}");
     t.w(&output, "approved text");
     work::retract(&place, &id, "take back the artifact", "person:test").unwrap();
     assert!(deliver(&original, &preview).is_err());
     work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap();
-    assert!(deliver(&original, &preview).unwrap_err().contains("no longer matches"));
+    assert!(deliver(&original, &preview).unwrap_err().message.contains("no longer matches"));
     let fresh = draft().unwrap();
     assert_ne!(original.id, fresh.id);
     let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &fresh.id).unwrap();
@@ -732,4 +765,186 @@ fn a_session_proposes_a_wider_label_for_its_own_compartment_and_the_person_appli
     assert!(cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "policy:r-1 (owner P)", "terminal", 1).is_err());
     cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "person:test", "terminal", 1).unwrap();
     assert!(std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("# widened"));
+}
+
+#[test]
+fn a_kind_that_names_a_bundled_program_runs_it_beside_cpt_with_the_backends_settings_and_the_compartments_token() {
+    let t = T::new(OPS);
+    // No command: the program bundled with cpt (cpt-channel-slack beside cpt); the operator
+    // only points it at the fake API.
+    t.w(&t.config.join("channels.toml"), &format!("[backend.slack]\nenv = {{ CPT_SLACK_API = {:?} }}\n", t.base));
+    let (ok, out, err) = t.cpt("", &["ext", "list"]);
+    assert!(ok, "{err}");
+    let bundled = slack_exe().display().to_string();
+    assert!(out.contains(&bundled), "the listing shows the bundled program it runs: {out}");
+    // A live rule decides: it goes out at once, through the bundled program.
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt("company-b", &["send", "ops", "C-OPS", "--text", "from the bundled program"]);
+    assert!(ok, "{out}{err}");
+    assert!(t.posted().iter().any(|m| m["channel"] == "C-OPS" && m["text"] == "from the bundled program"));
+    assert!(t.slack.lock().unwrap().auth.iter().all(|a| a.ends_with("Bearer xoxb-test-token")));
+}
+
+#[test]
+fn a_bundled_program_that_is_not_there_says_how_to_get_it_and_the_token_is_never_a_setting() {
+    let e = cpt::channel::bundled("nosuch").unwrap_err();
+    assert!(e.contains("cpt-channel-nosuch") && e.contains("[backend.nosuch] command"), "{e}");
+    let t = T::new(OPS);
+    t.w(&t.config.join("channels.toml"), "[backend.slack]\nenv = { CPT_CHANNEL_TOKEN = \"xoxb-in-a-file\" }\n");
+    let e = cpt::channel::Programs::load(&t.config).unwrap_err();
+    assert!(e.contains("CPT_CHANNEL_TOKEN is cpt's own"), "{e}");
+    t.w(&t.config.join("channels.toml"), "[backend.slack]\nenv = { \"lower case\" = \"x\" }\n");
+    assert!(cpt::channel::Programs::load(&t.config).unwrap_err().contains("names are A-Z"));
+}
+
+#[test]
+fn a_backend_may_not_set_variables_that_load_other_code_than_its_pinned_program() {
+    let t = T::new(OPS);
+    for k in ["LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "PYTHONPATH", "CPT_EXE", "XDG_CONFIG_HOME"] {
+        t.w(&t.config.join("channels.toml"), &format!("[backend.local]\nenv = {{ {k} = \"/tmp/x\" }}\n"));
+        let e = cpt::channel::Programs::load(&t.config).unwrap_err();
+        assert!(e.contains(&format!("env {k:?}")) && e.contains("may not set"), "{k}: {e}");
+    }
+    t.w(&t.config.join("channels.toml"), "[backend.local]\nenv = { API_BASE = \"https://example.test\" }\n");
+    assert!(cpt::channel::Programs::load(&t.config).is_ok());
+    // A backend's program keeps its own CPT_<ID>_* settings, and no other CPT_ name.
+    t.w(&t.config.join("channels.toml"), "[backend.slack]\nenv = { CPT_SLACK_API = \"https://slack.example/api\" }\n");
+    assert!(cpt::channel::Programs::load(&t.config).is_ok());
+    t.w(&t.config.join("channels.toml"), "[backend.local]\nenv = { CPT_SLACK_API = \"https://slack.example/api\" }\n");
+    assert!(cpt::channel::Programs::load(&t.config).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_person_reviewing_an_exact_delivery_sees_the_backends_settings() {
+    use cpt::channel;
+    let t = T::new(OPS);
+    let compartment = cpt::CompartmentId::new("company-b").unwrap();
+    t.w(&t.root.join("company-b/.label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nto = ['C-OPS']\nexact_review = true\n"));
+    let sha = cpt::runtime::sha256_file(Path::new("/bin/sh")).unwrap();
+    t.w(&t.config.join("channels.toml"), &format!(
+        "[backend.local]\ncommand = [\"/bin/sh\", \"-c\", \"cat >/dev/null; echo '{{}}'\"]\nsha256 = {sha:?}\nenv = {{ API_BASE = \"https://example.test\" }}\n"
+    ));
+    let e = channel::compose_draft(&t.root, &t.state, &compartment, "ops", "C-OPS", None, "reviewed text",
+        Default::default(), "person:test", cpt::clock::now_unix(), "w1:review").unwrap();
+    let preview = channel::inspect(&t.root, &t.state, &t.config, &compartment, &e.id).unwrap();
+    assert_eq!(preview["transport"]["env"], json!({ "API_BASE": "https://example.test" }), "{preview}");
+}
+
+/// The bundled program is handed the compartment's token, so it is taken only from beside
+/// the running cpt: one of that name found on PATH is not run.
+#[test]
+fn a_bundled_program_on_path_but_not_beside_cpt_is_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("cpt-channel-onpathonly{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(dir.path().join(&name), "#!/bin/sh\n").unwrap();
+    let path = std::env::join_paths(std::iter::once(dir.path().to_path_buf()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+    // Prepending a folder holding only this file changes nothing for the other tests.
+    unsafe { std::env::set_var("PATH", path) };
+    let e = cpt::channel::bundled("onpathonly").unwrap_err();
+    assert!(e.contains("beside cpt"), "{e}");
+}
+
+/// One request to the Slack program, as cpt makes it: cleared environment, request on stdin.
+fn slack_program(base: &str, token: Option<&str>, req: Value) -> (bool, Value, String) {
+    let mut c = Command::new(slack_exe());
+    c.env_clear().env("CPT_SLACK_API", base).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(t) = token {
+        c.env("CPT_CHANNEL_TOKEN", t);
+    }
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(req.to_string().as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    (o.status.success(), serde_json::from_slice(&o.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn the_slack_program_speaks_the_channel_protocol_reads_in_order_and_never_without_its_token() {
+    let (base, slack) = fake_slack();
+    let (ok, v, err) = slack_program(&base, Some("xoxb-1"), json!({ "schema": "cpt.channel/1", "op": "send", "to": "C1", "thread": null, "text": "hi" }));
+    assert!(ok && v["id"].as_str().is_some_and(|id| id.ends_with(".000100")), "{v}{err}");
+    assert_eq!(slack.lock().unwrap().posted[0]["unfurl_links"], false);
+    slack.lock().unwrap().history.insert(
+        "C1".into(),
+        vec![
+            json!({ "ts": "30.2", "user": "U1", "text": "second" }),
+            json!({ "ts": "30.1", "user": "U1", "text": "first" }),
+            json!({ "ts": "20.0", "user": "U1", "text": "before since" }),
+            json!({ "ts": "30.3", "bot_id": "B1", "text": "a bot" }),
+            json!({ "ts": "30.4", "user": "U2", "text": "a reply", "thread_ts": "30.1" }),
+        ],
+    );
+    let (ok, v, err) = slack_program(&base, Some("xoxb-1"), json!({ "schema": "cpt.channel/1", "op": "read", "from": "C1", "thread": null, "since": "25.0" }));
+    assert!(ok, "{err}");
+    let ids: Vec<&str> = v["messages"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["30.1", "30.2", "30.3", "30.4"], "oldest first, after since");
+    assert_eq!(v["messages"][2]["bot"], true);
+    assert_eq!(v["messages"][3]["thread"], "30.1");
+    // No token: it says how to give one, and calls nothing.
+    let calls = slack.lock().unwrap().auth.len();
+    let (ok, _, err) = slack_program(&base, None, json!({ "schema": "cpt.channel/1", "op": "send", "to": "C1", "text": "x" }));
+    assert!(!ok && err.contains("needs its token") && err.contains("cpt secret set"), "{err}");
+    assert_eq!(slack.lock().unwrap().auth.len(), calls);
+    // What Slack does not do is said, without the token.
+    let (ok, _, err) = slack_program(&base, Some("xoxb-SECRET"), json!({ "schema": "cpt.channel/1", "op": "pin", "to": "C1" }));
+    assert!(!ok && err.contains("unknown op"), "{err}");
+    let (ok, _, err) = slack_program("http://127.0.0.1:9", Some("xoxb-SECRET"), json!({ "schema": "cpt.channel/1", "op": "send", "to": "C1", "text": "x" }));
+    assert!(!ok && err.starts_with("slack chat.postMessage") && !err.contains("xoxb-SECRET"), "{err}");
+}
+
+#[test]
+fn the_slack_program_says_where_reading_starts_in_its_own_ids_so_cpt_never_writes_one() {
+    let (base, slack) = fake_slack();
+    // An empty place: the cursor is now, in Slack's ts.
+    let (ok, v, err) = slack_program(&base, Some("xoxb-1"), json!({ "schema": "cpt.channel/1", "op": "read", "from": "C9", "thread": null, "since": null }));
+    assert!(ok, "{err}");
+    let cursor = v["cursor"].as_str().unwrap();
+    let secs: u64 = cursor.strip_suffix(".000000").unwrap().parse().unwrap();
+    assert!(secs > 1_700_000_000, "{v}");
+    // A place with messages: its last one.
+    slack.lock().unwrap().history.insert("C1".into(), vec![json!({ "ts": "30.2", "user": "U1", "text": "b" }), json!({ "ts": "30.1", "user": "U1", "text": "a" })]);
+    let (_, v, _) = slack_program(&base, Some("xoxb-1"), json!({ "schema": "cpt.channel/1", "op": "read", "from": "C1", "thread": null, "since": null }));
+    assert_eq!(v["cursor"], "30.2");
+    // Nothing after since: where it was.
+    let (_, v, _) = slack_program(&base, Some("xoxb-1"), json!({ "schema": "cpt.channel/1", "op": "read", "from": "C1", "thread": null, "since": "31.0" }));
+    assert_eq!((v["messages"].as_array().unwrap().len(), v["cursor"].as_str()), (0, Some("31.0")));
+}
+
+/// A program that reads from a file beside it and answers no cursor.
+const READER: &str = r#"
+import json, os, sys
+req = json.load(sys.stdin)
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "reads.jsonl"), "a") as f:
+    f.write(json.dumps(req) + "\n")
+p = os.path.join(here, "msgs.json")
+msgs = json.load(open(p)) if os.path.exists(p) else []
+since = req.get("since")
+print(json.dumps({"messages": [m for m in msgs if since is None or m["id"] > since]}))
+"#;
+
+#[test]
+fn a_place_whose_first_read_names_neither_a_message_nor_a_cursor_stays_a_first_read_so_history_shown_later_is_not_news() {
+    let t = T::new(OPS);
+    let prog = t.config.join("bin/reader.py");
+    t.w(&prog, READER);
+    let py = cpt::platform::Facts::host().find("python3").unwrap();
+    t.w(&t.config.join("channels.toml"), &format!("{}[backend.reader]\ncommand = [{:?}, {:?}]\n", t.slack_backend(), py.display().to_string(), prog.display().to_string()));
+    t.w(
+        &t.root.join("company-c/.label.toml"),
+        "compartment = \"company-c\"\nallow = []\n[intake.chat]\nkind = \"drop\"\n[channel.room]\nkind = \"program\"\nbackend = \"reader\"\nperson = \"U1\"\nlisten = [\"R\"]\ninbox = \"chat\"\n",
+    );
+    t.tick(); // the first read: the program answers nothing, and no cursor
+    // Then it answers with the place's whole history: still where reading starts, not news.
+    t.w(&t.config.join("bin/msgs.json"), r#"[{"id": "a1", "user": "U1", "text": "old"}, {"id": "a2", "user": "U1", "text": "older still"}]"#);
+    let v = t.tick();
+    assert!(v["flows"]["read"]["landed"].as_array().is_none_or(|l| l.is_empty()), "{v}");
+    let reads: Vec<Value> = fs::read_to_string(t.config.join("bin/reads.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(reads.iter().filter(|r| r["from"] == "R").take(2).all(|r| r["since"].is_null()), "cpt makes up no id: {reads:?}");
+    // What is written after that is news, read after the last message it saw.
+    t.w(&t.config.join("bin/msgs.json"), r#"[{"id": "a1", "user": "U1", "text": "old"}, {"id": "a2", "user": "U1", "text": "older still"}, {"id": "a3", "user": "U1", "text": "new"}]"#);
+    let v = t.tick();
+    assert_eq!(v["flows"]["read"]["landed"].as_array().unwrap().len(), 1, "{v}");
+    let reads: Vec<Value> = fs::read_to_string(t.config.join("bin/reads.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reads.iter().rfind(|r| r["from"] == "R").unwrap()["since"], "a2");
 }

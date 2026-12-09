@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.agreements/1",
+  "title": "cpt agreements result",
+  "description": "Sharing agreements between compartments. print_json wraps a JSON array as {schema, items}. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.agreements/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "owner",
+          "reader",
+          "path",
+          "in_force",
+          "folder_exists"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "reader": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "until": {},
+          "in_force": {
+            "type": "boolean"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder_exists": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

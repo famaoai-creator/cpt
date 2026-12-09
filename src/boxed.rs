@@ -349,14 +349,19 @@ pub fn session_main(tty: bool, argv: &[String]) -> String {
 /// (the command) has ended, or after `seconds`.
 #[cfg(unix)]
 pub fn watch_main(starter: i32, seconds: u64) {
-    use rustix::process::{getpgid, kill_current_process_group, test_kill_process, Pid, Signal};
+    use rustix::process::{getpgid, kill_process_group, setpgid, test_kill_process, Pid, Signal};
     let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let alive = |p: Option<Pid>| p.is_some_and(|p| test_kill_process(p).is_ok());
     let leader = getpgid(None).ok();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         if !alive(Pid::from_raw(starter)) || !alive(leader) || std::time::Instant::now() >= until {
-            let _ = kill_current_process_group(Signal::KILL);
+            // Leave the group before ending it: a SIGKILL to one's own group ends the
+            // sender first, and macOS then stops delivering it to the rest of the group.
+            let _ = setpgid(None, None);
+            if let Some(group) = leader {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
             return;
         }
     }

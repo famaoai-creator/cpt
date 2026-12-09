@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.glossary/1",
+  "title": "Names and terms of a compartment (definition)",
+  "description": "Read by minutes-lint.py and meeting-hint.py (and projects/voice for transcript cleanup). The core names cpt.glossary/1 only as an example in src/defs.rs and never reads its content. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML (src/defs.rs); the rest is this kit's business (kits/meeting-minutes/types/glossary.md).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.glossary/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "term": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "say",
+          "means"
+        ],
+        "properties": {
+          "say": {
+            "type": "string"
+          },
+          "means": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "org",
+              "term"
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fillers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

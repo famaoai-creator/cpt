@@ -3,9 +3,9 @@
 use crate::*;
 
 /// `cpt autonomy`: the person's policy, what it decided, and the samples to check.
-pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     if env_session.is_some() || under_a_session() {
-        return Err("cpt autonomy is the operator's, outside cpt run".into());
+        return Err(CptError::people_only("cpt autonomy is the operator's, outside cpt run"));
     }
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
@@ -121,7 +121,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 /// What cpt does on its own when the person's rules say so: dispose of what ended
 /// agreements left, prune sealed log segments past a rule's keep_days. Only rules decide
 /// here, even when a person runs it.
-pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
+pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let policy = cpt::autonomy::load(&config)?;
@@ -144,7 +144,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
                     let d = cpt::dispose::dispose(root, &ag.id, &today, &by)?;
                     done.push(json!({ "decision": "dispose", "agreement": ag.id, "by": by, "result": d }));
                 }
-                Err(e) => done.push(json!({ "decision": "dispose", "agreement": ag.id, "not_done": e })),
+                Err(e) => done.push(json!({ "decision": "dispose", "agreement": ag.id, "not_done": e.to_string() })),
             }
         }
     }
@@ -163,7 +163,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
                 let gone = cpt::judgment::prune_log(root, &state, &before, &by)?;
                 done.push(json!({ "decision": "prune", "before": before, "by": by, "removed": gone }));
             }
-            Err(e) => done.push(json!({ "decision": "prune", "before": before, "not_done": e })),
+            Err(e) => done.push(json!({ "decision": "prune", "before": before, "not_done": e.to_string() })),
         }
     }
     let flows = flows_tick(root, &config, &state, &policy)?;
@@ -175,7 +175,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
     // first). A failure here is reported and does not stop the rest of the tick.
     match answer_by_rules(root, None) {
         Ok(answered) => done.extend(answered),
-        Err(e) => done.push(json!({ "decision": "answer", "error": e })),
+        Err(e) => done.push(json!({ "decision": "answer", "error": e.to_string() })),
     }
     Ok(json!({ "done": done, "flows": flows, "acts": acts, "matters": matters }))
 }

@@ -40,7 +40,7 @@ fn rules() -> Rules {
 #[test]
 fn a_loaded_adapter_answers_as_the_built_in_one() {
     let w = WasmAdapter::load(&fixture(), &sha(&fixture())).unwrap();
-    let builtin = adapter::for_agent(cpt::connect::Agent::Devin).unwrap();
+    let builtin = adapter::for_agent(cpt::connect::Agent::Builtin("devin")).unwrap();
     let d = w.describe();
     assert_eq!((d.name.as_str(), d.home_suffix.as_str()), ("devin-wasm", ".devin-wasm"));
     adapter::check_describe(&d, false).unwrap();
@@ -113,11 +113,11 @@ fn a_module_that_never_answers_runs_out_of_fuel() {
 fn cpt_checks_what_any_adapter_returns() {
     let r = rules();
     let outside = Launch { files: vec![("/home/me/.bashrc".into(), "x".into())], ..Launch::default() };
-    assert!(adapter::check_launch(&outside, &r).unwrap_err().contains(".bashrc"));
+    assert!(adapter::check_launch(&outside, &r).unwrap_err().message.contains(".bashrc"));
     let climbing = Launch { files: vec![("/state/agents/company-b.devin-wasm/../company-a.devin/x".into(), "x".into())], ..Launch::default() };
     assert!(adapter::check_launch(&climbing, &r).is_err());
     let session = Launch { env: vec![("CPT_SESSION".into(), "company-a".into())], ..Launch::default() };
-    assert!(adapter::check_launch(&session, &r).unwrap_err().contains("CPT_SESSION"));
+    assert!(adapter::check_launch(&session, &r).unwrap_err().message.contains("CPT_SESSION"));
     let fine = Launch {
         files: vec![("/state/agents/company-b.devin-wasm/config/x.json".into(), "{}".into())],
         env: vec![("HOME".into(), "/state/agents/company-b.devin-wasm".into())],
@@ -132,7 +132,7 @@ fn a_connection_pins_its_adapter() {
     let h = "a".repeat(64);
     let ok = parse(&format!("[g]\nkind = \"llm\"\nadapter = \"adapters/g.wasm\"\nadapter_sha256 = \"{h}\"\n")).unwrap();
     assert!(matches!(ok.kind("g"), Some(cpt::connect::Kind::Llm { agent: cpt::connect::Agent::Wasm, wasm: Some(_), .. })));
-    assert!(parse("[g]\nkind = \"llm\"\nadapter = \"adapters/g.wasm\"\n").unwrap_err().contains("both"));
+    assert!(parse("[g]\nkind = \"llm\"\nadapter = \"adapters/g.wasm\"\n").unwrap_err().message.contains("both"));
     assert!(parse(&format!("[g]\nkind = \"llm\"\nadapter = \"/tmp/g.wasm\"\nadapter_sha256 = \"{h}\"\n")).is_err());
     assert!(parse(&format!("[g]\nkind = \"llm\"\nadapter = \"../g.wasm\"\nadapter_sha256 = \"{h}\"\n")).is_err());
     assert!(parse(&format!("[g]\nkind = \"llm\"\nagent = \"codex\"\nadapter = \"g.wasm\"\nadapter_sha256 = \"{h}\"\n")).is_err());
@@ -171,7 +171,7 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         r#"{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":7}}}"#.to_owned(),
         r#"{"sessionId":"s","turns":[{"turnNumber":1,"endedAt":"2026-12-05T10:00:00Z","modelUsage":{"grok-4.7":{"inputTokens":10,"outputTokens":2,"cachedReadTokens":4}}}]}"#.to_owned(),
     ];
-    for (name, agent) in [("claude", Agent::Claude), ("codex", Agent::Codex), ("devin", Agent::Devin), ("grok", Agent::Grok), ("cursor", Agent::Cursor), ("agy", Agent::Agy), ("api", Agent::Api)] {
+    for (name, agent) in [("claude", Agent::Builtin("claude")), ("codex", Agent::Builtin("codex")), ("devin", Agent::Builtin("devin")), ("grok", Agent::Builtin("grok")), ("cursor", Agent::Builtin("cursor")), ("agy", Agent::Builtin("agy")), ("api", Agent::Builtin("api"))] {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}-wasm.wasm"));
         let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
         let b = adapter::for_agent(agent).unwrap();
@@ -240,4 +240,17 @@ fn a_module_says_an_events_answer_in_its_agents_terms_like_the_built_in_one() {
             assert_eq!(ow, told, "Claude Code reads cpt's answer as it is");
         }
     }
+}
+
+/// A launch run by a WebAssembly build of the Claude adapter checks the agent's folder with
+/// that module's guard, like the built-in one: MCP servers of its own (which Claude Code
+/// would start outside every sandbox without --strict-mcp-config) stop it.
+#[test]
+fn a_webassembly_claude_adapter_refuses_a_folder_with_its_own_mcp_servers() {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-wasm.wasm");
+    let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    cpt::run::own_mcp_servers(&w, home.path()).unwrap();
+    std::fs::write(home.path().join(".claude.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#).unwrap();
+    assert!(cpt::run::own_mcp_servers(&w, home.path()).is_err());
 }

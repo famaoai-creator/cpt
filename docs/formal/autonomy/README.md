@@ -13,6 +13,7 @@ python3 a1_hold_breaker.py
 uv run --no-project --with z3-solver python a2_packs_narrow_z3.py   # Z3 を使います
 python3 a3_person_only.py
 python3 a4_proposals.py
+python3 a5_builtin_rules.py
 ```
 
 どれも、期待どおりなら終了コード0です。
@@ -25,6 +26,7 @@ python3 a4_proposals.py
 | A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない | 1つの規則について、パック3つまでで証明しました。誤りを1つ見つけて直しました。規則が複数のときの誤りは、直さずに報告します（下記） |
 | A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作は、規則にもセッションにもできない。ラベルを広げるのは人だけ | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます |
 | A4 | `src/queue.rs` の `answer`、`src/proposal.rs` の `decide`・`policy_with`・`audited_ext_sha` | 提案は1回だけ、提案されたとおりに、見ていない変更の上には書かない | 誤りを見つけて直しました。直した後は 27 状態（質問の取り合いが無くても 32 状態）すべてで成り立ちます。拡張の許可は、監査ログのハッシュと違う文面を書かないことが 12 状態で成り立ちます |
+| A5 | `src/autonomy.rs` の `builtin_rules`・`load`・`matches`・`consider`、`src/cli/decide.rs` の `knowledge_by` | cpt の組み込みの規則（`default-knowledge-used`）は、プログラムからの `cpt knowledge used` だけを決める。人が `knowledge` の規則を書いたとき（別のコンパートメント向けでも）、パックが禁じたとき、hold の間は決めない。パックの影モードはこの規則にも効く | 人の方針4通り×パック3通り×hold×種類×呼び手の 96 通りすべてで成り立ちます。`only` を外した版（レシピの採用まで通る）、人の規則があっても足す版、パックの禁止を見ない版では反例が出ます |
 
 A1 の性質は次のとおりです。
 

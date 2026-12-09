@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator-answer/1",
+  "title": "cpt-operator answer (answer)",
+  "description": "Answer of `cpt-operator answer <id> <word> [note]` once the core recorded the answer.",
+  "x-owner": "projects/operator",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "value",
+    "via"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.operator-answer/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "value": {},
+    "via": {}
+  },
+  "additionalProperties": true
+}

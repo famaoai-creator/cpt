@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-stream/1",
+  "title": "Voice stream worker protocol",
+  "description": "Protocol name passed as argv[1] to a streaming worker (`cpt.voice-stream/1 <session> <mode> <model> <language> <target>`); stdin/stdout carry binary packets (1-byte kind, 4-byte LE length, body), not JSON. This schema only names the protocol.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-stream/1"
+    }
+  },
+  "additionalProperties": true
+}

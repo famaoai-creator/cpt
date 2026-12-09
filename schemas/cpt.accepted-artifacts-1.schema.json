@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.accepted-artifacts/1",
+  "title": "cpt work accepted-artifacts result",
+  "description": "Proof of the accepted artifact for each Work:criterion asked (operator process only). Read by projects/workflow.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.accepted-artifacts/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "work",
+          "criterion",
+          "artifact"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "criterion": {
+            "type": "integer"
+          },
+          "artifact": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the accepted artifact's proof; null when there is none"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.operator-board/1",
+  "x-owner": "core",
   "type": "object",
   "required": ["schema", "project", "compartment", "items", "stale_bindings"],
   "properties": {

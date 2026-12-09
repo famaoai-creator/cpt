@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.source-ledger/1",
+  "title": "Where meeting materials may come from (definition)",
+  "description": "Read by materials-prep.py. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML (src/defs.rs); the rest is this kit's business (kits/meeting-minutes/types/source-ledger.md).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.source-ledger/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "source": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "how"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "how": {
+            "type": "string",
+            "description": "connector:<connection>:<search tool>, file or person"
+          },
+          "fetch": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "items": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          },
+          "take": {
+            "type": "integer"
+          },
+          "fresh": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

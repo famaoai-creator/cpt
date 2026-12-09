@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.materials/1",
+  "title": "materials-prep result",
+  "description": "What kits/meeting-minutes bin/materials-prep.py took for a meeting according to the compartment's cpt.source-ledger/1 definitions; read by meeting-hint.py.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "event",
+    "status",
+    "ledgers",
+    "items",
+    "waiting",
+    "declined",
+    "ask_person",
+    "stale",
+    "errors"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.materials/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "event": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "description": "done, no-ledger, ..."
+    },
+    "note": {
+      "type": "string"
+    },
+    "meeting": {
+      "type": "object",
+      "properties": {
+        "title": {},
+        "start": {},
+        "end": {},
+        "agenda": {}
+      }
+    },
+    "ledgers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "waiting": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "declined": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "ask_person": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "stale": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

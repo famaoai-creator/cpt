@@ -2,7 +2,7 @@
 
 use crate::*;
 
-pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::agenda::{self, Spec, Window};
     let (verb, rest) = match rest.first().copied() {
         Some(v @ ("add" | "change" | "done" | "reopen" | "cancel" | "accept" | "decline")) => (v, &rest[1..]),
@@ -31,7 +31,7 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         _ => &["reason"],
     };
     if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(&f.as_str())) {
-        return Err(format!("cpt agenda {verb} takes no --{f}; {}", usage_of(&["agenda", verb])));
+        return Err(format!("cpt agenda {verb} takes no --{f}; {}", usage_of(&["agenda", verb])).into());
     }
     let one = |k: &str| flags.iter().rev().find(|(f, _)| f == k).map(|(_, v)| v.clone());
     let many = |k: &str| -> Option<Vec<String>> {
@@ -74,14 +74,14 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             return Err("a rule does not give an entry a calendar reference (--ref intake:...): calendar entries come from cpt agenda accept".into());
         }
         if rule && calendared && matches!(verb, "reopen" | "change") {
-            return Err(format!("a rule does not {verb} an entry its calendar made (it has an intake: reference): bringing it back or moving it is the person's"));
+            return Err(format!("a rule does not {verb} an entry its calendar made (it has an intake: reference): bringing it back or moving it is the person's").into());
         }
         if rule && a_meeting {
-            return Err(format!("a rule does not {verb} a meeting on the agenda (it has a meeting: reference): what is recorded is the person's"));
+            return Err(format!("a rule does not {verb} a meeting on the agenda (it has a meeting: reference): what is recorded is the person's").into());
         }
         by
     };
-    let item = |i: agenda::Item| -> Result<ExitCode, String> {
+    let item = |i: agenda::Item| -> Result<ExitCode, CptError> {
         print_json("cpt.agenda-entry/1", &serde_json::to_value(i).map_err(|e| e.to_string())?);
         Ok(ExitCode::SUCCESS)
     };
@@ -103,7 +103,7 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             };
             if let Some(o) = &own {
                 if compartments.as_ref().is_some_and(|cs| cs.iter().any(|c| c != o)) {
-                    return Err(format!("a session of {o} reads {o}'s agenda only"));
+                    return Err(format!("a session of {o} reads {o}'s agenda only").into());
                 }
                 compartments = Some(vec![o.clone()]);
             }
@@ -146,7 +146,7 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
     }
 }
 
-pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::ledger::{self, Actor, View};
     let session = hook::session_for(env_session, cwd)?;
     let p = cpt::work::place(session.as_ref(), cwd)?;
@@ -218,7 +218,7 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
         return Err(format!(
             "cpt decisions {verb} takes no --{f}; {}",
             usage_of(&["decisions", verb])
-        ));
+        ).into());
     }
     if ledger::PERSON_ONLY.contains(&match verb {
         "decide" => "decided",

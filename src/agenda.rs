@@ -119,20 +119,20 @@ fn check_ref(root: &Path, c: &CompartmentId, r: &str) -> Result<String, String> 
     Ok(r)
 }
 
-fn compartment_of(root: &Path, compartment: &str) -> Result<CompartmentId, String> {
+fn compartment_of(root: &Path, compartment: &str) -> Result<CompartmentId, crate::CptError> {
     let c = CompartmentId::new(compartment)?;
     if !crate::run::compartments(root)?.iter().any(|(x, _)| x == &c) {
-        return Err(format!("no compartment {compartment} in this tree"));
+        return Err(crate::CptError::not_found(format!("no compartment {compartment} in this tree")));
     }
     Ok(c)
 }
 
 /// Put something on `compartment`'s agenda. Its id.
-pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String, String> {
+pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String, crate::CptError> {
     let c = compartment_of(root, compartment)?;
     let kind = s.kind.as_deref().unwrap_or("due");
     if !KINDS.contains(&kind) {
-        return Err(format!("kind {kind:?}: one of {}", KINDS.join(", ")));
+        return Err(format!("kind {kind:?}: one of {}", KINDS.join(", ")).into());
     }
     let title = clean(
         "the title",
@@ -151,7 +151,7 @@ pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String,
     }
     let refs = s.refs.clone().unwrap_or_default();
     if refs.len() > MAX_REFS {
-        return Err(format!("at most {MAX_REFS} references"));
+        return Err(format!("at most {MAX_REFS} references").into());
     }
     let refs = refs
         .iter()

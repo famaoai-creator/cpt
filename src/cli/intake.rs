@@ -4,7 +4,7 @@ use crate::*;
 
 /// `cpt focus [<compartment> | --clear]`: the compartment the person works for now; window
 /// captures go there.
-pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     if env_session.is_some() || under_a_session() {
         return Err("cpt focus is the person's: it says where the person's screen goes; run it outside cpt run".into());
     }
@@ -32,7 +32,7 @@ pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
 }
 
 /// `cpt device`: the person's devices, collected in the personal compartment.
-pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     use cpt::platform::{Facts, Os, DEVICES};
     if env_session.is_some() {
         return Err("a session does not use the person's devices directly; run cpt device outside cpt run".into());
@@ -106,7 +106,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     }
                     _ if DEVICES.contains(&d) => cpt::intake::capture_here(d, None, 1)
                         .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) })),
-                    _ => return Err(format!("devices: {}, speaker", DEVICES.join(", "))),
+                    _ => return Err(format!("devices: {}, speaker", DEVICES.join(", ")).into()),
                 };
                 let grant = seams.here(d).ok().and_then(|b| b.grant);
                 out.push(r.map(|mut v| {
@@ -123,7 +123,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let personal = cpt::intake::compartments(&root)?.into_iter().find(|c| c.label.intake.contains_key(*source));
             let device = personal.as_ref().and_then(|c| c.label.intake.get(*source)).and_then(|s| s.device.clone());
             if !person(env_session) && device.as_deref().is_some_and(|d| d == "microphone" || d == "camera") {
-                return Err("cpt device capture of a microphone or a camera is for a person at a terminal".into());
+                return Err(CptError::people_only("cpt device capture of a microphone or a camera is for a person at a terminal"));
             }
             let cid = personal.map(|c| c.id.to_string()).unwrap_or_default();
             let src = format!("{cid}/{source}");
@@ -147,7 +147,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
 }
 
 /// `cpt intake`: what comes into the compartments from outside (see `cpt::intake`).
-pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     if env_session.is_some() || under_a_session() {
         return Err("cpt intake writes compartments' inbox/ folders, which sessions do not: run it outside cpt run".into());
     }
@@ -227,7 +227,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             match cpt::handoff::run(&root, &state, compartment.as_ref(), cpt::handoff::Pick::Due(3), &ask_agent(), &caller()) {
                 Ok(r) => r,
                 // What the poll did stands; the handoff's failure is one more outcome.
-                Err(e) => vec![cpt::handoff::Ran::failed(e)],
+                Err(e) => vec![cpt::handoff::Ran::failed(e.message)],
             }
         };
         Ok((out, classified, ran))
@@ -236,7 +236,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         if no_run {
             return serde_json::Value::Null;
         }
-        autonomy_tick(&root).unwrap_or_else(|e| json!({ "error": e }))
+        autonomy_tick(&root).unwrap_or_else(|e| json!({ "error": e.message }))
     };
     match words.as_slice() {
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
@@ -371,7 +371,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     let a = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: "remove", ..Default::default() };
                     person_or_rule("cpt intake schedule remove", &a, env_session, &root, None)?;
                     if !installed {
-                        return Err(format!("{} is not installed", sched.name));
+                        return Err(format!("{} is not installed", sched.name).into());
                     }
                     run_all(&sched.remove, false)?;
                     for (p, _) in &sched.files {

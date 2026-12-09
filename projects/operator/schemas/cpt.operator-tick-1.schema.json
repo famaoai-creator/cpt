@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator-tick/1",
+  "title": "cpt-operator tick report (answer)",
+  "description": "Answer of `cpt-operator tick [--live]`; also the saved state read back by `tick-status`. With status busy only project, status and at are present.",
+  "x-owner": "projects/operator",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.operator-tick/1"
+    },
+    "project": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "description": "running, busy, or the final state"
+    },
+    "at": {
+      "type": "integer"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "integer"
+    },
+    "mode": {
+      "enum": [
+        "live",
+        "preview"
+      ]
+    },
+    "last_success_at": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "previous_incomplete": {
+      "type": "boolean"
+    },
+    "cursor": {
+      "type": "string"
+    },
+    "consecutive_failures": {
+      "type": "integer"
+    },
+    "stale_bindings": {},
+    "candidates": {
+      "type": "integer"
+    },
+    "scanned": {
+      "type": "integer"
+    },
+    "action": {
+      "type": "object",
+      "description": "work, kind, ref and, when acted on, status"
+    }
+  },
+  "additionalProperties": true
+}

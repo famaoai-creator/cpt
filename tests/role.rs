@@ -110,7 +110,7 @@ fn a_role_narrows_the_label_and_never_widens_it() {
     assert!(label::Label::parse("compartment = \"x\"\n[role.r]\nsudo = true\n").is_err(), "unknown keys");
 }
 
-fn plan(t: &Tree, role: Option<&str>) -> Result<run::Plan, String> {
+fn plan(t: &Tree, role: Option<&str>) -> Result<run::Plan, cpt::CptError> {
     let c = connect::Connections::default();
     let home = t.root.parent().unwrap().join("home");
     let cwd = t.p("b");
@@ -143,10 +143,10 @@ fn cpt_run_starts_a_session_as_a_role() {
     assert!(p.notes.iter().any(|n| n.contains("writes only in work/review")), "{:?}", p.notes);
     assert!(p.notes.iter().any(|n| n.contains("shell:      none")), "{:?}", p.notes);
     let e = plan(&t, Some("nobody")).unwrap_err();
-    assert!(e.contains("has no role 'nobody'") && e.contains("reviewer"), "{e}");
+    assert!(e.message.contains("has no role 'nobody'") && e.message.contains("reviewer"), "{e}");
     // A role whose LLM list leaves none: no LLM to start.
     t.w("b/.label.toml", &format!("{label_b}\n[role.offline]\nllms = []\n"));
-    assert!(plan(&t, Some("offline")).unwrap_err().contains("allows no LLM"));
+    assert!(plan(&t, Some("offline")).unwrap_err().message.contains("allows no LLM"));
 }
 
 #[test]

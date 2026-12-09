@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-summary/1",
+  "title": "Meeting summary worker reply",
+  "description": "Protocol of the meeting summary worker: the name is argv[1] (`cpt.meeting-summary/1 <model> <language>`, {\"excerpts\":[{id,text}]} on stdin) and the schema of its stdout reply (adapters/meeting-summary-mlx.py).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-summary/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "quote"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "decision",
+              "action",
+              "open_question"
+            ]
+          },
+          "id": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

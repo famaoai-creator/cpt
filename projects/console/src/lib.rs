@@ -7,6 +7,7 @@
 //! * [`extension`]: entry points (`<config>/ext/console.toml`, governed): panel programs,
 //!   view scripts, the terminal;
 //! * [`actions`]: what is done for the person, checked again here;
+//! * [`review`]: reviewing a Work's artifact, one new round per save, and its history;
 //! * [`text`]: panels as text (the text views; a TUI's starting point);
 //! * [`server`]: the GUI, a page on 127.0.0.1.
 
@@ -16,6 +17,7 @@ pub mod extension;
 pub mod model;
 pub mod panels;
 pub mod project_panel;
+pub mod review;
 pub mod server;
 pub mod settings;
 pub mod source;
@@ -29,14 +31,17 @@ use serde_json::{json, Map, Value};
 use source::Source;
 use std::path::{Path, PathBuf};
 
-/// Today, as `YYYY-MM-DD` (UTC), for commands the person copies.
-pub fn clock_today() -> String {
+/// Now (UTC): days since 1970 and seconds into the day.
+fn clock_parts() -> (i64, i64) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    // Civil from days (Howard Hinnant).
+    (secs.div_euclid(86_400), secs.rem_euclid(86_400))
+}
+
+/// The civil date of a day since 1970 (Howard Hinnant).
+fn civil(days: i64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -47,6 +52,17 @@ pub fn clock_today() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Today, as `YYYY-MM-DD` (UTC), for commands the person copies.
+pub fn clock_today() -> String {
+    civil(clock_parts().0)
+}
+
+/// Now, as RFC 3339 in UTC (`YYYY-MM-DDThh:mm:ssZ`), for records the console writes.
+pub fn clock_now() -> String {
+    let (days, s) = clock_parts();
+    format!("{}T{:02}:{:02}:{:02}Z", civil(days), s / 3600, s / 60 % 60, s % 60)
 }
 
 /// The console, as every face sees it.
@@ -75,7 +91,7 @@ impl Console {
     /// Read the settings file again (after the person changed it).
     pub fn reload(&mut self) -> Result<(), String> {
         self.config = Config::load(&self.path)?;
-        self.source.compartments = source::compartments(&self.source.root);
+        self.source.compartments = source::compartments(&self.source.exe, &self.source.root);
         self.ext = Extensions::load(&self.source, config::EXT_NAME);
         Ok(())
     }

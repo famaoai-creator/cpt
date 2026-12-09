@@ -3,7 +3,7 @@
 use crate::*;
 
 /// `cpt audit ...`.
-pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -45,7 +45,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         ["audit", "prune", "--before", before, rest @ ..] => {
             let root = root_of(rest.first().copied(), &cwd)?;
             if !cpt::clock::is_date(before) {
-                return Err(format!("--before takes a date YYYY-MM-DD, not {before:?}"));
+                return Err(format!("--before takes a date YYYY-MM-DD, not {before:?}").into());
             }
             let age = cpt::autonomy::days_of(&cpt::clock::today(&root)?).zip(cpt::autonomy::days_of(before)).map(|(t, b)| (t - b).max(0) as u32);
             let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: before, what: "prune", age_days: age, ..Default::default() };
@@ -81,7 +81,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                         from = Some(v.parse::<usize>().map_err(|_| format!("--from needs a line number (0 or more), not '{v}'"))?)
                     }
                     d if dir.is_none() => dir = Some(d),
-                    other => return Err(format!("unexpected argument {other:?}")),
+                    other => return Err(CptError::usage(format!("unexpected argument {other:?}"))),
                 }
             }
             cpt::audit::follow(&root_of(dir, &cwd)?, from, &mut std::io::stdout())?;
@@ -98,7 +98,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                         last = Some(v.parse::<usize>().map_err(|_| format!("-n needs a number of lines, not '{v}'"))?)
                     }
                     d if dir.is_none() => dir = Some(d),
-                    other => return Err(format!("unexpected argument {other:?}")),
+                    other => return Err(CptError::usage(format!("unexpected argument {other:?}"))),
                 }
             }
             let root = root_of(dir, &cwd)?;
@@ -114,7 +114,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
 }
 
 /// `cpt gate ...`.
-pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -148,7 +148,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                         rest = tail;
                     }
                     [] => break,
-                    _ => return Err("usage: cpt gate replay [--cedar <file>] [--since <days>]".into()),
+                    _ => return Err(CptError::usage("usage: cpt gate replay [--cedar <file>] [--since <days>]")),
                 }
             }
             let cedar = match &cedar_file {
@@ -156,9 +156,9 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 None => match std::fs::read_to_string(config.join(cpt::gate::CEDAR_FILE)) {
                     Ok(t) => t,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(format!("no gate.cedar in {} and no --cedar given", config.display()))
+                        return Err(format!("no gate.cedar in {} and no --cedar given", config.display()).into())
                     }
-                    Err(e) => return Err(format!("cannot read gate.cedar: {e}")),
+                    Err(e) => return Err(format!("cannot read gate.cedar: {e}").into()),
                 },
             };
             let root = root_of(None, &cwd)?;
@@ -171,7 +171,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
 }
 
 /// `cpt agreement ...`.
-pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -213,7 +213,7 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
             // What the sessions used goes into the log first: some records deleted hold it.
             if let (Some(config), Some(state)) = (config_dir(), state_dir()) {
                 if let Err(e) = cpt::usage::settle(&root, &config, &state, None) {
-                    return Err(format!("what the sessions used could not be recorded first, so nothing is deleted: {e}"));
+                    return Err(format!("what the sessions used could not be recorded first, so nothing is deleted: {e}").into());
                 }
             }
             let d = cpt::dispose::dispose(&root, id, &today, &by)?;
@@ -240,7 +240,7 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
 }
 
 /// `cpt hold ...`.
-pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -252,7 +252,7 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
         }
         ["hold", scope, rest @ ..] => {
             if env_session.is_some() || under_a_session() {
-                return Err("cpt hold is the operator's: a session tells the person what should stop".into());
+                return Err(CptError::people_only("cpt hold is the operator's: a session tells the person what should stop"));
             }
             let (stop, rest) = match rest {
                 ["--stop", r @ ..] => (true, r),

@@ -27,28 +27,28 @@ pub struct OpResult {
     pub detail: Value,
 }
 
-fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate::locate::Resolved, crate::access::Decision, Vec<u8>), String> {
+fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate::locate::Resolved, crate::access::Decision, Vec<u8>), crate::CptError> {
     let (target, decision) = judge(who.session, Access::Read, input, cwd)?;
     hook::record(tool, who, Access::Read, &target, &decision, cwd)?;
     if !decision.allowed {
-        return Err(decision.reason);
+        return Err(crate::CptError::refused(decision.reason));
     }
     if who.session.is_some() && matches!(target.location, crate::locate::Location::Unmanaged) {
-        return Err(format!("{} is outside the managed tree; a compartment's session reads only files in the tree", target.path.display()));
+        return Err(format!("{} is outside the managed tree; a compartment's session reads only files in the tree", target.path.display()).into());
     }
     if !target.path.is_file() {
-        return Err(format!("{} is not a file", target.path.display()));
+        return Err(format!("{} is not a file", target.path.display()).into());
     }
     let bytes = std::fs::read(&target.path).map_err(|e| format!("{}: {e}", target.path.display()))?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(format!("{} exceeds 256 MiB — too large for a document operation", target.path.display()));
+        return Err(format!("{} exceeds 256 MiB — too large for a document operation", target.path.display()).into());
     }
     Ok((target, decision, bytes))
 }
 
 /// Run `transform` as a governed document write operation. The transformation is pure:
 /// it reads input bytes and produces output bytes, so a failure leaves nothing behind.
-pub fn run_op<F>(request: &OpRequest, cwd: &Path, who: &Who, transform: F) -> Result<Value, String>
+pub fn run_op<F>(request: &OpRequest, cwd: &Path, who: &Who, transform: F) -> Result<Value, crate::CptError>
 where
     F: FnOnce(&[&[u8]]) -> Result<OpResult, String>,
 {
@@ -77,14 +77,14 @@ where
     }
     hook::record(&tool, who, Access::Write, &out_target, &out_decision, cwd)?;
     if !out_decision.allowed {
-        return Err(out_decision.reason);
+        return Err(crate::CptError::refused(out_decision.reason));
     }
     let out = out_target.path.clone();
     if out.exists() && !request.force {
-        return Err(format!("{} already exists; pass --force to overwrite it", out.display()));
+        return Err(format!("{} already exists; pass --force to overwrite it", out.display()).into());
     }
     if out.extension().is_none() {
-        return Err(format!("{} has no extension; name the output what it is (.pdf/.pptx/.docx/.xlsx)", out.display()));
+        return Err(format!("{} has no extension; name the output what it is (.pdf/.pptx/.docx/.xlsx)", out.display()).into());
     }
 
     let input_bytes: Vec<&[u8]> = inputs.iter().map(|(_, _, b)| b.as_slice()).collect();
@@ -94,7 +94,7 @@ where
     }
 
     if !out.parent().is_some_and(Path::is_dir) {
-        return Err(format!("{}'s folder does not exist; make it first", out.display()));
+        return Err(format!("{}'s folder does not exist; make it first", out.display()).into());
     }
     // Appear whole: write a sibling temporary file, then rename over the target's
     // place. The pre-checked non-existence is checked once more at the last moment.
@@ -102,11 +102,11 @@ where
     std::fs::write(&tmp, &result.bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     if out.exists() && !request.force {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{} appeared while writing; nothing overwritten", out.display()));
+        return Err(format!("{} appeared while writing; nothing overwritten", out.display()).into());
     }
     if let Err(e) = std::fs::rename(&tmp, &out) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", out.display()));
+        return Err(format!("{}: {e}", out.display()).into());
     }
 
     let output_sha256 = crate::audit::sha256_hex(&result.bytes);

@@ -8,7 +8,7 @@ use crate::*;
 /// whether it is a rule (then nothing asks for confirmation).
 ///
 /// `keys`: the compartment whose read-only roles turn a rule's keys, and their task.
-pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Option<&str>, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), String> {
+pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Option<&str>, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), CptError> {
     if person(env_session) {
         let by = cpt::work::actor(true, None);
         if let Some(state) = state_dir() {
@@ -17,7 +17,7 @@ pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Op
         return Ok((by, false));
     }
     if env_session.is_some() || under_a_session() {
-        return Err(format!("{what} is for a person at a terminal, outside cpt run: a session never does it"));
+        return Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run: a session never does it")));
     }
     let mut a = a.clone();
     a.actor = Some("program");
@@ -28,7 +28,7 @@ pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Op
 /// with no grant for the event): the person, or a live `record` rule of that compartment
 /// and calendar, only in its start window. Once a rule started it, the later segments go on
 /// while the rule stays live and nothing holds it (no new decision: `daily` counts meetings).
-pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<cpt::meeting_audio::RuleStart, String> {
+pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<cpt::meeting_audio::RuleStart, CptError> {
     use cpt::meeting_audio::RuleStart;
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
@@ -36,7 +36,7 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
     let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), ..Default::default() };
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
-    let rule_of = |p: &cpt::autonomy::Policy, id: &str, by: String, fresh: bool| -> Result<RuleStart, String> {
+    let rule_of = |p: &cpt::autonomy::Policy, id: &str, by: String, fresh: bool| -> Result<RuleStart, CptError> {
         let e = p.rules.iter().find(|e| e.id == id).ok_or_else(|| format!("rule {id} is not in the policy"))?;
         let (lead, _, overrun) = e.rule.record_window();
         Ok(RuleStart { by, rule: Some(id.to_owned()), fresh, lead, overrun, policy_sha256: p.sha256.clone() })
@@ -47,9 +47,9 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
             let mut a = a.clone();
             a.actor = Some("program");
             if let Some(why) = cpt::autonomy::goes_on(&state, &p, &a, &d.rule)? {
-                return Err(format!("recording {event} that rule {} started stops: {why}", d.rule));
+                return Err(format!("recording {event} that rule {} started stops: {why}", d.rule).into());
             }
-            let by = format!("policy:{} (owner {})", d.rule, p.owner.clone().unwrap_or_default());
+            let by = cpt::autonomy::decided_by(&d.rule, p.owner.as_deref());
             return rule_of(&p, &d.rule, by, false);
         }
     }
@@ -82,7 +82,7 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
 
 /// Whether the recording a live `record` rule started of `event` may go on now (the rule is
 /// live, not held, not forbidden). Decides nothing: no decision of the rule, refused.
-pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<(), String> {
+pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<(), CptError> {
     if env_session.is_some() || under_a_session() {
         return Err("a session does not drive a rule's recording".into());
     }
@@ -95,7 +95,7 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
     let p = cpt::autonomy::load(&config)?;
     let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), actor: Some("program"), ..Default::default() };
     match cpt::autonomy::goes_on(&state, &p, &a, &d.rule)? {
-        Some(why) => Err(format!("recording {event} that rule {} started stops: {why}", d.rule)),
+        Some(why) => Err(format!("recording {event} that rule {} started stops: {why}", d.rule).into()),
         None => Ok(()),
     }
 }
@@ -113,19 +113,20 @@ pub(crate) fn proposer(env_session: Option<&str>) -> String {
 
 /// Who records knowledge of a compartment's work (its use, a recipe adopted from its evidence):
 /// the person, or a live `knowledge` rule for that compartment.
-pub(crate) fn knowledge_by(what: &str, place: &cpt::work::Place, subject: &str, env_session: Option<&str>) -> Result<String, String> {
+/// `kind`: `used` (that a Work's criterion used a note) or `adopt` (a recipe from the evidence).
+pub(crate) fn knowledge_by(what: &str, kind: &str, place: &cpt::work::Place, subject: &str, env_session: Option<&str>) -> Result<String, CptError> {
     let c = place.compartment.as_str().to_owned();
     let subject = format!("{c}:{subject}");
-    let a = cpt::autonomy::Ask { decision: "knowledge", compartment: &c, subject: &subject, what: "record", ..Default::default() };
+    let a = cpt::autonomy::Ask { decision: "knowledge", compartment: &c, subject: &subject, what: kind, ..Default::default() };
     person_or_rule(what, &a, env_session, &place.root, None).map(|(by, _)| by)
 }
 
 /// Who sends an item that waits on the classifier's word (`<compartment>/<source>/<sid>`)
 /// on, or keeps it: the person, or a live `dispatch` rule of that source.
-pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option<&str>) -> Result<String, String> {
+pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option<&str>) -> Result<String, CptError> {
     let mut parts = item.splitn(3, '/');
     let (Some(c), Some(source)) = (parts.next(), parts.next()) else {
-        return Err(format!("{item:?}: <compartment>/<source>/<sid>, as cpt intake dispatch lists"));
+        return Err(format!("{item:?}: <compartment>/<source>/<sid>, as cpt intake dispatch lists").into());
     };
     let src = format!("{c}/{source}");
     let a = cpt::autonomy::Ask { decision: "dispatch", compartment: c, source: Some(&src), subject: item, what: to, ..Default::default() };
@@ -133,24 +134,24 @@ pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option
 }
 
 /// Only a live rule (and its keys): what cpt does on its own (`cpt autonomy tick`).
-pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<String, String> {
+pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<String, CptError> {
     by_rule_again(what, a, root, keys).map(|(by, _)| by)
 }
 
 /// [`by_rule`], and whether the rule's decision was taken already (another process started
 /// the same meeting at once: its decision stands, this one decided nothing new).
-fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), String> {
+fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), CptError> {
     use cpt::autonomy::{Considered, Mode, Outcome};
     // The decision goes into a tree's audit log: outside one, only the person decides.
     if !root.join(ROOT_FILE).is_file() {
-        return Err(format!("{what} is for a person at a terminal (outside a managed tree no rule decides)"));
+        return Err(CptError::people_only(format!("{what} is for a person at a terminal (outside a managed tree no rule decides)")));
     }
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let policy = cpt::autonomy::load(&config)?;
     let now = cpt::clock::now_unix();
     let ready = match cpt::autonomy::consider(&state, &policy, a, now)? {
-        Considered::Person(why) => return Err(format!("{what} is for a person at a terminal, or for a rule of {} ({why})", config.join(cpt::autonomy::POLICY_FILE).display())),
+        Considered::Person(why) => return Err(CptError::people_only(format!("{what} is for a person at a terminal, or for a rule of {} ({why})", config.join(cpt::autonomy::POLICY_FILE).display()))),
         Considered::Rule(r) => r,
     };
     if ready.mode == Mode::Live && !ready.keys.is_empty() {
@@ -165,20 +166,20 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
     }
     match cpt::autonomy::record(root, &state, &policy, a, &ready, now)? {
         Outcome::Live { by, again, .. } => Ok((by, again)),
-        Outcome::Shadow { rule, why } => Err(format!("{what} is for a person at a terminal: rule {rule} runs in the shadow ({why}), and what it would do is recorded; cpt autonomy digest shows how often it agreed with you, and mode = \"live\" in autonomy.toml lets it decide")),
-        Outcome::Person { why } => Err(format!("{what} is for a person at a terminal ({why})")),
+        Outcome::Shadow { rule, why } => Err(CptError::people_only(format!("{what} is for a person at a terminal: rule {rule} runs in the shadow ({why}), and what it would do is recorded; cpt autonomy digest shows how often it agreed with you, and mode = \"live\" in autonomy.toml lets it decide"))),
+        Outcome::Person { why } => Err(CptError::people_only(format!("{what} is for a person at a terminal ({why})"))),
     }
 }
 
 /// The keys of a rule: each role, read-only in `compartment`'s label, reads in a conversation of
 /// its own and must start its answer with OK. Every answer is in the log (its word, not its text).
-pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::autonomy::Ready, task: &str, a: &cpt::autonomy::Ask, shadow: bool) -> Result<(), String> {
+pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::autonomy::Ready, task: &str, a: &cpt::autonomy::Ask, shadow: bool) -> Result<(), CptError> {
     use cpt::handoff::Agent;
-    let c = cpt::intake::compartments(root)?.into_iter().find(|c| &c.id == compartment).ok_or_else(|| format!("'{compartment}' is not an active compartment"))?;
+    let c = cpt::intake::compartments(root)?.into_iter().find(|c| &c.id == compartment).ok_or_else(|| CptError::not_found(format!("'{compartment}' is not an active compartment")))?;
     for role in r.keys.iter().filter(|k| !k.starts_with("judge:")) {
         let rl = c.label.role(role)?;
         if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
-            return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {compartment}'s label", r.rule));
+            return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {compartment}'s label", r.rule).into());
         }
     }
     // A key that did not say OK is not asked again about the same thing: asking until one
@@ -195,7 +196,7 @@ pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::
         }
         cpt::channel::write_json(&asked_path, &json!(asked))?;
     } else if let Some(w) = said.get(&about) {
-        return Err(format!("a key of rule {} said {w} about this before: not asked again; a person decides", r.rule));
+        return Err(format!("a key of rule {} said {w} about this before: not asked again; a person decides", r.rule).into());
     }
     let config = config_dir().ok_or("HOME is not set")?;
     for role in &r.keys {
@@ -228,7 +229,7 @@ pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::
         if word != "ok" {
             said.insert(about.clone(), format!("{word} ({role})"));
             cpt::channel::write_json(&said_path, &json!(said))?;
-            return Err(format!("key '{role}' of rule {} did not say OK ({}): not done; a person decides", r.rule, j.error.as_deref().unwrap_or(word)));
+            return Err(format!("key '{role}' of rule {} did not say OK ({}): not done; a person decides", r.rule, j.error.as_deref().unwrap_or(word)).into());
         }
     }
     Ok(())
@@ -239,7 +240,7 @@ pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::
 /// A key that cannot starts with ESCALATE, and the question stays the person's. Each
 /// question is tried once; a question that holds another compartment's information, or that
 /// only the person answers, is never tried. `only`: the questions of this compartment.
-pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec<serde_json::Value>, String> {
+pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec<serde_json::Value>, CptError> {
     use cpt::autonomy::{Considered, Mode, Outcome};
     use cpt::queue::{Kind, State};
     let config = config_dir().ok_or("HOME is not set")?;
@@ -283,7 +284,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) ->
         for role in &ready.keys {
             let rl = c.label.role(role)?;
             if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
-                return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {}'s label", ready.rule, q.compartment));
+                return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {}'s label", ready.rule, q.compartment).into());
             }
         }
         let task = answer_task(&q);
@@ -336,12 +337,12 @@ pub(crate) fn answers_tried_file(state: &Path) -> PathBuf {
 }
 
 /// The questions an answer rule has tried.
-pub(crate) fn answers_tried(state: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+pub(crate) fn answers_tried(state: &Path) -> Result<std::collections::BTreeSet<String>, CptError> {
     Ok(std::fs::read(answers_tried_file(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
 }
 
 /// The record of questions tried, changed by `f` under its lock (and written if it changed).
-pub(crate) fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::collections::BTreeSet<String>) -> T) -> Result<T, String> {
+pub(crate) fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::collections::BTreeSet<String>) -> T) -> Result<T, CptError> {
     let file = answers_tried_file(state);
     let dir = file.parent().expect("in a folder");
     cpt::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -357,12 +358,12 @@ pub(crate) fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::colle
 }
 
 /// Take question `id` for an answer rule: false when another process took it first.
-pub(crate) fn claim_answer(state: &Path, id: &str) -> Result<bool, String> {
+pub(crate) fn claim_answer(state: &Path, id: &str) -> Result<bool, CptError> {
     with_answers_tried(state, |tried| tried.insert(id.to_owned()))
 }
 
 /// Forget the questions that are no longer open; the rest, as they are.
-pub(crate) fn prune_answers_tried(state: &Path, open: &std::collections::BTreeSet<String>) -> Result<std::collections::BTreeSet<String>, String> {
+pub(crate) fn prune_answers_tried(state: &Path, open: &std::collections::BTreeSet<String>) -> Result<std::collections::BTreeSet<String>, CptError> {
     with_answers_tried(state, |tried| {
         tried.retain(|id| open.contains(id));
         tried.clone()

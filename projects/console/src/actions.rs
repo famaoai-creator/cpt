@@ -469,7 +469,9 @@ pub fn act(
                 json!({ "done": format!("cpt {}", argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ")), "answer": v }),
             )
         }
-        Action::Go { .. } | Action::Copy { .. } => Err("go and copy are done by the face".into()),
+        Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => {
+            Err("go, copy and review are done by the face".into())
+        }
     }
 }
 

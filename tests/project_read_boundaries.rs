@@ -124,8 +124,11 @@ fn a_referenced_work_is_idempotent_across_operator_processes_and_conflicts_acros
         [one.join().unwrap(), two.join().unwrap()]
     });
     assert!(first.status.success() && second.status.success());
-    assert_eq!(first.stdout, b"w1\n");
-    assert_eq!(first.stdout, second.stdout);
+    let one: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let two: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(one["schema"], "cpt.work-open/1");
+    assert_eq!(one["work"], "w1");
+    assert_eq!(one["work"], two["work"]);
     assert!(!cpt(&root.join("b"), &args).status.success());
 }
 

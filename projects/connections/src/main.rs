@@ -5,7 +5,7 @@ use std::error::Error;
 use std::io::{self, Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -64,7 +64,7 @@ fn backend(url: &str) -> Result<()> {
         .build()
         .into();
     let mut post = agent.post(uri);
-    if let Ok(token) = std::env::var("CPT_CHANNEL_TOKEN") {
+    if let Ok(token) = std::env::var(cpt_client::env::CHANNEL_TOKEN) {
         post = post.header("Authorization", format!("Bearer {token}"));
     }
     let mut response = post
@@ -130,46 +130,36 @@ fn run() -> Result<ExitCode> {
     if !Path::new(cpt).is_absolute() {
         return Err("CPT executable must be an absolute path".into());
     }
-    if [
-        "CPT_SESSION",
-        "CPT_RUN",
-        "CPT_ROOT",
-        "CPT_ROLE",
-        "CPT_AGENT_HOME",
-    ]
-    .into_iter()
-    .any(|key| std::env::var_os(key).is_some())
-    {
-        return Err("connection coordination requires an operator process".into());
-    }
-    let mut command = Command::new(cpt);
-    command.current_dir(folder).arg("send");
+    cpt_client::Cpt::new(cpt).in_dir(folder).require_operator("connection coordination")?;
+    let mut args = vec!["send"];
     match (verb.as_str(), rest) {
         ("draft", [reference, channel, destination, path]) => {
-            command.args([
+            args.extend([
                 "--prepare",
-                channel,
-                destination,
+                channel.as_str(),
+                destination.as_str(),
                 "--ref",
-                reference,
+                reference.as_str(),
                 "--file",
-                path,
+                path.as_str(),
             ]);
         }
         ("draft-work", [channel, destination, work, criterion]) => {
-            command.args([verb, channel, destination, work, criterion]);
+            args.extend([verb, channel, destination, work, criterion].map(String::as_str));
         }
         ("inspect" | "status", [id]) => {
-            command.args([verb, id]);
+            args.extend([verb, id].map(String::as_str));
         }
         ("reconcile", [id, receipt]) => {
-            command.args([verb, id, receipt]);
+            args.extend([verb, id, receipt].map(String::as_str));
         }
         ("confirm", [id, hash, expiry]) => {
-            command.args([verb, id, hash, expiry]);
+            args.extend([verb, id, hash, expiry].map(String::as_str));
         }
         _ => return Err("invalid connection command or arguments".into()),
     }
+    // CPT answers (and may ask the person) at this terminal, as the client runs it.
+    let mut command = cpt_client::Cpt::new(cpt).in_dir(folder).command(&args);
     let status = command.status()?;
     Ok(if status.success() {
         ExitCode::SUCCESS

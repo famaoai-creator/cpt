@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.control-approval/1",
+  "title": "cpt-control approval view (answer)",
+  "description": "Answer of `cpt-control approve|approve-work|status|lookup`: one approval with its charter and project. Read by projects/operator.",
+  "x-owner": "projects/control",
+  "type": "object",
+  "required": [
+    "schema",
+    "ref",
+    "tenant",
+    "organization",
+    "project",
+    "compartment",
+    "charter",
+    "role",
+    "llm",
+    "expires_at",
+    "approved_by",
+    "run",
+    "started_at",
+    "task_sha256",
+    "status",
+    "remaining_launches",
+    "managed_root",
+    "work",
+    "opened_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.control-approval/1"
+    },
+    "ref": {
+      "type": "string",
+      "description": "approval reference"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "organization": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "charter": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "llm": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "integer",
+      "description": "unix seconds: the earlier of the approval's and the charter's expiry"
+    },
+    "approved_by": {
+      "type": "string"
+    },
+    "run": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "the run that consumed it"
+    },
+    "started_at": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "task_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "status": {
+      "enum": [
+        "approved",
+        "consumed",
+        "expired",
+        "revoked",
+        "budget_exhausted"
+      ]
+    },
+    "remaining_launches": {
+      "type": "integer"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "work": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "bound Work ID, for a Work-bound approval"
+    },
+    "opened_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

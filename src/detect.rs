@@ -3,17 +3,18 @@
 //! label needs.
 //!
 //! Three kinds of evidence, none of which reveals a secret:
-//! * agent CLIs on PATH (or where their adapter says they install themselves), by `--version`;
-//! * API keys and cloud settings in the environment, by name only, and AWS profiles by
-//!   their names in `~/.aws/config`;
-//! * LLM servers on this machine (Ollama, LM Studio, llama.cpp), by their model lists on
-//!   localhost.
+//! * agent CLIs on PATH (or where their adapter says they install themselves), by their
+//!   adapter's probe ([`crate::adapter::Describe::probe`]);
+//! * API keys and cloud settings in the environment, by name only, and cloud profiles by
+//!   their names in a file of the person's home;
+//! * LLM servers on this machine, by their model lists on localhost.
 //!
-//! `cpt run` starts Claude Code, Codex or Devin, so those are offered under their built-in
-//! names (`claude`, `codex`: the compartment's own sign-in), with the backends Claude Code
-//! can talk to: Bedrock, Vertex, an API key (through a helper, never in the file) and local
-//! servers that speak the Anthropic API. Other agent CLIs are listed for information.
+//! What to look for, and the connection to suggest for each, is the adapters' to say
+//! ([`crate::adapter::Adapter::detect`], [`cpt_adapter::detect::Sign`]): this module only
+//! looks. The agents `cpt run` starts are offered under their built-in names (the
+//! compartment's own sign-in); other agent CLIs are listed for information.
 
+use cpt_adapter::detect::{self, Sign};
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// An agent program (Claude Code, Codex, Gemini CLI...).
+    /// An agent program.
     AgentCli,
     /// A key or cloud setting in the environment, or a cloud profile.
     Cloud,
@@ -72,15 +73,15 @@ fn on_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf>
     std::env::split_paths(path_var?).map(|d| d.join(program)).find(|p| p.is_file())
 }
 
-/// Agent CLIs cpt has no adapter for, listed for information: (name, program, version
-/// arguments). The built-in adapters name their own programs ([`crate::adapter::Describe::probe`]).
-const OTHER_AGENTS: &[(&str, &str, &[&str])] = &[("gemini", "gemini", &["--version"]), ("opencode", "opencode", &["--version"])];
-
 pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     let builtin = crate::adapter::all().into_iter().map(|a| a.describe()).filter(|d| !d.probe.is_empty()).map(|d| (d.name, d.program, d.probe));
-    let others = OTHER_AGENTS.iter().map(|(n, p, a)| ((*n).to_owned(), (*p).to_owned(), a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()));
+    // Agent programs no adapter runs, as the adapters' catalog names them: for information.
+    let others = signs().into_iter().filter_map(|s| match s {
+        Sign::Program { name, program, probe } => Some((name, program, probe)),
+        _ => None,
+    });
     for (name, program, args) in builtin.chain(others) {
         let (name, program) = (name.as_str(), program.as_str());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -114,91 +115,72 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     out
 }
 
-/// The `[profile x]` names of an AWS config file.
-pub fn aws_profiles(text: &str) -> Vec<String> {
+/// Every sign the built-in adapters declare, in their order, then the agent programs no
+/// adapter runs.
+fn signs() -> Vec<Sign> {
+    let mut out: Vec<Sign> = crate::adapter::all().iter().flat_map(|a| a.detect()).collect();
+    out.extend(cpt_adapter::detect::others());
+    out
+}
+
+/// The names of the sections `[<prefix><name>]` of an INI-style file, and `[default]`.
+pub fn profiles(text: &str, prefix: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim();
             let inner = l.strip_prefix('[')?.strip_suffix(']')?.trim();
-            match inner.strip_prefix("profile ") {
-                Some(p) => Some(p.trim().to_owned()),
-                None if inner == "default" => Some("default".to_owned()),
-                None => None,
+            match inner.strip_prefix(prefix) {
+                Some(p) if !prefix.is_empty() => Some(p.trim().to_owned()),
+                _ if inner == "default" => Some("default".to_owned()),
+                _ => None,
             }
         })
         .collect()
 }
 
-fn slug(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+/// Whether `v` may be filled into a connection's TOML for the person to paste: a model or
+/// profile name from a local server or a file, which could otherwise close the string and
+/// add keys of its own.
+fn pasteable(v: &str) -> bool {
+    // A space is a plain character inside a TOML string (AWS profiles have them); a quote,
+    // a backslash or a control character (a new line) is what could end it.
+    !v.is_empty() && v.len() <= 256 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+- ".contains(c))
 }
 
+/// A found sign that `cpt run` can use through `connection` (or, without one, listed for
+/// information).
+fn found(name: String, kind: Kind, detail: String, connection: Option<String>) -> Found {
+    let usable = connection.is_some();
+    Found { allow_name: usable.then(|| name.clone()), name, kind, detail, usable_by_cpt_run: usable, connection }
+}
+
+/// Keys and cloud settings in the environment (`env`, by name only) and cloud profiles in
+/// the person's home, as the adapters declare them.
 pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
     let set = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
     let mut out = Vec::new();
-    if set("ANTHROPIC_API_KEY") {
-        out.push(Found {
-            name: "anthropic-api".into(),
-            kind: Kind::Cloud,
-            detail: "ANTHROPIC_API_KEY is set (value not shown)".into(),
-            usable_by_cpt_run: true,
-            connection: Some(
-                "[anthropic-api]\nkind = \"llm\"\n# keep the key out of this file: store it in the keychain under cpt-anthropic-api\n\
-                 settings = { apiKeyHelper = \"security find-generic-password -s cpt-anthropic-api -w\" }\n"
-                    .into(),
-            ),
-            allow_name: Some("anthropic-api".into()),
-        });
-    }
-    if let Ok(text) = std::fs::read_to_string(home.join(".aws/config")) {
-        for p in aws_profiles(&text) {
-            let name = format!("bedrock-{}", slug(&p));
-            out.push(Found {
-                name: name.clone(),
-                kind: Kind::Cloud,
-                detail: format!("AWS profile '{p}' in ~/.aws/config (Bedrock, if the account has it)"),
-                usable_by_cpt_run: true,
-                connection: Some(format!(
-                    "[{name}]\nkind = \"llm\"\nenv = {{ CLAUDE_CODE_USE_BEDROCK = \"1\", AWS_PROFILE = \"{p}\" }}\n"
-                )),
-                allow_name: Some(name),
-            });
-        }
-    }
-    if set("CLAUDE_CODE_USE_VERTEX") || set("ANTHROPIC_VERTEX_PROJECT_ID") {
-        let project = env("ANTHROPIC_VERTEX_PROJECT_ID").unwrap_or_else(|| "<project>".into());
-        let region = env("CLOUD_ML_REGION").unwrap_or_else(|| "<region>".into());
-        out.push(Found {
-            name: "vertex".into(),
-            kind: Kind::Cloud,
-            detail: "Vertex AI settings in the environment".into(),
-            usable_by_cpt_run: true,
-            connection: Some(format!(
-                "[vertex]\nkind = \"llm\"\nenv = {{ CLAUDE_CODE_USE_VERTEX = \"1\", ANTHROPIC_VERTEX_PROJECT_ID = \"{project}\", CLOUD_ML_REGION = \"{region}\" }}\n"
-            )),
-            allow_name: Some("vertex".into()),
-        });
-    }
-    for (key, what) in [
-        ("OPENAI_API_KEY", "OpenAI"),
-        ("GEMINI_API_KEY", "Gemini"),
-        ("GOOGLE_API_KEY", "Google AI"),
-        ("XAI_API_KEY", "xAI Grok"),
-        ("OPENROUTER_API_KEY", "OpenRouter"),
-    ] {
-        if set(key) {
-            out.push(Found {
-                name: slug(what),
-                kind: Kind::Cloud,
-                detail: format!(
-                    "{key} is set (value not shown); cpt does not take keys from the environment: give cpt's API agent \
-                     an llm connection (agent = \"api\") with a key_command for {what}"
-                ),
-                usable_by_cpt_run: false,
-                connection: None,
-                allow_name: None,
-            });
+    for s in signs() {
+        match s {
+            Sign::Env { name, any, detail, connection } if any.iter().any(|k| set(k)) => {
+                let fill = |t: &str| detect::fill(t, &|k| env(k).filter(|v| pasteable(v)));
+                out.push(found(name, Kind::Cloud, fill(&detail), connection.map(|c| fill(&c))));
+            }
+            Sign::Profiles { name, file, prefix, detail, connection } => {
+                let Ok(text) = std::fs::read_to_string(home.join(&file)) else { continue };
+                for p in profiles(&text, &prefix).into_iter().filter(|p| pasteable(p)) {
+                    let n = format!("{name}-{}", detect::slug(&p));
+                    let fill = |t: &str| {
+                        detect::fill(t, &|k| match k {
+                            "name" => Some(n.clone()),
+                            "profile" => Some(p.clone()),
+                            "slug" => Some(detect::slug(&p)),
+                            _ => None,
+                        })
+                    };
+                    out.push(found(n.clone(), Kind::Cloud, fill(&detail), Some(fill(&connection))));
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -217,43 +199,37 @@ fn local_get(port: u16, path: &str) -> Option<String> {
     head.lines().next()?.contains(" 200").then(|| body.to_owned())
 }
 
-/// Model names from Ollama's `/api/tags` or an OpenAI-style `/v1/models`.
+/// Model names from a model list: `{"models": [{"name"}]}` or OpenAI-style `{"data": [{"id"}]}`.
 pub fn model_names(body: &str) -> Vec<String> {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let list = v["models"].as_array().or_else(|| v["data"].as_array()).cloned().unwrap_or_default();
     list.iter().filter_map(|m| m["name"].as_str().or_else(|| m["id"].as_str()).map(str::to_owned)).collect()
 }
 
-/// Servers to look for: (name, port, model list path, Anthropic-compatible base URL).
-const SERVERS: &[(&str, u16, &str)] = &[("ollama", 11434, "/api/tags"), ("lmstudio", 1234, "/v1/models"), ("llamacpp", 8080, "/v1/models")];
-
+/// LLM servers on this machine, as the adapters declare them: one connection per model.
 pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
     let mut out = Vec::new();
-    for (server, port, path) in SERVERS {
-        let Some(body) = get(*port, path) else { continue };
-        let models = model_names(&body);
+    for s in signs() {
+        let Sign::Server { name: server, port, path, detail, connection } = s else { continue };
+        let Some(body) = get(port, &path) else { continue };
+        // A name that is not plain is left out: the server is not trusted to write TOML.
+        let models: Vec<String> = model_names(&body).into_iter().filter(|m| pasteable(m)).collect();
         if models.is_empty() {
-            out.push(Found {
-                name: (*server).to_owned(),
-                kind: Kind::LocalServer,
-                detail: format!("answers on localhost:{port}, no models listed"),
-                usable_by_cpt_run: false,
-                connection: None,
-                allow_name: None,
-            });
+            out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
         }
         for m in models {
-            let name = format!("{server}-{}", slug(&m));
-            out.push(Found {
-                name: name.clone(),
-                kind: Kind::LocalServer,
-                detail: format!("model '{m}' on localhost:{port} (data stays on this machine; Claude Code needs the server's Anthropic-compatible API)"),
-                usable_by_cpt_run: true,
-                connection: Some(format!(
-                    "[{name}]\nkind = \"llm\"\nenv = {{ ANTHROPIC_BASE_URL = \"http://localhost:{port}\", ANTHROPIC_AUTH_TOKEN = \"{server}\" }}\nmodel = \"{m}\"\nmodels = [\"{m}\"]\n"
-                )),
-                allow_name: Some(name),
-            });
+            let name = format!("{server}-{}", detect::slug(&m));
+            let fill = |t: &str| {
+                detect::fill(t, &|k| match k {
+                    "name" => Some(name.clone()),
+                    "server" => Some(server.clone()),
+                    "port" => Some(port.to_string()),
+                    "model" => Some(m.clone()),
+                    "slug" => Some(detect::slug(&m)),
+                    _ => None,
+                })
+            };
+            out.push(found(name.clone(), Kind::LocalServer, fill(&detail), Some(fill(&connection))));
         }
     }
     out

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-files/1",
+  "title": "cpt ext files result",
+  "description": "The governed extension files of the config folder and their state against what the person accepted. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "config",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-files/1"
+    },
+    "config": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "file",
+          "path",
+          "sha256",
+          "state"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

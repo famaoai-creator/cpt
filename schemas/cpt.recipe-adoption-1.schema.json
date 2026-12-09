@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.recipe-adoption/1",
+  "title": "cpt knowledge adopt-recipe result",
+  "description": "The adoption record of a recipe version (from the audit index). Read by projects/knowledge.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.recipe-adoption/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "recipe": {
+      "type": "string"
+    },
+    "recipe_sha256": {
+      "type": "string"
+    },
+    "evaluation_sha256": {
+      "type": "string"
+    },
+    "evaluation_cutoff": {
+      "type": "integer"
+    },
+    "by": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer"
+    }
+  }
+}

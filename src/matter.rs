@@ -387,12 +387,12 @@ pub enum Recorder {
 /// declared `person` or `any`, a program only `any` (asserted). A source's facts come only
 /// from cpt running the source.
 #[allow(clippy::too_many_arguments)]
-pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, String> {
+pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, crate::CptError> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
-    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;
+    let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {}", c.id)))?;
     if m.status != Status::Active {
-        return Err(format!("matter {matter} is {:?}", m.status).to_lowercase());
+        return Err(format!("matter {matter} is {:?}", m.status).to_lowercase().into());
     }
     let (p, _) = declaration(config, c, &m.process)?;
     let decl = p.fact.get(name).ok_or_else(|| format!("process '{}' declares no fact {name:?}", p.name))?;
@@ -400,11 +400,11 @@ pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Compartment, matt
         (From::Person, Recorder::Person) => "person",
         (From::Any, Recorder::Person) => "person",
         (From::Any, Recorder::Program) => "asserted",
-        (From::Person, Recorder::Program) => return Err(format!("fact {name:?} is a person's: given at a terminal")),
-        (From::Source(s), _) => return Err(format!("fact {name:?} comes from source '{s}' only: cpt runs it (cpt matter tick)")),
+        (From::Person, Recorder::Program) => return Err(format!("fact {name:?} is a person's: given at a terminal").into()),
+        (From::Source(s), _) => return Err(format!("fact {name:?} comes from source '{s}' only: cpt runs it (cpt matter tick)").into()),
     };
     let value = check_value(value)?;
-    record_fact(root, &c.id, m, name, level, by, value, json!({}))
+    Ok(record_fact(root, &c.id, m, name, level, by, value, json!({}))?)
 }
 
 /// The pulled-at times: `<state>/matter/<c>/pulled.json` ("<matter>/<source>" -> unix).
@@ -1030,12 +1030,12 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
 
 /// A person moves a matter along an edge declared for a person.
 #[allow(clippy::too_many_arguments)]
-pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), String> {
+pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), crate::CptError> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
-    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {}", c.id))?;
+    let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {}", c.id)))?;
     if m.status != Status::Active {
-        return Err(format!("matter {matter} is not active"));
+        return Err(format!("matter {matter} is not active").into());
     }
     let (p, sha) = declaration(config, c, &m.process)?;
     let (i, e) = p.leaving(&m.state).find(|(_, e)| e.cause.person && e.to == to).ok_or_else(|| {
@@ -1051,15 +1051,15 @@ pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, ma
 }
 
 /// Anyone outside sessions may end a matter: it only narrows.
-pub fn abandon(root: &Path, state: &Path, c: &CompartmentId, matter: &str, reason: &str, by: &str) -> Result<(), String> {
+pub fn abandon(root: &Path, state: &Path, c: &CompartmentId, matter: &str, reason: &str, by: &str) -> Result<(), crate::CptError> {
     if reason.trim().is_empty() {
         return Err("give a reason".into());
     }
     let _l = lock(state, c)?;
     let ms = load(root, c)?;
-    let m = ms.get(matter).ok_or_else(|| format!("no matter {matter} in {c}"))?;
+    let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
     if m.status != Status::Active {
-        return Err(format!("matter {matter} is not active"));
+        return Err(format!("matter {matter} is not active").into());
     }
-    record(root, c, matter, "abandon", json!({ "from": m.state, "reason": reason.chars().take(500).collect::<String>(), "by": by }))
+    Ok(record(root, c, matter, "abandon", json!({ "from": m.state, "reason": reason.chars().take(500).collect::<String>(), "by": by }))?)
 }

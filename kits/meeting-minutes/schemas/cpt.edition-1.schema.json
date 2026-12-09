@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.edition/1",
+  "title": "Minutes edition (definition)",
+  "description": "What render-minutes.py drops or redacts for an audience. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML (src/defs.rs); the rest is this kit's business (kits/meeting-minutes/types/edition.md).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.edition/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "audience": {
+      "type": "string"
+    },
+    "banner": {
+      "type": "string"
+    },
+    "drop_sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "drop_marked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "redact_terms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "redact_with": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

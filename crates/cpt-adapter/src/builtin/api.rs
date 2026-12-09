@@ -32,7 +32,7 @@
 //! * `headers`, `body`: more headers and request fields, as given (cpt's fields win).
 //! * `max_tokens`: the reply's limit (Anthropic's requests need one; default 16000).
 
-use crate::{strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Rules, Usage, UsageSource};
+use crate::{strings, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Rules, Usage, UsageSource};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -46,7 +46,7 @@ pub const CONVERSATIONS: &str = "conversations";
 
 /// Settings cpt writes.
 const RESERVED: &[&str] = &["hooks", "hook", "servers", "dir", "home", "model", "effort", "tools", "system", "messages"];
-const PROTOCOLS: &[&str] = &["anthropic", "openai"];
+use crate::llm_api::PROTOCOLS;
 
 impl Adapter for Api {
     fn describe(&self) -> Describe {
@@ -72,7 +72,17 @@ impl Adapter for Api {
             shell_mediated: false,
             probe: Vec::new(),
             own_env: Vec::new(),
+            headless: Vec::new(),
+            credentials: strings(&["GEMINI_", "GOOGLE_API_KEY", "XAI_", "OPENROUTER_"]),
+            sign_in: false,
             usage: vec![UsageSource { glob: format!("{CONVERSATIONS}/*.usage.jsonl"), sqlite: None }],
+            // cpt's own agent loads no instruction files.
+            instructions: Vec::new(),
+            model_limits: Vec::new(),
+            // It starts the servers cpt gives it and no others.
+            mcp: Some(McpLoading::default()),
+            // Where its calls go: a server on this machine is not priced.
+            endpoint_setting: Some("url".into()),
         }
     }
 
@@ -193,6 +203,23 @@ impl Adapter for Api {
 
     fn render(&self, deny: Option<&str>) -> HookOut {
         HookOut { stdout: deny.map(crate::claude_deny), stderr: None, exit: 0 }
+    }
+
+    /// Keys of the APIs this agent speaks, found in the environment: cpt does not take
+    /// them from there, so they are listed for information.
+    fn detect(&self) -> Vec<crate::detect::Sign> {
+        [("OPENAI_API_KEY", "OpenAI"), ("GEMINI_API_KEY", "Gemini"), ("GOOGLE_API_KEY", "Google AI"), ("XAI_API_KEY", "xAI Grok"), ("OPENROUTER_API_KEY", "OpenRouter")]
+            .into_iter()
+            .map(|(key, what)| crate::detect::Sign::Env {
+                name: crate::detect::slug(what),
+                any: vec![key.into()],
+                detail: format!(
+                    "{key} is set (value not shown); cpt does not take keys from the environment: give cpt's API agent \
+                     an llm connection (agent = \"api\") with a key_command for {what}"
+                ),
+                connection: None,
+            })
+            .collect()
     }
 
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {

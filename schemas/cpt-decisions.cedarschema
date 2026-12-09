@@ -10,7 +10,7 @@ namespace Cpt {
 
   type Decision = {
     decision: String,          // accept, rework, dispatch, share, release, ...
-    subject: String,           // what it is about: company-b:w3, a file, an agreement id
+    subject: String,           // what it is about: company-b:w3, a file, an agreement id (config: the operator's file)
     what: String,              // what would be decided: accept, rework, the compartment sent to, ...
     rule: String,              // the rule's id (r-...)
     mode: String,              // the rule's mode: shadow or live
@@ -50,6 +50,6 @@ namespace Cpt {
 
   action "accept", "rework", "dispatch", "share", "release", "dispose", "prune",
          "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer",
-         "agenda", "knowledge", "label", "define", "record"
+         "agenda", "knowledge", "label", "define", "record", "config"
     appliesTo { principal: [Actor], resource: [Compartment], context: Decision };
 }

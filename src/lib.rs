@@ -23,6 +23,7 @@ pub mod ask;
 pub mod audit;
 pub mod boxed;
 pub mod egress;
+pub mod error;
 pub mod autonomy;
 pub mod budget;
 pub mod cedar;
@@ -84,6 +85,7 @@ pub mod work;
 
 pub use access::{decide, judge, Access, Context, Decision};
 pub use agreement::{Agreement, AGREEMENTS_FILE};
+pub use error::{CptError, Kind as ErrorKind, WithKind};
 pub use label::{CompartmentId, Label, COMMON, LABEL_FILE, ROOT_FILE};
 pub use locate::{find_root, locate, Location, Resolved};
 pub use origin::{Origin, Source};

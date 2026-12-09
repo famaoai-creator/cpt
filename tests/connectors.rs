@@ -353,7 +353,7 @@ fn a_connectors_hosts_are_checked_and_reach_its_bridge() {
         ("command = \"x\"\nargs = [\"--proxy-server\", \"{proxy}\"]", "give hosts"),
     ] {
         let e = Connections::parse(&format!("[browser]\nkind = \"connector\"\n{bad}\n")).unwrap_err();
-        assert!(e.contains(why), "{bad}: {e}");
+        assert!(e.message.contains(why), "{bad}: {e}");
     }
 }
 
@@ -366,5 +366,5 @@ fn a_persons_own_connector_is_allowed_by_the_personal_compartment_only() {
     let e = c.resolve(&label("compartment = \"company-b\"\nallow = [\"browser\"]\n")).unwrap_err();
     assert!(e.contains("person's own") && e.contains("self"), "{e}");
     assert!(c.resolve(&label("compartment = \"self\"\npersonal = true\nallow = [\"browser\"]\n")).is_ok());
-    assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().contains("true or false"));
+    assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().message.contains("true or false"));
 }

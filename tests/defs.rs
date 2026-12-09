@@ -109,9 +109,9 @@ fn a_definition_is_added_by_the_person_and_listed_by_type() {
     assert!(added.iter().any(|l| l["type"] == "cpt.glossary/1" && l["name"] == "staff" && l["sha256"] == cpt::audit::sha256_hex(STAFF.as_bytes()) && l["by"] == "person:me"));
     assert!(!added.iter().any(|l| l.to_string().contains("Yamada")));
     // Added once: a second add of the same type and name is refused; change replaces it.
-    assert!(cpt::defs::put(&t.root, &b, STAFF, cpt::defs::Put::Add, "person:me").unwrap_err().contains("already has"));
+    assert!(cpt::defs::put(&t.root, &b, STAFF, cpt::defs::Put::Add, "person:me").unwrap_err().message.contains("already has"));
     let v = cpt::defs::put(&t.root, &b, &STAFF.replace("Yamada", "Suzuki"), cpt::defs::Put::Change { was: Some("0") }, "person:me");
-    assert!(v.unwrap_err().contains("changed since it was read"));
+    assert!(v.unwrap_err().message.contains("changed since it was read"));
     let v = cpt::defs::put(&t.root, &b, &STAFF.replace("Yamada", "Suzuki"), cpt::defs::Put::Change { was: None }, "person:me").unwrap();
     assert_eq!(v["before_sha256"], cpt::audit::sha256_hex(STAFF.as_bytes()));
     assert_eq!(t.log().iter().filter(|l| l["event"] == "def-changed").count(), 1);

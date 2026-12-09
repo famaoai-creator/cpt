@@ -302,25 +302,25 @@ fn append(root: &Path, compartment: &CompartmentId, work: &str, event: &str, by:
 }
 
 /// Say which decisions of the compartment's ledger a work rests on. Each must stand now.
-pub fn basis(p: &Place, id: &str, decisions: &[String], by: &str) -> Result<(), String> {
+pub fn basis(p: &Place, id: &str, decisions: &[String], by: &str) -> Result<(), crate::CptError> {
     if !load(&p.root, &p.compartment)?.contains_key(id) {
-        return Err(format!("no work {id}"));
+        return Err(crate::CptError::not_found(format!("no work {id}")));
     }
     for d in decisions {
         if let Err(why) = crate::ledger::stands(&p.root, &p.compartment, d)? {
             return Err(format!(
                 "{d} does not stand ({why}): rest the work on the decision that does"
-            ));
+            ).into());
         }
     }
-    append(
+    Ok(append(
         &p.root,
         &p.compartment,
         id,
         "basis",
         by,
         json!({ "decisions": decisions }),
-    )
+    )?)
 }
 
 /// Record one more event of a work (an orchestrator's plan, a step, a directing session).
@@ -512,10 +512,10 @@ pub fn handoff(p: &Place, id: &str, h: &Handed, by: &str) -> Result<(), String> 
     append(&p.root, &p.compartment, id, "handoff", by, serde_json::to_value(h).map_err(|e| e.to_string())?)
 }
 
-fn get(p: &Place, id: &str) -> Result<Work, String> {
+fn get(p: &Place, id: &str) -> Result<Work, crate::CptError> {
     load(&p.root, &p.compartment)?
         .remove(id)
-        .ok_or_else(|| format!("no work {id} in compartment '{}'", p.compartment))
+        .ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))
 }
 
 /// The bytes of an artifact, read only where it was named: a link, or a folder on the way
@@ -732,6 +732,6 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     Ok(moved)
 }
 
-pub fn show(p: &Place, id: &str) -> Result<Work, String> {
+pub fn show(p: &Place, id: &str) -> Result<Work, crate::CptError> {
     get(p, id)
 }

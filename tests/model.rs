@@ -160,7 +160,7 @@ fn symlinks_are_judged_by_where_they_point() {
 
     std::os::unix::fs::symlink(t.p("b/not-yet.md"), t.p("a/dangling.md")).unwrap();
     let err = locate(&t.p("a/dangling.md"), &t.root).unwrap_err();
-    assert!(err.contains("dangling"), "{err}");
+    assert!(err.message.contains("dangling"), "{err}");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn parent_dir_tricks_resolve_to_the_real_place() {
     let t = Tree::new();
     assert!(!t.allowed(Some("company-a"), Read, "a/../b/secret.md"));
     let err = locate(&t.p("a/missing/../../b/x.md"), &t.root).unwrap_err();
-    assert!(err.contains(".."), "{err}");
+    assert!(err.message.contains(".."), "{err}");
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn odd_session_ids_are_refused() {
 #[test]
 fn codex_tools_are_judged_by_what_they_reach() {
     let t = tree_for_codex();
-    let codex = cpt::adapter::for_agent(cpt::connect::Agent::Codex).unwrap();
+    let codex = cpt::adapter::for_agent(cpt::connect::Agent::Builtin("codex")).unwrap();
     let env = hook::HookEnv { session: Some("company-b"), ..Default::default() };
     let hook = |tool: &str, input: serde_json::Value| {
         let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.join("b"),
@@ -346,7 +346,7 @@ fn codex_tools_are_judged_by_what_they_reach() {
         hook::check(codex, &payload.to_string(), &env, &t.join("b")).map(|r| hook::deny(&r))
     };
     // Each agent's tools are its adapter's: Claude Code does not know apply_patch.
-    let claude = cpt::adapter::for_agent(cpt::connect::Agent::Claude).unwrap();
+    let claude = cpt::adapter::for_agent(cpt::connect::Agent::Builtin("claude")).unwrap();
     let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.join("b"),
                                       "tool_name": "apply_patch", "tool_input": { "command": "*** Add File: work/x.md" } });
     assert!(hook::check(claude, &payload.to_string(), &env, &t.join("b")).unwrap().contains("does not know"));

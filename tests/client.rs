@@ -1,7 +1,8 @@
-//! A program built on cpt, through crates/cpt-client: its state (cpt.store/1) is kept per
-//! compartment where the person registered it, its SQL cannot reach past its own tables, a
-//! one-time approval is consumed once; its questions (cpt.dialog/1) wait in the person's
-//! queue, a surface carries answers but never the person's own or another compartment's.
+//! A program built on cpt, through crates/cpt-client: every answer of cpt (JSON, JSON lines,
+//! text, bytes) is read through the client, with cpt's error kinds; its state (cpt.store/1)
+//! is kept per compartment where the person registered it, its SQL cannot reach past its own
+//! tables, a one-time approval is consumed once, a lease taken once; its questions (cpt.dialog/1) wait in the person's queue, a surface carries answers
+//! but never the person's own or another compartment's.
 use cpt_client::{Asked, Cpt, Question, Sql, Statement, OPERATOR};
 use serde_json::json;
 use std::fs;
@@ -57,7 +58,7 @@ impl T {
 fn a_programs_state_is_kept_per_compartment_and_its_sql_stays_in_its_own_tables() {
     let t = T::new();
     let cpt = t.cpt();
-    assert_eq!(cpt.settings("workflow").unwrap()["settings"]["retries"], 2);
+    assert_eq!(cpt.extension_settings("workflow").unwrap()["retries"], 2);
     let a = cpt.store("workflow", "company-a");
     assert_eq!(a.dialect().unwrap(), "sqlite");
     let v1 = Sql::per("CREATE TABLE attempts (ref TEXT PRIMARY KEY, phase TEXT NOT NULL)", "CREATE TABLE attempts (ref TEXT PRIMARY KEY, phase TEXT NOT NULL)");
@@ -113,9 +114,82 @@ fn a_programs_state_is_kept_per_compartment_and_its_sql_stays_in_its_own_tables(
     // "*" is every compartment, not the operator's scope.
     assert!(wide(OPERATOR).get("k").unwrap_err().message.contains("may not keep state for the operator"));
 
+    // Without tables: a key-value table, and a lease taken once.
+    let lease = a.cas("lease/w1", &json!({ "by": "run-1" }), 0).unwrap();
+    assert_eq!(lease, Some(1));
+    assert_eq!(a.cas("lease/w1", &json!({ "by": "run-2" }), 0).unwrap(), None, "taken once");
+    assert_eq!(a.get("lease/w1").unwrap().value, Some(json!({ "by": "run-1" })));
+    assert_eq!(a.list("lease/").unwrap().len(), 1);
+
     // Writes are in the audit log, without their values.
     let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
     assert!(log.contains("\"tool\":\"cpt store\"") && !log.contains("w1:1"));
+}
+
+#[test]
+fn every_shape_of_answer_goes_through_the_client_and_its_errors_keep_their_kind() {
+    let t = T::new();
+    let cpt = t.cpt();
+    // One JSON document per line: each checked as it comes.
+    let rows: Vec<_> = cpt.lines(&["knowledge", "snapshot"], "cpt.knowledge-snapshot/1", 1 << 20).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!((rows[0]["kind"].clone(), rows[0]["compartment"].clone()), (json!("scope"), json!("company-a")), "{rows:?}");
+    // A line that is not the schema stops it: the last item is the error.
+    let mut other = cpt.lines(&["knowledge", "snapshot"], "cpt.other/1", 1 << 20).unwrap();
+    assert_eq!(other.next().unwrap().unwrap_err().kind, "protocol");
+    assert!(other.next().is_none());
+    // A line longer than the bound, too.
+    let e = cpt.lines(&["knowledge", "snapshot"], "cpt.knowledge-snapshot/1", 8).unwrap().find_map(Result::err).unwrap();
+    assert!(e.kind == "protocol" && e.message.contains("longer than 8 bytes"), "{e}");
+    // cpt's failure comes last, with its kind.
+    let e = cpt.lines(&["knowledge", "snapshot", "--bogus"], "cpt.knowledge-snapshot/1", 1 << 20).unwrap().find_map(Result::err).unwrap();
+    assert_eq!(e.kind, "usage", "{e}");
+
+    // A request on standard input, its answer bounded.
+    let s = json!({ "schema": "cpt.store/1", "op": "kv.put", "ext": "workflow", "scope": "company-a", "key": "k", "value": "v" });
+    assert_eq!(cpt.send_bounded(&["store"], &s, "cpt.store/1", 1 << 10).unwrap().value["committed"], true);
+    assert_eq!(cpt.send_bounded(&["store"], &s, "cpt.store/1", 4).unwrap_err().kind, "protocol");
+    assert_eq!(cpt.send_bounded(&["store"], &json!({ "schema": "cpt.store/1" }), "cpt.store/1", 1 << 10).unwrap_err().kind, "usage");
+
+    // Text.
+    assert!(cpt.call_text(&["--version"], 1 << 10).unwrap().starts_with("cpt "));
+    // A text command cpt refuses: its kind, not its words.
+    let e = cpt.clone().in_dir(&t.root).call_text(&["new", "company-c"], 1 << 10).unwrap_err();
+    assert_eq!(e.kind, "people_only", "{e}");
+
+    // Bytes: the client's command, and cpt's failure read from what it wrote.
+    let out = cpt.command(&["knowledge", "snapshot", "--bogus"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(cpt_client::failure(out.status.code(), &out.stderr).kind, "usage");
+    let out = cpt.command(&["ext", "files"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(Cpt::answer(out, "cpt.ext-files/1").unwrap().value["config"].as_str().map(PathBuf::from), Some(t.config.clone()));
+
+    // On tokio too.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let a = cpt.call_async(&["ext", "files"], "cpt.ext-files/1", 1 << 20).await.unwrap();
+        assert_eq!(a.value["config"].as_str().map(PathBuf::from), Some(t.config.clone()));
+        assert_eq!(cpt.call_async(&["ext", "files"], "cpt.ext-files/1", 4).await.unwrap_err().kind, "protocol");
+        assert_eq!(cpt.call_async(&["settings", "nobody"], "cpt.settings/1", 1 << 20).await.unwrap_err().kind, "not_found");
+        let out = cpt.async_command(&["knowledge", "snapshot", "--bogus"]).stdin(Stdio::null()).output().await.unwrap();
+        assert_eq!(cpt_client::failure(out.status.code(), &out.stderr).kind, "usage");
+    });
+}
+
+#[test]
+fn the_clients_variable_names_are_the_ones_cpt_reads() {
+    use cpt_client::env;
+    // The ones cpt names as constants.
+    assert_eq!(env::CONSOLE_GRANT, cpt::console::ENV);
+    assert_eq!(env::ROOT, cpt::hook::ROOT_ENV);
+    assert_eq!(env::ROLE, cpt::label::ROLE_ENV);
+    assert_eq!(env::AGENT_HOME, cpt::run::AGENT_HOME_ENV);
+    assert_eq!(env::ERROR_FILE, cpt::error::ERROR_FILE_ENV);
+    // A session's own: with any of them, cpt takes the call for a session's (which has no store).
+    let t = T::new();
+    for var in [env::SESSION, env::RUN, env::ROOT, env::ROLE, env::AGENT_HOME] {
+        let e = t.cpt().env(var, "company-a").store("workflow", "company-a").get("k").unwrap_err();
+        assert!(e.message.contains("not for a session"), "{var}: {e}");
+    }
+    assert!(t.cpt().store("workflow", "company-a").get("k").is_ok());
 }
 
 #[test]
@@ -184,7 +258,7 @@ fn a_session_has_no_store_and_a_changed_registration_stops_unattended_use() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("not for a session"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not for a session"), "{}", String::from_utf8_lossy(&out.stderr));
     // First use accepts the registrations as they are; a change afterwards stops it.
     let s = t.cpt().store("workflow", "company-a");
     s.put("k", &json!(1)).unwrap();
@@ -301,7 +375,7 @@ fn a_registration_read_for_a_use_is_used_only_as_the_person_accepted_it() {
     w(&t.config.join("ext/workflow.toml"), "[cpt]\nscopes = [\"*\", \"operator\"]\n");
     let changed = cpt::store::registered(&t.config, "workflow").unwrap();
     let e = cpt::ext::registration_accepted(&t.state, &changed, false).unwrap_err();
-    assert!(e.contains("cpt ext accept"), "{e}");
+    assert!(e.message.contains("cpt ext accept") && e.kind == cpt::ErrorKind::Refused, "{e}");
     assert!(cpt::ext::registration_accepted(&t.state, &changed, true).is_ok());
 }
 
@@ -322,4 +396,25 @@ fn an_applied_grant_is_accepted_only_as_it_was_written() {
     assert!(e.contains("not accepted"), "{e}");
     let reg = cpt::store::registered(&t.config, "web").unwrap();
     assert!(cpt::ext::registration_accepted(&t.state, &reg, false).is_err());
+}
+
+#[test]
+fn the_clients_folder_variables_are_the_ones_cpt_reads() {
+    // A program gives cpt other folders by cpt_client::env's names: cpt must read them.
+    let t = T::new();
+    let a = Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+        .in_dir(t.root.join("company-a"))
+        .env(cpt_client::env::STATE_DIR, &t.state)
+        .env(cpt_client::env::CONFIG_DIR, &t.config)
+        .call(&["ext", "files"], "cpt.ext-files/1")
+        .unwrap();
+    assert_eq!(a.value["config"].as_str().map(PathBuf::from), Some(t.config.clone()), "{}", a.value);
+    // ext status keeps its baseline in the state folder.
+    Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+        .in_dir(t.root.join("company-a"))
+        .env(cpt_client::env::STATE_DIR, &t.state)
+        .env(cpt_client::env::CONFIG_DIR, &t.config)
+        .call(&["ext", "status"], "cpt.ext-status/1")
+        .unwrap();
+    assert!(t.state.read_dir().unwrap().next().is_some(), "cpt wrote nothing under the state folder it was given");
 }

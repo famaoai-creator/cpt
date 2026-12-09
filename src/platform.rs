@@ -1170,10 +1170,10 @@ pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Resul
     }
 }
 
-// ---- Devices: what each OS runs to see its screen ----------------------------------
+// ---- Devices: what is asked of a capture, and what a window probe says --------------
 //
-// Plain functions of the OS, like the schedule above: they build what is run; the caller
-// runs it. So every OS's commands are tested on any machine.
+// The commands themselves are the drivers' (`cpt_adapter::driver::devices`): they build
+// what is run; the caller runs it. So every OS's commands are tested on any machine.
 
 /// What to capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1196,33 +1196,6 @@ pub struct FrontWindow {
     /// The window id (X11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-}
-
-/// The command that prints the front window: one line, `app<TAB>title<TAB>place`.
-pub fn front_window_probe(os: Os) -> Result<Vec<String>, String> {
-    match os {
-        Os::Darwin => Ok(vec![
-            "osascript".into(),
-            "-e".into(),
-            concat!(
-                "tell application \"System Events\"\n",
-                "set p to first application process whose frontmost is true\n",
-                "set w to front window of p\n",
-                "set {x, y} to position of w\n",
-                "set {ww, hh} to size of w\n",
-                "return (name of p) & tab & (name of w) & tab & x & \",\" & y & \",\" & ww & \",\" & hh\n",
-                "end tell"
-            )
-            .into(),
-        ]),
-        Os::Linux => Ok(vec![
-            "sh".into(),
-            "-c".into(),
-            r#"id=$(xdotool getactivewindow) && printf '%s\t%s\t%s\n' "$(xdotool getwindowclassname "$id")" "$(xdotool getwindowname "$id")" "$id""#.into(),
-        ]),
-        Os::Win32 => Err("capturing the front window is not yet done on Windows (the whole screen is)".into()),
-        Os::Unknown => Err("cpt does not know how to see this system's windows".into()),
-    }
 }
 
 /// Read what a window probe printed: `app<TAB>title<TAB>place`, the place being
@@ -1255,94 +1228,28 @@ pub fn parse_front_window(_os: Os, out: &str) -> Result<FrontWindow, String> {
     Ok(w)
 }
 
-/// The command that writes a PNG of `shot` to `out`.
-pub fn capture_argv(os: Os, shot: &Shot, out: &Path) -> Result<Vec<String>, String> {
-    let o = out.to_string_lossy().into_owned();
-    match (os, shot) {
-        // -x: no sound. The region of the front window: what is on top there is that window.
-        (Os::Darwin, Shot::Screen) => Ok(vec!["screencapture".into(), "-x".into(), "-t".into(), "png".into(), o]),
-        (Os::Darwin, Shot::Window(FrontWindow { bounds: Some((x, y, w, h)), .. })) => {
-            Ok(vec!["screencapture".into(), "-x".into(), "-t".into(), "png".into(), format!("-R{x},{y},{w},{h}"), o])
-        }
-        (Os::Linux, Shot::Screen) => Ok(vec!["import".into(), "-window".into(), "root".into(), o]),
-        (Os::Linux, Shot::Window(FrontWindow { id: Some(id), .. })) => Ok(vec!["import".into(), "-window".into(), id.clone(), o]),
-        (Os::Win32, Shot::Screen) => {
-            if o.contains('\'') {
-                return Err(format!("{o}: a path with ' cannot be given to PowerShell here"));
-            }
-            Ok(vec![
-                "powershell".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                format!(
-                    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Left,$b.Top,0,0,$i.Size); $i.Save('{o}',[System.Drawing.Imaging.ImageFormat]::Png)"
-                ),
-            ])
-        }
-        (Os::Unknown, _) => Err("cpt does not know how to capture this system's screen".into()),
-        _ => Err("this window cannot be captured here".into()),
-    }
-}
-
 /// The devices cpt captures from (into the personal compartment).
 pub const DEVICES: [&str; 4] = ["screen", "window", "microphone", "camera"];
 
 /// The devices the personal compartment lends to compartments' sessions.
 pub const LENT: [&str; 1] = ["speaker"];
 
-/// The command that records `seconds` of a microphone (WAV) or one photo of a camera (JPEG)
-/// to `out`, with ffmpeg. `input`: which one, as the system names it.
+/// The command that records `seconds` of a microphone or one photo of a camera to `out`:
+/// the built-in recorders' ([`cpt_adapter::driver::devices`]). `input`: which one, as the
+/// system names it.
 pub fn record_argv(os: Os, device: &str, input: Option<&str>, seconds: u32, out: &Path) -> Result<Vec<String>, String> {
     if let Some(i) = input {
         if i.is_empty() || i.starts_with('-') || i.chars().any(char::is_control) {
             return Err(format!("not a device name: {i:?}"));
         }
     }
-    let (format, source) = match (os, device) {
-        (Os::Darwin, "microphone") => ("avfoundation", format!(":{}", input.unwrap_or("0"))),
-        (Os::Darwin, "camera") => ("avfoundation", input.unwrap_or("0").to_owned()),
-        (Os::Linux, "microphone") => ("alsa", input.unwrap_or("default").to_owned()),
-        (Os::Linux, "camera") => ("v4l2", input.unwrap_or("/dev/video0").to_owned()),
-        (Os::Win32, "microphone") => ("dshow", format!("audio={}", input.ok_or("on Windows the source names its microphone: input = \"<name>\"")?)),
-        (Os::Win32, "camera") => ("dshow", format!("video={}", input.ok_or("on Windows the source names its camera: input = \"<name>\"")?)),
-        (Os::Unknown, _) => return Err("cpt does not know this system's devices".into()),
-        (_, d) => return Err(format!("cpt does not record '{d}'")),
-    };
-    let mut a: Vec<String> = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", format].iter().map(|s| s.to_string()).collect();
-    if device == "camera" && os == Os::Darwin {
-        a.extend(["-framerate".into(), "30".into()]);
-    }
-    a.extend(["-i".into(), source]);
-    if device == "microphone" {
-        a.extend(["-t".into(), seconds.clamp(1, 60).to_string()]);
-    } else {
-        a.extend(["-frames:v".into(), "1".into()]);
-    }
-    a.extend(["-y".into(), out.to_string_lossy().into_owned()]);
-    Ok(a)
+    cpt_adapter::driver::devices::record_argv(os.name(), device, input, seconds, &out.to_string_lossy())
 }
 
-/// The command that reads the text in `file` aloud.
+/// The command that reads the text in `file` aloud: the built-in speakers'
+/// ([`cpt_adapter::driver::devices`]).
 pub fn speak_argv(os: Os, file: &Path) -> Result<Vec<String>, String> {
-    let f = file.to_string_lossy().into_owned();
-    match os {
-        Os::Darwin => Ok(vec!["say".into(), "-f".into(), f]),
-        Os::Linux => Ok(vec!["espeak-ng".into(), "-f".into(), f]),
-        Os::Win32 => {
-            if f.contains('\'') {
-                return Err(format!("{f}: a path with ' cannot be given to PowerShell here"));
-            }
-            Ok(vec![
-                "powershell".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                format!("Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([IO.File]::ReadAllText('{f}'))"),
-            ])
-        }
-        Os::Unknown => Err("cpt does not know how this system speaks".into()),
-    }
+    cpt_adapter::driver::devices::speak_argv(os.name(), &file.to_string_lossy())
 }
 
 /// Open `path`, an absolute path without links, for reading, where it is: each folder on

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.config-get/1",
+  "title": "cpt config get: one of the operator's governed files as cpt reads it (for an operator's program; sessions are refused)",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "file",
+    "path",
+    "exists",
+    "sha256",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.config-get/1"
+    },
+    "file": {
+      "type": "string",
+      "description": "relative to cpt's config folder"
+    },
+    "path": {
+      "type": "string"
+    },
+    "exists": {
+      "type": "boolean"
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "of the current text; null when the file does not exist (then give \"\" as if_sha256 to cpt config put)"
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "null when the file does not exist"
+    }
+  },
+  "additionalProperties": true
+}

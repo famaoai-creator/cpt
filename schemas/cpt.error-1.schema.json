@@ -1,7 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.error/1",
-  "title": "A cpt error, the line after `cpt: <message>` on stderr (exit 2)",
+  "title": "A cpt error, the line after `cpt: <message>` on stderr (exit 1 for refused, gate, budget and people_only; 2 for the others)",
+  "x-owner": "core",
   "type": "object",
   "required": ["schema", "error", "kind"],
   "properties": {

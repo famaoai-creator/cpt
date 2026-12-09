@@ -55,7 +55,7 @@ fn a_stopped_launch_is_refused_every_call_and_its_agent_is_signalled() {
     let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
     t.start("run-s", child.id(), json!({}));
     assert_eq!(t.write("run-s", "b/a.md"), None);
-    assert!(life::stop(&t.root, "run-s", "  ", "program").unwrap_err().contains("reason"));
+    assert!(life::stop(&t.root, "run-s", "  ", "program").unwrap_err().message.contains("reason"));
     assert!(life::stop(&t.root, "run-x", "why", "program").is_err(), "no such launch");
     assert!(life::stop(&t.root, "run-s", "the mission was cancelled", "program").unwrap(), "signalled");
     let status = child.wait().unwrap();

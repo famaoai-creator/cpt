@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcript/1",
+  "title": "Voice meeting transcript (answer)",
+  "description": "Transcript of one stereo meeting recording, one entry per track (also used by kits/meeting-minutes eval fixtures).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_pcm_sha256",
+    "duration_ms",
+    "provider",
+    "model",
+    "language",
+    "tracks"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-transcript/1"
+    },
+    "source_pcm_sha256": {
+      "type": "string"
+    },
+    "duration_ms": {
+      "type": "integer"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "track",
+          "segments"
+        ],
+        "properties": {
+          "track": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "start_ms",
+                "end_ms",
+                "text"
+              ],
+              "properties": {
+                "start_ms": {
+                  "type": "integer"
+                },
+                "end_ms": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "activity": {}
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console/2",
+  "title": "The console GUI's script API version (window.CptConsole.version)",
+  "description": "Not a JSON document: the version tag of the GUI's extension API (window.CptConsole in projects/console/assets/app.js: registerView, registerCell, h, kb, renderA2UI, version) that registered view scripts may check. This schema only records the name; the object shape here is nominal.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.console/2"
+    }
+  },
+  "additionalProperties": true
+}

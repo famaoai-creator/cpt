@@ -12,7 +12,7 @@
 //! `{"permission": "deny"}` refuses a tool call. A hook that cannot run is a failure Cursor
 //! stops on (`failClosed`).
 
-use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Refusals, Rules};
+use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -76,7 +76,15 @@ impl Adapter for Cursor {
             shell_mediated: true,
             probe: strings(&["--version"]),
             own_env: strings(&["CURSOR_"]),
+            headless: Vec::new(),
+            credentials: Vec::new(),
+            sign_in: true,
             usage: Vec::new(),
+            instructions: strings(&[".cursorrules", "AGENTS.md"]),
+            model_limits: Vec::new(),
+            // cpt's servers are in the folder cpt writes; nothing else is loaded.
+            mcp: Some(McpLoading::default()),
+            endpoint_setting: None,
         }
     }
 

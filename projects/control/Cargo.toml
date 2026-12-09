@@ -5,7 +5,9 @@ edition = "2021"
 
 [dependencies]
 cpt-client = { path = "../../crates/cpt-client" }
-rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[dev-dependencies]
+cpt-client = { path = "../../crates/cpt-client", features = ["local-store"] }

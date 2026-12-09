@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.caller/1",
+  "title": "cpt caller: whether the caller runs inside an agent session, as cpt decides it for its own commands",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "session",
+    "by",
+    "person"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.caller/1"
+    },
+    "session": {
+      "type": "boolean",
+      "description": "true inside an agent session: programs built on cpt then refuse what is the operator's (cpt_client::Cpt::require_operator)"
+    },
+    "by": {
+      "enum": [
+        "variables",
+        "parents",
+        null
+      ],
+      "description": "what showed it: a launch's variables, or a running launch's agent among the caller's parents (in the managed tree of the caller's folder); null outside every session"
+    },
+    "person": {
+      "type": "boolean",
+      "description": "a person at a terminal (or by the person's console), outside every session: what cpt's people-only commands require"
+    }
+  },
+  "additionalProperties": true
+}

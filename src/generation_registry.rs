@@ -128,6 +128,7 @@ impl Entry {
             network: manifest.network,
             hosts: vec![],
             builtin: false,
+            roles: vec![],
             command: vec![],
             needs: vec![],
             tools: vec![],
@@ -216,12 +217,12 @@ impl Entry {
             "transport":if self.engine.driver.is_some() {"wasm"} else {"command"}})
     }
 
-    fn verify_artifact(&self, config: &Path) -> Result<(), String> {
+    fn verify_artifact(&self, config: &Path) -> Result<(), crate::CptError> {
         if let Some(driver) = &self.engine.driver {
             let directory = config.canonicalize().map_err(|e| e.to_string())?;
             let path = directory.join(driver);
             if path.canonicalize().map_err(|e| e.to_string())? != path {
-                return Err("the generation WASM module may not traverse links".into());
+                return Err(crate::CptError::refused("the generation WASM module may not traverse links"));
             }
             let pin = self
                 .engine
@@ -299,7 +300,7 @@ pub fn register(
     state: &Path,
     path: &Path,
     expected: &str,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CptError> {
     let entry = Entry::read(path)?;
     let registration = entry
         .engine
@@ -317,7 +318,7 @@ pub fn register(
     crate::platform::create_private_dir(&dir).map_err(|e| e.to_string())?;
     let lock_path = dir.join(".register.lock");
     if lock_path.is_symlink() {
-        return Err("generation registry lock may not be a link".into());
+        return Err(crate::CptError::refused("generation registry lock may not be a link"));
     }
     let lock = std::fs::OpenOptions::new()
         .create(true)

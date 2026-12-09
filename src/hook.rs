@@ -307,7 +307,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
                 memory_event(&root, "SessionStart", env, claude_session, session.as_ref(), Access::Read, &home, &carried)?;
             }
         }
-        // The same for the instructions it loads from the folders (CLAUDE.md, AGENTS.md, ...).
+        // The same for the instructions it loads from the folders (see instruction_names).
         if let Some(root) = tree(env, &cwd) {
             // A file that points (as a link, or by an `@` import) where the session may not
             // read would be loaded unchecked: the session does not start.
@@ -692,28 +692,48 @@ fn memory_event(
 
 /// Files agents load into a session by themselves, without a tool call: by name in any
 /// folder, or (with a `/`) relative to one; a folder stands for every file in it, at any
-/// depth. Every agent's are looked for whichever agent runs: one more name only tags more.
+/// depth. They are what the built-in adapters declare (`Describe::instructions`), all of
+/// them: every agent's are looked for whichever agent runs, since one more name only tags
+/// more.
 ///
 /// Skills, subagents and commands count too: an agent reads their descriptions at its
-/// start and their bodies when it uses them (Claude's `Skill` tool reads no file through
+/// start and their bodies when it uses them (some agents' skill tools read no file through
 /// the hook), so a skill a session wrote after reading another compartment's information
 /// would otherwise pass that information on untagged.
-pub const INSTRUCTION_FILES: &[&str] = &[
-    "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", "GROK.md",
-    ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules",
-    ".claude/skills", ".claude/agents", ".claude/commands", ".agents/skills",
-];
+pub fn instruction_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut out: Vec<String> = Vec::new();
+        for n in crate::adapter::all().iter().flat_map(|a| a.describe().instructions) {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    })
+}
 
-/// Hidden folders the walk of a compartment enters (agents keep instructions there).
-const INSTRUCTION_DIRS: &[&str] = &[".claude", ".github", ".agents"];
+/// Hidden folders the walk of a compartment enters (agents keep instructions there): the
+/// first folder of every instruction path that starts with a dot.
+fn instruction_dirs() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for n in instruction_names() {
+        if let Some((first, _)) = n.split_once('/') {
+            if first.starts_with('.') && !out.contains(&first) {
+                out.push(first);
+            }
+        }
+    }
+    out
+}
 
 /// The instruction files a session started in `cwd` may load: in the folders from `cwd` up
 /// to the tree's root, and anywhere in its compartment's folder (agents load a folder's
 /// file when they work there), not inside nested compartments. Hidden folders but
-/// [`INSTRUCTION_DIRS`] are skipped; the walk stops at 20000 entries.
+/// [`instruction_dirs`] are skipped; the walk stops at 20000 entries.
 pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
     fn add_from(dir: &Path, out: &mut Vec<PathBuf>) {
-        for name in INSTRUCTION_FILES {
+        for name in instruction_names() {
             let p = dir.join(name);
             if p.is_file() {
                 out.push(p);
@@ -722,7 +742,7 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    fn walk(dir: &Path, top: bool, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize) {
+    fn walk(dir: &Path, top: bool, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize, hidden: &[&str]) {
         if depth > 16 || *budget == 0 || (!top && dir.join(LABEL_FILE).exists()) {
             return;
         }
@@ -735,8 +755,8 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             }
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if e.file_type().is_ok_and(|t| t.is_dir()) && (!name.starts_with('.') || INSTRUCTION_DIRS.contains(&name.as_ref())) {
-                walk(&e.path(), false, out, budget, depth + 1);
+            if e.file_type().is_ok_and(|t| t.is_dir()) && (!name.starts_with('.') || hidden.contains(&name.as_ref())) {
+                walk(&e.path(), false, out, budget, depth + 1, hidden);
             }
         }
     }
@@ -751,7 +771,7 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
     }
     if let Ok(l) = locate(cwd, cwd) {
         if let Location::Compartment { label_dir, .. } = l.location {
-            walk(&label_dir, true, &mut out, &mut 20_000, 0);
+            walk(&label_dir, true, &mut out, &mut 20_000, 0, &instruction_dirs());
             // The compartment's skills, which cpt copies into the agent's folder at launch
             // (see crate::skills): the copies have no history, their sources do.
             let knowledge = label_dir.join(crate::knowledge::DIR);

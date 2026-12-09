@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.def-show/1",
+  "title": "cpt def show result",
+  "description": "One definition, with its text and its content parsed from TOML as written. Read by kits/meeting-minutes and projects/voice.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "type",
+    "name",
+    "sha256",
+    "bytes",
+    "path",
+    "content",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.def-show/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "description": "cpt.<type>/<version>"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer"
+    },
+    "path": {
+      "type": "string"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "the TOML as JSON; null when it does not parse"
+    },
+    "text": {
+      "type": "string"
+    }
+  }
+}

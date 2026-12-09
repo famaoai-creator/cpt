@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.intake-status/1",
+  "title": "cpt intake status result",
+  "description": "Per compartment: whether its intake is armed, and what is missing. print_json wraps a JSON array as {schema, items}. Read by projects/console and kits/meeting-minutes.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.intake-status/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "compartment",
+          "armed"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "array"
+          },
+          "label_error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -55,6 +55,13 @@ fn program(name: &str, args: &[&str], stdin: Option<&str>) -> (bool, Value, Stri
 }
 
 /// Run one of the kit's programs; its exit code, JSON answer and all it printed.
+/// A program's error: exit 2, nothing on stdout, one cpt.error/1 line on stderr, no traceback.
+fn error((code, v, all): (Option<i32>, Value, String)) -> String {
+    assert_eq!((code, &v), (Some(2), &Value::Null), "{all}");
+    assert!(all.contains("cpt.error/1") && !all.contains("Traceback"), "{all}");
+    all
+}
+
 fn program_code(name: &str, args: &[&str], stdin: Option<&str>) -> (Option<i32>, Value, String) {
     use std::io::Write;
     let mut c = Command::new("python3")
@@ -89,6 +96,10 @@ fn the_meeting_minutes_kit_checks_and_asks_for_exactly_one_minutes_work() {
     let minutes = &label.recipe["minutes"];
     assert_eq!(minutes.artifact, ["work/minutes/{sid}.md"]);
     assert_eq!((minutes.run.as_deref(), minutes.review.as_deref()), (Some("minutes-writer"), Some("minutes-check")));
+    // The person's review rounds land in a drop source no recipe reads: a review reworks the
+    // one minutes Work, it never opens a second.
+    assert!(label.intake.contains_key("reviews"), "{text}");
+    assert!(label.recipe.values().all(|r| !r.on.iter().any(|o| o == "reviews" || o == "materials")), "{text}");
 }
 
 #[test]
@@ -310,7 +321,7 @@ fn fixture(name: &str) -> String {
 }
 
 /// A kit example by name; a TOML definition is given as `cpt def show`'s JSON, as cpt
-/// itself hands it over (the kit's Python need not read TOML).
+/// itself hands it over (the kit's programs take definitions only that way).
 fn example(name: &str) -> String {
     let path = kit_dir().join("examples").join(name);
     if path.extension().is_none_or(|x| x != "toml") {
@@ -452,11 +463,6 @@ fn the_official_edition_redacts_a_term_split_by_emphasis_or_code() {
 fn the_kit_s_programs_report_bad_input_as_an_error_not_a_finding() {
     let t = T::new();
     let format = example("minutes-format.toml");
-    let error = |(code, v, all): (Option<i32>, Value, String)| {
-        assert_eq!((code, &v), (Some(2), &Value::Null), "{all}");
-        assert!(all.contains("cpt.error/1") && !all.contains("Traceback"), "{all}");
-        all
-    };
     // Minutes and definitions that are not UTF-8.
     let latin1 = t.base.join("latin1.md");
     fs::write(&latin1, b"# Minutes \xe9t\xe9\n").unwrap();
@@ -483,4 +489,69 @@ fn the_kit_s_programs_report_bad_input_as_an_error_not_a_finding() {
     let bad_edition = def("edition.json", json!({"schema": "cpt.edition/1", "name": "e", "redact_terms": "青葉"}));
     error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--edition", &bad_edition], None));
     error(program_code("meeting-hint.py", &["--out", out.to_str().unwrap(), "--glossary", &bad_glossary], None));
+}
+
+#[test]
+fn a_definition_comes_only_as_cpt_def_show_s_answer_never_its_toml_file() {
+    let t = T::new();
+    let toml = kit_dir().join("examples/minutes-format.toml");
+    let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", toml.to_str().unwrap()], None));
+    assert!(all.contains("cpt def show") && all.contains("cpt.def-show/1"), "{all}");
+    let out = t.base.join("out.html");
+    error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--design", kit_dir().join("examples/design.toml").to_str().unwrap()], None));
+    error(program_code("meeting-hint.py", &["--out", out.to_str().unwrap(), "--glossary", kit_dir().join("examples/glossary.toml").to_str().unwrap()], None));
+    // The bare content (no cpt.def-show/1 around it) is not taken either.
+    let bare = t.base.join("bare.json");
+    fs::write(&bare, json!({"schema": "cpt.minutes-format/1", "name": "x", "sections": []}).to_string()).unwrap();
+    error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", bare.to_str().unwrap()], None));
+    // cpt def show's answer of another type: refused, naming the type it wanted.
+    let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", &example("glossary.toml")], None));
+    assert!(all.contains("expected a cpt.minutes-format/1 definition"), "{all}");
+}
+
+#[test]
+fn minutes_lint_finds_a_review_comment_the_log_leaves_unanswered() {
+    let format = example("minutes-format.toml");
+    let round = fixture("review-round-001.json");
+    // Every comment and edit of the round answered, the edit in the minutes: nothing found.
+    let (code, rules, all) = lint("minutes-reviewed.md", &["--format", &format, "--review", &round, "--log", &fixture("review-log-answered.md")]);
+    assert_eq!((code, rules.len()), (Some(0), 0), "{all}");
+    // C2 has no line in the log.
+    let (code, rules, all) = lint("minutes-reviewed.md", &["--review", &round, "--log", &fixture("review-log-unanswered.md")]);
+    assert_eq!((code, rules), (Some(1), vec!["review-unanswered".to_owned()]), "{all}");
+    assert!(all.contains("C2"), "{all}");
+    // The edit answered but not in the minutes, and not marked 変えない.
+    let (code, rules, all) = lint("minutes-good.md", &["--review", &round, "--log", &fixture("review-log-answered.md")]);
+    assert_eq!((code, rules), (Some(1), vec!["review-edit-not-applied".to_owned()]), "{all}");
+    // No log yet: the round is missing from it.
+    let none = fixture("no-such-review-log.md");
+    let (code, rules, all) = lint("minutes-reviewed.md", &["--review", &round, "--log", &none]);
+    assert_eq!((code, rules), (Some(1), vec!["review-round-missing".to_owned()]), "{all}");
+    // A file that is not a review round is refused.
+    error(program_code("minutes-lint.py", &[&fixture("minutes-reviewed.md"), "--review", &fixture("cases.toml"), "--log", &none], None));
+}
+
+#[test]
+fn render_minutes_shows_the_review_history_as_text_and_still_fetches_nothing() {
+    let t = T::new();
+    let history = t.base.join("history.json");
+    fs::write(
+        &history,
+        json!({ "schema": "cpt.artifact-review-history/1", "rounds": [
+            { "round": 1, "at": "2026-01-15T03:00:00Z", "answered": true },
+            { "round": 2, "at": "2026-01-15T05:20:00Z", "answered": false, "file": "<script>x</script>" }
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+    let out = t.base.join("out.html");
+    let (ok, v, all) = program("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--history", history.to_str().unwrap()], None);
+    assert!(ok, "{all}");
+    assert_eq!(v["review"], "レビュー：第2回（2026-01-15 05:20 UTC）まで・対応済み 1/2 回", "{all}");
+    let page = fs::read_to_string(&out).unwrap();
+    assert!(page.contains("<p class=\"meta\">レビュー：第2回"), "{page}");
+    assert_fetches_nothing(&page);
+    // Not a review history: refused, nothing guessed.
+    let all = error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--history", &fixture("review-round-001.json")], None));
+    assert!(all.contains("cpt.artifact-review-history/1"), "{all}");
 }

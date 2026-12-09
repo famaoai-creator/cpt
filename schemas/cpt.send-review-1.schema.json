@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.send-review/1",
+  "x-owner": "core",
   "type": "object",
   "required": ["schema", "envelope", "review_sha256", "expires_at", "fate", "text_sha256", "transport", "refusal"],
   "properties": {

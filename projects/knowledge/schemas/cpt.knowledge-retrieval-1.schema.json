@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-retrieval/1",
+  "title": "cpt-knowledge resolve (answer)",
+  "description": "Answer of cpt-knowledge resolving one note revision by hash. Read by projects/voice.",
+  "x-owner": "projects/knowledge",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "ref",
+    "source",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.knowledge-retrieval/1"
+    },
+    "compartment": {
+      "type": "string",
+      "description": "viewer scope"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "compartment": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "derived_from": {}
+      }
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

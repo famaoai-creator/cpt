@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-text-translation/1",
+  "title": "Voice text translation reply",
+  "description": "Reply of a text translation worker (adapters/translate-mlx.py, adapters/macos/translate.swift).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-text-translation/1"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

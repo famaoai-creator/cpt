@@ -1,0 +1,199 @@
+//! Every `cpt.<name>/<N>` document that crosses the core's boundary has a JSON Schema, and
+//! every schema file says who owns it. The core's own (written or read by cpt) are in
+//! `schemas/` with `"x-owner": "core"`; those only programs outside the core use are in their
+//! owner's `projects/<p>/schemas/` or `kits/<k>/schemas/` with `"x-owner": "projects/<p>"`.
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Every file under `dir`, but build output and tool folders.
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if ["target", "node_modules", ".git", ".venv", "__pycache__", ".claude"].contains(&name.as_str()) {
+            continue;
+        }
+        if p.is_dir() {
+            files(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// The quoted `"cpt.<name>/<N>"` strings in `text`.
+fn names_in(text: &str, out: &mut BTreeSet<String>) {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while let Some(at) = text[i..].find("\"cpt.") {
+        let start = i + at + 1;
+        let mut j = start + 4;
+        while j < b.len() && (b[j].is_ascii_lowercase() || b[j].is_ascii_digit() || b[j] == b'-' || b[j] == b'.') {
+            j += 1;
+        }
+        let name_ok = j > start + 4 && b[start + 4].is_ascii_alphanumeric();
+        if name_ok && j < b.len() && b[j] == b'/' {
+            let mut k = j + 1;
+            while k < b.len() && b[k].is_ascii_digit() {
+                k += 1;
+            }
+            if k > j + 1 && k < b.len() && b[k] == b'"' {
+                out.insert(text[start..k].to_owned());
+            }
+        }
+        i = start;
+    }
+}
+
+fn used_in(rel: &str) -> BTreeSet<String> {
+    let mut all = Vec::new();
+    files(&root().join(rel), &mut all);
+    let mut out = BTreeSet::new();
+    for f in all {
+        if let Ok(text) = fs::read_to_string(&f) {
+            names_in(&text, &mut out);
+        }
+    }
+    out
+}
+
+/// `cpt.<name>-<N>[.request|.answer].schema.json` → (`cpt.<name>/<N>`, variant).
+fn id_of(file: &str) -> Option<(String, Option<&str>)> {
+    let stem = file.strip_suffix(".schema.json")?;
+    let (stem, variant) = match stem.rsplit_once('.') {
+        Some((s, v @ ("request" | "answer"))) => (s, Some(v)),
+        _ => (stem, None),
+    };
+    let (name, n) = stem.rsplit_once('-')?;
+    let ok = name.starts_with("cpt.") && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+    ok.then(|| (format!("{name}/{n}"), variant))
+}
+
+/// Each schema folder and the owner its files must name.
+fn schema_dirs() -> Vec<(PathBuf, String)> {
+    let mut dirs = vec![(root().join("schemas"), "core".to_owned())];
+    for top in ["projects", "kits"] {
+        let mut subs: Vec<_> = fs::read_dir(root().join(top)).unwrap().flatten().map(|e| e.path()).collect();
+        subs.sort();
+        for p in subs {
+            let d = p.join("schemas");
+            if d.is_dir() {
+                dirs.push((d, format!("{top}/{}", p.file_name().unwrap().to_string_lossy())));
+            }
+        }
+    }
+    dirs
+}
+
+/// The schema ids found, with their owner; every file checked on the way.
+fn schemas() -> BTreeMap<String, String> {
+    let mut have = BTreeMap::new();
+    let mut bad = Vec::new();
+    for (dir, owner) in schema_dirs() {
+        for e in fs::read_dir(&dir).unwrap().flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if !file.ends_with(".json") {
+                continue;
+            }
+            let shown = format!("{}/{file}", dir.display());
+            let Some((id, variant)) = id_of(&file) else {
+                bad.push(format!("{shown}: name it cpt.<name>-<N>[.request|.answer].schema.json"));
+                continue;
+            };
+            let doc: Value = match serde_json::from_str(&fs::read_to_string(e.path()).unwrap()) {
+                Ok(v) => v,
+                Err(err) => {
+                    bad.push(format!("{shown}: {err}"));
+                    continue;
+                }
+            };
+            let ids_ok = match variant {
+                None => doc["$id"] == id.as_str(),
+                Some(v) => doc["$id"] == id.as_str() || doc["$id"] == format!("{id}#{v}").as_str(),
+            };
+            if !ids_ok {
+                bad.push(format!("{shown}: $id {} is not {id}", doc["$id"]));
+            }
+            // The document's own `schema` key: at the top, or in each branch that has one.
+            let branches: Vec<&Value> = if doc["properties"].get("schema").is_some() {
+                vec![&doc]
+            } else {
+                ["oneOf", "anyOf"].iter().filter_map(|k| doc[*k].as_array()).flatten().collect()
+            };
+            let consts: Vec<&Value> =
+                branches.iter().filter_map(|b| b["properties"].get("schema")).map(|s| &s["const"]).collect();
+            if consts.iter().any(|c| *c != id.as_str()) {
+                bad.push(format!("{shown}: properties.schema.const is not {id}"));
+            }
+            if consts.is_empty() && variant != Some("answer") {
+                bad.push(format!("{shown}: no properties.schema.const (only an .answer variant may go without)"));
+            }
+            if doc["x-owner"] != owner.as_str() {
+                bad.push(format!("{shown}: x-owner {} is not {owner:?} (where the file is)", doc["x-owner"]));
+            }
+            if let Some(other) = have.insert(id.clone(), owner.clone()).filter(|o| o != &owner) {
+                bad.push(format!("{shown}: {id} is owned by {other} too"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "schema files:\n{}", bad.join("\n"));
+    have
+}
+
+#[test]
+fn schema_files_are_well_formed_and_owned() {
+    let have = schemas();
+    assert!(have.values().any(|o| o == "core"), "no core schemas found");
+}
+
+#[test]
+fn every_schema_used_outside_the_core_has_a_file() {
+    let have = schemas();
+    let mut outside = BTreeSet::new();
+    for rel in ["projects", "kits", "adapters", "crates/cpt-client"] {
+        outside.extend(used_in(rel));
+    }
+    let core = used_in("src");
+    let missing: Vec<String> = outside
+        .iter()
+        .filter(|s| !have.contains_key(*s))
+        .map(|s| {
+            let at = if core.contains(s) { "core: schemas/" } else { "its owner's schemas/" };
+            format!("{s} (write it in {at})")
+        })
+        .collect();
+    assert!(missing.is_empty(), "schemas used across the boundary without a file:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn the_core_owns_what_it_writes_or_reads() {
+    // A schema both the core and a program outside use is the core's contract, but for the
+    // definition types the core only names as examples (it never reads their content).
+    let have = schemas();
+    let core = used_in("src");
+    let mut outside = BTreeSet::new();
+    for rel in ["projects", "kits", "adapters", "crates/cpt-client"] {
+        outside.extend(used_in(rel));
+    }
+    let definitions = ["cpt.glossary/1", "cpt.minutes-format/1"];
+    let wrong: Vec<String> = core
+        .intersection(&outside)
+        .filter(|s| !definitions.contains(&s.as_str()))
+        .filter_map(|s| have.get(s).filter(|o| *o != "core").map(|o| format!("{s}: owned by {o}")))
+        .collect();
+    assert!(wrong.is_empty(), "boundary schemas outside schemas/:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn names_in_finds_quoted_schema_names() {
+    let mut out = BTreeSet::new();
+    names_in(r#"print_json("cpt.work-list/2", x); "cpt.gate/1#answer" "cpt.a/b/1" "cpt.x/1""#, &mut out);
+    assert_eq!(out.into_iter().collect::<Vec<_>>(), ["cpt.work-list/2", "cpt.x/1"]);
+}

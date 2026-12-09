@@ -11,7 +11,8 @@
 //! Whatever a session forgets, its run keeps every tag of what it read: forgetting is not
 //! proof that the information is gone from what it wrote.
 //!
-//! Windows come from `<config>/models.toml`, then a table of the models cpt knows:
+//! Windows come from `<config>/models.toml`, then the tables the adapters publish for their
+//! makers' models (`Describe::model_limits`):
 //! ```toml
 //! [model."gpt-6.2-sol"]
 //! context = 400000      # tokens the model takes in
@@ -29,30 +30,20 @@ use std::path::Path;
 
 pub const LIMITS_FILE: &str = "models.toml";
 
-/// Context windows of the Claude models (platform.claude.com, models overview, 2026-12).
-const CLAUDE: &[(&str, u64, u64)] = &[
-    ("claude-fable-5-2", 1_000_000, 128_000),
-    ("claude-fable-5-1", 1_000_000, 128_000),
-    ("claude-fable-5", 1_000_000, 128_000),
-    ("claude-mythos-5-2", 1_000_000, 128_000),
-    ("claude-mythos-5-1", 1_000_000, 128_000),
-    ("claude-mythos-5", 1_000_000, 128_000),
-    ("claude-opus-5-5", 1_000_000, 128_000),
-    ("claude-opus-5", 1_000_000, 128_000),
-    ("claude-sonnet-5-5", 1_000_000, 128_000),
-    ("claude-sonnet-5", 1_000_000, 128_000),
-    ("claude-haiku-5-5", 1_000_000, 128_000),
-    ("claude-opus-4-8", 1_000_000, 128_000),
-    ("claude-opus-4-7", 1_000_000, 128_000),
-    ("claude-opus-4-6", 1_000_000, 128_000),
-    ("claude-sonnet-4-6", 1_000_000, 128_000),
-    ("claude-opus-4-5", 200_000, 64_000),
-    ("claude-opus-4-1", 200_000, 32_000),
-    ("claude-opus-4", 200_000, 32_000),
-    ("claude-sonnet-4-5", 200_000, 64_000),
-    ("claude-sonnet-4", 200_000, 64_000),
-    ("claude-haiku-4-5", 200_000, 64_000),
-];
+/// The windows the built-in adapters publish for their makers' models
+/// (`Describe::model_limits`), the first adapter's entry for a model winning.
+fn builtin() -> &'static [cpt_adapter::ModelLimit] {
+    static TABLE: std::sync::OnceLock<Vec<cpt_adapter::ModelLimit>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out: Vec<cpt_adapter::ModelLimit> = Vec::new();
+        for m in crate::adapter::all().iter().flat_map(|a| a.describe().model_limits) {
+            if !out.iter().any(|o| o.model == m.model) {
+                out.push(m);
+            }
+        }
+        out
+    })
+}
 
 /// A fall in the context to under this share of the call before it is taken for a
 /// compaction (or a clearing of old tool results).
@@ -85,18 +76,18 @@ pub struct Limit {
     pub source: String,
 }
 
-/// The windows the person set, and cpt's table.
+/// The windows the person set (the adapters' tables are looked up after them).
 #[derive(Debug, Clone, Default)]
 pub struct Limits {
     set: BTreeMap<String, LimitEntry>,
 }
 
-/// The windows there are: the person's (`models.toml`) and cpt's table, for a person to see
+/// The windows there are: the person's (`models.toml`) and the adapters' tables, for a person to see
 /// and change (`cpt models`).
 pub fn windows(config: Option<&Path>) -> Result<serde_json::Value, String> {
     let l = Limits::load(config)?;
     let set: Vec<serde_json::Value> = l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output })).collect();
-    let builtin: Vec<serde_json::Value> = CLAUDE.iter().map(|(id, c, o)| serde_json::json!({ "model": id, "context": c, "output": o })).collect();
+    let builtin: Vec<serde_json::Value> = builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output })).collect();
     Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "set": set, "builtin": builtin }))
 }
 
@@ -104,20 +95,23 @@ impl Limits {
     pub fn load(config: Option<&Path>) -> Result<Limits, String> {
         let Some(path) = config.map(|c| c.join(LIMITS_FILE)) else { return Ok(Limits::default()) };
         match std::fs::read_to_string(&path) {
-            Ok(t) => {
-                let f: LimitsFile = toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display()))?;
-                if let Some((k, _)) = f.model.iter().find(|(_, v)| v.context == 0) {
-                    return Err(format!("{}: model {k:?}: context is a positive number", path.display()));
-                }
-                Ok(Limits { set: f.model })
-            }
+            Ok(t) => Limits::parse(&t).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Limits::default()),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 
+    /// A `models.toml` text, checked as cpt reads it.
+    pub fn parse(text: &str) -> Result<Limits, String> {
+        let f: LimitsFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some((k, _)) = f.model.iter().find(|(_, v)| v.context == 0) {
+            return Err(format!("model {k:?}: context is a positive number"));
+        }
+        Ok(Limits { set: f.model })
+    }
+
     /// The window of `model`: the person's entry (exact, then the longest `*` prefix), then
-    /// cpt's table.
+    /// the adapters' tables.
     pub fn of(&self, model: &str) -> Option<Limit> {
         let from = |e: &LimitEntry| Limit { context: e.context, output: e.output, source: LIMITS_FILE.into() };
         if let Some(e) = self.set.get(model) {
@@ -135,7 +129,7 @@ impl Limits {
         if let Some((_, e)) = star {
             return Some(from(e));
         }
-        CLAUDE.iter().find(|(id, _, _)| *id == n).map(|(_, c, o)| Limit { context: *c, output: Some(*o), source: "builtin".into() })
+        builtin().iter().find(|m| m.model == n).map(|m| Limit { context: m.context, output: m.output, source: "builtin".into() })
     }
 }
 
@@ -270,14 +264,14 @@ pub struct Snapshot {
 
 /// What the runs of `root` (the one named, or those not ended, of one compartment when
 /// given) hold in their context now.
-pub fn snapshots(root: &Path, config: &Path, state: &Path, run: Option<&str>, only: Option<&CompartmentId>) -> Result<Vec<Snapshot>, String> {
+pub fn snapshots(root: &Path, config: &Path, state: &Path, run: Option<&str>, only: Option<&CompartmentId>) -> Result<Vec<Snapshot>, crate::CptError> {
     let limits = Limits::load(Some(config))?;
     let now = crate::clock::now_unix();
     let mut out = Vec::new();
     let all = crate::usage::launches(root)?;
     if let Some(r) = run {
         if !all.iter().any(|l| l.run == r) {
-            return Err(format!("no run {r} in this tree"));
+            return Err(crate::CptError::not_found(format!("no run {r} in this tree")));
         }
     }
     for l in all {

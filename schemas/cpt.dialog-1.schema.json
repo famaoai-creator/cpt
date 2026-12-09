@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.dialog/1",
   "title": "cpt dialog request (cpt.dialog/1)",
+  "x-owner": "core",
   "description": "An extension's questions to the person, and surfaces that carry them. `cpt dialog` reads one request (stdin, or --in <file>) and prints one answer. ask/inform: when the request is given as --in <file> and standard input is the person's terminal, cpt asks there and answers at once; otherwise the question waits in the person's queue (status queued) and is asked for again with op status. A surface (an extension with [cpt] surface = true) lists questions with pending and brings back answers with answer: only extensions' questions of its scopes, never cpt's decisions, never person_only or carries questions.",
   "type": "object",
   "required": ["schema", "op", "ext"],

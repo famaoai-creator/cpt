@@ -82,7 +82,7 @@ fn a_claude_sign_in_with_its_own_mcp_servers_is_refused_and_a_clean_one_is_not()
     assert!(cpt::hosted::guard(claude, &h, home.path()).unwrap_err().contains("claude mcp remove"));
     fs::write(home.path().join(".claude.json"), "{}").unwrap();
     fs::write(home.path().join("settings.json"), r#"{"enabledPlugins": {"p@m": true}}"#).unwrap();
-    assert!(cpt::run::own_mcp_servers(home.path()).unwrap_err().contains("plugins"), "the launch asks the same adapter");
+    assert!(cpt::run::own_mcp_servers(claude, home.path()).unwrap_err().contains("plugins"), "the launch asks the same adapter");
     // The listing step is `claude mcp list`, no model.
     let Step::Run { argv } = claude.hosted_step(&Op::List, &[], "/r").unwrap() else { panic!() };
     assert_eq!(argv, ["mcp", "list"]);

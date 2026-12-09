@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-reason-stream/1",
+  "title": "Voice persistent reasoning worker protocol (request)",
+  "description": "Persistent variant of cpt.voice-reason/1: argv[1] names it, the worker prints {\"type\":\"ready\"}, then reads one request per line (no schema key) and answers one cpt.voice-reply/1 per line.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-reason-stream/1"
+    },
+    "text": {
+      "type": "string",
+      "description": "the request read on stdin: {\"text\": ...} (no schema key)"
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

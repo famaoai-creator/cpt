@@ -6,9 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::error::Error;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -45,7 +43,13 @@ enum Request<'a> {
     },
 }
 
-fn query(snapshot: impl BufRead, request: Request<'_>) -> Result<Value> {
+/// A snapshot line is at most this long (one note's text and its provenance).
+const MAX_SNAPSHOT_LINE: usize = 16 * 1024 * 1024;
+
+fn query(
+    snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::Error>>,
+    request: Request<'_>,
+) -> Result<Value> {
     const LIMIT: usize = 20;
     let mut scope = None;
     let mut hits = Vec::new();
@@ -55,8 +59,8 @@ fn query(snapshot: impl BufRead, request: Request<'_>) -> Result<Value> {
         Request::Resolve { .. } => String::new(),
     };
 
-    for line in snapshot.lines() {
-        let entry: Envelope = serde_json::from_str(&line?)?;
+    for line in snapshot {
+        let entry: Envelope = serde_json::from_value(line?)?;
         if entry.schema != "cpt.knowledge-snapshot/1" {
             return Err("unknown CPT knowledge snapshot version".into());
         }
@@ -157,13 +161,14 @@ fn main() -> Result<()> {
         return process_cli::run(cpt, folder, action, rest);
     }
     if let ("used", [work, criterion, owner, note, hash]) = (action.as_str(), rest) {
-        let status = Command::new(cpt)
-            .current_dir(folder)
-            .args(["knowledge", "used", work, criterion, owner, note, hash])
-            .status()?;
-        if !status.success() {
+        let receipt = cpt_client::Cpt::new(cpt).in_dir(folder).call(
+            &["knowledge", "used", work, criterion, owner, note, hash],
+            "cpt.knowledge-use/1",
+        )?;
+        if !receipt.held {
             return Err("CPT did not record the knowledge-use attestation".into());
         }
+        println!("{}", receipt.value);
         return Ok(());
     }
     let request = match (action.as_str(), rest) {
@@ -183,27 +188,17 @@ fn main() -> Result<()> {
         _ => return Err("invalid knowledge command or arguments".into()),
     };
     let start = Instant::now();
-    let mut command = Command::new(cpt);
-    command.current_dir(folder).args(["knowledge", "snapshot"]);
+    let mut args = vec!["knowledge", "snapshot"];
     if let Request::Resolve { owner, note, .. } = request {
-        command.args(["--note", owner, note]);
+        args.extend(["--note", owner, note]);
     }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let result = query(
-        BufReader::new(child.stdout.take().ok_or("missing snapshot output")?),
-        request,
-    );
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    let mut output = result?;
-    if !status.success() {
-        return Err("CPT snapshot failed".into());
-    }
+    // Each line is checked as it comes; leaving early (an error) stops CPT.
+    let snapshot = cpt_client::Cpt::new(cpt).in_dir(folder).lines(
+        &args,
+        "cpt.knowledge-snapshot/1",
+        MAX_SNAPSHOT_LINE,
+    )?;
+    let mut output = query(snapshot, request)?;
     output["elapsed_ms"] = json!(start.elapsed().as_millis());
     println!("{output}");
     Ok(())

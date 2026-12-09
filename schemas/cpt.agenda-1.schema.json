@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.agenda/1",
+  "title": "cpt agenda list result",
+  "description": "Agenda items in a time window, and calendar proposals waiting on the person. Read by projects/console, projects/playground and kits/meeting-minutes.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "now",
+    "from",
+    "to",
+    "items",
+    "proposals"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.agenda/1"
+    },
+    "now": {
+      "type": "string",
+      "description": "RFC 3339"
+    },
+    "from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

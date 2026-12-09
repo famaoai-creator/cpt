@@ -6,7 +6,9 @@ Usage:
   materials-prep.py --cpt <cpt> --compartment <c> --event <event id>
                     [--source materials] [--ext materials-prep]
 
-Run outside sessions (a person, a scheduler), in the tree. It asks cpt for everything:
+<cpt> is the cpt binary by its absolute path. Run outside sessions (a person, a scheduler),
+in the tree. It asks cpt for everything, through cpt_client (each answer's schema checked,
+cpt's errors kept with their kind):
   - the compartment's ledgers: cpt def list / cpt def show (cpt.source-ledger/1). No ledger:
     it says so and does nothing;
   - the meeting: cpt agenda (the entry whose refs name meeting:<event> or intake:<src>/<event>);
@@ -34,51 +36,43 @@ the source's id, sha256, bytes). cpt intake poll takes them in (and logs their h
 source has no recipe, so no Work opens for them: they are material for the minutes Work.
 
 Prints cpt.materials/1 JSON. Exit 0 when done (things may still wait for the person), 2 when
-a source failed or on bad input (cpt.error/1 on stderr). Standard library only."""
+a source failed or on bad input (cpt.error/1 on stderr, with cpt's kind when cpt refused).
+Standard library only."""
 import base64
 import datetime
 import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 
-# What the kit's programs share (kitlib.py, next to this one).
+# cpt's conventions and the one way to call it (cpt_client.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, run  # noqa: E402
+from cpt_client import Cpt, CptError, fail, run  # noqa: E402
 
 
 MAX_FILE = 16 << 20
+# A fetch answers the file in base64 (and its record): room for MAX_FILE.
+MAX_ANSWER = MAX_FILE * 2
 MAX_TAKE = 10
 NAME_MAX = 100
 
 
-class Cpt:
-    def __init__(self, exe):
-        self.exe = exe
-
-    def run(self, args, stdin=None):
-        p = subprocess.run([self.exe] + args, input=stdin, capture_output=True, text=True)
-        try:
-            v = json.loads(p.stdout) if p.stdout.strip() else None
-        except json.JSONDecodeError:
-            v = None
-        err = next((l for l in (p.stderr or "").splitlines() if l.strip() and not l.startswith("{")), "")
-        return p.returncode, v, err.removeprefix("cpt: ").strip()
-
-    def must(self, args, stdin=None):
-        code, v, err = self.run(args, stdin)
-        if v is None:
-            fail(f"cpt {' '.join(args[:2])}: {err or 'no answer'}")
-        return v
+def must(cpt, args, schema):
+    """cpt's answer `schema` to `args`; its error is this program's (with cpt's kind)."""
+    try:
+        return cpt.call(args, schema).value
+    except CptError as e:
+        fail(f"cpt {' '.join(args[:2])}: {e.message}", e.kind)
 
 
-def body(v):
-    """The answer of cpt's JSON without its schema wrapper."""
-    if isinstance(v, dict) and "schema" in v and len(v) == 2:
-        return next(x for k, x in v.items() if k != "schema")
-    return v
+def read_tool(cpt, c, tool, args, ext):
+    """`cpt act read` of a connector's tool: its cpt.act-read/1 answer (outcome ok or not),
+    or the error cpt gave (a string)."""
+    try:
+        return cpt.call(["act", "read", c, "--tool", tool, "--args", json.dumps(args, ensure_ascii=False), "--ext", ext], "cpt.act-read/1", MAX_ANSWER).value
+    except CptError as e:
+        return e.message
 
 
 def sid(text):
@@ -184,20 +178,21 @@ def main():
             fail(f"--{k} is required")
     c, event = args["compartment"], args["event"]
     source_name, ext = args.get("source", "materials"), args.get("ext", "materials-prep")
-    cpt = Cpt(args["cpt"])
+    try:
+        cpt = Cpt(args["cpt"])
+    except CptError as e:
+        fail(f"--cpt: {e.message}", e.kind)
     out = {"schema": "cpt.materials/1", "compartment": c, "event": event, "status": "done",
            "ledgers": [], "items": [], "waiting": [], "declined": [], "ask_person": [], "stale": [], "errors": []}
 
     # 1. The ledgers: none, nothing.
-    listed = body(cpt.must(["def", "list", c, "--type", "cpt.source-ledger/1"]))
-    listed = listed.get("items", []) if isinstance(listed, dict) else (listed or [])
+    listed = must(cpt, ["def", "list", c, "--type", "cpt.source-ledger/1"], "cpt.def-list/1").get("items") or []
     ledgers = []
     for d in listed:
         if d.get("error"):
             out["errors"].append({"ledger": d.get("name"), "error": d["error"]})
             continue
-        shown = body(cpt.must(["def", "show", c, "cpt.source-ledger/1", d["name"]]))
-        content = shown.get("content") if isinstance(shown, dict) else None
+        content = must(cpt, ["def", "show", c, "cpt.source-ledger/1", d["name"]], "cpt.def-show/1").get("content")
         if not isinstance(content, dict) or content.get("schema") != "cpt.source-ledger/1":
             out["errors"].append({"ledger": d["name"], "error": "not a cpt.source-ledger/1 definition"})
             continue
@@ -210,18 +205,16 @@ def main():
         return 0
 
     # 2. Where materials land: this compartment's drop source, nowhere else.
-    status = body(cpt.must(["intake", "status"]))
-    rows = status.get("items", status) if isinstance(status, dict) else status
-    drop = next((r.get("drop_into") for r in rows or [] if r.get("compartment") == c and r.get("source") == source_name and r.get("kind") == "drop"), None)
+    rows = must(cpt, ["intake", "status"], "cpt.intake-status/1").get("items") or []
+    drop = next((r.get("drop_into") for r in rows if r.get("compartment") == c and r.get("source") == source_name and r.get("kind") == "drop"), None)
     if not drop:
         fail(f"{c} has no drop source '{source_name}': its label needs [intake.{source_name}] kind = \"drop\" (no recipe: materials open no Work)")
     os.makedirs(drop, exist_ok=True)
 
     # 3. The meeting.
-    agenda = body(cpt.must(["agenda", "--compartment", c, "--all"]))
-    entries = agenda.get("items", agenda) if isinstance(agenda, dict) else agenda
+    entries = must(cpt, ["agenda", "--compartment", c, "--all"], "cpt.agenda/1").get("items") or []
     want = {f"meeting:{event}"}
-    meeting = next((e for e in entries or [] if any(r in want or (r.startswith("intake:") and r.rsplit("/", 1)[-1] == event) for r in e.get("refs", []))), None)
+    meeting = next((e for e in entries if any(r in want or (r.startswith("intake:") and r.rsplit("/", 1)[-1] == event) for r in e.get("refs", []))), None)
     if meeting is None:
         fail(f"no meeting {event} on {c}'s agenda (an entry with ref meeting:{event} or intake:<source>/{event})")
     start = parse_time(meeting.get("start"))
@@ -303,10 +296,10 @@ def main():
                           f"(source ledger {lname}, {kind})")
                 req = {"schema": "cpt.dialog/1", "op": "ask", "ext": ext, "scope": c, "kind": "confirm", "prompt": prompt[:1900],
                        "reference": f"materials:{esid}:{kind}"[:128]}
-                code, v, err = cpt.run(["dialog"], json.dumps(req, ensure_ascii=False))
-                q = body(v) if v else None
-                if not isinstance(q, dict) or "status" not in q:
-                    out["errors"].append({**label, "error": f"the person's confirmation could not be asked: {err or v}"})
+                try:
+                    q = cpt.send(["dialog"], req, "cpt.dialog/1").value
+                except CptError as e:
+                    out["errors"].append({**label, "error": f"the person's confirmation could not be asked: {e.message}"})
                     continue
                 if q.get("status") != "answered" or q.get("value") not in ("yes", "no"):
                     out["waiting"].append({**label, "question": q.get("id"), "next": "the person answers in cpt queue; run materials-prep again"})
@@ -314,10 +307,9 @@ def main():
                 if q.get("value") != "yes":
                     out["declined"].append({**label, "question": q.get("id")})
                     continue
-            code, v, err = cpt.run(["act", "read", c, "--tool", f"{conn}:{tool}", "--args", json.dumps(call_args, ensure_ascii=False), "--ext", ext])
-            r = body(v) if v else None
+            r = read_tool(cpt, c, f"{conn}:{tool}", call_args, ext)
             if not isinstance(r, dict) or r.get("outcome") != "ok":
-                out["errors"].append({**label, "error": (r or {}).get("error") or err or "the search failed"})
+                out["errors"].append({**label, "error": (r if isinstance(r, str) else r.get("error")) or "the search failed"})
                 continue
             found = pointer(r.get("values"), s.get("items", "/items"))
             if not isinstance(found, list):
@@ -331,11 +323,10 @@ def main():
                 if is_stale(parse_time(pointer(item, "/modified_at"))):
                     out["stale"].append({**label, "source_id": iid, "modified_at": pointer(item, "/modified_at")})
                     continue
-                code, v, err = cpt.run(["act", "read", c, "--tool", f"{conn}:{fetch}", "--args", json.dumps({"id": iid}), "--ext", ext])
-                g = body(v) if v else None
+                g = read_tool(cpt, c, f"{conn}:{fetch}", {"id": iid}, ext)
                 vals = g.get("values") if isinstance(g, dict) and g.get("outcome") == "ok" else None
                 if not isinstance(vals, dict) or not isinstance(vals.get("content_base64"), str):
-                    out["errors"].append({**label, "source_id": iid, "error": (g or {}).get("error") or err or "the fetch answered no content_base64"})
+                    out["errors"].append({**label, "source_id": iid, "error": (g if isinstance(g, str) else g.get("error")) or "the fetch answered no content_base64"})
                     continue
                 try:
                     data = base64.b64decode(vals["content_base64"], validate=True)

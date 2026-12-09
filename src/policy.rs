@@ -26,14 +26,14 @@ pub struct Merged {
 ///
 /// This looks at the inputs' own labels only. [`merge_traced`] also applies the labels of
 /// the compartments an input was derived from.
-pub fn merge(inputs: &[Resolved]) -> Result<Merged, String> {
+pub fn merge(inputs: &[Resolved]) -> Result<Merged, crate::CptError> {
     let mut labels = Vec::new();
     let mut unmanaged = 0;
     for input in inputs {
         match &input.location {
             Location::Unmanaged => unmanaged += 1,
             Location::Unlabeled { .. } => {
-                return Err(format!("{} is in a managed tree but in no compartment", input.path.display()))
+                return Err(crate::CptError::not_found(format!("{} is in a managed tree but in no compartment", input.path.display())))
             }
             Location::Compartment { label, .. } => labels.push(label.clone()),
         }

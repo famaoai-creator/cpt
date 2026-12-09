@@ -348,37 +348,6 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Make a directory below `<config>/ext`, refusing links and non-directories. cpt's
-/// governed-file fingerprint is path based; a linked folder could put the panel outside
-/// the tree the person reviewed.
-fn governed_dir(config: &Path, parts: &[&str]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(config).map_err(|e| format!("{}: {e}", config.display()))?;
-    let mut at = config.to_path_buf();
-    for part in parts {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!(
-                    "{}: a link is not a governed folder; move it away so cpt ext can fingerprint a real folder",
-                    at.display()
-                ));
-            }
-            Ok(meta) if !meta.is_dir() => {
-                return Err(format!(
-                    "{}: not a folder; move it away before installing the panel",
-                    at.display()
-                ));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&at).map_err(|e| format!("{}: {e}", at.display()))?;
-            }
-            Err(e) => return Err(format!("{}: {e}", at.display())),
-        }
-    }
-    Ok(at)
-}
-
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -389,29 +358,72 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The operator's files, as an install reads and writes them: through cpt (`cpt config get`
+/// and `cpt config put`), which says where they are, checks each text as it reads that file,
+/// refuses links and anything outside its governed files, and writes each whole.
+pub trait OperatorFiles {
+    /// The text of `file` (relative to cpt's config folder) and its sha256, or `None` when
+    /// there is none.
+    fn get(&self, file: &str) -> Result<Option<(String, String)>, String>;
+    /// Write `file` whole; where it is. `if_sha256`: the sha256 it must have now (`""`: no
+    /// file yet), so a change made since it was read is not overwritten.
+    fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<PathBuf, String>;
+}
+
+impl OperatorFiles for cpt_client::Cpt {
+    fn get(&self, file: &str) -> Result<Option<(String, String)>, String> {
+        let v = self.config_get(file).map_err(|e| e.message)?;
+        match (v["text"].as_str(), v["sha256"].as_str()) {
+            (Some(t), Some(h)) => Ok(Some((t.to_owned(), h.to_owned()))),
+            (Some(_), None) => Err(format!("cpt config get {file} gave no sha256")),
+            _ => Ok(None),
+        }
+    }
+    fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<PathBuf, String> {
+        let v = self.config_put(file, text, if_sha256).map_err(|e| e.message)?;
+        v["path"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .ok_or(format!("cpt config put did not say where it wrote {file}"))
+    }
+}
+
+/// The registration, relative to cpt's config folder.
+const REGISTRATION: &str = "ext/console.toml";
+
+/// `ext/console.toml` as cpt has it, within cpt's bound for a registration: its text and
+/// sha256 (both `""` when there is none), the sha256 to write it back with.
+pub fn registration_of(files: &dyn OperatorFiles) -> Result<(String, String), String> {
+    let (text, sha256) = files.get(REGISTRATION)?.unwrap_or_default();
+    if text.len() as u64 > MAX_REGISTRATION_BYTES {
+        return Err(format!(
+            "{REGISTRATION}: larger than 256 KiB; split the extension registration before installing panels"
+        ));
+    }
+    Ok((text, sha256))
+}
+
 /// Install one contribution for a console settings file, registering it in cpt's configuration folder.
 ///
-/// This writes operator files but never accepts them. The panel asset is inside
+/// This writes operator files (through cpt) but never accepts them. The panel asset is inside
 /// `<config>/ext/`, so cpt's governed-file fingerprint sees later changes as a change the
 /// person must accept; the sha256 in the registration is a second, exact pin.
-pub fn install(contribution: &Path, settings: &Path, config: &Path) -> Result<Installed, String> {
-    install_with_layout(contribution, settings, config, true)
+pub fn install(contribution: &Path, settings: &Path, files: &dyn OperatorFiles) -> Result<Installed, String> {
+    install_with_layout(contribution, settings, files, true)
 }
 
 /// Install one contribution file, choosing whether `[layout.projects]` is also updated.
 pub fn install_with_layout(
     contribution: &Path,
     settings: &Path,
-    config: &Path,
+    files: &dyn OperatorFiles,
     update_layout: bool,
 ) -> Result<Installed, String> {
-    let config_dir = absolute(config)?;
-    let registration = config_dir.join("ext").join("console.toml");
-    let old_registration = read_registration(&registration)?;
-    let views = registered_views(&old_registration)
-        .map_err(|e| format!("{}: {e}", registration.display()))?;
+    let (old_registration, _) = registration_of(files)?;
+    let views = registered_views(&old_registration).map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let c = read_contribution(contribution, &views)?;
-    install_contribution_with_layout(&c, settings, config, update_layout)
+    install_contribution_with_layout(&c, settings, files, update_layout)
 }
 
 /// Install a contribution that has already been checked. A batch install can check every
@@ -419,13 +431,11 @@ pub fn install_with_layout(
 pub fn install_contribution_with_layout(
     c: &Contribution,
     settings: &Path,
-    config: &Path,
+    files: &dyn OperatorFiles,
     update_layout: bool,
 ) -> Result<Installed, String> {
     let settings = absolute(settings)?;
-    let config_dir = absolute(config)?;
-    let registration = config_dir.join("ext").join("console.toml");
-    let old_registration = read_registration(&registration)?;
+    let (old_registration, registration_sha256) = registration_of(files)?;
 
     let panel = format!("project-{}", c.project);
     let relative = format!("console/panels/{}.json", c.project);
@@ -438,7 +448,7 @@ pub fn install_contribution_with_layout(
         &relative,
         &sha256,
     )
-    .map_err(|e| format!("{}: {e}", registration.display()))?;
+    .map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let mut settings_new = None;
     let mut layout_added = false;
     if update_layout {
@@ -454,10 +464,11 @@ pub fn install_contribution_with_layout(
         layout_added = added;
     }
 
-    let asset_dir = governed_dir(&config_dir, &["ext", "console", "panels"])?;
-    let asset = asset_dir.join(format!("{}.json", c.project));
-    write(&asset, &bytes)?;
-    write(&registration, registration_new.as_bytes())?;
+    let asset_text = String::from_utf8(bytes).map_err(|_| "the panel is not UTF-8".to_owned())?;
+    let asset = files.put(&format!("ext/{relative}"), &asset_text, None)?;
+    // Written back only if it is still as read: a change made meanwhile stays.
+    let registration = files.put(REGISTRATION, &registration_new, Some(&registration_sha256))?;
+    // The console's own settings file is the console's, not one of cpt's.
     if let Some(text) = settings_new {
         write(&settings, text.as_bytes())?;
     }
@@ -477,6 +488,51 @@ pub fn install_contribution_with_layout(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A config folder written directly, as cpt config put writes it, `if_sha256` too
+    /// (cpt's own tests check what it refuses: links, files it does not govern, texts it
+    /// would not read, a file changed since it was read).
+    struct Folder(PathBuf);
+
+    fn sha(text: &str) -> String {
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    }
+
+    impl OperatorFiles for Folder {
+        fn get(&self, file: &str) -> Result<Option<(String, String)>, String> {
+            Ok(std::fs::read_to_string(self.0.join(file)).ok().map(|t| {
+                let h = sha(&t);
+                (t, h)
+            }))
+        }
+        fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<PathBuf, String> {
+            let p = self.0.join(file);
+            if let Some(want) = if_sha256 {
+                let now = std::fs::read_to_string(&p).map(|t| sha(&t)).unwrap_or_default();
+                if now != want {
+                    return Err(format!("{file} changed since it was read"));
+                }
+            }
+            write(&p, text.as_bytes())?;
+            Ok(p)
+        }
+    }
+
+    /// A folder in which someone else changes the registration while an install writes the
+    /// panel.
+    struct Meanwhile(Folder);
+
+    impl OperatorFiles for Meanwhile {
+        fn get(&self, file: &str) -> Result<Option<(String, String)>, String> {
+            self.0.get(file)
+        }
+        fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<PathBuf, String> {
+            if file != REGISTRATION {
+                write(&self.0 .0.join(REGISTRATION), b"# the operator's own change\n")?;
+            }
+            self.0.put(file, text, if_sha256)
+        }
+    }
 
     fn contribution(dir: &Path) -> PathBuf {
         let path = dir.join("console.panel.json");
@@ -542,7 +598,7 @@ mod tests {
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(&settings, "# mine\nstart = \"overview\"\n").unwrap();
 
-        let one = install(&source, &settings, &config).unwrap();
+        let one = install(&source, &settings, &Folder(config.clone())).unwrap();
         assert!(one.asset.ends_with("ext/console/panels/documents.json"));
         assert!(one.layout_added);
         let registration = std::fs::read_to_string(&one.registration).unwrap();
@@ -551,7 +607,7 @@ mod tests {
         assert!(settings_text.starts_with("# mine"));
         assert!(settings_text.contains("use = \"ext:project-documents\""));
 
-        let two = install(&source, &settings, &config).unwrap();
+        let two = install(&source, &settings, &Folder(config.clone())).unwrap();
         assert!(!two.layout_added);
         let registration = std::fs::read_to_string(&one.registration).unwrap();
         assert_eq!(registration.matches("project-documents").count(), 1);
@@ -561,6 +617,25 @@ mod tests {
             v["layout"]["projects"]["panel"].as_array().unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn a_registration_changed_while_installing_is_not_overwritten() {
+        let d = tempfile::tempdir().unwrap();
+        let source = contribution(d.path());
+        let config = d.path().join("config");
+        let settings = d.path().join("console.toml");
+        let e = install_with_layout(&source, &settings, &Meanwhile(Folder(config.clone())), false)
+            .unwrap_err();
+        assert!(e.contains("changed since it was read"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(config.join(REGISTRATION)).unwrap(),
+            "# the operator's own change\n"
+        );
+        // Read again, it installs over the change it now has.
+        install_with_layout(&source, &settings, &Folder(config.clone()), false).unwrap();
+        let text = std::fs::read_to_string(config.join(REGISTRATION)).unwrap();
+        assert!(text.contains("# the operator's own change") && text.contains("project-documents"), "{text}");
     }
 
     #[test]
@@ -594,7 +669,7 @@ mod tests {
         let source = contribution(d.path());
         let settings = d.path().join("config").join("console.toml");
         let installed =
-            install_with_layout(&source, &settings, d.path().join("config").as_path(), false)
+            install_with_layout(&source, &settings, &Folder(d.path().join("config")), false)
                 .unwrap();
         assert!(!installed.layout_added);
         assert!(installed.registration.is_file());
@@ -617,7 +692,7 @@ mod tests {
             installation_status(&c, "", &config).unwrap().state,
             InstallState::NotRegistered
         );
-        install_with_layout(&source, &settings, &config, false).unwrap();
+        install_with_layout(&source, &settings, &Folder(config.clone()), false).unwrap();
         let text = std::fs::read_to_string(&registration).unwrap();
         assert_eq!(
             installation_status(&c, &text, &config).unwrap().state,
@@ -650,32 +725,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn installation_refuses_a_governed_folder_that_is_not_a_real_folder() {
-        let d = tempfile::tempdir().unwrap();
-        let source = contribution(d.path());
-        let config = d.path().join("config");
-        let settings = d.path().join("settings.toml");
-        std::fs::create_dir_all(config.join("ext")).unwrap();
-        std::fs::write(config.join("ext").join("console"), "not a folder").unwrap();
-        let e = install_with_layout(&source, &settings, &config, false).unwrap_err();
-        assert!(e.contains("not a folder"), "{e}");
-        assert!(!config.join("ext").join("console.toml").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn installation_refuses_a_linked_governed_folder() {
-        let d = tempfile::tempdir().unwrap();
-        let source = contribution(d.path());
-        let config = d.path().join("config");
-        let settings = d.path().join("settings.toml");
-        let outside = d.path().join("outside");
-        std::fs::create_dir_all(config.join("ext")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, config.join("ext").join("console")).unwrap();
-        let e = install_with_layout(&source, &settings, &config, false).unwrap_err();
-        assert!(e.contains("link is not a governed folder"), "{e}");
-        assert!(!outside.join("panels").exists());
-    }
 }

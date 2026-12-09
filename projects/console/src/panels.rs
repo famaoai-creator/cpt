@@ -336,7 +336,7 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
             .map(|(_, w)| w.to_owned());
         if a.person {
             if let Some(w) = &work {
-                actions.push(review_action(a, w, &c));
+                actions.push(review_action(a, w, &c, None));
             }
             if kind != "inform" {
                 let word = if options.is_empty() {
@@ -447,8 +447,9 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
     ))
 }
 
-/// The review form of work `w`: its questions, the verdict, a note.
-fn review_action(a: &Ask, w: &str, c: &str) -> Action {
+/// The review form of work `w`: its questions, the verdict, a note (filled with `note`, such
+/// as the rework note of the artifact's latest review round).
+pub(crate) fn review_action(a: &Ask, w: &str, c: &str, note: Option<String>) -> Action {
     let mut fields = vec![
         Field::new("verdict", a.t("判定", "Verdict"), "choice")
             .flag("--verdict")
@@ -464,6 +465,9 @@ fn review_action(a: &Ask, w: &str, c: &str) -> Action {
         )
         .flag("--note"),
     ];
+    if let Some(n) = note {
+        fields[1] = fields[1].clone().value(n);
+    }
     fields.push(
         Field::new("answer", a.t("受理条件の質問への答え（番号=yes|no を1行ずつ）", "Answers to the criteria's questions (i=yes|no, one a line)"), "textarea")
             .flag("--answer")
@@ -580,8 +584,13 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             let st = s(&w["status"]);
             let mut actions = Vec::new();
             if st == "delivered" {
+                actions.push(Action::Review {
+                    label: a.t("レビューする", "Review the artifact").into(),
+                    compartment: c.clone(),
+                    work: id.clone(),
+                });
                 actions.push(if a.person {
-                    review_action(a, &id, &c)
+                    review_action(a, &id, &c, None)
                 } else {
                     terminal(
                         a.t("端末で判定する", "Review at the terminal"),

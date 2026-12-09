@@ -61,37 +61,24 @@ fn need_person(c: &Console) -> Result<(), String> {
 /// `{name, agent?, model?, models?, effort?, remove?}` or `{add: "<a cpt llms entry>"}`.
 pub fn put_llm(c: &Console, b: &Value) -> Result<Value, String> {
     need_person(c)?;
-    let current = c.source.json(None, &["connections"], "cpt.connections/1")?;
-    let path = current["file"]
-        .as_str()
-        .ok_or("cpt did not say where connections.toml is")?;
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let new = llm_text(&text, b)?;
-    let check = c.source.send(
-        &["connections", "check"],
-        &json!({ "text": new }),
-        "cpt.connections-check/1",
-    )?;
-    if check["ok"] != true {
-        return Err(check["error"]
-            .as_str()
-            .unwrap_or("cpt does not take it")
-            .to_owned());
-    }
-    crate::server::write_operator(c, "connections.toml", &new)?;
+    // Read and written through cpt, which checks the text as it reads connections.toml; the
+    // sha256 read keeps a change made meanwhile from being lost.
+    let current = crate::server::read_operator(c, "connections.toml")?;
+    let text = current["text"].as_str().unwrap_or_default();
+    let new = llm_text(text, b)?;
+    let was = current["sha256"].as_str().unwrap_or_default();
+    crate::server::write_operator(c, "connections.toml", &new, Some(was))?;
     Ok(json!({ "saved": true, "accept": true }))
 }
 
 /// Set or remove a model's context window in models.toml: `{model, context?, output?, remove?}`.
 pub fn put_window(c: &Console, b: &Value) -> Result<Value, String> {
     need_person(c)?;
-    let m = c.source.json(None, &["models"], "cpt.models/1")?;
-    let path = m["file"]
-        .as_str()
-        .ok_or("cpt did not say where models.toml is")?;
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let new = window_text(&text, b)?;
-    crate::server::write_operator(c, "models.toml", &new)?;
+    let current = crate::server::read_operator(c, "models.toml")?;
+    let text = current["text"].as_str().unwrap_or_default();
+    let new = window_text(text, b)?;
+    let was = current["sha256"].as_str().unwrap_or_default();
+    crate::server::write_operator(c, "models.toml", &new, Some(was))?;
     Ok(json!({ "saved": true, "accept": true }))
 }
 

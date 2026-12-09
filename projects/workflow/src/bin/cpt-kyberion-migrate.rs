@@ -32,24 +32,25 @@ struct Mapping {
 #[serde(deny_unknown_fields)]
 struct ControlTarget {
     executable: PathBuf,
-    database: PathBuf,
     project: String,
     actor: String,
 }
 
 impl ControlTarget {
-    fn call(&self, action: &str, args: &[&str]) -> Result<Value> {
+    /// `cpt-control --settings <cpt> <action> <args>`: Control keeps its tables in cpt's
+    /// store, reached through the same cpt the mapping names.
+    fn call(&self, cpt: &Path, action: &str, args: &[&str]) -> Result<Value> {
         Ok(serde_json::from_slice(&scoped_out(
             Command::new(&self.executable)
+                .arg("--settings")
+                .arg(cpt)
                 .arg(action)
-                .arg(&self.database)
                 .args(args),
         )?)?)
     }
 
     fn verify(&self, mapping: &Mapping) -> Result<Value> {
         if !self.executable.is_absolute()
-            || !self.database.is_absolute()
             || !token(&self.project)
             || !token(&self.actor)
         {
@@ -58,7 +59,7 @@ impl ControlTarget {
                     .into(),
             );
         }
-        let data = self.call("project-info", &[&self.project])?;
+        let data = self.call(&mapping.cpt, "project-info", &[&self.project])?;
         if data["schema"] != "cpt.control-project/1"
             || data["project"] != self.project
             || data["tenant"] != mapping.scope.tenant_slug
@@ -68,9 +69,7 @@ impl ControlTarget {
         {
             return Err("Control project does not match the source tenant and organization or CPT destination".into());
         }
-        Ok(
-            json!({ "mapping":self, "project":data, "database_identity": self.database.canonicalize()? }),
-        )
+        Ok(json!({ "mapping":self, "project":data }))
     }
 }
 
@@ -171,6 +170,27 @@ fn scoped_io(command: &mut Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// What CPT's answers may be at most.
+const MAX_CPT_RESPONSE: usize = 32 * 1024 * 1024;
+
+/// CPT in `dir`, as its client runs it.
+fn cpt_at(cpt: &Path, dir: &Path) -> cpt_client::Cpt {
+    cpt_client::Cpt::new(cpt).in_dir(dir)
+}
+
+/// `cpt <args>` in `dir`, answering `schema`; an answer that did not hold, or CPT's error
+/// (with its kind), is an error.
+fn cpt_json(cpt: &Path, dir: &Path, args: &[&str], schema: &str) -> Result<Value> {
+    held(cpt_at(cpt, dir).call_bounded(args, schema, MAX_CPT_RESPONSE)?)
+}
+
+fn held(answer: cpt_client::Answer) -> Result<Value> {
+    if !answer.held {
+        return Err(format!("CPT answered {} but it did not hold", answer.value["schema"]).into());
+    }
+    Ok(answer.value)
+}
+
 /// The reason a command gave: CPT's `cpt.error/1` line when there is one, else the last
 /// line it wrote to standard error.
 fn why_failed(stderr: &[u8]) -> String {
@@ -183,6 +203,20 @@ fn why_failed(stderr: &[u8]) -> String {
     from_cpt
         .or_else(|| lines.last().map(|l| l.chars().take(500).collect()))
         .unwrap_or_else(|| "no reason given".into())
+}
+
+/// The mapping file. A `control.database` (Control's own SQLite before it moved to cpt's
+/// store) is refused by name, with what to do instead.
+fn read_mapping(bytes: &[u8]) -> Result<Mapping> {
+    serde_json::from_slice(bytes).map_err(|err| {
+        let old = serde_json::from_slice::<Value>(bytes)
+            .is_ok_and(|value| value["control"].get("database").is_some());
+        if old {
+            "control.database is no longer used: Control keeps its tables in cpt's store, reached through the mapping's cpt; remove the field".into()
+        } else {
+            err.into()
+        }
+    })
 }
 
 fn validate(mapping: &Mapping) -> Result<PathBuf> {
@@ -219,13 +253,8 @@ fn validate(mapping: &Mapping) -> Result<PathBuf> {
     if cpt_client::layout::managed_root(&folder)? != Some(root.clone()) {
         return Err("destination is outside the selected CPT managed tree".into());
     }
-    let scope: Value = serde_json::from_slice(&scoped_out(
-        Command::new(&mapping.cpt)
-            .current_dir(&folder)
-            .args(["which", "."]),
-    )?)?;
-    if scope["schema"] != "cpt.which/1"
-        || scope["compartment"] != mapping.compartment
+    let scope = cpt_json(&mapping.cpt, &folder, &["which", "."], "cpt.which/1")?;
+    if scope["compartment"] != mapping.compartment
         || scope["label_dir"].as_str() != folder.to_str()
     {
         return Err("destination must be the selected compartment folder".into());
@@ -469,9 +498,9 @@ fn tenants(args: &[String]) -> Result<()> {
         }
         let mut done = Vec::new();
         for row in rows.iter().filter(|r| r.state == "new") {
-            scoped_out(Command::new(&cpt).current_dir(&root).args(["new", &row.tenant]))?;
-            // The label as `cpt new` made it, read through CPT (cpt label), not from its file.
-            let labels: Value = serde_json::from_slice(&scoped_out(Command::new(&cpt).current_dir(&root).arg("label"))?)?;
+            cpt_at(&cpt, &root).call_text(&["new", &row.tenant], MAX_CPT_RESPONSE)?;
+            // The label as `cpt new` made it, read through CPT (cpt label show), not from its file.
+            let labels = cpt_json(&cpt, &root, &["label", "show"], "cpt.labels/1")?;
             let made = labels["items"]
                 .as_array()
                 .into_iter()
@@ -495,11 +524,8 @@ fn tenants(args: &[String]) -> Result<()> {
                     row.tenant,
                     one_line(row.basis.as_deref().unwrap_or("no basis given"))
                 );
-                let input = serde_json::to_vec(&json!({ "text": proposed_label(row)?, "why": why }))?;
-                let p: Value = serde_json::from_slice(&scoped_io(
-                    Command::new(&cpt).current_dir(&root).args(["label", "propose", &row.tenant]),
-                    Some(input),
-                )?)?;
+                let input = json!({ "text": proposed_label(row)?, "why": why });
+                let p = held(cpt_at(&cpt, &root).send_bounded(&["label", "propose", &row.tenant], &input, "cpt.proposal/1", MAX_CPT_RESPONSE)?)?;
                 json!({ "proposed": p["id"], "waits": "in cpt queue, for the person's apply or reject" })
             };
             done.push(json!({ "tenant": row.tenant, "label": wrote }));
@@ -530,18 +556,7 @@ fn proposed_label(row: &TenantRow) -> Result<String> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if [
-        "CPT_SESSION",
-        "CPT_RUN",
-        "CPT_ROOT",
-        "CPT_ROLE",
-        "CPT_AGENT_HOME",
-    ]
-    .into_iter()
-    .any(|name| std::env::var_os(name).is_some())
-    {
-        return Err("migration requires an operator process".into());
-    }
+    cpt_client::Cpt::installed()?.require_operator("migration")?;
     if args.first().map(String::as_str) == Some("tenants") {
         return tenants(&args[1..]);
     }
@@ -553,7 +568,7 @@ fn main() -> Result<()> {
         ("apply", [hash]) => Some(hash),
         _ => return Err("invalid migration command".into()),
     };
-    let mapping: Mapping = serde_json::from_reader(std::fs::File::open(file)?)?;
+    let mapping = read_mapping(&std::fs::read(file)?)?;
     let folder = validate(&mapping)?;
     let control = mapping
         .control
@@ -619,40 +634,36 @@ fn main() -> Result<()> {
             let title = record["title"].as_str().unwrap();
             let description = record["description"].as_str().unwrap();
             let goal = format!("{title}\n\n{description}");
-            let mut command = Command::new(&mapping.cpt);
-            command
-                .current_dir(&folder)
-                .args([
-                    "work",
-                    "open",
-                    "--json",
-                    "--goal",
-                    &goal,
-                    "--ref",
-                    &row.source_ref,
-                    "--source-sha256",
-                    row.source_sha256.as_deref().unwrap(),
-                    "--artifact",
-                ])
-                .arg(row.artifact);
+            let artifact = row.artifact.to_str().ok_or("artifact path must be UTF-8")?;
+            let mut args = vec![
+                "work",
+                "open",
+                "--json",
+                "--goal",
+                &goal,
+                "--ref",
+                &row.source_ref,
+                "--source-sha256",
+                row.source_sha256.as_deref().unwrap(),
+                "--artifact",
+                artifact,
+            ];
             for question in row.acceptance {
-                command.args(["--ask", question]);
+                args.extend(["--ask", question.as_str()]);
             }
-            let bytes = scoped_out(&mut command).map_err(|err| {
+            let receipt = cpt_json(&mapping.cpt, &folder, &args, "cpt.work-open/1").map_err(|err| {
                 format!(
                     "{}: {err}; reapplying the same verified plan reuses completed registrations",
                     row.item_id
                 )
             })?;
-            let receipt: Value = serde_json::from_slice(&bytes)?;
             let id = receipt["work"]
                 .as_str()
                 .ok_or("CPT Work receipt has no ID")?;
             let opening = receipt["opened_sha256"]
                 .as_str()
                 .ok_or("CPT Work receipt has no opening hash")?;
-            if receipt["schema"] != "cpt.work-open/1"
-                || receipt["compartment"] != mapping.compartment
+            if receipt["compartment"] != mapping.compartment
                 || receipt["managed_root"].as_str() != mapping.managed_root.canonicalize()?.to_str()
                 || receipt["source"]["reference"] != row.source_ref
                 || receipt["source"]["sha256"].as_str() != row.source_sha256.as_deref()
@@ -663,7 +674,7 @@ fn main() -> Result<()> {
                 return Err("CPT Work receipt does not correspond to the migration row".into());
             }
             if let Some(target) = &mapping.control {
-                let binding = target.call("bind-work", &[&target.project, id, opening, &target.actor]).map_err(|err| {
+                let binding = target.call(&mapping.cpt, "bind-work", &[&target.project, id, opening, &target.actor]).map_err(|err| {
                     format!("{} was opened as {id}; Control binding failed: {err}; reapply the same plan to resume registration", row.item_id)
                 })?;
                 if binding["schema"] != "cpt.project-work/1"
@@ -690,6 +701,26 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_target_names_no_database_of_its_own() {
+        let mapping = |control: Value| {
+            serde_json::to_vec(&json!({
+                "source_instance": "k", "kyberion_root": "/k", "pnpm": "/bin/pnpm", "cpt": "/bin/cpt",
+                "managed_root": "/t", "compartment_folder": "/t/a", "compartment": "a",
+                "scope": {"tenant_slug": "t", "organization_id": "o", "project_id": "p"},
+                "control": control, "items": []
+            }))
+            .unwrap()
+        };
+        let now = json!({"executable": "/bin/cpt-control", "project": "p", "actor": "operator"});
+        assert_eq!(read_mapping(&mapping(now)).unwrap().control.unwrap().project, "p");
+        let old = json!({"executable": "/bin/cpt-control", "database": "/operator/control.sqlite", "project": "p", "actor": "operator"});
+        let err = read_mapping(&mapping(old)).err().unwrap().to_string();
+        assert!(err.contains("control.database is no longer used"), "{err}");
+        let typo = json!({"executable": "/bin/cpt-control", "projects": "p", "actor": "operator"});
+        assert!(read_mapping(&mapping(typo)).is_err());
+    }
 
     #[test]
     fn a_tenants_names_stay_in_comments_of_the_proposed_label() {

@@ -39,6 +39,25 @@ attendees or in the glossary (or marked), glossary spellings. If the work gives 
 yourself, as listed above. The lint cannot tell whether a cited time says what the line
 claims; only you can, with the transcript.
 
+## After a review round
+
+When the work was sent back with a review round (`inbox/reviews/<sid>--<work>--review-NNN.json`,
+named in the rework note; else the highest `NNN`), also check:
+
+7. **Every item answered.** `work/minutes/<sid>.review-log.md` has a `## Round N` heading
+   for that round and one line per comment (`C1…`) and edit (`E1…`), in the round's order.
+   A missing line is a concern.
+8. **Answered in the minutes, too.** For each item the log says was applied, the minutes
+   show it (an edit's `after` text, or the change the comment asked for). For each item the
+   log says was not applied (「変えない」), the reason holds: the transcript or a rule of
+   the format stands against it. "Not applied" without a reason is a concern.
+9. **The rules still hold.** A review does not lift them: a change that cites no time,
+   states an approval no one gave, or names a speaker the transcript does not is a concern
+   even when the person asked for it (the log must say why it was not applied).
+
+The deterministic part of 7 and 8 is `minutes-lint.py --review <round> --log <log>`
+(`review-unanswered`, `review-round-missing`, `review-edit-not-applied`).
+
 ## Answer
 
 Accept only when nothing above fails. Otherwise give your concerns as a numbered list, each

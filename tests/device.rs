@@ -1,7 +1,7 @@
 //! The person's devices: captured into the personal compartment and routed on to the
 //! compartment the person's focus and rules agree on; the whole screen stays.
 use cpt::intake::{self, Capture, Compartment, Ctx, Reader, Source};
-use cpt::platform::{capture_argv, front_window_probe, parse_front_window, FrontWindow, Os, Shot};
+use cpt::platform::{parse_front_window, FrontWindow, Os, Shot};
 use cpt::CompartmentId;
 use serde_json::{json, Value};
 use std::fs;
@@ -175,14 +175,17 @@ fn each_os_sees_its_screen_its_own_way() {
     let x = parse_front_window(Os::Linux, "firefox\ta\ttab\t41943047\n").unwrap();
     assert_eq!((x.app.as_str(), x.title.as_str(), x.id.as_deref()), ("firefox", "a\ttab", Some("41943047")));
     assert!(parse_front_window(Os::Linux, "x\ty\t1; rm -rf ~").is_err());
+    // The built-in backend of each system builds the command from what the probe said.
     let out = Path::new("/tmp/c.png");
-    assert_eq!(capture_argv(Os::Darwin, &Shot::Window(mac), out).unwrap(), vec!["screencapture", "-x", "-t", "png", "-R-20,25,1440,900", "/tmp/c.png"]);
-    assert_eq!(capture_argv(Os::Linux, &Shot::Window(x), out).unwrap(), vec!["import", "-window", "41943047", "/tmp/c.png"]);
-    assert_eq!(capture_argv(Os::Linux, &Shot::Screen, out).unwrap(), vec!["import", "-window", "root", "/tmp/c.png"]);
-    assert!(capture_argv(Os::Win32, &Shot::Screen, out).unwrap()[4].contains("CopyFromScreen"));
-    assert!(capture_argv(Os::Win32, &Shot::Screen, Path::new("C:/it's.png")).is_err());
-    assert!(front_window_probe(Os::Win32).is_err() && front_window_probe(Os::Unknown).is_err());
-    assert_eq!(front_window_probe(Os::Darwin).unwrap()[0], "osascript");
+    let plan = |id: &str, shot: &Shot, out: &Path| cpt::seam::builtins().into_iter().find(|b| b.id == id).unwrap().plan(&cpt::seam::Req::Shot(shot), out);
+    assert_eq!(plan("macos-window", &Shot::Window(mac), out).unwrap(), vec!["screencapture", "-x", "-t", "png", "-R-20,25,1440,900", "/tmp/c.png"]);
+    assert_eq!(plan("x11-window", &Shot::Window(x), out).unwrap(), vec!["import", "-window", "41943047", "/tmp/c.png"]);
+    assert_eq!(plan("x11-import", &Shot::Screen, out).unwrap(), vec!["import", "-window", "root", "/tmp/c.png"]);
+    assert!(plan("windows-gdi", &Shot::Screen, out).unwrap()[4].contains("CopyFromScreen"));
+    assert!(plan("windows-gdi", &Shot::Screen, Path::new("C:/it's.png")).is_err());
+    let probe = |id: &str| cpt::seam::builtins().into_iter().find(|b| b.id == id).unwrap().plan(&cpt::seam::Req::Probe, out);
+    assert!(probe("windows-gdi").is_err());
+    assert_eq!(probe("macos-window").unwrap()[0], "osascript");
 }
 
 #[test]
@@ -263,8 +266,8 @@ fn the_speaker_is_lent_by_the_person_and_taken_by_the_compartment_one_at_a_time(
     let t = tree(&[("self", MIC), ("company-b", MIC_IN), ("company-a", "devices = [\"speaker\"]\n[role.quiet]\ndevices = []\n"), ("company-c", "")]);
     let id = |c: &str| CompartmentId::new(c).unwrap();
     assert!(may_use(&t.root, &id("company-b"), None, "speaker").is_ok());
-    assert!(may_use(&t.root, &id("company-a"), None, "speaker").unwrap_err().contains("does not lend"));
-    assert!(may_use(&t.root, &id("company-c"), None, "speaker").unwrap_err().contains("does not take"));
+    assert!(may_use(&t.root, &id("company-a"), None, "speaker").unwrap_err().message.contains("does not lend"));
+    assert!(may_use(&t.root, &id("company-c"), None, "speaker").unwrap_err().message.contains("does not take"));
     assert!(may_use(&t.root, &id("self"), None, "speaker").is_err(), "self takes it too, by its devices");
     // Refused uses are recorded too, with the text's length and hash, not the text.
     assert!(speak(&t.root, &t.state, &id("company-a"), None, "the merger closes friday", "agent:r1").is_err());
@@ -282,7 +285,7 @@ fn the_speaker_is_lent_by_the_person_and_taken_by_the_compartment_one_at_a_time(
     assert!(parse("x", "devices = []\n[role.r]\ndevices = [\"speaker\"]\n").unwrap_err().contains("does not"));
     let a = std::fs::read_to_string(t.root.join("company-a/.label.toml")).unwrap();
     assert!(parse("company-a", a.trim_start_matches("compartment = \"company-a\"\n")).is_ok());
-    assert!(may_use(&t.root, &id("company-a"), Some("quiet"), "speaker").unwrap_err().contains("role"));
+    assert!(may_use(&t.root, &id("company-a"), Some("quiet"), "speaker").unwrap_err().message.contains("role"));
 }
 
 #[test]
@@ -365,4 +368,50 @@ fn a_focus_ends_by_itself_and_alone_routes_only_what_a_person_captures() {
     // A poll, even forced, never records the microphone or the camera.
     let t = tree(&[("self", MIC)]);
     assert!(intake::poll(&Ctx { root: &t.root, state: &t.state, now: 1, force: true }, None, &Screen("-")).unwrap().is_empty());
+}
+
+/// Which program records a microphone or a camera, and how, is the built-in recorders' to
+/// say (`cpt_adapter::driver::devices`): the seam lists one backend per recorder, in their
+/// order, and asks only for a device, its input, seconds and the file. The meeting media
+/// profile approved for a system is the adapter crate's too.
+#[test]
+fn the_recorders_and_their_arguments_are_the_drivers() {
+    use cpt::adapter::driver::{devices, meeting_audio};
+    let rows: Vec<(String, String, Vec<String>)> = cpt::seam::builtins().into_iter().filter(|b| ["microphone", "camera", "speaker"].contains(&b.device.as_str())).map(|b| (b.id, b.device, b.needs)).collect();
+    let declared: Vec<(String, String, Vec<String>)> = devices::recorders().into_iter().chain(devices::speakers()).map(|r| (r.id, r.device, r.needs)).collect();
+    assert_eq!(rows, declared);
+    assert_eq!(cpt::platform::speak_argv(Os::Linux, Path::new("/tmp/t.txt")).unwrap(), devices::speak_argv("linux", "/tmp/t.txt").unwrap());
+    assert_eq!(
+        cpt::platform::record_argv(Os::Linux, "microphone", Some("hw:1"), 3, Path::new("/tmp/a.wav")).unwrap(),
+        devices::record_argv("linux", "microphone", Some("hw:1"), 3, "/tmp/a.wav").unwrap()
+    );
+    assert!(devices::record_argv("plan9", "microphone", None, 3, "/x").unwrap_err().contains("this system"));
+    assert!(meeting_audio::approved("darwin").is_some() && meeting_audio::approved("linux").is_none());
+}
+
+/// Which program takes a picture of the screen or the front window, and how, is the built-in
+/// capturers' to say (`cpt_adapter::driver::devices`): the seam lists one backend per
+/// capturer, in their order, with the environment it needs and its priority, and asks only
+/// for the screen or a window and the file.
+#[test]
+fn the_capturers_and_their_arguments_are_the_drivers() {
+    use cpt::adapter::driver::devices;
+    type Row = (String, String, Vec<String>, Option<String>, i32);
+    let rows: Vec<Row> = cpt::seam::builtins().into_iter().filter(|b| ["screen", "window"].contains(&b.device.as_str())).map(|b| (b.id, b.device, b.needs, b.when_env, b.priority)).collect();
+    let declared: Vec<Row> = devices::capturers().into_iter().map(|r| (r.id, r.device, r.needs, r.when_env, r.priority)).collect();
+    assert_eq!(rows, declared);
+    let screen = cpt::seam::builtins().into_iter().find(|b| b.id == "x11-import").unwrap();
+    assert_eq!(screen.plan(&cpt::seam::Req::Shot(&Shot::Screen), Path::new("/tmp/c.png")).unwrap(), devices::capture_argv("x11-import", &devices::Shot::Screen, "/tmp/c.png").unwrap());
+}
+
+/// The meeting-audio settings give each program the approved device driver runs under its
+/// tool's name; the one its inventory runs is required, and the core names no tool itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_meeting_audio_settings_name_their_programs_by_the_drivers_tools() {
+    let e = cpt::seam::audio::programs(&json!({ "folder": "/x" })).unwrap_err();
+    assert!(e.contains("absolute path of ffmpeg"), "{e}");
+    let p = cpt::seam::audio::programs(&json!({ "ffmpeg": "/bin/sh", "ffplay": "/bin/sh", "other": "/bin/sh" })).unwrap();
+    assert_eq!(p.keys().map(String::as_str).collect::<Vec<_>>(), ["ffmpeg", "ffplay"]);
+    assert_eq!(cpt::seam::audio::program_settings(), ["ffmpeg", "ffplay"]);
 }

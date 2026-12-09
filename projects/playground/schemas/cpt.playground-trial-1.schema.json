@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-trial/1",
+  "title": "Playground trial (answer)",
+  "description": "A step run once without recording it.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "step",
+    "result"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-trial/1"
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "enum": [
+            "read-local",
+            "show-work",
+            "engines"
+          ]
+        },
+        "input": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "result": {
+      "description": "the operation's result"
+    }
+  },
+  "additionalProperties": true
+}

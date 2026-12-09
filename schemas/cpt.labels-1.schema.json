@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.labels/1",
+  "title": "cpt labels result",
+  "description": "Each compartment's label file, its text and a summary. Read by projects/console and projects/workflow.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.labels/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "compartment",
+          "folder",
+          "file",
+          "text",
+          "sha256",
+          "label",
+          "error"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.connections/1",
+  "title": "cpt connections result",
+  "description": "The connections defined in connections.toml and the built-in ones. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "file",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.connections/1"
+    },
+    "file": {
+      "type": "string",
+      "description": "path of connections.toml"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "kind",
+          "builtin"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "builtin": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

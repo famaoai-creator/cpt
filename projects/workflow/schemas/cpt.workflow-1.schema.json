@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.workflow/1",
+  "title": "cpt-workflow status of a Work (answer)",
+  "description": "Answer of cpt-workflow's status of one Work. Read by projects/operator.",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "work",
+    "status",
+    "revision",
+    "compartment",
+    "opened_sha256",
+    "plan",
+    "plan_stale",
+    "prerequisites",
+    "blocked_prerequisites",
+    "inputs_stale",
+    "attempt"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.workflow/1"
+    },
+    "work": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "description": "rework rounds"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "opened_sha256": {
+      "type": "string"
+    },
+    "plan": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "plan_stale": {
+      "type": "boolean"
+    },
+    "prerequisites": {},
+    "blocked_prerequisites": {},
+    "inputs_stale": {
+      "type": "boolean"
+    },
+    "attempt": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "run": {},
+        "ask_ms": {},
+        "audit_runs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "observed_runs": {
+          "type": "array"
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

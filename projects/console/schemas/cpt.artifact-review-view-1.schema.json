@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.artifact-review-view/1",
+  "title": "What the console's review page shows",
+  "description": "The artifact's blocks, hash, review history, the latest round's rework note and the review actions (projects/console/src/review.rs view). Used by the console GUI only.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "work",
+    "artifact",
+    "artifact_sha256",
+    "rendered",
+    "blocks",
+    "history",
+    "rework_note",
+    "can_save",
+    "actions"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.artifact-review-view/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string"
+    },
+    "artifact": {
+      "type": "string"
+    },
+    "artifact_sha256": {
+      "type": "string"
+    },
+    "rendered": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "the rendered page beside the artifact: {path, sha256}",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "description": "a cpt.artifact-review-history/1"
+    },
+    "rework_note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "can_save": {
+      "type": "boolean",
+      "description": "whether the console acts for the person"
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "additionalProperties": true
+}

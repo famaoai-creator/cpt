@@ -127,7 +127,7 @@ fn a_label_outside_any_managed_tree_is_an_error() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(LABEL_FILE), "compartment = \"company-x\"\n").unwrap();
     let err = locate(&dir.join("f.md"), tmp.path()).unwrap_err();
-    assert!(err.contains(ROOT_FILE), "{err}");
+    assert!(err.message.contains(ROOT_FILE), "{err}");
 }
 
 // ---- audit log via the hook ----

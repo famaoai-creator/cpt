@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-tts/1",
+  "title": "Voice TTS worker protocol (request)",
+  "description": "Protocol name passed as argv[1] to a TTS worker (`cpt.voice-tts/1 <model> <language> <output-wav>`); it reads {\"text\"} on stdin (no schema key) and writes a 16 kHz mono PCM16 WAV, no JSON answer.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-tts/1"
+    },
+    "text": {
+      "type": "string",
+      "description": "the request read on stdin: {\"text\": ...} (no schema key)"
+    }
+  },
+  "additionalProperties": true
+}

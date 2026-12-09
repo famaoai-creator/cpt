@@ -2,7 +2,8 @@
 //! managed tree. Every answer is cpt's versioned JSON. What cpt keeps where is asked of cpt
 //! (or of `cpt_client::layout`), never assumed here.
 
-use cpt_client::layout::{LABEL_FILE, ROOT_FILE};
+use cpt_client::env::CONSOLE_GRANT;
+use cpt_client::layout::ROOT_FILE;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,9 +18,6 @@ pub struct Source {
     /// the person's commands run with it as the person's.
     pub person: Option<String>,
 }
-
-/// The variable cpt reads the console's grant from.
-pub const GRANT_ENV: &str = "CPT_CONSOLE_GRANT";
 
 /// The cpt to run: the one named, else beside this program, else on PATH.
 pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
@@ -75,34 +73,30 @@ pub fn config_folder(exe: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "cpt did not say where its configuration is".into())
 }
 
-/// The compartments of the tree, from their labels (one level of folders, and common).
-pub fn compartments(root: &Path) -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for e in rd.flatten() {
-        let dir = e.path();
-        if !dir.is_dir() || e.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(dir.join(LABEL_FILE)) else {
-            continue;
-        };
-        let Ok(t) = toml::from_str::<toml::Table>(&text) else {
-            continue;
-        };
-        if let Some(c) = t.get("compartment").and_then(|v| v.as_str()) {
-            out.push((c.to_owned(), dir));
-        }
-    }
+/// The compartments of the tree, as cpt reads its labels (`cpt label show`): every labeled
+/// folder of the tree, by name. Empty when cpt cannot say (the console shows no compartment
+/// rather than one it guessed).
+pub fn compartments(exe: &Path, root: &Path) -> Vec<(String, PathBuf)> {
+    labeled(exe, root).unwrap_or_default()
+}
+
+fn labeled(exe: &Path, root: &Path) -> Result<Vec<(String, PathBuf)>, cpt_client::Error> {
+    let answer = cpt_client::Cpt::new(exe)
+        .in_dir(root)
+        .call_bounded(&["label", "show"], "cpt.labels/1", 16 << 20)?;
+    let mut out: Vec<(String, PathBuf)> = answer.value["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| Some((l["compartment"].as_str()?.to_owned(), PathBuf::from(l["folder"].as_str()?))))
+        .collect();
     out.sort();
-    out
+    Ok(out)
 }
 
 impl Source {
     pub fn new(exe: PathBuf, root: PathBuf) -> Source {
-        let compartments = compartments(&root);
+        let compartments = compartments(&exe, &root);
         Source {
             exe,
             root,
@@ -182,7 +176,7 @@ impl Source {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env(GRANT_ENV, token);
+            .env(CONSOLE_GRANT, token);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
@@ -216,7 +210,7 @@ impl Source {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env(GRANT_ENV, token);
+            .env(CONSOLE_GRANT, token);
         let out = cmd
             .output()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
@@ -236,37 +230,12 @@ impl Source {
         }
     }
 
-    /// `cpt <args>` that answers one JSON per line.
+    /// `cpt <args>` that answers one JSON per line, each `schema`.
     pub fn lines(&self, args: &[&str], schema: &str) -> Result<Vec<Value>, String> {
-        let mut cmd = self.client(None).command(args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let out = cmd
-            .output()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let msg = err
-                .lines()
-                .rev()
-                .find_map(|l| serde_json::from_str::<Value>(l).ok())
-                .and_then(|v| v["error"].as_str().map(str::to_owned));
-            return Err(msg.unwrap_or_else(|| err.trim().to_owned()));
-        }
-        let mut v = Vec::new();
-        for l in String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-        {
-            let j: Value = serde_json::from_str(l)
-                .map_err(|e| format!("cpt's answer is not JSON lines: {e}"))?;
-            if j["schema"] != schema {
-                return Err(format!("expected {schema}, cpt answered {}", j["schema"]));
-            }
-            v.push(j);
-        }
-        Ok(v)
+        self.client(None)
+            .lines(args, schema, 8 << 20)
+            .and_then(|lines| lines.collect())
+            .map_err(|e| e.message)
     }
 }
 

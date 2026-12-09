@@ -6,7 +6,7 @@ description = "Minimal compartment model: per-folder labels decide who may read 
 license = "MIT"
 
 [workspace]
-members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box"]
+members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack"]
 
 [dependencies]
 cpt-adapter = { path = "crates/cpt-adapter" }
@@ -34,7 +34,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "process", 
 rustix = { version = "1.1", features = ["fs", "pty", "termios", "process"] }
 
 [dev-dependencies]
-cpt-client = { path = "crates/cpt-client" }
+cpt-client = { path = "crates/cpt-client", features = ["tokio"] }
 tempfile = "3"
 wat = "1"
 # Pictures for the screenshot tests (the version cpt-document already builds).

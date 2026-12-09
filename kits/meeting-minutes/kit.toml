@@ -1,12 +1,13 @@
 schema = "cpt.kit/2"
 name = "meeting-minutes"
 version = 1
-description = "Meeting minutes: a transcript dropped in inbox/transcripts/ opens one minutes Work; the writer drafts Markdown minutes that cite times, the checker reviews them, minutes-lint checks the minutes against the format deterministically, render-minutes turns the accepted minutes into self-contained HTML (and editions); segment-monitor warns about silent or missing segments while recording; materials-prep brings a meeting's materials in only as the compartment's source ledger says, and meeting-hint turns the glossary into the recognizer's prompt."
+description = "Meeting minutes: a transcript dropped in inbox/transcripts/ opens one minutes Work; the writer drafts Markdown minutes that cite times, the checker reviews them, minutes-lint checks the minutes against the format deterministically, render-minutes turns the accepted minutes into self-contained HTML (and editions); segment-monitor warns about silent or missing segments while recording; materials-prep brings a meeting's materials in only as the compartment's source ledger says, and meeting-hint turns the glossary into the recognizer's prompt; the person's review rounds (cpt-console, one new file per round in inbox/reviews/) rework the same minutes Work, the writer answers each round in a review log, and minutes-lint checks every comment was answered."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/minutes-writer", "skills/minutes-check", "skills/materials-prep"]
 # Placed under <config>/kits/meeting-minutes/. Programs run outside sessions (the person,
 # a scheduler); they read only cpt's JSON answers and the files they are given.
-programs = ["bin/kitlib.py", "bin/render-minutes.py", "bin/segment-monitor.py", "bin/minutes-lint.py", "bin/materials-prep.py", "bin/meeting-hint.py"]
+# bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
+programs = ["bin/cpt_client.py", "bin/kitlib.py", "bin/render-minutes.py", "bin/segment-monitor.py", "bin/minutes-lint.py", "bin/materials-prep.py", "bin/meeting-hint.py"]
 
 # Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
 [requires]
@@ -26,6 +27,12 @@ kind = "drop"
 # Where materials-prep puts a meeting's materials (and its record). No recipe reads it:
 # materials open no Work of their own; the minutes Work cites them.
 [intake.materials]
+kind = "drop"
+
+# Where the person's review rounds of the minutes land (cpt-console's review: one new
+# cpt.artifact-review/1 file per save, <sid>--<work>--review-NNN.json). No recipe reads it: a review
+# opens no Work; the minutes Work is reworked with the round as its note (one Work per minutes).
+[intake.reviews]
 kind = "drop"
 
 [recipe.minutes]

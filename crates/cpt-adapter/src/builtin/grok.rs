@@ -15,7 +15,7 @@
 //!
 //! Its hooks refuse with exit code 2 and the reason on stderr.
 
-use crate::{strings, unix_of_rfc3339, tokens, Access, Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Refusals, Rules, Usage, UsageSource};
+use crate::{strings, unix_of_rfc3339, tokens, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules, Usage, UsageSource};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -79,10 +79,19 @@ impl Adapter for Grok {
             shell_mediated: true,
             probe: strings(&["--version"]),
             own_env: Vec::new(),
+            headless: Vec::new(),
+            credentials: Vec::new(),
+            sign_in: true,
             usage: vec![
                 UsageSource { glob: ".grok/sessions/*/*/usage.json".into(), sqlite: None },
                 UsageSource { glob: ".grok/agent-host/sessions/*/usage.json".into(), sqlite: None },
             ],
+            instructions: strings(&["GROK.md", "AGENTS.md"]),
+            model_limits: Vec::new(),
+            // cpt's servers are in the config cpt writes; a project's .mcp.json stops the
+            // launch (refusals.project_files).
+            mcp: Some(McpLoading::default()),
+            endpoint_setting: None,
         }
     }
 

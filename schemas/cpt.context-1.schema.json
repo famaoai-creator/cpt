@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.context/1",
+  "title": "cpt context result",
+  "description": "Context-window snapshots of runs (a session sees its own run only). Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.context/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "over": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "with --over: the runs at or over the ratio"
+    }
+  }
+}

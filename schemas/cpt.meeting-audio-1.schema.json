@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-audio/1",
+  "title": "cpt meeting-audio result",
+  "description": "What a meeting-audio verb did (devices: items; record/stop/done/screen: event and status). The shape depends on the verb. Read by projects/playground, projects/voice and kits/meeting-minutes.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-audio/1"
+    },
+    "event": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "slot": {},
+    "path": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "usable": {
+      "type": "boolean"
+    },
+    "until": {},
+    "rule": {},
+    "early": {
+      "type": "boolean"
+    },
+    "held": {
+      "type": "string"
+    },
+    "next": {
+      "type": "string"
+    }
+  }
+}

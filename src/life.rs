@@ -56,12 +56,12 @@ fn event(root: &Path, mut v: Value) -> Result<(), String> {
     audit::append(root, &v).map(|_| ())
 }
 
-fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, String> {
+fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, crate::CptError> {
     crate::run::compartments(root)?
         .into_iter()
         .find(|(c, _)| c == id)
         .map(|(_, d)| d)
-        .ok_or_else(|| format!("no compartment '{id}' under {}", root.display()))
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{id}' under {}", root.display())))
 }
 
 fn read_label(dir: &Path) -> Result<Label, String> {
@@ -300,7 +300,7 @@ pub fn start_with(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u3
 /// (Close marks the label closing before its last look at the runs, so either it sees this
 /// start or this sees its mark.)
 pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), String> {
-    let status = folder_of(root, id).and_then(|d| read_label(&d)).map(|l| l.status);
+    let status = folder_of(root, id).and_then(|d| Ok(read_label(&d)?)).map(|l| l.status);
     if let Ok(Status::Active) = status {
         return Ok(());
     }
@@ -337,10 +337,10 @@ pub fn launch(root: &Path, run: &str) -> Result<Option<Launch>, String> {
 
 /// Stop the running launch `run` from outside it: recorded first (from then on the hook
 /// refuses every call of the launch), then its agent is told to end (SIGTERM).
-pub fn stop(root: &Path, run: &str, reason: &str, by: &str) -> Result<bool, String> {
-    let r = run_info(root, run)?.ok_or_else(|| format!("no run '{run}' under {}; cpt sessions lists them", root.display()))?;
+pub fn stop(root: &Path, run: &str, reason: &str, by: &str) -> Result<bool, crate::CptError> {
+    let r = run_info(root, run)?.ok_or_else(|| crate::CptError::not_found(format!("no run '{run}' under {}; cpt sessions lists them", root.display())))?;
     if r.status != RunStatus::Running {
-        return Err(format!("the run '{run}' is not running (it is {})", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()));
+        return Err(format!("the run '{run}' is not running (it is {})", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()).into());
     }
     if reason.trim().is_empty() {
         return Err("give a reason".into());
@@ -536,33 +536,33 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
 /// Refused while it carries information from a compartment other than `to`; a person's
 /// `cpt release` comes first.
-pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<PathBuf, String> {
+pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<PathBuf, crate::CptError> {
     let r = locate(file, cwd)?;
     let Location::Compartment { label, label_dir, root } = &r.location else {
-        return Err(format!("{} is in no compartment", r.path.display()));
+        return Err(crate::CptError::not_found(format!("{} is in no compartment", r.path.display())));
     };
     if fixed_area(label_dir, &r.path).is_none_or(|a| a.0 != OUT) || !r.path.is_file() {
-        return Err(format!("only accepted results are shared: {} is not a file in out/", r.path.display()));
+        return Err(format!("only accepted results are shared: {} is not a file in out/", r.path.display()).into());
     }
     if &label.compartment == to {
         return Err("a compartment does not share with itself".into());
     }
     let to_dir = folder_of(root, to)?;
     if read_label(&to_dir)?.status != Status::Active {
-        return Err(format!("compartment '{to}' is not active"));
+        return Err(format!("compartment '{to}' is not active").into());
     }
     let tags = origin::of_path(root, &r.path)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !foreign.is_empty() {
-        return Err(format!(
+        return Err(crate::CptError::refused(format!(
             "{} carries information from {}; review it and run cpt release first",
             r.path.display(),
             foreign.join(", ")
-        ));
+        )));
     }
     let name = r.path.file_name().ok_or("no file name")?;
     let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
-    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, None)
+    Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, None)?)
 }
 
 #[cfg(test)]

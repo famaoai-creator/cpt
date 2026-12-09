@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.process/1",
+  "title": "process declaration (cpt.process/1)",
+  "description": "A process declaration (input, TOML) in <config>/processes/: the states, edges and causes a matter may follow. Written by kits/* (e.g. kits/software-factory).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name",
+    "version",
+    "start",
+    "final",
+    "open_on"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.process/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "start": {
+      "type": "string"
+    },
+    "final": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "open_on": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "inbox"
+      ],
+      "properties": {
+        "inbox": {
+          "type": "string"
+        }
+      }
+    },
+    "state": {
+      "type": "object"
+    },
+    "edge": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "fact": {
+      "type": "object"
+    },
+    "require": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

@@ -41,7 +41,7 @@ impl Tree {
         self.w(&format!("{rel}/scripts/run.sh"), "#!/bin/sh\necho ok\n");
         fs::set_permissions(self.p(&format!("{rel}/scripts/run.sh")), fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fn plan(&self, llm: &str) -> Result<run::Plan, String> {
+    fn plan(&self, llm: &str) -> Result<run::Plan, cpt::CptError> {
         let c = connect::Connections::default();
         let cwd = self.p("b");
         let home = self.root.parent().unwrap().join("home");
@@ -151,7 +151,7 @@ fn a_skill_becomes_common_by_promotion_unless_it_carries_another_compartments_in
     assert_eq!(t.call("s1", None, None, "Write", &t.p("b/knowledge/skills/quote/SKILL.md")), None);
     t.skill("b/knowledge/skills/quote", "quote with A's prices");
     let e = knowledge::promote(&t.root, &state, &t.root.parent().unwrap().join("config"), &CompartmentId::new("company-b").unwrap(), "skills/quote", None, "person:me").unwrap_err();
-    assert!(e.contains("never becomes common"), "{e}");
+    assert!(e.message.contains("never becomes common"), "{e}");
     assert!(!t.p("common/knowledge/skills/quote").exists());
 }
 
@@ -168,7 +168,7 @@ fn a_link_out_of_a_compartments_knowledge_is_never_proposed_or_promoted() {
     std::os::unix::fs::symlink(t.p("a/to-b/price.md"), t.p("b/knowledge/price.md")).unwrap();
     for note in ["from-a/secret", "price.md"] {
         let e = knowledge::promote(&t.root, &state, &config, &b, note, None, "person:me").unwrap_err();
-        assert!(e.contains("is a link"), "{note}: {e}");
+        assert!(e.message.contains("is a link"), "{note}: {e}");
         let e = knowledge::propose(&t.root, &state, &b, note, "useful", "person:me", 0).unwrap_err();
         assert!(e.contains("is a link"), "{note}: {e}");
     }
@@ -181,7 +181,7 @@ fn a_common_skill_that_holds_a_compartments_information_stops_the_launch() {
     audit::append(&t.root, &json!({ "tool": "Write", "access": "write", "allowed": true, "path": t.p("common/knowledge/skills/fix-ci/SKILL.md"),
         "derived_from": [{ "agreement": "nda-ab", "owner": "company-a" }] })).unwrap();
     let Err(e) = t.plan("claude") else { panic!("refused") };
-    assert!(e.contains("not shared through common"), "{e}");
+    assert!(e.message.contains("not shared through common"), "{e}");
 }
 
 #[test]
@@ -209,17 +209,17 @@ fn a_link_in_a_skill_stops_the_launch() {
     let t = tree();
     std::os::unix::fs::symlink("/etc/hosts", t.p("common/knowledge/skills/fix-ci/hosts")).unwrap();
     let Err(e) = t.plan("claude") else { panic!("refused") };
-    assert!(e.contains("is a link inside a skill"), "{e}");
+    assert!(e.message.contains("is a link inside a skill"), "{e}");
     let t = tree();
     fs::create_dir_all(t.p("b/knowledge/skills")).unwrap();
     std::os::unix::fs::symlink(t.p("common/knowledge/skills/fix-ci"), t.p("b/knowledge/skills/alias")).unwrap();
     let Err(e) = t.plan("claude") else { panic!("refused") };
-    assert!(e.contains("is a link"), "{e}");
+    assert!(e.message.contains("is a link"), "{e}");
 }
 
 #[test]
 fn an_adapter_names_skills_folders_only_inside_its_own_folder() {
-    let mut d = adapter::for_agent(connect::Agent::Claude).unwrap().describe();
+    let mut d = adapter::for_agent(connect::Agent::Builtin("claude")).unwrap().describe();
     d.name = "my-agent".into();
     d.home_suffix = ".my-agent".into();
     d.program_var = "CPT_MY_AGENT".into();

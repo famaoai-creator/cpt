@@ -3,19 +3,19 @@
 use crate::*;
 
 /// `cpt knowledge ...`.
-pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["knowledge", "snapshot", args @ ..] => {
             if env_session.is_some() || under_a_session() {
-                return Err("cpt knowledge snapshot is for an operator process".into());
+                return Err(cpt::CptError::people_only("cpt knowledge snapshot is for an operator process"));
             }
             let selected = match args {
                 [] => None,
                 ["--note", owner, note] => Some((*owner, *note)),
-                _ => return Err("usage: cpt knowledge snapshot [--note <owner> <note>]".into()),
+                _ => return Err(CptError::usage("usage: cpt knowledge snapshot [--note <owner> <note>]")),
             };
             use std::io::Write;
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -43,7 +43,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
         }
         ["knowledge", "measure-recipe", recipe] => {
             if env_session.is_some() || under_a_session() {
-                return Err("recipe measurement is for an operator process".into());
+                return Err(cpt::CptError::people_only("recipe measurement is for an operator process"));
             }
             let session = hook::session_for(None, &cwd)?;
             let place = cpt::work::place(session.as_ref(), &cwd)?;
@@ -53,7 +53,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["knowledge", "adopt-recipe", recipe, definition, evaluation, cutoff] => {
             let session = hook::session_for(None, &cwd)?;
             let place = cpt::work::place(session.as_ref(), &cwd)?;
-            let by = knowledge_by("cpt knowledge adopt-recipe", &place, recipe, env_session.as_deref())?;
+            let by = knowledge_by("cpt knowledge adopt-recipe", "adopt", &place, recipe, env_session.as_deref())?;
             let cutoff = cutoff.parse::<u64>().map_err(|_| "invalid evaluation cutoff")?;
             print_json("cpt.recipe-adoption/1", &cpt::process_evidence::adopt(&place, recipe, definition, evaluation, cutoff, &by)?);
             Ok(ExitCode::SUCCESS)
@@ -61,7 +61,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["knowledge", "used", work, criterion, owner, note, hash] => {
             let session = hook::session_for(env_session.as_deref(), &cwd)?;
             let place = cpt::work::place(session.as_ref(), &cwd)?;
-            let by = knowledge_by("cpt knowledge used", &place, &format!("{work}:{criterion}"), env_session.as_deref())?;
+            let by = knowledge_by("cpt knowledge used", "used", &place, &format!("{work}:{criterion}"), env_session.as_deref())?;
             let criterion = criterion.parse::<usize>().map_err(|_| "criterion must be an index")?;
             let receipt = cpt::knowledge::record_use(&place, work, criterion, owner, note, hash, &by)?;
             print_json("cpt.knowledge-use/1", &receipt);
@@ -93,7 +93,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                         _ => return Err(usage_of(&["knowledge"])),
                     };
                     let scope: Vec<cpt::CompartmentId> = match (own, named) {
-                        (Some(o), Some(n)) if o != n => return Err(format!("a session of '{o}' counts only its own compartment's use")),
+                        (Some(o), Some(n)) if o != n => return Err(format!("a session of '{o}' counts only its own compartment's use").into()),
                         (Some(o), _) => vec![o],
                         (None, Some(n)) => vec![n],
                         (None, None) => cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).filter(|c| !c.is_common()).collect(),

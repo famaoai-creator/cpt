@@ -2,7 +2,7 @@
 
 use crate::*;
 
-pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::work::{self, Criterion};
     match rest {
         [] => return Err(usage_of(&["work"])),
@@ -42,13 +42,13 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     match rest {
         ["open", args @ ..] => {
             let (mut goal, mut c, mut source_ref, mut source_hash) = (None, Vec::new(), None, None);
-            let mut receipt = false;
             let mut decisions: Vec<String> = Vec::new();
             let mut it = args.iter();
             while let Some(a) = it.next() {
                 let mut val = || it.next().map(|v| v.to_string()).ok_or(format!("{a} needs a value"));
                 match *a {
-                    "--json" => receipt = true,
+                    // The answer is always JSON; --json is still taken, as before.
+                    "--json" => {}
                     "--goal" => goal = Some(val()?),
                     "--artifact" => c.push(Criterion::Artifact(PathBuf::from(val()?))),
                     "--check" => c.push(Criterion::Check(val()?)),
@@ -56,13 +56,13 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                     "--ref" => source_ref = Some(val()?),
                     "--source-sha256" => source_hash = Some(val()?),
                     "--decision" => decisions.push(val()?),
-                    other => return Err(format!("unexpected argument {other:?}")),
+                    other => return Err(CptError::usage(format!("unexpected argument {other:?}"))),
                 }
             }
             let goal = goal.ok_or("--goal is required")?;
             for d in &decisions {
                 if let Err(why) = cpt::ledger::stands(&p.root, &p.compartment, d)? {
-                    return Err(format!("{d} does not stand ({why})"));
+                    return Err(format!("{d} does not stand ({why})").into());
                 }
             }
             let id = match (source_ref, source_hash) {
@@ -75,15 +75,11 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             if !decisions.is_empty() {
                 work::basis(&p, &id, &decisions, &by)?;
             }
-            if receipt {
-                let w = work::show(&p, &id)?;
-                print_json("cpt.work-open/1", &json!({
-                    "work": id, "compartment": p.compartment, "managed_root": p.root,
-                    "opened_sha256": w.opened_sha256, "source": w.source,
-                }));
-            } else {
-                println!("{id}");
-            }
+            let w = work::show(&p, &id)?;
+            print_json("cpt.work-open/1", &json!({
+                "work": id, "compartment": p.compartment, "managed_root": p.root,
+                "opened_sha256": w.opened_sha256, "source": w.source,
+            }));
         }
         ["basis", id, decisions @ ..] if !decisions.is_empty() => {
             let d: Vec<String> = decisions.iter().map(|x| x.to_string()).collect();
@@ -113,7 +109,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         }
         ["inventory"] => {
             if env_session.is_some() || under_a_session() {
-                return Err("cpt work inventory is for an operator process".into());
+                return Err(cpt::CptError::people_only("cpt work inventory is for an operator process"));
             }
             let items: Vec<_> = work::load(&p.root, &p.compartment)?.into_values().map(|w| json!({
                 "work": w.id, "status": w.status, "revision": w.reworks, "opened_sha256": w.opened_sha256,
@@ -137,7 +133,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         }
         ["fingerprint", id] => {
             if env_session.is_some() || under_a_session() {
-                return Err("cpt work fingerprint is for an operator process".into());
+                return Err(cpt::CptError::people_only("cpt work fingerprint is for an operator process"));
             }
             let w = work::show(&p, id)?;
             let hashes = w.criteria.iter().enumerate().filter_map(|(n, c)| match c {
@@ -152,19 +148,17 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             let n: usize = n.parse().map_err(|_| "criterion must be a number")?;
             print_json("cpt.work/1", &serde_json::to_value(work::evidence(&p, id, n, &note_of(args)?, &by)?).map_err(|e| e.to_string())?);
         }
-        ["deliver", id, "--json"] => {
-            work::deliver(&p, id, "", &by)?;
-            print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
-        }
         ["deliver", id, args @ ..] => {
-            work::deliver(&p, id, &note_of(args)?, &by)?;
-            println!("{id} delivered");
+            // The answer is always JSON; --json is still taken, as before.
+            let args: Vec<&str> = args.iter().copied().filter(|a| *a != "--json").collect();
+            work::deliver(&p, id, &note_of(&args)?, &by)?;
+            print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
         }
         ["review", id] => return review(&p, id, env_session),
         ["review", id, flags @ ..] => return review_given(&p, id, flags, env_session),
         ["retract", id, "--reason", reason @ ..] if !reason.is_empty() => {
             if env_session.is_some() || under_a_session() {
-                return Err("cpt work retract is the operator's, outside cpt run".into());
+                return Err(CptError::people_only("cpt work retract is the operator's, outside cpt run"));
             }
             let moved = work::retract(&p, id, &reason.join(" "), &caller())?;
             print_json("cpt.work-retract/1", &json!({ "work": id, "moved": moved, "status": "delivered" }));
@@ -176,7 +170,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 
 /// `cpt work list` outside sessions: the works of every compartment (or one), with where
 /// each stands: what waits for the person, for an agent, or for nobody.
-pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError> {
     let (mut compartment, mut status, mut dir) = (None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -190,7 +184,7 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, String> {
     }
     const STANDS: [&str; 6] = ["open", "due", "stuck", "delivered", "accepted", "rejected"];
     if let Some(s) = status.filter(|s| !STANDS.contains(s)) {
-        return Err(format!("--status is one of {}; not {s:?}", STANDS.join(", ")));
+        return Err(format!("--status is one of {}; not {s:?}", STANDS.join(", ")).into());
     }
     let root = root_of(dir, cwd)?;
     if compartment.is_none() && dir.is_none() {
@@ -231,9 +225,9 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, String> {
 }
 
 /// `cpt work run`: hand works to their agents.
-pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     if env_session.is_some() || under_a_session() {
-        return Err("cpt work run starts agents; a session (CPT_SESSION is set) does not start others".into());
+        return Err(CptError::people_only("cpt work run starts agents; a session (CPT_SESSION is set) does not start others"));
     }
     let (mut compartment, mut role, mut limit, mut ids) = (None, None, 3usize, Vec::new());
     let mut it = args.iter();
@@ -269,7 +263,7 @@ pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 
 /// The person's review given whole (from the person's console): the questions' answers
 /// and the verdict, without running the agent's checks.
-pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::work::{self, Criterion, Status, Verdict};
     people_only("cpt work review", env_session)?;
     let by = work::actor(true, None);
@@ -296,12 +290,12 @@ pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_s
     };
     let w = work::show(p, id)?;
     if w.status != Status::Delivered {
-        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status));
+        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status).into());
     }
     for (i, yes) in answers {
         match w.criteria.get(i) {
             Some(Criterion::Ask(_)) => work::check_result(p, id, i, yes, &format!("answer: {}", if yes { "y" } else { "n" }), &by)?,
-            _ => return Err(format!("--answer {i}: criterion {i} is not a question")),
+            _ => return Err(format!("--answer {i}: criterion {i} is not a question").into()),
         }
     }
     let out = work::verdict(p, id, v, &note, &by)?;
@@ -319,15 +313,15 @@ pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_s
 
 /// The person's review: artifacts and their origin, checks run after confirmation,
 /// questions answered, then the verdict.
-pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use cpt::work::{self, Criterion, Status, Verdict};
     if !person(env_session) {
-        return Err("cpt work review is for a person at a terminal, outside cpt run".into());
+        return Err(CptError::people_only("cpt work review is for a person at a terminal, outside cpt run"));
     }
     let by = work::actor(true, None);
     let w = work::show(p, id)?;
     if w.status != Status::Delivered {
-        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status));
+        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status).into());
     }
     eprintln!("{id} ({}) opened by {}\ngoal: {}", w.compartment, w.opened_by, w.goal);
     if let Some(f) = &w.from {
@@ -439,18 +433,18 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
 }
 
 /// `cpt release`: for a person at a terminal, never for an agent.
-pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use std::io::IsTerminal;
     if env_session.is_some() || under_a_session() {
-        return Err("cpt release is for a person at a terminal, outside cpt run (CPT_SESSION is set, or an agent session started this)".into());
+        return Err(CptError::people_only("cpt release is for a person at a terminal, outside cpt run (CPT_SESSION is set, or an agent session started this)"));
     }
     let r = locate(Path::new(file), cwd)?;
     let Location::Compartment { label, root, .. } = &r.location else {
-        return Err(format!("{} is not in a compartment", r.path.display()));
+        return Err(format!("{} is not in a compartment", r.path.display()).into());
     };
     let tags = cpt::origin::of_path(root, &r.path)?;
     if tags.is_empty() {
-        return Err(format!("{} carries no tag; nothing to release", r.path.display()));
+        return Err(format!("{} carries no tag; nothing to release", r.path.display()).into());
     }
     // Not at a terminal: the person's console (as asked there), or a rule of the person's
     // policy, after its keys read the file.

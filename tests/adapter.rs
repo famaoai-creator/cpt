@@ -8,7 +8,7 @@ use std::path::Path;
 fn every_agent_has_one_adapter_under_its_own_name() {
     let names: Vec<String> = adapter::all().iter().map(|a| a.describe().name).collect();
     assert_eq!(names, ["claude", "codex", "devin", "grok", "cursor", "agy", "api"]);
-    for (a, agent) in adapter::all().iter().zip([Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Cursor, Agent::Agy, Agent::Api]) {
+    for (a, agent) in adapter::all().iter().zip([Agent::Builtin("claude"), Agent::Builtin("codex"), Agent::Builtin("devin"), Agent::Builtin("grok"), Agent::Builtin("cursor"), Agent::Builtin("agy"), Agent::Builtin("api")]) {
         let d = a.describe();
         assert_eq!(adapter::for_agent(agent).unwrap().describe(), d);
         adapter::check_describe(&d, true).unwrap();
@@ -32,8 +32,8 @@ fn an_adapter_refuses_what_it_does_not_know_and_says_no_its_own_way() {
         assert!(yes.exit == 0 && yes.stderr.is_none(), "{name}: an allow lets the call go on");
     }
     // A file tool without a path is an error (the hook refuses), never a pass.
-    assert!(adapter::for_agent(Agent::Claude).unwrap().classify("Read", &json!({}), cwd).is_err());
-    assert!(adapter::for_agent(Agent::Devin).unwrap().classify("write", &json!({}), cwd).is_err());
+    assert!(adapter::for_agent(Agent::Builtin("claude")).unwrap().classify("Read", &json!({}), cwd).is_err());
+    assert!(adapter::for_agent(Agent::Builtin("devin")).unwrap().classify("write", &json!({}), cwd).is_err());
 }
 
 #[test]
@@ -67,4 +67,131 @@ fn a_spilled_answer_is_read_back_once_and_only_from_the_agents_own_folder() {
     assert!(outside.exists());
     // An adapter that says nothing of spills: nothing is read.
     assert_eq!(adapter::read_spilled(adapter::by_name("codex").unwrap(), &note(&saved), &home).unwrap(), None);
+}
+
+/// How the eval suite runs one prompt headless is the adapter's to say, for a built-in name
+/// and for a connection alike; an agent with no such run says so.
+#[test]
+fn the_arguments_of_a_headless_run_are_the_adapters() {
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(config.path().join("connections.toml"), "[x]\nkind = \"llm\"\nagent = \"codex\"\n").unwrap();
+    let args = |llm: &str| adapter::of_llm(config.path(), llm).unwrap().describe().headless_args("hello");
+    assert_eq!(args("claude").unwrap(), ["-p", "hello", "--permission-mode", "acceptEdits", "--output-format", "json"]);
+    assert_eq!(args("x").unwrap(), ["exec", "--skip-git-repo-check", "hello"], "a connection runs its agent's");
+    assert_eq!(args("devin").unwrap(), ["-p", "hello"]);
+    assert!(args("grok").is_none());
+    assert!(adapter::of_llm(config.path(), "nobody").unwrap_err().contains("no LLM 'nobody'"));
+}
+
+/// The set of agents is the adapter registry's, not a list in the core: `agent = "<name>"`
+/// names a built-in adapter, the names a label allows without a connection are those whose
+/// agent signs in by itself, and a name no adapter has is refused with the ones there are.
+#[test]
+fn the_agents_are_the_adapter_registrys() {
+    use cpt::connect::{self, Connections, Kind};
+    let signs_in: Vec<String> = adapter::all().iter().map(|a| a.describe()).filter(|d| d.sign_in).map(|d| d.name).collect();
+    assert_eq!(connect::built_in_llms(), signs_in);
+    assert_eq!(signs_in, ["claude", "codex", "devin", "grok", "cursor", "agy"], "the names configurations already use");
+    assert!(!connect::built_in_llms().contains(&"api"), "the API agent needs a connection");
+    for name in adapter::builtin_names() {
+        let a = Agent::named(name).unwrap();
+        assert_eq!(a.name(), *name);
+        assert_eq!(a.to_string(), adapter::by_name(name).unwrap().describe().display);
+        let c = Connections::parse(&format!("[x]\nkind = \"llm\"\nagent = \"{name}\"\n")).unwrap();
+        assert!(matches!(c.kind("x"), Some(Kind::Llm { agent, .. }) if agent == a), "{name}");
+    }
+    // No agent named: the adapters' default, as before.
+    let c = Connections::parse("[x]\nkind = \"llm\"\n").unwrap();
+    assert!(matches!(c.kind("x"), Some(Kind::Llm { agent: Agent::Builtin("claude"), .. })));
+    let e = Connections::parse("[x]\nkind = \"llm\"\nagent = \"gemini\"\n").unwrap_err().to_string();
+    assert!(e.contains("unknown agent \"gemini\"") && e.contains("codex"), "{e}");
+    assert_eq!(serde_json::to_value(Agent::Builtin("codex")).unwrap(), json!("codex"));
+}
+
+/// How a call to an LLM's API is written and read is the adapter crate's (`llm_api`), not
+/// the core's: each protocol names its own path and headers, the connection's headers come
+/// first and win, and a protocol cpt does not know is refused.
+#[test]
+fn the_wire_protocols_are_the_adapter_crates() {
+    use cpt::adapter::llm_api::{protocol, Call, Endpoint, PROTOCOLS};
+    let mut e = Endpoint { url: "https://x".into(), model: "m".into(), max_tokens: 10, auth: "x-api-key".into(), ..Endpoint::default() };
+    for name in PROTOCOLS {
+        let p = protocol(name).unwrap();
+        let (url, body) = p.request(&e, "sys", &[], &[p.user("hi")]);
+        assert!(url.starts_with("https://x/") && body["model"] == "m", "{name}: {url} {body}");
+        let done = p.results(&[(Call { id: "c1".into(), name: "Read".into(), input: json!({}) }, "out".into(), false)]);
+        assert!(done[0].to_string().contains("c1"), "{name}");
+    }
+    assert!(protocol("smoke-signals").err().is_some_and(|e| e.contains("unknown protocol")));
+    let h = protocol("anthropic").unwrap().headers(&e, Some("k"));
+    assert_eq!(h.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["anthropic-version", "x-api-key"]);
+    e.headers.insert("Anthropic-Version".into(), json!("2099-01-01"));
+    e.auth = "bearer".into();
+    let h = protocol("anthropic").unwrap().headers(&e, Some("k"));
+    assert_eq!(h, [("Anthropic-Version".to_owned(), "2099-01-01".to_owned()), ("authorization".to_owned(), "Bearer k".to_owned())]);
+    let r = protocol("openai").unwrap().reply(&json!({ "choices": [{ "message": { "content": "done" } }], "usage": { "prompt_tokens": 5, "completion_tokens": 2 } }), "conv", 1, Some("run-1".into())).unwrap();
+    assert_eq!((r.text.as_str(), r.usage.input, r.usage.run.as_deref()), ("done", 5, Some("run-1")));
+}
+
+/// The files agents load by themselves are the adapters' to declare, and together they
+/// still cover every file the core once listed itself (none of them goes untagged).
+#[test]
+fn the_adapters_together_declare_every_instruction_file_the_core_once_listed() {
+    let once = [
+        "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", "GROK.md",
+        ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules",
+        ".claude/skills", ".claude/agents", ".claude/commands", ".agents/skills",
+    ];
+    let mut now: Vec<&str> = cpt::hook::instruction_names().iter().map(String::as_str).collect();
+    let mut once = once.to_vec();
+    now.sort();
+    once.sort();
+    assert_eq!(now, once);
+}
+
+/// The context windows cpt knows without `models.toml` are the ones the adapters publish
+/// (Claude Code's adapter, the Claude models').
+#[test]
+fn the_default_context_windows_are_the_ones_the_adapters_publish() {
+    let limits = cpt::context::Limits::default();
+    let published: Vec<adapter::ModelLimit> = adapter::all().iter().flat_map(|a| a.describe().model_limits).collect();
+    assert!(published.iter().any(|m| m.model.starts_with("claude-")), "the Claude adapter publishes its models");
+    for m in &published {
+        let l = limits.of(&m.model).unwrap();
+        assert_eq!((l.context, l.output, l.source.as_str()), (m.context, m.output, "builtin"), "{}", m.model);
+    }
+    assert!(adapter::by_name("codex").unwrap().describe().model_limits.iter().all(|m| !m.model.starts_with("claude-")));
+}
+
+/// An adapter that does not say where its agent loads MCP servers from (a module built
+/// before cpt asked answers `None`) is not launched: cpt cannot tell whether the agent
+/// would start servers besides its own.
+#[test]
+fn an_adapter_that_does_not_say_where_its_agent_loads_mcp_servers_is_refused() {
+    #[derive(Debug)]
+    struct Silent;
+    impl adapter::Adapter for Silent {
+        fn describe(&self) -> adapter::Describe {
+            adapter::Describe { mcp: None, ..adapter::by_name("claude").unwrap().describe() }
+        }
+        fn launch(&self, r: &adapter::Rules) -> Result<adapter::Launch, String> {
+            adapter::by_name("claude").unwrap().launch(r)
+        }
+        fn classify(&self, tool: &str, input: &serde_json::Value, cwd: &Path) -> Result<Reach, String> {
+            adapter::by_name("claude").unwrap().classify(tool, input, cwd)
+        }
+        fn render(&self, deny: Option<&str>) -> adapter::HookOut {
+            adapter::by_name("claude").unwrap().render(deny)
+        }
+        fn hosted(&self) -> Option<adapter::hosted::Hosted> {
+            adapter::by_name("claude").unwrap().hosted()
+        }
+    }
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // The same adapter, saying where: a clean folder starts.
+    cpt::run::other_mcp_servers(t.path(), t.path(), adapter::by_name("claude").unwrap(), &home).unwrap();
+    let err = cpt::run::other_mcp_servers(t.path(), t.path(), &Silent, &home).unwrap_err();
+    assert!(err.contains("does not say where"), "{err}");
 }

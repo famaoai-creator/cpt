@@ -4,8 +4,8 @@
 Usage:
   meeting-hint.py --out <hint.txt> [--glossary <def>]... [--materials <manifest>] [--max 1024]
 
-<def> is a cpt.glossary/1 definition as `cpt def show <c> cpt.glossary/1 <name>` prints it
-(or its TOML file). <manifest> is materials-prep's cpt.materials/1 record of the meeting
+<def> is a file holding a cpt.glossary/1 definition as `cpt def show <c> cpt.glossary/1 <name>`
+prints it (cpt.def-show/1 JSON; never the TOML file). <manifest> is materials-prep's cpt.materials/1 record of the meeting
 (inbox/materials/<event>--materials.json, the kit's [intake.materials] drop): the meeting's title and the names of the files
 fetched for it add their proper nouns (words in kanji, katakana or capitals).
 
@@ -24,9 +24,10 @@ import os
 import re
 import sys
 
-# What the kit's programs share (kitlib.py, next to this one).
+# cpt's conventions (cpt_client.py) and what the kit's programs share (kitlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, list_of, load_def, run  # noqa: E402
+from cpt_client import fail, run  # noqa: E402
+from kitlib import list_of, load_def, load_record  # noqa: E402
 
 
 LIMIT = 1024
@@ -69,9 +70,7 @@ def main():
                 terms.append((order.get(t.get("kind"), 3), t["means"].strip()))
     words += [m for _, m in sorted(terms, key=lambda x: x[0])]
     if materials:
-        m = load_def(materials, None)
-        if not isinstance(m, dict) or m.get("schema") != "cpt.materials/1":
-            fail(f"{materials}: expected materials-prep's cpt.materials/1 record")
+        m = load_record(materials, "cpt.materials/1", hint=" (materials-prep's record)")
         words += proper_words((m.get("meeting") or {}).get("title") or "")
         for i in list_of(m, "items", materials):
             name = (i.get("name") if isinstance(i, dict) else None) or ""

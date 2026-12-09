@@ -3,10 +3,10 @@
 use crate::*;
 
 /// `cpt talk`: see [`cpt::talk`].
-pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     use std::collections::BTreeMap;
     if env_session.is_some() {
-        return Err("cpt talk starts agents; a session (CPT_SESSION is set) does not start others".into());
+        return Err(CptError::people_only("cpt talk starts agents; a session (CPT_SESSION is set) does not start others"));
     }
     let usage = "usage: cpt talk --member <name>=<llm> --member <name>=<llm> [--model|--effort|--role|--resume <name>=<value>] \
                  [--order a,b] [--turns N] [--until <text>] [--stdin] [--ref <id>] [--carries <owner>:<agreement>]... <topic>...";
@@ -35,7 +35,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         }
     }
     if rest.is_empty() || rest.first().is_some_and(|a| a.starts_with("--")) {
-        return Err(usage.into());
+        return Err(CptError::usage(usage));
     }
     if turns == 0 || turns > 100 {
         return Err("--turns: from 1 to 100".into());
@@ -43,7 +43,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let topic = rest.join(" ");
     for (k, m) in &per {
         if let Some(n) = m.keys().find(|n| !members.iter().any(|(x, _)| x == *n)) {
-            return Err(format!("--{k} {n}=...: no member '{n}'"));
+            return Err(format!("--{k} {n}=...: no member '{n}'").into());
         }
     }
     let config = config_dir().ok_or("HOME is not set")?;
@@ -51,7 +51,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let connections = cpt::connect::Connections::load(&config)?;
     let here = locate(cwd, cwd)?;
     let cpt::locate::Location::Compartment { label, .. } = here.location else {
-        return Err(format!("{} is not inside a compartment", cwd.display()));
+        return Err(format!("{} is not inside a compartment", cwd.display()).into());
     };
     let allowed = connections.resolve(&label)?;
     let exe = cpt::ask::exe()?;
@@ -62,10 +62,10 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             .iter()
             .find(|(n, k)| n == llm && matches!(k, cpt::connect::Kind::Llm { .. }))
             .map(|(_, k)| k.clone())
-            .ok_or_else(|| format!("member '{name}': the compartment allows no LLM '{llm}'"))?;
+            .ok_or_else(|| CptError::refused(format!("member '{name}': the compartment allows no LLM '{llm}'")))?;
         let adapter = cpt::adapter::resolve(&kind, &config)?;
         if adapter.ask(None).is_none() {
-            return Err(format!("member '{name}': cpt does not drive {} turn by turn yet", adapter.describe().display));
+            return Err(format!("member '{name}': cpt does not drive {} turn by turn yet", adapter.describe().display).into());
         }
         adapters.push(adapter);
     }

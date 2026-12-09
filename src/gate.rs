@@ -7,6 +7,7 @@
 //! command = ["kyberion", "cpt-gate"]
 //! timeout_ms = 5000              # default 5000, at most 20000 (below the hook's deadline)
 //! points = ["launch", "tool"]    # default both
+//! store = "control"              # optional: the registered extension whose store it reads
 //! ```
 //!
 //! cpt writes one JSON request (`"schema": "cpt.gate/1"`) to the program's standard input
@@ -22,7 +23,16 @@
 //!
 //! The gate a launch uses is recorded in its start event; the hook reads it there, so a
 //! session cannot drop it from its own settings. The program runs with a bare environment
-//! (`PATH` and `HOME` only). Every answer is in the audit log.
+//! (`PATH` and `HOME`, and cpt's `CPT_CONFIG_DIR` and `CPT_STATE_DIR` when they are set).
+//! Every answer is in the audit log.
+//!
+//! **Its store.** A gate decides from what the operator recorded (charters, approvals), kept
+//! in a store (`cpt store`). A session has no store, and the gate runs inside a session's tool
+//! calls, so cpt gives each start of the gate a grant of its own: with `store = "<ext>"`, the
+//! request carries `"store": {"ext", "grant", "cpt"}` (`cpt`: this cpt's path), and `cpt
+//! store` answers requests with that grant for that extension, in the operator's scope and
+//! the request's compartment: reads at every point, writes only at `launch`. The grant ends
+//! when the gate answers. See `cpt::store::Grant`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -51,6 +61,9 @@ pub struct Gate {
     /// the launch's record with the rest, so a session cannot change what its hook asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cedar: Option<String>,
+    /// The registered extension whose store the program reads (`cpt store` with a grant).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
 }
 
 fn five_seconds() -> u64 {
@@ -90,6 +103,14 @@ impl Gate {
         }
         if let Some(p) = self.points.iter().find(|p| !POINTS.contains(&p.as_str())) {
             return Err(format!("point '{p}': use {}", POINTS.join(" or ")));
+        }
+        if let Some(s) = &self.store {
+            if self.command.is_empty() {
+                return Err("store is for the gate's program: name it in command".into());
+            }
+            if !crate::store::valid_name(s) {
+                return Err(format!("store {s:?}: a registered extension's name (lowercase letters, digits and '-')"));
+            }
         }
         Ok(())
     }
@@ -135,7 +156,7 @@ impl Gate {
         cmd.args(&self.command[1..]).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         // Its own process group, so whatever it starts ends with it.
         crate::platform::isolate(&mut cmd);
-        for k in ["PATH", "HOME"] {
+        for k in ["PATH", "HOME", "CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
             if let Some(v) = std::env::var_os(k) {
                 cmd.env(k, v);
             }
@@ -216,7 +237,7 @@ pub fn load(config_dir: &Path) -> Result<Option<Gate>, String> {
             g.cedar = c;
             g
         }
-        (None, Some(c)) => Gate { command: Vec::new(), timeout_ms: five_seconds(), points: all_points(), cedar: Some(c) },
+        (None, Some(c)) => Gate { command: Vec::new(), timeout_ms: five_seconds(), points: all_points(), cedar: Some(c), store: None },
     };
     g.check().map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(g))
@@ -262,7 +283,19 @@ fn cedar_answer(text: &str, request: &Value) -> Result<Option<String>, String> {
 pub fn consult(root: &Path, gate: &Gate, mut request: Value) -> Option<String> {
     request["schema"] = json!(SCHEMA);
     request["managed_root"] = json!(root);
+    // The request as recorded: without the grant (it is void once the gate answers anyway).
+    let recorded = request.clone();
+    let held = match store_grant(root, gate, &request) {
+        Ok(h) => h,
+        Err(e) => return refuse_unasked(root, &recorded, format!("the gate's store grant could not be given, so the call is refused: {e}")),
+    };
+    if let Some(h) = &held {
+        let cpt = crate::boxed::exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        request["store"] = json!({ "ext": gate.store, "grant": h.token, "cpt": cpt });
+    }
     let refused = gate.ask(&request);
+    drop(held);
+    let request = recorded;
     let event = json!({
         "tool": "cpt gate", "access": "gate", "point": request["point"], "allowed": refused.is_none(),
         "run": request["run"], "session": request["compartment"], "compartment": request["compartment"],
@@ -274,12 +307,41 @@ pub fn consult(root: &Path, gate: &Gate, mut request: Value) -> Option<String> {
     }
 }
 
+/// The grant for this start of the gate, when it names a store and will be run.
+fn store_grant(root: &Path, gate: &Gate, request: &Value) -> Result<Option<crate::store::Held>, String> {
+    let Some(ext) = &gate.store else { return Ok(None) };
+    if gate.command.is_empty() {
+        return Ok(None);
+    }
+    let state = crate::act::state_dir_from_env().ok_or("HOME is not set")?;
+    let point = request["point"].as_str().unwrap_or_default();
+    let until_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default() + u128::from(gate.timeout_ms);
+    let g = crate::store::Grant {
+        ext: ext.clone(),
+        root: root.to_path_buf(),
+        compartment: request["compartment"].as_str().unwrap_or_default().to_owned(),
+        write: point == "launch",
+        until_ms,
+    };
+    crate::store::grant(&state, &g).map(Some)
+}
+
+fn refuse_unasked(root: &Path, request: &Value, reason: String) -> Option<String> {
+    let event = json!({
+        "tool": "cpt gate", "access": "gate", "point": request["point"], "allowed": false,
+        "run": request["run"], "session": request["compartment"], "compartment": request["compartment"],
+        "asked": request["tool"], "ref": request["ref"], "task_sha256": request["task_sha256"], "request_sha256": crate::audit::sha256_hex(request.to_string().as_bytes()), "reason": reason,
+    });
+    let _ = crate::audit::append(root, &event);
+    Some(reason)
+}
+
 #[cfg(test)]
 mod cedar_tests {
     use super::*;
 
     fn gate(policies: &str) -> Gate {
-        Gate { command: Vec::new(), timeout_ms: 5000, points: all_points(), cedar: Some(policies.into()) }
+        Gate { command: Vec::new(), timeout_ms: 5000, points: all_points(), cedar: Some(policies.into()), store: None }
     }
 
     #[test]

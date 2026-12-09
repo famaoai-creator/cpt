@@ -62,61 +62,76 @@ use std::path::{Path, PathBuf};
 
 pub const CONNECTIONS_FILE: &str = "connections.toml";
 pub const SECRETS_DIR: &str = "secrets";
-pub const CLAUDE: &str = "claude";
-pub const CODEX: &str = "codex";
-pub const DEVIN: &str = "devin";
-pub const GROK: &str = "grok";
-pub const CURSOR: &str = "cursor";
-pub const AGY: &str = "agy";
 pub const WEB: &str = "web";
 
-/// The LLMs a label allows by their built-in name, with no connection defined: each the
-/// name of the built-in adapter of its agent.
-pub const BUILT_IN_LLMS: &[(&str, Agent)] =
-    &[(CLAUDE, Agent::Claude), (CODEX, Agent::Codex), (DEVIN, Agent::Devin), (GROK, Agent::Grok), (CURSOR, Agent::Cursor), (AGY, Agent::Agy)];
+/// The LLMs a label may allow with no connection defined: the built-in adapters whose
+/// agent signs in by itself ([`crate::adapter::Describe::sign_in`]), each by its name.
+pub fn built_in_llms() -> Vec<&'static str> {
+    crate::adapter::builtin_names().iter().copied().filter(|n| crate::adapter::by_name(n).is_some_and(|a| a.describe().sign_in)).collect()
+}
 
 /// The names cpt gives a meaning of its own, besides the sign-ins' connectors: the built-in
 /// LLMs, the web and cpt itself.
 pub fn built_in_names() -> Vec<&'static str> {
-    BUILT_IN_LLMS.iter().map(|(n, _)| *n).chain([WEB, "cpt"]).collect()
+    built_in_llms().into_iter().chain([WEB, "cpt"]).collect()
 }
 
 
-/// The agent program `cpt run` starts for an LLM.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+/// The agent program `cpt run` starts for an LLM: a built-in adapter's, by the adapter's
+/// name (`agent = "codex"` in `connections.toml`; the set is the adapters'), or the
+/// agent of a WebAssembly adapter the connection pins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Agent {
-    /// Claude Code.
-    #[default]
-    Claude,
-    /// OpenAI Codex (its TUI, `exec`, or `app-server`).
-    Codex,
-    /// Cognition's Devin CLI, run on this machine (never its cloud sessions).
-    Devin,
-    /// xAI's Grok Build, its shell refused (see the adapter).
-    Grok,
-    /// Cursor's agent CLI (`cursor-agent`), its shell refused (see the adapter).
-    Cursor,
-    /// Google's Antigravity CLI, its shell refused (see the adapter).
-    Agy,
-    /// An LLM's API, with cpt's own agent (`cpt agent`; see the `api` adapter).
-    Api,
-    /// An agent whose adapter is a WebAssembly module the connection pins.
+    Builtin(&'static str),
     Wasm,
+}
+
+impl Default for Agent {
+    /// The adapters' default ([`cpt_adapter::builtin::DEFAULT`]).
+    fn default() -> Self {
+        Agent::Builtin(cpt_adapter::builtin::DEFAULT)
+    }
+}
+
+impl Agent {
+    /// The agent of the built-in adapter `name` (or `wasm`); `None` for a name no adapter has.
+    pub fn named(name: &str) -> Option<Agent> {
+        if name == "wasm" {
+            return Some(Agent::Wasm);
+        }
+        crate::adapter::builtin_names().iter().find(|n| **n == name).map(|n| Agent::Builtin(n))
+    }
+
+    /// The adapter's name, or `wasm`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Agent::Builtin(n) => n,
+            Agent::Wasm => "wasm",
+        }
+    }
+}
+
+impl serde::Serialize for Agent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Agent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Agent::named(&name).ok_or_else(|| {
+            serde::de::Error::custom(format!("unknown agent {name:?}: one of {} (or adapter = \"<module>.wasm\")", crate::adapter::builtin_names().join(", ")))
+        })
+    }
 }
 
 impl std::fmt::Display for Agent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Agent::Claude => "Claude Code",
-            Agent::Codex => "Codex",
-            Agent::Devin => "Devin",
-            Agent::Grok => "Grok Build",
-            Agent::Cursor => "Cursor Agent",
-            Agent::Agy => "Antigravity CLI",
-            Agent::Api => "API",
-            Agent::Wasm => "a WebAssembly adapter's agent",
-        })
+        match crate::adapter::for_agent(*self) {
+            Some(a) => f.write_str(&a.describe().display),
+            None => f.write_str("a WebAssembly adapter's agent"),
+        }
     }
 }
 
@@ -298,7 +313,7 @@ impl Connections {
         Ok(connections)
     }
 
-    pub fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, crate::CptError> {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut defs = BTreeMap::new();
         let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -314,9 +329,9 @@ impl Connections {
         }
         for (name, v) in table {
             if !valid_name(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
-                return Err(format!("'{name}' cannot be defined: use letters, digits, '-' and '_', and not a built-in name"));
+                return Err(format!("'{name}' cannot be defined: use letters, digits, '-' and '_', and not a built-in name").into());
             }
-            let toml::Value::Table(mut t) = v else { return Err(format!("'{name}' must be a table")) };
+            let toml::Value::Table(mut t) = v else { return Err(format!("'{name}' must be a table").into()) };
             let kind = t.remove("kind").and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
             let bad = |e: toml::de::Error| format!("'{name}': {e}");
             let k = match kind.as_str() {
@@ -325,19 +340,19 @@ impl Connections {
                     let (agent, wasm) = match (d.adapter, d.adapter_sha256) {
                         (None, None) => (d.agent, None),
                         (Some(path), Some(sha256)) => {
-                            if d.agent != Agent::Claude {
-                                return Err(format!("'{name}': an adapter replaces agent; give one of them"));
+                            if d.agent != Agent::default() {
+                                return Err(format!("'{name}': an adapter replaces agent; give one of them").into());
                             }
                             let p = Path::new(&path);
                             if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-                                return Err(format!("'{name}': the adapter lives in cpt's config folder (a relative path without ..)"));
+                                return Err(format!("'{name}': the adapter lives in cpt's config folder (a relative path without ..)").into());
                             }
                             if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-                                return Err(format!("'{name}': adapter_sha256 must be 64 hex digits"));
+                                return Err(format!("'{name}': adapter_sha256 must be 64 hex digits").into());
                             }
                             (Agent::Wasm, Some(WasmRef { path, sha256: sha256.to_ascii_lowercase() }))
                         }
-                        _ => return Err(format!("'{name}': an adapter needs both adapter and adapter_sha256")),
+                        _ => return Err(format!("'{name}': an adapter needs both adapter and adapter_sha256").into()),
                     };
                     // Settings that carry the compartment's own controls belong to cpt (a
                     // loaded adapter's are checked when it is loaded).
@@ -345,7 +360,7 @@ impl Connections {
                         let reserved = a.describe().reserved_settings;
                         if let Some(r) = d.settings.keys().find(|k| reserved.contains(k)) {
                             let hint = if r.starts_with("model") || r == "effortLevel" { " (give model, models and effort beside settings)" } else { "" };
-                            return Err(format!("'{name}' may not set '{r}'; cpt run owns it{hint}"));
+                            return Err(crate::CptError::refused(format!("'{name}' may not set '{r}'; cpt run owns it{hint}")));
                         }
                     }
                     let settings = match serde_json::to_value(&d.settings).map_err(|e| e.to_string())? {
@@ -367,12 +382,12 @@ impl Connections {
                         let table: BTreeMap<String, crate::act::Effect> =
                             e.try_into().map_err(|_| format!("'{name}': effects is a table of tool names (or patterns) and \"reversible\" or \"irreversible\""))?;
                         if let Some(bad) = table.keys().find(|k| k.is_empty() || k.contains(':')) {
-                            return Err(format!("'{name}': effects names {bad:?}: a tool name, or a pattern with * at its start or end"));
+                            return Err(format!("'{name}': effects names {bad:?}: a tool name, or a pattern with * at its start or end").into());
                         }
                         effects.insert(name.clone(), table);
                     }
                     if !t.contains_key("command") && !t.contains_key("url") {
-                        return Err(format!("connector '{name}' needs a command or a url"));
+                        return Err(format!("connector '{name}' needs a command or a url").into());
                     }
                     check_reach(&name, &t)?;
                     match t.remove("personal") {
@@ -380,7 +395,7 @@ impl Connections {
                         Some(toml::Value::Boolean(true)) => {
                             personal.insert(name.clone());
                         }
-                        Some(_) => return Err(format!("connector '{name}': personal is true or false")),
+                        Some(_) => return Err(format!("connector '{name}': personal is true or false").into()),
                     }
                     match serde_json::to_value(&t).map_err(|e| e.to_string())? {
                         Value::Object(m) => Kind::Connector(m),
@@ -393,7 +408,7 @@ impl Connections {
                     e.check()?;
                     Kind::Engine(e)
                 }
-                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine")),
+                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine").into()),
             };
             defs.insert(name, k);
         }
@@ -402,8 +417,8 @@ impl Connections {
 
     /// What `name` is, or `None` if nobody defines it.
     pub fn kind(&self, name: &str) -> Option<Kind> {
-        if let Some((_, agent)) = BUILT_IN_LLMS.iter().find(|(n, _)| *n == name) {
-            return Some(Kind::Llm { agent: *agent, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() });
+        if let Some(agent) = built_in_llms().into_iter().find(|n| *n == name).map(Agent::Builtin) {
+            return Some(Kind::Llm { agent, env: BTreeMap::new(), settings: Map::new(), wasm: None, choice: Choice::default(), contract: Contract::default() });
         }
         match name {
             // A sign-in's connectors (`claude-ai`), or one of them (`claude-ai:Gmail`,

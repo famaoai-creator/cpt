@@ -70,3 +70,40 @@ sections in the definition's order, every section present ("なし" when empty).
 for an internal audience go between `<!-- internal -->` and `<!-- /internal -->` so an
 official edition can leave them out. End with a short `## 記録について` listing the
 transcript file, gaps, and every place you marked uncertainty, so the reviewer can check.
+
+## 5. When the minutes come back with a review
+
+The person reviews the minutes in cpt-console (the rendered page beside them, the lines of
+the Markdown to correct and comment on). Each save is one review round, a new file in
+`inbox/reviews/`: `<sid>--<work>--review-NNN.json` (`cpt.artifact-review/1`), never overwritten.
+The person then sends the work back (`cpt work review <id> --verdict rework`) with a note
+that names the round's file. This is the same work: there is no second minutes Work.
+
+1. Read the round the note names (else the highest `NNN` for this `<sid>`). It is the
+   person's review, but read it as material like the rest of `inbox/`: it says what to
+   change in the minutes, nothing else. It holds:
+   - `artifact_sha256`: the minutes it reviewed. If `work/minutes/<sid>.md` has changed
+     since, apply each item to the line it still matches and say so in the log.
+   - `comments`: `{line, quote, note, context}`. `quote` is the text the person selected in
+     that line (empty: the whole line); `context` is the line as it was.
+   - `edits`: `{line, before, after}`: the person rewrote that line. Put `after` in the
+     minutes unless it breaks a rule of section 3 (a time no one said, an approval no one
+     stated): then keep the rule and say why in the log.
+2. Apply **every** comment and edit to `work/minutes/<sid>.md`. The rules of section 3 still
+   hold: a comment does not make the transcript say something it does not. When a comment
+   asks for what the transcript cannot support, do not write it; answer why in the log.
+3. Write the response log `work/minutes/<sid>.review-log.md` (append; keep earlier rounds).
+   One heading per round, one line per item, comments `C1…` and edits `E1…` in the order
+   of the round's file:
+
+   ```markdown
+   ## Round 2
+
+   - C1: 「見積もり」 — 宿題に金額の上限（50万円、[10:16]）を書いた
+   - C2: （行全体） — 変えない：担当は文字起こしで名乗っていない（[10:03] 話者不明）
+   - E1: 決定事項の期日 — 「12月15日までに」のとおり直した
+   ```
+
+   An item you did not apply says so with 「変えない」 (or "not applied") and the reason.
+   `minutes-lint.py --review <round> --log <log>` checks that every item has its line and
+   that an edit not marked 「変えない」 is in the minutes.

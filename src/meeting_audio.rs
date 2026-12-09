@@ -1,4 +1,5 @@
-//! Bounded recording using explicitly registered AVFoundation input devices.
+//! Bounded recording using explicitly registered input devices, through the meeting media
+//! seam's approved device driver (`crate::seam::audio`).
 use crate::seam::audio::Input;
 use crate::{audit, platform, store, work};
 use serde::{Deserialize, Serialize};
@@ -48,9 +49,6 @@ struct WindowTarget {
 struct Settings {
     #[serde(rename = "folder")]
     _folder: PathBuf,
-    #[serde(rename = "ffmpeg")]
-    _ffmpeg: PathBuf,
-    ffplay: Option<PathBuf>,
     microphone: Option<Selector>,
     loopback: Option<Selector>,
     output: PathBuf,
@@ -133,13 +131,13 @@ fn window_text_ok(text: &str) -> bool {
 /// How `capture` starts a meeting that has no grant of its own: the caller decides, as the
 /// person or a `record` rule (see `cpt::autonomy`), on the agenda entry its calendar made.
 pub struct RuleHook<'a> {
-    pub start: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<RuleStart, String>,
+    pub start: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<RuleStart, crate::CptError>,
     /// Whether what the rule started may go on now (it is live, not held, not forbidden),
     /// without deciding anything: for screenshots of a recording the rule started.
-    pub goes_on: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<(), String>,
+    pub goes_on: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<(), crate::CptError>,
     /// Whether the registration, as read for this use, is the one the person accepted (what
     /// runs on its own; see [`crate::ext::registration_accepted`]).
-    pub accepted: &'a dyn Fn(&store::Registered) -> Result<(), String>,
+    pub accepted: &'a dyn Fn(&store::Registered) -> Result<(), crate::CptError>,
     /// Set when a rule's recording opened the devices: the rule, for its breaker.
     pub started: std::cell::RefCell<Option<String>>,
 }
@@ -264,7 +262,6 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
 #[derive(Deserialize)]
 struct Backend {
     folder: PathBuf,
-    ffmpeg: PathBuf,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -443,7 +440,7 @@ pub fn run(
     camera: bool,
     window: bool,
     hook: Option<&RuleHook>,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CptError> {
     let (args, expected_authorization) = match args {
         [command @ .., "--authorization", slot, expires, revision]
             if !camera
@@ -483,19 +480,17 @@ pub fn run(
     }
     let backend: Backend =
         serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
-    if !backend.folder.is_absolute()
-        || backend.folder.canonicalize().map_err(|e| e.to_string())? != place.dir
-        || !backend.ffmpeg.is_absolute()
-        || !backend.ffmpeg.is_file()
-    {
-        return Err("meeting audio settings need the current compartment folder and an absolute FFmpeg path".into());
+    if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| e.to_string())? != place.dir {
+        return Err("meeting audio settings need the current compartment folder".into());
     }
+    // The programs the device driver's plans run, each under its tool's name.
+    let programs = crate::seam::audio::programs(&reg.settings)?;
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || {
         crate::seam::audio::MeetingDevices::here(
             config,
             seams.meeting_audio.as_ref(),
-            &backend.ffmpeg,
+            &programs,
             camera,
         )
     };
@@ -516,9 +511,15 @@ pub fn run(
             .collect();
         return Ok(json!({"items":items}));
     }
-    let settings: Settings = serde_json::from_value(reg.settings).map_err(|e| e.to_string())?;
+    let mut own = reg.settings;
+    if let Some(o) = own.as_object_mut() {
+        for tool in crate::seam::audio::program_settings() {
+            o.remove(&tool);
+        }
+    }
+    let settings: Settings = serde_json::from_value(own).map_err(|e| e.to_string())?;
     if !SEGMENT_SECONDS.contains(&settings.segment_seconds) {
-        return Err(format!("meeting audio segments must be {}–{} seconds", SEGMENT_SECONDS.start(), SEGMENT_SECONDS.end()));
+        return Err(format!("meeting audio segments must be {}–{} seconds", SEGMENT_SECONDS.start(), SEGMENT_SECONDS.end()).into());
     }
     if settings.keep_awake.as_deref().is_some_and(|p| !p.is_absolute() || !p.is_file()) {
         return Err("keep_awake must be the absolute path of the program that keeps the machine awake".into());
@@ -531,23 +532,23 @@ pub fn run(
     }
     if let Some(screen) = &settings.screen {
         if !SCREEN_INTERVAL.contains(&screen.interval_seconds) {
-            return Err(format!("[screen] interval_seconds must be {}–{} seconds", SCREEN_INTERVAL.start(), SCREEN_INTERVAL.end()));
+            return Err(format!("[screen] interval_seconds must be {}–{} seconds", SCREEN_INTERVAL.start(), SCREEN_INTERVAL.end()).into());
         }
         if screen.title.as_deref().is_some_and(|t| t.trim().is_empty() || !window_text_ok(t)) {
             return Err("[screen] title is the text the meeting's window title holds: not blank, at most 256 characters, without control characters".into());
         }
         if screen.dedupe_distance > SCREEN_DISTANCE_MAX {
-            return Err(format!("[screen] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}"));
+            return Err(format!("[screen] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
         }
         if screen.apps.is_empty() || screen.apps.iter().any(|a| a.trim().is_empty() || !window_text_ok(a)) {
             return Err("[screen] apps lists the apps (their ids: bundle ids on macOS) whose windows may be taken".into());
         }
     }
     if settings.keep_days.is_some_and(|d| !(1..=KEEP_DAYS_MAX).contains(&d)) {
-        return Err(format!("keep_days is 1 to {KEEP_DAYS_MAX} days"));
+        return Err(format!("keep_days is 1 to {KEEP_DAYS_MAX} days").into());
     }
     if args == ["expire"] && !camera && !window {
-        return expire(place, &settings, crate::clock::now_unix());
+        return Ok(expire(place, &settings, crate::clock::now_unix())?);
     }
     let controlled_playback = matches!(args, ["play-controlled", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);
@@ -596,7 +597,7 @@ pub fn run(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
     {
-        return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})"));
+        return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})").into());
     }
     let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
     // A meeting without a grant of its own: a calendar meeting the person or a `record`
@@ -614,7 +615,7 @@ pub fn run(
                 return Err("no recording grant for this event, and meeting-audio.toml gives no standing grant for rules (rule_record = true)".into());
             }
             if stopped(state, place, event)? {
-                return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over"));
+                return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over").into());
             }
             let calendared =
                 crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
@@ -630,7 +631,7 @@ pub fn run(
                     .unwrap_or(i64::MIN),
             );
             if crate::clock::now_unix() < floor {
-                return Err(format!("the meeting before it is scheduled or recorded until {}: this one is not recorded before then", crate::clock::rfc3339(floor)));
+                return Err(format!("the meeting before it is scheduled or recorded until {}: this one is not recorded before then", crate::clock::rfc3339(floor)).into());
             }
             // A span no recording can have is refused before deciding: a rule's decision
             // (and `daily`) is never spent on a meeting that cannot be recorded.
@@ -642,7 +643,7 @@ pub fn run(
                     crate::clock::rfc3339(calendared.end_unix),
                     most / 3600,
                     most % 3600 / 60
-                ));
+                ).into());
             }
             let start = (hook.start)(event, &calendared)?;
             let ceiling = calendared
@@ -705,7 +706,7 @@ pub fn run(
                 .ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
             if let Some(rule) = &rule {
                 if !settings.screen.as_ref().is_some_and(|s| s.rule_screenshots) {
-                    return Err(format!("rule {rule} started this recording, and meeting-audio.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)"));
+                    return Err(format!("rule {rule} started this recording, and meeting-audio.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
                 }
                 let hook = hook.ok_or("only cpt meeting-audio decides whether a rule's recording goes on")?;
                 let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
@@ -760,7 +761,7 @@ pub fn run(
         return meeting_evidence(place, grant, &settings, None);
     }
     if let ["screen", _, options @ ..] = args {
-        return screen(config, state, place, &reg.sha256, grant, &settings, options, screen_rule.as_deref());
+        return Ok(screen(config, state, place, &reg.sha256, grant, &settings, options, screen_rule.as_deref())?);
     }
 
     if playing && (camera || !grant.playback) {
@@ -920,7 +921,7 @@ pub fn run(
         Err(std::fs::TryLockError::WouldBlock) => {
             return Ok(json!({"event":event,"status":"busy","usable":false}))
         }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.to_string().into()),
     }
     let (slot, end) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
     if after_window.is_some_and(|confirmed| confirmed != slot) {
@@ -943,7 +944,7 @@ pub fn run(
         let directory = place.dir.join(relative);
         if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir()
         {
-            return Err("the recording directory may not traverse a link".into());
+            return Err(crate::CptError::refused("the recording directory may not traverse a link"));
         }
         let destination = crate::locate::locate(&directory, &place.dir)?;
         if destination.location.compartment() != Some(&place.compartment)
@@ -983,14 +984,14 @@ pub fn run(
                 Some(selection)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.to_string().into()),
         }
     };
     if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
         return Err("the recording compartment is held".into());
     }
     if stopped(state, place, event)? {
-        return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over"));
+        return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over").into());
     }
     let now = crate::clock::now_unix();
     let remaining = end - now;
@@ -1079,7 +1080,7 @@ pub fn run(
         #[cfg(not(unix))]
         {
             // Read only by the Unix branch.
-            let _ = (mono, &settings.ffplay);
+            let _ = mono;
             return Err("streaming audio requires the Unix PCM host seam".into());
         }
         #[cfg(unix)]
@@ -1088,15 +1089,10 @@ pub fn run(
             authorize()?;
             let remaining = end - crate::clock::now_unix();
             let result = if playing {
-                let executable = settings
-                    .ffplay
-                    .as_deref()
-                    .filter(|p| p.is_absolute() && p.is_file())
-                    .ok_or("playback requires an absolute ffplay executable")?;
                 if remaining <= 0 {
                     return Err("the authorized audio playback is ending".into());
                 }
-                devices.play(executable, remaining as u32, controlled_playback, authorize)
+                devices.play(remaining as u32, controlled_playback, authorize)
             } else {
                 let inputs = devices.devices(false)?;
                 let choice = chosen
@@ -1139,7 +1135,7 @@ pub fn run(
                     "frames": result.as_ref().ok(), "input_track": mono,
                 }),
             )?;
-            return result.map(|frames| json!({"frames": frames}));
+            return Ok(result.map(|frames| json!({"frames": frames}))?);
         }
     }
     let timeout = Duration::from_secs((budget - 1) as u64);
@@ -1565,13 +1561,13 @@ fn screen_history(place: &work::Place, grant: &Grant) -> Result<ScreenHistory, S
 }
 
 /// The recording folder (`output`, under work/, no link, in this compartment).
-fn output_directory(place: &work::Place, relative: &Path) -> Result<PathBuf, String> {
+fn output_directory(place: &work::Place, relative: &Path) -> Result<PathBuf, crate::CptError> {
     if !relative.starts_with("work") || !relative.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
         return Err("output must be an existing directory under work/".into());
     }
     let directory = place.dir.join(relative);
     if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir() {
-        return Err("the recording directory may not traverse a link".into());
+        return Err(crate::CptError::refused("the recording directory may not traverse a link"));
     }
     let at = crate::locate::locate(&directory, &place.dir)?;
     if at.location.compartment() != Some(&place.compartment) || at.location.root() != Some(place.root.as_path()) {
@@ -1606,7 +1602,7 @@ fn meeting_evidence(
     grant: &Grant,
     settings: &Settings,
     window_slot: Option<(i64, &str)>,
-) -> Result<Value, String> {
+) -> Result<Value, crate::CptError> {
     use sha2::{Digest, Sha256};
     if !settings.output.starts_with("work")
         || !settings
@@ -1618,7 +1614,7 @@ fn meeting_evidence(
     }
     let directory = place.dir.join(&settings.output);
     if directory.canonicalize().map_err(|e| e.to_string())? != directory {
-        return Err("the recording directory may not traverse a link".into());
+        return Err(crate::CptError::refused("the recording directory may not traverse a link"));
     }
     let segment = i64::from(settings.segment_seconds);
     let mut artifacts = std::collections::BTreeMap::new();
@@ -1691,7 +1687,7 @@ fn meeting_evidence(
                 }
             }
             Ok(_) => "unavailable",
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.to_string().into()),
         };
         let mut artifact =
             json!({"kind":kind,"slot":slot,"file":filename,"status":status,"sha256":expected});

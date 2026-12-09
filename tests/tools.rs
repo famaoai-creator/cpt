@@ -134,7 +134,7 @@ fn each_platform_gets_its_own_installer_and_layout() {
     }
     let linux = Registry::load_for(Some(&m.config), &m.state, Facts::of(Os::Linux), "x64").unwrap();
     let e = linux.plan(linux.get("faketool").unwrap()).unwrap_err();
-    assert!(e.contains("runs on darwin, win32, not linux"), "{e}");
+    assert!(e.message.contains("runs on darwin, win32, not linux"), "{e}");
 }
 
 #[test]
@@ -207,9 +207,9 @@ fn apples_container_comes_as_its_signed_package_and_an_old_copy_is_upgraded() {
     assert!(r.is_this_version("container CLI version 1.7.1 (build: release, commit: abc)"));
     // Intel Macs and other systems: nothing to install.
     let intel = Registry::load_for(None, &m.state, Facts::of(Os::Darwin), "x64").unwrap();
-    assert!(intel.plan(intel.get("apple_container").unwrap()).unwrap_err().contains("says nothing about installing"));
+    assert!(intel.plan(intel.get("apple_container").unwrap()).unwrap_err().message.contains("says nothing about installing"));
     let linux = Registry::load_for(None, &m.state, Facts::of(Os::Linux), "x64").unwrap();
-    assert!(linux.plan(linux.get("apple_container").unwrap()).unwrap_err().contains("unsupported"));
+    assert!(linux.plan(linux.get("apple_container").unwrap()).unwrap_err().message.contains("unsupported"));
 }
 
 #[test]
@@ -232,4 +232,18 @@ fn m_add_and_load(text: &str) -> Result<Registry, String> {
     let m = Machine::new();
     m.add("p", text);
     Registry::load(Some(&m.config), &m.state)
+}
+
+/// The records cpt ships are the distribution's list (`cpt_adapter::driver::runtimes`), read
+/// before the operator's: with no operator records the registry holds exactly theirs.
+#[test]
+fn the_bundled_records_are_the_distributions_list() {
+    let m = Machine::new();
+    let shipped: std::collections::BTreeSet<String> = cpt::adapter::driver::runtimes::BUNDLED
+        .iter()
+        .flat_map(|(_, text)| serde_json::from_str::<serde_json::Value>(text).unwrap()["tools"].as_array().unwrap().iter().map(|t| t["tool_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        .collect();
+    let reg = m.registry();
+    assert_eq!(reg.records.keys().cloned().collect::<std::collections::BTreeSet<_>>(), shipped);
+    assert!(shipped.contains("ffmpeg") && shipped.contains("whisper_cpp"), "{shipped:?}");
 }

@@ -39,7 +39,14 @@
 //! is a line in the audit log (the sha256 of its statements, not their values).
 //!
 //! **Only operator programs.** A session (an agent under `cpt run`) has no store: it keeps
-//! its work in its compartment's files, where labels decide.
+//! its work in its compartment's files, where labels decide. The operator's gate is an
+//! operator program that cpt itself starts inside a session's tool calls: when `gate.toml`
+//! names its store (`store = "control"`), cpt gives each start of the gate a grant of its
+//! own, in the request on the gate's standard input (never in a variable another process
+//! could read). With it, and only for that extension, the operator's scope and the request's
+//! compartment, `cpt store` answers the gate: reads at every point, writes only at `launch`
+//! (before the session runs; a one-time approval is consumed there), never `migrate`. The
+//! grant ends when the gate answers, or at its timeout.
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::Value as Sql;
@@ -92,19 +99,19 @@ pub fn valid_name(n: &str) -> bool {
 }
 
 /// The registration of extension `name`, from `<config>/ext/<name>.toml`.
-pub fn registered(config: &Path, name: &str) -> Result<Registered, String> {
+pub fn registered(config: &Path, name: &str) -> Result<Registered, crate::CptError> {
     if !valid_name(name) {
-        return Err(format!("invalid extension name {name:?}: lowercase letters, digits and '-'"));
+        return Err(format!("invalid extension name {name:?}: lowercase letters, digits and '-'").into());
     }
     let file = config.join(EXT_DIR).join(format!("{name}.toml"));
     let bytes = match std::fs::read(&file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("extension '{name}' is not registered: the person writes {}", file.display()))
+            return Err(crate::CptError::not_found(format!("extension '{name}' is not registered: the person writes {}", file.display())))
         }
-        Err(e) => return Err(format!("{}: {e}", file.display())),
+        Err(e) => return Err(format!("{}: {e}", file.display()).into()),
     };
-    parse_registration(name, &bytes, file)
+    Ok(parse_registration(name, &bytes, file)?)
 }
 
 /// A registration from its bytes, checked as cpt reads `<config>/ext/<name>.toml` (`file`
@@ -137,7 +144,7 @@ pub fn all_registered(config: &Path) -> Result<Vec<Registered>, String> {
     let mut names: Vec<String> =
         rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".toml")).map(str::to_owned)).collect();
     names.sort();
-    names.iter().map(|n| registered(config, n)).collect()
+    names.iter().map(|n| registered(config, n).map_err(String::from)).collect()
 }
 
 /// A managed tree's identity: the sha256 of its canonical path (native bytes).
@@ -157,22 +164,22 @@ pub fn state_for(state: &Path, root: &Path, scope: &str, tree_local: bool) -> Re
 }
 
 /// Whether `reg` may keep state for `scope` in the tree at `root`.
-pub fn scope_ok(reg: &Registered, scope: &str, root: &Path) -> Result<(), String> {
+pub fn scope_ok(reg: &Registered, scope: &str, root: &Path) -> Result<(), crate::CptError> {
     if scope == OPERATOR {
         return if reg.scopes.iter().any(|s| s == OPERATOR) {
             Ok(())
         } else {
-            Err(format!("extension '{}' may not keep state for the operator: add \"operator\" to [cpt] scopes in {}", reg.name, reg.file.display()))
+            Err(crate::CptError::refused(format!("extension '{}' may not keep state for the operator: add \"operator\" to [cpt] scopes in {}", reg.name, reg.file.display())))
         };
     }
     let c = crate::label::CompartmentId::new(scope)?;
     if !crate::run::compartments(root)?.iter().any(|(x, _)| *x == c) {
-        return Err(format!("no compartment '{scope}' in {}", root.display()));
+        return Err(crate::CptError::not_found(format!("no compartment '{scope}' in {}", root.display())));
     }
     if reg.scopes.iter().any(|s| s == "*" || s == scope) {
         Ok(())
     } else {
-        Err(format!("extension '{}' may not keep state for '{scope}': the person lists it in [cpt] scopes in {}", reg.name, reg.file.display()))
+        Err(crate::CptError::refused(format!("extension '{}' may not keep state for '{scope}': the person lists it in [cpt] scopes in {}", reg.name, reg.file.display())))
     }
 }
 
@@ -314,6 +321,9 @@ pub struct Request {
     /// kv.cas: the version the caller read (0: the key must not exist).
     #[serde(default)]
     pub version: Option<i64>,
+    /// The operator's gate only: the grant cpt gave it with its request (see [`grant`]).
+    #[serde(default)]
+    pub grant: Option<String>,
 }
 
 /// The ops of `cpt.store/1`, and whether each writes.
@@ -352,10 +362,14 @@ pub struct Sqlite {
     mode: Arc<AtomicU8>,
 }
 
+/// The words a backend ends a refusal with: what an extension's SQL may not do. [`call`]
+/// answers it as kind `refused`, not as a failure of the store.
+pub const REFUSED: &str = ": refused (an extension's SQL may not attach, use pragmas, virtual tables or transactions of its own, or touch cpt_ tables)";
+
 fn sqlerr(e: rusqlite::Error) -> String {
     let e = e.to_string();
     if e.contains("not authorized") || e.contains("authorization denied") || e.contains("is prohibited") {
-        return format!("store: {e}: refused (an extension's SQL may not attach, use pragmas, virtual tables or transactions of its own, or touch cpt_ tables)");
+        return format!("store: {e}{REFUSED}");
     }
     format!("store: {e}")
 }
@@ -605,7 +619,11 @@ fn need<'a, T>(v: &'a Option<T>, what: &str, op: &str) -> Result<&'a T, String> 
 
 /// Do one request. `Ok((answer, wrote))`; an answer with `committed: false` is not an error
 /// (an expectation that did not hold), but the caller exits 1 for it.
-pub fn call(b: &mut dyn Backend, r: &Request) -> Result<Value, String> {
+pub fn call(b: &mut dyn Backend, r: &Request) -> Result<Value, crate::CptError> {
+    call_one(b, r).map_err(|e| if e.ends_with(REFUSED) { crate::CptError::refused(e) } else { e.into() })
+}
+
+fn call_one(b: &mut dyn Backend, r: &Request) -> Result<Value, String> {
     let d = b.dialect();
     let op = r.op.as_str();
     match op {
@@ -646,7 +664,7 @@ pub fn call(b: &mut dyn Backend, r: &Request) -> Result<Value, String> {
                 .into_iter()
                 .map(|x| json!({ "key": x["key"], "value": serde_json::from_str::<Value>(x["value"].as_str().unwrap_or("null")).unwrap_or(Value::Null), "version": x["version"] }))
                 .collect();
-            Ok(json!({ "items": items }))
+            Ok(json!({ "items": items, "truncated": v["results"][0]["truncated"] }))
         }
         "kv.put" => {
             let (key, value) = (need(&r.key, "key", op)?, need(&r.value, "value", op)?);
@@ -691,7 +709,109 @@ pub fn audited(root: &Path, r: &Request, answer: &Value) -> Result<(), String> {
     crate::audit::append(
         root,
         &json!({ "tool": "cpt store", "access": "write", "allowed": true, "event": "stored", "ext": r.ext, "scope": r.scope, "op": r.op,
-                 "statements_sha256": crate::audit::sha256_hex(texts.join("\n").as_bytes()), "committed": answer.get("committed") }),
+                 "statements_sha256": crate::audit::sha256_hex(texts.join("\n").as_bytes()), "committed": answer.get("committed"),
+                 "by": if r.grant.is_some() { "gate" } else { "operator" } }),
     )
     .map(|_| ())
 }
+
+// ---------------------------------------------------------------- the gate's grant
+
+/// `<state>/store-grants/`: the grants given to running gates, by their token's sha256.
+pub const GRANTS_DIR: &str = "store-grants";
+
+/// What one start of the operator's gate may do in its store.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Grant {
+    pub ext: String,
+    /// The managed tree the gate was asked about.
+    pub root: PathBuf,
+    /// The compartment of the request; the operator's scope is always in the grant.
+    pub compartment: String,
+    /// Writes too (`launch`), or reads only (`tool`).
+    pub write: bool,
+    /// Unix milliseconds after which it is void.
+    pub until_ms: u128,
+}
+
+impl Grant {
+    /// Whether the grant covers `r`: its extension, the operator's scope or its compartment,
+    /// and what the op does.
+    pub fn covers(&self, r: &Request) -> Result<(), crate::CptError> {
+        if r.ext != self.ext {
+            return Err(crate::CptError::refused(format!("the gate's grant is for extension '{}', not '{}'", self.ext, r.ext)));
+        }
+        if r.scope != OPERATOR && r.scope != self.compartment {
+            return Err(crate::CptError::refused(format!("the gate's grant reaches the operator's scope and '{}', not '{}'", self.compartment, r.scope)));
+        }
+        if r.op == "migrate" || (writes(&r.op) && !self.write) {
+            return Err(crate::CptError::refused(format!(
+                "the gate may not {} here: it reads at every point and writes only at launch (and never migrates; the operator's program does)",
+                r.op
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default()
+}
+
+fn grant_file(state: &Path, token: &str) -> PathBuf {
+    state.join(GRANTS_DIR).join(format!("{}.json", crate::audit::sha256_hex(token.as_bytes())))
+}
+
+/// A grant held while the gate runs; dropped, it is gone.
+pub struct Held {
+    file: PathBuf,
+    pub token: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Give a grant for `ttl_ms`: its token goes to the gate in its request; only its sha256
+/// is kept, so reading the state folder gives no grant.
+pub fn grant(state: &Path, g: &Grant) -> Result<Held, String> {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
+    let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let dir = state.join(GRANTS_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Grants a crashed hook left behind are void already; clear them out.
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let stale = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Grant>(&b).ok()).is_none_or(|x| x.until_ms < now_ms());
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let file = grant_file(state, &token);
+    let bytes = serde_json::to_vec(g).map_err(|e| e.to_string())?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(&file).map_err(|e| format!("{}: {e}", file.display()))?, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Held { file, token })
+}
+
+/// The grant of `token`, if it is still held and not past its time.
+pub fn redeem(state: &Path, token: &str) -> Result<Grant, crate::CptError> {
+    let void = || crate::CptError::refused("no such grant: it ended when the gate answered, or at its timeout (only cpt's gate has one)");
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(void());
+    }
+    let bytes = std::fs::read(grant_file(state, token)).map_err(|_| void())?;
+    let g: Grant = serde_json::from_slice(&bytes).map_err(|_| void())?;
+    if g.until_ms < now_ms() {
+        return Err(void());
+    }
+    Ok(g)
+}
+

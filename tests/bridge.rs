@@ -24,7 +24,7 @@ fn tree(cedar: &str) -> Tree {
     fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n").unwrap();
     if !cedar.is_empty() {
-        let gate = cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()) };
+        let gate = cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()), store: None };
         let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
         cpt::life::start_with(&root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     } else {

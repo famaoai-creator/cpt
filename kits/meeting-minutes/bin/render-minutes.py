@@ -3,14 +3,19 @@
 
 Usage:
   render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>]
+                    [--history <history.json>]
 
-<def> is a definition as `cpt def show <c> <type> <name>` prints it (cpt.def-show/1 JSON, its
-"content") or the definition's TOML file. The design (cpt.design/1) gives colors and fonts;
+<def> is a file holding a definition as `cpt def show <c> <type> <name>` prints it
+(cpt.def-show/1 JSON; definitions come only through cpt, never as their TOML file). The design (cpt.design/1) gives colors and fonts;
 without it the HTML is plain. The edition (cpt.edition/1) says what an edition leaves out.
 
 The page fetches nothing: no links to stylesheets, scripts, fonts or images; a Content
 Security Policy forbids loading anything; links in the minutes are shown as text. Design
 values that would load something (url(), @import, "://") are ignored.
+
+--history takes the minutes' review history (cpt.artifact-review-history/1, as
+`cpt-console review <c> <work>` prints it) and shows one line above the minutes: the latest
+review round, when, and how many rounds the writer has answered. Text only.
 
 Prints cpt.minutes-render/1 JSON: the output path, its sha256, what was applied.
 Standard library only."""
@@ -22,9 +27,10 @@ import os
 import sys
 
 
-# What the kit's programs share (kitlib.py, next to this one).
+# cpt's conventions (cpt_client.py) and what the kit's programs share (kitlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, list_of, load_def, read_text, run  # noqa: E402
+from cpt_client import fail, run  # noqa: E402
+from kitlib import list_of, load_def, load_record, read_text  # noqa: E402
 
 
 TOKENS = {
@@ -190,16 +196,28 @@ def markdown(lines, terms=(), mark=""):
     return "\n".join(body)
 
 
+def review_meta(path):
+    """One line from a review history: the latest round, when, and how many are answered."""
+    doc = load_record(path, "cpt.artifact-review-history/1", 1024 * 1024, " (cpt-console review <c> <work>)")
+    rounds = [r for r in doc.get("rounds") or [] if isinstance(r, dict)]
+    if not rounds:
+        return "レビュー：まだありません"
+    last = rounds[-1]
+    done = sum(1 for r in rounds if r.get("answered"))
+    at = str(last.get("at") or "")[:16].replace("T", " ")
+    return f"レビュー：第{last.get('round')}回（{at} UTC）まで・対応済み {done}/{len(rounds)} 回"
+
+
 def main(argv):
     args, opts = [], {}
     it = iter(argv)
     for a in it:
-        if a in ("--design", "--edition"):
+        if a in ("--design", "--edition", "--history"):
             opts[a[2:]] = next(it, None) or fail(f"{a} needs a file")
         else:
             args.append(a)
     if len(args) != 2:
-        fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>]")
+        fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>] [--history <history.json>]")
     source, target = args
     lines = read_text(source, 4 * 1024 * 1024, "the minutes").splitlines()
     design = load_def(opts["design"], "cpt.design/1") if "design" in opts else None
@@ -224,6 +242,7 @@ def main(argv):
     title = next((re.sub(r"^#\s+", "", l) for l in lines if l.startswith("# ")), "Minutes")
     title = html.unescape(re.sub(r"<[^>]*>", "", inline(title, terms, mark)))
     banner = (edition or {}).get("banner") or ""
+    review_line = review_meta(opts["history"]) if "history" in opts else ""
     footer = str((design or {}).get("footer", ""))
     style = (
         ":root{" + "".join(css_vars) + "}"
@@ -234,6 +253,7 @@ def main(argv):
         "code{font-family:var(--font-mono)}.t{color:var(--muted);font-family:var(--font-mono)}"
         "blockquote{color:var(--muted);border-left:3px solid var(--rule);margin-left:0;padding-left:1em}"
         ".banner{border:1px solid var(--accent);color:var(--accent);padding:.3em .6em;display:inline-block}"
+        ".meta{color:var(--muted);font-size:.85em}"
         "footer{color:var(--muted);border-top:1px solid var(--rule);margin-top:3em;font-size:.85em}"
         "@media print{body{margin:0;max-width:none}}"
     )
@@ -242,6 +262,7 @@ def main(argv):
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
         f"<title>{html.escape(title)}</title><style>{style}</style></head><body>\n"
         + (f"<p class=\"banner\">{html.escape(str(banner))}</p>\n" if banner else "")
+        + (f"<p class=\"meta\">{html.escape(review_line)}</p>\n" if review_line else "")
         + markdown(lines, terms, mark)
         + (f"\n<footer>{html.escape(footer)}</footer>" if footer else "")
         + "\n</body></html>\n"
@@ -256,6 +277,7 @@ def main(argv):
         "design": (design or {}).get("name"),
         "edition": (edition or {}).get("name"),
         "ignored_tokens": ignored,
+        "review": review_line or None,
     }, ensure_ascii=False))
 
 

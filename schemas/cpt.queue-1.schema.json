@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.queue/1",
+  "title": "cpt queue result",
+  "description": "What waits on the person, in one queue. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.queue/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "compartment",
+          "kind",
+          "decision",
+          "subject",
+          "title",
+          "created",
+          "from",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created": {
+            "type": "integer"
+          },
+          "from": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "answer": {},
+          "posted": {
+            "type": "array"
+          },
+          "carries": {
+            "type": "boolean"
+          },
+          "reminded": {}
+        }
+      }
+    }
+  }
+}

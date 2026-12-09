@@ -105,11 +105,11 @@ fn no_links(dir: &Path, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn folder(root: &Path, c: &CompartmentId, active: bool) -> Result<PathBuf, String> {
+fn folder(root: &Path, c: &CompartmentId, active: bool) -> Result<PathBuf, crate::CptError> {
     if active {
-        return crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).map(|x| x.dir).ok_or_else(|| format!("'{c}' is not an active compartment"));
+        return crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).map(|x| x.dir).ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not an active compartment")));
     }
-    crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))
+    crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))
 }
 
 fn summary(c: &CompartmentId, kind: &str, name: &str, path: &Path, text: &str) -> Value {
@@ -165,16 +165,16 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, kind: Option<&s
 
 /// Definition `kind`/`name` of `c`, with its text and its content as JSON (as written: cpt
 /// does not read it).
-pub fn show(root: &Path, c: &CompartmentId, kind: &str, name: &str) -> Result<Value, String> {
+pub fn show(root: &Path, c: &CompartmentId, kind: &str, name: &str) -> Result<Value, crate::CptError> {
     if !type_ok(kind) || !name_ok(name) {
-        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)"));
+        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)").into());
     }
     let dir = folder(root, c, false)?;
     no_links(&dir, kind)?;
     let path = path_of(&dir, kind, name);
     let text = match fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        _ => return Err(format!("no definition {kind} '{name}' in '{c}'; cpt def list shows them")),
+        _ => return Err(crate::CptError::not_found(format!("no definition {kind} '{name}' in '{c}'; cpt def list shows them"))),
     };
     let mut v = summary(c, kind, name, &path, &text);
     v["content"] = toml::from_str::<toml::Table>(&text).ok().and_then(|t| serde_json::to_value(t).ok()).unwrap_or(Value::Null);
@@ -185,7 +185,7 @@ pub fn show(root: &Path, c: &CompartmentId, kind: &str, name: &str) -> Result<Va
 /// The text of `file` (relative to `cwd`), to be a definition of `c`: not another
 /// compartment's file, nor one carrying another compartment's information (that goes by
 /// share or release, not by a definition), and at most [`MAX_BYTES`].
-pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> Result<String, String> {
+pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> Result<String, crate::CptError> {
     let r = crate::locate::locate(file, cwd)?;
     if let Location::Compartment { label, root: its_root, .. } = &r.location {
         let owner = &label.compartment;
@@ -193,42 +193,42 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
             return Err(format!(
                 "{} is a file of compartment '{owner}': a definition of '{c}' is not taken from another compartment's folder (share it to '{c}' first)",
                 r.path.display()
-            ));
+            ).into());
         }
         if let Some(s) = crate::origin::of_path(root, &r.path)?.into_iter().find(|s| &s.owner != c) {
-            return Err(format!("{} carries information from '{}' (agreement {}): it does not become a definition of '{c}'", r.path.display(), s.owner, s.agreement));
+            return Err(crate::CptError::refused(format!("{} carries information from '{}' (agreement {}): it does not become a definition of '{c}'", r.path.display(), s.owner, s.agreement)));
         }
     }
     let m = fs::metadata(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
     if !m.is_file() {
-        return Err(format!("{}: not a file", r.path.display()));
+        return Err(format!("{}: not a file", r.path.display()).into());
     }
     if m.len() > MAX_BYTES as u64 {
-        return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", r.path.display(), m.len()));
+        return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", r.path.display(), m.len()).into());
     }
     let bytes = fs::read(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
-    String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", r.path.display()))
+    Ok(String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", r.path.display()))?)
 }
 
 /// Definition `text` (read from `file`), checked by the filters as an inbox item is (stage
 /// `intake`, as `cpt act read` checks what comes in): every session of `c` reads its
 /// definitions, so text a filter finds anything in (injected instructions, a secret) does
 /// not become one until a person lets it through (`cpt filter pass`); refused text never.
-pub fn filtered(root: &Path, config: &Path, state: &Path, c: &CompartmentId, file: &Path, text: &str) -> Result<(), String> {
+pub fn filtered(root: &Path, config: &Path, state: &Path, c: &CompartmentId, file: &Path, text: &str) -> Result<(), crate::CptError> {
     let o = crate::filter::check(root, config, state, c, "intake", text.as_bytes(), json!({ "definition": file }))?;
     match o.effective() {
         crate::filter::Verdict::Pass => Ok(()),
-        crate::filter::Verdict::Refuse => Err(format!(
+        crate::filter::Verdict::Refuse => Err(crate::CptError::refused(format!(
             "a filter refuses {} ({}): it does not become a definition of '{c}'; change the text (cpt filter list {c} shows what was found)",
             file.display(),
             o.flags().join(", ")
-        )),
-        _ => Err(format!(
+        ))),
+        _ => Err(crate::CptError::refused(format!(
             "a filter found {} in {}: a definition every session of '{c}' reads is not taken from it as is; read it, and if it is right a person lets it through with cpt filter pass {c} {} --reason \"…\", then runs this again",
             o.flags().join(", "),
             file.display(),
             o.sha256
-        )),
+        ))),
     }
 }
 
@@ -243,21 +243,21 @@ pub enum Put<'a> {
 
 /// Write definition `text` into active compartment `c`, decided by `by`. Recorded in the
 /// audit log with its type, name and sha256.
-pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Result<Value, String> {
+pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Result<Value, crate::CptError> {
     let h = check(text)?;
     let dir = folder(root, c, true)?;
     no_links(&dir, &h.kind)?;
     let path = path_of(&dir, &h.kind, &h.name);
     let before = match fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => Some(fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?),
-        Ok(_) => return Err(format!("{} is not a file; a person fixes it", path.display())),
+        Ok(_) => return Err(format!("{} is not a file; a person fixes it", path.display()).into()),
         Err(_) => None,
     };
     let before_sha = before.as_deref().map(crate::audit::sha256_hex);
     match (how, &before_sha) {
-        (Put::Add, Some(_)) => return Err(format!("'{c}' already has {} '{}': change it with cpt def change", h.kind, h.name)),
-        (Put::Change { .. }, None) => return Err(format!("no definition {} '{}' in '{c}'; add it with cpt def add", h.kind, h.name)),
-        (Put::Change { was: Some(w) }, Some(b)) if w != b.as_str() => return Err(format!("{} '{}' of '{c}' changed since it was read: read it again", h.kind, h.name)),
+        (Put::Add, Some(_)) => return Err(format!("'{c}' already has {} '{}': change it with cpt def change", h.kind, h.name).into()),
+        (Put::Change { .. }, None) => return Err(crate::CptError::not_found(format!("no definition {} '{}' in '{c}'; add it with cpt def add", h.kind, h.name))),
+        (Put::Change { was: Some(w) }, Some(b)) if w != b.as_str() => return Err(format!("{} '{}' of '{c}' changed since it was read: read it again", h.kind, h.name).into()),
         _ => {}
     }
     let sha = crate::audit::sha256_hex(text.as_bytes());
@@ -283,16 +283,16 @@ pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Re
 }
 
 /// Remove definition `kind`/`name` of active compartment `c`, decided by `by`.
-pub fn remove(root: &Path, c: &CompartmentId, kind: &str, name: &str, by: &str) -> Result<Value, String> {
+pub fn remove(root: &Path, c: &CompartmentId, kind: &str, name: &str, by: &str) -> Result<Value, crate::CptError> {
     if !type_ok(kind) || !name_ok(name) {
-        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)"));
+        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)").into());
     }
     let dir = folder(root, c, true)?;
     no_links(&dir, kind)?;
     let path = path_of(&dir, kind, name);
     let text = match fs::symlink_metadata(&path) {
         Ok(m) if m.is_file() => fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        _ => return Err(format!("no definition {kind} '{name}' in '{c}'; cpt def list shows them")),
+        _ => return Err(crate::CptError::not_found(format!("no definition {kind} '{name}' in '{c}'; cpt def list shows them"))),
     };
     let sha = crate::audit::sha256_hex(&text);
     crate::audit::append(

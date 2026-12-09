@@ -3,10 +3,12 @@
 
 Usage:
   minutes-lint.py <minutes.md> --format <def> [--glossary <def>]...
+                  [--review <round.json> --log <review-log.md>]
+  minutes-lint.py <minutes.md> --review <round.json> --log <review-log.md>
 
-<def> is a definition as `cpt def show <c> <type> <name>` prints it (cpt.def-show/1 JSON, its
-"content") or the definition's TOML file: the compartment's cpt.minutes-format/1 (required)
-and any cpt.glossary/1.
+<def> is a file holding a definition as `cpt def show <c> <type> <name>` prints it
+(cpt.def-show/1 JSON; definitions come only through cpt, never as their TOML file): the
+compartment's cpt.minutes-format/1 (required) and any cpt.glossary/1.
 
 It reads only the minutes and the definitions it is given, and reports:
   - section-missing / section-order: a section of the format absent, or out of its order;
@@ -22,6 +24,15 @@ It reads only the minutes and the definitions it is given, and reports:
 It cannot tell whether a cited time says what the line claims: that stays with the
 minutes-check reviewer, who reads the transcript.
 
+With --review (a review round, cpt.artifact-review/1, from inbox/reviews/) and --log (the
+writer's work/minutes/<sid>.review-log.md), it also reports:
+  - review-round-missing: the log has no "## Round N" heading for the round;
+  - review-unanswered: a comment (C1, C2, ... in the round's order) or an edit (E1, ...)
+    without its line ("- C1: ...") under that heading;
+  - review-edit-not-applied: an edit whose "after" line is not in the minutes, while its
+    log line does not say it was not applied (「変えない」, 「反映しない」, "not applied").
+Without --format, only these are checked.
+
 Prints cpt.minutes-lint/1 JSON. Exit 0 when nothing is found, 1 when something is, 2 on bad
 input (cpt.error/1 on stderr). Standard library only."""
 import json
@@ -30,9 +41,10 @@ import os
 import sys
 
 
-# What the kit's programs share (kitlib.py, next to this one).
+# cpt's conventions (cpt_client.py) and what the kit's programs share (kitlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, list_of, load_def, read_text, run, FOUND  # noqa: E402
+from cpt_client import fail, run, FOUND  # noqa: E402
+from kitlib import list_of, load_def, load_record, read_text  # noqa: E402
 
 
 SILENCE = [
@@ -79,29 +91,49 @@ def items(lines, start, end):
     return out
 
 
-def main(argv):
-    args, fmt_path, glossary_paths = [], None, []
-    it = iter(argv)
-    for a in it:
-        if a == "--format":
-            fmt_path = next(it, None) or fail("--format needs a file")
-        elif a == "--glossary":
-            glossary_paths.append(next(it, None) or fail("--glossary needs a file"))
-        elif a.startswith("--"):
-            fail(f"unknown argument {a!r}")
-        else:
-            args.append(a)
-    if len(args) != 1 or not fmt_path:
-        fail("usage: minutes-lint.py <minutes.md> --format <def> [--glossary <def>]...")
-    fmt = load_def(fmt_path, "cpt.minutes-format/1")
-    glossaries = [load_def(p, "cpt.glossary/1") for p in glossary_paths]
-    lines = read_text(args[0], 4 * 1024 * 1024, "the minutes").splitlines()
+NOT_APPLIED = ["変えない", "反映しない", "not applied"]
 
-    findings = []
 
-    def find(rule, line, message):
-        findings.append({"rule": rule, "line": line, "message": message})
+def review_findings(lines, round_doc, log_text, find):
+    """Every comment and edit of the round answered in the log; applied edits in the minutes."""
+    n = round_doc.get("round")
+    if not isinstance(n, int):
+        fail("the review round has no round number")
+    section, inside = [], False
+    for l in log_text.splitlines():
+        m = re.match(r"^##\s+(?:Round|round)\s+(\d+)\b", l.strip())
+        if m:
+            inside = int(m.group(1)) == n
+            continue
+        if re.match(r"^#{1,2}\s", l.strip()):
+            inside = False
+        if inside:
+            section.append(l)
+    if not any(re.match(rf"^##\s+(?:Round|round)\s+{n}\b", l.strip()) for l in log_text.splitlines()):
+        find("review-round-missing", None, f"the review log has no 「## Round {n}」: answer every comment and edit of round {n} there")
+        return
+    answers = {}
+    for l in section:
+        m = re.match(r"^\s*[-*]\s*(?:\*\*)?([CE])(\d+)(?:\*\*)?\s*[:：]\s*(.*)$", l, re.I)
+        if m:
+            answers[f"{m.group(1).upper()}{int(m.group(2))}"] = m.group(3)
+    body = {l.strip() for l in lines}
+    for i, c in enumerate(round_doc.get("comments") or [], 1):
+        if f"C{i}" not in answers:
+            quote = (c.get("quote") or "（行全体）") if isinstance(c, dict) else ""
+            find("review-unanswered", None, f"round {n} comment C{i} on 「{quote}」 has no answer in the log (- C{i}: what changed, or 変えない and why)")
+    for i, e in enumerate(round_doc.get("edits") or [], 1):
+        key = f"E{i}"
+        if key not in answers:
+            find("review-unanswered", None, f"round {n} edit E{i} has no answer in the log (- E{i}: what changed, or 変えない and why)")
+            continue
+        after = str((e or {}).get("after", "")).strip()
+        if after and after not in body and not any(w in answers[key] for w in NOT_APPLIED):
+            find("review-edit-not-applied", None, f"round {n} edit E{i} 「{after}」 is not in the minutes, and the log does not say it was not applied")
 
+
+def format_findings(lines, fmt, fmt_path, glossaries, glossary_paths, find):
+    """The minutes against their format and glossaries."""
     def listed(key, default):
         return [str(s) for s in list_of(fmt, key, fmt_path)] if key in fmt else default
 
@@ -187,9 +219,47 @@ def main(argv):
             if say in bare:
                 find("glossary-spelling", n + 1, f"「{say}」 is written 「{means}」 (glossary)")
 
+
+def main(argv):
+    args, fmt_path, glossary_paths = [], None, []
+    review_path, log_path = None, None
+    it = iter(argv)
+    for a in it:
+        if a == "--format":
+            fmt_path = next(it, None) or fail("--format needs a file")
+        elif a == "--glossary":
+            glossary_paths.append(next(it, None) or fail("--glossary needs a file"))
+        elif a == "--review":
+            review_path = next(it, None) or fail("--review needs a file")
+        elif a == "--log":
+            log_path = next(it, None) or fail("--log needs a file")
+        elif a.startswith("--"):
+            fail(f"unknown argument {a!r}")
+        else:
+            args.append(a)
+    if len(args) != 1 or not (fmt_path or review_path) or bool(review_path) != bool(log_path):
+        fail("usage: minutes-lint.py <minutes.md> --format <def> [--glossary <def>]... [--review <round.json> --log <review-log.md>]")
+    review = load_record(review_path, "cpt.artifact-review/1") if review_path else None
+    # A log not written yet is an empty log: every comment is then unanswered.
+    log_text = read_text(log_path, 4 * 1024 * 1024, "the review log") if log_path and os.path.exists(log_path) else ""
+    fmt = load_def(fmt_path, "cpt.minutes-format/1") if fmt_path else None
+    glossaries = [load_def(p, "cpt.glossary/1") for p in glossary_paths]
+    lines = read_text(args[0], 4 * 1024 * 1024, "the minutes").splitlines()
+
+    findings = []
+
+    def find(rule, line, message):
+        findings.append({"rule": rule, "line": line, "message": message})
+
+    if review is not None:
+        review_findings(lines, review, log_text, find)
+    if fmt is not None:
+        format_findings(lines, fmt, fmt_path, glossaries, glossary_paths, find)
+
     report = {
         "schema": "cpt.minutes-lint/1",
-        "format": fmt.get("name"),
+        "format": fmt.get("name") if fmt else None,
+        "review": {"round": review.get("round"), "comments": len(review.get("comments") or []), "edits": len(review.get("edits") or [])} if review else None,
         "glossaries": [g.get("name") for g in glossaries],
         "findings": findings,
         "ok": not findings,

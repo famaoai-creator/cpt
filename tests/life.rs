@@ -190,7 +190,7 @@ fn a_session_picks_one_llm_its_label_allows() {
     let p = run::plan(&input(Some("local"))).unwrap();
     assert_eq!((p.llm.as_str(), &p.settings["language"], p.model.as_deref()), ("local", &json!("ja"), Some("q")));
     assert_eq!(p.args[p.args.len() - 2..], ["--model".to_owned(), "q".to_owned()], "the contract's model, on the command line");
-    assert!(run::plan(&input(Some("gpt"))).unwrap_err().contains("does not allow the LLM 'gpt'"));
+    assert!(run::plan(&input(Some("gpt"))).unwrap_err().message.contains("does not allow the LLM 'gpt'"));
     let deny_w = p.settings["sandbox"]["filesystem"]["denyWrite"].to_string();
     assert!(deny_w.contains("company-a/inbox") && deny_w.contains("company-a/out") && deny_w.contains("company-a/share"));
     assert!(p.settings["hooks"]["SessionEnd"].is_array());
@@ -249,7 +249,7 @@ fn share_takes_results_from_out_and_holds_back_third_compartment_information() {
     assert_eq!(shared, t.p("company-a/share/company-b/plan.md"));
     assert_eq!(t.tool("company-b", "rb", "Read", "company-a/share/company-b/plan.md"), None, "the agreement covers it");
     // Only from out/.
-    assert!(life::share(&t.p("company-a/work/plan.md"), &T::id("company-b"), &t.root, "me").unwrap_err().contains("out/"));
+    assert!(life::share(&t.p("company-a/work/plan.md"), &T::id("company-b"), &t.root, "me").unwrap_err().message.contains("out/"));
 
     // B's result carries A's information: not to C, but back to A it may go.
     t.tool("company-b", "rb", "Read", "company-a/share/company-b/plan.md");
@@ -257,7 +257,7 @@ fn share_takes_results_from_out_and_holds_back_third_compartment_information() {
     t.w("company-b/work/answer.md", "answer");
     let out = accept(&t, "company-b", "company-b/work/answer.md");
     let why = life::share(&out[0], &T::id("company-c"), &t.root, "me").unwrap_err();
-    assert!(why.contains("company-a (nda-ab)") && why.contains("cpt release"), "{why}");
+    assert!(why.message.contains("company-a (nda-ab)") && why.message.contains("cpt release"), "{why}");
     assert!(life::share(&out[0], &T::id("company-a"), &t.root, "me").is_ok());
 }
 

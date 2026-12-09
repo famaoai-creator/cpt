@@ -56,14 +56,14 @@ pub struct Resolved {
 /// Paths that do not exist yet are allowed (a write may create them), but the part
 /// that does not exist may not contain `..` or a dangling symlink, so it cannot point
 /// anywhere other than where it appears to.
-pub fn locate(path: &Path, cwd: &Path) -> Result<Resolved, String> {
+pub fn locate(path: &Path, cwd: &Path) -> Result<Resolved, crate::CptError> {
     let abs = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
     let real = canonicalize_lenient(&abs)?;
     let location = find_location(&real)?;
     Ok(Resolved { path: real, location })
 }
 
-fn canonicalize_lenient(p: &Path) -> Result<PathBuf, String> {
+fn canonicalize_lenient(p: &Path) -> Result<PathBuf, crate::CptError> {
     let mut missing: Vec<OsString> = Vec::new();
     let mut cur = p.to_path_buf();
     loop {
@@ -76,20 +76,20 @@ fn canonicalize_lenient(p: &Path) -> Result<PathBuf, String> {
             }
             Err(_) => {
                 if cur.symlink_metadata().is_ok() {
-                    return Err(format!("{} is a dangling symlink", cur.display()));
+                    return Err(format!("{} is a dangling symlink", cur.display()).into());
                 }
                 match cur.components().next_back() {
                     Some(Component::Normal(name)) => missing.push(name.to_owned()),
                     _ => {
-                        return Err(format!(
+                        return Err(crate::CptError::refused(format!(
                         "{} cannot be resolved: a path that does not exist yet may not use '..'",
                         p.display()
-                    ))
+                    )))
                     }
                 }
                 cur = match cur.parent() {
                     Some(parent) => parent.to_path_buf(),
-                    None => return Err(format!("{} cannot be resolved", p.display())),
+                    None => return Err(format!("{} cannot be resolved", p.display()).into()),
                 };
             }
         }
