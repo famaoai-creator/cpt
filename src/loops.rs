@@ -318,6 +318,71 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
     Ok(out)
 }
 
+/// How often the watch runs (`cpt loop watch`, its own OS job).
+pub const WATCH_EVERY: i64 = 600;
+/// The watch is late past this many of its periods (or never ran since it was installed).
+pub const WATCH_LATE_AFTER: i64 = 3 * WATCH_EVERY;
+
+/// What cpt knows of the watch: the one OS job that looks at every loop, so a stall is told
+/// even when no other cpt run comes by (a single loop, no intake schedule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watch {
+    #[serde(default)]
+    pub installed_at: Option<i64>,
+    #[serde(default)]
+    pub last_at: Option<i64>,
+}
+
+fn watch_path(state: &Path) -> PathBuf {
+    // Not a loop's name: names are lowercase letters, digits and '-'.
+    dir(state).join("_watch.json")
+}
+
+pub fn watch_record(state: &Path) -> Watch {
+    fs::read(watch_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Change the watch's record under the records' lock.
+fn update_watch(state: &Path, f: impl FnOnce(&mut Watch)) -> Result<Watch, String> {
+    let d = dir(state);
+    crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".records.lock")).map_err(|e| e.to_string())?;
+    l.lock().map_err(|e| format!("cannot lock {}: {e}", d.display()))?;
+    let mut w = watch_record(state);
+    f(&mut w);
+    crate::channel::write_json(&watch_path(state), &serde_json::to_value(&w).map_err(|e| e.to_string())?)?;
+    Ok(w)
+}
+
+/// The watch's OS job was installed (or removed: `None`).
+pub fn mark_watch_installed(state: &Path, at: Option<i64>) -> Result<(), String> {
+    update_watch(state, |w| w.installed_at = at).map(|_| ())
+}
+
+/// One run of the watch: tell the person of each stalled loop (once per stall), and say
+/// which are stalled now. It starts nothing and changes no loop.
+pub fn watch(state: &Path, config: &Path, now: i64) -> Result<Value, String> {
+    let loops = read(config)?;
+    let informed = inform_stalled(state, config, now)?;
+    let stalled: Vec<_> = loops.iter().filter(|l| stalled(l, &record(state, &l.name), now).is_some()).map(|l| l.name.clone()).collect();
+    update_watch(state, |w| w.last_at = Some(now))?;
+    Ok(json!({ "at": now, "loops": loops.len(), "stalled": stalled, "informed": informed }))
+}
+
+/// Why the watch cannot be counted on, if it cannot: a loop is scheduled but no watch is,
+/// or the watch has not run for [`WATCH_LATE_AFTER`].
+pub fn watch_late(state: &Path, loops: &[Loop], now: i64) -> Option<String> {
+    let scheduled = loops.iter().any(|l| record(state, &l.name).installed_at.is_some());
+    if !scheduled {
+        return None;
+    }
+    let w = watch_record(state);
+    let Some(since) = w.last_at.or(w.installed_at) else {
+        return Some("a loop is scheduled but the watch is not: a stall is told only when another cpt run comes by (cpt loop watch schedule install)".into());
+    };
+    (now - since > WATCH_LATE_AFTER).then(|| format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show)", now - since))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +428,21 @@ mod tests {
         assert_eq!(stalled(l, &r, 1500), None);
         r.failures = 2;
         assert!(stalled(l, &r, 1500).unwrap().contains("2 times"));
+    }
+
+    #[test]
+    fn the_watch_is_late_only_when_a_loop_is_scheduled_and_it_has_not_run() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path();
+        let l = parse(&one()).unwrap();
+        // Nothing scheduled: nothing to watch.
+        assert_eq!(watch_late(state, &l, 10_000), None);
+        mark_installed(state, "desk-acme", Some(0)).unwrap();
+        assert!(watch_late(state, &l, 10).unwrap().contains("not"), "a scheduled loop without a watch");
+        mark_watch_installed(state, Some(100)).unwrap();
+        assert_eq!(watch_late(state, &l, 100 + WATCH_LATE_AFTER), None);
+        assert!(watch_late(state, &l, 101 + WATCH_LATE_AFTER).unwrap().contains("has not run"));
+        update_watch(state, |w| w.last_at = Some(5000)).unwrap();
+        assert_eq!(watch_late(state, &l, 5000 + WATCH_LATE_AFTER), None);
     }
 }

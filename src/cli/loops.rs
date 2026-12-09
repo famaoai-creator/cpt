@@ -16,8 +16,28 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
         [] | ["list"] | ["status"] => {
             let items: Vec<_> = loops.iter().map(|l| cpt::loops::status(&state, l, now)).collect();
             let stalled = items.iter().any(|i| !i["stalled"].is_null());
-            print_json("cpt.loops/1", &json!({ "items": items }));
-            Ok(if stalled && rest == ["status"] { ExitCode::from(1) } else { ExitCode::SUCCESS })
+            let late = cpt::loops::watch_late(&state, &loops, now);
+            if let Some(why) = &late {
+                eprintln!("cpt: {why}");
+            }
+            print_json("cpt.loops/1", &json!({ "items": items, "watch": watch_view(&state, late.as_deref()) }));
+            Ok(if (stalled || late.is_some()) && rest == ["status"] { ExitCode::from(1) } else { ExitCode::SUCCESS })
+        }
+        ["watch"] => {
+            let v = cpt::loops::watch(&state, &config, now)?;
+            print_json("cpt.loop-watch/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["watch", "schedule", action @ ..] => {
+            let action = schedule_action(action).ok_or_else(usage)?;
+            let program = std::env::current_exe().map_err(|e| e.to_string())?;
+            let shown = watch_schedule(action, &program, &root, &state, env_session)?;
+            match (action, shown) {
+                ("show", Some(v)) => print_json("cpt.loop-schedule/1", &v),
+                ("install", _) => cpt::loops::mark_watch_installed(&state, Some(now))?,
+                _ => cpt::loops::mark_watch_installed(&state, None)?,
+            }
+            Ok(ExitCode::SUCCESS)
         }
         ["status", name] => {
             let v = cpt::loops::status(&state, &find(name)?, now);
@@ -36,12 +56,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["schedule", name, action @ ..] => {
-            let action = match action {
-                [] | ["show"] => "show",
-                ["install"] => "install",
-                ["remove"] => "remove",
-                _ => return Err(usage()),
-            };
+            let action = schedule_action(action).ok_or_else(usage)?;
             let l = find(name)?;
             let program = std::env::current_exe().map_err(|e| e.to_string())?;
             let key = format!("loop-{}-{}", l.name, &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8]);
@@ -51,11 +66,43 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let shown = os_schedule(action, &os, &root, &state, env_session, "cpt loop", "loop", &format!("cpt loop run {}", l.name))?;
             match (action, shown) {
                 ("show", Some(v)) => print_json("cpt.loop-schedule/1", &v),
-                ("install", _) => cpt::loops::mark_installed(&state, &l.name, Some(now))?,
+                ("install", _) => {
+                    cpt::loops::mark_installed(&state, &l.name, Some(now))?;
+                    // A loop alone cannot tell that it stopped: its first schedule brings
+                    // the watch with it (one OS job for every loop).
+                    if cpt::loops::watch_record(&state).installed_at.is_none() {
+                        watch_schedule("install", &program, &root, &state, env_session)?;
+                        cpt::loops::mark_watch_installed(&state, Some(now))?;
+                    }
+                }
                 _ => cpt::loops::mark_installed(&state, &l.name, None)?,
             }
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage()),
     }
+}
+
+fn schedule_action(action: &[&str]) -> Option<&'static str> {
+    match action {
+        [] | ["show"] => Some("show"),
+        ["install"] => Some("install"),
+        ["remove"] => Some("remove"),
+        _ => None,
+    }
+}
+
+/// The watch's OS job: `cpt loop watch` every [`cpt::loops::WATCH_EVERY`].
+fn watch_schedule(action: &str, program: &Path, root: &Path, state: &Path, env_session: Option<&str>) -> Result<Option<serde_json::Value>, CptError> {
+    let key = format!("loop-watch-{}", &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8]);
+    let args = vec!["loop".to_owned(), "watch".to_owned()];
+    let log = state.join("loops").join("_watch.log");
+    let os = OsJob { key: &key, program, args: &args, every: cpt::loops::WATCH_EVERY as u64, log: &log, workdir: root, script_dir: &state.join("loops") };
+    os_schedule(action, &os, root, state, env_session, "cpt loop", "loop", "cpt loop watch")
+}
+
+/// The watch's standing for `cpt loop status`.
+fn watch_view(state: &Path, late: Option<&str>) -> serde_json::Value {
+    let w = cpt::loops::watch_record(state);
+    json!({ "every_seconds": cpt::loops::WATCH_EVERY, "installed_at": w.installed_at, "last_at": w.last_at, "late": late })
 }

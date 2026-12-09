@@ -156,3 +156,36 @@ fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
     assert!(cpt::loops::stalled(&l, &r, 1000 + 900).is_none());
     assert!(cpt::loops::stalled(&l, &r, 1000 + 901).is_some());
 }
+
+#[test]
+fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
+    let t = T::new();
+    t.define("exit 0", "");
+    // The loop was scheduled long ago and its OS job never ran (the machine slept, the job
+    // was removed by hand): nothing else in cpt runs, only the watch.
+    cpt::loops::mark_installed(&t.state, "x", Some(1000)).unwrap();
+    let (ok, v, err) = t.cpt(&["loop", "list"]);
+    assert!(ok, "list is not a check: {err}");
+    assert!(v["watch"]["late"].as_str().unwrap().contains("watch is not"), "{v}");
+    let (ok, _, err) = t.cpt(&["loop", "status", "x"]);
+    assert!(!ok, "{err}");
+
+    let (ok, v, err) = t.cpt(&["loop", "watch"]);
+    assert!(ok, "{err}");
+    assert_eq!(v["stalled"][0], "x", "{v}");
+    assert_eq!(v["informed"].as_array().unwrap().len(), 1, "{v}");
+    // Once per stall.
+    let (_, v, _) = t.cpt(&["loop", "watch"]);
+    assert!(v["informed"].as_array().unwrap().is_empty(), "{v}");
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("loop x") && q.title.contains("has stopped")));
+    // It ran: no longer late.
+    let (_, v, _) = t.cpt(&["loop", "list"]);
+    assert!(v["watch"]["late"].is_null() && v["watch"]["last_at"].is_i64(), "{v}");
+
+    // Its OS job is shown to anyone; installing it is a person's (or a rule's).
+    let (ok, v, _) = t.cpt(&["loop", "watch", "schedule"]);
+    let text = v["files"][0]["text"].as_str().unwrap_or_default();
+    assert!(ok && v["every_seconds"] == 600 && text.contains("watch"), "{v}");
+    let (ok, _, err) = t.cpt(&["loop", "watch", "schedule", "install"]);
+    assert!(!ok && err.contains("for a person"), "{err}");
+}
