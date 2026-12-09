@@ -12,8 +12,11 @@ use std::path::Path;
 
 const BASE: &str = include_str!("../templates/autonomy/autonomous/autonomy.toml");
 
-/// (name, template.toml, packs as (name, text)).
-const ALL: &[(&str, &str, &[(&str, &str)])] = &[
+/// A pack as (name, text).
+type Pack = (&'static str, &'static str);
+
+/// (name, template.toml, packs).
+const ALL: &[(&str, &str, &[Pack])] = &[
     ("autonomous", include_str!("../templates/autonomy/autonomous/template.toml"), &[]),
     ("fsa", include_str!("../templates/autonomy/fsa/template.toml"), &[("fsa", include_str!("../templates/autonomy/fsa/fsa.toml"))]),
     ("nist", include_str!("../templates/autonomy/nist/template.toml"), &[("nist", include_str!("../templates/autonomy/nist/nist.toml"))]),
@@ -70,7 +73,9 @@ pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>
 pub fn install(config: &Path, name: &str, owner: &str, tz: &str, replace: bool, now: i64) -> Result<Value, String> {
     let files = render(name, owner, tz)?;
     // Loaded as it will be, in a folder of its own.
-    let tmp = std::env::temp_dir().join(format!("cpt-template-{}-{now}", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("cpt-template-{}-{now}-{n}", std::process::id()));
     for (rel, text) in &files {
         let p = tmp.join(rel);
         std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| e.to_string())?;

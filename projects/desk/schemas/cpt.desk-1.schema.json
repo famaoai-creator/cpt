@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.desk/1",
   "title": "What one say or tick of the desk did",
-  "description": "cpt-desk say / tick (projects/desk/src/main.rs): the coordinator's reply, its actions (done or refused, with why), the thread turns that ran (or were held, or a note on a limit), and the coordinator's report on them. A tick may answer only held (a hold scope) or busy (another say/tick holds the lane). Owner: projects/desk.",
+  "description": "cpt-desk say / tick (projects/desk/src/main.rs): the coordinator's reply, its actions (done or refused, with why), the threads events woke (woke), the thread turns that ran (or were held, or a note on a limit), and the coordinator's report on them. A tick may answer only held (a hold scope) or busy (another say/tick holds the lane). Owner: projects/desk.",
   "x-owner": "projects/desk",
   "type": "object",
   "required": [
@@ -77,6 +77,25 @@
     },
     "busy": {
       "const": true
+    },
+    "woke": {
+      "type": "array",
+      "description": "Threads an event of a watched intake source queued: thread, and how many events.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "events": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "report_error": {
+      "type": "string",
+      "description": "Why the coordinator's turn on the reports failed (the reply and the threads' work stand)."
     }
   }
 }

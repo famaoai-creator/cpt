@@ -47,6 +47,8 @@ struct Settings {
     /// What each thread role may do, as the label says ("writer: writes work/; no shell"):
     /// the coordinator picks a role that can do the work. Filled from the label at start.
     reach: Vec<String>,
+    /// The compartment's intake sources, which threads may watch. Filled from the label.
+    sources: Vec<String>,
     max_open: i64,
     max_turns: usize,
     daily_turns: i64,
@@ -75,6 +77,7 @@ impl Settings {
             compartment,
             coordinator,
             reach: roles.clone(),
+            sources: Vec::new(),
             roles,
             max_open: int("max_open", 8, 50)?,
             max_turns: int("max_turns", 3, 20)? as usize,
@@ -98,9 +101,17 @@ trait Agent {
 trait Host: Agent {
     /// The hold scopes in force now.
     fn holds(&self) -> Result<Vec<String>>;
+    /// The audit log's next line (where reading from now starts).
+    fn log_end(&self) -> Result<i64>;
+    /// The compartment's audit events from line `from` to now: (line, event).
+    fn events(&self, from: i64) -> Result<Vec<(i64, Value)>>;
 }
 
-struct Cpt(cpt_client::Cpt);
+/// At most this many of the compartment's events are read per tick (the rest the next).
+const MAX_EVENTS: usize = 2000;
+
+/// cpt, and the compartment the desk is for.
+struct Cpt(cpt_client::Cpt, String);
 
 impl Agent for Cpt {
     fn turn(&self, role: &str, resume: Option<&str>, text: &str) -> Result<Turned> {
@@ -130,6 +141,25 @@ impl Host for Cpt {
             .filter_map(|h| h["scope"].as_str().map(str::to_owned))
             .collect())
     }
+    fn log_end(&self) -> Result<i64> {
+        let text = self.0.call_text(&["audit", "show", "-n", "1"], 1 << 20)?;
+        let last = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["line"].as_i64()).next_back();
+        Ok(last.unwrap_or(0) + 1)
+    }
+    fn events(&self, from: i64) -> Result<Vec<(i64, Value)>> {
+        let from = from.to_string();
+        let compartment = self.1.as_str();
+        let lines = self.0.lines(&["audit", "follow", "--from", &from, "--until-now", "--compartment", compartment], "cpt.audit-follow/1", 1 << 20)?;
+        let mut out = Vec::new();
+        // Dropping the rest stops cpt; the next tick reads on from the cursor.
+        for v in lines.take(MAX_EVENTS) {
+            let v = v?;
+            if let Some(line) = v["line"].as_i64() {
+                out.push((line, v["event"].clone()));
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn now() -> i64 {
@@ -154,16 +184,27 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn steps() -> Vec<(i64, Sql)> {
-    vec![(
-        1,
-        sql("CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, role TEXT NOT NULL, \
-             status TEXT NOT NULL, conversation TEXT, pending TEXT, report TEXT, \
-             turns INTEGER NOT NULL DEFAULT 0, claim TEXT, claim_until INTEGER, \
-             created INTEGER NOT NULL, updated INTEGER NOT NULL); \
-             CREATE TABLE log (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL); \
-             CREATE TABLE lanes (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until INTEGER NOT NULL); \
-             CREATE TABLE front (name TEXT PRIMARY KEY, conversation TEXT NOT NULL)"),
-    )]
+    vec![
+        (
+            1,
+            sql("CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, role TEXT NOT NULL, \
+                 status TEXT NOT NULL, conversation TEXT, pending TEXT, report TEXT, \
+                 turns INTEGER NOT NULL DEFAULT 0, claim TEXT, claim_until INTEGER, \
+                 created INTEGER NOT NULL, updated INTEGER NOT NULL); \
+                 CREATE TABLE log (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL); \
+                 CREATE TABLE lanes (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until INTEGER NOT NULL); \
+                 CREATE TABLE front (name TEXT PRIMARY KEY, conversation TEXT NOT NULL)"),
+        ),
+        (
+            2,
+            // Events wake threads: what a thread watches (an intake source of the
+            // compartment), the wakes waiting for a thread that was busy, where the
+            // audit log was read up to.
+            sql("CREATE TABLE watches (thread TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (thread, source)); \
+                 CREATE TABLE wakes (seq INTEGER PRIMARY KEY, thread TEXT NOT NULL, text TEXT NOT NULL); \
+                 CREATE TABLE cursor (name TEXT PRIMARY KEY, line INTEGER NOT NULL)"),
+        ),
+    ]
 }
 
 fn one(db: &dyn Db, statement: Statement) -> Result<bool> {
@@ -228,6 +269,8 @@ enum Action {
     Open { title: String, role: String, goal: String },
     Continue { thread: String, say: String },
     Close { thread: String },
+    Watch { thread: String, source: String },
+    Unwatch { thread: String, source: String },
 }
 
 /// The coordinator's answer: its reply to the person and its actions. An answer that is
@@ -270,7 +313,16 @@ fn action_of(v: &Value, s: &Settings) -> std::result::Result<Action, String> {
     if let Some(c) = v.get("close") {
         return Ok(Action::Close { thread: text_of(c, "thread", 16)? });
     }
-    Err("an action is open, continue or close".into())
+    for (key, watch) in [("watch", true), ("unwatch", false)] {
+        if let Some(w) = v.get(key) {
+            let (thread, source) = (text_of(w, "thread", 16)?, text_of(w, "source", 64)?);
+            if !s.sources.contains(&source) {
+                return Err(format!("{source:?} is not an intake source of the compartment ({})", if s.sources.is_empty() { "it has none".to_owned() } else { s.sources.join(", ") }));
+            }
+            return Ok(if watch { Action::Watch { thread, source } } else { Action::Unwatch { thread, source } });
+        }
+    }
+    Err("an action is open, continue, close, watch or unwatch".into())
 }
 
 fn thread(db: &dyn Db, id: &str) -> Result<Option<Value>> {
@@ -320,14 +372,31 @@ fn apply(db: &dyn Db, s: &Settings, a: &Action) -> Result<std::result::Result<St
             }
         }
         Action::Close { thread: id } => {
-            let done = one(
-                db,
-                Statement::new(sql("UPDATE threads SET status = 'closed', pending = NULL, updated = ?2 WHERE id = ?1 AND status <> 'running'"))
-                    .param(id.as_str())
-                    .param(t)
-                    .changed(1),
-            )?;
+            // A closed thread watches nothing and has nothing waiting.
+            let done = db
+                .tx(&[
+                    Statement::new(sql("UPDATE threads SET status = 'closed', pending = NULL, updated = ?2 WHERE id = ?1 AND status <> 'running'"))
+                        .param(id.as_str())
+                        .param(t)
+                        .changed(1),
+                    Statement::new(sql("DELETE FROM watches WHERE thread = ?1")).param(id.as_str()),
+                    Statement::new(sql("DELETE FROM wakes WHERE thread = ?1")).param(id.as_str()),
+                ])?
+                .committed;
             if done { Ok(format!("closed {id}")) } else { Err(format!("{id}: no such thread, or it is running")) }
+        }
+        Action::Watch { thread: id, source } => {
+            let done = db
+                .tx(&[
+                    Statement::new(sql("SELECT id FROM threads WHERE id = ?1 AND status <> 'closed'")).param(id.as_str()).rows(true),
+                    Statement::new(sql("INSERT INTO watches (thread, source) VALUES (?1, ?2) ON CONFLICT DO NOTHING")).param(id.as_str()).param(source.as_str()),
+                ])?
+                .committed;
+            if done { Ok(format!("{id} watches {source}")) } else { Err(format!("no open thread {id}")) }
+        }
+        Action::Unwatch { thread: id, source } => {
+            let done = one(db, Statement::new(sql("DELETE FROM watches WHERE thread = ?1 AND source = ?2")).param(id.as_str()).param(source.as_str()).changed(1))?;
+            if done { Ok(format!("{id} no longer watches {source}")) } else { Err(format!("{id} does not watch {source}")) }
         }
     })
 }
@@ -417,8 +486,83 @@ fn run_threads(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>>
     Ok(ran)
 }
 
+/// What an audit event of the compartment brought from an intake source: (source, text for
+/// the thread). Places and hashes only; the thread reads the files itself.
+fn intake_event(line: i64, e: &Value) -> Option<(String, String)> {
+    if e["tool"] != "cpt intake" || !matches!(e["event"].as_str(), Some("poll" | "routed")) {
+        return None;
+    }
+    let landed: Vec<&str> = e["landed"].as_array()?.iter().filter_map(|l| l["path"].as_str()).collect();
+    if landed.is_empty() {
+        return None;
+    }
+    let source = e["source"].as_str()?.to_owned();
+    let shown: Vec<&str> = landed.iter().take(20).copied().collect();
+    let more = if landed.len() > shown.len() { format!(" and {} more", landed.len() - shown.len()) } else { String::new() };
+    Some((source.clone(), format!("[event, audit line {line}] intake source {source} brought {} item(s): {}{more}", landed.len(), shown.join(", "))))
+}
+
+/// Events wake threads (model: docs/formal/projects/f9_desk_wakes.py). The log is read from
+/// the desk's cursor; the wakes of the watched events and the cursor's move are one
+/// transaction, kept only if the cursor is still where it was read from. A thread that is
+/// idle, failed or interrupted is queued with its wakes (and they are deleted) in one
+/// transaction; a busy one keeps them for a later tick. Returns what it woke.
+fn wake(db: &dyn Db, host: &dyn Host) -> Result<Vec<Value>> {
+    let cursor = db.query(sql("SELECT line FROM cursor WHERE name = 'audit'"), &[])?.first().and_then(|r| r["line"].as_i64());
+    let Some(from) = cursor else {
+        // The first time: from now on (what came before was before any watch).
+        let end = host.log_end()?;
+        db.tx(&[Statement::new(sql("INSERT INTO cursor (name, line) VALUES ('audit', ?1) ON CONFLICT DO NOTHING")).param(end)])?;
+        return Ok(Vec::new());
+    };
+    let events = host.events(from)?;
+    if let Some(last) = events.iter().map(|(l, _)| *l).max() {
+        let watches = db.query(sql("SELECT thread, source FROM watches"), &[])?;
+        let mut note = vec![Statement::new(sql("UPDATE cursor SET line = ?2 WHERE name = 'audit' AND line = ?1")).param(from).param(last + 1).changed(1)];
+        for (line, e) in &events {
+            let Some((source, text)) = intake_event(*line, e) else { continue };
+            for w in watches.iter().filter(|w| w["source"] == source.as_str()) {
+                note.push(Statement::new(sql("INSERT INTO wakes (thread, text) VALUES (?1, ?2)")).param(w["thread"].clone()).param(clip(&text, MAX_TEXT)));
+            }
+        }
+        db.tx(&note)?;
+    }
+    let mut woke = Vec::new();
+    let waiting = db.query(sql("SELECT thread, max(seq) AS upto, count(*) AS n FROM wakes GROUP BY thread ORDER BY thread"), &[])?;
+    for w in waiting {
+        let id = w["thread"].as_str().unwrap_or_default().to_owned();
+        let upto = w["upto"].as_i64().unwrap_or_default();
+        let texts = db.query(sql("SELECT text FROM wakes WHERE thread = ?1 AND seq <= ?2 ORDER BY seq"), &[json!(id), json!(upto)])?;
+        let body = texts.iter().filter_map(|r| r["text"].as_str()).collect::<Vec<_>>().join("\n");
+        let say = clip(&format!("{body}\n\nThis came in for what you watch. Do what your goal needs with it, if anything."), MAX_TEXT);
+        let queued = db
+            .tx(&[
+                Statement::new(sql("UPDATE threads SET status = 'queued', pending = ?2, updated = ?3 WHERE id = ?1 AND status IN ('idle', 'failed', 'interrupted')"))
+                    .param(id.as_str())
+                    .param(say.as_str())
+                    .param(now())
+                    .changed(1),
+                Statement::new(sql("DELETE FROM wakes WHERE thread = ?1 AND seq <= ?2")).param(id.as_str()).param(upto),
+            ])?
+            .committed;
+        if queued {
+            log(db, &format!("event:{id}"), &say)?;
+            woke.push(json!({"thread": id, "events": w["n"]}));
+        }
+    }
+    Ok(woke)
+}
+
 fn ledger(db: &dyn Db) -> Result<String> {
-    let rows = db.query(sql("SELECT id, title, role, status, turns, report FROM threads WHERE status <> 'closed' ORDER BY id"), &[])?;
+    let rows = db.query(
+        sql("SELECT id, title, role, status, turns, report FROM threads WHERE status <> 'closed' ORDER BY id"),
+        &[],
+    )?;
+    let watches = db.query(sql("SELECT thread, source FROM watches ORDER BY thread, source"), &[])?;
+    let watching = |id: &Value| -> Option<String> {
+        let w: Vec<&str> = watches.iter().filter(|w| w["thread"] == *id).filter_map(|w| w["source"].as_str()).collect();
+        (!w.is_empty()).then(|| w.join(", "))
+    };
     if rows.is_empty() {
         return Ok("(no open threads)".into());
     }
@@ -426,12 +570,13 @@ fn ledger(db: &dyn Db) -> Result<String> {
         .iter()
         .map(|r| {
             format!(
-                "- {} [{}] role {} · {} turns · \"{}\"\n  last report: {}",
+                "- {} [{}] role {} · {} turns · \"{}\"{}\n  last report: {}",
                 r["id"].as_str().unwrap_or_default(),
                 r["status"].as_str().unwrap_or_default(),
                 r["role"].as_str().unwrap_or_default(),
                 r["turns"].as_i64().unwrap_or_default(),
                 r["title"].as_str().unwrap_or_default(),
+                watching(&r["id"]).map(|w| format!(" · watches {w}")).unwrap_or_default(),
                 clip(r["report"].as_str().unwrap_or("-"), 400).replace('\n', " ")
             )
         })
@@ -445,6 +590,8 @@ Actions (at most 6):\n\
   {\"open\": {\"title\": \"short title\", \"role\": \"<role>\", \"goal\": \"what the thread should do\"}}\n\
   {\"continue\": {\"thread\": \"t1\", \"say\": \"what to tell the thread next\"}}\n\
   {\"close\": {\"thread\": \"t1\"}}\n\
+  {\"watch\": {\"thread\": \"t1\", \"source\": \"<intake source>\"}}   (what comes in from it wakes the thread)\n\
+  {\"unwatch\": {\"thread\": \"t1\", \"source\": \"<intake source>\"}}\n\
 You do not do the work yourself: open a thread for work, continue one that already covers it, \
 answer quick questions in the reply. Give work to a role that may do it (what it may write, \
 whether it has a shell). A thread that delivered stays open: a follow-up on its work continues \
@@ -467,9 +614,11 @@ fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message:
         "You are the desk of compartment {}: the one agent the person talks to. You coordinate threads.\n\
          Roles threads may run as (what each may do):\n{}\n\
          Every thread, shell or not, has cpt's tools: read and list (files it may read), inspect (a \
-         file's form without its text: bytes, byte order mark, UTF-8, line endings), work_* (work items).\n\nThreads now:\n{}\n\n{hand}{}\n\n{}",
+         file's form without its text: bytes, byte order mark, UTF-8, line endings), work_* (work items).\n\
+         Intake sources a thread may watch: {}.\n\nThreads now:\n{}\n\n{hand}{}\n\n{}",
         s.compartment,
         s.reach.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"),
+        if s.sources.is_empty() { "none".to_owned() } else { s.sources.join(", ") },
         ledger(db)?,
         message,
         CONTRACT
@@ -534,12 +683,13 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
         return Err("the desk is busy with another message or tick".into());
     };
     sweep(db)?;
+    let woke = wake(db, host)?;
     log(db, "person", message)?;
     let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
     log(db, "desk", &reply)?;
     let ran = run_threads(db, host, s)?;
     let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
-    let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "ran": ran});
+    let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
     // The coordinator hears back when a thread reported or an action was refused.
     if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
         // The person's reply and the threads' work stand even if this turn fails.
@@ -568,6 +718,7 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
         return Ok(answer);
     };
     sweep(db)?;
+    answer["woke"] = json!(wake(db, host)?);
     let ran = run_threads(db, host, s)?;
     answer["ran"] = json!(ran);
     if ran.iter().any(|r| r.get("report").is_some()) {
@@ -580,8 +731,8 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
 }
 
 /// The coordinator's role may only answer: no writes, no shell (the person's label says).
-/// Returns what each thread role may do, for the coordinator's prompt.
-fn check_coordinator(client: &cpt_client::Cpt, s: &Settings) -> Result<Vec<String>> {
+/// Fills in what each thread role may do and the intake sources, for the coordinator's prompt.
+fn check_coordinator(client: &cpt_client::Cpt, s: &mut Settings) -> Result<()> {
     let labels = client.call(&["label", "show"], "cpt.labels/1")?.value;
     let mine = labels["items"]
         .as_array()
@@ -598,13 +749,16 @@ fn check_coordinator(client: &cpt_client::Cpt, s: &Settings) -> Result<Vec<Strin
     if writes || role["shell"] != false {
         return Err(format!("role {} must not write or use a shell (write = [], shell = false): it only coordinates", s.coordinator).into());
     }
-    s.roles
+    s.reach = s
+        .roles
         .iter()
         .map(|name| {
             let r = roles.iter().find(|r| r["name"] == name.as_str()).ok_or_else(|| format!("the label of {} has no role {name}", s.compartment))?;
             Ok(reach_of(name, r))
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    s.sources = mine["label"]["intake"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+    Ok(())
 }
 
 /// "writer: writes work/; no shell" from a label role.
@@ -615,44 +769,98 @@ fn reach_of(name: &str, role: &Value) -> String {
     format!("{name}: {write}; {shell}")
 }
 
-fn main() -> Result<std::process::ExitCode> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: cpt-desk --settings <absolute-cpt> say <message> | tick | threads | thread <id> | log [n] | close <id>";
-    let [flag, exe, verb, rest @ ..] = args.as_slice() else { return Err(usage.into()) };
-    if flag != "--settings" {
-        return Err(usage.into());
+/// The desks the settings list: (compartment, folder, settings). One desk is the settings
+/// themselves; several are `[desks.<compartment>]` tables.
+fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
+    let list: Vec<Value> = match v.get("desks") {
+        None => vec![v.clone()],
+        Some(Value::Object(m)) if !m.is_empty() => m
+            .iter()
+            .map(|(c, t)| {
+                let mut t = t.clone();
+                match t.get("compartment") {
+                    None => t["compartment"] = json!(c),
+                    Some(x) if x == c.as_str() => {}
+                    Some(_) => return Err(format!("desk settings: desks.{c} names another compartment").into()),
+                }
+                Ok(t)
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => return Err("desk settings: desks is a table of desks, one per compartment".into()),
+    };
+    list.into_iter()
+        .map(|t| {
+            let folder = cpt_client::Cpt::path_setting(&t, "folder")?.to_owned();
+            let c = t["compartment"].as_str().ok_or("desk settings: compartment")?.to_owned();
+            Ok((c, folder, t))
+        })
+        .collect()
+}
+
+/// Which desk a message or command is for (model: docs/formal/projects/f10_desk_front.py).
+/// Every signal the person gave (`--to`, a leading `@<c>`, the folder they are in when it is
+/// inside a desk's) must name the same desk; none and one desk: that one; none and several:
+/// the person is asked. Never a guess, never one signal over another.
+fn route(desks: &[(String, String)], to: Option<&str>, at: Option<&str>, cwd: &std::path::Path) -> std::result::Result<String, String> {
+    let names: Vec<&str> = desks.iter().map(|(c, _)| c.as_str()).collect();
+    let here = desks
+        .iter()
+        .filter(|(_, f)| cwd.starts_with(f))
+        .max_by_key(|(_, f)| f.len())
+        .map(|(c, _)| c.as_str());
+    let signals: Vec<&str> = [to, at, here].into_iter().flatten().collect();
+    if let Some(bad) = signals.iter().find(|s| !names.contains(s)) {
+        return Err(format!("no desk for {bad:?} (desks: {})", names.join(", ")));
     }
-    let base = cpt_client::Cpt::new(exe);
-    let settings = base.extension_settings(EXT)?;
-    let folder = cpt_client::Cpt::path_setting(&settings, "folder")?.to_owned();
-    let mut s = Settings::from(&settings)?;
-    let client = base.in_dir(&folder);
+    match signals.first() {
+        Some(first) if signals.iter().all(|s| s == first) => Ok(first.to_string()),
+        Some(_) => Err(format!("the message points to different desks ({}): say which one", signals.join(", "))),
+        None if names.len() == 1 => Ok(names[0].to_owned()),
+        None => Err(format!("which desk? give --to <compartment> or start with @<compartment> (desks: {})", names.join(", "))),
+    }
+}
+
+/// A leading `@<name>` of a message: (name, the rest).
+fn addressed(message: &str) -> (Option<&str>, &str) {
+    match message.strip_prefix('@') {
+        Some(rest) => {
+            let (name, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            (Some(name), tail.trim_start())
+        }
+        None => (None, message),
+    }
+}
+
+/// One desk's command.
+fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, rest: &[String]) -> Result<Value> {
+    let mut s = Settings::from(settings)?;
+    let client = base.clone().in_dir(folder);
     let store = client.store(EXT, &s.compartment);
     let db: &dyn Db = &store;
-    let host = Cpt(client.clone());
-    let out = match (verb.as_str(), rest) {
+    let host = Cpt(client.clone(), s.compartment.clone());
+    Ok(match (verb, rest) {
         ("say", words) if !words.is_empty() => {
-            s.reach = check_coordinator(&client, &s)?;
+            check_coordinator(&client, &mut s)?;
             say(db, &host, &s, &words.join(" "))?
         }
         ("tick", []) => {
-            s.reach = check_coordinator(&client, &s)?;
+            check_coordinator(&client, &mut s)?;
             tick(db, &host, &s)?
         }
         ("threads", []) => {
             db.migrate(&steps())?;
-            json!({"schema": "cpt.desk-threads/1", "items": db.query(sql("SELECT id, title, role, status, turns, updated FROM threads ORDER BY id"), &[])?})
+            json!({"schema": "cpt.desk-threads/1", "compartment": s.compartment, "items": db.query(sql("SELECT id, title, role, status, turns, updated FROM threads ORDER BY id"), &[])?})
         }
         ("thread", [id]) => {
             db.migrate(&steps())?;
-            json!({"schema": "cpt.desk-thread/1", "thread": thread(db, id)?.ok_or_else(|| format!("no thread {id}"))?})
+            json!({"schema": "cpt.desk-thread/1", "compartment": s.compartment, "thread": thread(db, id)?.ok_or_else(|| format!("no thread {id}"))?})
         }
         ("log", n) if n.len() <= 1 => {
             db.migrate(&steps())?;
             let n: i64 = n.first().map_or(Ok(20), |x| x.parse()).map_err(|_| "log [n]")?;
             let mut items = db.query(sql("SELECT seq, at, who, text FROM log ORDER BY seq DESC LIMIT ?1"), &[json!(n.clamp(1, 500))])?;
             items.reverse();
-            json!({"schema": "cpt.desk-log/1", "items": items})
+            json!({"schema": "cpt.desk-log/1", "compartment": s.compartment, "items": items})
         }
         ("close", [id]) => {
             db.migrate(&steps())?;
@@ -661,10 +869,60 @@ fn main() -> Result<std::process::ExitCode> {
                 // The coordinator hears of it at its next turn (see `by_hand`).
                 log(db, BY_HAND, &format!("closed {id} at the desk's command line"))?;
             }
-            json!({"schema": "cpt.desk-close/1", "thread": id, "closed": done.is_ok(), "why": done.err()})
+            json!({"schema": "cpt.desk-close/1", "compartment": s.compartment, "thread": id, "closed": done.is_ok(), "why": done.err()})
         }
-        _ => return Err(usage.into()),
+        _ => return Err(USAGE.into()),
+    })
+}
+
+const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartment>] \
+    say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id>";
+
+fn main() -> Result<std::process::ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [flag, exe, rest @ ..] = args.as_slice() else { return Err(USAGE.into()) };
+    if flag != "--settings" {
+        return Err(USAGE.into());
+    }
+    let (to, rest) = match rest {
+        [t, c, rest @ ..] if t == "--to" => (Some(c.as_str()), rest),
+        _ => (None, rest),
     };
+    let [verb, rest @ ..] = rest else { return Err(USAGE.into()) };
+    let base = cpt_client::Cpt::new(exe);
+    let desks = desks_of(&base.extension_settings(EXT)?)?;
+    let places: Vec<(String, String)> = desks.iter().map(|(c, f, _)| (c.clone(), f.clone())).collect();
+    let cwd = std::env::current_dir()?;
+    // Several desks, nothing named: tick and threads go over all of them, one by one, each
+    // in its own compartment. A desk that fails does not stop the others.
+    if desks.len() > 1 && to.is_none() && matches!((verb.as_str(), rest), ("tick" | "threads", [])) {
+        let mut failed = false;
+        let items: Vec<Value> = desks
+            .iter()
+            .map(|(c, f, v)| {
+                run_desk(&base, f, v, verb, rest).unwrap_or_else(|e| {
+                    failed = true;
+                    json!({"compartment": c, "error": e.to_string()})
+                })
+            })
+            .collect();
+        println!("{}", json!({"schema": "cpt.desks/1", "items": items}));
+        return Ok(if failed { std::process::ExitCode::FAILURE } else { std::process::ExitCode::SUCCESS });
+    }
+    let (at, words) = match (verb.as_str(), rest) {
+        ("say", words) if !words.is_empty() => {
+            let joined = words.join(" ");
+            let (at, tail) = addressed(&joined);
+            (at.map(str::to_owned), vec![tail.to_owned()])
+        }
+        _ => (None, rest.to_vec()),
+    };
+    let c = route(&places, to, at.as_deref(), &cwd)?;
+    let (_, folder, settings) = desks.iter().find(|(d, _, _)| *d == c).expect("routed to a listed desk");
+    if verb == "say" && words.iter().all(|w| w.trim().is_empty()) {
+        return Err(USAGE.into());
+    }
+    let out = run_desk(&base, folder, settings, verb, &words)?;
     println!("{out}");
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -680,6 +938,8 @@ mod tests {
         answers: RefCell<Vec<(String, String)>>,
         told: RefCell<Vec<(String, Option<String>, String)>>,
         holds: Vec<String>,
+        /// The compartment's audit log: (line, event).
+        log: RefCell<Vec<(i64, Value)>>,
     }
 
     impl Scripted {
@@ -688,6 +948,7 @@ mod tests {
                 answers: RefCell::new(answers.iter().rev().map(|(r, a)| (r.to_string(), a.to_string())).collect()),
                 told: RefCell::new(Vec::new()),
                 holds: Vec::new(),
+                log: RefCell::new(Vec::new()),
             }
         }
     }
@@ -708,6 +969,90 @@ mod tests {
         fn holds(&self) -> Result<Vec<String>> {
             Ok(self.holds.clone())
         }
+        fn log_end(&self) -> Result<i64> {
+            Ok(self.log.borrow().len() as i64 + 1)
+        }
+        fn events(&self, from: i64) -> Result<Vec<(i64, Value)>> {
+            Ok(self.log.borrow().iter().filter(|(l, _)| *l >= from).cloned().collect())
+        }
+    }
+
+    impl Scripted {
+        fn landed(&self, source: &str, path: &str) {
+            let mut log = self.log.borrow_mut();
+            let line = log.len() as i64 + 1;
+            log.push((line, json!({"tool": "cpt intake", "event": "poll", "compartment": "tenant", "source": source, "landed": [{"path": path, "sha256": "ab"}]})));
+        }
+    }
+
+    #[test]
+    fn a_message_goes_only_to_the_desk_the_person_pointed_to() {
+        let two = [("acme".to_owned(), "/t/acme".to_owned()), ("beta".to_owned(), "/t/beta".to_owned())];
+        let p = std::path::Path::new;
+        assert_eq!(route(&two, Some("acme"), None, p("/elsewhere")).unwrap(), "acme");
+        assert_eq!(route(&two, None, Some("beta"), p("/t/beta/work")).unwrap(), "beta");
+        assert_eq!(route(&two, None, None, p("/t/acme/work")).unwrap(), "acme");
+        // Signals that disagree, a name with no desk, nothing at all among two: refused or asked.
+        assert!(route(&two, Some("acme"), Some("beta"), p("/")).unwrap_err().contains("different desks"));
+        assert!(route(&two, None, Some("beta"), p("/t/acme")).unwrap_err().contains("different desks"));
+        assert!(route(&two, Some("gamma"), None, p("/")).unwrap_err().contains("no desk"));
+        assert!(route(&two, None, None, p("/")).unwrap_err().contains("which desk"));
+        // One desk: no signal needed; a folder outside it points nowhere.
+        assert_eq!(route(&two[..1], None, None, p("/t/beta")).unwrap(), "acme");
+        assert_eq!(addressed("@beta draft the memo"), (Some("beta"), "draft the memo"));
+        assert_eq!(addressed("draft @beta"), (None, "draft @beta"));
+        // Settings: one desk, or a table of them.
+        let one = desks_of(&json!({"folder": "/t/acme", "compartment": "acme", "roles": ["w"]})).unwrap();
+        assert_eq!(one.len(), 1);
+        let many = desks_of(&json!({"desks": {"acme": {"folder": "/t/acme", "roles": ["w"]}, "beta": {"folder": "/t/beta", "roles": ["w"]}}})).unwrap();
+        assert_eq!(many.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["acme", "beta"]);
+        assert!(desks_of(&json!({"desks": {"acme": {"folder": "/t/acme", "compartment": "beta"}}})).is_err());
+        assert!(desks_of(&json!({"desks": {"acme": {"folder": "rel"}}})).is_err());
+    }
+
+    #[test]
+    fn an_event_from_a_watched_source_wakes_its_thread_once_and_waits_while_it_is_busy() {
+        let db = db();
+        let mut s = settings();
+        s.sources = vec!["mail".into()];
+        let host = Scripted::new(&[
+            ("coordinator", r#"{"reply": "A writer will answer the mail as it comes.", "actions": [{"open": {"title": "Mail", "role": "writer", "goal": "Answer customer mail"}}, {"watch": {"thread": "t1", "source": "mail"}}, {"watch": {"thread": "t1", "source": "fax"}}]}"#),
+            ("writer", "Ready; nothing yet."),
+            ("coordinator", r#"{"reply": "Waiting for mail.", "actions": []}"#),
+        ]);
+        // Before the first watch: the log so far is not the thread's business.
+        host.landed("mail", "inbox/mail/old.eml");
+        let a = say(&db, &host, &s, "Answer the mail").unwrap();
+        assert_eq!(a["actions"][1]["done"], "t1 watches mail", "{a}");
+        assert!(a["actions"][2]["refused"].as_str().unwrap().contains("not an intake source"), "{a}");
+        assert_eq!(a["woke"], json!([]));
+
+        // Mail comes: the next tick wakes t1 with it, once.
+        host.landed("mail", "inbox/mail/1.eml");
+        host.landed("calendar", "inbox/cal/x.ics");
+        *host.answers.borrow_mut() = vec![
+            ("coordinator".into(), r#"{"reply": "Answered.", "actions": []}"#.into()),
+            ("writer".into(), "Answered 1.eml.".into()),
+        ];
+        let a = tick(&db, &host, &s).unwrap();
+        assert_eq!(a["woke"], json!([{"thread": "t1", "events": 1}]), "{a}");
+        assert!(host.told.borrow().iter().any(|t| t.0 == "writer" && t.2.contains("inbox/mail/1.eml") && !t.2.contains("x.ics")));
+        assert!(!host.told.borrow().iter().any(|t| t.0 == "writer" && t.2.contains("old.eml")));
+        let a = tick(&db, &host, &s).unwrap();
+        assert_eq!(a["woke"], json!([]), "a second tick does not wake it again: {a}");
+
+        // A busy thread keeps its wakes until it is free.
+        db.exec("UPDATE threads SET status = 'queued', pending = 'other work' WHERE id = 't1'");
+        host.landed("mail", "inbox/mail/2.eml");
+        assert_eq!(wake(&db, &host).unwrap(), Vec::<Value>::new());
+        assert_eq!(db.value("SELECT count(*) FROM wakes"), json!(1));
+        db.exec("UPDATE threads SET status = 'idle', pending = NULL WHERE id = 't1'");
+        assert_eq!(wake(&db, &host).unwrap(), vec![json!({"thread": "t1", "events": 1})]);
+        assert!(thread(&db, "t1").unwrap().unwrap()["pending"].as_str().unwrap().contains("2.eml"));
+
+        // Closing the thread ends its watches.
+        assert!(apply(&db, &s, &Action::Close { thread: "t1".into() }).unwrap().is_ok());
+        assert_eq!(db.value("SELECT count(*) FROM watches"), json!(0));
     }
 
     fn settings() -> Settings {

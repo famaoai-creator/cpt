@@ -211,8 +211,10 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
-  cpt audit follow [--from <line>] [<dir>]
+  cpt audit follow [--from <line>] [--until-now] [--compartment <c>] [<dir>]
                                            the audit log's lines as they are written, one JSON per line
+                                           (--until-now: those there are now, then stop; --compartment:
+                                           only that compartment's)
   cpt context [<run>] [--compartment <c>] [--over <share>]
                                            how full each conversation's context is: tokens given in
                                            the last call, the model's window (<config>/models.toml,

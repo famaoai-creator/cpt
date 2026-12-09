@@ -120,8 +120,8 @@ def pilot(bin_dir):
         env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_") and "proxy" not in k.lower()}
         env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"), CPT_SECRET_BACKEND="file")
 
-        def run(*args, expected=True):
-            out = subprocess.run([str(a) for a in args], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+        def run(*args, expected=True, cwd=folder):
+            out = subprocess.run([str(a) for a in args], cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
             require((out.returncode == 0) == expected, f"{args}: {out.stdout}\n{out.stderr}")
             return out
 
@@ -162,6 +162,20 @@ def pilot(bin_dir):
         settings.write_text(settings.read_text().replace('roles = ["writer"]', 'coordinator = "loud"\nroles = ["writer"]'))
         terminal([cpt, "ext", "accept"], folder, env)
         require("must not write" in run(desk, "--settings", cpt, "tick", expected=False).stderr, "a writing coordinator was accepted")
+
+        # Two desks behind one face: a message goes only where the person pointed.
+        (other / ".label.toml").write_text(label.replace('"tenant"', '"other"'))
+        settings.write_text(f'[desks.tenant]\nfolder = {toml(folder)}\nroles = ["writer"]\n\n'
+                            f'[desks.other]\nfolder = {toml(other)}\nroles = ["writer"]\n\n[cpt]\nscopes = ["tenant", "other"]\n')
+        terminal([cpt, "ext", "accept"], folder, env)
+        turns = server.coordinator_turns
+        require("which desk" in run(desk, "--settings", cpt, "say", "hello", expected=False, cwd=root).stderr, "a message among two desks was guessed")
+        require("different desks" in run(desk, "--settings", cpt, "say", "@other", "hello", expected=False).stderr,
+                "@other from tenant's folder was sent")
+        require(server.coordinator_turns == turns, "a refused message reached a coordinator")
+        both = json.loads(run(desk, "--settings", cpt, "threads", cwd=root).stdout)
+        require(both["schema"] == "cpt.desks/1" and [d["compartment"] for d in both["items"]] == ["other", "tenant"]
+                and both["items"][0]["items"] == [], f"threads of both desks: {both}")
 
         require(not server.fixture_errors, f"fixture errors: {server.fixture_errors}")
         return {"coordinator_turns": server.coordinator_turns, "thread_turns": server.thread_turns,
