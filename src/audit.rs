@@ -410,6 +410,25 @@ fn verify_file(path: &Path, mut seq: u64, mut prev: String) -> Result<(u64, Stri
 /// from the last seal. A line edited in a sealed segment without changing its length is
 /// found by [`verify`].
 pub fn verify_open(root: &Path) -> Result<Verified, String> {
+    settled(root, verify_open_now)
+}
+
+/// A check read without the log's lock can catch a seal halfway (its seal line written,
+/// its segment not moved yet) or a segment sealed and a new one begun after it read the
+/// seals, and take an intact log for a broken one. What it finds wrong is checked again
+/// under the lock, after a seal cut short is finished (as the next append would).
+fn settled(root: &Path, check: fn(&Path) -> Result<Verified, String>) -> Result<Verified, String> {
+    match check(root) {
+        Ok(v) => Ok(v),
+        Err(_) => {
+            let _lock = lock(root)?;
+            heal(root)?;
+            check(root)
+        }
+    }
+}
+
+fn verify_open_now(root: &Path) -> Result<Verified, String> {
     let seals = seals(root)?;
     let mut kept = 0;
     for s in &seals {
@@ -428,6 +447,10 @@ pub fn verify_open(root: &Path) -> Result<Verified, String> {
 /// (first and last line, head, length, SHA-256), then the open segment. Segments a person
 /// removed are skipped; a segment missing between two kept ones is an error.
 pub fn verify(root: &Path) -> Result<Verified, String> {
+    settled(root, verify_now)
+}
+
+fn verify_now(root: &Path) -> Result<Verified, String> {
     let seals = seals(root)?;
     let mut kept = 0;
     let mut gap = false;

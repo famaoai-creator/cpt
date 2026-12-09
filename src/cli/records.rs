@@ -66,7 +66,8 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 eprintln!("cpt: nothing removed");
                 return Ok(ExitCode::from(1));
             }
-            let gone = audit::prune(&root, before, &by, &mut |s| cpt::index::ensure_checkpoint(&root, s))?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let gone = cpt::judgment::prune_log(&root, &state, before, &by)?;
             print_json("cpt.audit-prune/1", &json!({ "schema": "cpt.audit-prune/1", "removed": gone }));
             Ok(ExitCode::SUCCESS)
         }

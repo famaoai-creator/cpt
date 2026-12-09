@@ -160,7 +160,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, String> {
         match by_rule("prune", &a, root, None) {
             Ok(by) => {
                 audit::verify(root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
-                let gone = audit::prune(root, &before, &by, &mut |s| cpt::index::ensure_checkpoint(root, s))?;
+                let gone = cpt::judgment::prune_log(root, &state, &before, &by)?;
                 done.push(json!({ "decision": "prune", "before": before, "by": by, "removed": gone }));
             }
             Err(e) => done.push(json!({ "decision": "prune", "before": before, "not_done": e })),
