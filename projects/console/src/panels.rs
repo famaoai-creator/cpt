@@ -6,6 +6,8 @@ use crate::source::Source;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+mod day;
+
 /// A built-in panel: its name (what a layout's `use` says), titles and the filters it takes.
 pub struct Builtin {
     pub name: &'static str,
@@ -17,6 +19,46 @@ pub struct Builtin {
 }
 
 pub const BUILTIN: &[Builtin] = &[
+    Builtin {
+        name: "today",
+        ja: "今日",
+        en: "Today",
+        hint_ja: "あなたを待つこと、判定、規則の確認、ループ、予定、保留、予算",
+        hint_en: "What waits on you, reviews, rule checks, loops, agenda, holds, budgets",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "desk",
+        ja: "窓口とスレッド",
+        en: "Desk and threads",
+        hint_ja: "窓口に話しかけ、スレッドを続け・閉じる（cpt-desk）",
+        hint_en: "Talk to the desk; continue and close threads (cpt-desk)",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "rules",
+        ja: "規則が決めたこと",
+        en: "What rules decided",
+        hint_ja: "あなたの名前で規則が決めたこと。抜き取りに同意・不同意を返します",
+        hint_en: "What rules decided in your name; agree or disagree with the samples",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "loops",
+        ja: "ループ",
+        en: "Loops",
+        hint_ja: "OS が繰り返し動かすプログラムと、止まったことを知らせるループの監視",
+        hint_en: "Programs the OS runs again and again, and the watch that tells a stall",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "budget",
+        ja: "予算",
+        en: "Budgets",
+        hint_ja: "今月の使った分（定価）と、コンパートメントごとの上限",
+        hint_en: "This month's spending (list price) against each compartment's limit",
+        filters: &[],
+    },
     Builtin {
         name: "summary",
         ja: "いまの状況",
@@ -183,6 +225,11 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
         .unwrap_or_else(|| ask.t(b.ja, b.en).to_owned());
     let made = match b.name {
         "summary" => summary(src, ask),
+        "today" => day::today(src, ask),
+        "desk" => day::desk_guide(ask),
+        "rules" => day::rules(src, ask),
+        "loops" => day::loops(src, ask),
+        "budget" => day::budget(src, ask),
         "queue" => queue(src, ask),
         "questions" => questions(src, ask),
         "works" => works(src, ask),
@@ -202,7 +249,8 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
         Err(e) => return Panel::error(&title, e, Some(ask.t("cpt の設定（console.toml の cpt / root）と、cpt がこの画面から動くかを確かめてください", "Check cpt and root in console.toml, and that cpt runs from here").into())),
     };
     p.title = title;
-    p.hint = Some(ask.t(b.hint_ja, b.hint_en).into());
+    // What the panel says of itself now (errors, the period read) over what it is.
+    p.hint = Some(p.hint.take().unwrap_or_else(|| ask.t(b.hint_ja, b.hint_en).into()));
     match ask.compartment() {
         Some(c) => p.only(c),
         None => p,

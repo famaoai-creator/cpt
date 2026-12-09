@@ -264,3 +264,51 @@ fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
         .unwrap_err()
         .contains("exceeds 1 MiB"));
 }
+
+#[test]
+fn a_program_panel_s_own_action_runs_only_as_the_panel_offers_it_now() {
+    use cpt_console::model::Action;
+    let d = tempfile::tempdir().unwrap();
+    let src = Source {
+        exe: "/nonexistent/cpt".into(),
+        root: d.path().to_path_buf(),
+        compartments: vec![],
+        person: None,
+    };
+    let log = d.path().join("asked.log");
+    // It offers "say" (one required text field) and writes down every request it reads.
+    let desk = program(
+        d.path(),
+        "desk",
+        &format!(
+            r#"read -r req
+printf '%s\n' "$req" >> '{}'
+case "$req" in *'"action"'*) hint=said ;; *) hint=open ;; esac
+printf '{{"schema":"cpt.panel/1","title":"Desk","hint":"%s","view":{{"type":"text","text":"x"}},"actions":[{{"kind":"program","label":"Say","panel":"desk","name":"say:d","fields":[{{"name":"text","label":"Text","kind":"textarea","required":true}}]}}]}}' "$hint""#,
+            log.display()
+        ),
+    );
+    let x = ext(json!([{ "name": "desk", "command": [desk], "sha256": sha256_file(Path::new(&desk)).unwrap() }]));
+    assert!(x.problems.is_empty(), "{:?}", x.problems);
+    let say = |name: &str| Action::Program {
+        label: "Say".into(),
+        panel: "desk".into(),
+        name: name.into(),
+        fields: vec![],
+        confirm: None,
+        tone: None,
+    };
+    let act = |a: &Action, input: serde_json::Value| cpt_console::actions::act(&src, &x, None, a, &input, "en");
+    // What the page sends is not trusted: the panel's offer now decides the name and the fields.
+    let e = act(&say("close:d:t1"), json!({})).unwrap_err();
+    assert!(e.contains("does not offer"), "{e}");
+    let e = act(&say("say:d"), json!({ "text": "hi", "argv": "rm" })).unwrap_err();
+    assert!(e.contains("argv"), "{e}");
+    let e = act(&say("say:d"), json!({})).unwrap_err();
+    assert!(e.contains("needed"), "a required field: {e}");
+    let r = act(&say("say:d"), json!({ "text": "hello\nthere" })).unwrap();
+    assert_eq!(r["message"], "said");
+    let asked = std::fs::read_to_string(&log).unwrap();
+    let last: serde_json::Value = serde_json::from_str(asked.lines().last().unwrap()).unwrap();
+    assert_eq!(last["action"], json!({ "name": "say:d", "input": { "text": "hello\nthere" } }));
+}

@@ -20,15 +20,13 @@
 
 <!-- core-surface:begin -->
 ```text
-act          agenda       agreement    ask          audit        check
-capture-audio capture-camera
-config       connections  console      context      cost         decisions
-def          dialog       engines      ext          filter       gate
-help         hold         intake       knowledge    label        llms
-loop
-models       new          queue        read         release      run
-send         sessions     settings     stop         store        unhold
-which        work
+act            agenda         agreement      ask            audit          autonomy
+capture-audio  capture-camera check          config         connections    console
+context        cost           decisions      def            dialog         engines
+ext            filter         gate           help           hold           intake
+knowledge      label          llms           loop           models         new
+queue          read           release        run            send           sessions
+settings       stop           store          unhold         which          work
 ```
 <!-- core-surface:end -->
 

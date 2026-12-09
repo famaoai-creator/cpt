@@ -20,6 +20,8 @@
 //! `write = ["roles"]` may improve the compartment's own procedures; nothing here makes
 //! anything common to other compartments (that is `cpt knowledge adopt`, a decision).
 
+mod panel;
+
 use cpt_client::{Db, Sql, Statement};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1273,7 +1275,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
 }
 
 const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartment>] \
-    say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> \
+    say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> | panel \
     | improve list | improve stop <recipe> | improve resume <recipe>";
 
 fn main() -> Result<std::process::ExitCode> {
@@ -1289,6 +1291,14 @@ fn main() -> Result<std::process::ExitCode> {
     let [verb, rest @ ..] = rest else { return Err(USAGE.into()) };
     let base = cpt_client::Cpt::new(exe);
     let desks = desks_of(&base.extension_settings(EXT)?)?;
+    // The console's panel: every desk, one request on standard input (cpt.panel-request/1).
+    if verb == "panel" && rest.is_empty() && to.is_none() {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 1 << 20), &mut text)?;
+        let req: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text)? };
+        println!("{}", panel::panel(&base, &desks, &req));
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     let places: Vec<(String, String)> = desks.iter().map(|(c, f, _)| (c.clone(), f.clone())).collect();
     let cwd = std::env::current_dir()?;
     // Several desks, nothing named: tick and threads go over all of them, one by one, each

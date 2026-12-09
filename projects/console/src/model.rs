@@ -21,7 +21,7 @@ pub const TONES: &[&str] = &["ok", "warn", "bad", "info", "muted"];
 pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "code", "tokens"];
 /// View types the console draws itself.
 pub const VIEWS: &[&str] = &[
-    "table", "tiles", "list", "timeline", "calendar", "text", "error", "a2ui",
+    "table", "tiles", "list", "timeline", "calendar", "board", "text", "error", "a2ui",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +73,12 @@ pub enum View {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         empty: Option<String>,
     },
+    /// Cards in lanes, side by side (threads by state: queued, running, reported, stopped).
+    Board {
+        lanes: Vec<Lane>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty: Option<String>,
+    },
     Text {
         text: String,
     },
@@ -116,6 +122,9 @@ enum Strict {
     },
     Calendar {
         entries: Vec<Entry>,
+    },
+    Board {
+        lanes: Vec<Lane>,
     },
     Text {
         text: String,
@@ -202,6 +211,17 @@ pub struct Event {
     pub detail: Value,
 }
 
+/// A lane of a board: its cards are items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lane {
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
 /// One thing on a calendar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -278,6 +298,22 @@ pub enum Action {
         label: String,
         compartment: String,
         work: String,
+    },
+    /// One of a program panel's own actions (`[[panel]]` with a `command`): the console asks
+    /// the panel again, runs it only if the panel offers this action now, and sends the
+    /// program `{"action": {"name", "input"}}` with the fields the action declared. What it
+    /// may do is what the program may do (the person accepted it, pinned).
+    Program {
+        label: String,
+        /// The extension panel (`ext:<panel>` without `ext:`).
+        panel: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<Field>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
     },
     /// One of the person's commands (`cpt queue answer`, `cpt work review`, `cpt ext accept`,
     /// `cpt decisions decide`, ...), run as the person through the console's grant. The
@@ -436,6 +472,15 @@ impl Panel {
                     }
                 }
             }
+            View::Board { lanes, .. } => {
+                if lanes.len() > 12 || lanes.iter().map(|l| l.items.len()).sum::<usize>() > 2000 {
+                    return Err("a board has up to 12 lanes and 2000 cards".into());
+                }
+                for l in lanes {
+                    tone(&l.tone)?;
+                    l.items.iter().try_for_each(|i| tone(&i.tone))?;
+                }
+            }
             View::Text { .. } | View::Error { .. } => {}
             View::A2ui { components, .. } => {
                 if components.len() > 500 {
@@ -470,6 +515,19 @@ impl Panel {
         Ok(())
     }
 
+    /// Every action the panel offers: its own, and those of its rows, items, cards, entries.
+    pub fn all_actions(&self) -> Vec<&Action> {
+        let mut out: Vec<&Action> = self.actions.iter().collect();
+        match &self.view {
+            View::Table { rows, .. } => rows.iter().for_each(|r| out.extend(&r.actions)),
+            View::List { items, .. } => items.iter().for_each(|i| out.extend(&i.actions)),
+            View::Calendar { entries, .. } => entries.iter().for_each(|e| out.extend(&e.actions)),
+            View::Board { lanes, .. } => lanes.iter().flat_map(|l| &l.items).for_each(|i| out.extend(&i.actions)),
+            _ => {}
+        }
+        out
+    }
+
     /// Keep only what belongs to `compartment` (rows, items, events that name another go).
     pub fn only(mut self, compartment: &str) -> Panel {
         let keep = |c: &Option<String>| c.as_deref().is_none_or(|c| c == compartment);
@@ -478,6 +536,7 @@ impl Panel {
             View::List { items, .. } => items.retain(|i| keep(&i.compartment)),
             View::Timeline { events, .. } => events.retain(|e| keep(&e.compartment)),
             View::Calendar { entries, .. } => entries.retain(|e| keep(&e.compartment)),
+            View::Board { lanes, .. } => lanes.iter_mut().for_each(|l| l.items.retain(|i| keep(&i.compartment))),
             _ => {}
         }
         self
@@ -522,6 +581,19 @@ mod tests {
         let bad: Panel = serde_json::from_value(json!({ "schema": "cpt.panel/1", "title": "x", "view": { "type": "gantt", "bars": [] } })).unwrap();
         assert!(bad.check(&[]).is_err());
         assert!(bad.check(&["gantt".into()]).is_ok());
+        // A board: lanes of cards, tones checked, filtered by compartment like a list.
+        let b: Panel = serde_json::from_value(json!({ "schema": "cpt.panel/1", "title": "Desk",
+            "view": { "type": "board", "lanes": [{ "key": "q", "title": "Queued", "tone": "info", "items": [
+                { "title": "t1", "compartment": "a", "actions": [{ "kind": "program", "label": "Close", "panel": "desk", "name": "close:a:t1" }] },
+                { "title": "t2", "compartment": "b" }] }] } }))
+        .unwrap();
+        assert!(b.check(&[]).is_ok());
+        assert_eq!(b.all_actions().len(), 1);
+        let View::Board { lanes, .. } = &b.clone().only("b").view else { panic!("a board") };
+        assert_eq!(lanes[0].items.len(), 1);
+        let bad: Panel = serde_json::from_value(json!({ "schema": "cpt.panel/1", "title": "x",
+            "view": { "type": "board", "lanes": [{ "key": "q", "title": "Q", "tone": "pink", "items": [] }] } })).unwrap();
+        assert!(bad.check(&[]).is_err());
         // Only the kinds of action there are.
         assert!(serde_json::from_value::<Action>(
             json!({ "kind": "shell", "label": "x", "argv": ["rm"] })

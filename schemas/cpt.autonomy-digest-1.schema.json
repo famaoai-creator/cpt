@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy-digest/1",
+  "title": "cpt autonomy digest result",
+  "description": "What rules decided in the person's name since a time (cpt autonomy digest [--since 24h|7d|<day>]), with the sampled decisions waiting for their check. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "since",
+    "decided",
+    "rules",
+    "holds",
+    "samples_waiting"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.autonomy-digest/1"
+    },
+    "since": {
+      "type": [
+        "string",
+        "integer"
+      ]
+    },
+    "owner": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decided": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "rules": {
+      "type": [
+        "array",
+        "object"
+      ]
+    },
+    "holds": {
+      "type": "array"
+    },
+    "samples_waiting": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "dropped": {}
+  }
+}

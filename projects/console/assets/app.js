@@ -98,6 +98,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", needAccept: "保存しました。承認すると有効になります。",
       compartment: "コンパートメント", allow: "使ってよいもの（allow）", roles: "役割（role）", roleName: "名前", roleLlms: "使う LLM（空欄=制限なし）", roleConns: "使う接続（空欄=制限なし）",
       roleWrite: "書けるフォルダ（空欄=制限なし）", roleShell: "シェル", roleInstr: "最初に渡す指示のファイル", addRole: "役割を足す", rawLabel: "ラベルを直接編集", other: "そのほか（直接編集で）",
+      noAct: "選んだ行にできることはありません（↑↓で行を選び、a で最初の操作）",
       labelSaved: "ラベルを書きました（監査ログに残ります）", unset: "（なし）", month: "月", week: "週", listView: "一覧", today: "今日", prev: "前へ", next: "次へ", ahead: "これから", view: "表示",
       when: "いつ", ends: "終わり", noteWord: "メモ", timeOptional: "時刻（任意）", style: "デザイン", styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま", behaviour: "動き",
       allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます", },
@@ -120,6 +121,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", needAccept: "Saved. It applies once you accept it.",
       compartment: "Compartment", allow: "What it may use (allow)", roles: "Roles", roleName: "Name", roleLlms: "LLMs (empty: no limit)", roleConns: "Connections (empty: no limit)",
       roleWrite: "Folders it writes (empty: no limit)", roleShell: "Shell", roleInstr: "Instructions file", addRole: "Add a role", rawLabel: "Edit the label directly", other: "Others (edit directly)",
+      noAct: "Nothing to do on the focused row (arrows pick a row, a runs its first action)",
       labelSaved: "The label is written (recorded in the audit log)", unset: "(none)", month: "Month", week: "Week", listView: "List", today: "Today", prev: "Previous", next: "Next", ahead: "Ahead", view: "View",
       when: "When", ends: "Ends", noteWord: "Note", timeOptional: "Time (optional)", style: "Design", styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color", behaviour: "Behaviour",
       allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this compartment's work may use", rolesHint: "Each role narrows what it may use and write, within allow", },
@@ -157,6 +159,9 @@ cells.set("ratio", (v) => {
 const cell = (kind, v, row) => (cells.get(kind) || cells.get("text"))(v, row);
 
 // ---------------------------------------------------------------- views
+// What a row, an item or a card offers, for the "act" key (its first action).
+const ACTS = new WeakMap();
+const remember = (el, actions, ctx) => { if (actions && actions.length) { ACTS.set(el, { actions, ctx }); el.dataset.acts = "1"; } };
 const emptyEl = (text) => kb("ui:empty-state", { title: text || T.nothing });
 const filtered = (list, q, text) => (q ? list.filter((x) => text(x).toLowerCase().includes(q.toLowerCase())) : list);
 
@@ -191,6 +196,7 @@ views.set("table", (el, v, ctx) => {
     tr.classList.add("clickable");
     tr.addEventListener("click", (e) => { if (!e.target.closest("button, a")) openDetail(r, v.columns, ctx); });
     tr.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === tr) openDetail(r, v.columns, ctx); });
+    remember(tr, r.actions, ctx);
     tr.querySelectorAll("td").forEach((td, j) => {
       const c = v.columns[j];
       if (c) { const x = r.cells[c.key]; td.replaceChildren(cell(c.kind, x, r)); if (plain(x)) td.title = plain(x); }
@@ -215,7 +221,7 @@ function kitList(items, variant, title, meta, open, act) {
       actions: act && act(x) ? [{ label: act(x).label, action: { id: "act", payload: { i } }, variant: act(x).kind === "person" ? "primary" : "secondary" }] : undefined })),
     onAction: (a) => { const x = items[a.payload?.i]; if (!x) return; if (a.id === "open") open(x); else if (a.id === "act") doAction(act(x)); },
   });
-  list.querySelectorAll(".kb-list__item").forEach((li, i) => { if (items[i]?.tone) li.dataset.tone = items[i].tone; if (items[i]?.pending) li.dataset.pending = "true"; });
+  list.querySelectorAll(".kb-list__item").forEach((li, i) => { if (items[i]?.tone) li.dataset.tone = items[i].tone; if (items[i]?.pending) li.dataset.pending = "true"; if (act && act(items[i])) remember(li, [act(items[i])], null); });
   return list;
 }
 const firstOf = (actions) => (actions || []).find((x) => x.kind === "person") || (actions || []).find((x) => x.kind !== "copy");
@@ -231,6 +237,28 @@ views.set("timeline", (el, v, ctx) => {
   if (!ev.length) return el.append(emptyEl(v.empty));
   el.append(kitList(ev, "timeline", (e) => e.title, (e) => [fmtTime(e.time), e.body].filter(Boolean).join(" — "), openEvent));
 });
+// Cards in lanes (a desk's threads by state): each lane its count and tone, each card its
+// title, badges, a line of its last report and its first action; a card opens in the drawer.
+views.set("board", (el, v, ctx) => {
+  const lanes = v.lanes.map((l) => ({ ...l, items: filtered(l.items || [], ctx.query, (i) => `${i.title} ${i.subtitle || ""} ${(i.badges || []).join(" ")}`) }));
+  if (!lanes.some((l) => l.items.length)) return el.append(emptyEl(v.empty));
+  el.append(h("div", { class: "board", role: "list" }, lanes.map((l) =>
+    h("section", { class: "lane", "data-tone": l.tone || undefined, role: "listitem", "aria-label": `${l.title} ${l.items.length}` },
+      h("div", { class: "lane-head" }, h("span", { class: "lane-dot", "aria-hidden": "true" }), h("span", { text: l.title }), h("span", { class: "count", text: String(l.items.length) })),
+      h("div", { class: "lane-cards" }, l.items.map((i) => {
+        const a = firstOf(i.actions);
+        const card = h("article", { class: "card", tabindex: 0, "data-tone": i.tone || undefined },
+          h("div", { class: "card-title", text: i.title }),
+          i.badges?.length ? h("div", { class: "card-badges" }, i.badges.map((b) => badgeEl(b))) : null,
+          i.subtitle ? h("div", { class: "card-sub", text: i.subtitle }) : null,
+          a ? h("div", { class: "card-acts" }, btn(a.label, a.tone === "bad" ? "danger" : "secondary", () => doAction(a, ctx), { small: true })) : null);
+        card.addEventListener("click", (e) => { if (!e.target.closest("button, a")) openItem(i, ctx); });
+        card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) openItem(i, ctx); });
+        remember(card, i.actions, ctx);
+        return card;
+      }))))));
+});
+
 // Things at a time: a month, a week, or the days ahead. Whole days are "YYYY-MM-DD"
 // (that day where the person is); times carry their zone and are shown in the person's.
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -392,6 +420,19 @@ async function doAction(a, ctx) {
       if (!v) return;
       const r = await post(a, v);
       if (r) { toast(`${T.done}: ${r.done}`); closeDrawer(); refreshAll(); }
+      return;
+    }
+    case "program": {
+      const v = (a.fields && a.fields.length) || a.confirm ? await personForm(a) : {};
+      if (!v) return;
+      const r = await post(a, v);
+      if (!r) return;
+      const bad = typeof r.message === "string" && /^(できませんでした|Not done)/.test(r.message);
+      toast(r.message || `${T.done}: ${a.label}`, bad ? "bad" : undefined);
+      closeDrawer();
+      const f = ctx && ctx.frame;
+      if (f && r.panel && S.frames[f.index] === f) { f.data = r.panel; renderFrame(f); }
+      refreshAll();
       return;
     }
     case "terminal": {
@@ -711,7 +752,7 @@ function renderFrame(f) {
   if (p.badge != null) { f.count.hidden = false; f.count.textContent = String(p.badge); f.count.classList.toggle("hot", p.badge > 0); } else f.count.hidden = true;
   f.headActs.replaceChildren(...(p.actions || []).map((a) => btn(a.label, a.tone === "bad" ? "danger" : "ghost", () => doAction(a, f.ctx), { small: true })));
   const t = p.view.type;
-  f.filter.hidden = !["table", "list", "timeline", "calendar"].includes(t) || countOf(p.view) < 8;
+  f.filter.hidden = !["table", "list", "timeline", "calendar", "board"].includes(t) || countOf(p.view) < 8;
   const scroll = f.body.scrollTop;
   f.body.replaceChildren();
   const draw = views.get(t);
@@ -721,15 +762,27 @@ function renderFrame(f) {
   } catch (e) { f.body.replaceChildren(callout("danger", `view ${t}: ${e.message}`)); }
   f.body.scrollTop = scroll;
 }
-const countOf = (v) => (v.rows || v.items || v.events || v.entries || []).length;
+const countOf = (v) => v.lanes ? v.lanes.reduce((n, l) => n + (l.items || []).length, 0) : (v.rows || v.items || v.events || v.entries || []).length;
 function rerenderAll() { for (const f of S.frames) renderFrame(f); }
 function refreshAll() { for (const f of S.frames) loadPanel(f); }
 
 function setFocus(i, scroll = true) {
   S.focus = i;
   S.frames.forEach((f, j) => f.el.classList.toggle("focused", j === i));
-  if (scroll && S.frames[i]) { S.frames[i].el.scrollIntoView({ block: "nearest", behavior: "smooth" }); S.frames[i].el.querySelector("tbody tr, .kb-list__title, button.tile")?.focus(); }
+  if (scroll && S.frames[i]) { S.frames[i].el.scrollIntoView({ block: "nearest", behavior: "smooth" }); S.frames[i].el.querySelector("tbody tr, .card, .kb-list__title, button.tile")?.focus(); }
 }
+
+// Up and down move between the rows or cards of a panel (the inbox is worked from the keys:
+// j/k between panels, arrows within one, a for the first action, Enter to open).
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const at = document.activeElement;
+  if (!at || !at.matches("tbody tr.clickable, .card")) return;
+  const panel = at.closest(".panel");
+  const all = [...panel.querySelectorAll("tbody tr.clickable, .card")];
+  const next = all[all.indexOf(at) + (e.key === "ArrowDown" ? 1 : -1)];
+  if (next) { e.preventDefault(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
+});
 
 // ---------------------------------------------------------------- commands & keys
 function commands() {
@@ -759,6 +812,13 @@ function run(cmd) {
     case "focus-next": return setFocus(Math.min(S.frames.length - 1, S.focus + 1));
     case "focus-prev": return setFocus(Math.max(0, S.focus - 1));
     case "drawer-close": return closeDrawer();
+    case "act": {
+      const el = document.activeElement && document.activeElement.closest("[data-acts]");
+      const x = el && ACTS.get(el);
+      const first = x && firstOf(x.actions);
+      if (first) return doAction(first, x.ctx || S.frames[S.focus]?.ctx);
+      return toast(T.noAct);
+    }
   }
 }
 function togglePause() { S.paused = !S.paused; drawChrome(); if (!S.paused) refreshAll(); }

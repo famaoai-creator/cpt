@@ -39,7 +39,24 @@ cpt-desk --settings "$CPT" threads       # スレッドの一覧と状態
 cpt-desk --settings "$CPT" thread t1     # 1つのスレッド（最後の報告、会話）
 cpt-desk --settings "$CPT" log [n]       # 窓口の会話（人、desk、各スレッドの報告）
 cpt-desk --settings "$CPT" close t1
+cpt-desk --settings "$CPT" panel         # コンソールの拡張パネル（下の「コンソールの画面から」）
 ```
+
+## コンソールの画面から
+
+`cpt-desk panel` は、コンソールの拡張パネルとして窓口とスレッドを出します（標準入力に `cpt.panel-request/1`、標準出力に `cpt.panel/1`）。スレッドは状態ごとのレーン（待ち・動いている・報告済み・止まった）に並び、カードから「続きを頼む」「閉じる」、上から「窓口に話す」ができます。コンソールの「今日」画面の「窓口とスレッド」に出すには：
+
+```toml
+# <config>/ext/console.toml
+[[panel]]
+name = "desk"
+title = "窓口"
+command = ["/abs/path/cpt-desk", "--settings", "/abs/path/cpt", "panel"]
+sha256 = "<shasum -a 256 /abs/path/cpt-desk の値>"
+timeout = 120
+```
+
+端末で `cpt ext accept` すると使えます。画面から話しかけたときは、まとめ役の1ターンだけを動かします（スレッドは次の `tick` で進みます。画面を待たせないため）。画面から続けた・閉じたことは、手で行ったこととして窓口の会話に残り、まとめ役に伝わります。
 
 ## いくつものコンパートメントを1つの窓口で
 
