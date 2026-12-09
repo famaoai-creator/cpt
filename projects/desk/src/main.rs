@@ -401,12 +401,47 @@ fn apply(db: &dyn Db, s: &Settings, a: &Action) -> Result<std::result::Result<St
     })
 }
 
+/// The log's name for what the desk itself found (a turn cut off), for the coordinator.
+const FOUND: &str = "desk:found";
+
 /// Threads whose turn a killed process left: interrupted, for the coordinator or the
-/// person to continue (never rerun by itself: a turn may have done things).
-fn sweep(db: &dyn Db) -> Result<()> {
-    db.tx(&[Statement::new(sql("UPDATE threads SET status = 'interrupted', claim = NULL, updated = ?1 WHERE status = 'running' AND claim_until < ?1"))
-        .param(now())])?;
-    Ok(())
+/// person to continue (never rerun by itself: a turn may have done things). Each one is a
+/// line for the coordinator, written in the same transaction as the change, so it is told
+/// once and is not lost when the coordinator's turn fails (it stays until the desk's next
+/// answer). Returns the threads marked.
+fn sweep(db: &dyn Db) -> Result<Vec<String>> {
+    let at = now();
+    let cut = db.query(sql("SELECT id, claim, title FROM threads WHERE status = 'running' AND claim_until < ?1 ORDER BY id"), &[json!(at)])?;
+    let mut marked = Vec::new();
+    for r in cut {
+        let (Some(id), Some(claim)) = (r["id"].as_str(), r["claim"].as_str()) else { continue };
+        let text = format!(
+            "thread {id} (\"{}\") was interrupted: the process running its turn stopped before the turn reported. \
+             It may have done part of its work. Continue it if its work still needs doing (it goes on in the same conversation), or tell the person.",
+            r["title"].as_str().unwrap_or_default()
+        );
+        let t = db.tx(&[
+            Statement::new(sql("UPDATE threads SET status = 'interrupted', claim = NULL, updated = ?1 WHERE id = ?2 AND status = 'running' AND claim = ?3"))
+                .param(at)
+                .param(id)
+                .param(claim)
+                .changed(1),
+            Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log")).param(at).param(FOUND).param(text).changed(1),
+        ])?;
+        if t.committed {
+            marked.push(id.to_owned());
+        }
+    }
+    Ok(marked)
+}
+
+/// What the desk found since the coordinator's last answer (turns cut off).
+fn found(db: &dyn Db) -> Result<Vec<String>> {
+    let rows = db.query(
+        sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
+        &[json!(FOUND)],
+    )?;
+    Ok(rows.iter().filter_map(|r| r["text"].as_str().map(str::to_owned)).collect())
 }
 
 fn held(host: &dyn Host, scopes: &[String]) -> Result<Option<String>> {
@@ -609,7 +644,11 @@ fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message:
     let front = db.query(sql("SELECT conversation FROM front WHERE name = 'coordinator'"), &[])?;
     let resume = front.first().and_then(|r| r["conversation"].as_str().map(str::to_owned));
     let hand = by_hand(db)?;
-    let hand = if hand.is_empty() { String::new() } else { format!("Since your last answer, the person by hand: {}.\n\n", hand.join("; ")) };
+    let mut hand = if hand.is_empty() { String::new() } else { format!("Since your last answer, the person by hand: {}.\n\n", hand.join("; ")) };
+    let found = found(db)?;
+    if !found.is_empty() {
+        hand.push_str(&format!("Since your last answer, the desk found:\n{}\n\n", found.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")));
+    }
     let prompt = format!(
         "You are the desk of compartment {}: the one agent the person talks to. You coordinate threads.\n\
          Roles threads may run as (what each may do):\n{}\n\
@@ -682,7 +721,7 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
     let Some(_lane) = Lane::take(db)? else {
         return Err("the desk is busy with another message or tick".into());
     };
-    sweep(db)?;
+    let interrupted = sweep(db)?;
     let woke = wake(db, host)?;
     log(db, "person", message)?;
     let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
@@ -690,6 +729,9 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
     let ran = run_threads(db, host, s)?;
     let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
     let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
+    if !interrupted.is_empty() {
+        answer["interrupted"] = json!(interrupted);
+    }
     // The coordinator hears back when a thread reported or an action was refused.
     if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
         // The person's reply and the threads' work stand even if this turn fails.
@@ -717,11 +759,16 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
         answer["busy"] = json!(true);
         return Ok(answer);
     };
-    sweep(db)?;
+    let interrupted = sweep(db)?;
+    if !interrupted.is_empty() {
+        answer["interrupted"] = json!(interrupted);
+    }
     answer["woke"] = json!(wake(db, host)?);
     let ran = run_threads(db, host, s)?;
     answer["ran"] = json!(ran);
-    if ran.iter().any(|r| r.get("report").is_some()) {
+    // The coordinator hears of reports, and of turns cut off (told once: also those a
+    // failed answer left untold), even when no thread ran.
+    if ran.iter().any(|r| r.get("report").is_some()) || !found(db)?.is_empty() {
         let (report, later) = coordinate(db, host, s, Heard::Reports, &reports(&ran, &[]))?;
         log(db, "desk", &report)?;
         answer["report"] = json!(report);
@@ -1189,9 +1236,15 @@ mod tests {
 
         // A turn whose process was killed: interrupted, and only a continue runs it again.
         db.tx(&[Statement::new(sql("UPDATE threads SET status = 'running', claim = 'gone', claim_until = 1 WHERE id = 't1'"))]).unwrap();
-        let t = tick(&db, &Scripted::new(&[]), &s).unwrap();
+        // The coordinator hears of it once, even with nothing else to report.
+        let host = Scripted::new(&[("coordinator", r#"{"reply": "t1 was cut off"}"#), ("coordinator", r#"{"reply": "-"}"#)]);
+        let t = tick(&db, &host, &s).unwrap();
         assert_eq!(t["ran"], json!([]));
+        assert_eq!(t["interrupted"], json!(["t1"]));
         assert_eq!(status(&db, "t1"), "interrupted");
+        assert!(host.told.borrow()[0].2.contains("thread t1 (\"A\") was interrupted"), "{}", host.told.borrow()[0].2);
+        let t = tick(&db, &host, &s).unwrap();
+        assert!(t.get("report").is_none() && host.told.borrow().len() == 1, "told once: {t}");
         // A failed turn is recorded as failed, for the coordinator to see.
         let host = Scripted::new(&[
             ("coordinator", r#"{"reply": "retry", "actions": [{"continue": {"thread": "t1", "say": "again"}}]}"#),

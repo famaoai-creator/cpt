@@ -9,7 +9,8 @@ when a lane ran out) runs the thread's turn like this, one store transaction per
   turn:   the agent's turn (any length; the process may be killed in it)
   finish: UPDATE ... SET status='idle', report=<mine>, claim=NULL
           WHERE status='running' AND claim=<mine>   (else: superseded, nothing kept)
-  sweep:  (at the start of every say/tick) running with claim_until < now -> 'interrupted'
+  sweep:  (at the start of every say/tick) running with claim_until < now -> 'interrupted',
+          and, in the same transaction, a line for the coordinator ("t1 was interrupted")
   queue:  the coordinator's or the person's `continue`: idle/failed/interrupted -> 'queued'
           (QUEUES times at most here)
 
@@ -18,10 +19,13 @@ Invariants:
     rerun by itself);
   * no two turns of the thread run at once while each is within its claim;
   * the thread's report is always from the turn that held the claim when it finished (a
-    superseded turn does not overwrite a later one).
+    superseded turn does not overwrite a later one);
+  * every interruption leaves exactly one line for the coordinator (none lost when the
+    sweeping process is killed, none doubled when two sweep).
 
-Known-bad variants: claim without the status check, finish without the claim check, and a
-sweep that re-queues instead of marking interrupted.
+Known-bad variants: claim without the status check, finish without the claim check, a
+sweep that re-queues instead of marking interrupted, and a sweep that writes the line in a
+transaction of its own after the change (killed between them: the interruption is never told).
 """
 import os
 import sys
@@ -35,30 +39,38 @@ MAX_CLOCK = 5
 QUEUES = 2
 
 
-def model(claim_checks_status=True, finish_checks_claim=True, sweep_requeues=False):
+def model(claim_checks_status=True, finish_checks_claim=True, sweep_requeues=False, note_in_same_tx=True):
     # thread: (status, claim, claim_until, report); procs: (pc, my claim) per process
     # counters: (queues done, turns started)
-    init = (0, ("queued", None, 0, None), tuple(("start", None) for _ in PROCS), (1, 0), 0)
+    # notes: (interruptions, lines for the coordinator)
+    init = (0, ("queued", None, 0, None), tuple(("start", None) for _ in PROCS), (1, 0), 0, (0, 0))
 
     def actions(s):
-        clock, (status, claim, until, rep), procs, (queues, started), serial = s
+        clock, (status, claim, until, rep), procs, (queues, started), serial, notes = s
         out = []
         if clock < MAX_CLOCK:
-            out.append(("clock moves on", (clock + 1, (status, claim, until, rep), procs, (queues, started), serial)))
+            out.append(("clock moves on", (clock + 1, (status, claim, until, rep), procs, (queues, started), serial, notes)))
         if status in ("idle", "failed", "interrupted") and queues < QUEUES:
-            out.append(("coordinator continues the thread", (clock, ("queued", None, until, rep), procs, (queues + 1, started), serial)))
+            out.append(("coordinator continues the thread", (clock, ("queued", None, until, rep), procs, (queues + 1, started), serial, notes)))
         for k, p in enumerate(PROCS):
             pc, mine = procs[k]
 
-            def go(new_pc, label, thread=(status, claim, until, rep), mine_k=mine, counters=(queues, started), serial2=serial):
+            def go(new_pc, label, thread=(status, claim, until, rep), mine_k=mine, counters=(queues, started), serial2=serial, notes2=notes):
                 procs2 = procs[:k] + ((new_pc, mine_k),) + procs[k + 1:]
-                out.append((f"{p}: {label}", (clock, thread, procs2, counters, serial2)))
+                out.append((f"{p}: {label}", (clock, thread, procs2, counters, serial2, notes2)))
 
+            if pc == "note":
+                go("start", "sweep: writes the line for the coordinator", notes2=(notes[0], notes[1] + 1))
+                go("killed", "killed before writing the line")
             if pc == "start":
                 # sweep, then try to claim
                 if status == "running" and until < clock:
                     new = "queued" if sweep_requeues else "interrupted"
-                    go("start", f"sweep: running past its claim -> {new}", thread=(new, None, until, rep))
+                    if note_in_same_tx or new != "interrupted":
+                        n2 = (notes[0] + 1, notes[1] + 1) if new == "interrupted" else notes
+                        go("start", f"sweep: running past its claim -> {new} (+ line)", thread=(new, None, until, rep), notes2=n2)
+                    else:
+                        go("note", f"sweep: running past its claim -> {new}", thread=(new, None, until, rep), notes2=(notes[0] + 1, notes[1]))
                 if status == "queued" or (not claim_checks_status and status != "queued"):
                     token = serial + 1
                     go("turn", f"claims the turn (claim {token}, until {clock + CLAIM})",
@@ -76,7 +88,12 @@ def model(claim_checks_status=True, finish_checks_claim=True, sweep_requeues=Fal
         return out
 
     def invariant(s):
-        clock, (status, claim, until, rep), procs, (queues, started), serial = s
+        clock, (status, claim, until, rep), procs, (queues, started), serial, notes = s
+        noting = any(procs[k][0] == "note" for k in range(len(PROCS)))
+        if notes[1] > notes[0]:
+            return f"{notes[1]} lines for {notes[0]} interruptions"
+        if notes[1] < notes[0] and not noting:
+            return f"an interruption no one will tell ({notes[0]} interruptions, {notes[1]} lines)"
         if started > queues:
             return f"{started} turns started, {queues} asked for"
         live = [p for k, p in enumerate(PROCS) if procs[k][0] == "turn" and procs[k][1] == claim and clock <= until]
@@ -97,5 +114,6 @@ if __name__ == "__main__":
     ok &= not report("claim without the status check (expect a counterexample)", check(*model(claim_checks_status=False)))
     ok &= not report("finish without the claim check (expect a counterexample)", check(*model(finish_checks_claim=False)))
     ok &= not report("sweep re-queues a cut-off turn (expect a counterexample)", check(*model(sweep_requeues=True)))
+    ok &= not report("the line in a transaction of its own (expect a counterexample)", check(*model(note_in_same_tx=False)))
     ok &= report("claim, finish and sweep as in cpt-desk", check(*model()))
     sys.exit(0 if ok else 1)
