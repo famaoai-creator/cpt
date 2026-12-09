@@ -1187,6 +1187,7 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Compartment, source: &str, id: &str, has
             review: r.review.clone(),
             orchestrate: r.orchestrate.clone(),
             item: Some(rel.to_owned()),
+            item_sha256: Some(hash.to_owned()),
         };
         let w = work::open_from(&place, &fill(&r.goal), criteria, by, Some(&from))?;
         done.add(key, w.clone());
@@ -1221,6 +1222,7 @@ pub(crate) fn open_recipe_work(root: &Path, to: &Compartment, recipe: &str, sour
         review: r.review.clone(),
         orchestrate: r.orchestrate.clone(),
         item: Some(rel.to_owned()),
+        item_sha256: None,
     };
     work::open_from(&place, &fill(&r.goal), criteria, by, Some(&from))
 }

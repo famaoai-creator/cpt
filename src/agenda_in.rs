@@ -373,6 +373,16 @@ fn path(state: &Path, c: &str) -> PathBuf {
     state.join("agenda").join(format!("{c}.json"))
 }
 
+/// One writer of a compartment's proposals at a time (an intake proposing, the person or a
+/// rule deciding): each reads, changes and saves the whole file under it.
+fn lock(state: &Path, c: &str) -> Result<std::fs::File, String> {
+    let d = state.join("agenda");
+    crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| format!("cannot lock the agenda proposals of {c}: {e}"))?;
+    Ok(f)
+}
+
 fn load(state: &Path, c: &str) -> Result<Vec<Proposal>, String> {
     match std::fs::read(path(state, c)) {
         Ok(b) => {
@@ -446,6 +456,9 @@ pub fn propose(
         let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
         vec![from_json(id, &v, m)?]
     };
+    // The agenda and the proposals are read under the lock: an accept in between (its
+    // entry, its decision) is not undone by this save.
+    let _lock = lock(state, c.as_str())?;
     let entries = agenda::list(
         root,
         Some(std::slice::from_ref(c)),
@@ -613,6 +626,7 @@ pub fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
     Err(format!("no agenda proposal {pid}"))
 }
 
+/// Under [`lock`].
 fn decided(state: &Path, p: &Proposal, to: State, by: &str, now: i64) -> Result<(), String> {
     let mut all = load(state, &p.compartment)?;
     let x = all.iter_mut().find(|x| x.id == p.id).ok_or("gone")?;
@@ -628,7 +642,11 @@ fn decided(state: &Path, p: &Proposal, to: State, by: &str, now: i64) -> Result<
 /// Accept a proposal: do what it proposes (as the person, with what they change of it).
 /// The entry.
 pub fn accept(root: &Path, state: &Path, pid: &str, edit: &Spec, by: &str) -> Result<Item, String> {
-    let p = find(state, root, pid)?;
+    let c = find(state, root, pid)?.compartment;
+    // Checked, done and decided under one lock: two accepts (the person and a rule, the
+    // queue and the terminal) make one entry.
+    let _lock = lock(state, &c)?;
+    let p = load(state, &c)?.into_iter().find(|p| p.id == pid).ok_or_else(|| format!("no agenda proposal {pid}"))?;
     if p.state != State::Proposed {
         return Err(format!("{pid} is not waiting (it is {:?})", p.state).to_lowercase());
     }
@@ -694,6 +712,7 @@ pub fn decline(
     by: &str,
 ) -> Result<Proposal, String> {
     let p = find(state, root, pid)?;
+    let _lock = lock(state, &p.compartment)?;
     decided(state, &p, State::Declined, by, clock::now_unix())?;
     audit::append(
         root,

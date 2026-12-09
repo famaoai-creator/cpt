@@ -119,6 +119,16 @@ pub struct Fate {
     /// Why it waits (a pending write): what was said when it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The envelope's fingerprint when it was asked ([`pin`]), kept here in cpt's state,
+    /// where sessions do not write: what is delivered is what was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// The fingerprint of an envelope as it was asked. The envelope's file is in the
+/// compartment's `out/`, which its sessions may write; its fate is not.
+pub fn pin(e: &Envelope) -> Result<String, String> {
+    Ok(audit::sha256_hex(&serde_json::to_vec(e).map_err(|x| x.to_string())?))
 }
 
 fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {
@@ -349,6 +359,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
             },
         }
     };
+    let sha256 = Some(pin(&e)?);
     let dir = folder(r.root, r.compartment)?;
     let path = envelope_path(&dir, &id);
     if let Some(p) = path.parent() {
@@ -361,7 +372,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already"));
                 }
-                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None });
+                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None, sha256: sha256.clone() });
                 Ok(())
             })?;
             log(r.root, &e, "executing", json!({ "inline": true, "by": by }))?;
@@ -372,7 +383,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already"));
                 }
-                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()) });
+                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()), sha256: sha256.clone() });
                 Ok(())
             })?;
             log(r.root, &e, "asked", json!({ "why": why, "derived_from": e.derived_from }))?;
@@ -441,19 +452,26 @@ pub fn answer_values(answer: &Value) -> Value {
 }
 
 /// Record what a call came back with, and tell the matter.
+/// `now` is when it was asked; the fate keeps when the answer came (an unhold before then
+/// is not one that came after the outcome was known).
 pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &Result<Value, String>, now: i64) -> Result<(), String> {
     let e = load(root, c, id)?;
     let outcome = outcome_of(answer);
     let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
-    with_fates(state, c, |f| {
+    let seen = pin(&e)?;
+    let same = with_fates(state, c, |f| {
         let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
         fate.status = Status::Done;
         fate.outcome = Some(outcome.into());
-        fate.at = Some(now);
-        Ok(())
+        fate.at = Some(now.max(crate::clock::now_unix()));
+        Ok(fate.sha256.as_ref().is_none_or(|s| s == &seen))
     })?;
     log(root, &e, "done", json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
-                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)) }))?;
+                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }))?;
+    // An envelope changed since it was asked names no matter cpt trusts: none is told.
+    if !same {
+        return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer"));
+    }
     if let Some(m) = &e.matter {
         let values = answer.as_ref().map(answer_values).unwrap_or(Value::Null);
         crate::matter::record_act(root, c, m, id, &e.action(), outcome, &values, e.matter_state.as_deref())?;
@@ -568,11 +586,16 @@ pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, con
 /// call through the connector's bridge, outside any session.
 pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, String> {
     let e = load(root, c, id)?;
+    let asked = pin(&e)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(format!("action {id} carries another compartment's information: it is not called"));
     }
     if let Some(m) = &e.matter {
-        matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
+        let now_in = matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
+        // Asked in an earlier entry of its state (or another state): this entry asks anew.
+        if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
+            return Err(format!("action {id} was asked in an earlier stay of matter {m} in its state; it is not made now (cpt act withdraw {c}/{id})"));
+        }
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
@@ -587,6 +610,11 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
         let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
         if fate.status != Status::Pending {
             return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+        }
+        if fate.sha256.as_deref() != Some(asked.as_str()) {
+            return Err(format!(
+                "action {id} is not what was asked: its envelope in out/act changed since (or it was asked before cpt kept its fingerprint); withdraw it (cpt act withdraw {c}/{id}) and ask again"
+            ));
         }
         fate.status = Status::Executing;
         fate.at = Some(now);

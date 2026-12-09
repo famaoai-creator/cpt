@@ -139,6 +139,10 @@ pub struct FromRecipe {
     /// what cpt's filters look at before an agent reads it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub item: Option<String>,
+    /// The item's hash when an intake opened it: one work per recipe, item and content,
+    /// even when the intake's own note of it was not saved.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub item_sha256: Option<String>,
 }
 
 /// Who acts: a person at a terminal, or an agent (named by its run).
@@ -408,6 +412,13 @@ fn open_record(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from: 
             return Ok(existing.id.clone());
         }
     }
+    // One item's content, one Work per recipe: an intake that opened it but could not note
+    // that it did (a crash, a full disk) finds it again instead of opening a second.
+    if let Some(f) = from.filter(|f| f.item_sha256.is_some()) {
+        if let Some(w) = works.values().find(|w| w.from.as_ref().is_some_and(|x| x.recipe == f.recipe && x.item == f.item && x.item_sha256 == f.item_sha256)) {
+            return Ok(w.id.clone());
+        }
+    }
     // One artifact, one Work under way: an agent asked to do Work w1 does not open w2 for
     // the same files, which would leave the person two reviews of one thing.
     if let Some((w, path)) = works.values().filter(|_| by.starts_with("agent:")).filter(|w| matches!(w.status, Status::Open | Status::Delivered)).find_map(|w| {
@@ -547,6 +558,8 @@ pub fn fingerprint_artifact(path: &Path) -> Result<(String, u64), String> {
 
 /// Evidence for an artifact: cpt hashes the file itself; the caller only names it.
 pub fn evidence(p: &Place, id: &str, criterion: usize, note: &str, by: &str) -> Result<Evidence, String> {
+    // Checked and written under the work's lock: no verdict comes in between.
+    let _acceptance = lock_acceptance(p, id)?;
     let w = get(p, id)?;
     if w.status != Status::Open {
         return Err(format!("{id} is {:?}, not open", w.status).to_lowercase());
@@ -565,6 +578,9 @@ pub fn evidence(p: &Place, id: &str, criterion: usize, note: &str, by: &str) -> 
 
 /// Mark the work ready for review: every artifact needs evidence that still matches.
 pub fn deliver(p: &Place, id: &str, note: &str, by: &str) -> Result<(), String> {
+    // Checked and written under the work's lock: a deliver that read `open` before a
+    // verdict does not land after it (an accepted work would read as delivered again).
+    let _acceptance = lock_acceptance(p, id)?;
     let w = get(p, id)?;
     if w.status != Status::Open {
         return Err(format!("{id} is {:?}, not open", w.status).to_lowercase());
