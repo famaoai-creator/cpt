@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-stats/1",
+  "title": "cpt work stats result",
+  "description": "How the works of each recipe version went, per compartment (cpt work stats [--compartment <c>] [--since-line <n>]). print_json wraps the array as {schema, items}. Read by projects/desk (its improvement loop).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-stats/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "compartment",
+          "recipe",
+          "opened",
+          "accepted",
+          "rejected",
+          "accepted_first_time",
+          "reworks",
+          "review_notes"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "recipe": {
+            "type": "string",
+            "description": "<name>@<version>, or (by hand)"
+          },
+          "opened": {
+            "type": "integer"
+          },
+          "open": {
+            "type": "integer"
+          },
+          "due": {
+            "type": "integer"
+          },
+          "delivered": {
+            "type": "integer"
+          },
+          "waiting_review": {
+            "type": "integer"
+          },
+          "accepted": {
+            "type": "integer"
+          },
+          "rejected": {
+            "type": "integer"
+          },
+          "accepted_first_time": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "share of the decided (accepted + rejected) accepted with no rework; null when none decided"
+          },
+          "accepted_share": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reworks": {
+            "type": "integer"
+          },
+          "handoffs": {
+            "type": "integer"
+          },
+          "handoffs_failed_last": {
+            "type": "integer"
+          },
+          "stuck": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "review_notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "advised": {
+            "type": "integer"
+          },
+          "advice_concerns": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

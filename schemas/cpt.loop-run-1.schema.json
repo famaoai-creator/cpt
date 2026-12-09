@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.loop-run/1",
+  "title": "cpt loop run result",
+  "description": "One run of a loop as the OS starts it, and the stalled loops it told (cpt loop run <name>).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "run",
+    "informed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.loop-run/1"
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "skipped": {
+          "type": "string"
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seconds": {
+          "type": "integer"
+        },
+        "failures": {
+          "type": "integer"
+        }
+      }
+    },
+    "informed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

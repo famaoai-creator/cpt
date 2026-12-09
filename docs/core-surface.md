@@ -1,0 +1,54 @@
+# 中核の表面（中核の外のプログラムとの契約）
+
+中核の外のプログラム（`projects/`、`kits/`、`adapters/`、外部のプログラム）が頼ってよいのは、ここに書いた表面だけです。表面の中身は、変えるときに約束を守ります（下の「変え方」）。ここにないコマンドは人の操作用で、予告なく変わることがあります。
+
+目標は「新しい働き方を足しても中核を変えない」ことです。足りない一般機能が見つかったときだけ中核に足し、その分をこの表面に加えます。どれだけ中核を変えたかは `eval/core-churn.py` で数えます（下の「測る」）。
+
+## 表面の種類
+
+| 種類 | どこにあるか | 守られ方 |
+|---|---|---|
+| コマンドと JSON 出力 | 下の「安定したコマンド」。出力は `cpt.<名前>/<版>`、スキーマは `schemas/` | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
+| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
+| 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
+| セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ |
+| アダプター・WASM・seam・ドライバー・ワーカー・チャンネルの契約 | `crates/cpt-adapter`、`cpt.channel/1` など | 新しい要求は古いモジュールに `None` で応じる（[development-policy.md](development-policy.md)） |
+
+## 安定したコマンド
+
+中核の外のプログラムが呼んでよい cpt のコマンド（最初の語）です。`tests/boundaries.rs` の `projects_call_only_the_stable_core_surface` が、`projects/`・`kits/`・`adapters/` のコードの呼ぶコマンドがこの一覧にあることを確かめます。
+
+<!-- core-surface:begin -->
+```text
+act          agenda       agreement    ask          audit        check
+config       connections  console      context      cost         decisions
+def          dialog       engines      ext          filter       gate
+help         hold         intake       knowledge    label        llms
+loop         meeting-audio meeting-camera
+models       new          queue        read         release      run
+send         sessions     settings     stop         store        unhold
+which        work
+```
+<!-- core-surface:end -->
+
+- `unhold`、`label set`、`ext accept` のように人の操作であるものも、人が端末で使う画面（console など）からは呼ばれます。呼べることと、許されることは別です。cpt が呼び手（人、規則、セッション）を確かめて断ります。
+- 一覧にないコマンド（`new` 以外のセットアップ、`secret`、`policy`、`autonomy` の書き換えなど）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
+
+## 変え方
+
+- **足すのは自由です。** 出力の項目、コマンドの任意の引数、MCP ツールの任意の引数は、同じ版のまま足せます。読む側は知らない項目を無視します（スキーマは `additionalProperties: true`）。
+- **壊すときは版を上げます。** 項目を消す、意味を変える、必須にするときは `cpt.<名前>/<版+1>` にし、古い版を少なくとも1つのリリースのあいだ並べて出します（例：`cpt.work-list/2` と `/1`）。
+- **一覧から消すのは、使う側がなくなってからです。** `tests/boundaries.rs` が、まだ使われているコマンドを消すと失敗します。
+
+## 測る
+
+```sh
+python3 eval/core-churn.py                 # このブランチ（origin/main..HEAD）
+python3 eval/core-churn.py --last 60       # 直近60コミット
+python3 eval/core-churn.py --max-core-lines 0   # 中核の外を変えたコミットが中核も変えていれば終了コード 1
+```
+
+- コミットごとに、中核（`src/`）と中核の外（`projects/`・`kits/`・`adapters/`・`crates/`）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
+- CI は pull request ごとに結果を表示します（強制はしません）。
+- 目標：中核の外の機能が、中核の変更 0 行で入ること。入らなかったときは、足りなかった一般機能を pull request に書き、この表面に加えます。
+- 2026-12-10 の時点：直近60コミットでは、中核の外を変えた33件のうち17件（52%）が中核も変えていました。

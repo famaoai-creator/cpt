@@ -1,6 +1,7 @@
 //! The programs built on cpt (`projects/*`) reach cpt only as a program: through its CLI and
 //! versioned JSON (crates/cpt-client), never its internals or its files. Kept so, they can
 //! move to a repository of their own at any time.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -385,4 +386,78 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         }
     }
     assert!(found.is_empty(), "the core names a tool an extension point serves; move it behind the adapter, driver or program (or list it here with its reason):\n{}", found.join("\n"));
+}
+
+/// The commands of cpt (the first word), as its usage lists them (`  cpt read|listen ...`).
+/// A command its usage does not list is not one a program should build on.
+fn core_commands() -> BTreeSet<String> {
+    let main = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    main.lines()
+        .filter_map(|l| l.strip_prefix("  cpt "))
+        .filter_map(|l| l.split([' ', '\t']).next())
+        .flat_map(|w| w.split('|'))
+        .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The commands docs/core-surface.md calls stable (between its core-surface markers).
+fn stable_commands() -> BTreeSet<String> {
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/core-surface.md")).unwrap();
+    let (_, rest) = doc.split_once("<!-- core-surface:begin -->").expect("docs/core-surface.md: core-surface:begin");
+    let (list, _) = rest.split_once("<!-- core-surface:end -->").expect("docs/core-surface.md: core-surface:end");
+    list.split_whitespace().filter(|w| !w.starts_with("```")).map(str::to_owned).collect()
+}
+
+/// The cpt commands a program outside the core calls: the first word of each list of
+/// arguments it builds (`&["work", ...]`, `vec!["ask", ...]`, Python `["agenda", ...]`) that
+/// is a command of cpt. Tests (a `tests/` folder, Rust after `#[cfg(test)]`) are left out.
+fn commands_called(dir: &Path, commands: &BTreeSet<String>, out: &mut BTreeMap<String, String>) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !["target", "tests", "eval", ".venv", "__pycache__"].contains(&name.as_str()) {
+                commands_called(&p, commands, out);
+            }
+            continue;
+        }
+        if !(name.ends_with(".rs") || name.ends_with(".py")) {
+            continue;
+        }
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        let text = text.split("#[cfg(test)]").next().unwrap_or_default();
+        let mut rest = text;
+        while let Some(at) = rest.find("[\"") {
+            let after = &rest[at + 2..];
+            let word: String = after.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+            if after[word.len()..].starts_with('"') && commands.contains(&word) {
+                out.entry(word).or_insert_with(|| p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(&p).display().to_string());
+            }
+            rest = &rest[at + 2..];
+        }
+    }
+}
+
+/// Programs outside the core call only the commands docs/core-surface.md calls stable, and
+/// that list names only commands cpt has.
+#[test]
+fn projects_call_only_the_stable_core_surface() {
+    let commands = core_commands();
+    assert!(commands.len() > 30 && commands.contains("work") && commands.contains("loop"), "{commands:?}");
+    let stable = stable_commands();
+    let unknown: Vec<_> = stable.difference(&commands).collect();
+    assert!(unknown.is_empty(), "docs/core-surface.md lists commands cpt does not have: {unknown:?}");
+    let mut called = BTreeMap::new();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["projects", "kits", "adapters"] {
+        commands_called(&base.join(dir), &commands, &mut called);
+    }
+    assert!(called.contains_key("work") && called.contains_key("ask"), "{called:?}");
+    let outside: Vec<_> = called.iter().filter(|(c, _)| !stable.contains(*c)).map(|(c, f)| format!("{c} (in {f})")).collect();
+    assert!(
+        outside.is_empty(),
+        "programs outside the core call commands that are not in the stable surface: add them to docs/core-surface.md (with a schema for their output) or use a stable one:\n{}",
+        outside.join("\n")
+    );
 }

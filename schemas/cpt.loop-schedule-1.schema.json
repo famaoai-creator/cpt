@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.loop-schedule/1",
+  "title": "cpt loop schedule show result",
+  "description": "What the OS's scheduled run of a loop (or of the watch) would write and run (cpt loop schedule <name> | cpt loop watch schedule).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name",
+    "every_seconds",
+    "installed",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.loop-schedule/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "every_seconds": {
+      "type": "integer"
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "install": {
+      "type": "array"
+    },
+    "remove": {
+      "type": "array"
+    },
+    "after_remove": {
+      "type": "array"
+    }
+  }
+}

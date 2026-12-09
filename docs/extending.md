@@ -1,6 +1,6 @@
 # cpt を広げる・組み込む（開発者向け）
 
-cpt の上にプログラムを作る人、エージェントやツールを足す人、cpt 自身を開発する人のための文書です。使い方は [README](../README.md)、開発の方針は [development-policy.md](development-policy.md) にあります。
+cpt の上にプログラムを作る人、エージェントやツールを足す人、cpt 自身を開発する人のための文書です。使い方は [README](../README.md)、開発の方針は [development-policy.md](development-policy.md)、中核の外が頼ってよい表面は [core-surface.md](core-surface.md) にあります。
 
 ## Kyberion との対応
 
