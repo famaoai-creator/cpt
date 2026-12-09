@@ -279,9 +279,8 @@ fn failed_at(t: &Tx) -> Option<u64> {
 
 /// A new attempt's reference: `workflow:` and 128 random bits.
 fn nonce() -> Result<String> {
-    use std::io::Read;
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
