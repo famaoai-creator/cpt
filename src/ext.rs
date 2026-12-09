@@ -276,6 +276,17 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
     out
 }
 
+/// A registration (`<config>/ext/<name>.toml`), as it was read for this use: what runs on its
+/// own uses it only as the person accepted it (its sha256), so a change made after cpt compared
+/// the operator's files at the command's start is not used either. The person at a terminal
+/// goes on, as with [`require`].
+pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, person: bool) -> Result<(), String> {
+    if person {
+        return Ok(());
+    }
+    require_accepted_file(state, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
+}
+
 /// A registered extension may run only with the exact manifest the operator accepted.
 pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), String> {
     let accepted = std::fs::read(state.join(ACCEPTED))
@@ -385,14 +396,19 @@ pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Res
 /// The person accepts one operator's file (`relative`, e.g. `ext/meeting-audio.toml`) as it
 /// is now, and nothing else: what `cpt ext accept` records for that file. Other files keep
 /// the standing they had (a change the person has not looked at stays unaccepted). Used when
-/// the person applies a proposed extension grant (`cpt ext propose`).
-pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &str, by: &str, proposal: &str) -> Result<String, String> {
+/// the person applies a proposed extension grant (`cpt ext propose`): `expected` is the sha256
+/// of what the person applied; a file that is not that (changed after it was written) is not
+/// accepted.
+pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &str, expected: &str, by: &str, proposal: &str) -> Result<String, String> {
     // The first time, everything else is taken as it is, as `standing` does.
     standing(root, config, state)?;
     let path = state.join(ACCEPTED);
     let v: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| format!("{}: cannot be read", path.display()))?;
     let mut files: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
     let h = crate::runtime::sha256_file(&config.join(relative))?;
+    if !h.eq_ignore_ascii_case(expected) {
+        return Err(format!("{relative} changed after it was written (sha256 {h}, applied {expected}): not accepted; look at it and run cpt ext accept"));
+    }
     files.insert(relative.to_owned(), h.clone());
     let d = digest(&files);
     if let Some(root) = root {

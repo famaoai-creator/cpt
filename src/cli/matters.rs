@@ -399,6 +399,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 (true, _) => cpt::work::actor(true, None),
                 (false, Some(ext)) => {
                     let reg = cpt::store::registered(&config, ext)?;
+                    cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &reg, false)?;
                     cpt::store::scope_ok(&reg, c.as_str(), &root)?;
                     format!("program:{ext}")
                 }

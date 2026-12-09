@@ -288,6 +288,7 @@ pub(crate) fn store_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let reg = cpt::store::registered(&config, &r.ext)?;
+    cpt::ext::registration_accepted(&state, &reg, person(env_session))?;
     cpt::store::scope_ok(&reg, &r.scope, &root)?;
     let state = cpt::store::state_for(&state, &root, &r.scope, r.tree_local)?;
     let mut b = cpt::store::open(&config, &state, &r.ext, &r.scope)?;
@@ -312,6 +313,7 @@ pub(crate) fn dialog_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let reg = cpt::store::registered(&config, &r.ext)?;
+    cpt::ext::registration_accepted(&state, &reg, person(env_session))?;
     let now = cpt::clock::now_unix();
     let id = || r.id.as_deref().ok_or_else(|| format!("{} needs id", r.op));
     let answer = match r.op.as_str() {
@@ -356,6 +358,7 @@ pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path
         }
         [name] => {
             let r = cpt::store::registered(&config, name)?;
+            cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &r, person(env_session))?;
             print_json("cpt.settings/1", &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
                                                    "backend": cpt::store::dialect(&config)?.word() }));
         }

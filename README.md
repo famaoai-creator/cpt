@@ -2075,7 +2075,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   title = "Weekly sync"       # --title が無いときに探すタイトルの一部（任意）
   ```
 
-  - **撮る：** `cpt meeting-audio screen <イベント> [--app <バンドル ID>] [--title <タイトルの一部>]`（`cpt.meeting-audio/1`）。`--app` は `apps` にあるものだけで、無いものは撮る前に断ります。`--title` は、同じアプリの中から選ぶための絞り込みです。`--title` が無いときは `[screen] title` を使います。どちらも無ければアプリのどのウィンドウでも撮るので（チャットの窓かもしれません）、返事と監査ログの `meeting-screen-start` に `any_window = true` と出します。会議とチャットが同じアプリなら `title` を書いてください。撮るのは `devices.toml` の `app-window` の backend です（組み込みはありません。macOS は `projects/playground/screen/macos-app-window.swift`、ScreenCaptureKit の1ウィンドウだけのフィルター）。backend が撮ったと言うウィンドウのアプリやタイトルが違えば、何も残しません（`window-mismatch`）。
+  - **撮る：** `cpt meeting-audio screen <イベント> [--app <バンドル ID>] [--title <タイトルの一部>]`（`cpt.meeting-audio/1`）。`--app` は `apps` にあるものだけで、無いものは撮る前に断ります。`--title` は、同じアプリの中から選ぶための絞り込みです。`--title` が無いときは `[screen] title` を使います。どちらも無ければアプリのどのウィンドウでも撮るので（チャットの窓かもしれません）、返事と監査ログの `meeting-screen-start` に `any_window = true` と出します。会議とチャットが同じアプリなら `title` を書いてください。撮るのは `devices.toml` の `app-window` の backend です（組み込みはありません。macOS は `projects/playground/screen/macos-app-window.swift`、ScreenCaptureKit の1ウィンドウだけのフィルター）。backend が撮ったと言うウィンドウのアプリやタイトルが違えば、何も残しません（`window-mismatch`）。backend に与える時間は最長15秒で、許可の終わりまでです（終わりを過ぎて画面を読まないよう、そこで止めます）。
   - **いつ撮れるか：** 会議ごとの許可（`[[grants]]`）のある会議はその時間の中だけ。許可の無い会議は、人の `rule_record = true` のもとで録音を始めた範囲（監査ログの `meeting-record-start` の `from`〜`until`）の中だけです。規則が始めた録音は、さらに `rule_screenshots = true` が要り、規則が live で hold も Cedar の forbid も無い間だけです（新しい判断はしません）。`cpt hold`、`cpt meeting-audio stop` でも止まります。
   - **間隔：** 許可の範囲を `interval_seconds` ごとの枠に分け、枠に1回だけ撮ります（同じ枠で2回目は `already-taken`）。Playground の `meeting-tick` は、`[screen]` があると録音のたびに頼み、間隔は cpt が守ります。
   - **同じ画像は残しません：** 撮った画像の指紋（灰色にして 9×8 に縮めた差分ハッシュ）を、直前に残した画像の指紋と比べ、`dedupe_distance` 以下なら残さず `unchanged` を返します。同じスライドが映っている間は増えません。
@@ -2165,7 +2165,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - 案に書けるプログラムやファイルのパス（`keep_awake`、`ffmpeg` など、絶対パスの値すべて）は、管理ツリー、cpt の設定、cpt の状態の外だけです。セッションが書いたスクリプトを、人の権限で箱の外で動かす案は作れません。外のパスを含む案は、キューの見出しに `NAMES PATHS` とそのパスを出します。
   - パスは絶対パスで書きます。`~/x`、`./x`、`../x` や、絶対パスでない `command`（文字列、またはリストの最初の語）を含む案は断ります。PATH 上のプログラムと同じ名前の語（`ffmpeg` など）や、`/` を含む相対パスは、行き先を cpt が確かめられないので、キューの見出しに `NAMES PROGRAMS OR PATHS NOT ABSOLUTE` と並べます（PATH で見つかったプログラムが管理ツリーや cpt のフォルダーの中なら断ります）。
   - 適用は人だけです。規則（`decision = "ext"` は方針で断ります）、エージェント、プログラム、チャンネルからの答えでは適用しません。端末かコンソールで答えます。
-  - 適用すると、cpt がファイルを書き、そのファイル1つだけを `cpt ext accept` と同じように受け入れます（監査ログに `extensions-accepted` と案の番号）。人がまだ見ていない別のファイルの変更は、受け入れないままです。案を作ったあとに保存された案が書き換えられていたら（監査ログの sha256 と合わなければ）、または登録が変わっていたら、適用しません。
+  - 適用すると、cpt がファイルを書き、そのファイル1つだけを `cpt ext accept` と同じように受け入れます（監査ログに `extensions-accepted` と案の番号）。人がまだ見ていない別のファイルの変更は、受け入れないままです。案を作ったあとに保存された案が書き換えられていたら（監査ログの sha256 と合わなければ）、または登録が変わっていたら、適用しません。書いたあと受け入れるまでの間に別の書き手がファイルを変えたときも、適用した文面と sha256 が合わないので受け入れません。
   - reject すると案の本文は捨て、監査ログに `ext-proposal-rejected` を残します。
   - セッションの cpt ツール `propose_extension_grant`（`name`、`text`、`why`）でも同じ案を出せます。
 
@@ -2185,7 +2185,7 @@ cpt queue answer <q> apply        # 人が書き込みと受け入れを一度�
 
 `projects/*` のような、cpt を中核にして動くプログラム（クライアント）のために、cpt は3つの入出力を用意しています。どれも特定の実装に依らない、版のついた JSON の約束です。プログラムは cpt を内部ライブラリとして使わず、プログラムとして呼びます。そのための薄いクライアントが `crates/cpt-client` です（呼び出し、`schema` の照合、`cpt.error/1` の種類の読み取りをまとめています）。
 
-**人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。
+**人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。コマンドの始めに確かめた後で変わった場合も、使うときに読んだ登録の sha256 を受け入れたものと比べるので、使いません。
 
 ```toml
 # プログラム自身の設定（cpt settings <名前> で読む）。表より前に書く
