@@ -340,7 +340,10 @@ pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &s
     let note = clean(note)?;
     let k = compartment_dir(root, c)?.join(DIR);
     let p = k.join(&note);
-    own(&k, &p)?;
+    match own(&k, &p) {
+        Err(e) if !e.is_empty() => return Err(e),
+        _ => {}
+    }
     if !p.is_file() && !is_skill(&p) {
         return Err(format!("no note {note} in {}'s knowledge/ (a skill is named by its folder, with its SKILL.md)", c));
     }
@@ -395,13 +398,16 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
         return Err("the note is common already".into());
     }
     let k = compartment_dir(root, c)?.join(DIR);
-    let src = k.join(&note);
-    own(&k, &src)?;
+    // Where it is in fact, checked; read there without following a link put on the way since.
+    let src = own(&k, &k.join(&note)).map_err(|e| if e.is_empty() { format!("no note {note} in {c}'s knowledge/") } else { e })?;
     if is_skill(&src) {
         return promote_skill(root, state, config, c, &note, &src, name, by);
     }
-    let bytes = fs::read(&src).map_err(|_| format!("no note {note} in {c}'s knowledge/"))?;
-    let carries: Vec<String> = crate::origin::of_path(root, &src)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
+    // Read first, then the tags of those bytes: a tagged write is in the log before its bytes
+    // land, so tags looked up after the read cover what was read (a release counts only if
+    // it was of these bytes).
+    let bytes = crate::work::read_artifact(&src).map_err(|e| format!("{c}/knowledge/{note}: {e}"))?;
+    let carries: Vec<String> = crate::origin::of_content(root, &src, &crate::audit::sha256_hex(&bytes))?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !carries.is_empty() {
         return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
     }
@@ -426,13 +432,15 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
 }
 
 /// `p`, a note or skill under `knowledge` (the compartment's), checked to be there in fact:
-/// no part of the path is a link out of it (to another compartment's files, say).
-fn own(knowledge: &Path, p: &Path) -> Result<(), String> {
-    let (Ok(k), Ok(r)) = (knowledge.canonicalize(), p.canonicalize()) else { return Ok(()) };
+/// no part of the path is a link out of it (to another compartment's files, say). Its real
+/// path, which the caller reads with [`crate::work::read_artifact`]: a link put on the way
+/// after this check fails that read. An empty error: it is not there.
+fn own(knowledge: &Path, p: &Path) -> Result<PathBuf, String> {
+    let (Ok(k), Ok(r)) = (knowledge.canonicalize(), p.canonicalize()) else { return Err(String::new()) };
     if !r.starts_with(&k) || fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{} is a link: only the compartment's own notes and skills are proposed or promoted", p.display()));
     }
-    Ok(())
+    Ok(r)
 }
 
 /// A skill: a folder (not a link) with its `SKILL.md`.
@@ -456,8 +464,9 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
         if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!("{} is a link: a skill is promoted with its own files only", p.display()));
         }
-        carries.extend(crate::origin::of_path(root, &p)?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)));
-        let bytes = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        // Read first, then the tags of those bytes (as for a note).
+        let bytes = crate::work::read_artifact(&p)?;
+        carries.extend(crate::origin::of_content(root, &p, &crate::audit::sha256_hex(&bytes))?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)));
         hashed.push_str(&format!("{rel}\0{}\n", crate::audit::sha256_hex(&bytes)));
         contents.push((format!("{note}/{rel}"), bytes));
     }

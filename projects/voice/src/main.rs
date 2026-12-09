@@ -15,6 +15,7 @@ mod cascade_live;
 mod meeting;
 mod meeting_screen;
 mod meeting_summary;
+mod meeting_transcript;
 mod stream;
 mod text_worker;
 mod translation_live;
@@ -82,6 +83,42 @@ fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
     Ok((duration_ms, format!("{:x}", hash.finalize())))
 }
 
+/// Copy a split recording's two mono tracks (microphone, playback) to `outputs`: both 16 kHz
+/// PCM16 mono of the same length. Its duration, and the SHA-256 of the PCM as one stereo
+/// recording of them would have it (left microphone, right playback).
+fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)> {
+    let mono = WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let [mut mic_in, mut playback_in] = [WavReader::open(inputs[0])?, WavReader::open(inputs[1])?];
+    if [&mic_in, &playback_in].iter().any(|reader| {
+        reader.spec() != mono || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS
+    }) || mic_in.duration() != playback_in.duration()
+    {
+        return Err(
+            "expected two nonempty 16 kHz mono PCM16 tracks of the same length, of at most two hours".into(),
+        );
+    }
+    let duration_ms = (u64::from(mic_in.duration()) * 1000).div_ceil(u64::from(SAMPLE_RATE));
+    let mut mic = WavWriter::create(outputs[0], mono)?;
+    let mut playback = WavWriter::create(outputs[1], mono)?;
+    let mut hash = Sha256::new();
+    for (left, right) in mic_in.samples::<i16>().zip(playback_in.samples::<i16>()) {
+        let (left, right) = (left?, right?);
+        mic.write_sample(left)?;
+        playback.write_sample(right)?;
+        let [a, b] = left.to_le_bytes();
+        let [c, d] = right.to_le_bytes();
+        hash.update([a, b, c, d]);
+    }
+    mic.finalize()?;
+    playback.finalize()?;
+    Ok((duration_ms, format!("{:x}", hash.finalize())))
+}
+
 async fn transcribe_worker(
     command: &str,
     model: &str,
@@ -89,8 +126,9 @@ async fn transcribe_worker(
     input: &Path,
     track: &str,
     timeout: Duration,
+    env: &[String],
 ) -> Result<Vec<Segment>> {
-    let mut child = Command::new(command)
+    let mut child = worker(command, env)
         .args(["cpt.voice-transcribe/1", model, language, track])
         .arg(input)
         .stdin(Stdio::null())
@@ -191,6 +229,40 @@ fn required<'a>(settings: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing voice setting {key}").into())
 }
 
+/// What of this process's environment a worker of voice.toml (a recognizer, a translator,
+/// an OCR program) starts with: where programs and libraries are, who and where the user
+/// is, the locale and a temporary folder. Nothing else: not cpt's variables (its state, a
+/// console grant) and not the person's other secrets.
+pub(crate) const WORKER_ENV: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"];
+
+/// The variables a worker's setting adds to [`WORKER_ENV`] (`env = ["OPENAI_API_KEY"]`): at
+/// most 16 names of capitals, digits and `_`.
+pub(crate) fn worker_env(config: &Value) -> Result<Vec<String>> {
+    let Some(names) = config.get("env") else { return Ok(Vec::new()) };
+    names
+        .as_array()
+        .filter(|a| a.len() <= 16)
+        .and_then(|a| {
+            a.iter()
+                .map(|x| x.as_str().filter(|n| !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| "env lists at most 16 names of variables (A-Z, 0-9, _) the worker is given".into())
+}
+
+/// A worker of voice.toml as `Command::new` would make it, with only [`WORKER_ENV`] and the
+/// names its setting lists (`extra`, from [`worker_env`]).
+pub(crate) fn worker(program: impl AsRef<std::ffi::OsStr>, extra: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    for name in WORKER_ENV.iter().copied().chain(extra.iter().map(String::as_str)) {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
@@ -204,10 +276,17 @@ fn main() -> Result<()> {
                 target,
             );
         }
+        [flag, exe, verb, days] if flag == "--settings" && verb == "transcripts-expire" => {
+            let settings = Cpt::new(exe).extension_settings("voice")?;
+            let folder = Path::new(Cpt::path_setting(&settings, "folder")?).canonicalize()?;
+            let days: u64 = days.parse().map_err(|_| "transcripts-expire takes the days to keep (1 or more)")?;
+            println!("{}", serde_json::to_string(&meeting_transcript::expire(&folder, days, std::time::SystemTime::now())?)?);
+            return Ok(());
+        }
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -227,21 +306,50 @@ fn main() -> Result<()> {
             query,
             Some((start.parse()?, end.parse()?)),
         )?,
-        ("transcribe-meeting", []) => transcribe(
-            &settings,
+        ("transcribe-meeting", hint @ ([] | [_, _])) => transcribe(
+            &with_hint(&settings, provider, &folder, hint)?,
             &meeting::recording(&folder, input)?,
             provider,
             None,
         )?,
+        ("transcribe-progress", options) => {
+            let (mut hint, mut window) = (&[][..], None);
+            let mut rest = options;
+            while !rest.is_empty() {
+                match rest {
+                    [flag, _, more @ ..] if flag == "--prompt-file" && hint.is_empty() => {
+                        hint = &rest[..2];
+                        rest = more;
+                    }
+                    [flag, start, end, more @ ..] if flag == "--window" && window.is_none() => {
+                        window = Some((start.parse()?, end.parse()?));
+                        rest = more;
+                    }
+                    _ => return Err("transcribe-progress takes --prompt-file <txt> and --window <start> <end>".into()),
+                }
+            }
+            meeting_transcript::progress(
+                exe,
+                &with_hint(&settings, provider, &folder, hint)?,
+                &folder,
+                input,
+                provider,
+                window,
+            )?
+        }
         ("transcribe-timeline", []) => meeting::timeline(
             &settings,
             &folder,
             &meeting::recording(&folder, input)?,
             provider,
         )?,
-        ("transcribe-event", []) => {
-            meeting::event(&Cpt::new(exe), &settings, &folder, input, provider)?
-        }
+        ("transcribe-event", hint @ ([] | [_, _])) => meeting::event(
+            &Cpt::new(exe),
+            &with_hint(&settings, provider, &folder, hint)?,
+            &folder,
+            input,
+            provider,
+        )?,
         (verb, args)
             if matches!(
                 verb,
@@ -323,6 +431,62 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// The most bytes of a meeting's hint (its glossary's words) given to whisper.cpp: Whisper
+/// reads only the last couple of hundred tokens of a prompt, and a long one invites it to
+/// repeat the words instead of hearing them.
+const HINT_MAX: usize = 1024;
+/// The most bytes of the whole prompt (the provider's initial_prompt and the hint).
+const PROMPT_MAX: usize = 4096;
+
+/// `s` cut to at most `max` bytes, at a character's boundary.
+fn cut(s: &str, max: usize) -> &str {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The settings with this meeting's hint (`--prompt-file <name>`: a .txt file in the Voice
+/// folder, e.g. the meeting-minutes kit's meeting-hint.py output) added to the provider's
+/// initial_prompt: whitespace folded, at most [`HINT_MAX`] bytes, the whole at most
+/// [`PROMPT_MAX`]. Only whisper-cpp takes a prompt; another adapter refuses it.
+fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -> Result<Value> {
+    let [flag, name] = hint else { return Ok(settings.clone()) };
+    if flag != "--prompt-file" {
+        return Err("expected --prompt-file <txt filename in the configured folder>".into());
+    }
+    let path = Path::new(name);
+    if path.components().count() != 1 || path.extension().and_then(|e| e.to_str()) != Some("txt") {
+        return Err("--prompt-file must be a .txt filename in the configured folder".into());
+    }
+    let mut raw = Vec::new();
+    std::fs::File::open(folder.join(path))?.take(64 * 1024 + 1).read_to_end(&mut raw)?;
+    if raw.len() > 64 * 1024 || raw.contains(&0) {
+        return Err("the prompt file is larger than 64 KiB or not text".into());
+    }
+    let text = String::from_utf8(raw).map_err(|_| "the prompt file is not UTF-8")?;
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let hint = cut(&folded, HINT_MAX).trim();
+    let mut out = settings.clone();
+    let p = out["providers"].get_mut(provider).filter(|p| p.is_object()).ok_or("no such voice provider")?;
+    if hint.is_empty() {
+        return Ok(out);
+    }
+    if p["adapter"] != "whisper-cpp" {
+        return Err("--prompt-file requires a whisper-cpp provider".into());
+    }
+    let prompt = match p.get("initial_prompt").and_then(Value::as_str) {
+        Some(initial) => {
+            let room = PROMPT_MAX.saturating_sub(initial.len() + 1);
+            format!("{initial} {}", cut(hint, room)).trim().to_owned()
+        }
+        None => hint.to_owned(),
+    };
+    p["initial_prompt"] = Value::from(prompt);
+    Ok(out)
+}
+
 struct Stt<'a> {
     command: &'a str,
     weights: Option<&'a str>,
@@ -330,6 +494,11 @@ struct Stt<'a> {
     model: &'a str,
     language: &'a str,
     timeout: Duration,
+    /// Whisper's English translation of the audio (`-tr`, from `language`) instead of its
+    /// transcription. whisper-cpp only.
+    translate: bool,
+    /// What of the environment it is given besides [`WORKER_ENV`].
+    env: Vec<String>,
 }
 
 impl<'a> Stt<'a> {
@@ -371,6 +540,8 @@ impl<'a> Stt<'a> {
             model,
             language,
             timeout: Duration::from_secs(seconds),
+            translate: false,
+            env: worker_env(config)?,
         })
     }
 
@@ -390,7 +561,7 @@ impl<'a> Stt<'a> {
         translate: bool,
     ) -> Result<Vec<Segment>> {
         let prefix = wav.with_extension("");
-        let mut command = Command::new(self.command);
+        let mut command = worker(self.command, &self.env);
         if translate {
             command.arg("-tr");
         } else if let Some(prompt) = self.initial_prompt {
@@ -427,6 +598,9 @@ impl<'a> Stt<'a> {
     }
 
     async fn run(&self, wav: &Path, track: &str) -> Result<Vec<Segment>> {
+        if self.translate {
+            return self.translate_to_english(wav).await;
+        }
         match self.weights {
             Some(weights) => self.transcribe_whisper(weights, wav, track, false).await,
             None => {
@@ -437,6 +611,7 @@ impl<'a> Stt<'a> {
                     wav,
                     track,
                     self.timeout,
+                    &self.env,
                 )
                 .await
             }
@@ -445,7 +620,36 @@ impl<'a> Stt<'a> {
 }
 
 fn transcribe(settings: &Value, input: &Path, provider: &str, vad: Option<u16>) -> Result<Value> {
-    let stt = Stt::new(&settings["providers"][provider])?;
+    transcribe_recording(settings, Recording::Stereo(input), provider, vad)
+}
+
+/// A meeting recording: one stereo WAV (left microphone, right playback), or one mono WAV
+/// per track (cpt's `tracks = "split"`: microphone, loopback).
+enum Recording<'a> {
+    Stereo(&'a Path),
+    Split([&'a Path; 2]),
+}
+
+fn transcribe_recording(
+    settings: &Value,
+    input: Recording,
+    provider: &str,
+    vad: Option<u16>,
+) -> Result<Value> {
+    transcribe_recording_as(settings, input, provider, vad, false)
+}
+
+/// [`transcribe_recording`], or with `translate` its English translation (whisper-cpp's
+/// `-tr` from the provider's language; another adapter refuses it).
+fn transcribe_recording_as(
+    settings: &Value,
+    input: Recording,
+    provider: &str,
+    vad: Option<u16>,
+    translate: bool,
+) -> Result<Value> {
+    let mut stt = Stt::new(&settings["providers"][provider])?;
+    stt.translate = translate;
     let padding = settings
         .get("meeting_trim_padding_ms")
         .map(|value| {
@@ -466,7 +670,10 @@ fn transcribe(settings: &Value, input: &Path, provider: &str, vad: Option<u16>) 
     let scratch = builder.tempdir()?;
     let mic = scratch.path().join("microphone.wav");
     let playback = scratch.path().join("playback.wav");
-    let (duration_ms, pcm_sha256) = split(input, [&mic, &playback])?;
+    let (duration_ms, pcm_sha256) = match input {
+        Recording::Stereo(input) => split(input, [&mic, &playback])?,
+        Recording::Split(tracks) => copy_tracks(tracks, [&mic, &playback])?,
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -514,14 +721,140 @@ fn transcribe(settings: &Value, input: &Path, provider: &str, vad: Option<u16>) 
         "duration_ms": duration_ms,
         "provider": provider,
         "model": stt.model,
-        "language": stt.language,
+        "language": if translate { "en" } else { stt.language },
         "tracks": tracks,
     }))
 }
 
 #[cfg(test)]
+mod worker_env_tests {
+    // The worker is /usr/bin/env: Unix only.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_sees_only_the_environment_it_needs() {
+        // SAFETY: tests of this module set no variable another test reads.
+        unsafe {
+            std::env::set_var("CPT_CONSOLE_GRANT", "g-secret");
+            std::env::set_var("CPT_VOICE_TEST_KEY", "k");
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let out = runtime.block_on(async { super::worker("/usr/bin/env", &["CPT_VOICE_TEST_KEY".to_owned()]).output().await }).unwrap();
+        let env = String::from_utf8_lossy(&out.stdout);
+        assert!(!env.contains("CPT_CONSOLE_GRANT"), "{env}");
+        // What its setting names (env = [...]) is passed too.
+        assert!(env.contains("CPT_VOICE_TEST_KEY=k"), "{env}");
+        assert!(env.lines().all(|l| l.starts_with("CPT_VOICE_TEST_KEY=") || super::WORKER_ENV.iter().any(|n| l.starts_with(&format!("{n}=")))), "{env}");
+        assert!(super::worker_env(&serde_json::json!({"env": ["lower"]})).is_err());
+        assert_eq!(super::worker_env(&serde_json::json!({"env": ["OPENAI_API_KEY"]})).unwrap(), ["OPENAI_API_KEY"]);
+    }
+}
+
+#[cfg(test)]
 mod whisper_tests {
     use super::*;
+
+    /// A stub whisper.cpp: it notes its arguments and answers one segment.
+    #[cfg(unix)]
+    fn stub(dir: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = dir.join("whisper-stub");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\n\
+                 printf '%s\\n' \"$@\" >> {}\nprintf '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":500}},\"text\":\"はい\"}}]}}' > \"$out.json\"\n",
+                dir.join("args.txt").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    fn stereo(path: &Path) {
+        let spec = WavSpec { channels: 2, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut w = WavWriter::create(path, spec).unwrap();
+        for _ in 0..SAMPLE_RATE * 2 {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    fn mono(path: &Path, value: i16) {
+        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut w = WavWriter::create(path, spec).unwrap();
+        // One second, as long as `stereo`'s.
+        for _ in 0..SAMPLE_RATE {
+            w.write_sample(value).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_kept_as_one_file_per_track_is_transcribed_per_track() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().canonicalize().unwrap();
+        let exe = stub(&dir);
+        std::fs::write(dir.join("weights.bin"), b"w").unwrap();
+        let settings = json!({ "providers": { "local": { "adapter": "whisper-cpp", "command": exe, "weights": dir.join("weights.bin"),
+                                                         "model": "large-v3-turbo", "language": "ja" } } });
+        let (mic, loopback, both) = (dir.join("m-mic.wav"), dir.join("m-loopback.wav"), dir.join("m.wav"));
+        mono(&mic, 0);
+        mono(&loopback, 0);
+        stereo(&both);
+        let split = transcribe_recording(&settings, Recording::Split([&mic, &loopback]), "local", None).unwrap();
+        let tracks: Vec<&str> = split["tracks"].as_array().unwrap().iter().map(|t| t["track"].as_str().unwrap()).collect();
+        assert_eq!(tracks, ["microphone", "playback"]);
+        // The same PCM as the stereo recording of the same silence, and as long.
+        let stereo = transcribe(&settings, &both, "local", None).unwrap();
+        assert_eq!((&split["source_pcm_sha256"], &split["duration_ms"]), (&stereo["source_pcm_sha256"], &stereo["duration_ms"]));
+        // Tracks of different lengths, or a stereo file for a track, are refused.
+        let short = dir.join("short.wav");
+        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut w = WavWriter::create(&short, spec).unwrap();
+        w.write_sample(0i16).unwrap();
+        w.finalize().unwrap();
+        assert!(transcribe_recording(&settings, Recording::Split([&mic, &short]), "local", None).is_err());
+        assert!(transcribe_recording(&settings, Recording::Split([&mic, &both]), "local", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_meeting_s_glossary_hint_reaches_whisper_and_is_capped() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().canonicalize().unwrap();
+        let exe = stub(&dir);
+        std::fs::write(dir.join("weights.bin"), b"w").unwrap();
+        let settings = json!({ "providers": { "local": { "adapter": "whisper-cpp", "command": exe, "weights": dir.join("weights.bin"),
+                                                         "model": "large-v3-turbo", "language": "ja", "initial_prompt": "会議の録音です。" } } });
+        // A glossary far longer than a prompt should be.
+        let long = format!("山田 星野 プロジェクト青葉 {}", "用語 ".repeat(2000));
+        std::fs::write(dir.join("hint-w1.txt"), &long).unwrap();
+        let s = with_hint(&settings, "local", &dir, &["--prompt-file".into(), "hint-w1.txt".into()]).unwrap();
+        let wav = dir.join("m.wav");
+        stereo(&wav);
+        transcribe(&s, &wav, "local", None).unwrap();
+        let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+        let lines: Vec<&str> = args.lines().collect();
+        let prompt = lines[lines.iter().position(|l| *l == "--prompt").expect("whisper got a prompt") + 1];
+        assert!(prompt.starts_with("会議の録音です。 山田 星野 プロジェクト青葉"), "{prompt}");
+        assert!(prompt.len() <= "会議の録音です。".len() + 1 + HINT_MAX, "{}", prompt.len());
+        // Without a hint, whisper gets the provider's prompt only.
+        assert_eq!(with_hint(&settings, "local", &dir, &[]).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_hint_is_refused_outside_the_folder_or_for_a_provider_that_takes_no_prompt() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().canonicalize().unwrap();
+        std::fs::write(dir.join("hint.txt"), "山田").unwrap();
+        let worker = json!({ "providers": { "w": { "command": "/bin/false", "model": "m", "language": "ja" } } });
+        let hint = |name: &str| vec!["--prompt-file".to_owned(), name.to_owned()];
+        assert!(with_hint(&worker, "w", &dir, &hint("hint.txt")).unwrap_err().to_string().contains("whisper-cpp"));
+        assert!(with_hint(&worker, "w", &dir, &hint("../hint.txt")).is_err());
+        assert!(with_hint(&worker, "w", &dir, &hint("hint.json")).is_err());
+    }
 
     #[test]
     fn preserves_trailing_tokens_at_the_preceding_segment_boundary() {

@@ -101,31 +101,12 @@ pub fn other_mcp_servers(cwd: &Path, root: &Path, agent_home: &Path) -> Result<(
 /// (`claude mcp add`, `enabledPlugins`): without --strict-mcp-config Claude Code would start
 /// them, outside every sandbox.
 pub fn own_mcp_servers(agent_home: &Path) -> Result<(), String> {
-    let f = agent_home.join(".claude.json");
-    if let Ok(text) = fs::read_to_string(&f) {
-        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
-        let has = |m: &serde_json::Value| m["mcpServers"].as_object().is_some_and(|o| !o.is_empty());
-        let in_projects = v["projects"].as_object().is_some_and(|p| p.values().any(has));
-        if has(&v) || in_projects {
-            return Err(format!(
-                "{} lists MCP servers (claude mcp add) that Claude Code would start outside cpt's rules: a person removes them \
-                 (CLAUDE_CONFIG_DIR={} claude mcp remove <name>) or turns them into cpt connectors (cpt connectors prints entries)",
-                f.display(),
-                agent_home.display()
-            ));
-        }
+    // What the folder may not hold is the adapter's to say (its hosted connectors' guard).
+    let a = crate::adapter::by_name(crate::connect::CLAUDE).ok_or("no Claude adapter")?;
+    match a.hosted() {
+        Some(h) => crate::hosted::guard(a, &h, agent_home),
+        None => Ok(()),
     }
-    let s = agent_home.join("settings.json");
-    if let Ok(text) = fs::read_to_string(&s) {
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-        if v["enabledPlugins"].as_object().is_some_and(|p| p.values().any(|x| x != false)) {
-            return Err(format!(
-                "{} turns on Claude Code plugins, which can bring MCP servers Claude Code would start outside cpt's rules: a person turns them off there",
-                s.display()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The role `name` of compartment `session`'s label, with the compartment's folder.
@@ -254,13 +235,21 @@ pub struct Input<'a> {
 /// `CPT_AGENT_HOME`.
 pub const PRIVATE_ENV: &str = "CPT_PRIVATE";
 
-/// Variables of the starting shell an agent does not inherit: agent sessions' own
-/// (Claude Code's messaging socket and session ids, Codex's) and LLM credentials. An LLM
-/// contract sets what its sessions need in `env`.
-pub const INHERITED_PREFIXES: &[&str] = &[
-    "CLAUDECODE", "CLAUDE_", "CODEX_", "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY",
-    "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX", "XAI_", "OPENROUTER_", "DEVIN_", "WINDSURF_", "CODEIUM_",
+/// LLM credentials and cpt's own variables: the starting shell's are not inherited.
+const CREDENTIAL_PREFIXES: &[&str] = &[
+    "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX",
+    "XAI_", "OPENROUTER_",
 ];
+
+/// Prefixes of the variables of the starting shell an agent does not inherit: agent
+/// sessions' own, as each built-in adapter names them (Claude Code's messaging socket and
+/// session ids, Codex's; [`crate::adapter::Describe::own_env`]), and LLM credentials. An LLM
+/// contract sets what its sessions need in `env`.
+pub fn inherited_prefixes() -> Vec<String> {
+    let mut out: Vec<String> = crate::adapter::all().iter().flat_map(|a| a.describe().own_env).collect();
+    out.extend(CREDENTIAL_PREFIXES.iter().map(|p| (*p).to_owned()));
+    out
+}
 pub const AGENT_HOME_ENV: &str = "CPT_AGENT_HOME";
 
 /// Plan a session for the compartment that contains `cwd`.
@@ -340,8 +329,8 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     let mut deny_read = vec![s(&root)];
     let mut allow_read = vec![s(&label_dir)];
     let mut deny_write = vec![s(&label_dir.join(LABEL_FILE))];
-    // Originals, accepted results and what is shown to others: people move data there.
-    deny_write.extend([crate::life::INBOX, crate::life::OUT, crate::life::SHARE].iter().map(|a| s(&label_dir.join(a))));
+    // Originals, accepted results, what is shown to others and the definitions: people move data there.
+    deny_write.extend(crate::life::FIXED.iter().map(|a| s(&label_dir.join(a))));
     let mut notes = vec![match (&role, i.role) {
         (Some(r), Some(name)) => match r.write.as_deref() {
             None => format!("read+write: {} (role {name})", label_dir.display()),
@@ -477,10 +466,9 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     // Another sign-in's connectors: in the LLM's own session (claude.ai in Claude Code,
     // ChatGPT apps in Codex), else through cpt's tools (read-only, through the sign-in).
     let named = |n: &str| allowed.iter().any(|(a, _)| a == n);
-    for (whole, llm, own, tool) in [
-        (crate::connect::CLAUDE_AI, crate::connect::CLAUDE, "claude.ai: ", "claude_ai_call"),
-        (crate::connect::CHATGPT, crate::connect::CODEX, "chatgpt:   ", "chatgpt_call"),
-    ] {
+    for (adapter, h) in crate::hosted::all() {
+        let (whole, llm) = (h.kind.as_str(), adapter.describe().name);
+        let (llm, own, tool) = (llm.as_str(), format!("{:<11}", format!("{whole}:")), format!("{}_call", whole.replace('-', "_")));
         let prefix = format!("{whole}:");
         let some: Vec<&str> = allowed.iter().filter_map(|(n, _)| n.strip_prefix(prefix.as_str())).collect();
         if some.is_empty() && !named(whole) {
@@ -526,7 +514,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     if let Some(r) = i.role {
         hook_env.push((crate::label::ROLE_ENV.to_owned(), r.to_owned()));
     }
-    // cpt's own settings, for the hook (the shell's are not inherited; see INHERITED_PREFIXES).
+    // cpt's own settings, for the hook (the shell's are not inherited; see inherited_prefixes).
     hook_env.extend(i.pass_env.iter().cloned());
     let mut env: Vec<(String, String)> = llm_env.into_iter().collect();
     env.extend(hook_env.iter().cloned());
@@ -564,8 +552,8 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         tool_closed_files,
         hosts,
         web: has(&Kind::Web),
-        claude_ai: has(&Kind::ClaudeAi),
-        chatgpt: has(&Kind::ChatGpt),
+        claude_ai: has(&Kind::Hosted(crate::adapter::CLAUDE_AI.into())),
+        chatgpt: has(&Kind::Hosted(crate::adapter::CHATGPT.into())),
         servers,
         hook_env,
         llm_settings,

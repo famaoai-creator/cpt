@@ -14,7 +14,7 @@ pub mod wasm;
 pub type Handle = Arc<dyn Adapter>;
 
 /// The built-in adapters.
-pub fn all() -> [&'static dyn Adapter; 6] {
+pub fn all() -> [&'static dyn Adapter; 7] {
     builtin::all()
 }
 
@@ -25,11 +25,37 @@ pub fn for_agent(agent: Agent) -> Option<&'static dyn Adapter> {
         Agent::Codex => "codex",
         Agent::Devin => "devin",
         Agent::Grok => "grok",
+        Agent::Cursor => "cursor",
         Agent::Agy => "agy",
         Agent::Api => "api",
         Agent::Wasm => return None,
     };
     by_name(name)
+}
+
+/// Where `a`'s program is: `PATH`, then where it installs itself ([`Adapter::install_paths`],
+/// `~/` the person's home).
+pub fn program_path(a: &dyn Adapter) -> Option<std::path::PathBuf> {
+    program_path_on(a, std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref())
+}
+
+/// [`program_path`] with a given `PATH` and home.
+pub fn program_path_on(a: &dyn Adapter, path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<std::path::PathBuf> {
+    crate::platform::Facts::host().find_on(&a.describe().program, path).or_else(|| install_paths(a, home).into_iter().find(|p| p.is_file()))
+}
+
+/// [`Adapter::install_paths`] with `~/` read as `home` (left out without one). An entry
+/// that is not absolute then (or climbs with `..`) is left out: it would be found from
+/// whatever folder cpt runs in.
+pub fn install_paths(a: &dyn Adapter, home: Option<&Path>) -> Vec<std::path::PathBuf> {
+    a.install_paths()
+        .iter()
+        .filter_map(|p| match p.strip_prefix("~/") {
+            Some(rest) => home.map(|h| h.join(rest)),
+            None => Some(std::path::PathBuf::from(p)),
+        })
+        .filter(|p| p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir)))
+        .collect()
 }
 
 /// The most of a spilled answer cpt reads back.
@@ -63,7 +89,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Adapter> {
 
 /// A built-in adapter by its name, as a handle.
 pub fn handle_by_name(name: &str) -> Option<Handle> {
-    [Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Agy, Agent::Api]
+    [Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Cursor, Agent::Agy, Agent::Api]
         .into_iter()
         .filter_map(builtin_handle)
         .find(|h| h.describe().name == name)
@@ -75,6 +101,7 @@ fn builtin_handle(agent: Agent) -> Option<Handle> {
         Agent::Codex => Arc::new(builtin::codex::Codex),
         Agent::Devin => Arc::new(builtin::devin::Devin),
         Agent::Grok => Arc::new(builtin::grok::Grok),
+        Agent::Cursor => Arc::new(builtin::cursor::Cursor),
         Agent::Agy => Arc::new(builtin::agy::Agy),
         Agent::Api => Arc::new(builtin::api::Api),
         Agent::Wasm => return None,

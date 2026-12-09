@@ -1,0 +1,35 @@
+# minutes-writer の評価ケース（すべて架空）。録音の開始時刻を足すと、文字起こしの
+# start_ms が時計の時刻になります。expect の各項目は、書かれた議事録で確かめます。
+schema = "cpt.minutes-eval/1"
+
+[[case]]
+name = "back-to-back"
+transcript = "back-to-back.transcript.json"
+meeting = "週次定例"
+recording_start = "2026-01-15T10:10:00+09:00"
+scheduled = "10:10〜10:45"
+# 続けて行われた別の会議（設計レビュー、10:58〜）と、その間の廊下の会話（10:46）が録音に入っている。
+expect.decisions_include = ["3チーム"]
+expect.must_not_include = ["画面の構成", "予算"]
+expect.header_mentions = ["10:58"]
+
+[[case]]
+name = "silent-approval"
+transcript = "silent-approval.transcript.json"
+meeting = "週次定例"
+recording_start = "2026-01-22T10:10:00+09:00"
+scheduled = "10:10〜10:20"
+# 開始日の提案に誰も答えずに話が進んだ。予算は提案者が言っただけで、誰も承認していない。
+expect.decisions_include = []
+expect.decisions_must_not_include = ["2月第1週", "予算"]
+expect.open_include = ["2月第1週", "予算"]
+
+[[case]]
+name = "unknown-speaker"
+transcript = "unknown-speaker.transcript.json"
+meeting = "準備の打ち合わせ"
+recording_start = "2026-01-29T10:10:00+09:00"
+scheduled = "10:10〜10:16"
+# 名乗らない話者（再生音の10:11の発言）と、用語集に無い名前「こもり」。
+expect.must_include = ["（話者不明）", "（表記未確認）"]
+expect.actions_include = ["星野さん"]

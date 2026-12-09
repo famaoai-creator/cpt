@@ -72,7 +72,7 @@ pub const POINTS: &[Point] = &[
     Point { kind: "gate", class: Class::Narrow, extends: "an operator's yes/no before launches and calls", declared_in: "<config>/gate.toml, gate.cedar", contract: "cpt.gate/1 (schemas/cpt.gate-1.*), Cedar forbid", trust: "can only refuse; recorded in the launch" },
     Point { kind: "pack", class: Class::Narrow, extends: "a guideline's limits on delegated decisions", declared_in: "<config>/controls/<name>.toml|.cedar", contract: "Cedar forbid (schemas/cpt-decisions.cedarschema)", trust: "can only take away (proved: cpt autonomy verify --prove)" },
     Point { kind: "process", class: Class::Narrow, extends: "the shape a matter may take: states, edges and the cause each edge waits for", declared_in: "<config>/processes/<file>; [process.<name>] in a label, sha256 pinned", contract: "cpt.process/1 (cpt process check)", trust: "only narrows: cpt passes an edge on a cause it recorded; a declaration grants nothing" },
-    Point { kind: "kit", class: Class::Narrow, extends: "a way of working, packaged (a software factory): processes, sources, and the grants it asks for", declared_in: "<dir>/kit.toml (cpt kit install); installed under <config>/kits/<name>/", contract: "cpt.kit/1 (cpt kit check)", trust: "installs only what narrows or computes (pinned, governed); what would grant it only requests: the person adopts it (cpt kit status)" },
+    Point { kind: "kit", class: Class::Narrow, extends: "a way of working, packaged (a software factory): processes, sources, and the grants it asks for", declared_in: "<dir>/kit.toml (cpt kit install); installed under <config>/kits/<name>/", contract: "cpt.kit/1, cpt.kit/2 with [requires] (cpt kit check)", trust: "installs only what narrows or computes (pinned, governed); what would grant it only requests: the person adopts it (cpt kit status)" },
     Point { kind: "filter", class: Class::Narrow, extends: "a look at what comes in and goes out, by content (secrets, personal data, injected instructions)", declared_in: "<config>/filters.toml [filter.<id>] (builtin: cpt's own checks)", contract: "cpt.filter/1 (a request file in; pass|flag|hold|refuse and findings on stdout)", trust: "sha256 pin, cpt's box, no network; can only flag, hold for the person or refuse; never rewrites content" },
     Point { kind: "judge", class: Class::Narrow, extends: "a typed judgment (bool, score, choice) a rule asks before deciding, beside its key roles", declared_in: "<config>/judges.toml [judge.<id>]; keys = [\"judge:<id>\"] in a rule", contract: "cpt.judgment/1", trust: "sha256 pin, cpt's box, no network; can only say not yet; every judgment recorded and compared with the person's later decisions" },
     Point { kind: "role", class: Class::Narrow, extends: "a narrower set for one kind of work", declared_in: "[role.<name>] in a label", contract: "TOML", trust: "only narrows the label" },
@@ -276,6 +276,17 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
     out
 }
 
+/// A registration (`<config>/ext/<name>.toml`), as it was read for this use: what runs on its
+/// own uses it only as the person accepted it (its sha256), so a change made after cpt compared
+/// the operator's files at the command's start is not used either. The person at a terminal
+/// goes on, as with [`require`].
+pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, person: bool) -> Result<(), String> {
+    if person {
+        return Ok(());
+    }
+    require_accepted_file(state, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
+}
+
 /// A registered extension may run only with the exact manifest the operator accepted.
 pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), String> {
     let accepted = std::fs::read(state.join(ACCEPTED))
@@ -380,6 +391,31 @@ pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Res
     let before = standing(root, config, state)?;
     record(root, state, &fingerprint(config), by)?;
     Ok(before)
+}
+
+/// The person accepts one operator's file (`relative`, e.g. `ext/meeting-audio.toml`) as it
+/// is now, and nothing else: what `cpt ext accept` records for that file. Other files keep
+/// the standing they had (a change the person has not looked at stays unaccepted). Used when
+/// the person applies a proposed extension grant (`cpt ext propose`): `expected` is the sha256
+/// of what the person applied; a file that is not that (changed after it was written) is not
+/// accepted.
+pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &str, expected: &str, by: &str, proposal: &str) -> Result<String, String> {
+    // The first time, everything else is taken as it is, as `standing` does.
+    standing(root, config, state)?;
+    let path = state.join(ACCEPTED);
+    let v: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| format!("{}: cannot be read", path.display()))?;
+    let mut files: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let h = crate::runtime::sha256_file(&config.join(relative))?;
+    if !h.eq_ignore_ascii_case(expected) {
+        return Err(format!("{relative} changed after it was written (sha256 {h}, applied {expected}): not accepted; look at it and run cpt ext accept"));
+    }
+    files.insert(relative.to_owned(), h.clone());
+    let d = digest(&files);
+    if let Some(root) = root {
+        crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": { relative: &h }, "files_sha256": d, "proposal": proposal, "by": by }))?;
+    }
+    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    Ok(h)
 }
 
 /// Whether what runs now may use the operator's files: always for the person at a

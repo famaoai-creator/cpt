@@ -94,3 +94,31 @@ fn a_proposal_that_widens_is_not_applied_from_a_channel() {
     proposal::decide(&root, &state, &config, &n.id, "apply", "person:me@company-b/slack", &|_| true).unwrap();
     assert_eq!(fs::read_to_string(root.join("company-b/.label.toml")).unwrap(), narrower);
 }
+
+#[test]
+fn two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_and_refuse_the_other() {
+    // The terminal and the console answering at once: before, both read the same policy,
+    // both passed its check, and the later write lost the earlier rule (docs/formal/autonomy A4).
+    for round in 0..8 {
+        let (_t, root, state, config) = tree();
+        fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+        let b = cpt::CompartmentId::new("company-b").unwrap();
+        let rule = |d: &str| format!("[[rule]]\ndecision = \"{d}\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n");
+        let p1 = proposal::propose_policy(&config, &state, &b, &rule("dispatch"), "why", "program", 1).unwrap();
+        let p2 = proposal::propose_policy(&config, &state, &b, &rule("capture"), "why", "program", 1).unwrap();
+        let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let run = |id: String| {
+            let (root, state, config, go) = (root.clone(), state.clone(), config.clone(), go.clone());
+            std::thread::spawn(move || {
+                go.wait();
+                proposal::decide(&root, &state, &config, &id, "apply", "person:me", &|_| true).is_ok()
+            })
+        };
+        let (a, b) = (run(p1.id.clone()), run(p2.id.clone()));
+        let (a, b) = (a.join().unwrap(), b.join().unwrap());
+        assert!(a != b, "round {round}: exactly one applies (the other was written against the policy before it)");
+        let policy = fs::read_to_string(config.join("autonomy.toml")).unwrap();
+        assert_eq!(policy.contains("\"dispatch\""), a, "round {round}: {policy}");
+        assert_eq!(policy.contains("\"capture\""), b, "round {round}: {policy}");
+    }
+}

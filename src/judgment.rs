@@ -360,8 +360,19 @@ fn settled_path(state: &Path) -> PathBuf {
     state.join("judgment").join("settled.json")
 }
 
-/// Compute the records and keep them where decisions read them.
+/// Compute the records and keep them where decisions read them. One refresh at a time:
+/// two that overlap a prune would each write what it read, and the later could put back a
+/// settled.json without what the earlier kept from the pruned lines.
 pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, String> {
+    let dir = state.join("judgment");
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("refresh.lock"))
+        .map_err(|e| format!("cannot lock the judges' records: {e}"))?;
+    lock.lock().map_err(|e| format!("cannot lock the judges' records: {e}"))?;
     let mut settled: BTreeMap<String, Settled> = fs::read(settled_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let s = tally(&audit::read(root, None, None)?, &mut settled);
     let p = stats_path(state);
@@ -371,6 +382,13 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
     crate::channel::write_json(&settled_path(state), &json!(settled))?;
     crate::channel::write_json(&p, &json!(s))?;
     Ok(s)
+}
+
+/// Remove the sealed segments of the log older than `before` ([`audit::prune`]), keeping
+/// first what is taken from their lines: the judges' settled records, and the index.
+pub fn prune_log(root: &Path, state: &Path, before: &str, by: &str) -> Result<Vec<audit::Seal>, String> {
+    refresh(root, state).map_err(|e| format!("the judges' records could not be kept first, so nothing is removed: {e}"))?;
+    audit::prune(root, before, by, &mut |s| crate::index::ensure_checkpoint(root, s))
 }
 
 /// The records as last kept.

@@ -1,0 +1,390 @@
+//! `cpt focus`, `cpt device` and `cpt intake`: what comes in.
+
+use crate::*;
+
+/// `cpt focus [<compartment> | --clear]`: the compartment the person works for now; window
+/// captures go there.
+pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt focus is the person's: it says where the person's screen goes; run it outside cpt run".into());
+    }
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let now = cpt::clock::now_unix();
+    let set = |c: &str, secs: i64| -> Result<(), String> {
+        let id = cpt::CompartmentId::new(c)?;
+        cpt::intake::set_focus(&root, &state, Some(&id), now, secs, &caller()).map_err(|e| {
+            let names: Vec<String> = cpt::intake::compartments(&root).unwrap_or_default().into_iter().filter(|x| !x.label.personal).map(|x| x.id.to_string()).collect();
+            format!("{e} (compartments: {})", names.join(", "))
+        })
+    };
+    match rest {
+        [] => {}
+        ["--clear"] => cpt::intake::set_focus(&root, &state, None, now, cpt::intake::FOCUS_DEFAULT, &caller())?,
+        [c] if !c.starts_with("--") => set(c, cpt::intake::FOCUS_DEFAULT)?,
+        [c, "--for", d] | ["--for", d, c] if !c.starts_with("--") => set(c, cpt::intake::duration(d)?)?,
+        _ => return Err(usage_of(&["focus"])),
+    }
+    let f = cpt::intake::focus(&state, &root, now);
+    let until = f.as_ref().map(|f| cpt::clock::rfc3339(f.until));
+    print_json("cpt.focus/1", &json!({ "focus": f, "until_at": until }));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt device`: the person's devices, collected in the personal compartment.
+pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    use cpt::platform::{Facts, Os, DEVICES};
+    if env_session.is_some() {
+        return Err("a session does not use the person's devices directly; run cpt device outside cpt run".into());
+    }
+    let os = Os::host();
+    let seams = cpt::seam::Config::load(config_dir().as_deref())?;
+    // Each device: the backend the seam picks here, and the others it could.
+    let devices = || -> Vec<serde_json::Value> {
+        let facts = Facts::host();
+        let have = |p: &str| facts.find(p).is_some();
+        let env = |e: &str| std::env::var_os(e).is_some_and(|v| !v.is_empty());
+        cpt::seam::DEVICES
+            .iter()
+            .map(|d| {
+                let chosen = seams.choose(os, d, &have, &env);
+                let candidates: Vec<serde_json::Value> = seams
+                    .candidates(os, d)
+                    .iter()
+                    .map(|b| json!({ "backend": b.id, "builtin": b.builtin, "priority": b.priority, "missing": b.missing(&have, &env) }))
+                    .collect();
+                json!({
+                    "device": d, "available": chosen.is_ok(),
+                    "backend": chosen.as_ref().ok().map(|b| b.id.clone()), "error": chosen.as_ref().err(),
+                    "a_person_grants": chosen.as_ref().ok().and_then(|b| b.grant.clone()),
+                    "candidates": candidates,
+                })
+            })
+            .collect()
+    };
+    match rest {
+        ["list"] | [] => print_json("cpt.devices/1", &json!(devices())),
+        ["status", dir @ ..] if dir.len() <= 1 => {
+            let root = root_of(dir.first().copied(), cwd)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let all = cpt::intake::compartments(&root)?;
+            let personal: Vec<String> = all.iter().filter(|c| c.label.personal).map(|c| c.id.to_string()).collect();
+            let sources: Vec<serde_json::Value> = cpt::intake::status(&root, &state, cpt::clock::now_unix())?
+                .into_iter()
+                .filter(|r| r["kind"] == "device" || (r["kind"] == "routed" && personal.iter().any(|p| r["from"].as_str().is_some_and(|f| f.starts_with(&format!("{p}/"))))))
+                .collect();
+            let lent: Vec<serde_json::Value> = cpt::platform::LENT
+                .iter()
+                .map(|d| {
+                    let to: Vec<String> = all.iter().filter(|c| c.label.personal).flat_map(|c| c.label.lend.get(*d).cloned().unwrap_or_default()).map(|c| c.to_string()).collect();
+                    let takes: Vec<String> = all.iter().filter(|c| c.label.devices.iter().any(|x| x == d)).map(|c| c.id.to_string()).collect();
+                    json!({ "device": d, "lent_to": to, "taken_by": takes, "in_use_by": cpt::device::holder(&state, d) })
+                })
+                .collect();
+            print_json("cpt.device-status/1", &json!({ "personal": personal, "focus": cpt::intake::focus(&state, &root, cpt::clock::now_unix()), "sources": sources, "lent": lent, "devices": devices() }));
+        }
+        ["doctor", which @ ..] => {
+            // Each device once, into a private temporary place removed at once: whether the
+            // system lets cpt use it (macOS gives the wallpaper alone when it does not).
+            // The speaker, the microphone and the camera only when named.
+            people_only("cpt device doctor", env_session)?;
+            let which: Vec<&str> = if which.is_empty() { vec!["screen", "window"] } else { which.to_vec() };
+            let mut out = Vec::new();
+            for d in which {
+                let r = match d {
+                    "speaker" => {
+                        let dir = cpt::platform::fresh_private_dir("cpt-speak").map_err(|e| e.to_string())?;
+                        let f = dir.join("t.txt");
+                        std::fs::write(&f, "cpt").map_err(|e| e.to_string())?;
+                        let r = seams.here("speaker").and_then(|b| b.plan(&cpt::seam::Req::Speak { file: &f }, &f)).and_then(|a| {
+                            let mut c = std::process::Command::new(&a[0]);
+                            c.args(&a[1..]);
+                            cpt::runtime::output_within(c, std::time::Duration::from_secs(30))
+                        });
+                        let _ = std::fs::remove_dir_all(&dir);
+                        r.and_then(|o| if o.status.success() { Ok(json!({ "device": d, "ok": true })) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()) })
+                    }
+                    _ if DEVICES.contains(&d) => cpt::intake::capture_here(d, None, 1)
+                        .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) })),
+                    _ => return Err(format!("devices: {}, speaker", DEVICES.join(", "))),
+                };
+                let grant = seams.here(d).ok().and_then(|b| b.grant);
+                out.push(r.map(|mut v| {
+                    v["backend"] = json!(seams.here(d).ok().map(|b| b.id));
+                    v
+                }).unwrap_or_else(|e| json!({ "device": d, "ok": false, "error": e, "a_person_grants": grant })));
+            }
+            print_json("cpt.device-doctor/1", &json!({ "devices": out, "note": "on macOS a capture without permission can show only the desktop or be silent: open one to see" }));
+        }
+        ["capture", source, dir @ ..] if dir.len() <= 1 => {
+            let root = root_of(dir.first().copied(), cwd)?;
+            // The screen and a window may be a rule's; a microphone or a camera hears and sees
+            // other people too, so only the person starts them.
+            let personal = cpt::intake::compartments(&root)?.into_iter().find(|c| c.label.intake.contains_key(*source));
+            let device = personal.as_ref().and_then(|c| c.label.intake.get(*source)).and_then(|s| s.device.clone());
+            if !person(env_session) && device.as_deref().is_some_and(|d| d == "microphone" || d == "camera") {
+                return Err("cpt device capture of a microphone or a camera is for a person at a terminal".into());
+            }
+            let cid = personal.map(|c| c.id.to_string()).unwrap_or_default();
+            let src = format!("{cid}/{source}");
+            let a = cpt::autonomy::Ask { decision: "capture", compartment: &cid, source: Some(&src), subject: &src, what: "capture", ..Default::default() };
+            person_or_rule("cpt device capture", &a, env_session, &root, None)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let Some(_lock) = cpt::intake::lock(&state)? else {
+                return Err("a cpt intake poll is running: try again when it ends".into());
+            };
+            let ctx = cpt::intake::Ctx { root: &root, state: &state, now: cpt::clock::now_unix(), force: true };
+            let o = cpt::intake::capture_now(&ctx, source, &cpt::intake::SignIns)?;
+            let ok = o.ok;
+            print_json("cpt.device-capture/1", &json!(o));
+            if !ok {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        _ => return Err(usage_of(&["device"])),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt intake`: what comes into the compartments from outside (see `cpt::intake`).
+pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt intake writes compartments' inbox/ folders, which sessions do not: run it outside cpt run".into());
+    }
+    let usage = || usage_of(&[["intake"].as_slice(), rest].concat());
+    if let ["dispatch", args @ ..] = rest {
+        return dispatch_cmd(args, env_session, cwd);
+    }
+    if let ["triage", args @ ..] = rest {
+        let root = root_of(None, cwd)?;
+        let state = state_dir().ok_or("HOME is not set")?;
+        match args {
+            ["done", item] => print_json("cpt.intake-triage/1", &cpt::triage::done(&state, item, &caller(), cpt::clock::now_unix())?),
+            _ => {
+                let (mut f, mut only) = (cpt::triage::Filter::Mine, None);
+                let mut i = 0;
+                while i < args.len() {
+                    match args[i] {
+                        "--compartment" => {
+                            only = Some(cpt::CompartmentId::new(args.get(i + 1).ok_or_else(usage)?)?);
+                            i += 1;
+                        }
+                        "list" => {}
+                        w => f = cpt::triage::Filter::parse(w)?,
+                    }
+                    i += 1;
+                }
+                print_json("cpt.intake-triage/1", &json!(cpt::triage::list(&root, &state, only.as_ref(), f)?));
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Options anywhere; at most one folder.
+    let (mut words, mut dir, mut compartment, mut now_flag, mut tick, mut every) = (Vec::new(), None, None, false, None, None);
+    let mut no_run = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match (rest[i], rest.get(i + 1)) {
+            ("--compartment", Some(v)) => (compartment, i) = (Some(cpt::CompartmentId::new(v)?), i + 1),
+            ("--tick", Some(v)) => (tick, i) = (Some(cpt::intake::duration(v)?), i + 1),
+            ("--every", Some(v)) => (every, i) = (Some(cpt::intake::duration(v)?), i + 1),
+            ("--now", _) => now_flag = true,
+            ("--no-run", _) => no_run = true,
+            (w, _) if w.starts_with("--") => return Err(usage()),
+            (w, _) if ["status", "poll", "watch", "schedule", "show", "install", "remove"].contains(&w) && dir.is_none() => words.push(w),
+            (w, _) if dir.is_none() => dir = Some(w),
+            _ => return Err(usage()),
+        }
+        i += 1;
+    }
+    let root = root_of(dir, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let now = cpt::clock::now_unix();
+    // A poll, then the works that wait for their agents (recipes with run), unless --no-run.
+    type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>);
+    let poll_once = |force: bool| -> Result<Round, String> {
+        let out = {
+            let Some(_lock) = cpt::intake::lock(&state)? else {
+                return Err("another cpt intake poll is running (a watcher or a schedule): try again when it ends".into());
+            };
+            let ctx = cpt::intake::Ctx { root: &root, state: &state, now: cpt::clock::now_unix(), force };
+            cpt::intake::poll(&ctx, compartment.as_ref(), &cpt::intake::SignIns)?
+        };
+        // The poll's lock is let go first: agents take long, and the next poll (or a
+        // capture) need not wait for them. Handoffs have their own lock per compartment.
+        // The classifiers first: what they send on opens works that are handed on next.
+        let classified = if no_run {
+            Vec::new()
+        } else {
+            match cpt::classify::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix()) {
+                Ok(c) => c,
+                Err(e) => vec![cpt::classify::Classified { compartment: String::new(), source: String::new(), id: String::new(), outcome: "error", to: None, run: None, error: Some(e) }],
+            }
+        };
+        let ran = if no_run {
+            Vec::new()
+        } else {
+            match cpt::handoff::run(&root, &state, compartment.as_ref(), cpt::handoff::Pick::Due(3), &ask_agent(), &caller()) {
+                Ok(r) => r,
+                // What the poll did stands; the handoff's failure is one more outcome.
+                Err(e) => vec![cpt::handoff::Ran::failed(e)],
+            }
+        };
+        Ok((out, classified, ran))
+    };
+    let autonomy_round = |no_run: bool| -> serde_json::Value {
+        if no_run {
+            return serde_json::Value::Null;
+        }
+        autonomy_tick(&root).unwrap_or_else(|e| json!({ "error": e }))
+    };
+    match words.as_slice() {
+        ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
+        ["poll"] => {
+            let (out, classified, ran) = poll_once(now_flag)?;
+            let failed = out.iter().filter(|o| !o.ok).count() + ran.iter().filter(|r| r.outcome == "error").count();
+            print_json("cpt.intake-poll/1", &json!({ "sources": out, "classified": classified, "handed": ran, "autonomy": autonomy_round(no_run) }));
+            if failed > 0 {
+                eprintln!("cpt: {failed} source(s) or handoff(s) failed: cpt intake status and cpt work stats show why");
+                return Ok(ExitCode::from(1));
+            }
+        }
+        ["watch"] => {
+            let tick = tick.unwrap_or_else(|| cpt::intake::tick(&root)).max(10);
+            eprintln!("cpt: watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display());
+            loop {
+                let line = match poll_once(false) {
+                    Ok((out, classified, ran)) => {
+                        for c in &classified {
+                            eprintln!("cpt: {}/{} item {}: {}{}", c.compartment, c.source, c.id, c.outcome, c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default());
+                        }
+                        for r in &ran {
+                            eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
+                        }
+                        for o in out.iter().filter(|o| o.landed > 0 || o.error.is_some()) {
+                            eprintln!(
+                                "cpt: {}/{}: {} landed, works {}{}",
+                                o.compartment,
+                                o.source,
+                                o.landed,
+                                if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
+                                o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                            );
+                        }
+                        json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "autonomy": autonomy_round(no_run) })
+                    }
+                    Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
+                };
+                println!("{line}");
+                std::thread::sleep(std::time::Duration::from_secs(tick as u64));
+            }
+        }
+        ["schedule", action @ ..] => {
+            let action = match action {
+                [] | ["show"] => "show",
+                ["install"] => "install",
+                ["remove"] => "remove",
+                _ => return Err(usage()),
+            };
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
+            let program = std::env::current_exe().map_err(|e| e.to_string())?;
+            let key = format!("intake-{}", &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8]);
+            let args = vec!["intake".to_owned(), "poll".to_owned(), root.to_string_lossy().into_owned()];
+            // The scheduler starts it with almost nothing: PATH (to find codex and claude)
+            // and where cpt keeps its state, config and secrets.
+            let env: Vec<(String, String)> = ["PATH", "CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
+                .iter()
+                .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+                .chain(std::iter::once(("CPT_STATE_DIR".to_owned(), state.to_string_lossy().into_owned())))
+                .fold(Vec::new(), |mut acc, (k, v)| {
+                    if !acc.iter().any(|(a, _): &(String, String)| a == &k) {
+                        acc.push((k, v));
+                    }
+                    acc
+                });
+            let log = state.join("intake").join("poll.log");
+            let every = every.unwrap_or_else(|| cpt::intake::tick(&root)) as u64;
+            #[cfg(unix)]
+            let uid = {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&home).map(|m| m.uid()).unwrap_or(0)
+            };
+            #[cfg(not(unix))]
+            let uid = 0;
+            let job = cpt::platform::Job { key: &key, program: &program, args: &args, env: &env, every, log: &log, workdir: &root };
+            let sched = cpt::platform::schedule(cpt::platform::Os::host(), &job, &home, uid, &state.join("intake"))?;
+            let installed = sched.files.iter().all(|(p, _)| p.exists());
+            let run_all = |cmds: &[Vec<String>], must: bool| -> Result<(), String> {
+                for argv in cmds {
+                    let o = std::process::Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
+                    if must && !o.status.success() {
+                        return Err(format!("{} failed: {}", argv.join(" "), String::from_utf8_lossy(&o.stderr).trim()));
+                    }
+                }
+                Ok(())
+            };
+            match action {
+                "show" => {
+                    let files: Vec<_> = sched.files.iter().map(|(p, t)| json!({ "path": p, "text": t })).collect();
+                    print_json("cpt.intake-schedule/1", &json!({ "name": sched.name, "every_seconds": every, "installed": installed,
+                        "files": files, "install": sched.install, "remove": sched.remove, "after_remove": sched.after_remove }));
+                }
+                "install" => {
+                    let a = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: "install", ..Default::default() };
+                    person_or_rule("cpt intake schedule install", &a, env_session, &root, None)?;
+                    // The log names compartments and works: the person's to read only.
+                    let logs = log.parent().expect("has a folder");
+                    for d in [state.as_path(), logs] {
+                        cpt::platform::create_private_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+                        }
+                    }
+                    if !log.exists() {
+                        let mut o = std::fs::OpenOptions::new();
+                        o.create(true).append(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            o.mode(0o600);
+                        }
+                        o.open(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+                    }
+                    // Installing again replaces the one there is.
+                    if installed {
+                        let _ = run_all(&sched.remove, false);
+                    }
+                    for (p, t) in &sched.files {
+                        if let Some(d) = p.parent() {
+                            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                        }
+                        std::fs::write(p, t).map_err(|e| format!("{}: {e}", p.display()))?;
+                    }
+                    run_all(&sched.install, true)?;
+                    audit::append(&root, &json!({ "tool": "cpt intake", "access": "intake", "event": "schedule", "action": "install",
+                        "name": sched.name, "every_seconds": every, "by": caller() }))?;
+                    eprintln!("cpt: {} runs cpt intake poll every {every}s; its output goes to {}", sched.name, log.display());
+                }
+                _ => {
+                    let a = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: "remove", ..Default::default() };
+                    person_or_rule("cpt intake schedule remove", &a, env_session, &root, None)?;
+                    if !installed {
+                        return Err(format!("{} is not installed", sched.name));
+                    }
+                    run_all(&sched.remove, false)?;
+                    for (p, _) in &sched.files {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    run_all(&sched.after_remove, false)?;
+                    audit::append(&root, &json!({ "tool": "cpt intake", "access": "intake", "event": "schedule", "action": "remove",
+                        "name": sched.name, "by": caller() }))?;
+                    eprintln!("cpt: removed {}", sched.name);
+                }
+            }
+        }
+        _ => return Err(usage()),
+    }
+    Ok(ExitCode::SUCCESS)
+}

@@ -1,0 +1,487 @@
+//! `cpt work`: works, their runs, reviews and releases.
+
+use crate::*;
+
+pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::work::{self, Criterion};
+    match rest {
+        [] => return Err(usage_of(&["work"])),
+        ["run", args @ ..] => return work_run(args, cwd, env_session),
+        ["list", args @ ..] if env_session.is_none() && !under_a_session() => return work_list(args, cwd),
+        ["stats", args @ ..] => {
+            let (mut compartment, mut dir) = (None, None);
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                match (*a, it.clone().next()) {
+                    ("--compartment", Some(v)) => {
+                        compartment = Some(cpt::CompartmentId::new(v)?);
+                        it.next();
+                    }
+                    (w, _) if !w.starts_with("--") && dir.is_none() => dir = Some(w),
+                    _ => return Err(usage_of(&["work", "stats"])),
+                }
+            }
+            if env_session.is_some() {
+                return Err("cpt work stats reads every compartment's works: run it outside cpt run".into());
+            }
+            let root = root_of(dir, cwd)?;
+            print_json("cpt.work-stats/1", &json!(cpt::handoff::stats(&root, compartment.as_ref())?));
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    let session = hook::session_for(env_session, cwd)?;
+    let p = work::place(session.as_ref(), cwd)?;
+    let run = std::env::var("CPT_RUN").ok();
+    let by = work::actor(person(env_session), run.as_deref());
+    let note_of = |args: &[&str]| match args {
+        ["--note", n] => Ok(n.to_string()),
+        [] => Ok(String::new()),
+        _ => Err("expected --note <text>".to_owned()),
+    };
+    match rest {
+        ["open", args @ ..] => {
+            let (mut goal, mut c, mut source_ref, mut source_hash) = (None, Vec::new(), None, None);
+            let mut receipt = false;
+            let mut decisions: Vec<String> = Vec::new();
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                let mut val = || it.next().map(|v| v.to_string()).ok_or(format!("{a} needs a value"));
+                match *a {
+                    "--json" => receipt = true,
+                    "--goal" => goal = Some(val()?),
+                    "--artifact" => c.push(Criterion::Artifact(PathBuf::from(val()?))),
+                    "--check" => c.push(Criterion::Check(val()?)),
+                    "--ask" => c.push(Criterion::Ask(val()?)),
+                    "--ref" => source_ref = Some(val()?),
+                    "--source-sha256" => source_hash = Some(val()?),
+                    "--decision" => decisions.push(val()?),
+                    other => return Err(format!("unexpected argument {other:?}")),
+                }
+            }
+            let goal = goal.ok_or("--goal is required")?;
+            for d in &decisions {
+                if let Err(why) = cpt::ledger::stands(&p.root, &p.compartment, d)? {
+                    return Err(format!("{d} does not stand ({why})"));
+                }
+            }
+            let id = match (source_ref, source_hash) {
+                (None, None) => work::open(&p, &goal, c, &by)?,
+                (Some(reference), Some(sha256)) if env_session.is_none() && !under_a_session() => {
+                    work::open_referenced(&p, &goal, c, &by, work::SourceReference { reference, sha256 })?
+                }
+                _ => return Err("referenced Work requires --ref and --source-sha256 from an operator process".into()),
+            };
+            if !decisions.is_empty() {
+                work::basis(&p, &id, &decisions, &by)?;
+            }
+            if receipt {
+                let w = work::show(&p, &id)?;
+                print_json("cpt.work-open/1", &json!({
+                    "work": id, "compartment": p.compartment, "managed_root": p.root,
+                    "opened_sha256": w.opened_sha256, "source": w.source,
+                }));
+            } else {
+                println!("{id}");
+            }
+        }
+        ["basis", id, decisions @ ..] if !decisions.is_empty() => {
+            let d: Vec<String> = decisions.iter().map(|x| x.to_string()).collect();
+            work::basis(&p, id, &d, &by)?;
+            print_json(
+                "cpt.work/1",
+                &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
+            );
+        }
+        ["list"] => {
+            let items: Vec<serde_json::Value> = work::load(&p.root, &p.compartment)?
+                .values()
+                .map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal }))
+                .collect();
+            print_json("cpt.work-list/1", &json!(items));
+        }
+        ["show", id] => print_json(
+            "cpt.work/1",
+            &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
+        ),
+        ["scope"] => {
+            operator_program("cpt work scope", env_session)?;
+            print_json(
+                "cpt.work-scope/1",
+                &json!({ "compartment": p.compartment, "managed_root": p.root }),
+            );
+        }
+        ["inventory"] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt work inventory is for an operator process".into());
+            }
+            let items: Vec<_> = work::load(&p.root, &p.compartment)?.into_values().map(|w| json!({
+                "work": w.id, "status": w.status, "revision": w.reworks, "opened_sha256": w.opened_sha256,
+            })).collect();
+            print_json("cpt.work-inventory/1", &json!({
+                "compartment": p.compartment, "managed_root": p.root, "items": items,
+            }));
+        }
+        ["accepted-artifacts", specs @ ..] => {
+            if env_session.is_some() || under_a_session() || specs.is_empty() || specs.len() > 128 {
+                return Err("cpt work accepted-artifacts requires 1–128 Work:criterion references from an operator process".into());
+            }
+            let mut items = Vec::with_capacity(specs.len());
+            for spec in specs {
+                let (id, criterion) = spec.split_once(':').ok_or("expected Work:criterion")?;
+                let criterion = criterion.parse::<usize>().map_err(|_| "criterion must be an artifact index")?;
+                let artifact = work::accepted_artifact_proof(&p, id, criterion).ok();
+                items.push(json!({"work": id, "criterion": criterion, "artifact": artifact}));
+            }
+            print_json("cpt.accepted-artifacts/1", &json!({"compartment": p.compartment, "items": items}));
+        }
+        ["fingerprint", id] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt work fingerprint is for an operator process".into());
+            }
+            let w = work::show(&p, id)?;
+            let hashes = w.criteria.iter().enumerate().filter_map(|(n, c)| match c {
+                Criterion::Artifact(path) => Some((n, work::fingerprint_artifact(path).ok().map(|(hash, _)| hash))),
+                _ => None,
+            }).collect::<std::collections::BTreeMap<_, _>>();
+            print_json("cpt.work-fingerprint/1", &json!({
+                "work": w.id, "revision": w.reworks, "hashes": hashes,
+            }));
+        }
+        ["evidence", id, n, args @ ..] => {
+            let n: usize = n.parse().map_err(|_| "criterion must be a number")?;
+            print_json("cpt.work/1", &serde_json::to_value(work::evidence(&p, id, n, &note_of(args)?, &by)?).map_err(|e| e.to_string())?);
+        }
+        ["deliver", id, "--json"] => {
+            work::deliver(&p, id, "", &by)?;
+            print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
+        }
+        ["deliver", id, args @ ..] => {
+            work::deliver(&p, id, &note_of(args)?, &by)?;
+            println!("{id} delivered");
+        }
+        ["review", id] => return review(&p, id, env_session),
+        ["review", id, flags @ ..] => return review_given(&p, id, flags, env_session),
+        ["retract", id, "--reason", reason @ ..] if !reason.is_empty() => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt work retract is the operator's, outside cpt run".into());
+            }
+            let moved = work::retract(&p, id, &reason.join(" "), &caller())?;
+            print_json("cpt.work-retract/1", &json!({ "work": id, "moved": moved, "status": "delivered" }));
+        }
+        _ => return Err(usage_of(&["work", rest.first().copied().unwrap_or("")])),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt work list` outside sessions: the works of every compartment (or one), with where
+/// each stands: what waits for the person, for an agent, or for nobody.
+pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, String> {
+    let (mut compartment, mut status, mut dir) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
+        match *a {
+            "--compartment" => compartment = Some(cpt::CompartmentId::new(val()?)?),
+            "--status" => status = Some(val()?),
+            w if !w.starts_with("--") && dir.is_none() => dir = Some(w),
+            _ => return Err(usage_of(&["work", "list"])),
+        }
+    }
+    const STANDS: [&str; 6] = ["open", "due", "stuck", "delivered", "accepted", "rejected"];
+    if let Some(s) = status.filter(|s| !STANDS.contains(s)) {
+        return Err(format!("--status is one of {}; not {s:?}", STANDS.join(", ")));
+    }
+    let root = root_of(dir, cwd)?;
+    if compartment.is_none() && dir.is_none() {
+        compartment = locate(cwd, cwd).ok().and_then(|r| r.location.compartment().cloned());
+    }
+    let mut items = Vec::new();
+    for (c, _) in cpt::run::compartments(&root)? {
+        if compartment.as_ref().is_some_and(|o| o != &c) {
+            continue;
+        }
+        for w in cpt::work::load(&root, &c)?.values() {
+            let st = format!("{:?}", w.status).to_lowercase();
+            let rounds = w.from.as_ref().map(|f| f.rounds);
+            // Open, handed, not due: it waits for a person (cpt work run <id>, or close it).
+            let stands = match st.as_str() {
+                "open" if w.due => "due",
+                "open" if w.handoffs > 0 => "stuck",
+                s => s,
+            };
+            if status.is_some_and(|s| s != stands && !(s == "open" && st == "open")) {
+                continue;
+            }
+            items.push(json!({
+                "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": st, "stands": stands, "goal": w.goal,
+                "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": rounds,
+                "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
+                "next": match stands {
+                    "delivered" => format!("cpt work review {} (in {c}'s folder)", w.id),
+                    "due" => format!("cpt work run --compartment {c} {}", w.id),
+                    "stuck" => format!("cpt work show {}: then cpt work run --compartment {c} {} (--role to change who)", w.id, w.id),
+                    _ => String::new(),
+                },
+            }));
+        }
+    }
+    print_json("cpt.work-list/2", &json!(items));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt work run`: hand works to their agents.
+pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt work run starts agents; a session (CPT_SESSION is set) does not start others".into());
+    }
+    let (mut compartment, mut role, mut limit, mut ids) = (None, None, 3usize, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
+        match *a {
+            "--compartment" => compartment = Some(cpt::CompartmentId::new(val()?)?),
+            "--role" => role = Some(val()?),
+            "--limit" => limit = val()?.parse().map_err(|_| "--limit is a number")?,
+            w if w.starts_with("--") => return Err(usage_of(&["work", "run"])),
+            id => ids.push(id.to_owned()),
+        }
+    }
+    let root = root_of(None, cwd)?;
+    if compartment.is_none() {
+        if let Ok(r) = locate(cwd, cwd) {
+            compartment = r.location.compartment().cloned();
+        }
+    }
+    if !ids.is_empty() && compartment.is_none() {
+        return Err("name the works' compartment: --compartment <c>, or run it in its folder".into());
+    }
+    if role.is_some() && ids.is_empty() {
+        return Err("--role is for the works named".into());
+    }
+    let state = state_dir().ok_or("HOME is not set")?;
+    let pick = if ids.is_empty() { cpt::handoff::Pick::Due(limit) } else { cpt::handoff::Pick::These(&ids, role) };
+    let ran = cpt::handoff::run(&root, &state, compartment.as_ref(), pick, &ask_agent(), &caller())?;
+    let failed = ran.iter().filter(|r| r.outcome != "delivered").count();
+    print_json("cpt.work-run/1", &json!(ran));
+    Ok(if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+/// The person's review given whole (from the person's console): the questions' answers
+/// and the verdict, without running the agent's checks.
+pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::work::{self, Criterion, Status, Verdict};
+    people_only("cpt work review", env_session)?;
+    let by = work::actor(true, None);
+    let (mut verdict, mut note, mut answers) = (None, String::new(), Vec::new());
+    let mut it = flags.iter();
+    while let Some(f) = it.next() {
+        let v = it.next().ok_or(format!("{f} needs a value"))?;
+        match *f {
+            "--verdict" => verdict = Some(*v),
+            "--note" => note = (*v).to_owned(),
+            "--answer" => {
+                let (i, a) = v.split_once('=').ok_or("--answer <i>=yes|no")?;
+                let i: usize = i.parse().map_err(|_| "--answer <i>=yes|no: i is the question's number")?;
+                answers.push((i, a == "yes"));
+            }
+            _ => return Err(usage_of(&["work", "review"])),
+        }
+    }
+    let v = match verdict {
+        Some("accept") => Verdict::Accept,
+        Some("rework") => Verdict::Rework,
+        Some("reject") => Verdict::Reject,
+        _ => return Err("--verdict accept, rework or reject".into()),
+    };
+    let w = work::show(p, id)?;
+    if w.status != Status::Delivered {
+        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status));
+    }
+    for (i, yes) in answers {
+        match w.criteria.get(i) {
+            Some(Criterion::Ask(_)) => work::check_result(p, id, i, yes, &format!("answer: {}", if yes { "y" } else { "n" }), &by)?,
+            _ => return Err(format!("--answer {i}: criterion {i} is not a question")),
+        }
+    }
+    let out = work::verdict(p, id, v, &note, &by)?;
+    let what = match v {
+        Verdict::Accept => "accept",
+        Verdict::Rework => "rework",
+        Verdict::Reject => "reject",
+    };
+    if let Some(state) = state_dir() {
+        cpt::autonomy::person_decided(&state, &["accept", "rework"], &format!("{}:{id}", p.compartment), what, &by)?;
+    }
+    print_json("cpt.work-review/1", &json!({ "work": id, "verdict": what, "accepted_into": out }));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The person's review: artifacts and their origin, checks run after confirmation,
+/// questions answered, then the verdict.
+pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) -> Result<ExitCode, String> {
+    use cpt::work::{self, Criterion, Status, Verdict};
+    if !person(env_session) {
+        return Err("cpt work review is for a person at a terminal, outside cpt run".into());
+    }
+    let by = work::actor(true, None);
+    let w = work::show(p, id)?;
+    if w.status != Status::Delivered {
+        return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status));
+    }
+    eprintln!("{id} ({}) opened by {}\ngoal: {}", w.compartment, w.opened_by, w.goal);
+    if let Some(f) = &w.from {
+        let left = f.rounds.saturating_sub(w.handoffs);
+        eprintln!(
+            "recipe {}: round {} of {}{}",
+            f.recipe,
+            w.handoffs,
+            f.rounds,
+            if left == 0 { " — no round is left: rework will not hand it on again (cpt work run --role, or a person does it)" } else { "" }
+        );
+    }
+    if let Some(r) = &w.rework_note {
+        eprintln!("sent back last time: {r}");
+    }
+    if let Some(plan) = &w.plan {
+        let steps: Vec<String> = plan["steps"].as_array().map(|a| a.iter().map(|s| format!("{} ({})", s["id"].as_str().unwrap_or("?"), s["role"].as_str().unwrap_or("?"))).collect()).unwrap_or_default();
+        eprintln!("planned by {}: {}", plan["role"].as_str().unwrap_or("?"), steps.join(" → "));
+        for s in &w.steps {
+            let what = match s["event"].as_str() {
+                Some("step") => format!("step {} by {}: {}{}", s["step"].as_str().unwrap_or("?"), s["role"].as_str().unwrap_or("?"), s["outcome"].as_str().unwrap_or("?"),
+                    if s["mode"] == "direct" { " (directed)" } else { "" }),
+                Some("direct") => "the plan failed: the orchestrator directed the team".to_owned(),
+                _ => format!("planned again{}", s["error"].as_str().map(|e| format!(" (refused: {e})")).unwrap_or_default()),
+            };
+            eprintln!("  {what}");
+        }
+    }
+    for n in &w.notes {
+        eprintln!("  note: {n}");
+    }
+    if let Some(a) = &w.advice {
+        let state = state_dir().ok_or("HOME is not set")?;
+        eprintln!("advice of the reviewer (role {}): {}", a["role"].as_str().unwrap_or("?"), a["verdict"].as_str().unwrap_or("no verdict"));
+        match cpt::work::advice_text(&state, &p.compartment, a) {
+            Ok(t) => {
+                for l in t.lines().take(40) {
+                    eprintln!("  | {l}");
+                }
+            }
+            Err(e) => eprintln!("  ({e})"),
+        }
+    }
+    for (i, c) in w.criteria.iter().enumerate() {
+        match c {
+            Criterion::Artifact(path) => {
+                let tags = cpt::origin::of_path(&p.root, path)?;
+                eprintln!("[{i}] artifact {}", path.display());
+                for t in &tags {
+                    eprintln!("      contains information from '{}' (agreement '{}')", t.owner, t.agreement);
+                }
+            }
+            Criterion::Check(cmd) => {
+                eprintln!("[{i}] check: {cmd}");
+                let boxed = check_command(&p.root, &p.dir, cmd);
+                if let Err(why) = &boxed {
+                    eprintln!("      (the agent wrote this command; no box here ({why}), so it runs with your rights)");
+                }
+                if ask("      run it in the compartment folder? [y/N] ")? == "y" {
+                    let o = match boxed {
+                        Ok(prepared) => {
+                            if !prepared.hosts.is_empty() {
+                                eprintln!("      (network: only {}, through the compartment's egress proxy, recorded)", prepared.hosts.join(", "));
+                            }
+                            prepared.output()
+                        }
+                        Err(_) => cpt::platform::shell(cmd).current_dir(&p.dir).output().map_err(|e| e.to_string()),
+                    }?;
+                    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                    eprintln!("{}      -> {}", text, if o.status.success() { "passed" } else { "failed" });
+                    work::check_result(p, id, i, o.status.success(), &text, &by)?;
+                }
+            }
+            Criterion::Ask(q) => {
+                eprintln!("[{i}] question: {q}");
+                let a = ask("      satisfied? [y/N] ")?;
+                work::check_result(p, id, i, a == "y", &format!("answer: {a}"), &by)?;
+            }
+        }
+    }
+    for g in work::artifact_gaps(&work::show(p, id)?) {
+        eprintln!("  gap: {g}");
+    }
+    let v = match ask("verdict [accept/rework/reject]: ")?.as_str() {
+        "accept" => Verdict::Accept,
+        "rework" => Verdict::Rework,
+        "reject" => Verdict::Reject,
+        _ => {
+            eprintln!("cpt: no verdict recorded");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let note = ask("note: ")?;
+    let out = work::verdict(p, id, v, &note, &by)?;
+    // What a rule in the shadow would have decided is now agreed with, or not.
+    if let Some(state) = state_dir() {
+        let what = match v {
+            Verdict::Accept => "accept",
+            Verdict::Rework => "rework",
+            Verdict::Reject => "reject",
+        };
+        cpt::autonomy::person_decided(&state, &["accept", "rework"], &format!("{}:{id}", p.compartment), what, &by)?;
+    }
+    println!("{id}: {v:?}");
+    for o in out {
+        println!("  accepted into {}", o.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt release`: for a person at a terminal, never for an agent.
+pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    use std::io::IsTerminal;
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt release is for a person at a terminal, outside cpt run (CPT_SESSION is set, or an agent session started this)".into());
+    }
+    let r = locate(Path::new(file), cwd)?;
+    let Location::Compartment { label, root, .. } = &r.location else {
+        return Err(format!("{} is not in a compartment", r.path.display()));
+    };
+    let tags = cpt::origin::of_path(root, &r.path)?;
+    if tags.is_empty() {
+        return Err(format!("{} carries no tag; nothing to release", r.path.display()));
+    }
+    // Not at a terminal: the person's console (as asked there), or a rule of the person's
+    // policy, after its keys read the file.
+    if !std::io::stdin().is_terminal() {
+        let owners: Vec<String> = tags.iter().map(|t| t.owner.to_string()).collect();
+        let subject = r.path.display().to_string();
+        let a = cpt::autonomy::Ask { decision: "release", compartment: label.compartment.as_str(), subject: &subject, what: "release", owners: owners.clone(), ..Default::default() };
+        let task = key_task(&r.path, &format!("its tags are cleared: it is said to hold no information from {}", owners.join(", ")));
+        let (by, _) = person_or_rule("cpt release", &a, env_session, root, Some((&label.compartment, task)))?;
+        let released = cpt::origin::release(root, &r.path, &label.compartment, &by, reason)?;
+        print_json("cpt.release/1", &json!({ "released": released, "path": r.path, "reviewer": by, "reason": reason }));
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("{} ({}) is tagged as holding:", r.path.display(), label.compartment);
+    for s in &tags {
+        eprintln!("  - information from '{}' under agreement '{}'", s.owner, s.agreement);
+    }
+    eprintln!("Release it only if you have read it and none of that is in it.");
+    eprintln!("Any later change to the file brings the tags back.");
+    eprint!("Type 'release' to confirm: ");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+    if answer.trim() != "release" {
+        eprintln!("cpt: not released");
+        return Ok(ExitCode::from(1));
+    }
+    let reviewer = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+    if let Some(state) = state_dir() {
+        cpt::autonomy::person_decided(&state, &["release"], &r.path.display().to_string(), "release", &reviewer)?;
+    }
+    let released = cpt::origin::release(root, &r.path, &label.compartment, &reviewer, reason)?;
+    print_json("cpt.release/1", &json!({ "released": released, "path": r.path, "reviewer": reviewer, "reason": reason }));
+    Ok(ExitCode::SUCCESS)
+}

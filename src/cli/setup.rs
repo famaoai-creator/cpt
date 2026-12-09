@@ -1,0 +1,453 @@
+//! `cpt ext`, `cpt engines`, `cpt connections`, `cpt llms`, `cpt label`, `cpt console`, `cpt cost` and `cpt close`: what the operator sets up and looks at.
+
+use crate::*;
+
+/// `cpt ext ...`.
+pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["ext", "generation", rest @ ..] => {
+            operator_program("cpt ext generation", env_session.as_deref())?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let result = match rest {
+                ["list"] => {
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    let items: Vec<_> = cpt::generation_registry::load(&config)?.into_iter().map(|entry| {
+                        let mut value = entry.describe();
+                        let relative = format!("{}/{}.json", cpt::generation_registry::DIR, entry.engine.name);
+                        let digest = value["sha256"].as_str().unwrap_or_default();
+                        value["accepted"] = json!(cpt::ext::require_accepted_file(&state, &relative, digest).is_ok());
+                        value
+                    }).collect();
+                    json!({"items":items})
+                }
+                ["check", path] => cpt::generation_registry::check(&config, Path::new(path))?,
+                ["register", path, expected] => {
+                    people_only("cpt ext generation register", env_session.as_deref())?;
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    cpt::generation_registry::register(find_root(&cwd).as_deref(), &config, &state, Path::new(path), expected)?
+                }
+                _ => return Err("usage: cpt ext generation list | check <manifest.json> | register <manifest.json> <sha256>".into()),
+            };
+            print_json("cpt.generation-registry/1", &result);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["ext", rest @ ..] => {
+            let config = config_dir().ok_or("HOME is not set")?;
+            match rest {
+                ["points"] => print_json("cpt.ext-points/1", &json!({
+                    "rule": "an extension may narrow, observe, carry, compute or translate; it never grants (grants are the person's files)",
+                    "points": cpt::ext::POINTS })),
+                [] | ["list"] => print_json("cpt.ext/1", &json!({ "items": cpt::ext::installed(&config)? })),
+                ["status"] => {
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    print_json("cpt.ext-status/1", &json!(cpt::ext::standing(find_root(&cwd).as_deref(), &config, &state)?));
+                }
+                ["accept"] => {
+                    people_only("cpt ext accept", env_session.as_deref())?;
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    let before = cpt::ext::accept(find_root(&cwd).as_deref(), &config, &state, &caller())?;
+                    let (wrong, unpinned) = cpt::ext::check(&config)?;
+                    print_json("cpt.ext-accept/1", &json!({ "accepted": true, "was": before, "wrong": wrong, "unpinned": unpinned }));
+                }
+                ["propose", args @ ..] => {
+                    // A grant (<config>/ext/<name>.toml) for the proposer's own compartment,
+                    // waiting in the person's queue: nothing is active until they apply it.
+                    let (mut file, mut why, mut name, mut asked) = (None, None, None, None);
+                    let mut it = args.iter();
+                    while let Some(a) = it.next() {
+                        match *a {
+                            "--why" => why = Some(*it.next().ok_or("--why needs a value")?),
+                            "--name" => name = Some(*it.next().ok_or("--name needs a value")?),
+                            "--compartment" => asked = Some(*it.next().ok_or("--compartment needs a value")?),
+                            f if !f.starts_with("--") && file.is_none() => file = Some(f),
+                            _ => return Err(usage_of(&["ext", "propose"])),
+                        }
+                    }
+                    let file = file.ok_or_else(|| usage_of(&["ext", "propose"]))?;
+                    let root = root_of(None, &cwd)?;
+                    let in_session = env_session.as_deref().is_some_and(|s| !s.is_empty()) || under_a_session();
+                    let own = hook::session_for(env_session.as_deref(), &cwd)?;
+                    let c = match (asked.map(cpt::CompartmentId::new).transpose()?, own) {
+                        (Some(a), Some(o)) if a != o && in_session => return Err(format!("a session of {o} proposes grants for {o} only, not {a}")),
+                        (Some(a), None) if in_session => {
+                            return Err(format!("cpt ext propose: this session's compartment is not known, so it proposes no grant (not for {a}); run it in the compartment's folder"))
+                        }
+                        (Some(a), _) => a,
+                        (None, Some(o)) => o,
+                        (None, None) => return Err("cpt ext propose: name the compartment it grants for (--compartment <c>), or run it inside one".into()),
+                    };
+                    let name = match name {
+                        Some(n) => n.to_owned(),
+                        None => Path::new(file).file_stem().and_then(|s| s.to_str()).ok_or("--name <extension> is needed")?.to_owned(),
+                    };
+                    let text = cpt::defs::read_source(&root, &c, Path::new(file), &cwd)?;
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    let p = cpt::proposal::propose_ext(&root, &config, &state, &c, &name, &text, why.unwrap_or_default(), &proposer(env_session.as_deref()), cpt::clock::now_unix())?;
+                    let subject = format!("proposal:{}", p.id);
+                    let q = cpt::queue::sync(&root, &state, cpt::clock::now_unix())?.into_iter().find(|q| q.subject == subject).map(|q| q.id).unwrap_or(subject);
+                    print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
+                    eprintln!("cpt: proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then", p.id);
+                }
+                ["files"] => {
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    print_json("cpt.ext-files/1", &json!({ "config": config, "items": cpt::ext::files(&config, &state) }));
+                }
+                ["check"] => {
+                    let (wrong, unpinned) = cpt::ext::check(&config)?;
+                    let ok = wrong.is_empty();
+                    print_json("cpt.ext-check/1", &json!({ "ok": ok, "wrong": wrong, "unpinned": unpinned }));
+                    if !ok {
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+                _ => return Err(usage_of(&["ext"])),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt engines ...`.
+pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["engines", rest @ ..] => {
+            let all = cpt::perceive::engines(config_dir().as_deref())?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
+            let mut rows = Vec::new();
+            let rule = match rest.first() {
+                Some(dir) => Some(merge_traced(&[locate(Path::new(dir), &cwd)?])?),
+                None => None,
+            };
+            for e in &all {
+                let usable = match (&rule, e.exts.first()) {
+                    (Some(r), Some(x)) => Some(cpt::perceive::choose_with(std::slice::from_ref(e), e.verb, x, r, Some(&reg)).is_ok()),
+                    _ => None,
+                };
+                let pending = e.generation_registration.as_ref().and_then(|registration| {
+                    cpt::ext::require_accepted_file(
+                        &state,
+                        &format!("{}/{}.json", cpt::generation_registry::DIR, e.name),
+                        &registration.manifest_sha256,
+                    )
+                    .err()
+                });
+                let usable = if pending.is_some() {
+                    Some(false)
+                } else {
+                    usable
+                };
+                let why_not = pending.or_else(|| cpt::perceive::usable(e, Some(&reg)).err());
+                let runs = if e.builtin {
+                    "this machine"
+                } else {
+                    "a connection"
+                };
+                rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs, "exts": e.exts, "tools": e.tools,
+                                  "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
+            }
+            print_json("cpt.engines/1", &json!(rows));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt connections ...`.
+pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["connections"] | ["connections", "list"] => {
+            let config = config_dir().ok_or("HOME is not set")?;
+            let c = cpt::connect::Connections::load(&config)?;
+            let mut items = Vec::new();
+            let mut builtin: Vec<String> = cpt::connect::built_in_names().into_iter().filter(|n| *n != "cpt").map(str::to_owned).collect();
+            builtin.extend(cpt::hosted::kinds());
+            for (name, is_builtin) in builtin.into_iter().map(|n| (n, true)).chain(c.names().into_iter().map(|n| (n, false))) {
+                let Some(k) = c.kind(&name) else { continue };
+                let v = match k {
+                    cpt::connect::Kind::Llm { agent, choice, contract, .. } => json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "effort": choice.effort, "retention": contract.retention.map(|r| r.to_string()), "routing": contract.routing }),
+                    cpt::connect::Kind::Connector(_) => json!({ "kind": "connector" }),
+                    cpt::connect::Kind::Engine(_) => json!({ "kind": "engine" }),
+                    cpt::connect::Kind::Web => json!({ "kind": "web" }),
+                    cpt::connect::Kind::Hosted(k) => json!({ "kind": k }),
+                    cpt::connect::Kind::Host => json!({ "kind": "host" }),
+                };
+                let mut v = v;
+                v["name"] = json!(name);
+                v["builtin"] = json!(is_builtin);
+                items.push(v);
+            }
+            print_json("cpt.connections/1", &json!({ "file": config.join(cpt::connect::CONNECTIONS_FILE), "items": items }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["connections", "check"] => {
+            // A candidate connections.toml ({"text": ...} on stdin): whether cpt would take it.
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt connections check reads {{\"text\": ...}}: {e}"))?;
+            let r = cpt::connect::Connections::parse(v["text"].as_str().unwrap_or_default());
+            print_json("cpt.connections-check/1", &json!({ "ok": r.is_ok(), "error": r.err() }));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt llms ...`.
+pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["llms"] => {
+            let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let defined = cpt::connect::Connections::load(&config)?;
+            let found = cpt::detect::detect(&home);
+            let mut missing = String::new();
+            let rows: Vec<_> = found
+                .iter()
+                .map(|f| {
+                    let known = f.allow_name.as_deref().is_some_and(|n| defined.kind(n).is_some());
+                    if let (false, Some(c)) = (known, &f.connection) {
+                        missing.push_str(c);
+                        missing.push('\n');
+                    }
+                    json!({ "found": f, "defined_in_connections": known })
+                })
+                .collect();
+            print_json("cpt.llms/1", &json!(rows));
+            if !missing.is_empty() {
+                eprintln!("cpt: to use these, add to {} and name them in a label's allow:\n", config.join(cpt::connect::CONNECTIONS_FILE).display());
+                eprint!("{missing}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt label ...`.
+pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["label", "show"] => {
+            let root = root_of(None, &cwd)?;
+            print_json("cpt.labels/1", &json!({ "items": cpt::label::show(&root)? }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["label", "propose", id] => {
+            // A change of a label, for the person to apply with one word in the queue. A
+            // session proposes for its own compartment only.
+            let root = root_of(None, &cwd)?;
+            if let Some(own) = env_session.as_deref().filter(|s| !s.is_empty()) {
+                if own != *id {
+                    return Err(format!("a session of {own} proposes changes to {own}'s label only"));
+                }
+            }
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label propose reads {{\"text\": ..., \"why\": ...}}: {e}"))?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let p = cpt::proposal::propose_label(&root, &state, id, v["text"].as_str().ok_or("text")?, v["why"].as_str().unwrap_or_default(), &proposer(env_session.as_deref()), cpt::clock::now_unix())?;
+            cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
+            print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
+            eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["label", "set", id] => {
+            let root = root_of(None, &cwd)?;
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
+            let text = v["text"].as_str().ok_or("text")?;
+            // Narrowing a label may be a rule's; widening it is the person's alone.
+            let widens = cpt::label::narrows(&root, id, text)?;
+            let by = match widens {
+                None => {
+                    let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
+                    person_or_rule("cpt label set", &a, env_session.as_deref(), &root, None)?.0
+                }
+                Some(wider) => {
+                    people_only(&format!("cpt label set that widens the label ({wider}); an agent or a program proposes it instead with cpt label propose {id}, for the person's one-word apply in cpt queue"), env_session.as_deref())?;
+                    caller()
+                }
+            };
+            let config = config_dir().ok_or("HOME is not set")?;
+            let c = cpt::connect::Connections::load(&config)?;
+            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by)?;
+            print_json("cpt.label-set/1", &r);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt console ...`.
+pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["console", rest @ ..] => {
+            let state = state_dir().ok_or("HOME is not set")?;
+            let root = find_root(&cwd);
+            match rest {
+                ["grant", "--pid", pid, more @ ..] => {
+                    // Only a person at a terminal gives a console the right to act for them.
+                    use std::io::IsTerminal;
+                    if env_session.is_some() || under_a_session() || !std::io::stdin().is_terminal() {
+                        return Err("cpt console grant is for a person at a terminal, outside cpt run".into());
+                    }
+                    let pid: u32 = pid.parse().map_err(|_| "--pid: a process id")?;
+                    let hours = match more {
+                        [] => 12,
+                        ["--hours", h] => h.parse().map_err(|_| "--hours: a number")?,
+                        _ => return Err(usage_of(&["console"])),
+                    };
+                    let root = root.ok_or("cpt console grant runs in a managed tree")?;
+                    let by = cpt::work::actor(true, None);
+                    let (g, token) = cpt::console::grant(&root, &state, pid, hours, &by)?;
+                    print_json("cpt.console-grant/1", &json!({ "grant": g.id, "token": token, "pid": g.pid, "expires": g.expires, "root": g.root }));
+                }
+                ["revoke", id] => {
+                    // The console ends its own grant; a person may end any.
+                    let own = std::env::var(cpt::console::ENV).ok().is_some_and(|v| v.split_once('.').is_some_and(|(i, _)| i == *id));
+                    if !own {
+                        people_only("cpt console revoke", env_session.as_deref())?;
+                    }
+                    let by = if own { "console".to_owned() } else { cpt::work::actor(true, None) };
+                    let gone = cpt::console::revoke(root.as_deref(), &state, id, &by)?;
+                    print_json("cpt.console-revoke/1", &json!({ "grant": id, "revoked": gone }));
+                }
+                [] | ["list"] => {
+                    let items: Vec<serde_json::Value> = cpt::console::list(&state)
+                        .into_iter()
+                        .map(|g| json!({ "grant": g.id, "pid": g.pid, "root": g.root, "by": g.by, "created": g.created, "expires": g.expires }))
+                        .collect();
+                    print_json("cpt.console-grants/1", &json!({ "items": items, "this": by_console() }));
+                }
+                _ => return Err(usage_of(&["console"])),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt cost ...`.
+pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["cost", rest @ ..] => {
+            if env_session.is_some() {
+                return Err("cpt cost reads every compartment's record; run it outside cpt run".into());
+            }
+            let (mut since, mut until, mut by, mut dir, mut rest) = (None, None, "compartment,llm,model".to_owned(), None, rest);
+            loop {
+                match rest {
+                    ["--since", d, tail @ ..] => (since, rest) = (Some(*d), tail),
+                    ["--until", d, tail @ ..] => (until, rest) = (Some(*d), tail),
+                    ["--by", b, tail @ ..] => (by, rest) = (b.to_string(), tail),
+                    [d, tail @ ..] if dir.is_none() && !d.starts_with('-') => (dir, rest) = (Some(*d), tail),
+                    [] => break,
+                    _ => return Err("usage: cpt cost [--since <date>] [--until <date>] [--by <keys>] [<dir>]".into()),
+                }
+            }
+            for d in since.iter().chain(until.iter()) {
+                if !cpt::clock::is_date(d) {
+                    return Err(format!("'{d}' is not a date (YYYY-MM-DD)"));
+                }
+            }
+            let keys: Vec<&str> = by.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
+            if let Some(k) = keys.iter().find(|k| !["compartment", "llm", "model", "effort", "run", "day", "month"].contains(k)) {
+                return Err(format!("cannot sum by '{k}': use compartment, llm, model, effort, run, day or month"));
+            }
+            let start = dir.map_or_else(|| cwd.clone(), |d| cwd.join(d));
+            let root = cpt::find_root(&start).ok_or_else(|| not_managed(&start))?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let settled = cpt::usage::settle(&root, &config, &state, None)?;
+            let prices = cpt::prices::Prices::load(&config)?;
+            let rows = cpt::usage::report(&root, prices.as_ref(), &keys, since, until)?;
+            let today = cpt::clock::date(cpt::clock::now_unix());
+            let mut budgets = Vec::new();
+            for c in cpt::budget::load(&config)?.keys() {
+                match cpt::budget::standing(&root, &config, c, &today) {
+                    Ok(Some(s)) => budgets.push(json!(s)),
+                    Ok(None) => {}
+                    Err(e) => budgets.push(json!({ "compartment": c, "error": e })),
+                }
+            }
+            // The total of what has a price; what has none is named beside it.
+            let mut total = cpt::prices::Tokens::default();
+            let mut cost = 0.0;
+            let mut unpriced = std::collections::BTreeSet::new();
+            for r in &rows {
+                total.add(&r.tokens);
+                cost += r.cost.unwrap_or(0.0);
+                unpriced.extend(r.unpriced.iter().cloned());
+            }
+            print_json("cpt.cost/1", &json!({
+                "schema": "cpt.cost/1",
+                "budgets": budgets,
+                "rows": rows,
+                "total": { "tokens": total, "cost": if prices.is_some() { json!(cost) } else { serde_json::Value::Null },
+                           "unpriced": unpriced, "complete": prices.is_some() && unpriced.is_empty() },
+                "currency": prices.as_ref().map(|p| p.currency.clone()),
+                "prices": prices.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE)),
+                "basis": "list price of the tokens the agents recorded; not what a subscription or a contract bills",
+                "settled_now": settled.len(),
+            }));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt close ...`.
+pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+    // As `run` holds them, so the arms read as they did there.
+    #[allow(unused_variables)]
+    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
+    match a.as_slice() {
+        ["close", name, rest @ ..] => {
+            let delete_data = match rest {
+                [] => false,
+                ["--delete-data"] => true,
+                _ => return Err("usage: cpt close <compartment> [--delete-data]".into()),
+            };
+            let id = cpt::CompartmentId::new(name)?;
+            let root = root_of(None, &cwd)?;
+            let a = cpt::autonomy::Ask { decision: "close", compartment: id.as_str(), subject: id.as_str(), what: "close", delete_data, ..Default::default() };
+            let (by, rule) = person_or_rule("cpt close", &a, env_session.as_deref(), &root, None)?;
+            if !rule && ask(&format!("close '{id}'{}? type the name to confirm: ", if delete_data { " and delete its data" } else { "" }))? != id.as_str() {
+                eprintln!("cpt: not closed");
+                return Ok(ExitCode::from(1));
+            }
+            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let r = cpt::life::close(&root, &id, &state.join("agents"), &config, delete_data, &by)?;
+            print_json("cpt.close/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
+            if !r.tagged_elsewhere.is_empty() {
+                eprintln!("cpt: {} file(s) elsewhere still carry '{id}' information; delete them or keep them as your agreements allow", r.tagged_elsewhere.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&a)),
+    }
+}

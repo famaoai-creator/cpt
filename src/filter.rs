@@ -186,11 +186,13 @@ fn applying(config: &Path, c: &CompartmentId, stage: &str) -> Result<(Vec<(Strin
     let mut what = serde_json::to_string(&v.iter().map(|(id, f)| (id, &f.command, &f.sha256)).collect::<Vec<_>>()).unwrap_or_default();
     if v.iter().any(|(id, _)| id == BUILTIN) {
         what.push_str(BUILTIN_REV);
-        if let Ok(store) = crate::secrets::Store::host(config) {
-            for item in store.list(c).unwrap_or_default() {
-                if let Ok(val) = store.get(c, &item.name) {
-                    what.push_str(&audit::sha256_hex(val.as_bytes()));
-                }
+        // Read as the check reads them (each where it was stored); one not readable now
+        // counts too, so the content is checked again once it is.
+        for item in crate::secrets::Store::new(config, crate::secrets::Backend::File).list(c).unwrap_or_default() {
+            match crate::secrets::Store::new(config, item.backend).read(c, &item.name) {
+                Ok(Some(val)) => what.push_str(&audit::sha256_hex(val.as_bytes())),
+                Ok(None) => {}
+                Err(_) => what.push_str(&format!("unreadable:{}", item.name)),
             }
         }
     }
@@ -408,6 +410,7 @@ fn weigh(stage: &str, kind: &str) -> Verdict {
     match (stage, kind) {
         ("act" | "send" | "promote", "secret" | "company-secret") => Verdict::Refuse,
         ("act" | "send" | "promote", "card") => Verdict::Hold,
+        ("act" | "send" | "promote" | "fact", "secret-unchecked") => Verdict::Hold,
         ("fact", "secret" | "company-secret") => Verdict::Hold,
         _ => Verdict::Flag,
     }
@@ -435,12 +438,20 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
         found.push(("secret", "a private key block".into()));
     }
     // The compartment's own secrets, by value: they never leave through a write or a message.
+    // A secret listed but not readable now (a locked keychain, a broken file) leaves the
+    // content unchecked: held for a person, not let through (fail closed). The listing is
+    // the same file whatever the store; each secret is read where it was stored.
     if matches!(stage, "act" | "send" | "fact" | "promote") {
-        if let Ok(store) = crate::secrets::Store::host(config) {
-            for item in store.list(c).unwrap_or_default() {
-                if let Ok(v) = store.get(c, &item.name) {
-                    if v.len() >= 8 && text.contains(v.as_str()) {
-                        found.push(("company-secret", format!("the value of the compartment's secret '{}'", item.name)));
+        match crate::secrets::Store::new(config, crate::secrets::Backend::File).list(c) {
+            Err(e) => found.push(("secret-unchecked", format!("the compartment's secrets cannot be listed ({e})"))),
+            Ok(items) => {
+                for item in items {
+                    match crate::secrets::Store::new(config, item.backend).read(c, &item.name) {
+                        Ok(Some(v)) if v.len() >= 8 && text.contains(v.as_str()) => {
+                            found.push(("company-secret", format!("the value of the compartment's secret '{}'", item.name)));
+                        }
+                        Ok(_) => {}
+                        Err(e) => found.push(("secret-unchecked", format!("the compartment's secret '{}' cannot be read now ({e})", item.name))),
                     }
                 }
             }
@@ -608,6 +619,24 @@ impl Drop for Cleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_that_cannot_be_read_now_holds_what_goes_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path();
+        let c = CompartmentId::new("company-b").unwrap();
+        let store = crate::secrets::Store::new(cfg, crate::secrets::Backend::File);
+        store.set(&c, "api-key", "s3cr3t-value-123").unwrap();
+        let kinds = |stage: &str, t: &str| builtin(cfg, &c, stage, t.as_bytes()).into_iter().map(|f| (f.kind, f.verdict)).collect::<Vec<_>>();
+        assert_eq!(kinds("send", "the key is s3cr3t-value-123"), vec![("company-secret".to_owned(), Verdict::Refuse)]);
+        assert!(kinds("send", "nothing secret here").is_empty());
+        // The value cannot be read (a locked or broken store): not let through, held.
+        let values = crate::connect::secrets_dir(cfg, &c).join(".values.json");
+        std::fs::write(&values, "not json").unwrap();
+        assert_eq!(kinds("send", "the key is s3cr3t-value-123"), vec![("secret-unchecked".to_owned(), Verdict::Hold)]);
+        assert_eq!(kinds("send", "nothing secret here"), vec![("secret-unchecked".to_owned(), Verdict::Hold)]);
+        assert!(kinds("intake", "nothing secret here").is_empty(), "what comes in is not about the compartment's secrets");
+    }
 
     #[test]
     fn cpts_own_checks_weigh_by_stage() {

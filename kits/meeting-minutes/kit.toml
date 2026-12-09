@@ -1,0 +1,51 @@
+schema = "cpt.kit/2"
+name = "meeting-minutes"
+version = 1
+description = "Meeting minutes: a transcript dropped in inbox/transcripts/ opens one minutes Work; the writer drafts Markdown minutes that cite times, the checker reviews them, minutes-lint checks the minutes against the format deterministically, render-minutes turns the accepted minutes into self-contained HTML (and editions); segment-monitor warns about silent or missing segments while recording; materials-prep brings a meeting's materials in only as the compartment's source ledger says, and meeting-hint turns the glossary into the recognizer's prompt."
+# Go to common/knowledge/skills/<name>: every compartment's sessions get them.
+skills = ["skills/minutes-writer", "skills/minutes-check", "skills/materials-prep"]
+# Placed under <config>/kits/meeting-minutes/. Programs run outside sessions (the person,
+# a scheduler); they read only cpt's JSON answers and the files they are given.
+programs = ["bin/kitlib.py", "bin/render-minutes.py", "bin/segment-monitor.py", "bin/minutes-lint.py", "bin/materials-prep.py", "bin/meeting-hint.py"]
+
+# Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
+[requires]
+"cpt.minutes-format/1" = { need = "required", why = "how this compartment's minutes are written: sections, attendees, time citations, decision rules" }
+"cpt.design/1" = { need = "optional", why = "colors and fonts of the rendered HTML; without it render-minutes writes plain HTML" }
+"cpt.glossary/1" = { need = "optional", why = "spelling of people's names and terms the transcript gets wrong" }
+"cpt.edition/1" = { need = "optional", why = "internal and official editions: what each leaves out" }
+"cpt.source-ledger/1" = { need = "optional", why = "where the materials for a meeting may be taken from (materials-prep)" }
+
+[request]
+# The compartment that keeps minutes. A transcript (cpt-voice transcribe-event output, or
+# a person's text) placed in inbox/transcripts/ opens the one Work of its minutes.
+label = """
+[intake.transcripts]
+kind = "drop"
+
+# Where materials-prep puts a meeting's materials (and its record). No recipe reads it:
+# materials open no Work of their own; the minutes Work cites them.
+[intake.materials]
+kind = "drop"
+
+[recipe.minutes]
+on = ["transcripts"]
+goal = "Read the meeting transcript {path} and write this meeting's minutes by the compartment's cpt.minutes-format definition (and cpt.glossary if any). Cite times; never turn unstated approval into a decision. {why}"
+artifact = ["work/minutes/{sid}.md"]
+run = "minutes-writer"
+review = "minutes-check"
+rounds = 2
+daily = 10
+
+[role.minutes-writer]
+write = ["work/minutes"]
+shell = false
+connections = []
+skills = ["minutes-writer"]
+
+[role.minutes-check]
+write = []
+shell = false
+connections = []
+skills = ["minutes-check"]
+"""

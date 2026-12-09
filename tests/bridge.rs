@@ -69,6 +69,19 @@ for line in sys.stdin:
 
 /// Run the bridge of a command connector over the input lines; the answer's stdout.
 fn run_bridge(t: &Tree, connector_env: &[(&str, &str)], input: &str) -> (std::process::Output, String) {
+    let (child, mut stdin) = spawn_bridge(t, connector_env);
+    for line in input.lines() {
+        let _ = writeln!(stdin, "{line}");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    (o, out)
+}
+
+fn spawn_bridge(t: &Tree, connector_env: &[(&str, &str)]) -> (std::process::Child, std::process::ChildStdin) {
     let (script, _) = fake_connector(&t.config);
     let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
     c.args(["__mcp-bridge", "company-b"]);
@@ -86,16 +99,8 @@ fn run_bridge(t: &Tree, connector_env: &[(&str, &str)], input: &str) -> (std::pr
         .env("CPT_MCP_ENV", serde_json::to_string(&connector_env.iter().map(|(k, v)| (*k, *v)).collect::<std::collections::BTreeMap<_, _>>()).unwrap());
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for line in input.lines() {
-        let _ = writeln!(stdin, "{line}");
-        std::thread::sleep(std::time::Duration::from_millis(120));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    drop(stdin);
-    let o = child.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    (o, out)
+    let stdin = child.stdin.take().unwrap();
+    (child, stdin)
 }
 
 fn audit_lines(t: &Tree) -> Vec<Value> {
@@ -190,6 +195,51 @@ fn temporal_state_counts_what_the_session_did_before() {
     let (_o, out) = run_bridge(&t2, &[], &input);
     let denied = out.lines().find(|l| l.contains("\"id\":4")).unwrap();
     assert!(denied.contains("send only after a search"), "{denied}");
+}
+
+#[test]
+fn a_sessions_calls_are_counted_across_a_seal_of_the_audit_log() {
+    // A seal between two calls, and a new segment grown past where the gate had read: the
+    // call made before the seal still counts (docs/formal/audit A2), so the third is refused.
+    let t = tree(
+        r#"@id("two-searches") @reason("at most two searches a session")
+           forbid (principal, action == Cpt::Action::"connect", resource)
+           when { context.tool == "search" && context.prior_same >= 2 };"#,
+    );
+    let (mut child, mut stdin) = spawn_bridge(&t, &[]);
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    // Each call is answered (and its row written) before the next step.
+    let mut ask = |id: u32, line: &str| -> String {
+        writeln!(stdin, "{line}").unwrap();
+        loop {
+            let l = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the bridge answers");
+            if l.contains(&format!("\"id\":{id},")) {
+                return l;
+            }
+        }
+    };
+    let call = |id: u32| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"search","arguments":{{"q":"x"}}}}}}"#);
+    ask(1, INIT);
+    let first = ask(3, &call(3));
+    assert!(first.contains("ok"), "first passes: {first}");
+    assert!(cpt::audit::seal(&t.root, 0, &mut |_| Ok(())).unwrap().is_some(), "the open segment was sealed");
+    for i in 0..200 {
+        cpt::audit::append(&t.root, &json!({ "tool": "test", "access": "test", "event": "filler", "n": i })).unwrap();
+    }
+    let second = ask(4, &call(4));
+    let third = ask(5, &call(5));
+    drop(ask);
+    drop(stdin);
+    let _ = child.wait();
+    assert!(second.contains("ok"), "second passes: {second}");
+    assert!(third.contains("at most two searches"), "third refused across the seal: {third}");
 }
 
 #[test]

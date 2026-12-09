@@ -1,0 +1,8 @@
+schema = "cpt.edition/1"
+name = "official"
+audience = "社外の参加者（公式の記録）"
+banner = "公式版"
+drop_sections = ["未決事項"]
+drop_marked = ["internal"]
+redact_terms = ["プロジェクト青葉"]
+redact_with = "（非公開）"

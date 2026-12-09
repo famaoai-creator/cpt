@@ -119,6 +119,16 @@ pub struct Fate {
     /// Why it waits (a pending write): what was said when it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The envelope's fingerprint when it was asked ([`pin`]), kept here in cpt's state,
+    /// where sessions do not write: what is delivered is what was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// The fingerprint of an envelope as it was asked. The envelope's file is in the
+/// compartment's `out/`, which its sessions may write; its fate is not.
+pub fn pin(e: &Envelope) -> Result<String, String> {
+    Ok(audit::sha256_hex(&serde_json::to_vec(e).map_err(|x| x.to_string())?))
 }
 
 fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {
@@ -349,6 +359,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
             },
         }
     };
+    let sha256 = Some(pin(&e)?);
     let dir = folder(r.root, r.compartment)?;
     let path = envelope_path(&dir, &id);
     if let Some(p) = path.parent() {
@@ -361,7 +372,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already"));
                 }
-                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None });
+                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None, sha256: sha256.clone() });
                 Ok(())
             })?;
             log(r.root, &e, "executing", json!({ "inline": true, "by": by }))?;
@@ -372,7 +383,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already"));
                 }
-                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()) });
+                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()), sha256: sha256.clone() });
                 Ok(())
             })?;
             log(r.root, &e, "asked", json!({ "why": why, "derived_from": e.derived_from }))?;
@@ -441,19 +452,26 @@ pub fn answer_values(answer: &Value) -> Value {
 }
 
 /// Record what a call came back with, and tell the matter.
+/// `now` is when it was asked; the fate keeps when the answer came (an unhold before then
+/// is not one that came after the outcome was known).
 pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &Result<Value, String>, now: i64) -> Result<(), String> {
     let e = load(root, c, id)?;
     let outcome = outcome_of(answer);
     let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
-    with_fates(state, c, |f| {
+    let seen = pin(&e)?;
+    let same = with_fates(state, c, |f| {
         let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
         fate.status = Status::Done;
         fate.outcome = Some(outcome.into());
-        fate.at = Some(now);
-        Ok(())
+        fate.at = Some(now.max(crate::clock::now_unix()));
+        Ok(fate.sha256.as_ref().is_none_or(|s| s == &seen))
     })?;
     log(root, &e, "done", json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
-                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)) }))?;
+                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }))?;
+    // An envelope changed since it was asked names no matter cpt trusts: none is told.
+    if !same {
+        return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer"));
+    }
     if let Some(m) = &e.matter {
         let values = answer.as_ref().map(answer_values).unwrap_or(Value::Null);
         crate::matter::record_act(root, c, m, id, &e.action(), outcome, &values, e.matter_state.as_deref())?;
@@ -497,15 +515,87 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
     Ok(v)
 }
 
+/// Call a tool that only reads, of a connector the compartment's label allows, for a
+/// program outside any session (`cpt act read`). It reaches what the compartment's own
+/// sessions reach already (the same label, `reads`, sign-in and bridge), no more: a tool
+/// the operator did not list in `reads`, or listed in `effects` too, is refused, and so
+/// is a connector the label does not allow. Recorded with the hashes of the arguments
+/// and the answer, never their text.
+#[allow(clippy::too_many_arguments)]
+pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, by: &str) -> Result<Value, String> {
+    let args_text = args.to_string();
+    if !args.is_object() {
+        return Err("--args is a JSON object".into());
+    }
+    if args_text.len() > MAX_ARGS {
+        return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10));
+    }
+    let conns = crate::connect::Connections::load(config)?;
+    if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
+        return Err(format!("'{connection}' is not a connector of connections.toml"));
+    }
+    let reads = conns.reads.get(connection).map(Vec::as_slice).unwrap_or_default();
+    if !crate::connect::reads_tool(reads, tool) {
+        return Err(format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request"));
+    }
+    if conns.effects.get(connection).and_then(|t| effect_of(t, tool)).is_some() {
+        return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)"));
+    }
+    let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))?;
+    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
+        return Err(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow"));
+    }
+    if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
+        return Err(format!("held ({}): {}", h.scope, h.reason));
+    }
+    let answer = call(root, config, c, connection, tool, args);
+    let outcome = outcome_of(&answer);
+    let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
+    audit::append(
+        root,
+        &json!({ "tool": "cpt act read", "access": "act-read", "allowed": true, "event": "read", "compartment": c, "connection": connection,
+                 "ctool": tool, "by": by, "outcome": outcome, "args_sha256": audit::sha256_hex(args_text.as_bytes()),
+                 "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
+                 "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)) }),
+    )?;
+    let error = match &answer {
+        Err(e) => Some(e.clone()),
+        Ok(v) if outcome == "error" => Some(v["error"]["message"].as_str().or_else(|| v["result"]["content"][0]["text"].as_str()).unwrap_or("the connector answered with an error").to_owned()),
+        Ok(_) => None,
+    };
+    // What came in from outside is checked as an inbox item is (stage intake): a filter may
+    // keep it out (hold, refuse: no values, a person lets it through with cpt filter pass)
+    // or mark it (flags).
+    let filtered = match &answer {
+        Ok(_) => Some(crate::filter::check(root, config, state, c, "intake", body.as_bytes(), json!({ "connection": connection, "tool": tool, "by": by }))?),
+        Err(_) => None,
+    };
+    let kept_out = filtered.as_ref().is_some_and(|o| o.effective() >= crate::filter::Verdict::Hold);
+    let flags = filtered.as_ref().map(crate::filter::Outcome::flags).unwrap_or_default();
+    let mut v = json!({ "compartment": c, "tool": format!("{connection}:{tool}"), "outcome": if kept_out { "filtered" } else { outcome },
+               "answer_sha256": audit::sha256_hex(body.as_bytes()),
+               "values": if kept_out { Value::Null } else { answer.as_ref().map(answer_values).unwrap_or(Value::Null) }, "error": error, "flags": flags });
+    if kept_out {
+        v["error"] = json!(format!("a filter keeps the answer out ({}): a person lets it through with cpt filter pass {c} {}", flags.join(", "), audit::sha256_hex(body.as_bytes())));
+    }
+    Ok(v)
+}
+
 /// Deliver a deferred action: decided already (by the person, or a rule); cpt makes the
 /// call through the connector's bridge, outside any session.
 pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, String> {
     let e = load(root, c, id)?;
+    let asked = pin(&e)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(format!("action {id} carries another compartment's information: it is not called"));
     }
     if let Some(m) = &e.matter {
-        matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
+        let now_in = matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
+        // Asked in an earlier entry of its state (or another state): this entry asks anew.
+        if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
+            return Err(format!("action {id} was asked in an earlier stay of matter {m} in its state; it is not made now (cpt act withdraw {c}/{id})"));
+        }
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
@@ -520,6 +610,11 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
         let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
         if fate.status != Status::Pending {
             return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+        }
+        if fate.sha256.as_deref() != Some(asked.as_str()) {
+            return Err(format!(
+                "action {id} is not what was asked: its envelope in out/act changed since (or it was asked before cpt kept its fingerprint); withdraw it (cpt act withdraw {c}/{id}) and ask again"
+            ));
         }
         fate.status = Status::Executing;
         fate.at = Some(now);

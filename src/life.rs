@@ -19,7 +19,9 @@
 //!   points here). `cpt share` places it, only from `out/`, and only when the result carries
 //!   no third compartment's information.
 //!
-//! Sessions write none of `inbox/`, `out/`, `share/`; people and cpt's own steps do.
+//! * `defs/`: the compartment's definitions (see [`crate::defs`]), placed by `cpt def`.
+//!
+//! Sessions write none of `inbox/`, `out/`, `share/`, `defs/`; people and cpt's own steps do.
 
 use crate::audit;
 use crate::label::{CompartmentId, Label, Status, LABEL_FILE};
@@ -34,6 +36,8 @@ pub const INBOX: &str = "inbox";
 pub const WORK: &str = "work";
 pub const OUT: &str = "out";
 pub const SHARE: &str = "share";
+/// The areas of a compartment that sessions do not write.
+pub const FIXED: [&str; 4] = [INBOX, OUT, SHARE, crate::defs::DIR];
 
 /// The fixed area of a compartment that `path` falls in and sessions do not write.
 pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'static str)> {
@@ -42,6 +46,7 @@ pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'stat
         Component::Normal(n) if n == INBOX => Some((INBOX, "originals that came in")),
         Component::Normal(n) if n == OUT => Some((OUT, "accepted results")),
         Component::Normal(n) if n == SHARE => Some((SHARE, "what is shown to other compartments")),
+        Component::Normal(n) if n == crate::defs::DIR => Some((crate::defs::DIR, "the compartment's definitions (cpt def)")),
         _ => None,
     }
 }
@@ -145,6 +150,20 @@ pub struct Closed {
 /// every file in its folder but the label, then mark it closed. Each step can be repeated,
 /// so a close that stopped halfway resumes.
 pub fn close(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, delete_data: bool, by: &str) -> Result<Closed, String> {
+    close_with(root, id, agents, config_dir, delete_data, by, &|| {})
+}
+
+/// [`close`], with `meanwhile` run between the first look at the runs and the label's
+/// change (for tests: a launch recording its start right then).
+fn close_with(
+    root: &Path,
+    id: &CompartmentId,
+    agents: &Path,
+    config_dir: &Path,
+    delete_data: bool,
+    by: &str,
+    meanwhile: &dyn Fn(),
+) -> Result<Closed, String> {
     let dir = folder_of(root, id)?;
     let label = read_label(&dir)?;
     if label.status == Status::Closed {
@@ -157,9 +176,20 @@ pub fn close(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, 
     if let Some(r) = runs(root)?.into_iter().find(|r| &r.compartment == id && r.status == RunStatus::Running) {
         return Err(format!("session {} is running in '{id}'; end it first", r.run));
     }
+    meanwhile();
     if label.status == Status::Active {
         set_status(&dir, Status::Closing)?;
         event(root, json!({ "tool": "cpt close", "access": "compartment", "event": "closing", "compartment": id, "by": by }))?;
+    }
+    // A launch that saw the label active may have recorded its start since the look above:
+    // looked at again now that the label says closing. A launch that records its start
+    // after this look sees the label closing and does not start (see [`confirm_start`]).
+    if let Some(r) = runs(root)?.into_iter().find(|r| &r.compartment == id && r.status == RunStatus::Running) {
+        return Err(format!(
+            "session {} started in '{id}' while it was being closed; '{id}' stays closing (no session uses it). \
+             End that session, then run cpt close again",
+            r.run
+        ));
     }
 
     // The secrets first: their names are listed in the folder removed next.
@@ -265,6 +295,22 @@ pub fn start_with(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u3
     event(root, e)
 }
 
+/// After [`start`]: whether compartment `id` is still active. A `cpt close` may have begun
+/// since the launch read the label; then the launch is recorded as ended and does not start.
+/// (Close marks the label closing before its last look at the runs, so either it sees this
+/// start or this sees its mark.)
+pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), String> {
+    let status = folder_of(root, id).and_then(|d| read_label(&d)).map(|l| l.status);
+    if let Ok(Status::Active) = status {
+        return Ok(());
+    }
+    end(root, run, "the compartment was being closed")?;
+    Err(match status {
+        Ok(s) => format!("compartment '{id}' is {s}: a cpt close began while this session started, so it does not start"),
+        Err(e) => format!("the label of '{id}' cannot be read again, so the session does not start: {e}"),
+    })
+}
+
 /// Record that session `run` ended (Claude Code's `SessionEnd`), once.
 pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
     if runs(root)?.iter().any(|r| r.run == run && r.status != RunStatus::Running) {
@@ -345,9 +391,18 @@ pub fn process_started(pid: u32) -> Option<String> {
 }
 
 /// Whether the launch's process still runs: its pid is alive and, when its start time was
-/// recorded, started then (not a later process given the same pid).
+/// recorded, started then (not a later process given the same pid). A live pid whose start
+/// time cannot be read now (the program that tells failed) counts as running: a live
+/// session never looks finished, which would let `cpt close` remove what it uses.
 pub fn running(r: &Run) -> bool {
-    alive(r.pid) && r.pid_started.as_ref().is_none_or(|t| process_started(r.pid).as_ref() == Some(t))
+    alive(r.pid) && same_process(r.pid_started.as_deref(), || process_started(r.pid))
+}
+
+/// Whether a live pid is still the launch's process: its start time now is the one recorded.
+/// Either one unknown: it may be, so it is.
+fn same_process(recorded: Option<&str>, now: impl FnOnce() -> Option<String>) -> bool {
+    let Some(then) = recorded else { return true };
+    now().is_none_or(|now| now == then)
 }
 
 pub fn alive(pid: u32) -> bool {
@@ -430,9 +485,14 @@ fn version_for(dest: &Path, bytes: &[u8]) -> (PathBuf, bool) {
     }
 }
 
-/// Copy `src` to `dest` (or its next version) and record the write with `tags`.
-fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str) -> Result<PathBuf, String> {
+/// Copy `src` to `dest` (or its next version) and record the write with `tags`. `expect`:
+/// the sha256 of the content that was decided on; other bytes are not copied.
+#[allow(clippy::too_many_arguments)]
+fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
     let bytes = crate::work::read_artifact(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    if expect.is_some_and(|h| h != audit::sha256_hex(&bytes)) {
+        return Err(format!("{} changed since its evidence was recorded: nothing is copied; record its evidence again", src.display()));
+    }
     let (dest, new) = version_for(dest, &bytes);
     if !new {
         return Ok(dest);
@@ -452,7 +512,7 @@ fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags
 /// Move a file within a compartment, keeping its tags (they follow the path in the log).
 pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tool: &str, by: &str) -> Result<PathBuf, String> {
     let tags = origin::of_path(root, src)?;
-    let to = place(root, compartment, src, dest, &tags, tool, by)?;
+    let to = place(root, compartment, src, dest, &tags, tool, by, None)?;
     fs::remove_file(src).map_err(|e| format!("cannot remove {}: {e}", src.display()))?;
     event(root, json!({ "tool": tool, "access": "delete", "path": src, "compartment": compartment, "moved_to": to, "by": by }))?;
     Ok(to)
@@ -460,7 +520,8 @@ pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &
 
 /// Copy an accepted artifact into `out/`, keeping its path below `work/` (or below the
 /// compartment) and its tags. A different result under the same name becomes a new version.
-pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str) -> Result<PathBuf, String> {
+/// `expect`: the sha256 the acceptance was about (its evidence): the copy is those bytes, or none.
+pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
     if fixed_area(dir, src).is_some_and(|a| a.0 == OUT) {
         return Ok(src.to_path_buf());
     }
@@ -469,7 +530,7 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
         .or_else(|_| src.strip_prefix(dir))
         .map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
     let tags = origin::of_path(root, src)?;
-    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by)
+    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by, expect)
 }
 
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
@@ -501,5 +562,41 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<Pa
     }
     let name = r.path.file_name().ok_or("no file name")?;
     let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
-    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by)
+    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_pid_is_the_launchs_process_unless_its_start_time_is_known_to_differ() {
+        assert!(same_process(Some("t1"), || Some("t1".into())));
+        assert!(!same_process(Some("t1"), || Some("t2".into())), "a later process given the same pid");
+        assert!(same_process(Some("t1"), || None), "the start time could not be read: not taken as gone");
+        assert!(same_process(None, || Some("t2".into())));
+    }
+
+    #[test]
+    fn a_close_that_finds_a_session_started_meanwhile_refuses_and_leaves_the_compartment_closing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join(crate::label::ROOT_FILE), "").unwrap();
+        let id = CompartmentId::new("company-a").unwrap();
+        let dir = new_compartment(&root, &id, "person:me").unwrap();
+        let agents = root.join("state/agents");
+        fs::create_dir_all(agents.join("company-a")).unwrap();
+        // A launch that read the label active records its start between close's first look
+        // at the runs and its mark: close sees it on its second look.
+        let meanwhile = || start(&root, &id, "ra", "claude", std::process::id()).unwrap();
+        let why = close_with(&root, &id, &agents, &root.join("config"), false, "me", &meanwhile).unwrap_err();
+        assert!(why.contains("session ra started") && why.contains("stays closing"), "{why}");
+        assert!(agents.join("company-a").exists(), "the memory of a running session stays");
+        assert_eq!(read_label(&dir).unwrap().status, Status::Closing);
+        // That session ends; close runs again and finishes.
+        end(&root, "ra", "prompt_input_exit").unwrap();
+        close(&root, &id, &agents, &root.join("config"), false, "me").unwrap();
+        assert!(!agents.join("company-a").exists());
+        assert_eq!(read_label(&dir).unwrap().status, Status::Closed);
+    }
 }

@@ -106,11 +106,27 @@ pub fn may_carry_secret(url: &str) -> bool {
     }
 }
 
-/// `text` with each of `secrets` replaced by `***`.
+/// `text` with every place a secret (of 4 bytes or more) occurs replaced by `***`. Every
+/// occurrence is found in the text as given, overlapping ones too, before anything is
+/// replaced: replacing one secret first would leave the rest of a longer or overlapping one.
 pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
+    let mut covered = vec![false; text.len()];
     for v in secrets.iter().filter(|v| v.len() >= 4) {
-        out = out.replace(v.as_str(), "***");
+        for (i, _) in text.char_indices() {
+            if text[i..].starts_with(v.as_str()) {
+                covered[i..i + v.len()].fill(true);
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_secret = false;
+    for (i, c) in text.char_indices() {
+        if !covered[i] {
+            out.push(c);
+        } else if !in_secret {
+            out.push_str("***");
+        }
+        in_secret = covered[i];
     }
     out
 }
@@ -479,7 +495,9 @@ struct Enforce {
 
 #[derive(Default)]
 struct Scan {
-    /// Bytes of the open segment read so far.
+    /// `seq` of the first line of the segment being read (`None`: not known yet).
+    first: Option<u64>,
+    /// Bytes of that segment read so far.
     offset: u64,
     session_calls: u64,
     /// Per (connection, tool): allowed calls of this session, and of today (UTC) of the
@@ -539,20 +557,51 @@ impl Policy {
     /// events of this run count towards the session; the day's count is the compartment's.
     fn scan(&self, e: &Enforce) -> Result<(), String> {
         let path = crate::audit::log_path(&e.root);
-        let len = std::fs::metadata(&path).map_err(|err| format!("cannot read the audit log: {err}"))?.len();
         let mut scan = self.state.lock().map_err(|_| "poisoned")?;
-        if len < scan.offset {
-            scan.offset = 0; // the segment was sealed and started over: read it again
+        let f = std::fs::File::open(&path).map_err(|err| format!("cannot read the audit log: {err}"))?;
+        let len = f.metadata().map_err(|err| format!("cannot read the audit log: {err}"))?.len();
+        // From the file opened, not the name: a seal may put a new file there meanwhile.
+        let first = {
+            use std::io::{BufRead, Seek, SeekFrom};
+            let mut head = f.try_clone().map_err(|err| err.to_string())?;
+            head.seek(SeekFrom::Start(0)).map_err(|err| err.to_string())?;
+            let mut line = String::new();
+            std::io::BufReader::new(head).read_line(&mut line).map_err(|err| err.to_string())?;
+            serde_json::from_str::<Value>(line.trim_end()).ok().and_then(|v| v["seq"].as_u64())
+        };
+        // The segment being counted was sealed: what it got since the last scan is read from
+        // its sealed file first, then the new segment from its start (docs/formal/audit A2).
+        if let Some(was) = scan.first.filter(|was| first != Some(*was)) {
+            let seals = crate::audit::seals(&e.root)?;
+            let sealed = crate::audit::segment_file(&e.root, &seals, was)
+                .filter(|p| *p != path)
+                .ok_or("the audit log segment the gate was counting was sealed and cannot be found")?;
+            let old = std::fs::File::open(&sealed).map_err(|err| format!("cannot read {}: {err}", sealed.display()))?;
+            let from = scan.offset;
+            Self::count(&mut scan, e, old, from)?;
+            scan.offset = 0;
+            scan.first = None;
+        }
+        if scan.first.is_none() {
+            scan.first = first;
         }
         if len == scan.offset {
             return Ok(());
         }
+        let from = scan.offset;
+        scan.offset = Self::count(&mut scan, e, f, from)?;
+        Ok(())
+    }
+
+    /// Count the allowed connector calls in the whole lines of `f` from byte `from`; where
+    /// the lines read end.
+    fn count(scan: &mut Scan, e: &Enforce, f: std::fs::File, from: u64) -> Result<u64, String> {
         use std::io::{BufRead, Seek, SeekFrom};
-        let mut f = std::fs::File::open(&path).map_err(|err| format!("cannot open the audit log: {err}"))?;
-        f.seek(SeekFrom::Start(scan.offset)).map_err(|err| err.to_string())?;
+        let mut f = f;
+        f.seek(SeekFrom::Start(from)).map_err(|err| err.to_string())?;
         let mut reader = std::io::BufReader::new(f);
         let mut line = String::new();
-        let mut pos = scan.offset;
+        let mut pos = from;
         let today = crate::clock::date(crate::clock::now_unix());
         loop {
             line.clear();
@@ -584,8 +633,7 @@ impl Policy {
                 }
             }
         }
-        scan.offset = pos;
-        Ok(())
+        Ok(pos)
     }
 
     /// Decide a `tools/call`: `None` allows, `Some(reason)` refuses. Every decision is in

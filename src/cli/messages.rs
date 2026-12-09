@@ -1,0 +1,465 @@
+//! `cpt send`, `cpt queue`, `cpt store`, `cpt dialog`, `cpt settings`, `cpt channel` and `cpt dispatch`.
+
+use crate::*;
+
+/// `cpt send`: envelopes. A person at a terminal sends at once; a program's envelope waits
+/// for a rule or the person; a session writes one with the cpt tool `send`.
+pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    let now = cpt::clock::now_unix();
+    let deliver_as = |e: &cpt::channel::Envelope, who: &str| -> Result<ExitCode, String> {
+        let subject = format!("{}:{}", e.compartment, e.id);
+        let a = cpt::autonomy::Ask { decision: "send", compartment: e.compartment.as_str(), subject: &subject, what: "send", to: Some(&e.channel), flags: e.flags(&state), ..Default::default() };
+        if let Some(why) = cpt::channel::refusal(&root, e)? {
+            return Err(why);
+        }
+        if let Some(why) = e.held(&state) {
+            return Err(format!("{why}; cpt filter list --compartment {} shows it", e.compartment));
+        }
+        let dir = cpt::channel::channel_of(&root, &e.compartment, &e.channel)?.0;
+        let task = key_task(&cpt::channel::envelope_path(&dir, &e.id), &format!("it is sent on the channel '{}' to {}", e.channel, e.to));
+        let (by, _) = person_or_rule(who, &a, env_session, &root, Some((&e.compartment, task)))?;
+        let posted = cpt::channel::deliver(&root, &state, &config, e, &by, now)?;
+        print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": true, "posted": posted, "by": by }));
+        Ok(ExitCode::SUCCESS)
+    };
+    let scoped_compartment = || -> Result<cpt::CompartmentId, String> {
+        locate(cwd, cwd)?.location.compartment().cloned().ok_or("run this inside the intended compartment".into())
+    };
+    match args {
+        [] | ["list"] => {
+            // A session sees its own compartment's envelopes only.
+            let mut rows = Vec::new();
+            for (e, _) in cpt::channel::pending(&root, &state)?.into_iter().filter(|(e, _)| env_session.is_none_or(|s| s == e.compartment.as_str())) {
+                let dir = cpt::channel::channel_of(&root, &e.compartment, &e.channel).map(|x| x.0).ok();
+                let carries = match &dir {
+                    Some(d) => cpt::origin::of_path(&root, &cpt::channel::envelope_path(d, &e.id))?.into_iter().filter(|x| x.owner != e.compartment).collect::<Vec<_>>(),
+                    None => Vec::new(),
+                };
+                rows.push(json!({ "envelope": e.id, "compartment": e.compartment, "channel": e.channel, "to": e.to, "thread": e.thread,
+                                  "by": e.by, "chars": e.text.chars().count(), "carries": carries }));
+            }
+            print_json("cpt.send-list/1", &json!({ "items": rows }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["draft-work", channel, to, work, criterion] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt send draft-work is for an operator process".into());
+            }
+            let c = scoped_compartment()?;
+            let place = cpt::work::place(Some(&c), cwd)?;
+            let criterion = criterion.parse::<usize>().map_err(|_| "criterion must be an artifact index")?;
+            let e = cpt::channel::draft_work(&place, &state, channel, to, work, criterion, &caller(), now)?;
+            print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": false, "artifact": e.artifact }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["status", id] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt send status is for an operator process".into());
+            }
+            let c = scoped_compartment()?;
+            let (_, e) = cpt::channel::load_envelope(&root, &c, id)?;
+            let fate = cpt::channel::fates(&state, &c)?.remove(*id).ok_or("envelope has no recorded status")?;
+            print_json("cpt.send-status/1", &json!({
+                "id": id, "compartment": c, "channel": e.channel,
+                "to": e.to, "thread": e.thread, "text_sha256": audit::sha256_hex(e.text.as_bytes()), "artifact": e.artifact, "fate": fate,
+            }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["inspect", id] => {
+            if env_session.is_some() || under_a_session() {
+                return Err("cpt send inspect is for an operator process".into());
+            }
+            let c = scoped_compartment()?;
+            print_json("cpt.send-review/1", &cpt::channel::inspect(&root, &state, &config, &c, id)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["reconcile", id, receipt] => {
+            people_only("cpt send reconcile", env_session)?;
+            let c = scoped_compartment()?;
+            let by = caller();
+            cpt::channel::reconcile(&root, &state, &c, id, receipt, &by, now)?;
+            print_json("cpt.send/1", &json!({"envelope": id, "sent": true, "posted": receipt, "by": by, "reconciled": true}));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["confirm", id, digest, expires] => {
+            people_only("cpt send confirm", env_session)?;
+            let c = scoped_compartment()?;
+            let (_, e) = cpt::channel::load_envelope(&root, &c, id)?;
+            let by = caller();
+            let expires = expires.parse::<i64>().map_err(|_| "review expiry must be a Unix timestamp")?;
+            let posted = cpt::channel::deliver_reviewed(&root, &state, &config, &e, digest, expires, &by, now)?;
+            print_json("cpt.send/1", &json!({"envelope": id, "sent": true, "posted": posted, "by": by}));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["deliver", id] => {
+            let c = cpt::channel::find(&root, &state, id)?;
+            let (_, e) = cpt::channel::load_envelope(&root, &c, id)?;
+            deliver_as(&e, "cpt send deliver")
+        }
+        ["withdraw", id] => {
+            let c = cpt::channel::find(&root, &state, id)?;
+            if env_session.is_some_and(|s| s != c.as_str()) {
+                return Err(format!("this session acts for '{}', not '{c}'", env_session.unwrap_or_default()));
+            }
+            let by = match env_session {
+                Some(s) => format!("session:{s}"),
+                None => caller(),
+            };
+            cpt::channel::withdraw(&root, &state, &c, id, &by, now)?;
+            print_json("cpt.send/1", &json!({ "envelope": id, "withdrawn": true, "by": by }));
+            Ok(ExitCode::SUCCESS)
+        }
+        [channel, to, rest @ ..] => {
+            let (draft, channel, to, rest) = if *channel == "--prepare" {
+                let [target, rest @ ..] = rest else { return Err("usage: cpt send --prepare <channel> <to> --ref <stable-id> --file <path>".into()) };
+                if env_session.is_some() || under_a_session() {
+                    return Err("cpt send --prepare is for an operator process".into());
+                }
+                (true, *to, *target, rest)
+            } else {
+                (false, *channel, *to, rest)
+            };
+            let (mut text, mut thread, mut file, mut reference) = (None, None, None, None);
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                match (*a, it.next()) {
+                    ("--text", Some(t)) => text = Some(t.to_string()),
+                    ("--file", Some(f)) => {
+                        let p = std::fs::canonicalize(cwd.join(f)).map_err(|e| format!("cannot read {f}: {e}"))?;
+                        file = Some(p);
+                    }
+                    ("--thread", Some(t)) => thread = Some(*t),
+                    ("--ref", Some(r)) if draft => reference = Some(*r),
+                    _ => return Err(usage_of(&["send"])),
+                }
+            }
+            let here = locate(cwd, cwd)?;
+            let Some(compartment) = here.location.compartment().cloned() else { return Err("run cpt send inside the compartment's folder".into()) };
+            if env_session.is_some_and(|x| x != compartment.as_str()) {
+                return Err(format!("this session acts for '{}', not '{compartment}'", env_session.unwrap_or_default()));
+            }
+            if env_session.is_some() && std::env::var("CPT_RUN").is_err() {
+                return Err("a session's envelope carries what the session read: CPT_RUN is not set here, so cpt cannot tell".into());
+            }
+            let mut origin = match (env_session, std::env::var("CPT_RUN").ok()) {
+                (Some(_), Some(run)) => cpt::origin::of_session(&root, &run)?,
+                _ => cpt::origin::Origin::new(),
+            };
+            // The words of a file carry what the file carries; and only the compartment's own.
+            if let Some(p) = &file {
+                let own = cpt::channel::channel_of(&root, &compartment, channel)?.0.canonicalize().map_err(|e| e.to_string())?;
+                if !p.starts_with(&own) || locate(p, cwd)?.location.compartment() != Some(&compartment) {
+                    return Err(format!("--file takes a file of '{compartment}' ({}): copy what is meant to go out there first", own.display()));
+                }
+                origin.extend(cpt::origin::of_path(&root, p)?);
+                if text.is_some() {
+                    return Err("choose --text or --file".into());
+                }
+                let bytes = cpt::work::read_artifact(p)?;
+                text = Some(String::from_utf8(bytes).map_err(|_| "send file must be UTF-8")?);
+            }
+            let text = text.ok_or_else(|| usage_of(&["send"]))?;
+            let by = match (env_session, std::env::var("CPT_RUN").ok()) {
+                (Some(_), Some(run)) => format!("run:{run}"),
+                _ => caller(),
+            };
+            let e = if draft {
+                let reference = reference.ok_or("--prepare requires a stable --ref")?;
+                cpt::channel::compose_draft(&root, &state, &compartment, channel, to, thread, &text, origin, &by, now, reference)?
+            } else {
+                cpt::channel::compose(&root, &state, &compartment, channel, to, thread, &text, origin, &by, now)?
+            };
+            if draft || env_session.is_some() || under_a_session() {
+                print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": false, "waits_for": "the person or a rule" }));
+                return Ok(ExitCode::SUCCESS);
+            }
+            match deliver_as(&e, "cpt send") {
+                Ok(code) => Ok(code),
+                Err(why) => {
+                    print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": false, "why": why, "waits_for": "the person (cpt queue) or a rule" }));
+                    Ok(ExitCode::from(1))
+                }
+            }
+        }
+        _ => Err(usage_of(&["send"])),
+    }
+}
+
+/// `--since`: a time ago (`24h`, `7d`), a day (`2026-12-01`), or an RFC 3339 time; as RFC
+/// 3339 (UTC), which is how the records compare.
+pub(crate) fn since_arg(d: &str) -> Result<String, String> {
+    let ago = |n: &str, unit: i64| n.parse::<i64>().ok().filter(|n| *n >= 0).map(|n| cpt::clock::rfc3339(cpt::clock::now_unix() - n * unit));
+    let v = match (d.strip_suffix('h'), d.strip_suffix('d')) {
+        (Some(n), _) => ago(n, 3600),
+        (_, Some(n)) => ago(n, 86_400),
+        _ if cpt::clock::is_date(d) => Some(format!("{d}T00:00:00Z")),
+        _ if d.len() >= 20 && cpt::clock::is_date(&d[..10]) && d.as_bytes()[10] == b'T' => Some(d.to_owned()),
+        _ => None,
+    };
+    v.ok_or_else(|| format!("--since {d:?}: give a time ago (24h, 7d), a day (2026-12-01) or an RFC 3339 time"))
+}
+
+/// `cpt queue`: what waits on the person, in one queue.
+pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    let now = cpt::clock::now_unix();
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt queue is the person's queue; a session asks with the cpt tool ask_person".into());
+    }
+    match args {
+        [] | ["list"] | ["list", "--all"] => {
+            let mut qs = cpt::queue::sync(&root, &state, now)?;
+            if !args.contains(&"--all") {
+                qs.retain(|q| q.state == cpt::queue::State::Open);
+            }
+            print_json("cpt.queue/1", &json!({ "items": qs }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["answer", id, word, note @ ..] => {
+            people_only("cpt queue answer", env_session)?;
+            cpt::queue::sync(&root, &state, now)?;
+            let by = cpt::work::actor(true, None);
+            let v = cpt::queue::answer(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now)?;
+            print_json("cpt.queue-answer/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["post"] => {
+            cpt::queue::sync(&root, &state, now)?;
+            print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config)? }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["auto"] => {
+            print_json("cpt.queue-auto/1", &json!({ "items": answer_by_rules(&root, None)? }));
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&["queue"])),
+    }
+}
+
+/// The JSON request of `cpt store` / `cpt dialog`: `--in <file>`, else standard input (when
+/// it is not a terminal). Whether it came from a file (standard input is then free for the
+/// person).
+pub(crate) fn request_of(args: &[&str]) -> Result<(serde_json::Value, bool), String> {
+    use std::io::{IsTerminal, Read};
+    let limit = cpt::store::MAX_REQUEST;
+    let (bytes, file) = match args {
+        [] => {
+            if std::io::stdin().is_terminal() {
+                return Err("usage: the request is JSON on standard input, or --in <file>".into());
+            }
+            let mut b = Vec::new();
+            std::io::stdin().lock().take(limit + 1).read_to_end(&mut b).map_err(|e| e.to_string())?;
+            (b, false)
+        }
+        ["--in", f] => {
+            let mut b = Vec::new();
+            std::fs::File::open(f).map_err(|e| format!("{f}: {e}"))?.take(limit + 1).read_to_end(&mut b).map_err(|e| format!("{f}: {e}"))?;
+            (b, true)
+        }
+        _ => return Err("usage: cpt store|dialog [--in <file>] (the request is JSON)".into()),
+    };
+    if bytes.len() as u64 > limit {
+        return Err("the request is larger than 16 MiB".into());
+    }
+    Ok((serde_json::from_slice(&bytes).map_err(|e| format!("the request is not JSON: {e}"))?, file))
+}
+
+pub(crate) fn operator_program(what: &str, env_session: Option<&str>) -> Result<(), String> {
+    if env_session.is_some() || under_a_session() {
+        return Err(format!("{what} is the operator's: for programs built on cpt, not for a session (a session keeps its work in its compartment and asks with ask_person)"));
+    }
+    Ok(())
+}
+
+/// `cpt store`: an extension's state (cpt.store/1).
+pub(crate) fn store_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    operator_program("cpt store", env_session)?;
+    let (v, _) = request_of(args)?;
+    let r: cpt::store::Request = serde_json::from_value(v).map_err(|e| format!("not a cpt.store/1 request: {e}"))?;
+    if r.schema != "cpt.store/1" {
+        return Err(format!("not a cpt.store/1 request (schema {:?})", r.schema));
+    }
+    let root = root_of(None, cwd)?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let reg = cpt::store::registered(&config, &r.ext)?;
+    cpt::ext::registration_accepted(&state, &reg, person(env_session))?;
+    cpt::store::scope_ok(&reg, &r.scope, &root)?;
+    let state = cpt::store::state_for(&state, &root, &r.scope, r.tree_local)?;
+    let mut b = cpt::store::open(&config, &state, &r.ext, &r.scope)?;
+    let answer = cpt::store::call(b.as_mut(), &r)?;
+    if cpt::store::writes(&r.op) {
+        cpt::store::audited(&root, &r, &answer)?;
+    }
+    let held = answer.get("committed") != Some(&json!(false));
+    print_json("cpt.store/1", &answer);
+    Ok(if held { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// `cpt dialog`: an extension's questions to the person, and surfaces (cpt.dialog/1).
+pub(crate) fn dialog_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    operator_program("cpt dialog", env_session)?;
+    let (v, from_file) = request_of(args)?;
+    let r: cpt::dialog::Request = serde_json::from_value(v).map_err(|e| format!("not a cpt.dialog/1 request: {e}"))?;
+    if r.schema != "cpt.dialog/1" {
+        return Err(format!("not a cpt.dialog/1 request (schema {:?})", r.schema));
+    }
+    let root = root_of(None, cwd)?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let reg = cpt::store::registered(&config, &r.ext)?;
+    cpt::ext::registration_accepted(&state, &reg, person(env_session))?;
+    let now = cpt::clock::now_unix();
+    let id = || r.id.as_deref().ok_or_else(|| format!("{} needs id", r.op));
+    let answer = match r.op.as_str() {
+        "ask" | "inform" => {
+            let q = cpt::dialog::put(&root, &state, &reg, &r, now)?;
+            // The person is here: asked now. Else it waits in the queue.
+            if from_file && person(env_session) {
+                let by = cpt::work::actor(true, None);
+                let stdin = std::io::stdin();
+                let mut input = stdin.lock();
+                match cpt::dialog::at_terminal(&root, &state, &config, &q, &by, &mut input, &mut std::io::stderr(), now)? {
+                    Some(v) => v,
+                    None => cpt::dialog::view(&q),
+                }
+            } else {
+                cpt::dialog::view(&q)
+            }
+        }
+        "status" => cpt::dialog::view(&cpt::dialog::own(&root, &state, &reg, id()?)?),
+        "pending" => json!({ "items": cpt::dialog::pending(&root, &state, &reg)? }),
+        "answer" => {
+            let word = r.word.as_deref().unwrap_or_default();
+            cpt::dialog::answer(&root, &state, &config, &reg, id()?, word, r.note.as_deref().unwrap_or_default(), now)?
+        }
+        other => return Err(format!("unknown dialog op {other:?}: {}", cpt::dialog::OPS.join(", "))),
+    };
+    print_json("cpt.dialog/1", &answer);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt settings <ext>`: an extension's settings, as the person wrote them (read only).
+pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path) -> Result<ExitCode, String> {
+    operator_program("cpt settings", env_session)?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    match args {
+        [] | ["list"] => {
+            let items: Vec<serde_json::Value> = cpt::store::all_registered(&config)?
+                .into_iter()
+                .map(|r| json!({ "ext": r.name, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256 }))
+                .collect();
+            print_json("cpt.settings/1", &json!({ "items": items, "backend": cpt::store::dialect(&config)?.word() }));
+        }
+        [name] => {
+            let r = cpt::store::registered(&config, name)?;
+            cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &r, person(env_session))?;
+            print_json("cpt.settings/1", &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
+                                                   "backend": cpt::store::dialect(&config)?.word() }));
+        }
+        _ => return Err(usage_of(&["settings"])),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt channel list | poll`: the compartments' channels; one round of the three flows.
+pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    if env_session.is_some() || under_a_session() {
+        return Err("cpt channel is the operator's; a session uses the cpt tools send and ask_person".into());
+    }
+    let root = root_of(None, cwd)?;
+    match args {
+        [] | ["list"] => {
+            let mut rows = Vec::new();
+            for c in cpt::intake::compartments(&root)? {
+                for (name, ch) in &c.label.channel {
+                    rows.push(json!({ "compartment": c.id, "channel": name, "kind": ch.kind, "to": ch.to, "listen": ch.listen,
+                                      "questions": ch.questions.is_some(), "inbox": ch.inbox, "converse": ch.converse }));
+                }
+            }
+            print_json("cpt.channels/1", &json!({ "items": rows }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["check"] => {
+            // What a person sets up for a channel, step by step: is each step there?
+            let config = config_dir().ok_or("HOME is not set")?;
+            let policy = cpt::autonomy::load(&config)?;
+            let compartments = cpt::intake::compartments(&root)?;
+            let shared = cpt::channel::contested(&compartments);
+            let store = cpt::secrets::Store::host(&config)?;
+            let programs = cpt::channel::Programs::load(&config)?;
+            let mut rows = Vec::new();
+            let mut ok = true;
+            for c in &compartments {
+                for (name, ch) in &c.label.channel {
+                    let mut problems = Vec::new();
+                    if let Some(t) = &ch.token {
+                        if store.get(&c.id, t).is_err() {
+                            problems.push(format!("its token is not stored: cpt secret set {} {t}", c.id));
+                        }
+                    }
+                    if let Some(b) = ch.backend.as_deref().filter(|b| !programs.backend.contains_key(*b)) {
+                        problems.push(format!("no [backend.{b}] in {}", config.join(cpt::channel::CHANNELS_FILE).display()));
+                    }
+                    for p in ch.listen.iter().chain(&ch.questions).filter(|p| shared.contains(&cpt::channel::place_key(ch, p))) {
+                        problems.push(format!("{p} is also read by another compartment's channel: cpt reads it for none of them"));
+                    }
+                    let via = format!("{}/{name}", c.id);
+                    let rules: Vec<&str> = policy
+                        .rules
+                        .iter()
+                        .filter(|e| e.covers("send") && (e.rule.compartment.is_empty() || e.rule.compartment == c.id.as_str()) && (e.rule.to.is_empty() || e.rule.to.contains(name)))
+                        .map(|e| e.id.as_str())
+                        .collect();
+                    let answers: Vec<&String> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.decisions).collect();
+                    if !answers.is_empty() && ch.questions.is_none() {
+                        problems.push("[[via]] names it, but it takes no questions (questions, person)".into());
+                    }
+                    ok &= problems.is_empty();
+                    rows.push(json!({ "channel": via, "kind": ch.kind, "sends_to": ch.to, "questions": ch.questions, "listens": ch.listen,
+                                      "send_rules": rules, "answers_here": answers, "problems": problems }));
+                }
+            }
+            let unmatched = cpt::autonomy::unmatched(&policy, &compartments);
+            ok &= unmatched.is_empty();
+            print_json("cpt.channel-check/1", &json!({ "ok": ok, "items": rows, "policy": unmatched }));
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        ["poll"] => {
+            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let policy = cpt::autonomy::load(&config)?;
+            print_json("cpt.channel-poll/1", &flows_tick(&root, &config, &state, &policy)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&["channel"])),
+    }
+}
+
+/// `cpt intake dispatch`: the classifiers' proposals; a person sends an item on or keeps it.
+pub(crate) fn dispatch_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    match args {
+        [] | ["list"] => {
+            print_json("cpt.intake-dispatch/1", &json!(cpt::classify::proposals(&root, &state)?));
+            return Ok(ExitCode::SUCCESS);
+        }
+        [item, "--keep"] => {
+            let by = dispatch_by(item, "keep", &root, env_session)?;
+            print_json("cpt.intake-dispatch/1", &cpt::classify::decide(&root, &state, item, cpt::classify::Decide::Keep, &by)?);
+        }
+        [item, to] if !to.starts_with("--") => {
+            let by = dispatch_by(item, to, &root, env_session)?;
+            let to = cpt::CompartmentId::new(to)?;
+            print_json("cpt.intake-dispatch/1", &cpt::classify::decide(&root, &state, item, cpt::classify::Decide::To(to), &by)?);
+        }
+        _ => return Err(usage_of(&["intake", "dispatch"])),
+    }
+    Ok(ExitCode::SUCCESS)
+}

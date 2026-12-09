@@ -402,6 +402,9 @@ pub struct Session {
     pub display: String,
     pub turns: Vec<Turn>,
     run: Option<String>,
+    /// When the child (`cpt run`, then the agent it becomes) started, read at its spawn: its
+    /// launch is the one with its pid and this start time, not an older one given the pid.
+    child_started: Option<String>,
     failed: bool,
     /// What `cpt run` said of why it stopped (its refusals: a role, the operator's gate).
     said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -420,6 +423,7 @@ impl Session {
         let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
         let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
         let mut child = start(r, &agent_args, gate)?;
+        let child_started = crate::life::process_started(child.id());
         let rx = lines_of(&mut child)?;
         let said = cpt_said(&mut child);
         let wire = match protocol {
@@ -494,6 +498,7 @@ impl Session {
             display: described.display,
             turns: Vec::new(),
             run: None,
+            child_started,
             failed: false,
             said,
         })
@@ -506,7 +511,7 @@ impl Session {
             let pid = self.child.id();
             let until = Instant::now() + Duration::from_secs(15);
             while self.run.is_none() && Instant::now() < until {
-                self.run = crate::life::runs(&self.root).ok().and_then(|rs| rs.into_iter().rev().find(|x| x.pid == pid)).map(|x| x.run);
+                self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
                 if self.run.is_none() {
                     if self.child.try_wait().ok().flatten().is_some() {
                         break;
@@ -624,7 +629,7 @@ impl Session {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let launch = crate::life::runs(&self.root)?.into_iter().rev().find(|x| x.pid == pid);
+        let launch = launch_of(crate::life::runs(&self.root)?, pid, self.child_started.as_deref());
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
@@ -641,6 +646,14 @@ impl Session {
         };
         Ok(Asked { llm: self.llm, conversation, run, turns: self.turns, facts })
     }
+}
+
+/// The launch of the process `pid` that started at `started`: the latest run with both. A run
+/// with the pid but another (or no) start time is an older process's that had the same pid;
+/// with no start time to compare, none is taken (its end is then left to the sweep).
+fn launch_of(runs: Vec<crate::life::Run>, pid: u32, started: Option<&str>) -> Option<crate::life::Run> {
+    let started = started?;
+    runs.into_iter().rev().find(|x| x.pid == pid && x.pid_started.as_deref() == Some(started))
 }
 
 /// Run the tasks, one turn each, in one launch.
@@ -760,5 +773,36 @@ impl crate::handoff::Agent for Launcher {
             Err(e) => h.error = Some(e),
         }
         h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::life::{Run, RunStatus};
+
+    fn run(id: &str, pid: u32, started: Option<&str>) -> Run {
+        Run {
+            run: id.into(),
+            compartment: crate::label::CompartmentId::new("company-a").unwrap(),
+            llm: "claude".into(),
+            pid,
+            pid_started: started.map(str::to_owned),
+            started: String::new(),
+            status: RunStatus::Running,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn an_asks_launch_is_the_one_with_its_pid_and_start_time_not_an_older_one_given_the_pid() {
+        // An older session crashed as pid 42; the ask's child got pid 42 again.
+        let old = run("r-old", 42, Some("t1"));
+        assert_eq!(launch_of(vec![old.clone(), run("r-new", 42, Some("t2"))], 42, Some("t2")).map(|r| r.run).as_deref(), Some("r-new"));
+        // The child failed before recording its launch: the older run is not taken for it.
+        assert!(launch_of(vec![old.clone()], 42, Some("t2")).is_none());
+        // With no start time to compare (on either side), none is taken.
+        assert!(launch_of(vec![old.clone()], 42, None).is_none());
+        assert!(launch_of(vec![run("r-x", 42, None)], 42, Some("t2")).is_none());
     }
 }

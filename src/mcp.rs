@@ -120,6 +120,11 @@ fn tools() -> Value {
               asks: questions the reviewer will answer.",
              json!({ "goal": { "type": "string" }, "artifacts": list, "checks": list, "asks": list }), &["goal"]),
         tool("work_list", "Work items of this compartment.", json!({}), &[]),
+        tool("definitions", "The definitions installed in this compartment (and in common): typed data a person placed \
+              for its work (a design, a glossary, format rules, where information comes from). Without name: the list, \
+              of one type if given (e.g. cpt.glossary/1). With type and name: that one, its text and content. Read only.",
+             json!({ "type": { "type": "string", "description": "cpt.<type>/<version>" }, "name": { "type": "string" },
+                     "compartment": { "type": "string", "description": "this compartment (the default) or common" } }), &[]),
         tool("context", "How full your context is: tokens the model was given in your last call, the model's window, \
               the share, and how often it was compacted. Use it to decide when to wrap up and leave a brief.",
              json!({}), &[]),
@@ -142,54 +147,69 @@ fn tools() -> Value {
 }
 
 /// The tools for one compartment's claude.ai connectors (`which`: those its label allows).
-fn claude_ai_tools(which: &str) -> Vec<Value> {
-    let connector = json!({ "type": "string", "description": format!("the claude.ai connector's name ({which})") });
+fn hosted_tools(si: &SignIn, which: &str) -> Vec<Value> {
+    let (list, call) = (si.list_tool(), si.call_tool());
+    let (noun, display, provider) = (&si.hosted.noun, &si.display, &si.hosted.provider);
+    let connector = json!({ "type": "string", "description": format!("the {noun}'s name ({which})") });
+    let how = if si.hosted.model_per_call {
+        format!("cpt runs the compartment's {display} for exactly this one call with exactly these arguments")
+    } else {
+        format!("cpt calls it directly through the compartment's {display} sign-in (no model)")
+    };
+    let listing = if si.hosted.model_per_call {
+        format!(" Listing tools takes a short {display} run that calls no tool.")
+    } else {
+        " No model is used and no tool is called.".to_owned()
+    };
     vec![
-        tool("claude_ai_tools", &format!(
-            "This compartment's claude.ai connectors (its Claude sign-in's) that you may use: {which}. Without connector: \
-             lists them, connected or not. With connector: its tools, each marked callable or not (claude_ai_call calls \
-             only tools whose names show they only read). Uses no model, or a short Claude run that calls no tool."),
+        tool(&list, &format!(
+            "This compartment's {noun}s (its {display} sign-in's) that you may use: {which}. Without connector: lists them, \
+             connected or not. With connector: its tools, each marked read_only or not ({call} calls only read_only ones: a tool \
+             is read_only when {}).{listing}", si.hosted.read_only_by),
              json!({ "connector": connector }), &[]),
-        tool("claude_ai_call", &format!(
-            "Call one tool that only reads (get, list, search, read, ...; nothing that creates, sends, updates or deletes) \
-             of one of this compartment's claude.ai connectors ({which}) and get its raw result. cpt runs the compartment's Claude \
-             for exactly this one call with exactly these arguments, so they and the result pass through Anthropic. Each \
-             call is recorded."),
+        tool(&call, &format!(
+            "Call one read_only tool of one of this compartment's {noun}s ({which}) and get its raw result. {how}, so the \
+             arguments and the result pass through {provider}. Tools that change something are refused. Each call is recorded."),
              json!({ "connector": connector,
-                     "tool": { "type": "string", "description": "the tool's name, as claude_ai_tools lists it" },
+                     "tool": { "type": "string", "description": format!("the tool's name, as {list} lists it") },
                      "arguments": { "type": "object", "description": "the tool's arguments" } }), &["connector", "tool"]),
     ]
 }
 
-/// The tools for one compartment's ChatGPT apps (`which`: those its label allows).
-fn chatgpt_tools(which: &str) -> Vec<Value> {
-    let connector = json!({ "type": "string", "description": format!("the ChatGPT app's name ({which})") });
-    vec![
-        tool("chatgpt_tools", &format!(
-            "This compartment's ChatGPT apps (its Codex sign-in's connectors) that you may use: {which}. Without connector: \
-             lists them. With connector: its tools, each marked read_only or not (chatgpt_call calls only read_only ones). \
-             No model is used and no tool is called."),
-             json!({ "connector": connector }), &[]),
-        tool("chatgpt_call", &format!(
-            "Call one read_only tool of one of this compartment's ChatGPT apps ({which}) and get its answer. cpt calls it \
-             directly through the compartment's Codex sign-in (no model), so the arguments and the answer pass through OpenAI. \
-             Tools that change something are refused. Each call is recorded."),
-             json!({ "connector": connector,
-                     "tool": { "type": "string", "description": "the tool's name, as chatgpt_tools lists it" },
-                     "arguments": { "type": "object", "description": "the tool's arguments" } }), &["connector", "tool"]),
-    ]
+/// Another sign-in's connectors: the allow name of all of them (its kind), the LLM they
+/// run through, and how (its adapter).
+struct SignIn {
+    adapter: &'static dyn crate::adapter::Adapter,
+    hosted: crate::hosted::Hosted,
+    /// The LLM's `allow` name.
+    llm: String,
+    display: String,
 }
 
-/// Another sign-in's connectors: the allow name of all of them, the LLM they run
-/// through, and who sees the data.
-struct Hosted {
-    whole: &'static str,
-    llm: &'static str,
-    provider: &'static str,
+impl SignIn {
+    fn all() -> Vec<SignIn> {
+        crate::hosted::all()
+            .into_iter()
+            .map(|(adapter, hosted)| {
+                let d = adapter.describe();
+                SignIn { adapter, hosted, llm: d.name, display: d.display }
+            })
+            .collect()
+    }
+    /// The sign-in whose tool `name` is (`claude_ai_call`).
+    fn of_tool(name: &str) -> Option<SignIn> {
+        Self::all().into_iter().find(|s| s.list_tool() == name || s.call_tool() == name)
+    }
+    fn prefix(&self) -> String {
+        self.hosted.kind.replace('-', "_")
+    }
+    fn list_tool(&self) -> String {
+        format!("{}_tools", self.prefix())
+    }
+    fn call_tool(&self) -> String {
+        format!("{}_call", self.prefix())
+    }
 }
-
-const CLAUDE_AI: Hosted = Hosted { whole: crate::connect::CLAUDE_AI, llm: crate::connect::CLAUDE, provider: "Anthropic" };
-const CHATGPT: Hosted = Hosted { whole: crate::connect::CHATGPT, llm: crate::connect::CODEX, provider: "OpenAI" };
 
 impl Server {
     fn who(&self) -> Who<'_> {
@@ -202,24 +222,20 @@ impl Server {
         crate::life::launch(&root, run).ok().flatten()
     }
 
-    /// cpt mediates the shell of agents whose own shell cannot be trusted to the
-    /// compartment (Antigravity's can be left, Grok's cannot be told what to close):
-    /// their shell tools are refused, and the shell they get is a command run in cpt's
-    /// own box (see cpt::boxed). Agents with a shell cpt already writes the rules of
-    /// (Claude Code's, Codex's, Devin's) keep it and see no second one.
+    /// cpt mediates the shell of agents whose adapter says their own shell cannot be
+    /// trusted to the compartment (`shell_mediated`): their shell tools are refused, and the
+    /// shell they get is a command run in cpt's own box (see cpt::boxed). Agents with a
+    /// shell cpt already writes the rules of keep it and see no second one.
     fn mediates_shell(&self) -> bool {
         let Some(l) = self.launch() else { return false };
         let llm = l.start["llm"].as_str().unwrap_or_default();
-        let agent = self
-            .config_dir
-            .as_deref()
-            .and_then(|c| crate::connect::Connections::load(c).ok())
+        let Some(config) = self.config_dir.as_deref() else { return false };
+        crate::connect::Connections::load(config)
+            .ok()
             .and_then(|c| c.kind(llm))
-            .and_then(|k| match k {
-                crate::connect::Kind::Llm { agent, .. } => Some(agent),
-                _ => None,
-            });
-        matches!(agent, Some(crate::connect::Agent::Agy | crate::connect::Agent::Grok))
+            .filter(|k| matches!(k, crate::connect::Kind::Llm { .. }))
+            .and_then(|k| crate::adapter::resolve(&k, config).ok())
+            .is_some_and(|h| h.describe().shell_mediated)
     }
 
     /// What the server tells the agent at the start: its tools, and the instructions of
@@ -273,7 +289,7 @@ impl Server {
         }
         if self.mediates_shell() {
             text.push_str(
-                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment                  and common to read, your work/ to write, your compartment's hosts only, every passage recorded.                  Builds, tests and scripts go through it; what keeps running (a server, a REPL) goes in a terminal                  (terminal_start, terminal_write, terminal_read, terminal_stop), in the same box.",
+                "\n\nYou have no shell of your own here — the shell tool runs commands in cpt's box: your compartment and common to read, your work/ to write, your compartment's hosts only, every passage recorded. Builds, tests and scripts go through it; what keeps running (a server, a REPL) goes in a terminal (terminal_start, terminal_write, terminal_read, terminal_stop), in the same box.",
             );
         }
         text
@@ -442,6 +458,12 @@ impl Server {
                 json!({ "text": { "type": "string", "description": "the whole new label" }, "why": { "type": "string" } }),
                 &["text", "why"],
             ));
+            list.push(tool(
+                "propose_extension_grant",
+                "Propose an extension's registration for this compartment alone (the whole new <config>/ext/<name>.toml text, with [cpt] scopes = [\"<this compartment>\"]), e.g. a meeting-audio grant for a meeting. It is checked as cpt reads it, waits in the person's queue with the lines it changes and your one-line reason, and is active only when the person applies it at the terminal. Do not wait for it.",
+                json!({ "name": { "type": "string", "description": "the extension (e.g. meeting-audio)" }, "text": { "type": "string", "description": "the whole registration" }, "why": { "type": "string", "description": "one line" } }),
+                &["name", "text", "why"],
+            ));
         }
         // A directing session (an orchestrator whose plan failed): it starts members of its team.
         if let Some((_, g)) = self.grant() {
@@ -462,9 +484,9 @@ impl Server {
         // Offered only where a call can be allowed: the label allows connectors of that
         // sign-in and the sign-in itself, and the session's role uses both.
         if let Ok(l) = self.label() {
-            for (h, make) in [(&CLAUDE_AI, claude_ai_tools as fn(&str) -> Vec<Value>), (&CHATGPT, chatgpt_tools)] {
-                if let Some(which) = self.hosted_which(&l, h) {
-                    list.extend(make(&which));
+            for si in SignIn::all() {
+                if let Some(which) = self.hosted_which(&l, &si) {
+                    list.extend(hosted_tools(&si, &which));
                 }
             }
         }
@@ -472,23 +494,24 @@ impl Server {
     }
 
     /// The connectors of `h` this session may use, as words for the agent; `None`: none.
-    fn hosted_which(&self, l: &crate::label::Label, h: &Hosted) -> Option<String> {
-        let prefix = format!("{}:", h.whole);
-        let mut names: Vec<&str> = l.allow.iter().map(String::as_str).filter(|a| *a == h.whole || a.starts_with(&prefix)).collect();
+    fn hosted_which(&self, l: &crate::label::Label, h: &SignIn) -> Option<String> {
+        let (whole, llm) = (h.hosted.kind.as_str(), h.llm.as_str());
+        let prefix = format!("{whole}:");
+        let mut names: Vec<&str> = l.allow.iter().map(String::as_str).filter(|a| *a == whole || a.starts_with(&prefix)).collect();
         if let Some(r) = &self.role {
             let role = l.role(r).ok()?;
-            if !role.allows(h.llm, true) {
+            if !role.allows(llm, true) {
                 return None;
             }
-            let narrowed: Vec<&str> = role.connections.iter().flatten().map(String::as_str).filter(|n| *n == h.whole || n.starts_with(&prefix)).collect();
+            let narrowed: Vec<&str> = role.connections.iter().flatten().map(String::as_str).filter(|n| *n == whole || n.starts_with(&prefix)).collect();
             if role.connections.is_some() {
                 names = narrowed;
             }
         }
-        if names.is_empty() || !l.allow.iter().any(|a| a == h.llm) {
+        if names.is_empty() || !l.allow.iter().any(|a| a == llm) {
             return None;
         }
-        Some(if names.contains(&h.whole) {
+        Some(if names.contains(&whole) {
             "every connector of that sign-in".to_owned()
         } else {
             names.iter().map(|n| &n[prefix.len()..]).collect::<Vec<_>>().join(", ")
@@ -508,18 +531,18 @@ impl Server {
 
     /// Why a call of `conn`, a connector of `h`'s sign-in, is refused, if it is: the label
     /// must allow it and the sign-in, and the session's role use both.
-    fn hosted_refusal(&self, h: &Hosted, conn: &str, writes: Option<String>) -> Result<Option<String>, String> {
+    fn hosted_refusal(&self, h: &SignIn, conn: &str, writes: Option<String>) -> Result<Option<String>, String> {
         let me = self.session.as_ref().expect("checked");
         let label = self.label()?;
         let allows = |n: &str| label.allow.iter().any(|x| crate::label::covers(x, n));
-        let llm = h.llm;
+        let llm = h.llm.as_str();
         let mut why = if !allows(conn) {
             Some(format!("compartment '{me}' does not allow the connection '{conn}'. Do the task without it, or tell the person it needs '{conn}' in the label's allow"))
         } else if !allows(llm) {
             Some(format!(
                 "compartment '{me}' allows '{conn}' but not '{llm}', the sign-in it runs through. Tell the person it needs '{llm}' in \
                  the label's allow (the arguments and results then pass through {})",
-                h.provider
+                h.hosted.provider
             ))
         } else {
             writes
@@ -548,7 +571,7 @@ impl Server {
     }
 
     /// Refuse (recorded) or record the go-ahead; an error to return if refused.
-    fn hosted_gate(&self, h: &Hosted, via: &str, tool: &str, conn: &str, args: &Value, writes: Option<String>) -> Result<(), String> {
+    fn hosted_gate(&self, h: &SignIn, via: &str, tool: &str, conn: &str, args: &Value, writes: Option<String>) -> Result<(), String> {
         if let Some(w) = self.hosted_refusal(h, conn, writes)? {
             let _ = self.hosted_record(via, tool, conn, args, false, Some(&w), None, None);
             return Err(w);
@@ -564,158 +587,91 @@ impl Server {
         }
     }
 
-    /// `claude_ai_tools` and `claude_ai_call`: judged like a connection call (the label,
-    /// then the role) and recorded either way, with a hash of the arguments.
-    fn claude_ai(&self, name: &str, a: &Value) -> Result<String, String> {
+    /// `<kind>_tools` and `<kind>_call` (`claude_ai_call`, `chatgpt_call`): a connector of
+    /// the compartment's own sign-in, through its adapter (see [`crate::hosted`]). Judged like
+    /// a connection call (the label, then the role) and recorded either way, with a hash of
+    /// the arguments; only tools that read are called.
+    fn hosted(&self, si: &SignIn, name: &str, a: &Value) -> Result<String, String> {
+        use crate::hosted::{Answer, Op, Use};
         let me = self.session.as_ref().expect("checked");
         let args = Self::arguments(a)?;
         let wanted = a["connector"].as_str().map(str::trim).filter(|c| !c.is_empty());
         let label = self.label()?;
-        let which = self.hosted_which(&label, &CLAUDE_AI).ok_or_else(|| {
-            format!("compartment '{me}' does not let this session use claude.ai connectors (the label needs claude-ai:<name> and claude, and the session's role, if any, must use both)")
+        let (kind, noun, call) = (si.hosted.kind.as_str(), si.hosted.noun.as_str(), si.call_tool());
+        let which = self.hosted_which(&label, si).ok_or_else(|| {
+            format!(
+                "compartment '{me}' does not let this session use {noun}s (the label needs {kind}:<name> and {}, and the session's \
+                 role, if any, must use both)",
+                si.llm
+            )
         })?;
-        let claude = crate::platform::Facts::host().find("claude").ok_or("Claude Code (claude) is not installed on this machine")?;
-        let home = self.state_dir.join("agents").join(me.as_str());
         let Some(wanted) = wanted else {
-            if name == "claude_ai_call" {
+            if name == call {
                 return Err("missing 'connector'".into());
             }
-            let rows: Vec<Value> = crate::claude_ai::connectors(&claude, &home)?
+            let Answer::Connectors { connectors } = Use::open(si.adapter, &self.state_dir, me)?.run(&Op::List)? else {
+                return Err("the sign-in did not list its connectors".into());
+            };
+            let rows: Vec<Value> = connectors
                 .into_iter()
-                .filter(|c| self.hosted_refusal(&CLAUDE_AI, &c.allow_name, None).is_ok_and(|w| w.is_none()))
+                .filter(|c| self.hosted_refusal(si, &c.allow, None).is_ok_and(|w| w.is_none()))
                 .map(|c| json!({ "connector": c.name, "connected": c.connected }))
                 .collect();
             return Ok(pretty(&json!({ "connectors": rows, "allowed": which })));
         };
-        // Judged by the name asked for before Claude starts, then by the connector found.
-        let asked = format!("claude-ai:{wanted}");
+        // Judged by the name asked for before the program starts, then by the connector found.
+        let asked = si.adapter.hosted_allow(wanted).unwrap_or_else(|| format!("{kind}:{wanted}"));
         let shown = a["tool"].as_str().unwrap_or(name).to_owned();
-        if let Some(w) = self.hosted_refusal(&CLAUDE_AI, &asked, None)? {
-            let _ = self.hosted_record("claude_ai_call", &shown, &asked, &args, false, Some(&w), None, None);
+        if let Some(w) = self.hosted_refusal(si, &asked, None)? {
+            let _ = self.hosted_record(&call, &shown, &asked, &args, false, Some(&w), None, None);
             return Err(w);
         }
-        let list = crate::claude_ai::connectors(&claude, &home)?;
-        let c = crate::claude_ai::find(&list, wanted).ok_or_else(|| {
-            let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
-            format!("'{wanted}' is not a claude.ai connector of this compartment's Claude sign-in (it has: {})", names.join(", "))
-        })?;
-        let server = crate::claude_ai::server_name(&c.name);
-        let conn = crate::claude_ai::allow_name(&server);
-        let tool = match name {
-            "claude_ai_call" => Some(crate::claude_ai::tool_of(&server, a["tool"].as_str().ok_or("missing 'tool'")?)?),
-            _ => None,
+        let mut u = Use::open(si.adapter, &self.state_dir, me)?;
+        if name == si.list_tool() {
+            let Answer::Tools { connector, tools, status } = u.run(&Op::Tools { connector: wanted.into() })? else {
+                return Err("the sign-in did not list the tools".into());
+            };
+            self.hosted_gate(si, &call, name, &connector.allow, &args, None)?;
+            if tools.is_empty() {
+                return Err(format!(
+                    "no tools of '{}' ({}): a person checks it with cpt connectors {kind} {me}",
+                    connector.allow,
+                    status.as_deref().unwrap_or("not one of this sign-in's connectors")
+                ));
+            }
+            let rows: Vec<Value> = tools.iter().map(|t| json!({ "tool": t.shown, "read_only": t.read_only, "description": t.description })).collect();
+            return Ok(pretty(&json!({ "connector": connector.name, "tools": rows,
+                                      "note": format!("{call} calls only the read_only ones: a tool is read_only when {}", si.hosted.read_only_by) })));
+        }
+        let given = a["tool"].as_str().ok_or("missing 'tool'")?;
+        let Answer::Found { connector, tool } = u.run(&Op::Find { connector: wanted.into(), tool: given.into() })? else {
+            return Err("the sign-in did not find the tool".into());
         };
-        let writes = tool.as_deref().filter(|t| !crate::claude_ai::reads(t)).map(|t| {
+        let writes = (!tool.read_only).then(|| {
             format!(
-                "cpt cannot tell that '{t}' only reads (its name has no get, list, search, read, ... or has a verb that changes \
-                 something), and a call through cpt has no person to approve it, so it is not called this way. Ask the person, \
-                 who can do it in a Claude session of this compartment, where each connector call is approved"
+                "cpt cannot tell that '{}' only reads (it calls a tool only when {}), and a call through cpt has no person to \
+                 approve it, so it is not called this way. Ask the person, who can do it in a {} session of this compartment, \
+                 where each connector call is approved",
+                tool.shown, si.hosted.read_only_by, si.display
             )
         });
-        let shown = tool.clone().unwrap_or_else(|| name.to_owned());
-        self.hosted_gate(&CLAUDE_AI, "claude_ai_call", &shown, &conn, &args, writes)?;
-        match tool {
-            None => {
-                let out = crate::claude_ai::run(&claude, &home, &crate::claude_ai::tools_argv())?;
-                let (tools, status) = crate::claude_ai::parse_tools(&out, &server)?;
-                let rows: Vec<Value> = tools
-                    .iter()
-                    .map(|t| {
-                        let short = &t[format!("mcp__{server}__").len()..];
-                        json!({ "tool": short, "callable": crate::claude_ai::reads(short) })
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    return Err(format!(
-                        "no tools of '{conn}' ({}): a person checks it with cpt connectors claude-ai {me}",
-                        status.as_deref().unwrap_or("not one of this sign-in's connectors")
-                    ));
-                }
-                Ok(pretty(&json!({ "connector": c.name, "tools": rows,
-                                   "note": "claude_ai_call calls only the callable ones: tools whose names show they only read" })))
-            }
-            Some(t) => {
-                let out = crate::claude_ai::run(&claude, &home, &crate::claude_ai::call_argv(&t, &args));
-                let content = out.as_ref().map_err(String::clone).and_then(|o| crate::claude_ai::parse_call(o, &t, &args));
-                let cost = out.as_ref().ok().and_then(|o| crate::claude_ai::cost(o));
-                let outcome = content.as_ref().err().cloned().unwrap_or_else(|| "ok".into());
-                let _ = self.hosted_record("claude_ai_call", &t, &conn, &args, true, None, Some(&outcome), cost);
-                Ok(crate::claude_ai::text_of(&content?))
-            }
-        }
-    }
-
-    /// `chatgpt_tools` and `chatgpt_call`: an app of the compartment's ChatGPT sign-in,
-    /// through Codex's app-server, no model in between. Judged and recorded like
-    /// `claude_ai_call`; only tools OpenAI marks read-only are called.
-    fn chatgpt(&self, name: &str, a: &Value) -> Result<String, String> {
-        let me = self.session.as_ref().expect("checked");
-        let args = Self::arguments(a)?;
-        let wanted = a["connector"].as_str().map(str::trim).filter(|c| !c.is_empty());
-        let label = self.label()?;
-        let which = self.hosted_which(&label, &CHATGPT).ok_or_else(|| {
-            format!("compartment '{me}' does not let this session use ChatGPT apps (the label needs chatgpt:<app> and codex, and the session's role, if any, must use both)")
-        })?;
-        let codex = crate::platform::Facts::host().find("codex").ok_or("Codex (codex) is not installed on this machine")?;
-        let home = crate::chatgpt::codex_home(&self.state_dir, me);
-        let Some(wanted) = wanted else {
-            if name == "chatgpt_call" {
-                return Err("missing 'connector'".into());
-            }
-            let apps = crate::chatgpt::Server::start(&codex, &home, me)?.apps()?;
-            let rows: Vec<Value> = apps
-                .into_iter()
-                .filter(|x| x.accessible && self.hosted_refusal(&CHATGPT, &format!("chatgpt:{}", x.slug), None).is_ok_and(|w| w.is_none()))
-                .map(|x| json!({ "connector": x.name }))
-                .collect();
-            return Ok(pretty(&json!({ "connectors": rows, "allowed": which })));
-        };
-        let asked = format!("chatgpt:{}", crate::chatgpt::slug(wanted.strip_prefix("chatgpt:").unwrap_or(wanted)));
-        let shown = a["tool"].as_str().unwrap_or(name).to_owned();
-        if let Some(w) = self.hosted_refusal(&CHATGPT, &asked, None)? {
-            let _ = self.hosted_record("chatgpt_call", &shown, &asked, &args, false, Some(&w), None, None);
-            return Err(w);
-        }
-        let mut server = crate::chatgpt::Server::start(&codex, &home, me)?;
-        let app = server.app(wanted)?;
-        let conn = format!("chatgpt:{}", app.slug);
-        let tools = server.tools(&app)?;
-        if name == "chatgpt_tools" {
-            self.hosted_gate(&CHATGPT, "chatgpt_call", name, &conn, &args, None)?;
-            let rows: Vec<Value> = tools.iter().map(|t| json!({ "tool": t.name, "read_only": t.read_only, "description": t.description })).collect();
-            return Ok(pretty(&json!({ "connector": app.name, "tools": rows, "note": "chatgpt_call calls only the read_only ones" })));
-        }
-        // The tool as listed, or as a session sees it (mcp__codex_apps__gmail__search_emails,
-        // gmail.search_emails, gmail_search_emails): the first form that names a listed tool.
-        let given = a["tool"].as_str().ok_or("missing 'tool'")?;
-        let bare = given.strip_prefix("mcp__codex_apps__").unwrap_or(given);
-        let prefixes = [format!("{}__", app.slug), format!("{}.", app.slug), format!("{}_", app.slug)];
-        let mut candidates = vec![bare.to_owned()];
-        candidates.extend(prefixes.iter().filter_map(|p| bare.strip_prefix(p.as_str()).map(str::to_owned)));
-        let found = candidates.into_iter().find(|c| tools.iter().any(|t| &t.name == c));
-        let t = found.clone().unwrap_or_else(|| bare.to_owned());
-        let shown = format!("{}.{t}", app.slug);
-        let why = match tools.iter().find(|x| Some(&x.name) == found.as_ref()) {
-            None => Some(format!("'{given}' is not a tool of {}: chatgpt_tools lists them", app.name)),
-            Some(x) if !x.read_only => Some(format!(
-                "'{t}' may change something (OpenAI does not mark it read-only), and a call through cpt has no person to \
-                 approve it, so it is not called this way. Ask the person, who can do it in a Codex session of this compartment, \
-                 where each app call is approved"
-            )),
-            Some(_) => None,
-        };
-        self.hosted_gate(&CHATGPT, "chatgpt_call", &shown, &conn, &args, why)?;
-        let r = server.call_tool(&app, &t, &args);
+        let conn = connector.allow.clone();
+        self.hosted_gate(si, &call, &tool.shown, &conn, &args, writes)?;
+        let r = u.run(&Op::Call { connector, tool: tool.name.clone(), args: args.clone() });
         let outcome = match &r {
-            Ok(v) if v["isError"] == true => "the app failed".to_owned(),
+            Ok(Answer::Called { called }) if called.is_error => "the connector failed".to_owned(),
             Ok(_) => "ok".to_owned(),
             Err(e) => e.clone(),
         };
-        let _ = self.hosted_record("chatgpt_call", &shown, &conn, &args, true, None, Some(&outcome), None);
-        let r = r?;
-        let text = crate::chatgpt::text_of(&r);
-        if r["isError"] == true {
-            return Err(format!("the app failed: {}", text.chars().take(500).collect::<String>()));
+        let cost = match &r {
+            Ok(Answer::Called { called }) => called.cost_usd,
+            _ => None,
+        };
+        let _ = self.hosted_record(&call, &tool.shown, &conn, &args, true, None, Some(&outcome), cost);
+        let Answer::Called { called } = r? else { return Err("the sign-in did not answer the call".into()) };
+        let text = called.text();
+        if called.is_error {
+            return Err(format!("the connector failed: {}", text.chars().take(500).collect::<String>()));
         }
         Ok(text)
     }
@@ -1069,7 +1025,7 @@ impl Server {
         let run = self.run.as_deref().unwrap_or_default();
         let owner = crate::terminal::Owner { root: &root, run, compartment: me.as_str() };
         let id = a["id"].as_str().unwrap_or_default();
-        let wait = Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(2.0).clamp(0.0, 60.0));
+        let wait = Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(5.0).clamp(0.0, 60.0));
         let show = |r: crate::terminal::Seen, id: &str| {
             let state = match (r.running, r.exit) {
                 (true, _) => "running".to_owned(),
@@ -1125,11 +1081,8 @@ impl Server {
         if name.starts_with("talk_") {
             return self.talk(name, a);
         }
-        if name.starts_with("claude_ai_") {
-            return self.claude_ai(name, a);
-        }
-        if name == "chatgpt_tools" || name == "chatgpt_call" {
-            return self.chatgpt(name, a);
+        if let Some(si) = SignIn::of_tool(name) {
+            return self.hosted(&si, name, a);
         }
         if name == "shell" {
             return self.shell(a);
@@ -1234,6 +1187,15 @@ impl Server {
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject", p.id))
             }
+            "propose_extension_grant" => {
+                let me = self.session.as_ref().expect("checked");
+                let run = self.run.as_deref().ok_or("propose_extension_grant needs a cpt run launch")?;
+                let root = self.root()?;
+                let config = self.config_dir.as_deref().ok_or("no config folder")?;
+                let p = crate::proposal::propose_ext(&root, config, &self.state_dir, me, s("name")?, s("text")?, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
+                Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; nothing is active until then", p.id))
+            }
             "ask_person" => {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
@@ -1280,6 +1242,22 @@ impl Server {
                 Ok(pretty(&rows))
             }
             "work_show" => Ok(pretty(&work::show(&self.place()?, s("id")?)?)),
+            "definitions" => {
+                let me = self.session.as_ref().expect("checked");
+                let root = self.root()?;
+                let c = match a["compartment"].as_str().filter(|c| !c.is_empty()) {
+                    None => me.clone(),
+                    Some(c) => crate::label::CompartmentId::new(c)?,
+                };
+                if &c != me && !c.is_common() {
+                    return Err(format!("a session of {me} may not read {c}'s definitions: it reads its own and common's"));
+                }
+                match (a["type"].as_str(), a["name"].as_str()) {
+                    (Some(t), Some(n)) => Ok(pretty(&crate::defs::show(&root, &c, t, n)?)),
+                    (t, None) => Ok(pretty(&crate::defs::list(&root, Some(std::slice::from_ref(&c)), t)?)),
+                    (None, Some(_)) => Err("name needs its type".into()),
+                }
+            }
             "context" => {
                 let run = self.run.as_deref().ok_or("context needs a cpt run launch")?;
                 let config = self.config_dir.as_deref().ok_or("no config folder")?;

@@ -256,7 +256,7 @@ pub(super) fn run(
                     }
                     worker
                 } else {
-                    let mut worker = Command::new(Cpt::path_setting(config, "command")?);
+                    let mut worker = super::worker(Cpt::path_setting(config, "command")?, &super::worker_env(config)?);
                     worker.args(["cpt.voice-stream/1", id, mode, model, language, target]);
                     worker
                 };

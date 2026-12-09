@@ -70,11 +70,11 @@ fn servers_are_found_with_their_names_and_secrets_become_references() {
 #[test]
 fn claude_ais_connectors_are_read_from_claude_mcp_list() {
     let answer = "Checking MCP server health…\n\nclaude.ai Claude Docs: https://api.anthropic.com/x - ✔ Connected\nclaude.ai Google Drive: https://drive.example/x - ✘ Failed to connect\nplugin:foo:bar: npx foo - ✔ Connected\n";
-    let k = mcp_find::claude_ai_connectors(answer);
+    let k = cpt::adapter::builtin::claude_ai::connectors(answer);
     assert_eq!(k.len(), 2);
-    assert_eq!((k[0].allow_name.as_str(), k[0].connected), ("claude-ai:Claude_Docs", true));
-    assert_eq!((k[1].allow_name.as_str(), k[1].connected), ("claude-ai:Google_Drive", false));
-    assert!(cpt::label::covers("claude-ai:google-drive", &k[1].allow_name));
+    assert_eq!((k[0].allow.as_str(), k[0].connected), ("claude-ai:Claude_Docs", true));
+    assert_eq!((k[1].allow.as_str(), k[1].connected), ("claude-ai:Google_Drive", false));
+    assert!(cpt::label::covers("claude-ai:google-drive", &k[1].allow));
 }
 
 #[test]
@@ -270,6 +270,19 @@ fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
     assert!(may_carry_secret("https://mcp.example.com/x") && may_carry_secret("http://localhost:3000/x") && may_carry_secret("http://127.0.0.1/x"));
     assert!(!may_carry_secret("http://mcp.example.com/x") && !may_carry_secret("http://localhost.evil.example/x"));
     assert_eq!(redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY".into(), "SECRETHEADER".into()]), "401 for https://h/?key=***: bad Bearer ***");
+}
+
+#[test]
+fn no_part_of_a_secret_is_left_when_secrets_overlap_or_one_holds_another() {
+    use cpt::mcp_bridge::redact;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // The shorter first: the rest of the longer one is taken out too.
+    assert_eq!(redact("got abcd1234efgh5678 back", &s(&["abcd1234", "abcd1234efgh5678"])), "got *** back");
+    // Two that overlap, and one that overlaps itself.
+    assert_eq!(redact("x wxyzabcdef y", &s(&["wxyzab", "abcdef"])), "x *** y");
+    assert_eq!(redact("aaaaa", &s(&["aaaa"])), "***");
+    // What is no secret stays, and secrets under 4 bytes are not looked for.
+    assert_eq!(redact("key abc is fine", &s(&["abc", "zzzz"])), "key abc is fine");
 }
 
 #[test]

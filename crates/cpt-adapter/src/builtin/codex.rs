@@ -67,6 +67,9 @@ impl Adapter for Codex {
             protected: crate::strings(&["config.toml", "managed_config.toml", "rules/"]),
             // `CODEX_HOME/skills`: the person's skills.
             skills: crate::strings(&["skills/"]),
+            shell_mediated: false,
+            probe: strings(&["--version"]),
+            own_env: strings(&["CODEX_"]),
             usage: vec![UsageSource { glob: "sessions/**/*.jsonl".into(), sqlite: None }],
         }
     }
@@ -197,6 +200,24 @@ impl Adapter for Codex {
             }
         }
         Ok(out)
+    }
+
+    fn hosted(&self) -> Option<crate::hosted::Hosted> {
+        Some(super::chatgpt::hosted())
+    }
+
+    fn hosted_step(&self, op: &crate::hosted::Op, so_far: &[Value], run_dir: &str) -> Result<crate::hosted::Step, String> {
+        super::chatgpt::step(op, so_far, run_dir)
+    }
+
+    /// Codex names an app's tools by its slug, and so does a label.
+    fn hosted_allow(&self, wanted: &str) -> Option<String> {
+        let w = wanted.trim();
+        Some(format!("{}:{}", crate::CHATGPT, super::chatgpt::slug(w.strip_prefix("chatgpt:").unwrap_or(w))))
+    }
+
+    fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+        super::chatgpt::guard(name, path, home, text)
     }
 }
 

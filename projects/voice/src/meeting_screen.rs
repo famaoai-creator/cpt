@@ -19,8 +19,8 @@ struct Reply {
     lines: Vec<String>,
 }
 
-async fn recognize(command: &str, language: &str, png: Vec<u8>) -> Result<Reply> {
-    let mut child = tokio::process::Command::new(command)
+async fn recognize(command: &str, env: &[String], language: &str, png: Vec<u8>) -> Result<Reply> {
+    let mut child = super::worker(command, env)
         .args(["cpt.meeting-screen-ocr/1", language])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -89,6 +89,7 @@ pub(super) fn render(
     markdown: &mut String,
 ) -> Result<()> {
     let command = Cpt::path_setting(config, "command")?;
+    let env = super::worker_env(config)?;
     let language = required(config, "language")?;
     let start = evidence["start_unix"]
         .as_u64()
@@ -114,7 +115,7 @@ pub(super) fn render(
             continue;
         }
         let png = verified_png(folder, artifact)?;
-        let reply = runtime.block_on(recognize(command, language, png))?;
+        let reply = runtime.block_on(recognize(command, &env, language, png))?;
         if reply.lines.is_empty() {
             writeln!(markdown, "  - 認識できた文字なし")?;
         }

@@ -17,7 +17,7 @@ mod pdf_lowlevel;
 mod render;
 mod text;
 
-pub use images::{extract_images, ExtractedImage, ExtractedImages};
+pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
 pub use check::{check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
 pub use render::{render_markdown, RenderReport, RenderTarget};

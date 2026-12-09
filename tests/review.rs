@@ -195,8 +195,25 @@ fn an_artifact_that_became_a_link_is_not_taken() {
     let ev = work::evidence(&p, &id, 0, "", "agent").unwrap();
     assert!(!ev.ok && ev.detail.contains("not a plain file"), "{}", ev.detail);
     assert!(work::deliver(&p, &id, "", "agent").is_err());
-    assert!(life::promote(&t.root, &t.p("b"), &b, &t.p("b/work/report.md"), "person").is_err());
+    assert!(life::promote(&t.root, &t.p("b"), &b, &t.p("b/work/report.md"), "person", None).is_err());
     assert!(!t.p("b/out/report.md").exists());
+}
+
+#[test]
+fn an_accept_copies_only_the_bytes_its_evidence_names() {
+    let t = Tree::new();
+    let b = label::CompartmentId::new("company-b").unwrap();
+    fs::create_dir_all(t.p("b/work")).unwrap();
+    fs::write(t.p("b/work/report.md"), "reviewed").unwrap();
+    let reviewed = audit::sha256_hex(b"reviewed");
+    // Rewritten after the check of its evidence: those bytes are not copied.
+    fs::write(t.p("b/work/report.md"), "rewritten after the review").unwrap();
+    let e = life::promote(&t.root, &t.p("b"), &b, &t.p("b/work/report.md"), "person", Some(&reviewed)).unwrap_err();
+    assert!(e.contains("changed since its evidence"), "{e}");
+    assert!(!t.p("b/out/report.md").exists());
+    fs::write(t.p("b/work/report.md"), "reviewed").unwrap();
+    let out = life::promote(&t.root, &t.p("b"), &b, &t.p("b/work/report.md"), "person", Some(&reviewed)).unwrap();
+    assert_eq!(fs::read_to_string(out).unwrap(), "reviewed");
 }
 
 #[test]

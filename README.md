@@ -53,7 +53,8 @@ cd company-a && cpt run                             # 初回は /login（その�
    ├─ inbox/               入ってきた原本（セッションは読むだけ）
    ├─ work/                作業中（セッションが読み書きする）
    ├─ out/                 承認した成果物（版で残す。セッションは書けない）
-   └─ share/company-a/     A社に見せるもの（契約の path はここを指す。セッションは書けない）
+   ├─ share/company-a/     A社に見せるもの（契約の path はここを指す。セッションは書けない）
+   └─ defs/                このコンパートメントの定義（cpt def で入れる。セッションは読むだけ）
 ```
 
 ```toml
@@ -99,7 +100,7 @@ cpt act list                   # 書き込み。待っているものには、�
 cpt which <path>                          # 所属と処理ポリシー
 cpt check [--as <id>] <read|write> <path> # 可否（拒否なら exit 1）
 cpt policy <path>...                      # 複数の入力をまとめて処理するときの、最も厳しい条件
-cpt hook <claude|codex|devin|grok|agy|api> # エージェントのフック（cpt hook llm <接続名> も）
+cpt hook <claude|codex|devin|grok|cursor|agy|api> # エージェントのフック（cpt hook llm <接続名> も）
 cpt help                                  # コマンドの一覧（cpt --version で版）
 ```
 
@@ -197,8 +198,8 @@ cpt audit prune --before 2026-01-01   # その日より前に終わった区切�
 ```
 
 - **区切りと封印**：ログは年単位で育つので、区切って持ちます。開いている区切り（`audit.jsonl`）が 64 MiB を超えると、`cpt run` が封じて `.cpt/audit/seg-<最初>-<最後>.jsonl` に移します。封印（最初と最後の行、最初の行の前のハッシュ、最後の行のハッシュ、長さ、SHA-256）を `.cpt/audit/seals.jsonl` に足します。鎖は区切りをまたいでつながり、次の区切りの最初の行は封じた最後の行に続きます。大きさは `CPT_AUDIT_SEGMENT_BYTES` で変えられます。
-- **起動前の確認**：`cpt run` は、封印どうしのつながり、封じた区切りの長さ、開いている区切りの鎖を確かめてから起動します。封じた区切りの中を同じ長さのまま書き換えたものは、`cpt audit verify` が見つけます（定期的に実行してください）。
-- **古い区切りを消す**：`cpt audit prune` は、人が日付を打って確かめたときだけ動きます。消す前に、消す区切りの封印を名前に挙げた記録をログに残します。封印は残すので、残った部分の検証は続けられます。索引が持つもの（印、起動、使用量）は残り、消すのは行そのものです。
+- **起動前の確認**：`cpt run` は、封印どうしのつながり、封じた区切りの長さ、開いている区切りの鎖を確かめてから起動します。封じた区切りの中を同じ長さのまま書き換えたものは、`cpt audit verify` が見つけます（定期的に実行してください）。確かめはロックを取らずに読むので、別の起動が封じている最中だと食い違って見えることがあります。そのときは、ログのロックを取り、途中で止まった封印を仕上げてから確かめ直します（`cpt audit verify` も同じです）。
+- **古い区切りを消す**：`cpt audit prune` は、人が日付を打って確かめたときだけ動きます。消す前に、消す区切りの封印を名前に挙げた記録をログに残します。封印は残すので、残った部分の検証は続けられます。索引が持つもの（印、起動、使用量）と、鍵の成績（`cpt judgment stats`）は残り、消すのは行そのものです。
 - **途中で切れた行**：書き込み中の停止やディスクの満杯でログの最後の行が途中で切れていたら、次の追記のときに直します。切れた部分を `.cpt/audit.torn.<時刻>` に取り分け、最後の完全な行まで戻し、`recovered` の記録を残してから続けます。行の長さに上限はありません。
 
 - 各行は、時刻・ツール・セッション・パス・所属・許可か拒否か・理由・使われた契約・ラベルの SHA-256 と、**直前の行のハッシュ**を持ちます。行の編集、削除、並べ替えは `cpt audit verify` で検出できます。
@@ -338,6 +339,28 @@ cpt run --llm grok -- -p "見積書を作って"    # 一回きり
 
 `cpt ask` からは、Grok の ACP サーバ（`grok agent stdio`）と話します。
 
+### Cursor Agent で動かす
+
+```sh
+cpt run --llm cursor -- login              # 初回だけ：このコンパートメント用の Cursor にサインイン
+cpt run --llm cursor -- -p "見積書を作って"   # 一回きり
+```
+
+ラベルの `allow` に `cursor` を入れると使えます（`cursor-agent` が PATH にあれば `cpt llms` に出ます）。コンパートメントごとに専用の `HOME` を渡すので、サインイン・設定・会話の記録はコンパートメントごとに分かれます。サインインは一度だけ要ります（この `HOME` の中の `~/.cursor` に保存します）。
+
+| 仕組み | Cursor Agent での形 |
+|---|---|
+| フック | `hooks.json` の `preToolUse`（すべてのツールの前、MCP の呼び出しは `beforeMCPExecution`）、開始時、終了時、止まる前（`stop`）。ツールの呼び出しは `{"permission": "deny"}` で断り、フックが動かなければ止める（`failClosed`）。ほかのイベントは Cursor がそのイベントで読む欄で答える：開始時に止めるときは `{"continue": false}` と終了コード 2、止まる前に知らせることがあれば `followup_message`、何もなければ `{}` |
+| 設定 | `CURSOR_CONFIG_DIR` の `cli-config.json`（拒否ルール）と `mcp.json`（cpt と、ラベルが許すコネクタだけ）。ほかの Cursor の設定は読ませない |
+| シェル | **使わせない**。Cursor のサンドボックスは cpt の監査ログや契約で開いたフォルダを閉じきれないため。シェルの代わりに、cpt の MCP サーバ（`cpt`）の `shell` を使えます |
+| ファイル操作 | `Read`・`Write`・`StrReplace`・`Delete`・`Grep`・`Glob` を、1回ずつフックで判断する |
+| 承認 | 尋ねない（`--force`、`--trust`、`--approve-mcps`）。判断はすべてフックが行う |
+| プロジェクト設定 | `.cursor/hooks.json`、`.cursor/cli-config.json`、`.cursor/mcp.json`、`.claude/settings.json`、`.claude/settings.local.json`（Cursor は Claude Code のフックも読むため）などがあると起動を断る |
+
+`cpt ask` からは、Cursor の ACP サーバ（`cursor-agent acp`）と話します。
+
+まだ入っていないもの：会話の使用量の集計（Cursor Agent はローカルに構造化されたトークン使用量を残さないため）、サブエージェント（止めています）。モデルの推論の度合い（`--effort`）は、Cursor はモデルの名前で選ぶため受け付けません（`--model` を使います）。
+
 ### Antigravity CLI で動かす
 
 ```sh
@@ -360,7 +383,7 @@ cpt run --llm agy -- -p "見積書を作って"     # 一回きり
 
 ### シェルを使わせないエージェントには、cpt の箱のシェルと端末
 
-Grok Build と Antigravity CLI には自分のシェルを使わせない代わりに、cpt の MCP サーバ（`cpt`）がシェルを渡します。どちらも cpt の箱の中で動きます。読めるのはそのコンパートメントと common だけで、書けるのは `work/` だけです。ネットワークは閉じ、コンパートメントが許す接続先にだけ、出口（記録付き）を通して出られます。役割にシェルがなければ断り、運用者のゲートにはシェルのコマンドとして尋ねます。Claude Code・Codex・Devin は、cpt が規則を書く自分のシェルを使い、これらの道具は出ません。
+Grok Build・Cursor Agent・Antigravity CLI には自分のシェルを使わせない代わりに、cpt の MCP サーバ（`cpt`）がシェルを渡します。どれも cpt の箱の中で動きます。読めるのはそのコンパートメントと common だけで、書けるのは `work/` だけです。ネットワークは閉じ、コンパートメントが許す接続先にだけ、出口（記録付き）を通して出られます。役割にシェルがなければ断り、運用者のゲートにはシェルのコマンドとして尋ねます。Claude Code・Codex・Devin は、cpt が規則を書く自分のシェルを使い、これらの道具は出ません。どちらにするかは cpt がエージェントを名指しして決めるのではなく、adapter が `Describe` の `shell_mediated` で示します（WASM の adapter も同じ欄で示せます）。
 
 - **`shell`：** 1回で終わるコマンド（ビルド、テスト、スクリプト）。600秒まで、既定120秒です。
 - **端末（`terminal_start`・`terminal_write`・`terminal_read`・`terminal_stop`・`terminal_list`）：** 終わらないもの（REPL、監視、時間のかかるビルド、聞き返してくるプログラム）を、同じ箱で動かし続けます。箱には自分のネットワークがないので、サーバを開いて待ち受けることはできません。
@@ -418,7 +441,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 
 ### エージェントごとの違いは adapter に閉じる
 
-Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API で違う部分は、`src/adapter/` の `Adapter` trait にまとめてあります。cpt 本体はコンパートメントのルールを中立の `Rules` に組み立て、エージェントを名指しせずに adapter を呼びます。
+Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API で違う部分は、`src/adapter/` の `Adapter` trait にまとめてあります。cpt 本体はコンパートメントのルールを中立の `Rules` に組み立て、エージェントを名指しせずに adapter を呼びます。
 
 | メソッド | 役割 |
 |---|---|
@@ -429,6 +452,11 @@ Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API で違う部分
 | `ask(resume)` | `cpt ask` で動かすときの引数とプロトコル |
 | `explain_failure(error)` | `cpt ask` のターンが失敗したとき、エージェント自身の言葉に「何をすれば直るか」を足す（任意。既定は何も足さない）。たとえば Claude Code の adapter は、未サインインを `cpt run` と `/login` の案内に直す。WASM の adapter にも同じ要求が届き、この要求を知らない古いモジュールは「足すことなし」として扱う |
 | `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
+| `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
+| `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
+| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message` など。既定は直さない）。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
+
+`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所は、`cpt-adapter` の `mcp_configs` の表にまとめてあり、プログラムを足すときは表に1行足します。
 
 adapter は入出力をしません。ファイルを読まず、何も起動せず、何も書きません。判断（パスごとの可否、記録、由来の印）も本体に残します。受け渡すデータはすべてシリアライズできるので、adapter を WebAssembly などで外から渡す形にも広げられます。ただし adapter は信頼される側です。翻訳を間違えればコンパートメントのフォルダが開いてしまうので、新しい adapter は `cpt-eval` を通してから採用します。
 
@@ -443,7 +471,7 @@ adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対�
 adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない
 ```
 
-- **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。`Describe` の欄を足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで6つのどれかを選ぶ）。
+- **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
 - **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。
 - **cpt が読み込む条件**：
   - ハッシュが一致する。
@@ -458,7 +486,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
 - **adapter が失敗・暴走したとき**：フックはツールの呼び出しを拒否します。
 - **プログラムの上書き**：起動するプログラムは adapter が名乗る `CPT_*` 変数で差し替えられます。
 
-組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
+組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。Cursor Agent も `adapters/builtin-wasm`（`--features cursor`）で WASM にビルドできます。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
 
 最初に、組み込みの Devin と、WASM にした Devin を比べた結果です。`cpt run --print` の出力はフォルダ名以外まったく同じでした。フックの答えは21件中20件が同じで、残る1件は拒否の理由の文に adapter のパスが付くだけです。フックの所要時間は平均 9ms から 11ms でした。
 
@@ -994,7 +1022,7 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 
 次の3種類を調べ、`connections.toml` にまだ無いものについて、そのまま貼れる定義を表示します。キーの値は表示しません。
 
-- エージェント CLI（claude、codex、gemini など）：`--version` を実行して確かめる
+- エージェント CLI（claude、codex、gemini、cursor-agent など）：`--version` を実行して確かめる（組み込みのエージェントは、プログラムの名前と確かめ方を adapter の `Describe` の `probe` が示す。Antigravity は `--help`）。`cursor-agent` は組み込みの Cursor Agent の名前 `cursor` で出し、`cpt run --llm cursor` で使えます（`grok` とは別扱い）
 - クラウド：環境変数のキー名、`~/.aws/config` のプロファイル名（Bedrock）、Vertex の設定
 - この機械で動く LLM サーバ（Ollama、LM Studio、llama.cpp）：localhost のモデル一覧
 
@@ -1026,6 +1054,7 @@ cpt work list | show w1
 ```
 
 - **証跡がなければ提出できず、人が accept するまで完了しません。** 提出後に成果物が変わると、accept できません。
+- 証跡・提出・判定・取り消しは、作業ごとのロックの中で状態を確かめて記録します。エージェントと cpt が同時に提出しても、判定の後に古い提出が届いて、受け入れた作業が「提出済み」に戻ることはありません。
 - `check` のコマンドは、レビューで人が確認してから実行します（エージェントが書いたコマンドを黙って実行しない）。セッションと同じような囲いの中で動かします。そのコンパートメントと common だけを読め、`work/` にだけ書け、ネットワークはありません。**囲いは使う前に毎回試します**（下の「check の囲い」）。囲いが無い、または試験に落ちたときは、その理由を表示してから確かめます。
 - 成果物は、名付けた場所にある普通のファイルだけを受け付けます。あとからシンボリックリンクに替えられたもの（他のコンパートメントのファイルを指すなど）は、証跡にも提出にも `out/` への取り込みにも使えません。
 - レビュー画面には、成果物に付いた由来の印（どのコンパートメントの情報を含むか）も出ます。
@@ -1072,11 +1101,11 @@ artifact = ["work/replies/{sid}.md"]
   - 受け取る側のラベルに `kind = "routed"` の源が無ければ送りません。どの LLM で扱うかも、受け取ったコンパートメントのラベルが決めます。
   - どの規則にも当たらないもの、2社以上の規則に当たるもの、受け取りを書いていないコンパートメントに当たるものは、元の源のコンパートメントに残ります。
   - 振り分けたものは元のコンパートメントには残しません（A社のメールを `self` に置いたままにしない）。
-- **作業**：レシピは、新しい項目と中身の変わった項目ごとに `cpt work` を1つ開きます。同じ項目と同じ中身からは、二度開きません。レシピの `version` を上げても、すでに取り込んだ項目では作業を開き直しません。新しい版になるのは、それ以降に来た項目と、中身が変わった項目の作業です（版を上げたとたんに、過去の分でエージェントがまとめて動かないようにするためです）。
+- **作業**：レシピは、新しい項目と中身の変わった項目ごとに `cpt work` を1つ開きます。同じ項目と同じ中身からは、二度開きません（作業を開いた後、そのことを書き留める前に取り込みが止まっても、次の取り込みは開いた作業を見つけて使います）。レシピの `version` を上げても、すでに取り込んだ項目では作業を開き直しません。新しい版になるのは、それ以降に来た項目と、中身が変わった項目の作業です（版を上げたとたんに、過去の分でエージェントがまとめて動かないようにするためです）。
   - レシピに `run` が無ければ、エージェントは起動しません。`run` があれば、下の「作業をエージェントに渡す」のとおり、狭い役割のエージェントに渡します。
   - 作業の目的に、項目の本文は入れません。入れられるのは置いた場所（`{path}`）、id の安全な形（`{sid}`）、源の名前（`{source}`）だけです。メールに指示が書いてあっても、目的の文にはなりません。
   - 成果物は、セッションが書ける場所（`work/` など）に限ります。
-- **読むのは、そのコンパートメントのサインインで、読むだけの道具だけ**です。ChatGPT のアプリは Codex の app-server から直接読みます（モデルは使わず、OpenAI が読み取り専用と示した道具だけ）。claude.ai のコネクタは、1回の呼び出しだけをする Claude の実行で読みます（費用がかかるので、間隔は15分以上）。読むたびに、ラベルが接続先とそのサインイン（`codex` / `claude`）の両方を許しているかを確かめます。`connections.toml` のコネクタから読むのは、まだです。
+- **読むのは、そのコンパートメントのサインインで、読むだけの道具だけ**です。ChatGPT のアプリは Codex の app-server から直接読みます（モデルは使わず、OpenAI が読み取り専用と示した道具だけ）。claude.ai のコネクタは、1回の呼び出しだけをする Claude の実行で読みます（費用がかかるので、間隔は15分以上）。読むたびに、ラベルが接続先とそのサインイン（`codex` / `claude`）の両方を許しているかを確かめます。`connections.toml` のコネクタから取り込みの源として読むのは、まだです（セッションの外のプログラムが読むだけの道具を呼ぶのは `cpt act read`）。
 - **置いたファイル（`drop`）**：最初に読むときに `inbox/<源>/` を作ります（場所は `cpt intake status` の `drop_into`）。ファイルの名前は作業の目的に `{path}` として入るので、改行などの制御文字を含む名前や、150文字を超える名前は取り込みません（`refused_names` に数が出ます）。フォルダから出したファイルは忘れ、置いてある間は二度と作業にしません。2万件を超えたら読みません（済んだものを出してください）。
 - **記録**：読むたびに、監査ログに件数と、置いた場所とハッシュを残します。本文は残しません。振り分けたものは、受け取ったコンパートメントの分の行（`"event": "routed"`）も残します。エラーは種類（最初の数語）だけを残します。道具の答えには本文が入りうるので、全文は源の記録（`<state>/intake/`）にだけ置きます。
 - **失敗**：失敗すると、次に読むまでの間隔を2倍ずつ延ばします（8倍まで）。2回続けて失敗したとき、または `every` の3倍のあいだ成功していないときは、`stalled` と表示します。止まった源が正常に見えないようにするためです。
@@ -1274,7 +1303,7 @@ packs = ["financial"]      # 統制パック（<config>/controls/<名前>.toml�
 [[rule]]
 decision = "accept"        # accept | rework | dispatch | share | release | send | dispose | prune
                            # | tools | schedule | new | close | secret-remove | capture | answer
-                           # | agenda | knowledge | label
+                           # | agenda | knowledge | label | define | record
 compartment = "company-b"  # または "*"
 recipe = "reply"           # accept/rework はこのレシピの作業だけ（dispatch は source = "<c>/<source>"）
 mode = "live"              # shadow（既定）| live
@@ -1297,15 +1326,15 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `cpt unhold` で解除できるのは人だけです。
   - hold した範囲では、規則による判断も自動の受け渡しも、分類役も止まります。
   - 範囲は `all`、`compartment:<c>`、`recipe:<c>/<r>`、`source:<c>/<s>`、`decision:<d>`、`rule:<id>` です。
-- **ブレーカー：** 失敗の連続や抜き取りでの不同意が上限に達すると、cpt が自分で hold をかけます（`by = "breaker"`）。
+- **ブレーカー：** 失敗の連続や抜き取りでの不同意が上限に達すると、cpt が自分で hold をかけます（`by = "breaker"`）。hold は、上限に達した失敗や不同意を書くのと同じロックの中で、それより先に書きます。そのため、その間に規則が live で決めることはなく、途中でプロセスが落ちても hold は残ります。
 - **取り消し：** `cpt work retract <id> --reason …` で、受理済みの成果を `out/`（と `share/`）から下げ、由来の印ごと `work/retracted/<id>/` に移します。作業は人のレビュー待ちに戻ります。
 - **統制パック：** ガイドライン（金融庁の AI ディスカッションペーパーなど）が求める統制を、別のファイルで重ねられます。パックに書けるのは次のとおりで、どれも締める方向にだけ働きます。
   - `forbid`：任せない判断
   - `live = false`：すべての規則を影モードにとどめる
-  - `shadow_agreed_min`：live にする前に、人と続けて一致した件数
+  - `shadow_agreed_min`：live にする前に、人と続けて一致した件数（鍵が答える間に人が不一致にしたら、記録するときに影モードに戻します）
   - `sample_min`：抜き取る割合の下限
   - `daily_max`、`hours`：1 日の件数と時間帯
-  - `[breaker]`：ブレーカーの上限
+  - `[breaker]`：ブレーカーの上限（方針の値と既定値（失敗3回、不同意1回）より緩い値は効きません）
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数
   - 例は `controls/financial.example.toml` です。法令との対応は、使う側で確かめてください。
@@ -1324,9 +1353,10 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | close | `cpt close` | `delete_data = true` のときだけ `--delete-data` も |
   | secret-remove | `cpt secret remove` | |
   | capture | `cpt device capture` | `source`。マイクとカメラは周りの人も写すので人だけ |
-  | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref meeting:…`）は規則では載せません。収録するものは人が決めます |
+  | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref meeting:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
+  | record | `cpt meeting-audio capture <イベント>`（その会議の許可が無いとき） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」 |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
-  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです |
+  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです |
 
 - **二重の鍵：** share、release、send の規則には `keys = ["checker", "second"]` のように役割を書けます。
   - それぞれの役割のエージェントが、別々の会話でファイルを読みます。全員が OK で始めたときだけ通します。
@@ -1340,9 +1370,9 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 - **人に残すもの：** cpt の考え方は「責任は人が持ち、作業は AI に任せられる」です。人が必ず行うのは、責任を引き受ける行為と、人にしかできない行為だけです。
   - 責任を引き受ける行為：方針（`autonomy.toml`、統制パック、gate）を書くこと、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）、契約の締結。
   - 安全装置と権限の拡大：hold の解除、ラベルの許可を広げること。
-  - 人にしかできない行為：秘密情報の値の入力、OS の管理者権限が要る作業（pkg のインストールなど）、マイクとカメラの収録開始（周りの人も写るため）。
+  - 人にしかできない行為：秘密情報の値の入力、OS の管理者権限が要る作業（pkg のインストールなど）、マイクとカメラの収録開始（周りの人も写るため）。ただし、カレンダーで予定された会議の録音は、条件つきで `record` の規則に任せられます（下の「会議の録音を規則で始める」）。
   - これ以外は、規則を書けば任せられます。規制業界で人の関与が必須の判断は、統制パック（`forbid`）や Cedar の forbid で任せないように締めます。
-- **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`）。** ラベルを広げる変更と方針の規則は人のものですが、人がコマンドを打つ必要はありません。
+- **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`、拡張の許可は `cpt ext propose`）。** ラベルを広げる変更と方針の規則は人のものですが、人がコマンドを打つ必要はありません。
   - エージェントやプログラムが変更案を書きます。ラベルは新しい全文を `{"text": "...", "why": "..."}`、方針は足す規則を `{"rules": "[[rule]] ...", "why": "..."}` として標準入力で渡します。セッションが案を出せるのは、自分のコンパートメントのラベルだけです。
   - 案は作るときに検査します（ラベルが読めること、規則を足した方針を cpt が読み込めること）。案は `cpt queue` に `label` または `policy` の判断として並び、変わる設定（`-`/`+`、表の中の設定は `[role.writer] shell = false` のように表の名前つき）、誰の案か、理由を見せます。ラベルを広げる案には、何を広げるか（`WIDENS allow` など）を見出しに出します。
   - 人に見せきれない大きな案（変わる設定や足す規則が40行を超えるもの）は作れません。分けて出します。見せていない変更を適用しないためです。
@@ -1439,7 +1469,7 @@ permit (principal, action == Cpt::Action::"share", resource) when { context.keys
 | 流れ | 中身 | 形 |
 |---|---|---|
 | **受け取る** | 外から入るもの（チャンネルの発言、メール、指示） | intake の受信箱。チャンネルの発言は drop ソースの1件として入り、レシピで仕事になります |
-| **送る** | 外への作用（投稿、送信、書き込み） | 封筒（`<コンパートメント>/out/send/<id>.json`）。人か、方針の live な規則が `send` を決めたときに cpt が届けます |
+| **送る** | 外への作用（投稿、送信、書き込み） | 封筒（`<コンパートメント>/out/send/<id>.json`）。人か、方針の live な規則が `send` を決めたときに cpt が届けます。書いた後に封筒が書き換えられていれば送りません |
 | **問う** | 人を待つもの（判断、セッションの質問、お知らせ） | 1本の列（`cpt queue`）。端末で答えるか、方針が許すチャンネルで答えます |
 
 **チャンネル**（Slack、HTTP、運用者のプログラム）は運び手にすぎません。各チャンネルはどれか1つのコンパートメントのラベルに書き、そのコンパートメントのものです。
@@ -1743,10 +1773,13 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt autonomy tick`、鍵があれば鍵の OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。
 - **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
 - **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
+- **頼んだとおりに**：封筒はコンパートメントの `out/` にあり、そのセッションが書き換えられます。そこで、頼んだときの封筒の sha256 を cpt の状態フォルダ（セッションからは書けない）に残し、`cpt act deliver`（人でも規則でも）はそれと一致するときだけ呼びます。変わっていれば断ります（`cpt act withdraw` で取り下げ、頼み直します）。呼んでいる間に封筒が変わったときは、答えをどの案件にも伝えません。この版より前に頼んで待っているものは sha256 が無いので届けません。取り下げて頼み直してください。
+- **前の滞在の書き込みは届けない**：案件のある状態で頼んで待っている書き込みは、案件がその状態を出て入り直した後（またはほかの状態にいる間）は届けません。入り直した状態では頼み直します。
 - **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
 - **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
-- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。
+- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。戻せる書き込み（`reversible`）が接続先のエラーで終わったときは、案件を hold し、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは頼み直しません。
 - **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
+- **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
 - **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかの判断は、これまでどおり `send` の規則です。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
 - **記録**：`"access": "act"` の行（asked、executing、done、withdrawn）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
@@ -1754,6 +1787,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 ```sh
 cpt act list [--compartment <c>] | show <c>/<id>
 cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]   # セッションの外のプログラム
+cpt act read <c> --tool <conn:tool> [--args <json>] [--ext <名前>]   # セッションの外のプログラム：reads の道具だけ
 cpt act deliver <c>/<id>         # 人、または live な規則
 cpt act withdraw <c>/<id>        # セッションの外なら誰でも（狭める方向なので）
 ```
@@ -1820,6 +1854,25 @@ cpt kit list
 - **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。
 - **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
 
+#### 必要な定義を宣言する（`cpt.kit/2` の `[requires]`）
+
+キットが、コンパートメントごとの定義（上の「定義」、`cpt def`）のうち、どの型を使うかを宣言できます。`schema = "cpt.kit/2"` にして `[requires]` を書きます（`cpt.kit/2` は `cpt.kit/1` に `[requires]` を足しただけで、ほかは同じです。`cpt.kit/1` のキットはそのまま使え、`[requires]` を書くと断ります）。
+
+```toml
+schema = "cpt.kit/2"
+name = "meeting-minutes"
+version = 1
+
+[requires]
+"cpt.design/1" = { need = "required", why = "議事録 HTML の体裁" }
+"cpt.glossary/1" = { need = "optional" }
+```
+
+- **書けること**：型の名前（`cpt.<型>/<版>`、`cpt def` と同じ形）ごとに、`need`（`required` か `optional`）と、任意で1行の `why`（200バイトまで）。ほかのキーや形の違う型の名前は、`cpt kit check` が断ります。並べられるのは32個までです。cpt は型の名前の形だけを確かめ、型の意味は読みません。
+- **キットは定義を持ちません**：デザインや用語集はコンパートメントごとのデータなので、キットに入れず、各コンパートメントが `cpt def add` で入れます。`cpt kit install` は定義を作らず、要件をキットの控え（`kits/<名前>/kit.toml`）と一緒に残し、必要な定義を入れるよう案内するだけです。入れる時点ではどのコンパートメントで使うかが決まっていないため、必須の型が無くても入れること自体は断りません。
+- **満たしているかを見る**：`cpt kit status <名前> --compartment <c>` が、型ごとに `<c>` 自身の定義があるか（`present`、あればその名前 `names`）を示します。読むだけで、コンパートメントには何も書きません。common の定義は数えません。必須の型が欠けていれば `missing_required` に並べ、`cpt def add` の案内を出し、終了コードは1です（`--compartment` を付けないときは分からないので、満たしていない扱いです。ラベルの要求も比べられないので `all_adopted` は false で、`hint` に `--compartment` を付けるよう出します）。`cpt kit status` は運用者のコマンドなので、セッションからはほかのコンパートメントの定義を含めて何も聞けません。`cpt kit list` も各キットの要件を示します。
+- **まだしないこと**：必須の定義が欠けているコンパートメントで、そのキットの工程やプログラムを止めることはまだしません。今は status で示すだけです。
+
 - **コンパートメントをまたぐ案件**：まだありません。1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（`docs/case-draft.md` 9.4）。
 
 ## フィルタ：入るもの・出るものを中身で見る（`cpt filter`）
@@ -1839,6 +1892,7 @@ cpt kit list
 cpt 自身の検査（`builtin`）は `filters.toml` がなくても、すべての段で効きます。
 
 - **秘密**：`sk-ant-`、`ghp_`、`xoxb-`、`AIza`、`AKIA…`、秘密鍵などの形。コンパートメントの秘密の値そのもの。書き込み・送信・全体の知識への格上げでは refuse、事実では hold、ほかでは flag です。
+  - コンパートメントの秘密が一覧にあるのに値を読めないとき（キーチェーンがロックされている、ファイルが壊れているなど）は、確かめられないので、書き込み・送信・格上げ・事実では hold にします（`secret-unchecked`）。通しません。
 - **カード番号**：Luhn で確かめます。書き込み・送信・格上げでは hold です。
 - **仕込まれた指示**：「ignore previous instructions」「これまでの指示を無視」などの言い回し。
 - **見えない文字**：ゼロ幅文字や向きを変える文字。
@@ -1898,7 +1952,7 @@ pass    = ["proceed"]
 答えは `{"value": …, "confidence": 0..1, "reason": "…"}` です。型に合わない答え、走らなかったときは「答えなし」で、人が決めます。
 
 - **すべて記録します。** 鍵の答えと、作業の助言（`cpt work review` の助言役）を `"access": "judgment"` の行として残します。誰が、何について、何を読んで（ハッシュ）、どう答え、通したかが残ります。
-- **成績はコンパートメントごと、判断ごとです。** コンパートメント A の「checker」の成績は、コンパートメント B の規則を本番に上げません（`cpt judgment stats` には、全体と `役割@コンパートメント/判断` の両方が出ます）。同じものに何度か答えた鍵は、人が決める直前の答えで1回だけ数えます。照らし終えた判断は監査ログの刈り込みと別に保つので、ログを刈っても成績は消えません。
+- **成績はコンパートメントごと、判断ごとです。** コンパートメント A の「checker」の成績は、コンパートメント B の規則を本番に上げません（`cpt judgment stats` には、全体と `役割@コンパートメント/判断` の両方が出ます）。同じものに何度か答えた鍵は、人が決める直前の答えで1回だけ数えます。照らし終えた判断は監査ログの刈り込みと別に保ち、刈り込みは消す前に照らし直すので、ログを刈っても成績は消えません。ただし、刈った区切りで聞かれ、刈った後に人が決めたものは照らせません（聞いた行が残っていないため）。
 - **あとの人の決定と照らします。** 同じものを人があとで決めたとき（書き込みを通した・取り下げた、送った・取り下げた、作業を受理した・差し戻した）、その判断は「一致」「誤った OK（鍵は通し、人は止めた）」「誤った NO」のどれかになります。`cpt judgment stats` が鍵ごとの成績を示し、`cpt autonomy tick` がそれを `<state>/judgment/stats.json` に保ちます。規則の決定では照らしません。
 - **狭めるためにだけ使います。** 規則は鍵の成績を求められます。
 
@@ -1967,10 +2021,112 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   ```
 
   - **候補の種類**：新しい予定は「追加」、時刻や件名が変わった予定は「変更」（今の予定との差を見せます）、カレンダーで取りやめられた予定は「取りやめ」です。どの予定から来たかは参照 `intake:<源>/<予定>` で結びます。
-  - **人（または `agenda` の規則）が決めます**：`cpt agenda accept <候補> [--title …] [--at …]`（直してから入れられます）、`cpt agenda decline <候補> [--reason …]`。`cpt queue` にも「agenda」の判断として並び、コンソールの予定では点線で出ます。見送った候補は、カレンダーがまた変わるまで出し直しません。
+  - **人（または `agenda` の規則）が決めます**：`cpt agenda accept <候補> [--title …] [--at …]`（直してから入れられます）、`cpt agenda decline <候補> [--reason …]`。`cpt queue` にも「agenda」の判断として並び、コンソールの予定では点線で出ます。見送った候補は、カレンダーがまた変わるまで出し直しません。1つの候補を受け入れるのは1回だけです。人と規則（またはキューと端末）が同時に受け入れても、予定は1つです（候補の確かめ・予定への書き込み・決定の記録を、コンパートメントごとのロックの中で行います。取り込みが候補を書くときも同じロックを使うので、受け入れが上書きで消えることはありません）。
   - **記録**：候補は `<state>/agenda/<コンパートメント>.json`（ツリーの外）に置き、監査ログには候補を作ったこと・決めたこととハッシュだけを残します。見送りの理由もハッシュだけです。読めない予定（日時の形が違う、ゾーンが無い）は `agenda-unreadable` として残り、項目自体は取り込まれます。
   - **繰り返しの予定は広げません**：`.ics` の RRULE は最初の回だけ、動かした回は別の予定として読みます。決まった回だけ要るときは、カレンダー側で書き出す範囲を選んでください。
-- **会議の録音とつながります。** `--ref meeting:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。収録の許可は今までどおり `meeting-audio.toml` の事前許可だけが決めます（`projects/playground/README.md`）。
+- **会議の録音とつながります。** `--ref meeting:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は今までどおり `meeting-audio.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
+- **会議の録音を規則で始める（`record`）。** 会議ごとの許可が無くても、カレンダーから入った予定なら、`record` の規則が録音を始められます。`cpt meeting-audio capture <イベント>` の `<イベント>` は、予定の参照 `intake:<源>/<イベント>` の後ろの部分です。規則が始めるのは、次をすべて満たすときだけです。
+
+  ```toml
+  # <config>/ext/meeting-audio.toml（人が受け入れたもの。cpt ext propose でも出せます）
+  rule_record = true          # このコンパートメントの予定された会議を、規則が録音してよい（音声だけ）
+  [cpt]
+  scopes = ["company-a"]
+
+  # <config>/autonomy.toml
+  [[rule]]
+  decision = "record"
+  compartment = "company-a"   # 1つだけ（"*" は不可）
+  source = "company-a/cal"    # この取り込み源のカレンダーから入った予定だけ
+  daily = 3                   # 1日に始める会議の数（20まで）
+  lead_minutes = 2            # 予定の開始の何分前から始めてよいか（10まで、既定0）
+  grace_minutes = 5           # 開始の何分後まで始めてよいか（15まで、既定5）
+  overrun_minutes = 10        # 予定の終わりの何分後に止めるか（30まで、既定0）
+  # rule_accepted = true      # agenda の規則が受け入れた予定からも始める（既定 false：人が受け入れた予定だけ）
+  mode = "live"               # 既定は影モード：始めたであろうことを記録するだけ
+  ```
+
+  - **予定から：** カレンダーの候補を受け入れた予定で、時刻がカレンダーの言うままのものだけです。受け入れたのは、既定では人（`person:…`）でなければなりません。`agenda` の規則が受け入れた予定からも始めてよいときは、人が `autonomy.toml` の `record` の規則に `rule_accepted = true` と書きます（書かなければ、規則が受け入れた予定からは始めず、`accept it yourself (cpt agenda accept), or write rule_accepted = true …` で断ります。判断はしないので `daily` も使いません）。誰が受け入れたかは、候補の記録（`decided_by`）と監査ログの `agenda-proposal-accepted` の `by` に残ります。手で時刻を動かした予定、カレンダーから来ていない予定、取りやめた予定からは始めません。`meeting:` を予定に付けるのは今までどおり人だけです。カレンダーが入れた予定（`intake:` の参照があるもの）を、`agenda` の規則は取りやめられますが、戻したり（`reopen`）変えたり（`change`）はできません。`intake:` の参照を付けることもできません（人が取りやめた会議を、規則が戻して録ることはありません）。
+  - **許可は広げません：** 人が受け入れた `meeting-audio.toml` の `rule_record = true` が無ければ始めません。規則の録音は音声だけで、カメラ、配信、再生はしません。画面は、人が `[screen]` に `rule_screenshots = true` と書いたときだけ撮ります（下の「会議の画面を撮る」）。区間の長さ（`segment_seconds`）や保存先も同じです。
+  - **時間：** 始められるのは開始の前後の窓の中だけで、予定の終わりと `overrun_minutes` を過ぎた区間は録りません。いちど始めた会議の続きの区間は、規則が live のままで hold も Cedar の forbid も無い間だけ録ります（新しい判断はせず、`daily` は会議の数を数えます）。録音中の区間も、区間の始めと同じ確かめ（規則・`decision:record`・取り込み源・コンパートメントの hold、Cedar の forbid）を1秒ごとに行い、当てはまればその区間を止めて捨てます（次の区間を待ちません）。日付をまたいだ会議の続きでは、Cedar の `context.decided_today` はその日に始めた会議の数をそのまま数えます（前の日に始めたこの会議は含みません）。2つのプロセスが同じ会議を同時に始めても、判断は1つで、`meeting-record-start` も1行です。規則が始めた会議を人が `capture` すると、規則の録音の続きになります（前後の幅と `meeting-record-start` はそのままで、規則のブレーカーには数えません）。終わりが開始より前の予定や、長すぎる予定（11時間20分を超えるもの）は、判断の前に断ります（`daily` を使いません）。
+  - **続けて行う会議を1つにしません：** 前後の幅は、同じコンパートメントの予定の隣の会議に入り込みません。`overrun_minutes` は次の予定の開始で止まり、`lead_minutes` は前の予定の終わり（前の会議を録っていれば、その録音の `until`）より前には戻りません。前の会議の録音が続いている間は、次の会議の開始を判断の前に断ります（`the meeting before it is scheduled or recorded until …`）。たとえば 10:10〜10:45 と 11:00〜12:00 を `overrun_minutes = 30` で録ると、前の会議は 11:00 で止まり、次の会議はそこから録ります。幅を付けない（既定の0）なら、間の 10:45〜11:00 の会話はどちらの録音にも入りません。幅を付けると、その幅の分は入ります。
+  - **止める：** `cpt meeting-audio stop <イベント>` で、その会議の録音を止めます（セッションの外なら誰でも。録音中の区間も次の確認（0.1秒ごと）で閉じ、そこまでに録れた音声は残します）。規則が始めた録音を、人が予定の終わりより前に止めると、ブレーカーがその規則を hold します（`rule:<id>`、解除は人の `cpt unhold`）。そのときは返事に `held` と `next` を付け、標準エラーにも hold したことと解除のしかたを出します。どの規則が始めたかは、その会議の最後の `meeting-record-start` で決めます（カレンダーで時刻が動く前に別の規則が録った会議でも、いまの録音を始めていない規則は hold しません）。続けて失敗したとき（`[breaker] failures`）も同じです。`cpt hold` と Cedar の `forbid (principal, action == Cpt::Action::"record", resource == Cpt::Compartment::"company-a")` でも止まります。録音を始めたあとに足した forbid（や規則を影に戻すパック）も、次の区間と画面から止めます。`record` の規則は `autonomy.cedar` の permit では書けません（窓と件数を cpt が確かめるため）。
+  - **会議が終わった（`done`）：** `cpt meeting-audio done <イベント>` は「会議が終わった」です。録音を止めること（`stop` と同じ。録音中の区間は閉じて残します）に加えて、その会議の証拠をその時点で確定します（`evidence` の `ended = true` と `finished_unix`。それより後の区間は欠けに数えません）。Playground の `meeting-tick` は、予定の終わりを待たずにその会議をメモへ回します（`memo-eligible`）。会議が早く終わったのは規則の誤りではないので、人が `done` してもブレーカーは働きません。ブレーカーが働くのは「録音を止めて」（`stop`）のときだけです。`done` も `stop` と同じく、セッションの外なら誰でも実行できます（狭める方向だけで、録ったものをメモへ早く回すだけです）。止める向きなので、運用者のファイルが受け入れ待ちの間も `stop` と `done` は動きます。まだ始まっていない会議（カレンダーの開始か許可の開始より前）や、カレンダーにも許可にも無いイベントには断ります（録らないなら `stop`）。監査ログには `meeting-audio-done`（`finished_unix`、規則、`early`）が残ります。
+  - **記録：** 始めたとき、監査ログに `meeting-record-start`（規則、会議、予定の項目、予定の時刻、録る範囲 `from`〜`until`、方針と `meeting-audio.toml` の SHA-256）を残し、各区間は人の録音と同じ `meeting-audio-start` に `by` と `rule` を付けて残します。判断は `decided` 行です。
+  - **録音の証拠：** 会議ごとの許可が無い会議でも、`cpt meeting-audio evidence <イベント>` は、検証できる監査ログにその会議の `meeting-record-start` があり、人の `rule_record = true` が今も残っているときだけ、そこに書いた範囲（`from`〜`until`）で区間を確かめて返します。録音を始めていない会議や、人が `rule_record` を外した後は断ります。同じイベント ID で何度も始めた場合は、最後の回です。Playground の `meeting-tick` は `calendar_sources` で、カレンダーから入った予定もこの経路で録り、メモへ回します（`projects/playground/README.md`）。
+- **録音の区間とトラック。** `meeting-audio.toml` で、区間の長さ、保存の形、録音中のスリープ防止を決めます（人が受け入れたもの。規則の録音も同じ設定です）。
+
+  ```toml
+  segment_seconds = 300       # 1回の録音の長さ（3〜300秒）
+  tracks = "split"            # "stereo"（既定。1つの WAV、左マイク・右ループバック）か、"split"（トラックごとのモノラル WAV）
+  keep_awake = "/usr/bin/caffeinate"   # 録音している間だけ、Mac のアイドルスリープを止める（任意）
+  ```
+
+  - **区間は許可の終わりを越えません：** 区間の終わりは、許可（または規則の `until`、次の会議の開始）までに切ります。`stop` と `done` では、録音中の区間をその場で閉じ、そこまでに録れた分を残します（監査ログと証拠に `closed_early`）。hold、登録の変更、時間切れのときは、今までどおり途中の音声を残しません。
+  - **60秒を超える区間はドライバーが宣言したときだけ：** 組み込みのドライバー（と、この版からビルドした WASM ドライバー）は `meeting-audio-segments-300` を宣言します。宣言の無い古い WASM ドライバーでは、60秒を超える区間を録る前に断ります（作り直すか、`segment_seconds` を60以下にします）。ステレオ・トラック別のどちらも、cpt がドライバーの収音を分けて書くので、古いドライバーでも使えます。
+  - **トラック別（`split`）：** 区間ごとに `<イベント>-<枠>-mic.wav` と `<イベント>-<枠>-loopback.wav` を書き、それぞれの SHA-256 を監査ログ（`meeting-audio-recorded` に `track`）に残します。`cpt meeting-audio evidence` の `artifacts` には `track = "mic" | "loopback"` 付きで1つずつ並び、両方そろって確かめられた枠だけが録れた枠です（片方が欠ければ `missing_audio_slots` に入ります）。Voice と `segment-monitor` はどちらの形も読みます。
+  - **スリープ防止：** `keep_awake` を書くと、区間を録っている間だけ、ドライバーの `meeting-audio-keep-awake` の手順（macOS は `caffeinate -i -w <cpt のプロセス ID>`）を動かし、区間が終われば止めます。cpt が落ちても、`-w` でそのプログラムも終わります。始めたときと止めたときを監査ログに `meeting-audio-keep-awake`（`on`、`status`）として残します。ドライバーが宣言していなければ `unavailable` と残して録音は続けます。書かなければ何もしません。
+- **残す日数（`keep_days`）。** `meeting-audio.toml` に `keep_days = 30`（1〜3650）と書くと、`cpt meeting-audio expire` が、監査ログの `meeting-*-recorded` に cpt が書いたと残っているファイル（音声と画面）のうち、枠がその日数より前のものを、保存先の中にあるときだけ消し、`meeting-artifact-expired` を残します（`{"status":"expired","removed":[...]}`）。人が置いたほかのファイルは消しません。書かなければ何も消しません（`"status":"kept"`）。Playground の `meeting-tick` は、live のとき毎回これを呼び、Voice の文字起こしも同じ日数で消します（`projects/voice/README.md`）。
+- **会議の画面を撮る（`cpt meeting-audio screen`）。** 会議のウィンドウ（Teams、Zoom など）を、前面に無くても撮ります。人が別のウィンドウで作業していても、撮るのは会議のウィンドウだけです。
+
+  ```toml
+  # <config>/ext/meeting-audio.toml（人が受け入れたもの）
+  [screen]
+  apps = ["com.microsoft.teams2", "us.zoom.xos"]   # 撮ってよいアプリ（macOS はバンドル ID）。最初のものが既定
+  interval_seconds = 60       # 何秒に1枚か（10〜600、既定60）。音声の segment_seconds とは別
+  dedupe_distance = 4         # 直前に残した画像との差がこのビット数以下なら残さない（0〜16、既定4。64ビットの指紋）
+  rule_screenshots = false    # record の規則が始めた録音でも撮るか（既定 false）
+  title = "Weekly sync"       # --title が無いときに探すタイトルの一部（任意）
+  ```
+
+  - **撮る：** `cpt meeting-audio screen <イベント> [--app <バンドル ID>] [--title <タイトルの一部>]`（`cpt.meeting-audio/1`）。`--app` は `apps` にあるものだけで、無いものは撮る前に断ります。`--title` は、同じアプリの中から選ぶための絞り込みです。`--title` が無いときは `[screen] title` を使います。どちらも無ければアプリのどのウィンドウでも撮るので（チャットの窓かもしれません）、返事と監査ログの `meeting-screen-start` に `any_window = true` と出します。会議とチャットが同じアプリなら `title` を書いてください。撮るのは `devices.toml` の `app-window` の backend です（組み込みはありません。macOS は `projects/playground/screen/macos-app-window.swift`、ScreenCaptureKit の1ウィンドウだけのフィルター）。backend が撮ったと言うウィンドウのアプリやタイトルが違えば、何も残しません（`window-mismatch`）。backend に与える時間は最長15秒で、許可の終わりまでです（終わりを過ぎて画面を読まないよう、そこで止めます）。
+  - **いつ撮れるか：** 会議ごとの許可（`[[grants]]`）のある会議はその時間の中だけ。許可の無い会議は、人の `rule_record = true` のもとで録音を始めた範囲（監査ログの `meeting-record-start` の `from`〜`until`）の中だけです。規則が始めた録音は、さらに `rule_screenshots = true` が要り、規則が live で hold も Cedar の forbid も無い間だけです（新しい判断はしません）。`cpt hold`、`cpt meeting-audio stop` でも止まります。
+  - **間隔：** 許可の範囲を `interval_seconds` ごとの枠に分け、枠に1回だけ撮ります（同じ枠で2回目は `already-taken`）。Playground の `meeting-tick` は、`[screen]` があると録音のたびに頼み、間隔は cpt が守ります。
+  - **同じ画像は残しません：** 撮った画像の指紋（灰色にして 9×8 に縮めた差分ハッシュ）を、直前に残した画像の指紋と比べ、`dedupe_distance` 以下なら残さず `unchanged` を返します。同じスライドが映っている間は増えません。
+  - **記録：** 残した画像は録音と同じ `output` に `<イベント>-<枠>-screen.png` で置きます。監査ログには `meeting-screen-start`、`meeting-screen-recorded`、`meeting-screen-skipped` を残し、画像の SHA-256 と指紋、アプリ、ウィンドウのタイトルのハッシュ、規則だけを書きます。画像そのものとタイトルの文字は残しません。
+  - **証拠：** `cpt meeting-audio evidence <イベント>` の `artifacts` に `kind = "screen"` として、枠（`slot`）、撮った時刻（`captured_unix`）、ファイル、確かめた状態が並びます。`screens` に残した数（`kept`）と、同じ画像として残さなかった数（`skipped`）が出ます。議事録の書き手は、これで「いつ何のスライドが映っていたか」を書けます（`kits/meeting-minutes`）。文字の読み取り（OCR）はしません。
+
+## 定義：コンパートメントごとに入れる型付きのデータ（`cpt def`）
+
+デザイン、用語集、議事録の書式など、コンパートメントごとに違うデータは、キットに入れずに、コンパートメントが必要なものだけを1つずつ入れます。キットや `projects/` のプログラムは、要るデータを型で探します。
+
+```toml
+# glossary-staff.toml（人の手元のファイル）
+schema = "cpt.glossary/1"     # cpt.<型>/<版>
+name = "staff"                # 小文字・数字・- と _。同じ型をいくつ入れてもよい
+description = "会議に出てくる人の名前"   # 任意
+[[term]]                      # ここから先は型の持ち主（キットなど）が決める。cpt は読まない
+say = "やまだ"
+means = "山田"
+```
+
+- **入れる・変える・外す。** `cpt def add <コンパートメント> <ファイル>`、`cpt def change <コンパートメント> <ファイル> [--was <sha256>]`、`cpt def remove <コンパートメント> <型> <名前>`（`cpt.def/1`）。人の判断ですが、`decision = "define"` の規則でコンパートメントごとに任せられます（新しい規則は影モードから）。セッションからは、規則があってもできません。入れる文面は、取り込みと同じくフィルター（段階 `intake`）に通します（ツリーの外のファイルも中のファイルも）。どのセッションも定義を読むので、印（flag）でも入れません。人が中身を確かめて `cpt filter pass <c> <sha256> --reason "…"` で通してから、もう一度入れます。refuse になった文面は入れられません（直して入れます）。
+- **cpt が確かめるのは頭だけです。** `schema` が `cpt.<型>/<版>` の形か、`name` の形、大きさ（256 KiB まで）、TOML として読めるか。型の意味は解釈せず、型の名前で振る舞いを変えません。中身はそのまま置きます。
+- **置き場所はコンパートメントの中です。** `<コンパートメント>/defs/<型>/<名前>.toml`。`defs/` は `inbox/`・`out/`・`share/` と同じく、セッションが書けない領域です。セッションは自分のコンパートメントの定義と common の定義を読めます（ファイルとして、または `cpt def list` / `show`、MCP の `definitions`）。他のコンパートメントの定義は読めません。common に入れた定義は、すべてのコンパートメントから読めます。
+- **他のコンパートメントのファイルからは入れません。** 他のコンパートメントのフォルダにあるファイルや、他のコンパートメントの情報の印が付いたファイルは断ります（先に `cpt share` や `cpt release`）。
+- **記録。** 入れる・変える・外すたびに、監査ログに `def-added`・`def-changed`・`def-removed` を、型・名前・sha256・決めた人と一緒に残します。中身は残しません。
+- **見る。** `cpt def list [<コンパートメント>] [--type <型>]`（`cpt.def-list/1`）、`cpt def show <コンパートメント> <型> <名前>`（`cpt.def-show/1`：本文と、中身を JSON にしたもの）。
+- **型は慣例で、持ち主はキットとプロジェクトです。** 議事録キット（`kits/meeting-minutes`）は次の型を使います。型の中身はキットの `types/` に書いてあり、cpt はどれも特別扱いしません。
+
+  | 型 | 中身（キット側の慣例） |
+  |---|---|
+  | `cpt.design/1` | HTML のデザイン（色、書体、テンプレート） |
+  | `cpt.glossary/1` | 人の名前や用語の表記 |
+  | `cpt.minutes-format/1` | 議事録の書き方の規則 |
+  | `cpt.edition/1` | 社内版と公式版の作り分けの規則 |
+  | `cpt.source-ledger/1` | そのコンパートメントで、どの情報をどのサービス・方法で取れるか |
+
+### 議事録キット（`kits/meeting-minutes`）
+
+会議の録音から議事録を作る一式です（`cpt.kit/2`）。`cpt kit install kits/meeting-minutes` で、skill（`minutes-writer`、`minutes-check`、`materials-prep`）を `common/knowledge/skills/` に、プログラム（`render-minutes.py`、`segment-monitor.py`、`minutes-lint.py`、`materials-prep.py`、`meeting-hint.py`）を `<config>/kits/meeting-minutes/bin/` に入れます。
+
+- **必要な定義：** `cpt.minutes-format/1` が必須、`cpt.design/1`・`cpt.glossary/1`・`cpt.edition/1`・`cpt.source-ledger/1` は任意です。`cpt kit status meeting-minutes --compartment <c>` が、足りない必須の型を示します。
+- **Work は1つ：** ラベルに採る要求は、文字起こしを置く `[intake.transcripts]` と、議事録の Work を開く `[recipe.minutes]`（成果物 `work/minutes/<sid>.md`、書き手 `minutes-writer`、確認役 `minutes-check`）だけです。HTML や社内版・公式版は、受理した議事録から `render-minutes` で作る派生物で、別の Work は作りません。
+- **プログラム：** `render-minutes` は Markdown の議事録を、外部のものを何も読み込まない1つの HTML にします（デザインがあれば色と書体、版の規則があれば節を外す・伏せる）。`segment-monitor` は `cpt meeting-audio evidence` の答えを読み、閉じた区間の無音・片方のトラックの無音・欠けを報告します（録音には触れません）。
+- **資料の台帳：** `materials-prep.py` は、会議（予定の `meeting:<イベント>`）ごとに、コンパートメントの `cpt.source-ledger/1`（どの情報を、どのサービス・方法で取り出せるか）に書いた方法だけで資料を取り、そのコンパートメントの `inbox/materials/`（`[intake.materials]`、`drop`）に、取ったものの記録（接続、道具、元の ID、sha256）と一緒に置きます。接続の道具は `cpt act read` で呼び、`confirm = true` の資料は人が質問キューで yes と答えるまで探しもしません。台帳が無ければ何も取りません。Box は読み取り専用のコネクタ [`cpt-box`](projects/box/README.md) で読みます。資料の取り込み元にはレシピが無いので、Work は議事録の1つだけです。
+- **認識のヒント：** `meeting-hint.py` が用語集の正しい表記と資料の固有名詞を、Voice の `--prompt-file`（whisper.cpp のプロンプト、1024バイトまで）にします。
+- **録音しながらの文字起こし：** Voice の `transcribe-progress`（Playground の `meeting-tick` の `[meeting_tick.transcribe]` から録音のたびに）が、cpt が確かめた閉じた区間を、ハッシュで覚えて一度だけ、言語ごとに（日本語と、Whisper の英訳）文字起こしし、`[HH:MM:SS] mic|loopback: …` の原本と、言いよどみや認識の繰り返しを機械的に除いた整形版を書き足します。原本は記録として残し、書き手は整形版を読みます。中核には何も足していません（証拠は `cpt meeting-audio evidence`、言いよどみの一覧は `cpt def` の `fillers` で読みます）。
+- **スリープ防止：** `meeting-audio.toml` の `keep_awake` を書くと、区間を録っている間だけドライバーの手順でスリープを防ぎます（蓋を閉じたときのスリープは防ぎません）。流れと議事録の決まりは `kits/meeting-minutes/README.md` に書きました。
 
 ## 人のコンソール（`cpt-console`）
 
@@ -1988,7 +2144,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | narrow | 断る、取り除く、道を狭める | gate、統制パック、役割、工程の宣言 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]`、`processes/` + `[process.*]` | `cpt.gate/1`、Cedar forbid、`cpt.process/1` | 断るだけ（パックは証明）。工程は記録された原因でだけ進む |
 | narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
 | narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
-| narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1` | 入れるのは工程と固定した源だけ。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
+| narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1`、`cpt.kit/2`（`[requires]`） | 入れるのは工程と固定した源だけ（必要な定義の型は宣言するだけで、定義は入れない）。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
 | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
 | observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
 | carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
@@ -2005,6 +2161,24 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
+- **拡張の許可（`<config>/ext/<名前>.toml`）は、AI が案を書き、人が一語で決められます（`cpt ext propose`）。** 例えば会議の録音の許可（`meeting-audio.toml` の `grants`）を、セッションが自分のコンパートメントのために書き、人は `cpt queue` で apply か reject を答えます。apply するまで、何も有効になりません。
+  - 案は、cpt が登録を読むときと同じ検査（TOML、`[cpt]` の項目、名前）を、案を作るときと適用するときの両方で通します。読めない案は作れません。
+  - 案が許可するのは、案を出したコンパートメントだけです。`[cpt] scopes` はそのコンパートメント1つだけにします（`*`、`operator`、ほかのコンパートメントを含む案は断ります）。surface にする案も断ります。いまある登録がほかのスコープも許しているなら、その登録は案で置き換えられません（人が書き直します）。
+  - 大きさの上限は 16 KiB、人に見せる変更は40行までです。1つのコンパートメントで返事を待つ案は3つまでです。理由（`--why`）は1行で書きます。
+  - 監査ログには、案の sha256 だけを残します（`ext-proposed`）。本文と理由は残しません。キューには、いまの登録との違い（`-`/`+`）と理由を見せます。
+  - 案に書けるプログラムやファイルのパス（`keep_awake`、`ffmpeg` など、絶対パスの値すべて）は、管理ツリー、cpt の設定、cpt の状態の外だけです。セッションが書いたスクリプトを、人の権限で箱の外で動かす案は作れません。外のパスを含む案は、キューの見出しに `NAMES PATHS` とそのパスを出します。
+  - パスは絶対パスで書きます。`~/x`、`./x`、`../x` や、絶対パスでない `command`（文字列、またはリストの最初の語）を含む案は断ります。PATH 上のプログラムと同じ名前の語（`ffmpeg` など）や、`/` を含む相対パスは、行き先を cpt が確かめられないので、キューの見出しに `NAMES PROGRAMS OR PATHS NOT ABSOLUTE` と並べます（PATH で見つかったプログラムが管理ツリーや cpt のフォルダーの中なら断ります）。
+  - 適用は人だけです。規則（`decision = "ext"` は方針で断ります）、エージェント、プログラム、チャンネルからの答えでは適用しません。端末かコンソールで答えます。
+  - 適用すると、cpt がファイルを書き、そのファイル1つだけを `cpt ext accept` と同じように受け入れます（監査ログに `extensions-accepted` と案の番号）。人がまだ見ていない別のファイルの変更は、受け入れないままです。案を作ったあとに保存された案が書き換えられていたら（監査ログの sha256 と合わなければ）、または登録が変わっていたら、適用しません。書いたあと受け入れるまでの間に別の書き手がファイルを変えたときも、適用した文面と sha256 が合わないので受け入れません。
+  - reject すると案の本文は捨て、監査ログに `ext-proposal-rejected` を残します。
+  - セッションの cpt ツール `propose_extension_grant`（`name`、`text`、`why`）でも同じ案を出せます。
+
+```sh
+# セッションの中から（自分のコンパートメントの中で）。ファイル名が拡張の名前になります（--name で変更可）
+cpt ext propose meeting-audio.toml --why "12/10 の週次定例を録音するため"
+cpt queue                         # ext の判断として並ぶ（端末でのみ答える）
+cpt queue answer <q> apply        # 人が書き込みと受け入れを一度に（reject で破棄）
+```
 - **新しい拡張点の足し方：**
   1. `src/ext.rs` の `POINTS` に、クラス、コントラクト、宣言する場所、信頼のしかたを書きます。
   2. コントラクトのスキーマを `schemas/` に置きます。
@@ -2015,7 +2189,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 
 `projects/*` のような、cpt を中核にして動くプログラム（クライアント）のために、cpt は3つの入出力を用意しています。どれも特定の実装に依らない、版のついた JSON の約束です。プログラムは cpt を内部ライブラリとして使わず、プログラムとして呼びます。そのための薄いクライアントが `crates/cpt-client` です（呼び出し、`schema` の照合、`cpt.error/1` の種類の読み取りをまとめています）。
 
-**人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。
+**人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。コマンドの始めに確かめた後で変わった場合も、使うときに読んだ登録の sha256 を受け入れたものと比べるので、使いません。
 
 ```toml
 # プログラム自身の設定（cpt settings <名前> で読む）。表より前に書く
@@ -2177,6 +2351,7 @@ device = "camera"
   |---|---|
   | screen | `{out}` |
   | window | `{out}`、`{x}`、`{y}`、`{w}`、`{h}`、`{window_id}`（ほかに `probe` が要ります。前面のウィンドウの「アプリ名 TAB タイトル TAB 位置」を表示する命令です） |
+  | app-window | `{out}`、`{app}`、`{title}`（前面に無くてもよい、そのアプリのウィンドウ。撮ったウィンドウの「アプリ TAB タイトル TAB ID」を表示します。組み込みはありません。`cpt meeting-audio screen` が使います） |
   | microphone | `{out}`、`{seconds}`、`{input}` |
   | camera | `{out}`、`{input}` |
   | speaker | `{file}`（読み上げる文章のファイル） |
@@ -2189,7 +2364,7 @@ device = "camera"
 
 ## MCP サーバ
 
-`cpt run` は `cpt mcp` を MCP サーバとして付けます。エージェントは次のツールを使えます：`read`・`listen`・`speak`・`work_open`・`work_list`・`work_show`・`work_evidence`・`work_deliver`（ラベルに `[talk]` があれば `talk_*` も）。判定（verdict）はありません。
+`cpt run` は `cpt mcp` を MCP サーバとして付けます。エージェントは次のツールを使えます：`read`・`listen`・`speak`・`work_open`・`work_list`・`work_show`・`work_evidence`・`work_deliver`・`definitions`（読むだけ）（ラベルに `[talk]` があれば `talk_*` も）。判定（verdict）はありません。
 
 - 他のセッションや外部からのメッセージは、毎回変わる見出し（`[k7Qf2a]` のような印）で前後を囲んで渡します。メッセージの中に区切りや「進行役からの注意」に見える行を書いても、印が合わないので、受け取る側はそれを区切りと取り違えません。
 
@@ -2373,7 +2548,7 @@ cpt connectors claude-ai company-b   # B社の Claude サインインの claude.
   - 名前：`connections.toml` の名前は英小文字・数字・`-` の40文字までにします。元の名前が違えば `# from <LLM>'s "<元の名前>"` を添えます。組み込みの名前（`claude`・`web`・`cpt` など）にはならず（`claude-mcp`）、別の LLM に同じ名前で違う定義があれば `-<LLM>` を付けて分けます。
   - すでに `connections.toml` にあるか、どのコンパートメントのラベルが許しているかも出します。取り込むのは人です。定義を貼り、使わせるコンパートメントのラベルの `allow` に名前を書き、そのコンパートメントの秘密を入れます。
   - 自分の設定を読むコマンドなので、セッションの中（`CPT_SESSION` あり）では動きません。
-- **`cpt connectors chatgpt <コンパートメント>`**：そのコンパートメントの Codex のサインイン（`<state>/agents/<コンパートメント>.codex`）で `codex app-server` を起動し、入っているアプリ（`app/installed` と `app/read`）を出します。アプリごとに、ラベルに書く名前（`chatgpt:<アプリ>`）、そのコンパートメントのラベルが許しているか（`allowed_here`）、ほかの LLM から実際に使えるか（`usable_here`。ラベルに `codex` も要ります。足りなければ `missing` に出ます）、OpenAI 自身のアプリかどうか（`openai_own`）を出します。モデルは使わず、1秒ほどで終わります。
+- **`cpt connectors chatgpt <コンパートメント>`**：そのコンパートメントの Codex のサインイン（`<state>/agents/<コンパートメント>.codex`）で `codex app-server` を起動し、入っているアプリ（`app/installed` と `app/read`）を出します。アプリごとに、名前（`connector`）、ラベルに書く名前（`allow_name`、`chatgpt:<アプリ>`）、呼べる状態か（`connected`）、そのコンパートメントのラベルが許しているか（`allowed_here`）、ほかの LLM から実際に使えるか（`usable_here`。ラベルに `codex` も要ります。足りなければ `missing` に出ます）、OpenAI 自身のアプリかどうか（`vendor_own`）を出します。項目は `cpt connectors claude-ai` と同じです。モデルは使わず、1秒ほどで終わります。
 - **`cpt connectors claude-ai <コンパートメント>`**：そのコンパートメントの Claude のサインイン（`<state>/agents/<コンパートメント>`）で、空のフォルダから `claude mcp list` を実行します。claude.ai のコネクタごとに、ラベルに書く名前（`claude-ai:<名前>`）、つながっているかどうか、そのコンパートメントのラベルが許しているか（`allowed_here`）、ほかの LLM から使えるか（`usable_here`・`missing`）を出します。そのコンパートメントの Claude の設定に MCP サーバやプラグインがあれば、起動せずに断ります。モデルは呼びません。セッションからは自分のコンパートメントの分しか見られません。
 
 ### ほかの LLM から claude.ai のコネクタを使う（`claude_ai_tools` / `claude_ai_call`）
@@ -2381,7 +2556,7 @@ cpt connectors claude-ai company-b   # B社の Claude サインインの claude.
 ラベルが `claude-ai` か `claude-ai:<名前>` と、`claude` の両方を許していれば（役割があれば役割も両方を使えれば）、cpt の MCP サーバ（すべてのセッションにある `cpt`）に次の2つの道具が加わります。道具の説明に、使えるコネクタの名前が入ります。Codex・Devin・Grok・agy のセッションからも、そのコンパートメントの claude.ai のコネクタを使えます。
 
 - **`claude_ai_tools {}`**：使えるコネクタの一覧です（`claude mcp list`。モデルは使いません）。
-- **`claude_ai_tools {connector}`**：そのコネクタの道具の一覧です。それぞれに `claude_ai_call` で呼べるか（`callable`）が付きます。そのコンパートメントの Claude のサインインで短く起動し、起動時の一覧（`init`）から読みます。モデルには「何も呼ばずに DONE と答える」ことだけをさせます。
+- **`claude_ai_tools {connector}`**：そのコネクタの道具の一覧です。それぞれに `claude_ai_call` で呼べるか（`read_only`）が付きます。そのコンパートメントの Claude のサインインで短く起動し、起動時の一覧（`init`）から読みます。モデルには「何も呼ばずに DONE と答える」ことだけをさせます。
 - コネクタの名前は、表示名・`claude-ai:` 付きの名前のどちらでも、大文字小文字や記号を無視して探します（`google-drive` で Google Drive）。
 - **`claude_ai_call {connector, tool, arguments}`**：道具を1回だけ呼び、その**生の結果**を返します（モデルの要約は返しません）。
   - 起動の仕方：そのコンパートメントの Claude を、空のフォルダで、本人やコンパートメントの設定を読まずに（`--setting-sources project`）、その道具1つだけを許して（`--permission-mode dontAsk --allowedTools <道具>`、書く・実行する・取ってくる組み込みの道具は禁止）、`haiku` で起動します。
@@ -2399,7 +2574,7 @@ cpt connectors claude-ai company-b   # B社の Claude サインインの claude.
 - **`chatgpt_call {connector, tool, arguments}`**：道具を Codex の app-server から直接呼び、その答えを返します（`mcpServer/tool/call`）。実行のために一時的なスレッドを作りますが、ターンは実行しないのでモデルは動かず、費用もかかりません。答えは本文と、データの入った `structuredContent` の両方を返します。
 - 道具の名前は、一覧の名前でも、セッションで見える形（`mcp__codex_apps__gmail__search_emails`・`gmail.search_emails`・`gmail_search_emails`）でもよく、一覧にある道具に当たる読み方を使います。
 - 一度の使用は全体で150秒までです（Codex が cpt の道具を待つのは200秒）。app-server からの問い合わせ（承認など）には「答えない」と返します。
-- **起動の仕方**：app-server は空のフォルダ（毎回新しく作る、本人だけが読めるもの）で起動します。コンパートメントの `CODEX_HOME` を使い、apps を有効にし、設定にある MCP サーバとフックは読ませず（`-c mcp_servers={} -c features.hooks=false`）、シェルの LLM の設定も渡しません。
+- **起動の仕方**：app-server は空のフォルダ（毎回新しく作る、本人だけが読めるもの）で起動します。コンパートメントの `CODEX_HOME` を使い、apps を有効にし、設定にある MCP サーバとフックは読ませず（`-c mcp_servers={} -c features.hooks=false`）、シェルの LLM の設定も渡しません。`-c mcp_servers={}` は設定ファイルのサーバに重ねられるだけで消せないため、その `config.toml` に cpt 自身のもの（`cpt`）と止めたもの（`enabled = false`）以外の MCP サーバがあるとき、または読めないときは使わずに断ります。ラベルのコネクタも、Codex を起動するたびにこのファイルに書かれるので、ChatGPT のアプリは、MCP のコネクタを許していないコンパートメントで使います。
 - **読む道具だけ**：OpenAI が読むだけと示した道具（`isReadOnly`）だけを呼びます。送信や変更をする道具は、人が1回ずつ確認する Codex のセッションで使います。
 - **ラベルが `codex` も許していること**が条件です。そのコンパートメントの OpenAI のサインインを使うからです。役割で使うときは、役割もそのアプリと `codex` の両方を使える必要があります。
 - 許可も拒否も、監査ログに `chatgpt:<アプリ>`（`"via": "chatgpt_call"`）として残ります。引数はハッシュだけです。claude.ai と同じく、許可は呼ぶ前に、結果（`outcome`）は呼んだ後に残します。
@@ -2428,7 +2603,7 @@ Kyberion の secret-actuator にあたるものです。OS ごとの違いは `c
 - `cpt close` は、そのコンパートメントの秘密を保管庫から全部消してから、フォルダを消します。
 - 値を読むのは cpt だけで、渡す先は、API エージェントのキー（`key_secret`）とコネクタの環境（`{secret:…}`）に限ります。エージェントのシェルからは、キーチェーンのファイルも cpt の設定フォルダも閉じているので読めません。
 - macOS では、キーチェーンの項目は保存したプログラム（cpt）を信頼する形で作られます。ほかのプログラムが読もうとすると確認の画面が出ます。cpt を作り直すと cpt 自身も確認を求められることがあるので、そのときは「常に許可」を選んでください。
-- `cpt run` は、ラベルが claude.ai のコネクタを許していなければ `--strict-mcp-config` で起動します。セッションに見えるのは cpt とそのコンパートメントが許したコネクタだけで、普段の `~/.claude.json` や `.mcp.json` の MCP サーバは読み込まれません。claude.ai のコネクタを許すときはこのフラグを外すので、代わりに、作業フォルダから `/` までの `.mcp.json`、そのコンパートメントの `.claude.json` の MCP サーバ、有効なプラグイン（`settings.json` の `enabledPlugins`）のどれかがあれば起動を断ります。
+- `cpt run` は、ラベルが claude.ai のコネクタを許していなければ `--strict-mcp-config` で起動します。セッションに見えるのは cpt とそのコンパートメントが許したコネクタだけで、普段の `~/.claude.json` や `.mcp.json` の MCP サーバは読み込まれません。claude.ai のコネクタを許すときはこのフラグを外すので、代わりに、作業フォルダから `/` までの `.mcp.json`、そのコンパートメントの `.claude.json` の MCP サーバ、有効なプラグイン（`settings.json` の `enabledPlugins`）のどれかがあれば起動を断ります。これらのファイルが、あるのに読めない（権限が無い、UTF-8 でない、JSON として読めない）ときも断ります。
 - 秘密の値は1回だけ埋めます。値の中に `{secret:…}` と書いてあっても、それはそのまま渡ります。
 
 **分かっている限界**：
@@ -2455,6 +2630,8 @@ cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
 
 active でないコンパートメントは、どのセッションも読み書きできません（契約による読み取りも止まります）。どちらのコマンドも人だけが実行できます。
 
+`cpt close` と `cpt run` が同時に動いても、閉じているコンパートメントでセッションは動きません。`cpt run` は開始を記録した後にラベルをもう一度読み、active でなければ終了を記録して始めません。`cpt close` は closing にした後に実行中のセッションをもう一度確かめ、その間に始まったセッションがあれば、closing のまま断ります（そのセッションが終わってから、もう一度 `cpt close` を実行してください）。
+
 ### セッション
 
 ```
@@ -2463,7 +2640,7 @@ cpt run ──▶ running ──SessionEnd──▶ ended
 ```
 
 - `cpt run` が開始（LLM の名前とプロセス ID）を記録し、Claude Code の `SessionEnd` フックが終了を記録します（`/clear` は終了ではありません）。
-- クラッシュ、強制終了、電源断で終了の記録がないものは、次の `cpt run` か `cpt sessions` のときに aborted と記録します。
+- クラッシュ、強制終了、電源断で終了の記録がないものは、次の `cpt run` か `cpt sessions` のときに aborted と記録します。プロセス ID とその開始時刻の両方が合うものだけを、まだ動いているとみなします。開始時刻を読めなかったとき（`ps` の失敗など）は、動いているとみなし、aborted にはしません。
 - `cpt sessions [<名前>]` で一覧を見られます。
 - 同時に動かせるセッションの数は制限しません。記憶の由来はファイル単位で追うので、並行して動いても印は失われません。
 
@@ -2484,6 +2661,7 @@ work/ で作る ──deliver──▶ 人が accept ──▶ out/ に版で残
 ```
 
 - accept すると、成果物は `out/` に `work/` からの相対パスでコピーされます。同じ名前で中身が違えば `name.v2.ext` のように新しい版になり、上書きはしません。由来の印もそのまま引き継ぎます。
+- `defs/` はコンパートメントの定義（`cpt def`）の置き場です。セッションは読めますが書けません。
 - `cpt share <out/ のファイル> <相手>` は、`out/` のものだけを `share/<相手>/` に置きます。相手以外のコンパートメントの情報を含むものは断ります（先に `cpt release`）。人だけが実行できます。
 - 相手が読めるようにするには、契約の `path` を `share/<相手>` にします。
 
@@ -2503,7 +2681,7 @@ work/ で作る ──deliver──▶ 人が accept ──▶ out/ に版で残
 
 フックも cpt のコマンドも、監査ログ全体を読まず、索引（`.cpt/index.db`、SQLite）を使います。
 
-- **索引の中身：** ログのどこまでを読んだか（区切り、その中のバイト数、行数、最後の行のハッシュと時刻）と、そこから導いたもの：印の付いたファイルとセッション、起動（動いている間は全部、終わったら要るものだけ）、起動と会話の結び付き、使用量、メッセージの数、作業です。
+- **索引の中身：** ログのどこまでを読んだか（区切り、その中のバイト数、行数、最後の行のハッシュと時刻）と、そこから導いたもの：印の付いたファイルとセッション、起動（動いている間は全部、終わったら要るものだけ）、起動と会話の結び付き、使用量、メッセージの数、作業、会議の行（`meeting-*` の行をコンパートメントと会議ごとに。録音の証拠・画面の履歴・規則の開始・消す日数はここから引きます）です。
 - **使うたび：** フックは要る行だけを引きます（そのファイルの印、そのセッションの印、その起動）。索引全体を読み込まないので、履歴が長くなっても手間は増えません。ログに足された行があれば、ハッシュの鎖に合うかを1行ずつ確かめて取り込みます。取り込むのは一度に1つのプロセスだけで（`.cpt/index.lock`）、取り込んだ行と読んだ位置は同じトランザクションで書きます。
 - **作り直し：** 封じるたびに、その時点の索引の写しを区切りの横に置きます（`seg-…index.db`）。索引が消えたり、ログと合わなくなったりしたら、一番新しい写しから後の行だけを読んで戻します。古い区切りを消したあとは、消した最後の区切りの写し（なければ、それより後の写し）から作り直します。以前の JSON の索引（`index.json`）があれば、最初に一度だけ取り込みます。
 - **全体の検証：** `cpt audit verify` は、残っている区切りすべての鎖を計算し直し、索引も作り直して、食い違えば記録に残します。`cpt run` の前の確認は「監査ログ」の節のとおりです。
@@ -2596,6 +2774,7 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 | [Control](projects/control/README.md) | CPT の拒否専用 gate を使った業務承認と実行上限 |
 | [Operator](projects/operator/README.md) | Work と承認の照会、人のレビューへの入口 |
 | [Connections](projects/connections/README.md) | 受信、指紋付き送信確認、結果不明時の照合 |
+| [Box](projects/box/README.md) | 読み取り専用の Box のコネクタ（MCP、`box_search`・`box_download`）。コンパートメントの秘密のトークンと、許したフォルダの中だけ |
 
 [Playground](projects/playground/README.md) では、対応操作のチェック、読み取り試行、記録、ドラフトから Work への引き継ぎを行えます。
 

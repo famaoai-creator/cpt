@@ -22,7 +22,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The devices, and what each backend is asked for.
-pub const DEVICES: [&str; 5] = ["screen", "window", "microphone", "camera", "speaker"];
+/// `app-window`: a chosen app's window, in front or not (a meeting's window while the
+/// person works in another). No built-in backend: the operator adds one in `devices.toml`.
+pub const DEVICES: [&str; 6] = ["screen", "window", "app-window", "microphone", "camera", "speaker"];
 
 /// What a backend builds a command for.
 pub enum Req<'a> {
@@ -30,6 +32,10 @@ pub enum Req<'a> {
     /// `app<TAB>title<TAB>x,y,w,h` or `app<TAB>title<TAB>window-id`.
     Probe,
     Shot(&'a Shot),
+    /// A window of the app `app` (its identifier, a bundle id on macOS) whose title holds
+    /// `title` (any, when empty), whether in front or not. The backend writes its picture and
+    /// prints the window it took: `app<TAB>title<TAB>window-id`.
+    ShotOf { app: &'a str, title: &'a str },
     Record { input: Option<&'a str>, seconds: u32 },
     Speak { file: &'a Path },
 }
@@ -86,12 +92,13 @@ impl Backend {
     }
 }
 
-const PLACEHOLDERS: [&str; 9] = ["{out}", "{seconds}", "{input}", "{x}", "{y}", "{w}", "{h}", "{window_id}", "{file}"];
+const PLACEHOLDERS: [&str; 11] = ["{out}", "{seconds}", "{input}", "{x}", "{y}", "{w}", "{h}", "{window_id}", "{file}", "{app}", "{title}"];
 
 fn placeholders_of(device: &str) -> &'static [&'static str] {
     match device {
         "screen" => &["{out}"],
         "window" => &["{out}", "{x}", "{y}", "{w}", "{h}", "{window_id}"],
+        "app-window" => &["{out}", "{app}", "{title}"],
         "microphone" => &["{out}", "{seconds}", "{input}"],
         "camera" => &["{out}", "{input}"],
         "speaker" => &["{file}"],
@@ -105,6 +112,7 @@ fn fill(template: &[String], req: &Req, out: &Path) -> Result<Vec<String>, Strin
     match req {
         Req::Probe => {}
         Req::Shot(Shot::Screen) => {}
+        Req::ShotOf { app, title } => values.extend([("{app}", (*app).to_owned()), ("{title}", (*title).to_owned())]),
         Req::Shot(Shot::Window(FrontWindow { bounds, id, .. })) => {
             if let Some((x, y, w, h)) = bounds {
                 values.extend([("{x}", x.to_string()), ("{y}", y.to_string()), ("{w}", w.to_string()), ("{h}", h.to_string())]);
@@ -262,7 +270,7 @@ pub const CONFIG_FILE: &str = "devices.toml";
 
 fn ext_of(device: &str) -> &'static str {
     match device {
-        "screen" | "window" => "png",
+        "screen" | "window" | "app-window" => "png",
         "microphone" => "wav",
         "camera" => "jpg",
         _ => "",

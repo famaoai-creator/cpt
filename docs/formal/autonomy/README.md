@@ -1,0 +1,89 @@
+# 任せる判断と承認のモデル検査（autonomy）
+
+人が規則に任せる判断（`person_or_rule`）と、それを止める統制（hold、ブレーカー、影モード、統制パック、gate）、人だけの操作、人に回る提案（proposal）を、モデルにして検査したものです。M2〜M4（録音の規則）で扱った部分は除きます。
+
+- 方法は [../README.md](../README.md) と同じです。モデルはコードを読んで手で書いた抽象で、1つの手はコードの1つの不可分な処理（1回のシステムコール、1つのロックの中）です。
+- どのモデルも、直す前のコードか、頼っている確かめを1行外した変更（mutation）でも動かし、反例が出ることを確かめています。
+
+## 実行
+
+```sh
+cd docs/formal/autonomy
+python3 a1_hold_breaker.py
+uv run --no-project --with z3-solver python a2_packs_narrow_z3.py   # Z3 を使います
+python3 a3_person_only.py
+python3 a4_proposals.py
+```
+
+どれも、期待どおりなら終了コード0です。
+
+## モデルと結果
+
+| モデル | 対象 | 性質 | 結果 |
+|---|---|---|---|
+| A1 | `src/autonomy.rs` の `consider`、`record`、`check`、`failures_in_a_row`、`hold`、`src/cli/decide.rs` の `by_rule` | 2つの tick が同じ規則で決める間に、人が hold・不一致・抜き取りの不同意をしても、H〜E が成り立つ | 誤りを2つ見つけて直しました（下記）。直した後は 534 状態（失敗のブレーカーは 15 状態）すべてで成り立ちます |
+| A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない | 1つの規則について、パック3つまでで証明しました。誤りを1つ見つけて直しました。規則が複数のときの誤りは、直さずに報告します（下記） |
+| A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作は、規則にもセッションにもできない。ラベルを広げるのは人だけ | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます |
+| A4 | `src/queue.rs` の `answer`、`src/proposal.rs` の `decide`・`policy_with`・`audited_ext_sha` | 提案は1回だけ、提案されたとおりに、見ていない変更の上には書かない | 誤りを見つけて直しました。直した後は 27 状態（質問の取り合いが無くても 32 状態）すべてで成り立ちます。拡張の許可は、監査ログのハッシュと違う文面を書かないことが 12 状態で成り立ちます |
+
+A1 の性質は次のとおりです。
+
+- H：hold がかかっている間に live の行を足さない
+- B：ブレーカーが働いた（上限に達した不同意や失敗を書いた）後に、live の行を足さない
+- B'：すべて止まったとき、働いたブレーカーは規則を hold している
+- S：人と続けて一致した件数がパックの下限に足りない間は、live の行を足さない
+- D：1日の live の行は `daily` 以下（録音以外の判断）
+- E：作用（受理、振り分け、回答など）は Live の結果の後にだけ起きる
+
+A3 の人だけの操作は、`cpt unhold`、`cpt autonomy check`（抜き取りの確認）、`cpt ext accept`、`cpt secret set`、ラベルを広げる `cpt label set`、方針の規則・拡張の許可・広げるラベルの提案の apply です。`NEVER`（`policy`、`unhold`、`ratify`、`secret-set`、`admin`、`ext`）が `DELEGABLE` にも `ASKED` にも無いことは、`src/autonomy.rs` から定数を読んで確かめています。
+
+## 見つかったもの
+
+### 直したもの
+
+1. **ブレーカーの hold が別のロックだった（A1 の B、B'）。** `check` は不同意を書いてロックを放し、`hold` がもう一度ロックを取って hold を書いていました。`failures_in_a_row` も同じです。そのため次の反例があります（4手）。
+   1. 人が抜き取りに不同意し、ブレーカーが働く（ロック1）。
+   2. tick の `consider` が Ready live を返す。
+   3. 鍵が答える。
+   4. `record` が hold を見ずに live の行を足す（まだ hold が無い）。
+
+   また、ロック1の後でプロセスが落ちると hold は書かれず、失敗のブレーカーでは次に成功した実行が数を0に戻すので、規則は live のまま決め続けます（3手）。直した後は、1つのロックの中で hold を先に書き、それから不同意や失敗の数を書きます。間で落ちても、残るのは「hold はあるが不同意は書かれていない」で、止まる側です。テスト：`a_failure_that_trips_the_breaker_holds_the_rule_even_if_its_count_is_not_written`。
+
+2. **影から live に移る確かめが `consider` だけだった（A1 の S）。** パックの `shadow_agreed_min` は `consider` で数えるだけで、ロックの中の `record` では数え直していませんでした。鍵が答える数分の間に、人が待っていた影の判断に不一致と答えても、その判断は live になります（4手）。直した後は、`record` がロックの中で数え直し、足りなければ影の行として記録します。テスト：`a_rule_that_waits_for_agreed_shadow_decisions_is_checked_again_when_it_records`。
+
+3. **パックのブレーカーの上限が既定値を緩めていた（A2）。** `load` は上限を `Option` のまま最小にしていたので、方針に `[breaker]` が無いとき、パックの `failures = 5` が既定の3を置き換えていました（不同意も同じで、既定は1）。直した後は、方針の値か既定値との最小にします。テスト：`a_packs_breaker_limit_tightens_the_default_and_never_loosens_it`。
+
+4. **規則がラベルを広げ戻せた（A3）。** `cpt label set` は狭めるかどうかを読んだときのラベルで確かめ、`label::set` は読み直して（`was` を）確かめてから置き換えていましたが、確かめと置き換えの間にロックがありませんでした。反例（5手）：
+   1. 規則が `allow = ["web"]`（claude を外す）を、いまの `["claude", "web"]` に対して狭めると判断する。
+   2. `person_or_rule` で規則が決める。
+   3. `set` が読み、`was` が合う。
+   4. 人が `["claude"]`（web を外す）に狭める。
+   5. 規則が `["web"]` で置き換える：人が外した web を、規則が戻した。
+
+   直した後は、`label::set` が `<root>/.cpt/label/<コンパートメント>.lock` の中で読み、`was` と「いまのラベルより広げないか」を確かめ、置き換えます。テスト：`a_narrowing_is_checked_against_the_label_it_replaces_not_the_one_it_was_decided_on`。
+
+5. **同じ版に対する2つの提案が互いを消した（A4 の N）。** `proposal::decide` は提案を読むとき、方針の版を確かめて書くとき、Applied にするときで、別々に処理していました。ターミナルとコンソールから2つの方針の提案を同時に apply すると、どちらも同じ版 B を読んで確かめに通り、後の書き込みが先の規則を消します（8手）。監査ログには両方の `policy-changed` が残ります。直した後は、読む・確かめる・書く・Applied にするを、提案のロックの中の1つの処理にしました。テスト：`two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_and_refuse_the_other`（直す前のコードでは2回目で失敗します）。
+
+### 直していないもの（設計の判断が要るため報告）
+
+- **パックの `keys_min` が、後ろの規則に判断を渡す（A2）。** `consider` は依頼を取る最初の規則を使います。パックの `forbid` はその判断の規則をすべて落としますが、`keys_min` は鍵の足りない規則だけを落とします。そのため、次の方針にパック `keys_min = { share = 2 }` を足すと、影モードだった share が live になります（`autonomy.rs` の一時的なテストでも確かめました）。
+
+  ```toml
+  [[rule]]
+  decision = "share"
+  keys = ["a"]          # mode = shadow（既定）
+
+  [[rule]]
+  decision = "share"
+  keys = ["a", "b"]
+  mode = "live"
+  ```
+
+  パックが無ければ1つ目の規則が取って影モード、パックがあれば1つ目が落ちて2つ目が live で決めます。Cedar の規則でも、`keys_min` が判断を外すので同じです。落ちた規則がその場で断る（人に回す）ようにすれば締めるだけになることは、モデルで証明しています。ただし、断るか影にとどめるか、`dropped` と `cpt autonomy verify --prove` での見え方をどうするかは、設計の判断です。
+
+## 前提と限界
+
+- **A1**：autonomy のロック（`<state>/autonomy/.lock`）の中の処理を、1つの手として扱っています。hold、`person_decided`、`check`、`record` はどれもこのロックの中で書きます。`consider` と鍵の間はロックの外です。判断の作用（受理など）は `record` の後で、ロックの外で起きます。`record` が Live を返した後にかかった hold は、その判断を取り消しません（判断が hold より先です）。
+- **A2**：Cedar のパックの forbid と `@then("shadow")` は、依頼ごとに真か偽の値として扱っています（中身の条件は任意）。`daily` は1つの規則の live の数で、パックの有無で変わらないものとしています。抜き取りは同じハッシュの値を、パックの有無の両方で比べています。gate はコアが許した後にだけ聞かれることを前提にしています（`src/hook.rs`、`src/mcp.rs`、`src/cli/launch.rs`）。
+- **A3**：セッションは自分のプロセスの木から抜け出せないこと（親をたどって `cpt run` の起動に行き着くこと）と、設定のフォルダ（`<config>`）を書けないことを前提にしています。二重 fork などで起動の外に出たプロセスが、`CPT_*` の変数を消し、端末を持つと、`person()` は人と区別できません。ラベルを人がエディタで直接書き換えることは、ロックの外なので扱っていません。
+- **A4**：`<state>/proposals.json` を書き換えられる者がいる場合、拡張の許可は監査ログのハッシュで守られますが、ラベルと方針の提案には監査されたハッシュがありません（`base_sha256` は変更先のファイルの版です）。また、人が見た文面を書き換え、見た後に元へ戻すと、適用されるのは監査された文面で、人が見た文面ではありません。`ext::accept_file` は書いた後にディスクのファイルのハッシュを取るので、その間に人が手でファイルを書き換えると、その内容を受け入れます。

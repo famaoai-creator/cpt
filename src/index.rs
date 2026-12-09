@@ -38,7 +38,7 @@ const LOCK: &str = "index.lock";
 /// The JSON index of earlier versions: taken in once, then removed.
 const LEGACY: &str = "index.json";
 /// Bumped when what the index holds changes: an index of another version is rebuilt.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 /// The version of the JSON index a legacy file or copy may have.
 const LEGACY_VERSION: u32 = 2;
 
@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS agenda (seq INTEGER PRIMARY KEY, compartment TEXT NOT
 CREATE TABLE IF NOT EXISTS matter (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS matter_by_scope ON matter(compartment, seq);
 CREATE INDEX IF NOT EXISTS agenda_by_scope ON agenda(compartment, seq);
+CREATE TABLE IF NOT EXISTS meeting (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, meeting TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS meeting_by_scope ON meeting(compartment, meeting, seq);
 CREATE TABLE IF NOT EXISTS recipe_adoptions (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, recipe TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS recipe_adoptions_by_scope ON recipe_adoptions(compartment, recipe, seq);
 CREATE INDEX IF NOT EXISTS works_source_reference ON works(json_extract(line, '$.source.reference'))
@@ -150,6 +152,7 @@ const TABLES: &[&str] = &[
     "ledger",
     "agenda",
     "matter",
+    "meeting",
 ];
 
 fn open(p: &Path) -> Result<Connection, String> {
@@ -348,6 +351,16 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
         )
         .map_err(sql)?;
     }
+    // What cpt meeting-audio recorded of a meeting (starts, segments, screenshots, stops).
+    if let (Some(event), Some(meeting), Some(compartment)) = (l["event"].as_str(), l["meeting"].as_str(), l["compartment"].as_str()) {
+        if event.starts_with("meeting-") {
+            c.execute(
+                "INSERT OR REPLACE INTO meeting (seq, compartment, meeting, line) VALUES (?1, ?2, ?3, ?4)",
+                params![l["seq"].as_u64().unwrap_or(0) as i64, compartment, meeting, l.to_string()],
+            )
+            .map_err(sql)?;
+        }
+    }
     if allowed && access == crate::matter::ACCESS {
         c.execute(
             "INSERT OR REPLACE INTO matter (seq, compartment, line) VALUES (?1, ?2, ?3)",
@@ -458,8 +471,10 @@ fn catch_up(c: &Connection, root: &Path, pos: &mut Pos, stop_at: Option<u64>) ->
             let at = pos.lines;
             let (v, hash) = match audit::check_line(&pos.head, pos.lines, line.trim_end_matches('\n')) {
                 Ok(x) => x,
-                // The log does not continue the indexed part: read it again.
-                Err(_) if first && pos.lines > 0 => return Ok(false),
+                // The log does not continue the indexed part: read it again. From the
+                // start too, when the file opened is another segment than the one asked
+                // for: sealed and begun anew after the seals were read.
+                Err(_) if first && (pos.lines > 0 || seq_of(&line) != Some(pos.lines)) => return Ok(false),
                 Err(e) => return Err(format!("audit log fails verification (seq {at}: {e}); fix it before going on")),
             };
             first = false;
@@ -485,6 +500,11 @@ fn catch_up(c: &Connection, root: &Path, pos: &mut Pos, stop_at: Option<u64>) ->
             _ => return Ok(true),
         }
     }
+}
+
+/// The `seq` a line of the log says it has.
+fn seq_of(line: &str) -> Option<u64> {
+    serde_json::from_str::<Value>(line.trim_end()).ok()?["seq"].as_u64()
 }
 
 /// Whether the log has nothing past `pos` (checked without reading a line).
@@ -638,7 +658,7 @@ fn bring_up(c: &mut Connection, root: &Path) -> Result<(), String> {
     }
     replace_with(c, base(root)?.as_deref())?;
     if !advance(c, root, None)? {
-        return Err("the audit log changed while it was read".into());
+        return Err("the audit log changed while it was read, or does not continue from its start: run cpt audit verify".into());
     }
     Ok(())
 }
@@ -807,6 +827,18 @@ impl Index {
         })
     }
 
+    /// The lines cpt meeting-audio wrote for `compartment`'s meetings (of `meeting`, or of
+    /// all), in order.
+    pub fn meetings(&self, compartment: &str, meeting: Option<&str>) -> Result<Vec<Value>, String> {
+        self.with(|c| {
+            let mut s = c
+                .prepare_cached("SELECT line FROM meeting WHERE compartment = ?1 AND (?2 IS NULL OR meeting = ?2) ORDER BY seq")
+                .map_err(sql)?;
+            let rows = s.query_map(params![compartment, meeting], |r| r.get::<_, String>(0)).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
     /// The agenda lines of `compartment`, in order.
     pub fn agenda(&self, compartment: &str) -> Result<Vec<Value>, String> {
         self.with(|c| {
@@ -931,13 +963,16 @@ fn build(root: &Path, stop_at: Option<u64>) -> Result<(PathBuf, Connection), Str
     let p = root.join(audit::AUDIT_DIR).join(format!("index.build.{}.db", std::process::id()));
     remove_db(&p);
     let mut c = open(&p)?;
-    replace_with(&mut c, base(root)?.as_deref())?;
-    if !advance(&mut c, root, stop_at)? {
-        drop(c);
-        remove_db(&p);
-        return Err("the audit log changed while it was read".into());
+    // A segment sealed while it is read sends it back to the start: read it again.
+    for _ in 0..3 {
+        replace_with(&mut c, base(root)?.as_deref())?;
+        if advance(&mut c, root, stop_at)? {
+            return Ok((p, c));
+        }
     }
-    Ok((p, c))
+    drop(c);
+    remove_db(&p);
+    Err("the audit log changed while it was read, or does not continue from its start: run cpt audit verify".into())
 }
 
 /// Make sure a copy of the index as of the end of sealed segment `s` exists (before the

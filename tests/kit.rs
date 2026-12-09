@@ -145,6 +145,9 @@ fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
     fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\ntools = [\"create_*\"]\nmode = \"live\"\n").unwrap();
     let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
     assert!(ok && v["all_adopted"] == true, "{all}");
+    // Without a compartment the label request cannot be compared: status says how to.
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory"], None);
+    assert!(!ok && v["all_adopted"] == false && v["hint"].as_str().is_some_and(|h| h.contains("--compartment")), "{all}");
     // The label now uses the process, and it holds.
     let (ok, v, all) = t.cpt(&["process", "list"], None);
     assert!(ok && v["items"][0]["ok"] == true, "{all}");
@@ -189,4 +192,136 @@ fn kit_check_catches_a_label_or_connector_request_that_would_not_run() {
     fs::write(t.kit.join("kit.toml"), bad).unwrap();
     let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
     assert!(!ok && all.contains("not in programs"), "{all}");
+}
+
+const KIT2: &str = r#"schema = "cpt.kit/2"
+name = "minutes"
+version = 1
+
+[requires]
+"cpt.design/1" = { need = "required", why = "minutes HTML styling" }
+"cpt.glossary/1" = { need = "optional" }
+"#;
+
+impl T {
+    /// A cpt.kit/2 kit folder with `text` as its kit.toml.
+    fn kit2(&self, text: &str) -> String {
+        let d = self.base.join("kit2");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("kit.toml"), text).unwrap();
+        d.display().to_string()
+    }
+    /// Every file under the compartment's folder, with its content.
+    fn snapshot(&self, dir: &str) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(p: &std::path::Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for e in fs::read_dir(p).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    out.push((p.clone(), Vec::new()));
+                    walk(&p, out);
+                } else {
+                    out.push((p.clone(), fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root.join(dir), &mut out);
+        out.sort();
+        out
+    }
+}
+
+#[test]
+fn a_kit_2_declares_the_definition_types_it_needs_and_check_shows_them() {
+    let t = T::new();
+    let (ok, v, all) = t.cpt(&["kit", "check", &t.kit2(KIT2)], None);
+    assert!(ok, "{all}");
+    let r = v["requires"].as_array().unwrap();
+    assert_eq!(r.len(), 2);
+    assert!(r[0]["type"] == "cpt.design/1" && r[0]["need"] == "required" && r[0]["why"] == "minutes HTML styling", "{v}");
+    assert!(r[1]["type"] == "cpt.glossary/1" && r[1]["need"] == "optional" && r[1]["why"].is_null(), "{v}");
+}
+
+#[test]
+fn a_requirement_with_an_unknown_key_a_bad_type_or_too_many_entries_is_refused() {
+    let t = T::new();
+    for (bad, says) in [
+        (KIT2.replace("need = \"optional\"", "need = \"optional\", min = 1"), "unknown field"),
+        (KIT2.replace("need = \"optional\"", "need = \"maybe\""), "unknown variant"),
+        (KIT2.replace("\"cpt.glossary/1\"", "\"glossary\""), "a definition type"),
+        (KIT2.replace("\"cpt.glossary/1\"", "\"cpt.Glossary/01\""), "a definition type"),
+        (KIT2.replace("why = \"minutes HTML styling\"", "why = \"two\\nlines\""), "one line"),
+        (KIT2.replace("schema = \"cpt.kit/2\"", "schema = \"cpt.kit/9\""), "schema is"),
+        (format!("{KIT2}{}", (0..40).map(|i| format!("\"cpt.t{i}/1\" = {{ need = \"optional\" }}\n")).collect::<String>()), "at most 32"),
+    ] {
+        let (ok, _, all) = t.cpt(&["kit", "check", &t.kit2(&bad)], None);
+        assert!(!ok && all.contains(says), "{says}: {all}");
+    }
+}
+
+#[test]
+fn a_kit_1_is_unchanged_and_may_not_carry_requires() {
+    let t = T::new();
+    // The software factory (cpt.kit/1) still checks, with no requirements.
+    let (ok, v, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+    assert!(ok && v["requires"].as_array().unwrap().is_empty(), "{all}");
+    // [requires] is cpt.kit/2's.
+    let (ok, _, all) = t.cpt(&["kit", "check", &t.kit2(&KIT2.replace("cpt.kit/2", "cpt.kit/1"))], None);
+    assert!(!ok && all.contains("[requires] is cpt.kit/2"), "{all}");
+}
+
+#[test]
+fn install_records_the_requirements_and_status_says_which_definitions_the_compartment_has() {
+    let t = T::new();
+    let dir = t.kit2(KIT2);
+    let (ok, v, all) = t.cpt(&["kit", "install", &dir], None);
+    assert!(ok && v["next"].as_str().unwrap().contains("cpt def add"), "{all}");
+    // Installing brings no definitions.
+    assert!(!t.root.join("b/defs").exists());
+    // Without a compartment: unknown, so not satisfied.
+    let (ok, v, all) = t.cpt(&["kit", "status", "minutes"], None);
+    assert!(!ok && v["requires_satisfied"] == false && v["requires"][0]["present"].is_null(), "{all}");
+    // The required design is missing in company-b: status says so, and exits 1.
+    let (ok, v, all) = t.cpt(&["kit", "status", "minutes", "--compartment", "company-b"], None);
+    assert!(!ok && v["requires"][0]["present"] == false && v["missing_required"][0] == "cpt.design/1", "{all}");
+    assert!(v["requires_hint"].as_str().unwrap().contains("cpt def add company-b"), "{v}");
+    // The compartment adds the design (the optional glossary may stay missing): satisfied.
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::defs::put(&t.root, &b, "schema = \"cpt.design/1\"\nname = \"house\"\n", cpt::defs::Put::Add, "person:me").unwrap();
+    let (ok, v, all) = t.cpt(&["kit", "status", "minutes", "--compartment", "company-b"], None);
+    assert!(ok && v["requires_satisfied"] == true && v["requires"][0]["names"][0] == "house" && v["requires"][1]["present"] == false, "{all}");
+    let (_, v, _) = t.cpt(&["kit", "list"], None);
+    assert_eq!(v["items"][0]["requires"][0]["type"], "cpt.design/1");
+}
+
+#[test]
+fn kit_status_never_writes_to_the_compartment() {
+    let t = T::new();
+    t.cpt(&["kit", "install", &t.kit2(KIT2)], None);
+    let before = t.snapshot("b");
+    for _ in 0..2 {
+        t.cpt(&["kit", "status", "minutes", "--compartment", "company-b"], None);
+    }
+    assert_eq!(before, t.snapshot("b"));
+    assert!(!t.root.join("b/defs").exists());
+}
+
+#[test]
+fn a_session_cannot_read_another_compartments_definitions_through_kit_status() {
+    let t = T::new();
+    fs::create_dir_all(t.root.join("c")).unwrap();
+    fs::write(t.root.join("c/.label.toml"), "compartment = \"company-c\"\n").unwrap();
+    t.cpt(&["kit", "install", &t.kit2(KIT2)], None);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::defs::put(&t.root, &b, "schema = \"cpt.design/1\"\nname = \"secret-house\"\n", cpt::defs::Put::Add, "person:me").unwrap();
+    // A session (of company-c) asking about company-b is refused, and learns nothing.
+    let (ok, v, all) = t.cpt(&["kit", "status", "minutes", "--compartment", "company-b"], Some("company-c"));
+    assert!(!ok && v.is_null() && !all.contains("secret-house") && all.contains("operator's"), "{all}");
+}
+
+#[test]
+fn kit_status_takes_a_kit_name_not_a_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = cpt::kit::status(tmp.path(), &tmp.path().join("config"), "../outside", None).unwrap_err();
+    assert!(err.contains("not a kit name"), "{err}");
 }

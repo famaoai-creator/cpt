@@ -886,7 +886,7 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     assert!(!r.allows("claude-ai:Slack", false) && !r.allows("chatgpt:google_drive", false));
     // Names with dots or other signs are connectors, not hosts; compared by letters and digits.
     let c = cpt::connect::Connections::parse("").unwrap();
-    assert!(matches!(c.kind("claude-ai:Monday.com"), Some(cpt::connect::Kind::ClaudeAi)));
+    assert!(matches!(c.kind("claude-ai:Monday.com"), Some(cpt::connect::Kind::Hosted(k)) if k == "claude-ai"));
     assert!(cpt::label::covers("claude-ai:Monday.com", "claude-ai:Monday_com") && !cpt::label::covers("claude-ai:Gmail", "claude-ai:Gmail2"));
     use cpt::label::covers;
     assert!(covers("claude-ai", "claude-ai:X") && covers("claude-ai:x", "claude-ai:X") && !covers("claude-ai:X", "claude-ai"));

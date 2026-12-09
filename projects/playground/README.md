@@ -64,9 +64,9 @@ cpt-playground --settings "$CPT" meeting-audio capture approved-meeting-occurren
 
 一覧の対象は、選択した seam が録音可能と報告した入力です。スピーカー側には、会議アプリの再生音が流れている仮想入力やモニター入力を選びます。物理スピーカーへの出力設定はOS側で行います。
 
-`capture` は端末入力なしで指定イベントの現在の区間を1回収集し、左にマイク、右に再生音を入れた16 kHz PCM WAV を保存します。出力ディレクトリは事前に作成してください。既存ファイルを上書きしません。応答の `peak_pcm` は両経路の入力レベルを確認するために使えます。
+`capture` は端末入力なしで指定イベントの現在の区間を1回収集し、左にマイク、右に再生音を入れた16 kHz PCM WAV を保存します。`segment_seconds` は3〜300秒で、区間は許可の終わりで切ります。`tracks = "split"` では、区間ごとにマイク（`-mic.wav`）と再生音（`-loopback.wav`）のモノラル WAV を別々に保存し、応答の `files` にそれぞれのパスと SHA-256 を返します。`keep_awake = "/usr/bin/caffeinate"` を書くと、収集している間だけスリープを止めます（本体 README「録音の区間とトラック」）。出力ディレクトリは事前に作成してください。既存ファイルを上書きしません。応答の `peak_pcm` は両経路の入力レベルを確認するために使えます。
 
-音声バックエンドが予定のサンプル数に達する前に終了した場合は、終了コードが成功でも録音ファイルを確定しません。画面撮影済みの枠でも、条件を再確認して音声収録を再試行できます。
+音声バックエンドが予定のサンプル数に達する前に終了した場合は、終了コードが成功でも録音ファイルを確定しません。例外は `cpt meeting-audio stop` と `done` です。収集中の区間をその場で閉じ、そこまでの音声を `closed_early` として保存します。画面撮影済みの枠でも、条件を再確認して音声収録を再試行できます。
 
 録音の繰り返しには、このコマンドをイベント ID 付きで呼ぶスケジューラが必要です。現在の実装は区間ごとの録音で、タイマー遅延や機器の準備時間による欠測があり得ます。会議参加、カレンダーの読み取り、対象ウィンドウの確認、音声認識は別の処理です。実行側で、予定と実際の会議が一致することを確認してから呼び出してください。
 
@@ -146,6 +146,18 @@ history_query = "会議 日程"
 
 スナップショットには提出が確認できるまで、終了済みの確定イベントも残します。終了時刻と許可が一致したイベントを `meeting-tick` は `memo-eligible` と表示し、`--live` は確認用メモを Work へ提出します。提出済みの Work ID はコンパートメントの CPT Store に記録され、次回は `already-submitted` が返ります。エラーはそのイベントの `memo-failed` として返り、次回の実行で再試行できます。OS タイマーの登録と、カレンダーからスナップショットを更新する処理は実行環境で設定します。
 
+録音しながら文字起こしも進める場合は、以下を追加します（Voice 側に `[meeting_transcript]` を設定します。`projects/voice/README.md`「録音しながらの文字起こし」）。
+
+```toml
+[meeting_tick.transcribe]
+command = "/absolute/path/to/cpt-voice"
+provider = "local"
+prompt_file = "hint-release-weekly.txt"   # 任意：Voice の folder の .txt（会議のヒント）
+```
+
+- `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt meeting-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、`cpt-voice transcribe-progress <イベント> <provider> --window <開始> <終了>` を呼び、閉じた区間を文字起こしします。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
+- 会議が終わると（`memo-eligible`、メモの設定が無ければ `transcribe-eligible`）、最後の区間までを文字起こししてから、メモを提出します。全部を文字起こしし終えると、コンパートメントの CPT Store に記録し、次からは `already-transcribed` です。その文字起こしのファイルが保存期間（`keep_days`）を過ぎて Voice の folder から消えていれば、`transcript-expired` と答え、ファイル名は示しません。
+
 #### cpt の予定（`cpt agenda`）から読む
 
 スナップショットやアダプターの代わりに、収録するコンパートメントの予定をそのまま使えます。`calendar_snapshot` と `calendar_provider` を削除し、次を設定します。
@@ -168,6 +180,23 @@ cpt agenda add --compartment company-a --kind event --title "週次定例" \
 - 時刻を変えた予定は、`meeting-audio.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
 - 取りやめた項目の代わりに新しい項目を足した場合は、新しい方を使います。取りやめていない項目が同じイベント ID に2つあると、どちらが正しいか決められないので、その回は失敗します。
 - 予定を足し、変えられるのは人（端末か、人が許したコンソール）か、`agenda` の規則です。ただし規則は `meeting:` の参照を付けた予定を載せられず、そうした予定を変えたり取りやめたりもできません。`meeting-tick` は読むだけです。
+
+#### カレンダーから入った予定を規則で録る（`calendar_sources`）
+
+`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`meeting-audio.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
+
+```toml
+[meeting_tick]
+calendar_agenda = true
+calendar_sources = ["cal"]
+events = []
+max_snapshot_age_seconds = 120
+```
+
+- 予定の開始の10分前から終わりの30分後まで（規則が取れる窓の最大）は `rule-eligible` と表示し、`--live` は `cpt meeting-audio capture <イベント ID>` を呼びます。ただし終わりの後は、次の会議の予定の開始までです（cpt は続けて行う会議を1つの録音にしません）。窓、件数、hold、影モード、前の会議の録音が続いているかは cpt が確かめ、断られた回は `not-recorded`（理由つき）です。
+- 窓の中でも、人が `cpt meeting-audio done <イベント>` で会議が終わったと言えば（証拠に `finished_unix`）、予定の終わりを待たずに `memo-eligible` になります（メモの設定が無ければ `finished`）。許可（`[[grants]]`）のある会議も同じです。`stop`（録音だけを止める）では、予定の終わりまで待ちます。
+- その窓を過ぎると `memo-eligible` になり、メモの提出では `cpt meeting-audio evidence` の範囲が予定の時刻を含み、規則の前後の幅（最大10分前・30分後）に収まることを確かめます。録音していない会議は `memo-failed` のままです。
+- 同じ予定に `meeting:` の参照もあれば、そちら（会議ごとの許可）を使います。
 
 #### カレンダーに直接接続する
 
@@ -288,6 +317,32 @@ command = ["/absolute/path/to/cpt-macos-front-window", "--capture", "{window_id}
 ```
 
 ウィンドウ上部を保存前に除外するには、末尾に `"--crop-top-pixels", "100"` のように追加します。値は出力画像上のピクセル数です。ブラウザのツールバーの高さは表示倍率や設定に依存するため、録音に使う画面構成で試験撮影してから値を決めます。上端の指定で画像が空になる場合は保存を拒否します。
+
+### 前面に無い会議ウィンドウを撮る（`app-window`）
+
+人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `meeting-audio.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt meeting-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
+
+`meeting-audio.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt meeting-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`meeting-artifact-expired`）に残ります。
+
+```sh
+swiftc -target "$(uname -m)-apple-macosx14.0" projects/playground/screen/macos-app-window.swift -o target/cpt-macos-app-window
+```
+
+```toml
+[backend.macos-app-window]
+device = "app-window"
+os = ["darwin"]
+command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"]
+```
+
+そのアプリの画面に出ているウィンドウのうち、タイトルに `{title}`（空なら何でも）を含む最も大きいものを撮り、`バンドル ID TAB タイトル TAB ウィンドウ ID` を表示します。見つからなければ終了コード3です。画面収録の権限は、上の `--check-permission` と同じく起動元ごとに要ります（前面ウィンドウ用のバンドルに同じ手順で入れられます）。
+
+このプログラムは CI では試せません（画面が無いため。cpt 側は `tests/meeting_screen.rs` が代わりのスクリプトで確かめます）。入れたときに人が手で確かめます。
+
+1. Teams か Zoom で会議（または練習用の会議）を開き、別のアプリ（ブラウザなど）を前面にします。
+2. `target/cpt-macos-app-window com.microsoft.teams2 "" /tmp/t.png` を実行し、表示されたタイトルが会議のウィンドウで、`/tmp/t.png` に前面のアプリではなく会議のウィンドウだけが写っていることを見ます。
+3. 存在しないバンドル ID（`com.example.none`）で終了コード3になること、画面収録の権限を外した起動元でエラーになることを見ます。
+4. `devices.toml` に登録し、`[screen]` を書いた `meeting-audio.toml` を人が受け入れてから、会議中に `cpt meeting-audio screen <イベント>` を2回、間隔を空けて実行し、2回目が同じスライドなら `unchanged` になること、`cpt meeting-audio evidence <イベント>` に `kind = "screen"` が出ることを見ます。
 
 単独収音に対応したドライバーでは、ステレオの配信と WAV 保存でも2つのデバイスを別々に開き、CPT がサンプル順に結合します。片側が途中で止まった場合はエラーになり、不足した音声を無音で埋めません。各デバイスの実際の開始時刻やハードウェアクロックの差は、この結合では補正しません。
 

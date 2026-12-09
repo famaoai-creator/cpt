@@ -373,6 +373,16 @@ fn path(state: &Path, c: &str) -> PathBuf {
     state.join("agenda").join(format!("{c}.json"))
 }
 
+/// One writer of a compartment's proposals at a time (an intake proposing, the person or a
+/// rule deciding): each reads, changes and saves the whole file under it.
+fn lock(state: &Path, c: &str) -> Result<std::fs::File, String> {
+    let d = state.join("agenda");
+    crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| format!("cannot lock the agenda proposals of {c}: {e}"))?;
+    Ok(f)
+}
+
 fn load(state: &Path, c: &str) -> Result<Vec<Proposal>, String> {
     match std::fs::read(path(state, c)) {
         Ok(b) => {
@@ -446,6 +456,9 @@ pub fn propose(
         let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
         vec![from_json(id, &v, m)?]
     };
+    // The agenda and the proposals are read under the lock: an accept in between (its
+    // entry, its decision) is not undone by this save.
+    let _lock = lock(state, c.as_str())?;
     let entries = agenda::list(
         root,
         Some(std::slice::from_ref(c)),
@@ -527,6 +540,68 @@ pub fn propose(
     Ok(made)
 }
 
+/// An open entry of compartment `c`'s agenda that a calendar scheduled: its id, the
+/// calendar source, and its start and end (unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calendared {
+    pub entry: String,
+    pub source: String,
+    pub start_unix: i64,
+    pub end_unix: i64,
+    /// The neighbours on the same agenda (other timed events, not cancelled): the latest end
+    /// of those starting before this one, and the earliest start of those starting after
+    /// it. A recording's margins stop at them, so two meetings are never recorded as one.
+    pub before_end: Option<i64>,
+    pub after_start: Option<i64>,
+    /// Who accepted the calendar's proposal onto the agenda (`person:…`, or a rule's
+    /// `policy:…`; empty if not kept). A record rule follows a rule's accept only when it says so.
+    pub accepted_by: String,
+}
+
+/// The one open entry of `c`'s agenda carrying `intake:<source>/<event>` (`event` as
+/// [`reference`] names it), whose time is still the time the calendar proposed and was
+/// accepted (an entry moved by hand, or one whose proposal is no longer kept, is not). An
+/// error says why there is none.
+pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> Result<Calendared, String> {
+    let tail = format!("/{event}");
+    let entries = agenda::list(root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() })?;
+    let mine: Vec<(&Item, &str)> = entries
+        .iter()
+        .filter(|i| i.state == "open")
+        .filter_map(|i| i.refs.iter().find_map(|r| r.strip_prefix("intake:")?.strip_suffix(tail.as_str()).filter(|s| !s.is_empty() && !s.contains('/'))).map(|s| (i, s)))
+        .collect();
+    let [(item, source)] = mine.as_slice() else {
+        return Err(if mine.is_empty() {
+            format!("no open entry of {c}'s agenda comes from a calendar event {event}")
+        } else {
+            format!("more than one open entry of {c}'s agenda comes from calendar event {event}")
+        });
+    };
+    let (Some(end_unix), false, "event") = (item.end_unix, item.all_day, item.kind.as_str()) else {
+        return Err(format!("agenda entry {} is not an event with a time and an end", item.id));
+    };
+    let r = format!("intake:{source}{tail}");
+    let accepted = load(state, c.as_str())?.into_iter().rev().find(|p| p.r#ref == r && p.state == State::Accepted);
+    match accepted {
+        Some(p) if p.action != Action::Cancel && p.start == item.start && p.end == item.end => {
+            let others = || {
+                entries.iter().filter(|i| i.id != item.id && i.state != "cancelled" && i.kind == "event" && !i.all_day).filter_map(|i| Some((i.start_unix, i.end_unix?)))
+            };
+            Ok(Calendared {
+                entry: item.id.clone(),
+                source: (*source).to_owned(),
+                start_unix: item.start_unix,
+                end_unix,
+                before_end: others().filter(|(s, _)| *s < item.start_unix).map(|(_, e)| e).max(),
+                after_start: others().map(|(s, _)| s).filter(|s| *s > item.start_unix).min(),
+                accepted_by: p.decided_by.clone().unwrap_or_default(),
+            })
+        }
+        Some(_) => Err(format!("agenda entry {} does not keep the time its calendar proposed", item.id)),
+        None => Err(format!("agenda entry {} was not accepted from its calendar's proposal (or it is no longer kept)", item.id)),
+    }
+}
+
 /// The proposals waiting on the person (of these compartments).
 pub fn waiting(state: &Path, compartments: &[CompartmentId]) -> Result<Vec<Proposal>, String> {
     let mut out = Vec::new();
@@ -551,6 +626,7 @@ pub fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
     Err(format!("no agenda proposal {pid}"))
 }
 
+/// Under [`lock`].
 fn decided(state: &Path, p: &Proposal, to: State, by: &str, now: i64) -> Result<(), String> {
     let mut all = load(state, &p.compartment)?;
     let x = all.iter_mut().find(|x| x.id == p.id).ok_or("gone")?;
@@ -566,7 +642,11 @@ fn decided(state: &Path, p: &Proposal, to: State, by: &str, now: i64) -> Result<
 /// Accept a proposal: do what it proposes (as the person, with what they change of it).
 /// The entry.
 pub fn accept(root: &Path, state: &Path, pid: &str, edit: &Spec, by: &str) -> Result<Item, String> {
-    let p = find(state, root, pid)?;
+    let c = find(state, root, pid)?.compartment;
+    // Checked, done and decided under one lock: two accepts (the person and a rule, the
+    // queue and the terminal) make one entry.
+    let _lock = lock(state, &c)?;
+    let p = load(state, &c)?.into_iter().find(|p| p.id == pid).ok_or_else(|| format!("no agenda proposal {pid}"))?;
     if p.state != State::Proposed {
         return Err(format!("{pid} is not waiting (it is {:?})", p.state).to_lowercase());
     }
@@ -632,6 +712,7 @@ pub fn decline(
     by: &str,
 ) -> Result<Proposal, String> {
     let p = find(state, root, pid)?;
+    let _lock = lock(state, &p.compartment)?;
     decided(state, &p, State::Declined, by, clock::now_unix())?;
     audit::append(
         root,

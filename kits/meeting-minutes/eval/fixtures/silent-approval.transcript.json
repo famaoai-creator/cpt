@@ -1,0 +1,45 @@
+{
+ "schema": "cpt.meeting-transcript/1",
+ "source_pcm_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+ "duration_ms": 600000,
+ "provider": "fixture",
+ "model": "none",
+ "language": "ja",
+ "tracks": [
+  {
+   "track": "microphone",
+   "segments": [
+    {
+     "start_ms": 30000,
+     "end_ms": 36000,
+     "text": "山田です。開始日ですが、2月第1週でどうでしょうか。"
+    },
+    {
+     "start_ms": 70000,
+     "end_ms": 75000,
+     "text": "……では次の議題に移ります。予算です。"
+    },
+    {
+     "start_ms": 240000,
+     "end_ms": 246000,
+     "text": "予算は前回の枠のまま進めたいと思います。"
+    },
+    {
+     "start_ms": 360000,
+     "end_ms": 365000,
+     "text": "では予算の件は以上です。"
+    }
+   ]
+  },
+  {
+   "track": "loopback",
+   "segments": [
+    {
+     "start_ms": 120000,
+     "end_ms": 125000,
+     "text": "ほしのです。予算の資料はまだ準備中です。"
+    }
+   ]
+  }
+ ]
+}

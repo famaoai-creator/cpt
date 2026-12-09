@@ -163,6 +163,33 @@ impl Adapter for WasmAdapter {
     fn spilled_result(&self, text: &str) -> Option<String> {
         self.call(&Request::SpilledResult { text: text.to_owned() }).ok().flatten()
     }
+    fn translate_hook(&self, payload: &mut Value) {
+        if let Ok(translated) = self.call::<Value>(&Request::TranslateHook { payload: payload.clone() }) {
+            *payload = translated;
+        }
+    }
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        if let Ok(translated) = self.call::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
+            *out = translated;
+        }
+    }
+    fn install_paths(&self) -> Vec<String> {
+        self.call(&Request::InstallPaths).unwrap_or_default()
+    }
+    fn hosted(&self) -> Option<cpt_adapter::hosted::Hosted> {
+        self.call(&Request::Hosted).ok().flatten()
+    }
+    fn hosted_step(&self, op: &cpt_adapter::hosted::Op, so_far: &[Value], run_dir: &str) -> Result<cpt_adapter::hosted::Step, String> {
+        self.call(&Request::HostedStep { op: Box::new(op.clone()), so_far: so_far.to_vec(), run_dir: run_dir.to_owned() })
+    }
+    fn hosted_allow(&self, wanted: &str) -> Option<String> {
+        self.call(&Request::HostedAllow { wanted: wanted.to_owned() }).ok().flatten()
+    }
+    fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+        // A module that cannot answer does not let the program start.
+        self.call::<Option<String>>(&Request::HostedGuard { name: name.into(), path: path.into(), home: home.into(), text: text.into() })
+            .unwrap_or_else(|e| Some(format!("the adapter could not check {path}: {e}")))
+    }
 }
 
 /// An engine's driver as a WebAssembly module (see [`cpt_adapter::driver`]).

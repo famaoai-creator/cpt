@@ -1,5 +1,5 @@
 # cpt's built-in adapters as WebAssembly modules: the same source, through the wire
-# protocol, one module per feature (claude, codex, devin, grok, agy, api).
+# protocol, one module per feature (claude, codex, devin, grok, cursor, agy, api).
 # Build one: cargo build --release --target wasm32-unknown-unknown --features claude
 [package]
 name = "builtin-wasm"
@@ -15,6 +15,7 @@ claude = []
 codex = []
 devin = []
 grok = []
+cursor = []
 agy = []
 api = []
 

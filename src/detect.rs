@@ -3,7 +3,7 @@
 //! label needs.
 //!
 //! Three kinds of evidence, none of which reveals a secret:
-//! * agent CLIs on PATH (or where Claude Code installs itself), by `--version`;
+//! * agent CLIs on PATH (or where their adapter says they install themselves), by `--version`;
 //! * API keys and cloud settings in the environment, by name only, and AWS profiles by
 //!   their names in `~/.aws/config`;
 //! * LLM servers on this machine (Ollama, LM Studio, llama.cpp), by their model lists on
@@ -72,41 +72,27 @@ fn on_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf>
     std::env::split_paths(path_var?).map(|d| d.join(program)).find(|p| p.is_file())
 }
 
-/// Agent CLIs: (name, program, version arguments). As in Kyberion's provider discovery.
-const AGENTS: &[(&str, &str, &[&str])] = &[
-    ("claude", "claude", &["--version"]),
-    ("codex", "codex", &["--version"]),
-    ("gemini", "gemini", &["--version"]),
-    ("grok", "grok", &["--version"]),
-    // Cursor's agent is now Grok's: `cursor-agent` links to the same program, found once.
-    ("grok", "cursor-agent", &["--version"]),
-    ("opencode", "opencode", &["--version"]),
-    ("devin", "devin", &["--version"]),
-    ("agy", "agy", &["--help"]),
-];
-
-/// Where Claude Code installs itself when it is not on PATH (a daemon's PATH is short).
-fn claude_fallbacks(home: &Path) -> Vec<PathBuf> {
-    vec![
-        home.join(".local/bin/claude"),
-        home.join(".claude/local/claude"),
-        PathBuf::from("/opt/homebrew/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-    ]
-}
+/// Agent CLIs cpt has no adapter for, listed for information: (name, program, version
+/// arguments). The built-in adapters name their own programs ([`crate::adapter::Describe::probe`]).
+const OTHER_AGENTS: &[(&str, &str, &[&str])] = &[("gemini", "gemini", &["--version"]), ("opencode", "opencode", &["--version"])];
 
 pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
-    for (name, program, args) in AGENTS {
-        if out.iter().any(|f| f.name == *name) {
+    let builtin = crate::adapter::all().into_iter().map(|a| a.describe()).filter(|d| !d.probe.is_empty()).map(|d| (d.name, d.program, d.probe));
+    let others = OTHER_AGENTS.iter().map(|(n, p, a)| ((*n).to_owned(), (*p).to_owned(), a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()));
+    for (name, program, args) in builtin.chain(others) {
+        let (name, program) = (name.as_str(), program.as_str());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if out.iter().any(|f| f.name == name) {
             continue;
         }
         let mut candidates: Vec<PathBuf> = on_path(program, path_var).into_iter().collect();
-        if *name == "claude" {
-            candidates.extend(claude_fallbacks(home).into_iter().filter(|p| p.is_file()));
+        // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
+        if let Some(a) = crate::adapter::by_name(name) {
+            candidates.extend(crate::adapter::install_paths(a, Some(home)).into_iter().filter(|p| p.is_file()));
         }
-        let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
+        let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, &args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
             continue;
         };
         let real = bin.canonicalize().unwrap_or_else(|_| bin.clone());
@@ -117,12 +103,12 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
         // The agents `cpt run` can start, under their built-in names.
         let builtin = crate::adapter::by_name(name).is_some();
         out.push(Found {
-            name: (*name).to_owned(),
+            name: name.to_owned(),
             kind: Kind::AgentCli,
             detail: format!("{} ({})", if ver.is_empty() { "available" } else { &ver }, bin.display()),
             usable_by_cpt_run: builtin,
             connection: None,
-            allow_name: builtin.then(|| (*name).to_owned()),
+            allow_name: builtin.then(|| name.to_owned()),
         });
     }
     out

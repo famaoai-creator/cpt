@@ -1,0 +1,36 @@
+schema = "cpt.source-ledger/1"
+name = "default"
+description = "例：架空のコンパートメント example-co で、会議の資料をどこから、どの方法で取ってよいか"
+
+[[source]]
+kind = "meeting-deck"
+what = "会議の資料（提案書・スライド）"
+how = "connector:box:box_search"            # 接続 box の道具 box_search で探す（読むだけ）
+fetch = "box_download"                      # 見つけた1件ずつを、同じ接続の box_download で取る
+args = { query = "{title}", folder = "123456789" }   # {title} {date} {event} は会議の値
+take = 3
+fresh = "30d"                               # 会議の開始より30日より古いものは使わない
+confirm = true                              # 取る前に人が確かめる（cpt queue）
+
+[[source]]
+kind = "prior-minutes"
+what = "前回の議事録"
+how = "file"
+where = "work/minutes"                      # このコンパートメントの中のフォルダ。写さず、ハッシュだけ記録する
+take = 1
+fresh = "30d"
+
+[[source]]
+kind = "agenda"
+what = "会議の議題（社内ポータル）"
+how = "connector:box:box_search"
+fetch = "box_download"
+args = { query = "議題 {date}", folder = "123456789" }
+take = 1
+fresh = "7d"
+
+[[source]]
+kind = "proposal"
+what = "共有された提案書"
+how = "person"
+note = "人が inbox/materials/ に置くまで待つ。取りに行かない"

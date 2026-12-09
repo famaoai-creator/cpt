@@ -1,7 +1,10 @@
 //! Host boundary for meeting audio. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::meeting_audio::Input;
-use cpt_adapter::driver::meeting_audio::{AvFoundation, CAMERAS, CAPTURE, FRAME, INVENTORY};
+use cpt_adapter::driver::meeting_audio::{
+    AvFoundation, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY,
+    SEGMENT_SECONDS_MAX,
+};
 #[cfg(unix)]
 use cpt_adapter::driver::meeting_audio::{CAPTURE_MONO, PLAY};
 use cpt_adapter::driver::{Driver, Host, Job};
@@ -139,6 +142,41 @@ impl MeetingDevices {
         Ok(inputs)
     }
 
+    /// The longest segment this driver plans at once: 300 s when it declares so, else the
+    /// 60 s every earlier driver plans.
+    pub fn segment_limit(&self) -> u32 {
+        if self.driver.describe().verbs.iter().any(|verb| verb == SEGMENTS_300) {
+            SEGMENT_SECONDS_MAX
+        } else {
+            SEGMENT_SECONDS_LEGACY
+        }
+    }
+
+    /// Keep the machine awake while this process captures: the driver's keep-awake plan, run
+    /// with `program` (the person's `keep_awake` setting), bound to this process. None when
+    /// the driver declares none. It ends when the returned guard is dropped.
+    pub fn keep_awake(&self, program: &Path) -> Result<Option<Awake>, String> {
+        if !self.driver.describe().verbs.iter().any(|verb| verb == KEEP_AWAKE) {
+            return Ok(None);
+        }
+        if !program.is_absolute() || !program.is_file() {
+            return Err("keep_awake must be the absolute path of an executable".into());
+        }
+        let mut job = self.job(KEEP_AWAKE);
+        job.options.insert("pid".into(), std::process::id().to_string());
+        let child = self
+            .command_using(&job, program)?
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("could not keep the machine awake: {e}"))?;
+        Ok(Some(Awake(child)))
+    }
+
+    /// Capture both tracks for `seconds` (stereo PCM: left microphone, right loopback).
+    /// `authorize` revokes: the capture fails and keeps nothing. `finish` closes it early:
+    /// what was captured until then is returned (shorter than planned).
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &self,
         microphone: &Input,
@@ -147,8 +185,12 @@ impl MeetingDevices {
         max: usize,
         timeout: Duration,
         mut authorize: impl FnMut() -> Result<(), String>,
+        finish: impl FnMut() -> Result<bool, String>,
     ) -> Result<Vec<u8>, String> {
         authorize()?;
+        if seconds > self.segment_limit() {
+            return Err(format!("the meeting-audio device driver captures at most {} s at once (it does not declare {SEGMENTS_300}): rebuild it from this cpt, or set segment_seconds to {} or less", self.segment_limit(), self.segment_limit()));
+        }
         #[cfg(unix)]
         if self.can_stream_mono() {
             let inputs = self
@@ -157,15 +199,16 @@ impl MeetingDevices {
                 .map(CapturePipe::start)
                 .collect::<Result<Vec<_>, _>>()?;
             let mut pcm = Vec::new();
-            forward_pcm(inputs, &mut pcm, timeout, max, 4, authorize)?;
+            forward_pcm(inputs, &mut pcm, timeout, max, 4, authorize, finish)?;
             return Ok(pcm);
         }
-        collect(
+        collect_until(
             self.capture_command(microphone, loopback, seconds)?,
             false,
             max,
             timeout,
             authorize,
+            finish,
         )
     }
 
@@ -225,12 +268,39 @@ fn media_command(executable: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// The guard of a keep-awake program: dropping it ends the program.
+pub struct Awake(std::process::Child);
+
+impl Awake {
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn collect(
+    command: Command,
+    listing: bool,
+    max: usize,
+    timeout: Duration,
+    authorize: impl FnMut() -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    collect_until(command, listing, max, timeout, authorize, || Ok(false))
+}
+
+fn collect_until(
     mut command: Command,
     listing: bool,
     max: usize,
     timeout: Duration,
     mut authorize: impl FnMut() -> Result<(), String>,
+    mut finish: impl FnMut() -> Result<bool, String>,
 ) -> Result<Vec<u8>, String> {
     authorize()?;
     let mut child = command
@@ -264,23 +334,29 @@ fn collect(
     });
     let deadline = Instant::now() + timeout;
     let mut recheck = Instant::now();
+    // Ok(None): closed early by `finish`; what was read until then is the result.
     let status = loop {
         let now = Instant::now();
         if now >= recheck {
+            match finish() {
+                Ok(true) => break Ok(None),
+                Ok(false) => {}
+                Err(error) => break Err(error),
+            }
             if let Err(error) = authorize() {
                 break Err(error);
             }
             recheck = now + Duration::from_millis(100);
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(status)) => break Ok(Some(status)),
             Ok(None) if Instant::now() < deadline => {}
             Ok(None) => break Err("audio backend exceeded its time limit".to_owned()),
             Err(error) => break Err(error.to_string()),
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    if status.is_err() {
+    if !matches!(status, Ok(Some(_))) {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -293,7 +369,7 @@ fn collect(
     if bytes.len() > max {
         return Err("device backend exceeded the allowed sample size".into());
     }
-    if !listing && !status.success() {
+    if !listing && status.is_some_and(|status| !status.success()) {
         let message = diagnostics
             .as_deref()
             .map(String::from_utf8_lossy)
@@ -435,6 +511,7 @@ impl MeetingDevices {
             expected_frames * sample_bytes,
             sample_bytes,
             authorize,
+            || Ok(false),
         );
         let restored = fcntl_setfl(&output, flags).map_err(|e| e.to_string());
         result.and_then(|frames| {
@@ -728,6 +805,7 @@ fn forward_pcm(
     max: usize,
     sample_bytes: usize,
     mut authorize: impl FnMut() -> Result<(), String>,
+    mut finish: impl FnMut() -> Result<bool, String>,
 ) -> Result<usize, String> {
     use std::io;
     let deadline = Instant::now() + timeout;
@@ -744,6 +822,25 @@ fn forward_pcm(
             return Err("audio stream exceeded its time limit".into());
         }
         if now >= recheck {
+            if finish()? {
+                // Closed early: hand on what was read, end the inputs (dropped), no more.
+                while sent < filled {
+                    match output.write(&frame[sent..filled]) {
+                        Ok(0) => break,
+                        Ok(written) => sent += written,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(error) => return Err(format!("audio consumer disconnected: {error}")),
+                    }
+                }
+                return Ok((emitted + sent) / sample_bytes);
+            }
             authorize()?;
             recheck = now + Duration::from_millis(100);
         }
@@ -884,10 +981,88 @@ mod tests {
             4096,
             4,
             authorize,
+            || Ok(false),
         )
         .unwrap_err();
         assert_eq!(error, "capture authorization revoked");
         assert!(pcm.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_closed_early_keeps_what_it_read_and_ends_the_input() {
+        // The input gives 0.1 s of PCM, says so (a file), and would run on for 20 s.
+        let t = tempfile::tempdir().unwrap();
+        let mark = t.path().join("given");
+        let slow = || {
+            let _ = std::fs::remove_file(&mark);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("head -c 6400 /dev/zero; touch {}; exec sleep 20", mark.display())]);
+            command
+        };
+        // Closed once the input has given it (and a moment for the pipe).
+        let closed = || {
+            let given = mark.exists();
+            if given {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(given)
+        };
+        let started = Instant::now();
+        let mut pcm = Vec::new();
+        let frames = forward_pcm(vec![CapturePipe::start(slow()).unwrap()], &mut pcm, Duration::from_secs(15), 1 << 20, 4, || Ok(()), closed).unwrap();
+        assert_eq!((frames, pcm.len()), (1600, 6400));
+        assert!(started.elapsed() < Duration::from_secs(12), "closed long before the input's 20 s");
+        let started = Instant::now();
+        let bytes = collect_until(slow(), false, 1 << 20, Duration::from_secs(15), || Ok(()), closed).unwrap();
+        assert_eq!(bytes.len(), 6400);
+        assert!(started.elapsed() < Duration::from_secs(12));
+        // Not closed: a revocation still keeps nothing.
+        let error = collect_until(slow(), false, 1 << 20, Duration::from_secs(15), || Err("revoked".into()), || Ok(false)).unwrap_err();
+        assert_eq!(error, "revoked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeping_awake_lasts_while_its_guard_does() {
+        let t = tempfile::tempdir().unwrap();
+        let stub = t.path().join("awake");
+        let note = t.path().join("on");
+        std::fs::write(&stub, format!("#!/bin/sh\necho \"$$ $*\" > {}\nexec sleep 30\n", note.display())).unwrap();
+        Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
+        let backend = MeetingDevices { driver: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, executable: "/never/run".into() };
+        let guard = backend.keep_awake(&stub).unwrap().expect("the built-in driver keeps awake");
+        let pid = guard.id();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !note.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let line = std::fs::read_to_string(&note).unwrap();
+        assert_eq!(line.trim(), format!("{pid} -i -w {}", std::process::id()));
+        let alive = |pid: u32| Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive(pid));
+        drop(guard);
+        assert!(!alive(pid), "the keep-awake program ends with its guard");
+        assert!(backend.keep_awake(Path::new("relative")).is_err());
+        assert_eq!(backend.segment_limit(), SEGMENT_SECONDS_MAX);
+        let old = MeetingDevices { driver: Box::new(Legacy), host: backend.host.clone(), executable: "/never/run".into() };
+        assert_eq!(old.segment_limit(), SEGMENT_SECONDS_LEGACY);
+        assert!(old.keep_awake(&stub).unwrap().is_none());
+    }
+
+    /// A driver built before segments of 300 s and keeping awake.
+    struct Legacy;
+
+    impl Driver for Legacy {
+        fn describe(&self) -> DriverDescribe {
+            let mut describe = AvFoundation.describe();
+            describe.verbs.retain(|v| v != SEGMENTS_300 && v != KEEP_AWAKE);
+            describe
+        }
+
+        fn plan(&self, job: &Job) -> Result<Plan, String> {
+            AvFoundation.plan(job)
+        }
     }
 
     #[test]

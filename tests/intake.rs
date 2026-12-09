@@ -531,3 +531,51 @@ fn an_empty_answer_is_no_items_and_any_other_without_the_list_is_an_error() {
     let (items, _) = intake::items_of(&json!({ "threads": [{ "id": "a" }] }), "/threads", "/id").unwrap();
     assert_eq!(items[0].0, "a");
 }
+
+#[test]
+fn an_item_whose_work_was_opened_but_not_noted_opens_no_second_work_and_a_changed_one_does() {
+    let t = tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
+    let r = Fake::new(json!({}));
+    let dir = t.root.join("company-b/inbox/docs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("contract.pdf"), "v1").unwrap();
+    assert_eq!(t.poll(1000, false, &r)[0].landed, 1);
+    assert_eq!(t.works("company-b").len(), 1);
+    // The poll stopped after opening the work, before noting it: the notes are not there.
+    for f in ["docs.json", "docs.works.json"] {
+        fs::remove_file(t.state.join("intake/company-b").join(f)).unwrap();
+    }
+    assert_eq!(t.poll(1001, false, &r)[0].landed, 1);
+    assert_eq!(t.works("company-b").len(), 1, "the same content opens no second work");
+    fs::write(dir.join("contract.pdf"), "v2").unwrap();
+    assert_eq!(t.poll(1002, false, &r)[0].landed, 1);
+    assert_eq!(t.works("company-b").len(), 2);
+}
+
+#[test]
+fn two_accepts_of_one_calendar_proposal_make_one_entry() {
+    use cpt::agenda::{self, Spec, Window};
+    use cpt::agenda_in;
+    let t = tree(&[("company-b", "[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+09:00\"\n")]);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let dir = t.root.join("company-b/inbox/cal");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("work.ics"), "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART:20991208T010000Z\nDTEND:20991208T020000Z\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    t.poll(1000, true, &Fake::new(json!({})));
+    let pid = agenda_in::waiting(&t.state, std::slice::from_ref(&b)).unwrap()[0].id.clone();
+    // Something else is deciding this compartment's proposals: both accepts wait for it.
+    let held = fs::OpenOptions::new().create(true).truncate(false).write(true).open(t.state.join("agenda/company-b.lock")).unwrap();
+    held.lock().unwrap();
+    let go = |who: &'static str| {
+        let (root, state, pid) = (t.root.clone(), t.state.clone(), pid.clone());
+        std::thread::spawn(move || agenda_in::accept(&root, &state, &pid, &Spec::default(), who))
+    };
+    let (a, r) = (go("person:t"), go("policy:r (owner P)"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!a.is_finished() && !r.is_finished(), "an accept did not wait for the proposals' lock");
+    drop(held);
+    let results = [a.join().unwrap(), r.join().unwrap()];
+    assert_eq!(results.iter().filter(|x| x.is_ok()).count(), 1, "accepted once: {results:?}");
+    assert!(results.iter().any(|x| x.as_ref().is_err_and(|e| e.contains("not waiting"))), "{results:?}");
+    assert_eq!(agenda::list(&t.root, Some(std::slice::from_ref(&b)), &Window { closed: true, ..Window::default() }).unwrap().len(), 1);
+}

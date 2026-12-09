@@ -11,7 +11,9 @@
 //! * [`Adapter::render`]: how the hook tells it a call is refused;
 //! * [`Adapter::ask`]: how `cpt ask` talks to it, if it can;
 //! * [`Adapter::usage`]: the tokens its sessions used, read from the records it keeps in
-//!   its own folder ([`Describe::usage`] says where; cpt reads the files).
+//!   its own folder ([`Describe::usage`] says where; cpt reads the files);
+//! * [`Adapter::hosted`] and [`Adapter::hosted_step`]: the connectors its own sign-in
+//!   reaches, if any, and how cpt reads through them (see [`hosted`]).
 //!
 //! An adapter does no I/O: it reads no file, starts nothing and writes nothing. cpt does
 //! those, with what the adapter returns. Everything crossing the seam serializes, so an
@@ -30,6 +32,8 @@ use std::path::{Path, PathBuf};
 
 pub mod builtin;
 pub mod driver;
+pub mod hosted;
+pub mod mcp_configs;
 pub mod wire;
 
 /// The `allow` name of WebFetch, WebSearch and their kin.
@@ -222,6 +226,20 @@ pub struct Describe {
     /// sessions. Empty: the agent reads none, and none are copied.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// The agent's own shell is not one cpt can write the rules of (it may leave the
+    /// compartment, or cannot be told what to close): cpt refuses its shell tools and gives
+    /// it a shell run in cpt's box instead. False: its own shell stays, and no second one.
+    #[serde(default)]
+    pub shell_mediated: bool,
+    /// The arguments that make the program say it runs (`--version`), for `cpt llms`; empty:
+    /// cpt does not look for it.
+    #[serde(default)]
+    pub probe: Vec<String>,
+    /// Prefixes of the variables the agent's own sessions set (their ids, sockets, settings):
+    /// no agent cpt starts inherits them from the shell, so a session started from one of
+    /// the agent's does not reach back into it.
+    #[serde(default)]
+    pub own_env: Vec<String>,
 }
 
 /// Records of use the agent keeps: files matching `glob` (relative to the agent's
@@ -284,8 +302,18 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn launch(&self, rules: &Rules) -> Result<Launch, String>;
     /// What a tool call reaches. `cwd` is the session's directory.
     fn classify(&self, tool: &str, input: &Value, cwd: &Path) -> Result<Reach, String>;
+    /// Puts a hook's payload in the terms cpt reads (the event's name, `cwd`, a tool's name
+    /// and input as objects), whatever the agent named them. cpt applies it once to each
+    /// payload; nothing by default.
+    fn translate_hook(&self, _payload: &mut Value) {}
     /// The hook's answer: `None` lets the call go on, `Some(reason)` refuses it.
     fn render(&self, deny: Option<&str>) -> HookOut;
+    /// Puts the hook's answer to `event` (as [`Adapter::translate_hook`] named it) in the
+    /// agent's terms. cpt answers the events that are not a tool call (`SessionStart`,
+    /// `SessionEnd`, `Stop`) in Claude Code's: `{"continue": false, "stopReason"}` stops the
+    /// session, `{"decision", "reason"}` at `Stop` tells it something before it stops.
+    /// Nothing by default.
+    fn translate_answer(&self, _event: &str, _out: &mut HookOut) {}
     /// Arguments that start the agent for `cpt ask`, and how to talk to it then.
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
         None
@@ -304,6 +332,34 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     /// file and named in `text` (its note in place of the answer): that file's path, or
     /// `None`. cpt reads the file back only inside the agent's own folder that cpt made.
     fn spilled_result(&self, _text: &str) -> Option<String> {
+        None
+    }
+    /// Where the program installs itself when it is not on PATH (a daemon's PATH is short):
+    /// absolute, or `~/` for the person's home. Looked at after PATH, in order.
+    fn install_paths(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The connectors the agent's own sign-in reaches, hosted by its vendor, if cpt can
+    /// read through them.
+    fn hosted(&self) -> Option<hosted::Hosted> {
+        None
+    }
+    /// The next step of `op`, given what each step before it brought back (`so_far`, in
+    /// order). `run_dir` is the empty folder the program runs in.
+    fn hosted_step(&self, _op: &hosted::Op, _so_far: &[Value], _run_dir: &str) -> Result<hosted::Step, String> {
+        Err("this agent's sign-in reaches no connectors cpt can use".into())
+    }
+    /// The `allow` name of the connector a person or a session named `wanted`, before the
+    /// program is asked (a label is checked first).
+    fn hosted_allow(&self, wanted: &str) -> Option<String> {
+        let kind = self.hosted()?.kind;
+        let w = wanted.trim();
+        Some(format!("{kind}:{}", w.strip_prefix(&format!("{kind}:")).unwrap_or(w)))
+    }
+    /// Whether the sign-in's file `name` (one of [`hosted::Hosted::guard`]; `path` where it
+    /// is, `home` the sign-in's folder), with `text`, lets cpt start the program: the
+    /// reason if not.
+    fn hosted_guard(&self, _name: &str, _path: &str, _home: &str, _text: &str) -> Option<String> {
         None
     }
 }

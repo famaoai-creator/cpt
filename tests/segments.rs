@@ -212,3 +212,80 @@ fn a_prune_cut_short_leaves_a_log_that_still_rebuilds() {
     assert!(index::rebuild(&root).is_ok(), "a later seal kept the copy a rebuild needs");
     assert_eq!(index::load(&root).unwrap().lines(), 11);
 }
+
+#[test]
+fn a_seal_caught_halfway_is_not_taken_for_a_broken_log() {
+    // What the check before a launch sees while another launch seals: the seal line is
+    // written, the segment not moved yet.
+    let (_t, root) = tree();
+    for i in 0..4 {
+        note(&root, i);
+    }
+    let s = index::seal(&root, true).unwrap().unwrap();
+    fs::rename(audit::segment_path(&root, &s), audit::log_path(&root)).unwrap();
+    assert_eq!(audit::verify_open(&root).unwrap().lines, 4);
+    assert!(audit::segment_path(&root, &s).exists(), "finished under the log's lock");
+    fs::rename(audit::segment_path(&root, &s), audit::log_path(&root)).unwrap();
+    assert_eq!(audit::verify(&root).unwrap().lines, 4);
+}
+
+#[test]
+fn a_line_edited_in_a_seal_caught_halfway_is_still_found() {
+    let (_t, root) = tree();
+    for i in 0..4 {
+        note(&root, i);
+    }
+    let s = index::seal(&root, true).unwrap().unwrap();
+    let open = audit::log_path(&root);
+    fs::rename(audit::segment_path(&root, &s), &open).unwrap();
+    // Another length: the seal is not finished, and both checks refuse.
+    let text = fs::read_to_string(&open).unwrap();
+    fs::write(&open, text.replace("\"i\":1", "\"i\":17")).unwrap();
+    assert!(audit::verify_open(&root).is_err());
+    assert!(audit::verify(&root).is_err());
+    assert!(!audit::segment_path(&root, &s).exists());
+    // The same length: moved under the lock, then found by the full check.
+    fs::write(&open, text.replace("\"i\":1", "\"i\":7")).unwrap();
+    let e = audit::verify(&root).unwrap_err();
+    assert!(e.contains("does not match its seal"), "{e}");
+}
+
+#[test]
+fn an_index_from_the_start_refuses_a_sealed_segment_that_does_not_begin_at_its_seal() {
+    let (_t, root) = tree();
+    for i in 0..4 {
+        note(&root, i);
+    }
+    let s = index::seal(&root, true).unwrap().unwrap();
+    let seg = audit::segment_path(&root, &s);
+    let text = fs::read_to_string(&seg).unwrap();
+    fs::write(&seg, text.split_inclusive('\n').skip(1).collect::<String>()).unwrap();
+    for x in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.join(format!(".cpt/index.db{x}")));
+    }
+    // (A load goes on from the copy kept at the seal; a rebuild reads from the start.)
+    let e = index::rebuild(&root).unwrap_err();
+    assert!(e.contains("cpt audit verify"), "{e}");
+    assert!(audit::verify(&root).is_err());
+}
+
+#[test]
+fn a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes() {
+    let (t, root) = tree();
+    let state = t.path().join("state");
+    let judged = |subject: &str| json!({ "tool": "cpt judgment", "access": "judgment", "event": "judged", "compartment": "b",
+        "decision": "act", "subject": subject, "judge": "role:checker", "passed": true });
+    let decided = |act: &str| json!({ "tool": "cpt act", "access": "act", "event": "executing", "compartment": "b", "act": act, "by": "person:p" });
+    // Asked and decided in the segment that goes: settled.
+    audit::append(&root, &judged("b:a-1")).unwrap();
+    audit::append(&root, &decided("a-1")).unwrap();
+    // Asked there, decided only after: its judgment goes with the line.
+    audit::append(&root, &judged("b:a-2")).unwrap();
+    index::seal(&root, true).unwrap().unwrap();
+    let tomorrow = clock::date(clock::now_unix() + 86_400);
+    assert_eq!(judgment::prune_log(&root, &state, &tomorrow, "person:test").unwrap().len(), 1);
+    audit::append(&root, &decided("a-2")).unwrap();
+    let kept = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(kept["role:checker"].settled, 1, "{kept:?}");
+    assert_eq!(judgment::kept(&state)["role:checker"].settled, 1);
+}

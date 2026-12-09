@@ -498,6 +498,15 @@ pub struct Fate {
     /// A rule in the shadow has recorded what it would do (once).
     #[serde(default)]
     pub shadowed: bool,
+    /// sha256 of the envelope as written (`written_sha`), kept here where sessions do not
+    /// write: an envelope changed in out/ since, the person did not see, and it is not sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// The sha256 of an envelope's content (its JSON as cpt writes it, not the file's bytes).
+pub fn written_sha(e: &Envelope) -> Result<String, String> {
+    Ok(audit::sha256_hex(&serde_json::to_vec(e).map_err(|err| err.to_string())?))
 }
 
 fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {
@@ -680,7 +689,7 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
             &json!({ "tool": "cpt send", "access": "write", "allowed": true, "path": path, "compartment": c, "content_sha256": hash,
                      "derived_from": e.derived_from, "event": "envelope", "channel": channel, "to": to, "by": by, "ref": reference }),
         )?;
-        f.insert(id, Fate { status: Status::Pending, at: None, by: None, posted: None, shadowed: false });
+        f.insert(id, Fate { status: Status::Pending, at: None, by: None, posted: None, shadowed: false, sha256: Some(written_sha(&e)?) });
         Ok(())
     })?;
     Ok(e)
@@ -813,6 +822,11 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
     if &current != e {
         return Err("envelope changed before delivery".into());
     }
+    // As written by cpt send: out/ is the session's to write, the state folder is not.
+    let written = fates(state, &e.compartment)?.get(&e.id).and_then(|f| f.sha256.clone());
+    if written.as_deref() != Some(written_sha(e)?.as_str()) {
+        return Err(format!("envelope {} changed since cpt send wrote it (or was written before cpt kept its sha256): not sent; withdraw it and send it again", e.id));
+    }
     if let Some(why) = refusal(root, e)? {
         return Err(why);
     }
@@ -872,7 +886,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
         with_fates(state, &e.compartment, |f| {
             let fate = f.get_mut(&e.id).ok_or("missing in-flight envelope")?;
             if fate.status == Status::Sending {
-                *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(id.clone()), shadowed };
+                *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(id.clone()), shadowed, sha256: fate.sha256.clone() };
             } else if fate.status != Status::Sent || fate.posted.as_deref() != Some(id) {
                 return Err("the transport receipt conflicts with the recorded outcome".into());
             }
@@ -905,7 +919,7 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
             "channel": envelope.channel, "to": envelope.to,
             "text_sha256": audit::sha256_hex(envelope.text.as_bytes()),
         }))?;
-        *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(receipt.into()), shadowed: fate.shadowed };
+        *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(receipt.into()), shadowed: fate.shadowed, sha256: fate.sha256.clone() };
         Ok(true)
     })?;
     if changed {

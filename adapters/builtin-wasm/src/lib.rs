@@ -1,6 +1,7 @@
 //! A built-in adapter, loaded by cpt as a WebAssembly module: the same one, under its own
 //! name and folder (`<name>-wasm`: a loaded adapter may not take a built-in's), nothing
 //! else changed. The feature picks which.
+use cpt_adapter::hosted::{Hosted, Op, Step};
 use cpt_adapter::{Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Rules, Usage};
 use serde_json::Value;
 use std::path::Path;
@@ -13,6 +14,8 @@ use cpt_adapter::builtin::codex::Codex as Inner;
 use cpt_adapter::builtin::devin::Devin as Inner;
 #[cfg(feature = "grok")]
 use cpt_adapter::builtin::grok::Grok as Inner;
+#[cfg(feature = "cursor")]
+use cpt_adapter::builtin::cursor::Cursor as Inner;
 #[cfg(feature = "agy")]
 use cpt_adapter::builtin::agy::Agy as Inner;
 #[cfg(feature = "api")]
@@ -40,6 +43,30 @@ impl Adapter for Wasm {
     }
     fn usage(&self, source: usize, file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
         Inner.usage(source, file, records)
+    }
+    fn translate_hook(&self, payload: &mut Value) {
+        Inner.translate_hook(payload);
+    }
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        Inner.translate_answer(event, out);
+    }
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        Inner.explain_failure(error)
+    }
+    fn install_paths(&self) -> Vec<String> {
+        Inner.install_paths()
+    }
+    fn hosted(&self) -> Option<Hosted> {
+        Inner.hosted()
+    }
+    fn hosted_step(&self, op: &Op, so_far: &[Value], run_dir: &str) -> Result<Step, String> {
+        Inner.hosted_step(op, so_far, run_dir)
+    }
+    fn hosted_allow(&self, wanted: &str) -> Option<String> {
+        Inner.hosted_allow(wanted)
+    }
+    fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
+        Inner.hosted_guard(name, path, home, text)
     }
 }
 

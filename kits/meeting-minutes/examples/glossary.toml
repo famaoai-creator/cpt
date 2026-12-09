@@ -1,0 +1,22 @@
+schema = "cpt.glossary/1"
+name = "staff"
+description = "例：架空のコンパートメント example-co の人と用語"
+# 文字起こしの整形版で消す言いよどみ（Voice の既定の一覧に足す。句がまるごとのときだけ）
+fillers = ["えーとですね", "なんていうか"]
+
+[[term]]
+say = "やまだ"
+means = "山田"
+kind = "person"
+note = "企画担当（架空）"
+
+[[term]]
+say = "ほしの"
+means = "星野"
+kind = "person"
+note = "開発担当（架空）"
+
+[[term]]
+say = "ぷろじぇくとあおば"
+means = "プロジェクト青葉"
+kind = "term"

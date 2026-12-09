@@ -512,9 +512,14 @@ fn start_attempt(
 /// Retire an attempt whose launch never confirmed success, so the same revision can run again.
 /// Only when the audit shows at least one launch for it and every one of them is over: a launch
 /// that may still be running, or that cannot be found, is never retried behind its back.
-fn retire_attempt(db: &mut Connection, scope: &str, work: &Work, runs: &[Value]) -> Result<String> {
+/// `runs` are the launches of `reference`: an attempt that is not that one (another retry
+/// retired it and a new attempt began meanwhile) is left alone.
+fn retire_attempt(db: &mut Connection, scope: &str, work: &Work, reference: &str, runs: &[Value]) -> Result<String> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let state = attempt(&tx, scope, work)?.ok_or("no attempt for current revision")?;
+    if state.reference != reference {
+        return Err(format!("the attempt is now {}, not {reference} whose launches were checked; run retry again", state.reference).into());
+    }
     if state.phase != "launching" || state.run.is_some() {
         return Err(format!("attempt is {}; only a launch that never confirmed success is retried", state.phase).into());
     }
@@ -786,7 +791,7 @@ fn main() -> Result<()> {
             }
             let state = attempt(&db, scope, &work)?.ok_or("no attempt for current revision")?;
             let runs = cpt.audit_runs(&work.compartment, &state.reference)?;
-            let retired = retire_attempt(&mut db, scope, &work, &runs)?;
+            let retired = retire_attempt(&mut db, scope, &work, &state.reference, &runs)?;
             eprintln!("cpt-workflow: retired {retired}; run the Work again to start a new attempt");
         }
         ("status", []) => {}
@@ -920,18 +925,45 @@ mod tests {
         let first = prepare(&db, "/scope", &work).unwrap();
         let run = |status: &str| json!({"run":"run-1","start_seq":1,"status":status,"stop_recorded":false});
         // Nothing in the audit, or a launch that may still run: left alone.
-        assert!(retire_attempt(&mut db, "/scope", &work, &[]).is_err());
-        assert!(retire_attempt(&mut db, "/scope", &work, &[run("running")]).is_err());
+        assert!(retire_attempt(&mut db, "/scope", &work, &first, &[]).is_err());
+        assert!(retire_attempt(&mut db, "/scope", &work, &first, &[run("running")]).is_err());
         assert!(prepare(&db, "/scope", &work).is_err());
         // Every launch is over: the revision may run again, and the old attempt is kept on record.
-        assert_eq!(retire_attempt(&mut db, "/scope", &work, &[run("ended")]).unwrap(), first);
+        assert_eq!(retire_attempt(&mut db, "/scope", &work, &first, &[run("ended")]).unwrap(), first);
         let second = prepare(&db, "/scope", &work).unwrap();
         assert_ne!(first, second);
         let kept: i64 = db.query_row("SELECT count(*) FROM retired_attempts WHERE reference=?1", [&first], |r| r.get(0)).unwrap();
         assert_eq!(kept, 1);
         // A confirmed success is submitted, not retried.
         db.execute("UPDATE attempts SET phase='ready', run='run-2' WHERE reference=?1", [&second]).unwrap();
-        assert!(retire_attempt(&mut db, "/scope", &work, &[run("ended")]).is_err());
+        assert!(retire_attempt(&mut db, "/scope", &work, &second, &[run("ended")]).is_err());
+    }
+    #[test]
+    fn a_retry_retires_only_the_attempt_whose_launches_it_checked() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
+        let work = Work {
+            schema: "cpt.work/1".into(),
+            id: "w1".into(),
+            compartment: "tenant".into(),
+            goal: "Summarize source".into(),
+            status: "open".into(),
+            criteria: vec![],
+            reworks: 0,
+            opened_sha256: "a".repeat(64),
+            rework_note: None,
+            recipe: None,
+        };
+        let ended = [json!({"run":"run-1","start_seq":1,"status":"ended","stop_recorded":false})];
+        let first = prepare(&db, "/scope", &work).unwrap();
+        // Another retry retired the first attempt, and a new one began.
+        assert_eq!(retire_attempt(&mut db, "/scope", &work, &first, &ended).unwrap(), first);
+        let second = prepare(&db, "/scope", &work).unwrap();
+        // A retry that checked the first attempt's launches leaves the new one alone.
+        assert!(retire_attempt(&mut db, "/scope", &work, &first, &ended).is_err());
+        assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().reference, second);
+        // Checked against its own launches, the new one is retired.
+        assert_eq!(retire_attempt(&mut db, "/scope", &work, &second, &ended).unwrap(), second);
     }
     #[test]
     fn dependencies_are_scoped_acyclic_and_sealed_after_planning() {

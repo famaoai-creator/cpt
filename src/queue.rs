@@ -302,7 +302,8 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String
             let id = format!("q{}", s.next.max(1));
             s.next = s.next.max(1) + 1;
             // Letting held content through is the person's, at the terminal.
-            let person_only = decision == "filter";
+            // An extension grant too: applied at the terminal, never on a channel.
+            let person_only = decision == "filter" || decision == "ext";
             s.questions.push(Question { id, compartment: c, kind: Kind::Decide, decision, subject, title, options, created: now, from: "cpt".into(), state: State::Open, answer: None, posted: Vec::new(), carries, reminded: None, person_only });
         }
         Ok(s.questions.clone())

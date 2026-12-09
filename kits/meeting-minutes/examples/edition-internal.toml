@@ -1,0 +1,6 @@
+schema = "cpt.edition/1"
+name = "internal"
+audience = "example-co の参加者と関係者"
+banner = "社内版"
+drop_sections = []
+drop_marked = []

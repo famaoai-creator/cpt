@@ -7,8 +7,8 @@ use std::path::Path;
 #[test]
 fn every_agent_has_one_adapter_under_its_own_name() {
     let names: Vec<String> = adapter::all().iter().map(|a| a.describe().name).collect();
-    assert_eq!(names, ["claude", "codex", "devin", "grok", "agy", "api"]);
-    for (a, agent) in adapter::all().iter().zip([Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Agy, Agent::Api]) {
+    assert_eq!(names, ["claude", "codex", "devin", "grok", "cursor", "agy", "api"]);
+    for (a, agent) in adapter::all().iter().zip([Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Cursor, Agent::Agy, Agent::Api]) {
         let d = a.describe();
         assert_eq!(adapter::for_agent(agent).unwrap().describe(), d);
         adapter::check_describe(&d, true).unwrap();
@@ -28,7 +28,8 @@ fn an_adapter_refuses_what_it_does_not_know_and_says_no_its_own_way() {
         let text = format!("{}{}", no.stdout.unwrap_or_default(), no.stderr.unwrap_or_default());
         assert!(text.contains("closed"), "{name}: the reason reaches the agent");
         let yes = a.render(None);
-        assert!(yes.stdout.is_none() && yes.exit == 0, "{name}: silence lets the call go on");
+        // Silence, or an allow in the agent's own words (Cursor's hook must say `allow`).
+        assert!(yes.exit == 0 && yes.stderr.is_none(), "{name}: an allow lets the call go on");
     }
     // A file tool without a path is an error (the hook refuses), never a pass.
     assert!(adapter::for_agent(Agent::Claude).unwrap().classify("Read", &json!({}), cwd).is_err());
