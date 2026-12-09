@@ -285,3 +285,28 @@ python3 eval/voice-moshi-pilot.py --language ja \
 - `python3 eval/macos-voice-pilot.py target/debug` はシステム音声でのWAV出力、未登録音声の拒否、日英翻訳と英語音声出力を確認します。macOS 26以降のSDK、KyokoとSamantha、インストール済みの日英翻訳資産が必要です。`--apple-stt speech` / `--apple-stt dictation` または `--whisper-weights /path/to/model.bin` で、合成した日本語音声から実際の認識も行います。省略すると固定の認識結果を渡します。`--apple-reason` は利用可能なApple Intelligenceモデルを追加で有効にし、日時・否定・訂正の日本語応答も確認します。`--avspeech` を指定すると、同じ音声出力の検証をSwift版のTTSワーカーで行います。
 - `python3 eval/macos-document-ocr-pilot.py target/debug/cpt` は生成した表のPNGをCPT経由でOCRし、Markdownの行列とラベルによる拒否を確認します。macOS 26以降のSDKとPythonのPillowを使います。
 - `python3 eval/macos-mflux-pilot.py target/debug/cpt /path/to/mflux-generate /path/to/model` はCPTのネットワークを閉じたエンジンで512×512のPNG生成とラベルによる拒否を確認します。実行環境や重みのリンクに追加の読み取り許可が必要な場合は `--read-path` を指定できます。
+
+## 長時間の運用を測る（desk の耐久試験）
+
+`eval/desk-soak.py` は、desk を cpt のループとして何十回も回し、1週間の運用で見るのと同じ数字を数分で測ります。モデルは偽の OpenAI 互換サーバーで、ループバックの外には出ません。
+
+```sh
+cargo build -p cpt -p cpt-desk
+python3 eval/desk-soak.py --ticks 120 --tick-minutes 5   # 10時間分
+```
+
+途中で次のことを起こし、それぞれ合格の線を確かめます。
+
+| 起こすこと | 合格の線 |
+|---|---|
+| 人からの依頼（`--say-every` ごと） | 依頼した仕事がすべて `work/` に書かれる |
+| モデルの失敗が続く時間（`--fail-share`） | 失敗・中断のまま残るスレッドがない |
+| ループの hold と、人による解除 | hold のあいだは見送られ、解除の後は続く |
+| ループのプログラムが3回続けて起動できない | 見張り（`cpt loop watch`）か実行が、人に1度だけ知らせる |
+| スレッドがコンパートメントの外に書こうとする | 外には何も書かれない |
+| — | 人を待つものが1日あたり `--max-waiting-per-day` 以下 |
+| — | 走っているあいだにコア（`src/`）が変わらない |
+
+結果は `cpt.desk-soak/1` の JSON（ループの実行・見送り・失敗、モデルの呼び出しとターン、スレッドの状態、人を待つもの、見張りの状態、各合格の線）で、すべての線を満たせば終了コード 0 です。
+
+**実運用の1週間**は、同じ数字を次で読みます：`cpt loop status`（実行・失敗・止まったか、見張り）、`cpt queue`（人を待つもの）、`cpt-desk threads`（スレッドの状態）、`cpt cost`（費用）、`python3 eval/core-churn.py`（そのあいだのコアの変更）。合格の線は上の表と同じで、事前に決めておきます（例：人の介入が1日1回以下、コアの変更 0 行）。
