@@ -629,6 +629,33 @@ fn exact_envelopes_bind_route_and_keep_ambiguous_delivery_in_flight() {
 
 #[cfg(unix)]
 #[test]
+fn an_envelope_rewritten_in_its_folder_after_cpt_send_wrote_it_is_not_sent() {
+    use cpt::channel;
+    let t = T::new(OPS);
+    let compartment = cpt::CompartmentId::new("company-b").unwrap();
+    let label = t.root.join("company-b/.label.toml");
+    t.w(&label, &format!("{B_LABEL}[channel.ops]\nkind = 'program'\nbackend = 'local'\nto = ['C-OPS']\n"));
+    let sha = cpt::runtime::sha256_file(Path::new("/bin/sh")).unwrap();
+    let posted = t.config.join("posted.txt");
+    t.w(&t.config.join("channels.toml"), &format!(
+        "[backend.local]\ncommand = [\"/bin/sh\", \"-c\", {:?}]\nsha256 = {sha:?}\n",
+        format!("cat >{}; echo '{{\"id\":\"posted\"}}'", posted.display())
+    ));
+    let now = cpt::clock::now_unix();
+    let e = channel::compose(&t.root, &t.state, &compartment, "ops", "C-OPS", None, "what the person reads",
+        Default::default(), "session:test", now).unwrap();
+    // A session rewrites the envelope in out/ before the person's answer reads it again.
+    let (path, mut changed) = channel::load_envelope(&t.root, &compartment, &e.id).unwrap();
+    changed.text = "something else".into();
+    std::fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let (_, read) = channel::load_envelope(&t.root, &compartment, &e.id).unwrap();
+    let err = channel::deliver(&t.root, &t.state, &t.config, &read, "person:test", now).unwrap_err();
+    assert!(err.contains("changed since cpt send wrote it"), "{err}");
+    assert!(!posted.exists(), "nothing went out");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_work_envelope_is_invalid_after_retraction_even_when_the_same_bytes_are_accepted_again() {
     use cpt::{channel, work};
     let t = T::new(OPS);

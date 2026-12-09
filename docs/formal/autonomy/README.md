@@ -60,7 +60,7 @@ A3 の人だけの操作は、`cpt unhold`、`cpt autonomy check`（抜き取り
    4. 人が `["claude"]`（web を外す）に狭める。
    5. 規則が `["web"]` で置き換える：人が外した web を、規則が戻した。
 
-   直した後は、`label::set` が `<root>/.cpt/label.lock` の中で読み、`was` と「いまのラベルより広げないか」を確かめ、置き換えます。テスト：`a_narrowing_is_checked_against_the_label_it_replaces_not_the_one_it_was_decided_on`。
+   直した後は、`label::set` が `<root>/.cpt/label/<コンパートメント>.lock` の中で読み、`was` と「いまのラベルより広げないか」を確かめ、置き換えます。テスト：`a_narrowing_is_checked_against_the_label_it_replaces_not_the_one_it_was_decided_on`。
 
 5. **同じ版に対する2つの提案が互いを消した（A4 の N）。** `proposal::decide` は提案を読むとき、方針の版を確かめて書くとき、Applied にするときで、別々に処理していました。ターミナルとコンソールから2つの方針の提案を同時に apply すると、どちらも同じ版 B を読んで確かめに通り、後の書き込みが先の規則を消します（8手）。監査ログには両方の `policy-changed` が残ります。直した後は、読む・確かめる・書く・Applied にするを、提案のロックの中の1つの処理にしました。テスト：`two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_and_refuse_the_other`（直す前のコードでは2回目で失敗します）。
 

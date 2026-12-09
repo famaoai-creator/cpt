@@ -26,7 +26,7 @@ explicit-state:
   R  a program's `cpt label set`, a narrowing decided by a live `label` rule:
        narrows (read the label, compare)  ->  decide (person_or_rule: the rule)  ->
        before the fix: set_read (read the label, the `was` check)  ->  set_rename
-       fixed: set (one step under <root>/.cpt/label.lock: read, `was`, narrows again, rename)
+       fixed: set (one step under <root>/.cpt/label/<id>.lock: read, `was`, narrows again, rename)
   P  the person narrows the label another way, through the same set.
   Invariants: W  a rule's write never widens the label it replaces;
               L  every write's audited before_sha256 is the label it replaced (nothing lost).
