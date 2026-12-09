@@ -106,11 +106,27 @@ pub fn may_carry_secret(url: &str) -> bool {
     }
 }
 
-/// `text` with each of `secrets` replaced by `***`.
+/// `text` with every place a secret (of 4 bytes or more) occurs replaced by `***`. Every
+/// occurrence is found in the text as given, overlapping ones too, before anything is
+/// replaced: replacing one secret first would leave the rest of a longer or overlapping one.
 pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_owned();
+    let mut covered = vec![false; text.len()];
     for v in secrets.iter().filter(|v| v.len() >= 4) {
-        out = out.replace(v.as_str(), "***");
+        for (i, _) in text.char_indices() {
+            if text[i..].starts_with(v.as_str()) {
+                covered[i..i + v.len()].fill(true);
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_secret = false;
+    for (i, c) in text.char_indices() {
+        if !covered[i] {
+            out.push(c);
+        } else if !in_secret {
+            out.push_str("***");
+        }
+        in_secret = covered[i];
     }
     out
 }

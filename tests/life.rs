@@ -389,3 +389,24 @@ fn a_continued_conversation_keeps_what_it_read_before() {
     call("r2", "c1", "SessionStart", "", json!({}));
     assert_eq!(links(), before);
 }
+
+#[test]
+fn a_launch_is_confirmed_only_while_its_compartment_is_active_and_is_ended_otherwise() {
+    let t = T::new();
+    let a = T::id("company-a");
+    life::start(&t.root, &a, "r1", "claude", std::process::id()).unwrap();
+    life::confirm_start(&t.root, &a, "r1").unwrap();
+    assert_eq!(life::run_info(&t.root, "r1").unwrap().unwrap().status, RunStatus::Running);
+    life::end(&t.root, "r1", "prompt_input_exit").unwrap();
+
+    // A cpt close marked the label closing after the launch read it: the launch, which
+    // recorded its start, does not start, and its run is recorded as ended.
+    let label = t.p("company-a/.label.toml");
+    let text = fs::read_to_string(&label).unwrap().replace("allow", "status = \"closing\"\nallow");
+    fs::write(&label, text).unwrap();
+    life::start(&t.root, &a, "r2", "claude", std::process::id()).unwrap();
+    let why = life::confirm_start(&t.root, &a, "r2").unwrap_err();
+    assert!(why.contains("is closing") && why.contains("does not start"), "{why}");
+    let r = life::run_info(&t.root, "r2").unwrap().unwrap();
+    assert_eq!((r.status, r.reason.as_deref()), (RunStatus::Ended, Some("the compartment was being closed")));
+}

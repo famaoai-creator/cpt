@@ -273,6 +273,19 @@ fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
 }
 
 #[test]
+fn no_part_of_a_secret_is_left_when_secrets_overlap_or_one_holds_another() {
+    use cpt::mcp_bridge::redact;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    // The shorter first: the rest of the longer one is taken out too.
+    assert_eq!(redact("got abcd1234efgh5678 back", &s(&["abcd1234", "abcd1234efgh5678"])), "got *** back");
+    // Two that overlap, and one that overlaps itself.
+    assert_eq!(redact("x wxyzabcdef y", &s(&["wxyzab", "abcdef"])), "x *** y");
+    assert_eq!(redact("aaaaa", &s(&["aaaa"])), "***");
+    // What is no secret stays, and secrets under 4 bytes are not looked for.
+    assert_eq!(redact("key abc is fine", &s(&["abc", "zzzz"])), "key abc is fine");
+}
+
+#[test]
 fn hints_name_what_was_meant_and_what_each_secret_is_for() {
     use cpt::connect::{near_miss, Connections};
     assert_eq!(near_miss("claude_ai:Gmail").as_deref(), Some("claude-ai:Gmail"));
