@@ -218,15 +218,26 @@ else:
         assert audio_probe["signal_detected"] == {"microphone": True, "loopback": True}
         assert audio_probe["frames"] <= 32000 and "path" not in audio_probe
         assert list((compartment / "work" / "clips").iterdir()) == []
+        def open_session(purpose):
+            opened = subprocess.run([cpt, "handle", "open", "--kind", "meeting-audio",
+                                     "--seconds", "300", "--purpose", purpose],
+                                    cwd=compartment, env=env, capture_output=True, timeout=5)
+            assert opened.returncode == 0, opened.stderr
+            answer = json.loads(opened.stdout)
+            assert answer["schema"] == "cpt.handle-open/1"
+            return answer["session"], answer["handle"]
+
         def stream(event):
-            return subprocess.run([cpt, "meeting-audio", "stream", event],
+            return subprocess.run([cpt, "meeting-audio", "stream", event,
+                                   "--session", open_session(event)[1]],
                                   cwd=compartment, env=env, capture_output=True, timeout=10)
 
         for event, reason in [("audio-only", b"does not have an audio stream grant"),
                               ("expired", b"outside its approved time window")]:
             refused = stream(event)
             assert refused.returncode != 0 and not refused.stdout and reason in refused.stderr
-            refused_mono = subprocess.run([cpt, "meeting-audio", "stream-mono", event, "loopback"],
+            refused_mono = subprocess.run([cpt, "meeting-audio", "stream-mono", event, "loopback",
+                                           "--session", open_session(event)[1]],
                                           cwd=compartment, env=env, capture_output=True, timeout=10)
             assert refused_mono.returncode != 0 and not refused_mono.stdout and reason in refused_mono.stderr
         pcm = stream("pilot")
@@ -234,6 +245,38 @@ else:
         assert len(pcm.stdout) >= 64000 and len(pcm.stdout) % 4 == 0
         assert pcm.stdout[:64000:4] != pcm.stdout[2:64000:4]
         assert list((compartment / "work" / "clips").iterdir()) == []
+        # Continuous I/O is session-bound: without a handle it never opens the device,
+        # and revoking the session ends an ongoing stream from the host's side.
+        no_session = subprocess.run([cpt, "meeting-audio", "stream", "pilot"],
+                                    cwd=compartment, env=env, capture_output=True, timeout=5)
+        assert no_session.returncode != 0 and not no_session.stdout
+        assert b"requires a session handle" in no_session.stderr
+        foreign = subprocess.run([cpt, "handle", "open", "--kind", "other-kind",
+                                  "--seconds", "60", "--purpose", "pilot"],
+                                 cwd=compartment, env=env, capture_output=True, timeout=5)
+        wrong_kind = subprocess.run([cpt, "meeting-audio", "stream", "pilot",
+                                     "--session", json.loads(foreign.stdout)["handle"]],
+                                    cwd=compartment, env=env, capture_output=True, timeout=5)
+        assert wrong_kind.returncode != 0 and b"not 'meeting-audio'" in wrong_kind.stderr
+        session_id, handle = open_session("pilot")
+        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot", "--session", handle],
+                              cwd=compartment, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
+            assert len(active.stdout.read(1280)) == 1280
+            terminal([cpt, "handle", "revoke", session_id], compartment, env)
+            assert active.wait(timeout=5) != 0
+            assert b"session is closed, revoked or expired" in active.stderr.read()
+        # Closing the handle ends it too.
+        session_id, handle = open_session("pilot")
+        closed = subprocess.run([cpt, "handle", "close", handle],
+                                cwd=compartment, env=env, capture_output=True, timeout=5)
+        assert closed.returncode == 0, closed.stderr
+        ended = subprocess.run([cpt, "meeting-audio", "stream", "pilot", "--session", handle],
+                               cwd=compartment, env=env, capture_output=True, timeout=5)
+        assert ended.returncode != 0 and b"session is closed, revoked or expired" in ended.stderr
+        listed = subprocess.run([cpt, "handle", "list"], cwd=compartment, env=env,
+                                capture_output=True, timeout=5)
+        assert listed.returncode == 0 and session_id in listed.stdout.decode()
         registration = config / "ext" / "meeting-audio.toml"
         saved = registration.read_bytes()
         try:
@@ -245,7 +288,8 @@ else:
         finally:
             registration.write_bytes(saved)
             terminal([cpt, "ext", "accept"], compartment, env)
-        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot"], cwd=compartment,
+        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot",
+                               "--session", open_session("pilot")[1]], cwd=compartment,
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
@@ -272,13 +316,14 @@ else:
                 (permit["slot"], permit["expires"], "0" * 64),
             ]:
                 rejected = subprocess.run(
-                    [cpt, "meeting-audio", *command, "--authorization",
-                     str(slot), str(expires), revision],
+                    [cpt, "meeting-audio", *command, "--session", open_session("pilot")[1],
+                     "--authorization", str(slot), str(expires), revision],
                     cwd=compartment, env=env, input=b"", capture_output=True, timeout=3,
                 )
                 assert rejected.returncode != 0 and not rejected.stdout
                 assert b"authorization changed before the device opened" in rejected.stderr
-        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot", "--to", "audio.example"],
+        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot", "--to", "audio.example",
+                               "--session", open_session("pilot")[1]],
                               cwd=compartment, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
@@ -414,7 +459,7 @@ else:
         marker = base / "player-started"
         marker.unlink()
         (base / "played.pcm").unlink()
-        command = [cpt, "meeting-audio", "play-controlled", "pilot"]
+        command = [cpt, "meeting-audio", "play-controlled", "pilot", "--session", open_session("pilot")[1]]
         with subprocess.Popen(command, cwd=compartment, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as controlled:
             controlled.stdin.write(struct.pack("<H", 640) + bytes(640))

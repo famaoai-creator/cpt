@@ -73,6 +73,12 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt kit status <name> [--compartment <c>]    each request, whether the person's files say it, and its text;
                                            for cpt.kit/2, which required/optional definitions <c> has
   cpt kit list
+  cpt handle open --kind <kind> --seconds <n> --purpose <text>
+                                           a bounded handle for continuous I/O (never open-ended);
+                                           the handle grants nothing by itself
+  cpt handle check <handle> | close <handle>   whether a handle is usable now / end it normally
+  cpt handle revoke <id>                     end a session now, whatever uses it  [person]
+  cpt handle list
   cpt filter check <c> <file> [--stage intake|fact|act|send]
                                            what cpt's filters say about a content (filters.toml)
   cpt filter list [--compartment <c>]          what filters flagged, hold or refused
@@ -741,6 +747,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         ["fact", "record", rest @ ..] => fact_cmd(rest, &cwd, env_session.as_deref()),
         ["act", rest @ ..] => act_cmd(rest, &cwd, env_session.as_deref()),
         ["kit", rest @ ..] => kit_cmd(rest, &cwd, env_session.as_deref()),
+        ["handle", rest @ ..] => handle_cmd(rest, &cwd, env_session.as_deref()),
         ["filter", rest @ ..] => filter_cmd(rest, &cwd, env_session.as_deref()),
         ["judgment", rest @ ..] => judgment_cmd(rest, &cwd, env_session.as_deref()),
         ["context", ..] => context_cmd(&a, &cwd, env_session.as_deref()),

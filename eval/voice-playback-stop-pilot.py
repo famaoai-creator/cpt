@@ -161,17 +161,23 @@ def main():
         env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"))
         base_command = [cpt, "meeting-audio"]
         terminal([*base_command, "select", "stop-test", args.microphone, args.loopback], folder, env)
+        opened = subprocess.run(
+            [cpt, "handle", "open", "--kind", "meeting-audio", "--seconds", "300",
+             "--purpose", "stop-test"],
+            cwd=folder, env=env, capture_output=True, timeout=5)
+        assert opened.returncode == 0, opened.stderr
+        session = json.loads(opened.stdout)["handle"]
         command = (["stream-mono", "stop-test", "microphone"] if args.mono_capture
                    else ["stream", "stop-test"])
         channels = 1 if args.mono_capture else 2
-        with subprocess.Popen([*base_command, *command], cwd=folder, env=env,
+        with subprocess.Popen([*base_command, *command, "--session", session], cwd=folder, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as capture:
             stop = Event()
             frames = SimpleQueue()
             reader = Thread(target=read_frames, args=(capture.stdout, frames, stop, channels), daemon=True)
             reader.start()
             try:
-                results = probe([*base_command, "play-controlled", "stop-test"],
+                results = probe([*base_command, "play-controlled", "stop-test", "--session", session],
                                 frames, env, folder, args.attempts)
             finally:
                 stop.set()

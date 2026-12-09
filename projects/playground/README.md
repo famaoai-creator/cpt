@@ -116,6 +116,8 @@ cpt-playground --settings "$CPT" meeting-camera probe approved-meeting-occurrenc
 
 `cpt meeting-audio stream <event-id>` は、通常の収録と同じ seam/WASM とイベント別のデバイス選択を使います。イベントの `[[grants]]` に `stream = true` を明記し、端末で両方の音源を選択してから実行します。標準出力をパイプへ接続すると、16 kHz のステレオ PCM16 LE（左マイク、右ループバック）をヘッダーなしで送ります。
 
+連続 I/O（`stream`・`stream-mono`・`play-controlled`）にはセッションハンドルが要ります。先に `cpt handle open --kind meeting-audio --seconds <秒> --purpose <イベント>` を実行し、返るハンドルを `--session <ハンドル>` で渡してください。装置が開いているあいだ cpt が繰り返し確かめるので、ハンドルを閉じる・`cpt handle revoke` で人が取り消す・期限が切れると、その時点で cpt がデバイスを止めます（README の「連続 I/O のセッションハンドル」）。
+
 `cpt meeting-audio stream-mono <event-id> microphone|loopback` は、選択した側のデバイスだけを開き、16 kHz のモノラル PCM16 LE を送ります。イベントの許可、失効、送信先の照合はステレオ収音と共通です。
 
 予定のサンプル数より手前で音源が終了すると、ステレオ・モノラルともにエラーを返します。受信済みの PCM がストリームに流れていても、Voice の応答 WAV は確定しません。

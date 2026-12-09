@@ -248,6 +248,12 @@ pub(super) fn run(
                 None
             };
             let run_session = async {
+                let guard = if let Some((cpt, event, _)) = device {
+                    Some(SessionGuard::open(cpt, event).await?)
+                } else {
+                    None
+                };
+                let session_handle = guard.as_ref().map(|g| g.handle.as_str());
                 let mut worker = if let Some((worker_type, profile)) = local_worker {
                     let mut worker = Command::new(std::env::current_exe()?);
                     worker.args([worker_type, cpt, profile]);
@@ -313,6 +319,9 @@ pub(super) fn run(
                 let mut player = if let Some((cpt, event, true)) = device {
                     let mut command = Command::new(cpt);
                     command.args(["meeting-audio", "play-controlled", event]);
+                    if let Some(handle) = session_handle {
+                        command.args(["--session", handle]);
+                    }
                     if let Some(authorization) = &authorized {
                         authorization.bind(&mut command);
                     }
@@ -369,6 +378,7 @@ pub(super) fn run(
                                 destination,
                                 input_track,
                                 authorized.as_ref(),
+                                session_handle,
                             )
                             .await?,
                             None,
@@ -488,6 +498,57 @@ pub(super) fn run(
     }))
 }
 
+/// A cpt session handle for the continuous device I/O of one voice session: opened at the
+/// start, handed to `meeting-audio stream` and `play-controlled`, closed when the session
+/// ends (best-effort, on every exit path). cpt re-checks it while a device is open, so a
+/// revoked or expired session ends the capture or playback from the host's side.
+struct SessionGuard {
+    cpt: String,
+    handle: String,
+}
+
+impl SessionGuard {
+    /// One live invocation never outlives its recording segment (at most 60 seconds); the
+    /// margin covers startup and the stream tail. The session stays bounded even so.
+    const SECONDS: &'static str = "300";
+
+    async fn open(cpt: &str, event: &str) -> Result<SessionGuard> {
+        let output = Command::new(cpt)
+            .args(["handle", "open", "--kind", "meeting-audio", "--seconds", Self::SECONDS, "--purpose", event])
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not open a cpt session for continuous I/O: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+        let answer: Value = serde_json::from_slice(&output.stdout)?;
+        if answer["schema"] != "cpt.handle-open/1" {
+            return Err("invalid cpt session open response".into());
+        }
+        let handle = answer["handle"]
+            .as_str()
+            .filter(|h| h.contains('-'))
+            .ok_or("invalid cpt session open response")?
+            .to_owned();
+        Ok(SessionGuard { cpt: cpt.to_owned(), handle })
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(&self.cpt)
+            .args(["handle", "close", &self.handle])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
 #[derive(Deserialize)]
 struct AudioAuthorization {
     slot: i64,
@@ -597,6 +658,7 @@ async fn send_device(
     destination: Option<&str>,
     input_track: Option<&str>,
     authorization: Option<&AudioAuthorization>,
+    session: Option<&str>,
 ) -> Result<(u64, u64)> {
     let mut command = Command::new(cpt);
     if let Some(track) = input_track {
@@ -606,6 +668,9 @@ async fn send_device(
     }
     if let Some(host) = destination {
         command.args(["--to", host]);
+    }
+    if let Some(handle) = session {
+        command.args(["--session", handle]);
     }
     if let Some(authorization) = authorization {
         authorization.bind(&mut command);

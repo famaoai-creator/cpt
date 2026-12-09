@@ -444,6 +444,42 @@ pub fn run(
     window: bool,
     hook: Option<&RuleHook>,
 ) -> Result<Value, String> {
+    // Continuous I/O is session-bound: `stream`, `stream-mono` and `play-controlled` take
+    // `--session <handle>` (anywhere in the arguments). The handle grants nothing — the
+    // grants and labels below still decide — but while the device is open the host
+    // re-checks it, and a closed, revoked or expired session ends the I/O from the host's
+    // side (`cpt handle open --kind meeting-audio`).
+    let mut session_handle: Option<String> = None;
+    let mut without_session = Vec::with_capacity(args.len());
+    let mut at = 0;
+    while at < args.len() {
+        if args[at] == "--session" {
+            let Some(value) = args.get(at + 1) else {
+                return Err("--session needs a handle (cpt handle open --kind meeting-audio ...)".into());
+            };
+            if session_handle.replace((*value).to_owned()).is_some() {
+                return Err("one --session per command".into());
+            }
+            at += 2;
+        } else {
+            without_session.push(args[at]);
+            at += 1;
+        }
+    }
+    let args: &[&str] = &without_session;
+    let continuous = matches!(
+        args,
+        ["stream", ..] | ["stream-mono", ..] | ["play-controlled", ..]
+    ) && !matches!(args, ["check-stream" | "check-replay" | "begin-replay", ..]);
+    if continuous && session_handle.is_none() {
+        return Err(
+            "continuous I/O requires a session handle: cpt handle open --kind meeting-audio --seconds <n> --purpose <event>, then --session <handle>"
+                .into(),
+        );
+    }
+    if session_handle.is_some() && !continuous {
+        return Err("--session is for stream, stream-mono and play-controlled".into());
+    }
     let (args, expected_authorization) = match args {
         [command @ .., "--authorization", slot, expires, revision]
             if !camera
@@ -1035,6 +1071,12 @@ pub fn run(
         if stopped(state, place, event)? {
             return Err("meeting capture authorization expired or was revoked".into());
         }
+        if let Some(handle) = &session_handle {
+            let session = crate::session::valid(state, handle, place.compartment.as_str(), "meeting-audio")?;
+            if session.root != place.root.canonicalize().map_err(|e| e.to_string())? {
+                return Err("the session belongs to a different tree".into());
+            }
+        }
         Ok(())
     };
     authorize()?;
@@ -1061,7 +1103,8 @@ pub fn run(
         authorize()?;
     }
     let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"meeting-audio-play-start"} else if streaming {"meeting-audio-stream-start"} else if probe {"meeting-device-probe-start"} else if camera {"meeting-camera-start"} else if window {"meeting-window-start"} else {"meeting-audio-start"},
-        "meeting":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
+        "meeting":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination,
+        "session":session_handle.as_deref().and_then(|h| h.split_once('-').map(|(id, _)| id))});
     if let Some(start) = &ruled {
         start_row["by"] = json!(start.by);
         start_row["rule"] = json!(start.rule);
@@ -1137,6 +1180,7 @@ pub fn run(
                     "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"meeting-audio-play-end"} else {"meeting-audio-stream-end"},
                     "meeting": event, "compartment": place.compartment, "ok": result.is_ok(),
                     "frames": result.as_ref().ok(), "input_track": mono,
+                    "session": session_handle.as_deref().and_then(|h| h.split_once('-').map(|(id, _)| id)),
                 }),
             )?;
             return result.map(|frames| json!({"frames": frames}));

@@ -23,6 +23,8 @@ mod autonomy;
 pub(crate) use autonomy::*;
 mod matters;
 pub(crate) use matters::*;
+mod handles;
+pub(crate) use handles::*;
 mod messages;
 pub(crate) use messages::*;
 mod launch;

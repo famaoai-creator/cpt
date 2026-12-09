@@ -222,6 +222,8 @@ Apple Silicon でローカル推論を使う場合は、`mlx-lm` が入った Py
 
 `live-cascade`、`live-duplex`、`live-translation` は、WAV の代わりに CPT のイベント ID を受け取ります。ワーカーの `[streams.<profile>]` に `live = true` を追加し、CPT 側でイベントのストリームを許可して音源を選択します。登録コンパートメントから実行してください。 [CPT のイベント別収音](../playground/README.md#連続-pcm-の取得)
 
+ライブの開始時に CPT Voice は `cpt handle open --kind meeting-audio` でセッションを開き、収音と再生の両方にそのハンドルを渡し、終了時に閉じます。人が `cpt handle revoke` で取り消せば、進行中の収音と再生は CPT 側から止まります。
+
 ```sh
 cpt-voice --settings /absolute/path/to/cpt live-duplex event-id realtime --output answer.wav
 ```
