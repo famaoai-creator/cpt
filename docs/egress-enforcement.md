@@ -1,7 +1,7 @@
 # Egress enforcement: who holds the network door, per agent
 
 The compartment's network rule — a session reaches only the hosts its label allows —
-is enforced in different places depending on the agent. This note is the decision record.
+is enforced in different places depending on the agent. This note describes where, and why.
 
 ## The layers
 
@@ -12,38 +12,45 @@ is enforced in different places depending on the agent. This note is the decisio
    policies on the data path before the connector sees a call, and records outcomes.
 3. **Shell commands** are the subject of this note.
 
-## Per agent, decided
+Which shell an agent gets is not decided by naming the agent in the core: the adapter
+says it in `Describe`'s `shell_mediated`. A WASM adapter answers in the same field.
 
-**Claude Code and Codex: the vendor's enforcement, trusted — cpt does not add its own.**
-Both implement the gateway pattern internally: a sandbox (Seatbelt/bubblewrap) around
-every shell command and its children, with traffic forced through the vendor's own local
-proxy that filters by domain. cpt writes the rules (`sandbox.network.allowedDomains` /
-the domains table, `failIfUnavailable`, `allowUnsandboxedCommands: false`) and Claude Code
-fails closed if its sandbox cannot start. Adding cpt's egress proxy here would not add
-enforcement — it would conflict over `HTTP_PROXY` with the vendor's own proxy — so it is
-deliberately not wired. The accepted gap: passages through the vendor proxy are not in
-cpt's audit log (the vendor does not report them); mitigated by the fact that every
-destination is already confined to the label's hosts, and connector traffic — the part
-that carries data out — is audited at the bridge. Revisit if either vendor opens its
-proxy's upstream chaining or its decision logs.
+## Agents that keep their own shell (`shell_mediated = false`)
 
-**Antigravity (`agy`) and Grok: cpt's own box, offered as the `shell` MCP tool.**
-Antigravity's sandbox can be left by the model (`BypassSandbox`) and cannot be told what
-to close; Grok's cannot be told to close the network on macOS. Their native shell tools
-stay refused. Instead the cpt MCP server exposes `shell`, which runs commands in cpt's own
-box (`cpt::boxed`): the tree hidden but the compartment and common, writes only in `work/`,
-network closed but for an egress proxy spawned for the command (`cpt __egress-proxy`),
-which checks every destination against the compartment's hosts on the data path and
-records every passage in the audit log. The call is held to the same rules as a native
-shell first: the role's (`shell = false` in a role refuses it), the gate's `tool` policies
-(consulted with `reach.shell`, exactly as the hook asks), and the provenance tags of
-everything it could read.
+**Claude Code, Codex and Devin: the vendor's sandbox, with rules cpt writes.**
+Each runs every shell command and its children in its own sandbox, with traffic limited
+to the domains cpt writes from the label's hosts: Claude Code's
+`sandbox.network.allowedDomains` (with `failIfUnavailable` and
+`allowUnsandboxedCommands: false`, so it fails closed if its sandbox cannot start),
+Codex's domains table through its network proxy, Devin's `allowed_domains` (an empty
+list is written as `cpt.invalid`, which closes the network). cpt does not add its own
+egress proxy here: it would not add enforcement, and it would conflict over `HTTP_PROXY`
+with the vendor's own proxy.
 
-Why not confine the whole agent process tree instead: the hooks and the cpt MCP server
-run inside that tree, and confining it would close cpt's own audit log to them — Seatbelt
-cannot reopen a path for one process of a tree only. The box-per-command design keeps the
-enforcement point entirely inside cpt's own processes, which is also what makes it
-vendor-independent.
+The accepted gap: passages through the vendor's proxy are not in cpt's audit log (the
+vendor does not report them). Every destination is still confined to the label's hosts,
+and connector traffic — the part that carries data out — is audited at the bridge.
+
+## Agents that get cpt's box (`shell_mediated = true`)
+
+**Grok Build, Cursor Agent and Antigravity (`agy`): cpt's own box, offered as MCP tools.**
+Their sandboxes cannot be held to the compartment's rules: Antigravity's can be left by
+the model (`BypassSandbox`) and cannot be told what to close; Grok's does not close the
+network of shell commands; Cursor's is its own. Their native shell tools stay refused.
+Instead the cpt MCP server exposes `shell` (and the `terminal_*` tools for long-running
+commands, in the same box). Commands run in cpt's own box (`cpt::boxed`): the tree hidden
+but the compartment and common, writes only in `work/`, network closed but for an egress
+proxy spawned for the command (`cpt __egress-proxy`), which checks every destination
+against the compartment's hosts on the data path and records every passage in the audit
+log. The call is held to the same rules as a native shell: the role's (`shell = false` in
+a role refuses it), the gate's `tool` policies (asked with `reach.shell`, as the hook
+asks), and the provenance tags of everything it could read.
+
+Why a box per command rather than confining the whole agent process tree: the hooks and
+the cpt MCP server run inside that tree, and confining it would close cpt's own audit log
+to them — Seatbelt cannot reopen a path for one process of a tree only. The box per
+command keeps the enforcement point entirely inside cpt's own processes, which is also
+what makes it vendor-independent.
 
 ## The egress proxy
 
@@ -89,8 +96,18 @@ Every event carries the compartment (`CPT_EGRESS_COMPARTMENT`) as well as the ru
   and after; a gate that cannot be read refuses rather than counting as no gate.
 - The box's probe, once it held, is not repeated for ten minutes in one process.
 
-Known limits: the door is a loopback of this machine, so boxes whose loopback is their own
-(Linux bubblewrap's `--unshare-net`, a VM's `--network none`) cannot carry one yet —
-there the proxy door is refused by name rather than silently absent. Commands can ignore
-proxy environment variables, but inside the box there is no other route: direct egress is
-closed, so ignoring the variables means no network, not unaudited network.
+## Limits
+
+- The door is a loopback port of this machine, so a box with an egress proxy runs only in
+  macOS's own box. Boxes whose loopback is their own (Linux bubblewrap's `--unshare-net`,
+  a VM's `--network none`) refuse the proxy door by name rather than leave it silently
+  absent.
+- Commands can ignore proxy environment variables, but inside the box there is no other
+  route: direct egress is closed, so ignoring the variables means no network, not
+  unaudited network.
+
+## 今後 (future)
+
+- An egress door for Linux and VM boxes, whose loopback is not this machine's.
+- If a vendor opens its proxy's upstream chaining or its decision logs, record its
+  passages in cpt's audit log as well.

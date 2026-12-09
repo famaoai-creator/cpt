@@ -14,16 +14,7 @@
 
 ツールは名前ではなく**何に触れるか**で判定します。自分のコンパートメントの中（ファイル・シェル）、接続先（`allow` にある名前）、人だけの操作、のどれでもないツールは使えません。入力は入ってきたコンパートメントのものになり、例外は契約経由の他のコンパートメントの情報だけです（印が付く）。
 
-その上に、Kyberion の主要な部品を小さく載せています。どれも同じラベル・契約・監査ログ・由来に従います。
-
-| 部品 | Kyberion での名前 | cpt |
-|---|---|---|
-| 知覚 | read / listen / watch / speak、actuator | `cpt read` / `listen` / `watch` / `speak`（手元の既存ツールを呼ぶ。追加エンジンはラベルが許したものだけ） |
-| 推論バックエンド | 25種類の reasoning backend | `allow` の最初の LLM 名 → `connections.toml` の定義。未定義なら起動しない |
-| ミッション | Mission / WorkItem / evidence / acceptance | `cpt work`：目的・受理条件・証跡・人の判定 |
-| 隔離 | tenant / tier / secure-io | ラベル・契約・フック・サンドボックス・由来 |
-| 外部連携 | MCP サーバ | `cpt mcp`（`cpt run` が自動で付ける） |
-| コンパートメントごとの記憶と接続 | `CLAUDE_CONFIG_DIR` の canary、コネクタ | コンパートメントごとの Claude Code 設定フォルダ、コンパートメントごとの認証情報で動くコネクタ |
+Kyberion との対応（部品ごとの名前）は [docs/extending.md](docs/extending.md) にあります。
 
 ## はじめに（5分）
 
@@ -232,7 +223,7 @@ cpt audit prune --before 2026-01-01   # その日より前に終わった区切�
 
 - 起動したフォルダの所属が、そのセッションの所属になります。所属は起動時に `~/.local/state/cpt/sessions/<session_id>` に固定されるので、途中で他のコンパートメントのフォルダに移っても変わりません。場所は `CPT_STATE_DIR` で変えられます。
 - `company-a/` で起動したセッションは、company-a、common、契約で許された範囲しか読めず、company-a にしか書けません。
-- コンパートメントのフォルダの外で起動したセッション（ふだんの開発など）は、これまでどおり管理対象外を読み書きできます。管理対象の中は、common を読むことしかできません。
+- コンパートメントのフォルダの外で起動したセッション（ふだんの開発など）は、管理対象外を読み書きできます。管理対象の中は、common を読むことしかできません。
 - 判定に失敗した場合、壊れた入力を受け取った場合、panic した場合は、いずれも拒否します（fail-closed）。
 - この形（フックだけ）でも、コンパートメントのセッションではファイル、Web、コネクタの判定と未知のツールの拒否が効きます。ただしシェルは制限されず（サンドボックスなし）、コンパートメントごとの記憶とコネクタの絞り込みも付きません。コンパートメントの作業には `cpt run` を使ってください。
 
@@ -443,59 +434,6 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 - **プロトコルの置き場所：** 要求の書き方と応答の読み方（`protocol` ごとの違い）は、中核ではなく `cpt-adapter` の `llm_api`（`Protocol` trait。入出力なし）にあります。`cpt agent` は送って受け取り、使用量を残すだけです。プロトコルを足すときは `llm_api` に1つ足します。
 - **確かめたこと：** 偽の API サーバを使った試験と、ローカルの Ollama で動かした評価シナリオです。Anthropic の API 本体では、まだ試していません。
 
-### エージェントごとの違いは adapter に閉じる
-
-Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API で違う部分は、`src/adapter/` の `Adapter` trait にまとめてあります。cpt 本体はコンパートメントのルールを中立の `Rules` に組み立て、エージェントを名指しせずに adapter を呼びます。
-
-| メソッド | 役割 |
-|---|---|
-| `launch(&Rules) -> Launch` | ルールを、そのエージェントの設定ファイル・環境変数・引数に翻訳する |
-| `classify(tool, input, cwd) -> Reach` | ツール呼び出しが何に届くか（ファイルの読み書き、接続、MCP サーバー、内側、拒否、不明）を返す |
-| `render(deny) -> HookOut` | 拒否をそのエージェントの形式で返す（JSON か、exit code 2 か） |
-| `refusals()` | 断る引数・サブコマンド、`cpt ask` からしか起動させないもの、あれば起動しないプロジェクト設定 |
-| `ask(resume)` | `cpt ask` で動かすときの引数とプロトコル |
-| `explain_failure(error)` | `cpt ask` のターンが失敗したとき、エージェント自身の言葉に「何をすれば直るか」を足す（任意。既定は何も足さない）。たとえば Claude Code の adapter は、未サインインを `cpt run` と `/login` の案内に直す。WASM の adapter にも同じ要求が届き、この要求を知らない古いモジュールは「足すことなし」として扱う |
-| `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
-| `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
-| `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
-| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message` など。既定は直さない）。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
-
-`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所は、`cpt-adapter` の `mcp_configs` の表にまとめてあり、プログラムを足すときは表に1行足します。
-
-adapter は入出力をしません。ファイルを読まず、何も起動せず、何も書きません。判断（パスごとの可否、記録、由来の印）も本体に残します。受け渡すデータはすべてシリアライズできるので、adapter を WebAssembly などで外から渡す形にも広げられます。ただし adapter は信頼される側です。翻訳を間違えればコンパートメントのフォルダが開いてしまうので、新しい adapter は `cpt-eval` を通してから採用します。`cpt-eval` がプロンプト1つを画面なしで流すときの引数も adapter が `Describe` の `headless` で示します（`{prompt}` がプロンプトに置き換わります。Claude Code は `-p {prompt} --permission-mode acceptEdits --output-format json`、Codex は `exec --skip-git-repo-check {prompt}`）。示さないエージェントは、シナリオで `turns`（`cpt ask`）を使います。
-
-エージェントの一覧も中核には持ちません。`connections.toml` の `agent = "<名前>"` は組み込みの adapter の名前で、書かなければ adapter の既定（`cpt_adapter::builtin::DEFAULT`、Claude Code）です。定義なしでラベルの `allow` に書ける名前（`claude`・`codex`・`devin`・`grok`・`cursor`・`agy`）は、`Describe` の `sign_in`（エージェントが自分でサインインする）が真の adapter です。API の adapter は接続でキーの取り方を書くので、定義が要ります。知らない `agent` の名前は、ある名前を挙げて断ります。設定の書き方は変わりません。
-
-### adapter を WebAssembly で足す
-
-組み込みにないエージェントは、adapter を WebAssembly モジュールにして `connections.toml` で足せます。
-
-```toml
-[b-gemini]
-kind = "llm"
-adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対パス
-adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない
-```
-
-- **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
-- **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。
-- **cpt が読み込む条件**：
-  - ハッシュが一致する。
-  - import がひとつもない（WASI なし：ファイル・ネットワーク・時計に触れない）。
-  - ABI 版が同じ。
-- **呼び出しのたびに**：新しいインスタンスで動かし、メモリは 64MB、計算量は 2 億 fuel を上限にします。
-- **cpt が確かめること**：
-  - 名前が組み込みと重ならない。
-  - コンパートメントごとのフォルダ名（接尾辞）がほかのエージェントと重ならない。
-  - 書くファイルが、そのエージェントのフォルダか cpt の run フォルダの中にある。
-  - `CPT_*` などの環境変数を上書きしない。
-- **adapter が失敗・暴走したとき**：フックはツールの呼び出しを拒否します。
-- **プログラムの上書き**：起動するプログラムは adapter が名乗る `CPT_*` 変数で差し替えられます。
-
-組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。Cursor Agent も `adapters/builtin-wasm`（`--features cursor`）で WASM にビルドできます。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
-
-最初に、組み込みの Devin と、WASM にした Devin を比べた結果です。`cpt run --print` の出力はフォルダ名以外まったく同じでした。フックの答えは21件中20件が同じで、残る1件は拒否の理由の文に adapter のパスが付くだけです。フックの所要時間は平均 9ms から 11ms でした。
-
 ### エージェント同士で話させる（`cpt talk`）
 
 同じコンパートメントの中で、複数のエージェントを会話させます。話す順番は、エージェントの外から決めます。
@@ -554,7 +492,7 @@ skills = ["review-checklist"]        # 渡す skills（名前）。書かなけ�
 - **シェルのない役割が書いたものの形を確かめる：** cpt の MCP ツール `inspect` が、ファイルの形を返します。大きさ、sha256、BOM（`utf-8`・`utf-16le`・`utf-16be`・`none`）、UTF-8 として正しいか、行数、改行の種類（`lf`・`crlf`・`cr` の数）、末尾の改行、NUL の数です。中身の文字は返しません。見られるのは自分のコンパートメントのファイルだけで、合意で読めるファイルは `read` で読みます。読み取りと同じ判定をし、呼び出しは監査ログに残ります。実モデルの評価では、シェルのない writer が「Excel 向けに BOM を付けた」かどうかを確かめられず、毎回「未確認」と報告していました。
 - **skills：** `skills` を書いた役割のセッションには、その名前の skills だけを写します（下の「skills」）。どの段（common、コンパートメント、エージェントごと）の skill でも、名前で選びます。どこにもない名前は起動時の注記で知らせます。減らすのは狭めること、足すか `skills` を消すのは広げることです。
 - **手順書：** 手順書は cpt の MCP サーバの説明として、起動時にセッションに渡します。中身は解釈しません。手順書の印もセッションに引き継ぎます。
-- **広がらない：** そのセッションが `talk_start` で起動する相手も、同じ役割で動きます。`cpt talk --role <参加者>=<役割>` に、ラベルにある役割の名前を書くと、その参加者はその役割として起動します。ラベルにない名前は、これまでどおり、参加者の役目を説明する文として渡します。
+- **広がらない：** そのセッションが `talk_start` で起動する相手も、同じ役割で動きます。`cpt talk --role <参加者>=<役割>` に、ラベルにある役割の名前を書くと、その参加者はその役割として起動します。ラベルにない名前は、参加者の役目を説明する文として渡します。
 - **記録：** 監査ログの起動の記録に、役割の名前を残します。
 - **書いてはいけないこと：** 人格や応答の決まりは、手順書の中身です。cpt は、手順書を渡す経路と、守らせる権限だけを受け持ちます。
 - **実機での確認：** Claude を reviewer として起動しました。手順書の合言葉を答え、`work/review` には書けました。`work/proposal.md` への書き込みとシェルは断られました。`--llm codex --role reviewer` は起動の前に断られました。
@@ -895,31 +833,6 @@ cpt tools remove mlx_whisper    # 人が端末で：管理フォルダから消�
 - **エンジンが使うたびに、どのプログラムが動いたかを記録します**。監査ログの `event = "engine"` の行に、ツールの段階とパス、実際に起動したプログラムとその sha256 が入ります。動かす前に記録します。
 - 組み込みのエンジンも OS で分かれます。macOS は textutil・Apple Vision・say、どの OS でも pdftotext（poppler）・tesseract・espeak-ng・whisper.cpp です。
 
-### ドライバ：ツールの呼び方と出力の読み方（WebAssembly で足せる）
-
-ツール本体（ffmpeg、whisper.cpp など）はネイティブのプログラムなので WebAssembly にはできません。違うのは「どう呼び、出力をどう読むか」です。そこを **ドライバ** として外に出せます（adapter と同じ作りです）。
-
-```toml
-# connections.toml
-[local-stt]
-kind = "engine"
-verb = "listen"
-exts = ["m4a", "wav", "mp4"]
-tools = ["ffmpeg", "whisper_cpp"]          # ドライバが呼んでよいツール（運用者が決める）
-driver = "drivers/whisper.wasm"            # cpt の設定フォルダからの相対パス（組み込みは "builtin:whisper.cpp"）
-driver_sha256 = "<64桁の16進>"
-options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0.bin" }
-```
-
-- **ドライバの役目**：`describe`（名前、動詞、拡張子、呼ぶツール）、`plan`（1件の仕事に対して、どのツールのどのプログラムを、どんな引数で、どの順に動かすか。結果は標準出力か作業フォルダのファイル）、`read`（結果を本文にする）。入出力はしません。仕事には、入力、出力、この仕事だけの作業フォルダ、機械の情報（OS、CPU、パスの区切り）、ツールの管理フォルダと python、運用者の `options` が渡ります。
-- **cpt が確かめること**（動かす前に、1手ずつ）：
-  - 呼ぶのは、エンジンが `tools` で宣言したツールのプログラムだけ。プログラムの名前だけを受け取り、場所は cpt が探します。そのツールの管理フォルダにあるもの、または PATH 上の「そのツール自身のプログラム」だけです（`sh` のように PATH にあるだけのものは呼べません）。
-  - 引数と環境変数に出てくるパスは、入力、出力、作業フォルダ、ツールの管理フォルダ、`options` の値のどれかの中だけ。`..` は不可。`PATH`・`LD_*`・`DYLD_*`・`CPT_*`・`PYTHONPATH`、それに囲いが作業フォルダに向ける変数（`HOME`、`TMPDIR`、`XDG_*` など）は設定できません。
-  - 結果のファイルは作業フォルダの中だけ。作業フォルダは終わったら消します。
-- **記録**：監査ログの `event = "engine"` の行に、ドライバ（WebAssembly ならハッシュ付き）と、各手のツール・プログラム・その sha256 が入ります。動かす前に書きます。
-- **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、ABI 版が同じ、呼ぶたびに新しいインスタンス（64MB、2 億 fuel）。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
-- **組み込みの whisper.cpp もドライバです**（シェルを使わず ffmpeg と whisper-cli を順に起動するので、Windows でも同じに動きます）。WebAssembly にしたものと同じ答えを返すことを試験で突き合わせています。この Mac で、`say` で作った日本語の音声を組み込みのドライバで書き起こせることも確かめました。
-
 ### エンジンの囲い：ツールには、その仕事だけを見せる
 
 エンジンのプログラム（ドライバの各手、`command` のエンジン）は、**すべて囲いの中で**動かします。ツールを信用しなくても「データはこのマシンから出ない」「他のコンパートメントのものは見えない」が成り立つようにするためです。
@@ -927,7 +840,7 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 - **閉じる場所**：人がデータを置く場所すべて（Mac では `/Users`、`/Volumes`、`/private/var/root`。Linux では `/home`、`/root`、`/mnt`、`/media`、`/srv`）、ホームフォルダ、ツリー、cpt の設定と状態。中身もファイル名の一覧も見えません（閉じた場所のフォルダ自体は、メタデータだけ見えます）。
 - **読めるもの**：入力ファイル、エンジンのツールの管理フォルダ、動かすプログラムのインストール先（python の本体を含む）、運用者が `options` に書いたファイル（モデルなど）。
 - **書けるもの**：この仕事の作業フォルダだけです。出力（`speak` の音声など）もいったん作業フォルダに書かせ、終わってから cpt が指定の場所にコピーします。
-- **ネットワーク**：使えません。データをサービスに送るエンジン（運用者が足すもの）だけ、`network = true` と書けば開きます。ラベルの `allow` に名前が要るのは今までどおりです。
+- **ネットワーク**：使えません。データをサービスに送るエンジン（運用者が足すもの）だけ、`network = true` と書けば開きます。その場合も、ラベルの `allow` に名前が要ります。
   - **通信先を絞る（`hosts`）**：`network = true` の代わりに `hosts = ["api.example.com"]` と書くと、囲いのネットワークは閉じたままです。開くのは cpt の出口（egress proxy）1つだけで、出口は書いたホスト（とそのサブドメイン）にしか通しません。
   - **記録**：通したものも断ったものも、1件ずつ監査ログに `"access": "egress"` の行として残ります（`run` は `engine:<名前>:<時刻>`）。
   - **書き方**：`hosts` にはホスト名だけを書きます（URL、ポート、`*` は書けません）。`network = true` と同時には書けません。
@@ -965,27 +878,6 @@ kind = "native"        # 既定：macOS は sandbox-exec、Linux は bwrap
   - この Mac（container 1.7.1、alpine 3.20 を digest で固定）で試験に通りました（約1秒）。わざとネットワークを付けたもの、私的な場所をマウントしたものは、それぞれ `network` と `read-private` で落ちました。
   - 中は Linux なので、Mac のコマンドを前提にした check は動きません。
 - `cpt box` は、使う囲いと、その試験に通るかを表示します。
-
-### OS の違い（`src/platform.rs`）
-
-OS によって違う処理は、すべて `src/platform.rs` にあります。ほかのファイルには OS ごとの分岐がありません。
-
-| 何 | macOS | Linux | Windows |
-|---|---|---|---|
-| プロセスが動いているか | `kill -0` | `/proc/<pid>/stat`（ゾンビは除く） | `tasklist` |
-| いつ起動したか（pid の再利用を見分ける） | `ps -o lstart` | `/proc` の起動時刻 | PowerShell の `StartTime` |
-| 親プロセス（人の操作かの判定） | `ps -o ppid`（1段ずつ） | `/proc` | PowerShell で一度に |
-| 止める / すぐ止める / 子ごと止める | `kill -TERM` / `-KILL` / プロセスグループ | 同左 | `taskkill` / `/F` / `/F /T` |
-| 子をまとめる | プロセスグループ | 同左 | 新しいプロセスグループ |
-| エージェントに替わる（`cpt run`） | exec | exec | 起動して待ち、同じ終了コードで終わる |
-| シェル | `/bin/sh -c` | 同左 | `cmd.exe /d /s /c` |
-| check の囲い（使う前に試す） | sandbox-exec か container | bwrap（あれば） | なし（その旨を表示） |
-| zip を読む | unzip | unzip | Windows の tar |
-| 本人だけのフォルダ | 0700 | 0700 | ユーザーのプロファイルの下 |
-| ファイルのすり替え検出 | デバイスと inode | 同左 | パスの再解決だけ |
-| 受信箱の取りかけの時刻 | ctime | ctime | 移した直後に更新時刻を付ける |
-
-コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方）は、OS を引数に取る関数にしてあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
 
 ## 接続先：データを出してよい先
 
@@ -1216,7 +1108,7 @@ rounds   = 3              # 1件の作業を渡す回数の上限（最初と、
   - エージェントが「できた」と言っても、ファイルが無ければ提出しません（結果は `no_evidence`）。
   - 前からあったファイルのままで、エージェントが何も書き換えていなければ、提出しません（`unchanged`）。
   - 逆に、ファイルを書いた後で時間切れなどのエラーになっても、書かれたものは提出します（エラーも記録します）。
-  - 受理（accept）は、これまでどおり人だけが決めます。
+  - 受理（accept）は、人か、`accept` の規則が決めます（下の「任せる判断と統制」）。
 - **確認役（`review = "<役割>"`）：** 提出された作業を、別の役割のエージェントが新しい会話で読み、`OK` か `CONCERNS` で始まる意見を返します。意見の本文は作業の中身を引用するので、監査ログには入れず、cpt の状態フォルダ（`<state>/advice/<コンパートメント>/`、本人だけが読める）に置きます。ログには、判定とハッシュと文字数だけを残します。`cpt work review` の画面に、判定と本文が出ます。確認役は何も決めず、何も変えません。そのため、確認役の役割は読むだけ（`write = []`、`shell = false`、`connections = []`）でなければならず、作成役（`run`）と同じ役割にはできません。`cpt work stats` には、意見のついた数と `CONCERNS` の数が出ます。
 - **rework：** `cpt work review` で rework にすると、作業はまた「待っている」に戻ります。次は同じ会話を続け、人の理由をそのまま伝えます。役割を変えて渡すとき（`cpt work run --role <別の役割> <id>`）は、新しい会話で始めます。`rounds` を使い切った作業は、もう自動では渡しません。
 - **失敗：** 起動自体がエラーになった作業は、何も届いていないので `rounds` と `daily` の範囲で自動的に渡し直します。回り切ったもの、および起動は終わったのに成果物が書かれなかったものは、開いたまま残します。`cpt work stats` の `stuck` に出るので、人が理由を見て、`cpt work run <id>` で渡し直すか、reject します。
@@ -1344,12 +1236,33 @@ review      = "checker"   # 確認役も使える（チームの外の役割）
 
 ## 任せる判断と統制（human on the loop）
 
-人が一件ずつ承認する形（HITL）から、人は見張り役になり、必要なときに止める形（HOOL）へ移るための仕組みです。何を任せるかは人が `<config>/autonomy.toml` に書きます（セッションからは書けません）。書いていない判断は、今までどおり人が行います。
+cpt は、人が介在しなくても日々の仕事が進むことを前提にしています。人は見張り役で、記録と抜き取りを後から見て、必要なときに止めます（human on the loop）。何をどこまで任せるかは、人が `<config>/autonomy.toml` に書きます（セッションからは書けません）。
+
+### 方針のひな形（`cpt autonomy init`）
+
+```sh
+cpt autonomy templates                               # ひな形の一覧
+cpt autonomy init --owner "山田太郎"                 # 既定：autonomous
+cpt autonomy init --owner "山田太郎" --template fsa  # 金融機関向け
+```
+
+| ひな形 | 中身 | 向いている使い方 |
+|---|---|---|
+| `autonomous`（既定） | 日々の判断を live の規則で任せます：レビュー役が ok と言った作業の受理、差し戻し、振り分け、送信、OS への登録、予定、契約終了後の破棄、監査ログの整理。決めたうち一部を抜き取り、失敗や不同意が続けばブレーカーが止めます | ふつうの使い方 |
+| `fsa` | `autonomous` の規則に、統制パック `fsa` を重ねます：規則は影モードで人と20件続けて一致してから live、営業時間内だけ、開示は鍵2つ、抜き取り10%、1日30件、ログは長く残す | 金融庁の文書（AI ディスカッションペーパー、サイバーセキュリティガイドライン）に沿った統制が要る組織 |
+| `nist` | `autonomous` の規則に、統制パック `nist` を重ねます：影モードから live、抜き取り10%、厳しいブレーカー、ログの保存期間 | NIST AI RMF と SP 800-53 に沿った統制が要る組織 |
+
+- `init` は人の操作です（端末から）。すでにファイルがあるときは、`--replace` を付けたときだけ置き換え、元のファイルは `.bak` として残します。書く前に cpt 自身が読み込んで確かめます。
+- 統制パックは運用者のファイルなので、`cpt ext accept` で受け入れてから効きます。
+- ひな形は出発点です。規則を足す・外す、パックの値を組織の決まりに合わせる、Cedar で forbid を足す、はどれも `autonomy.toml` とパックを書き換えてできます。法令や統制との対応は、使う側で確かめてください。
+- 規則のない判断は、人が決めます。権限を広げる操作（ラベルを広げる、`cpt unhold`、`cpt ext accept`）は、どのひな形でも人だけです。
+
+### 規則の書き方
 
 ```toml
 owner = "山田太郎"         # 規則が決めたことに責任を持つ人（規則があるなら必須）
 tz = "+09:00"              # hours の時間帯
-packs = ["financial"]      # 統制パック（<config>/controls/<名前>.toml）。締める方向にだけ働く
+packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml）。締める方向にだけ働く
 
 [[rule]]
 decision = "accept"        # accept | rework | dispatch | share | release | send | dispose | prune
@@ -1393,7 +1306,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数
   - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
-- **人だけだった操作：** 次の操作も規則で任せられます。人がターミナルで実行すれば今までどおりです。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
+- **端末の操作を任せる：** 次の操作も規則で任せられます。人がターミナルで実行すれば、規則と関係なくその場で決まります。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
   | decision | コマンド | 規則に書ける条件 |
   |---|---|---|
@@ -1559,7 +1472,7 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 5. **確かめる：** `cpt channel check`。秘密が入っているか、2つのコンパートメントが同じ場所を読んでいないか、どの規則と `[[via]]` が効くか、方針の書き間違い（チャンネルでない `to` など）を出します。`cpt secret list` もチャンネルの秘密の不足を出します。
 6. **回す：** `cpt channel poll`（`cpt intake watch` や定期実行でも回ります）。
 
-自前のチャンネル（メール、社内チャットなど）は `kind = "program"` で繋ぎます。運用者のプログラムを `<config>/channels.toml` に書き、`cpt.channel/1`（`schemas/cpt.channel-1.schema.json`）で話させます。下の「拡張点」を見てください。
+自前のチャンネル（メール、社内チャットなど）は `kind = "program"` で繋ぎます。運用者のプログラムを `<config>/channels.toml` に書き、`cpt.channel/1`（`schemas/cpt.channel-1.schema.json`）で話させます。作り方は [docs/extending.md](docs/extending.md) の「拡張点」にあります。
 
 - **読み始める場所：** `listen` の場所を初めて読むときは、そこまでにあった発言を新しいものとして扱いません。どこから読むかはプログラムが決めます。読んだ答えの最後の発言の ID か、答えの `cursor`（プログラムの ID の書き方で「今」）です。cpt は ID を作りません。どちらも無い（空の場所で `cursor` を返さない）ときは、読み始める場所を決めず、次に読むときも初めて読むものとして扱います。そのときにプログラムがそれまでの発言をすべて返しても、新しいものとしては受け取りません。
 
@@ -1576,9 +1489,9 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 
 - **`env` に秘密は書きません。** トークンはラベルの `token` が指すコンパートメントの秘密から、cpt が `CPT_CHANNEL_TOKEN` で渡します。`env` に `CPT_CHANNEL_TOKEN` は書けません。
 - **`env` に書けない変数：** `PATH`、`PYTHONPATH`、`LD_` `DYLD_` `XDG_` `CPT_` で始まる変数は書けません。ただし、`[backend.<名前>]` のプログラム自身の設定 `CPT_<名前>_…`（`[backend.slack]` の `CPT_SLACK_API` など）は書けます。どれも、ピン留めした `sha256` とは別のコードを読み込ませられるためです。エンジンの手順と同じ扱いです。送る内容と経路を端末で確かめる送信（`exact_review`）では、確かめる画面の `transport` に `env` も出します。
-- **以前からの動作の変化：**
-  - 既存の `kind = "slack"` の設定は書き換えずに動きます。ただし `cpt-channel-slack` を一度入れてください（上の `cargo install`）。入っていなければ、送るときと読むときに入れ方を示して断ります。
-  - API の場所は、cpt の環境変数 `CPT_SLACK_API` では変わらなくなりました。`[backend.slack] env` に書きます。
+- **Slack：**
+  - `kind = "slack"` のチャンネルは、`cpt-channel-slack` が送り、読みます（上の `cargo install`）。入っていなければ、送るときと読むときに入れ方を示して断ります。
+  - API の場所は `[backend.slack] env` の `CPT_SLACK_API` に書きます。
   - `token` を書かない Slack チャンネルは、ラベルの検査では断らず、送るときと読むときにプログラムが断ります（中核はどのサービスにトークンが要るかを知らないため）。
 
 ### 送る
@@ -1587,7 +1500,7 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 - **コネクタの書き込み系ツールはセッションでは断ります。** セッションが直接呼べるのは、`connections.toml` で読むだけと書いたツールに限られます。
   - コネクタの定義に `reads = ["search_*", "get_*"]` を書きます。
   - claude.ai や ChatGPT の接続先は `[reads]` 表に書きます（`"claude-ai:Gmail" = ["search_*", "read_*"]`）。
-  - **以前からの動作が変わります。** これまでラベルで許していた書き込み系ツールは、`reads` に書かない限り断られます。
+  - ラベルで許した接続先でも、書き込み系のツールは、`reads` に書かない限り断られます。
 - **届ける前の検査：**
   1. チャンネルがその宛先を許しているか（`to` と `listen` のどちらか。http で `to` が空なら宛先は `-`）。
   2. 本文が他のコンパートメントの情報を運んでいないか。運んでいれば、誰が決めても出しません。人が封筒を読んで `cpt release` すれば（中身が変わらない限り）出せます。書いたセッションの出どころタグを封筒が引き継ぎ、`--file` で送るファイルはそのコンパートメントのフォルダの中のものに限り、ファイルのタグも引き継ぎます。
@@ -1862,7 +1775,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。戻せる書き込み（`reversible`）が接続先のエラーで終わったときは、案件を hold し、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは頼み直しません。
 - **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
 - **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
-- **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかの判断は、これまでどおり `send` の規則です。
+- **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかは、ほかの封筒と同じく `send` の判断です。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
 - **記録**：`"access": "act"` の行（asked、executing、done、withdrawn）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
 
@@ -1955,7 +1868,7 @@ version = 1
 - **満たしているかを見る**：`cpt kit status <名前> --compartment <c>` が、型ごとに `<c>` 自身の定義があるか（`present`、あればその名前 `names`）を示します。読むだけで、コンパートメントには何も書きません。common の定義は数えません。必須の型が欠けていれば `missing_required` に並べ、`cpt def add` の案内を出し、終了コードは1です（`--compartment` を付けないときは分からないので、満たしていない扱いです。ラベルの要求も比べられないので `all_adopted` は false で、`hint` に `--compartment` を付けるよう出します）。`cpt kit status` は運用者のコマンドなので、セッションからはほかのコンパートメントの定義を含めて何も聞けません。`cpt kit list` も各キットの要件を示します。
 - **まだしないこと**：必須の定義が欠けているコンパートメントで、そのキットの工程やプログラムを止めることはまだしません。今は status で示すだけです。
 
-- **コンパートメントをまたぐ案件**：まだありません。1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（`docs/case-draft.md` 9.4）。
+- **コンパートメントをまたぐ案件**：1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（[docs/case-draft.md](docs/case-draft.md) の「今後」）。
 
 ## フィルタ：入るもの・出るものを中身で見る（`cpt filter`）
 
@@ -2052,8 +1965,8 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
 
 - **コンパートメントの知識：** そのコンパートメントのフォルダの `knowledge/`（`cpt new` が作ります）。そのコンパートメントのセッションが読み書きし、他のコンパートメントからは見えません。
 - **すべてのコンパートメントの知識：** `common/knowledge/`。どのコンパートメントも読み、どのコンパートメントも書けません。
-- **コンパートメントの知識をすべてのコンパートメントのものにするのは、人だけです。** 人がメモを読み、他のコンパートメントに知られてはいけないものが無いと判断してから上げます。
-  - セッションは cpt の MCP ツール `propose_knowledge` で提案するだけです。提案は人の列（`cpt queue`）で待ちます。答えは promote か keep で、端末だけで答えます（`[[via]]` には書けません）。
+- **コンパートメントの知識をすべてのコンパートメントのものにするのは、判断 `knowledge` です。** 人が端末で決めるか、`knowledge` の規則が鍵の役割（読むだけ）に「このコンパートメントだけの情報を含まない」と確かめさせてから決めます（「任せる判断と統制」）。上げる前に、フィルタの `promote` の段が秘密の言い回しや他のコンパートメントの名前を止めます。
+  - セッションは cpt の MCP ツール `propose_knowledge` で提案するだけです。提案は列（`cpt queue`）で待ち、`knowledge` の規則か人が promote か keep で答えます（人が答えるのは端末だけで、`[[via]]` には書けません）。
   - 端末から直接：`cpt knowledge promote company-b howto.md [--as <名前>]`。
   - 合意で受け取った他のコンパートメントの情報を含むメモは、すべてのコンパートメントのものにはなりません。
   - 上げるたびに監査ログに、元のメモ、ハッシュ、決めた人を残します。
@@ -2106,7 +2019,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - **人（または `agenda` の規則）が決めます**：`cpt agenda accept <候補> [--title …] [--at …]`（直してから入れられます）、`cpt agenda decline <候補> [--reason …]`。`cpt queue` にも「agenda」の判断として並び、コンソールの予定では点線で出ます。見送った候補は、カレンダーがまた変わるまで出し直しません。1つの候補を受け入れるのは1回だけです。人と規則（またはキューと端末）が同時に受け入れても、予定は1つです（候補の確かめ・予定への書き込み・決定の記録を、コンパートメントごとのロックの中で行います。取り込みが候補を書くときも同じロックを使うので、受け入れが上書きで消えることはありません）。
   - **記録**：候補は `<state>/agenda/<コンパートメント>.json`（ツリーの外）に置き、監査ログには候補を作ったこと・決めたこととハッシュだけを残します。見送りの理由もハッシュだけです。読めない予定（日時の形が違う、ゾーンが無い）は `agenda-unreadable` として残り、項目自体は取り込まれます。
   - **繰り返しの予定は広げません**：`.ics` の RRULE は最初の回だけ、動かした回は別の予定として読みます。決まった回だけ要るときは、カレンダー側で書き出す範囲を選んでください。
-- **会議の録音とつながります。** `--ref meeting:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は今までどおり `meeting-audio.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
+- **会議の録音とつながります。** `--ref meeting:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は `meeting-audio.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
 - **会議の録音を規則で始める（`record`）。** 会議ごとの許可が無くても、カレンダーから入った予定なら、`record` の規則が録音を始められます。`cpt meeting-audio capture <イベント>` の `<イベント>` は、予定の参照 `intake:<源>/<イベント>` の後ろの部分です。規則が始めるのは、次をすべて満たすときだけです。
 
   ```toml
@@ -2128,7 +2041,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   mode = "live"               # 既定は影モード：始めたであろうことを記録するだけ
   ```
 
-  - **予定から：** カレンダーの候補を受け入れた予定で、時刻がカレンダーの言うままのものだけです。受け入れたのは、既定では人（`person:…`）でなければなりません。`agenda` の規則が受け入れた予定からも始めてよいときは、人が `autonomy.toml` の `record` の規則に `rule_accepted = true` と書きます（書かなければ、規則が受け入れた予定からは始めず、`accept it yourself (cpt agenda accept), or write rule_accepted = true …` で断ります。判断はしないので `daily` も使いません）。誰が受け入れたかは、候補の記録（`decided_by`）と監査ログの `agenda-proposal-accepted` の `by` に残ります。手で時刻を動かした予定、カレンダーから来ていない予定、取りやめた予定からは始めません。`meeting:` を予定に付けるのは今までどおり人だけです。カレンダーが入れた予定（`intake:` の参照があるもの）を、`agenda` の規則は取りやめられますが、戻したり（`reopen`）変えたり（`change`）はできません。`intake:` の参照を付けることもできません（人が取りやめた会議を、規則が戻して録ることはありません）。
+  - **予定から：** カレンダーの候補を受け入れた予定で、時刻がカレンダーの言うままのものだけです。受け入れたのは、既定では人（`person:…`）でなければなりません。`agenda` の規則が受け入れた予定からも始めてよいときは、人が `autonomy.toml` の `record` の規則に `rule_accepted = true` と書きます（書かなければ、規則が受け入れた予定からは始めず、`accept it yourself (cpt agenda accept), or write rule_accepted = true …` で断ります。判断はしないので `daily` も使いません）。誰が受け入れたかは、候補の記録（`decided_by`）と監査ログの `agenda-proposal-accepted` の `by` に残ります。手で時刻を動かした予定、カレンダーから来ていない予定、取りやめた予定からは始めません。`meeting:` を予定に付けるのは人だけです。カレンダーが入れた予定（`intake:` の参照があるもの）を、`agenda` の規則は取りやめられますが、戻したり（`reopen`）変えたり（`change`）はできません。`intake:` の参照を付けることもできません（人が取りやめた会議を、規則が戻して録ることはありません）。
   - **許可は広げません：** 人が受け入れた `meeting-audio.toml` の `rule_record = true` が無ければ始めません。規則の録音は音声だけで、カメラ、配信、再生はしません。画面は、人が `[screen]` に `rule_screenshots = true` と書いたときだけ撮ります（下の「会議の画面を撮る」）。区間の長さ（`segment_seconds`）や保存先も同じです。
   - **時間：** 始められるのは開始の前後の窓の中だけで、予定の終わりと `overrun_minutes` を過ぎた区間は録りません。いちど始めた会議の続きの区間は、規則が live のままで hold も Cedar の forbid も無い間だけ録ります（新しい判断はせず、`daily` は会議の数を数えます）。録音中の区間も、区間の始めと同じ確かめ（規則・`decision:record`・取り込み源・コンパートメントの hold、Cedar の forbid）を1秒ごとに行い、当てはまればその区間を止めて捨てます（次の区間を待ちません）。日付をまたいだ会議の続きでは、Cedar の `context.decided_today` はその日に始めた会議の数をそのまま数えます（前の日に始めたこの会議は含みません）。2つのプロセスが同じ会議を同時に始めても、判断は1つで、`meeting-record-start` も1行です。規則が始めた会議を人が `capture` すると、規則の録音の続きになります（前後の幅と `meeting-record-start` はそのままで、規則のブレーカーには数えません）。終わりが開始より前の予定や、長すぎる予定（11時間20分を超えるもの）は、判断の前に断ります（`daily` を使いません）。
   - **続けて行う会議を1つにしません：** 前後の幅は、同じコンパートメントの予定の隣の会議に入り込みません。`overrun_minutes` は次の予定の開始で止まり、`lead_minutes` は前の予定の終わり（前の会議を録っていれば、その録音の `until`）より前には戻りません。前の会議の録音が続いている間は、次の会議の開始を判断の前に断ります（`the meeting before it is scheduled or recorded until …`）。たとえば 10:10〜10:45 と 11:00〜12:00 を `overrun_minutes = 30` で録ると、前の会議は 11:00 で止まり、次の会議はそこから録ります。幅を付けない（既定の0）なら、間の 10:45〜11:00 の会話はどちらの録音にも入りません。幅を付けると、その幅の分は入ります。
@@ -2144,7 +2057,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   keep_awake = "/usr/bin/caffeinate"   # 録音している間だけ、Mac のアイドルスリープを止める（任意）
   ```
 
-  - **区間は許可の終わりを越えません：** 区間の終わりは、許可（または規則の `until`、次の会議の開始）までに切ります。`stop` と `done` では、録音中の区間をその場で閉じ、そこまでに録れた分を残します（監査ログと証拠に `closed_early`）。hold、登録の変更、時間切れのときは、今までどおり途中の音声を残しません。
+  - **区間は許可の終わりを越えません：** 区間の終わりは、許可（または規則の `until`、次の会議の開始）までに切ります。`stop` と `done` では、録音中の区間をその場で閉じ、そこまでに録れた分を残します（監査ログと証拠に `closed_early`）。hold、登録の変更、時間切れのときは、途中の音声を残しません。
   - **60秒を超える区間はドライバーが宣言したときだけ：** 組み込みのドライバー（と、この版からビルドした WASM ドライバー）は `meeting-audio-segments-300` を宣言します。宣言の無い古い WASM ドライバーでは、60秒を超える区間を録る前に断ります（作り直すか、`segment_seconds` を60以下にします）。ステレオ・トラック別のどちらも、cpt がドライバーの収音を分けて書くので、古いドライバーでも使えます。
   - **トラック別（`split`）：** 区間ごとに `<イベント>-<枠>-mic.wav` と `<イベント>-<枠>-loopback.wav` を書き、それぞれの SHA-256 を監査ログ（`meeting-audio-recorded` に `track`）に残します。`cpt meeting-audio evidence` の `artifacts` には `track = "mic" | "loopback"` 付きで1つずつ並び、両方そろって確かめられた枠だけが録れた枠です（片方が欠ければ `missing_audio_slots` に入ります）。Voice と `segment-monitor` はどちらの形も読みます。
   - **スリープ防止：** `keep_awake` を書くと、区間を録っている間だけ、ドライバーの `meeting-audio-keep-awake` の手順（macOS は `caffeinate -i -w <cpt のプロセス ID>`）を動かし、区間が終われば止めます。cpt が落ちても、`-w` でそのプログラムも終わります。始めたときと止めたときを監査ログに `meeting-audio-keep-awake`（`on`、`status`）として残します。ドライバーが宣言していなければ `unavailable` と残して録音は続けます。書かなければ何もしません。
@@ -2213,168 +2126,7 @@ means = "山田"
 
 ## 人のコンソール（`cpt-console`）
 
-待っていること・作業・セッション・コンテクスト・決定・監査ログを1つの画面で見ます（`projects/console`）。`cpt-console gui` はこの機械のブラウザで開く GUI、`cpt-console show` は同じものをテキストで出します。見た目とレイアウトは `<config>/console.toml`（GUI と TUI で共通、GUI から編集可）、パネルを書くプログラムや表示スクリプトは承認制の `<config>/ext/console.toml` です。cpt の判断はコンソールでは答えず、そのコンパートメントのフォルダで端末を開きます。届いた Work の成果物（Markdown）は「レビューする」で、行を直し・選んだ文にコメントして、レビューの回（`cpt.artifact-review/1`）としてそのコンパートメントの `inbox/reviews/` に新しいファイルで残せます（人の許可のあるコンソールだけ。判定は今までどおり `cpt work review`）。詳しくは `projects/console/README.md`。
-
-## 拡張点：cpt を広げる仕組み（`cpt ext`）
-
-cpt は決まった拡張点からだけ広げます。どの拡張点も、何をしてよいかの種類（クラス）、話す約束（コントラクト）、信頼のしかたが決まっています。一覧は `cpt ext points`、入っているものは `cpt ext list`、固定の確認は `cpt ext check` です。
-
-**規則：拡張は「狭める・見る・運ぶ・計算する・翻訳する」のどれかで、許可を与えることはありません。** 何をどこまで許すかは、人が書くファイル（ラベル、合意、autonomy の方針）だけが決めます。拡張を足しても、それだけで何かが広がることはありません。
-
-| クラス | できること | 拡張点 | 宣言する場所 | コントラクト | 信頼 |
-|---|---|---|---|---|---|
-| grant（拡張ではない） | 許す | ラベル、合意、autonomy、レシピ | 人のファイル | TOML / Cedar | 人が書く |
-| narrow | 断る、取り除く、道を狭める | gate、統制パック、役割、工程の宣言 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]`、`processes/` + `[process.*]` | `cpt.gate/1`、Cedar forbid、`cpt.process/1` | 断るだけ（パックは証明）。工程は記録された原因でだけ進む |
-| narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
-| narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
-| narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1`、`cpt.kit/2`（`[requires]`） | 入れるのは工程と固定した源だけ（必要な定義の型は宣言するだけで、定義は入れない）。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
-| grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
-| observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
-| carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
-| carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
-| compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
-| translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI 1 | sha256 必須、import なし。組み込みと突き合わせ |
-
-- **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
-  - WebAssembly：ABI 1、import なし、sha256 で固定。
-  - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
-  - cpt が話す既存の約束：MCP、エージェントの CLI。
-- **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`ext/` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
-  - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
-  - 端末の人はそのまま使えます。変わったことは表示します。
-  - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
-- **拡張の許可（`<config>/ext/<名前>.toml`）は、AI が案を書き、人が一語で決められます（`cpt ext propose`）。** 例えば会議の録音の許可（`meeting-audio.toml` の `grants`）を、セッションが自分のコンパートメントのために書き、人は `cpt queue` で apply か reject を答えます。apply するまで、何も有効になりません。
-  - 案は、cpt が登録を読むときと同じ検査（TOML、`[cpt]` の項目、名前）を、案を作るときと適用するときの両方で通します。読めない案は作れません。
-  - 案が許可するのは、案を出したコンパートメントだけです。`[cpt] scopes` はそのコンパートメント1つだけにします（`*`、`operator`、ほかのコンパートメントを含む案は断ります）。surface にする案も断ります。いまある登録がほかのスコープも許しているなら、その登録は案で置き換えられません（人が書き直します）。
-  - 大きさの上限は 16 KiB、人に見せる変更は40行までです。1つのコンパートメントで返事を待つ案は3つまでです。理由（`--why`）は1行で書きます。
-  - 監査ログには、案の sha256 だけを残します（`ext-proposed`）。本文と理由は残しません。キューには、いまの登録との違い（`-`/`+`）と理由を見せます。
-  - 案に書けるプログラムやファイルのパス（`keep_awake`、`ffmpeg` など、絶対パスの値すべて）は、管理ツリー、cpt の設定、cpt の状態の外だけです。セッションが書いたスクリプトを、人の権限で箱の外で動かす案は作れません。外のパスを含む案は、キューの見出しに `NAMES PATHS` とそのパスを出します。
-  - パスは絶対パスで書きます。`~/x`、`./x`、`../x` や、絶対パスでない `command`（文字列、またはリストの最初の語）を含む案は断ります。PATH 上のプログラムと同じ名前の語（`ffmpeg` など）や、`/` を含む相対パスは、行き先を cpt が確かめられないので、キューの見出しに `NAMES PROGRAMS OR PATHS NOT ABSOLUTE` と並べます（PATH で見つかったプログラムが管理ツリーや cpt のフォルダーの中なら断ります）。
-  - 適用は人だけです。規則（`decision = "ext"` は方針で断ります）、エージェント、プログラム、チャンネルからの答えでは適用しません。端末かコンソールで答えます。
-  - 適用すると、cpt がファイルを書き、そのファイル1つだけを `cpt ext accept` と同じように受け入れます（監査ログに `extensions-accepted` と案の番号）。人がまだ見ていない別のファイルの変更は、受け入れないままです。案を作ったあとに保存された案が書き換えられていたら（監査ログの sha256 と合わなければ）、または登録が変わっていたら、適用しません。書いたあと受け入れるまでの間に別の書き手がファイルを変えたときも、適用した文面と sha256 が合わないので受け入れません。
-  - reject すると案の本文は捨て、監査ログに `ext-proposal-rejected` を残します。
-  - セッションの cpt ツール `propose_extension_grant`（`name`、`text`、`why`）でも同じ案を出せます。
-
-```sh
-# セッションの中から（自分のコンパートメントの中で）。ファイル名が拡張の名前になります（--name で変更可）
-cpt ext propose meeting-audio.toml --why "12/10 の週次定例を録音するため"
-cpt queue                         # ext の判断として並ぶ（端末でのみ答える）
-cpt queue answer <q> apply        # 人が書き込みと受け入れを一度に（reject で破棄）
-```
-- **運用者のファイルを書く（`cpt config get | put`）。** cpt の上のプログラム（コンソールなど）は、cpt の設定フォルダーに自分で書きません。cpt に頼みます。
-  - `cpt config get <file>` は、そのファイルの今の文面と sha256 を `cpt.config-get/1` で返します（無ければ `exists: false`）。
-  - `cpt config put` は、標準入力（または `--in <file>`）の `cpt.config-put/1` の要求（`{"schema":"cpt.config-put/1","file":"models.toml","text":"…","if_sha256":"…"}`）を受け、`cpt.config-put/1` で答えます。
-  - `file` は設定フォルダーからの相対パスで、`cpt ext status` が見る運用者のファイル（上の一覧）だけです。`..`、絶対パス、途中のシンボリックリンク、`ext/noticed`・`ext/accepted.json` は断ります（`refused`）。
-  - 文面は、cpt がそのファイルを読むときと同じ読み方で確かめます（`connections.toml`、`models.toml`、`gate.cedar`、`ext/<名前>.toml` の登録。ほかの `.toml` は TOML、`.json` は JSON）。cpt が読めない文面は書きません（`usage`）。大きさは 1 MiB までです。
-  - `if_sha256` を付けると、読んだときから変わっていれば書きません（`refused`。ファイルが無かったときは `""`）。書くときは別のファイルに書いてから置き換えるので、途中の文面が読まれることはありません。確かめてから置き換えるまでは1つのロックの中なので、同時に書く2つが同じ版を読んでいても、書けるのは片方だけです。前からあるファイルは、その権限（プログラムの実行権など）を保ちます。
-  - 書くたびに、監査ログに `config-written`（ファイル、前と後の sha256、だれが）を残します。プログラムに変えさせないファイルは、gate の `config` の点で禁じます（上の「gate」）。
-  - 書いたファイルは、ほかの変更と同じく、受け入れるまで使いません。受け入れるのは、人の `cpt ext accept`、または `config` の規則です。規則は `autonomy.toml` に、受け入れてよいファイルを名前で書きます（フォルダは末尾に `/`。コンパートメントは `"*"`）。プログラムは `cpt ext accept <file> --sha256 <書いた sha256>` で頼みます。規則が無い、影モード、hold、パックの forbid のときは `people_only` で断ります。
-  - 制限や許可を宣言するファイル（`gate.toml`、`gate.cedar`、`controls/`、`ext/`）の変更は、規則では受け入れません（そう書いた規則は読み込みで断ります）。規則が自分を縛る制限の変更を受け入れられると、制限が意味を持たないためです。プログラムが書くことはでき、受け入れは人がします。
-  - セッションからは使えません（運用者のプロセスだけ）。`cpt_client` の `config_get`・`config_put` で呼べます。
-
-    ```toml
-    # autonomy.toml：コンソールが直したモデルの設定と接続は、規則が受け入れてよい
-    [[rule]]
-    decision = "config"
-    compartment = "*"
-    files = ["models.toml", "connections.toml"]
-    mode = "live"
-    ```
-
-```sh
-cpt config get models.toml
-echo '{"schema":"cpt.config-put/1","file":"models.toml","text":"[model.\"m\"]\ncontext = 200000\n"}' | cpt config put
-cpt ext accept                    # 人が見て受け入れる
-```
-
-- **新しい拡張点の足し方：**
-  1. `src/ext.rs` の `POINTS` に、クラス、コントラクト、宣言する場所、信頼のしかたを書きます。
-  2. コントラクトのスキーマを `schemas/` に置きます。
-  3. 偽物の実装を cpt が本物と同じように動かす適合テストを書きます（例：`tests/channels.rs` のプログラムチャンネル、`tests/wasm_adapter.rs`）。
-  4. 許可を与える種類になるなら、それは拡張ではありません。人のファイルに書く項目として設計します。
-
-## cpt の上に作るプログラムの土台：状態・対話・設定（`cpt store`、`cpt dialog`、`cpt settings`）
-
-`projects/*` のような、cpt を中核にして動くプログラム（クライアント）のために、cpt は3つの入出力を用意しています。どれも特定の実装に依らない、版のついた JSON の約束です。プログラムは cpt を内部ライブラリとして使わず、プログラムとして呼びます。そのための薄いクライアントが `crates/cpt-client` です（呼び出し、`schema` の照合、`cpt.error/1` の種類の読み取りをまとめています）。
-
-プログラムが cpt を起動するときは、答えの形にかかわらず、必ずこのクライアントを通します。自分で `Command::new(cpt)` を組み立てると、環境変数の絞り込み（cpt が読む変数と利用者の基本の変数だけを渡す）と `cpt.error/1` の種類が抜け落ちるためです。
-
-| 答えの形 | 呼び方 |
-|---|---|
-| JSON 1つ | `call`、`call_bounded`（答えの上限つき）、`send`・`send_bounded`（標準入力に要求）、`call_async`（`tokio` 機能） |
-| 1行に JSON 1つ（`cpt knowledge snapshot` など） | `lines`：行ごとにスキーマを確かめ、1行の長さに上限をつけて順に返します。合わない行が来たら cpt を止め、最後に cpt の失敗を `cpt.error/1` の種類つきで返します |
-| 文字（`cpt new` など） | `call_text` |
-| 人の端末で答える（`cpt queue` など） | `call_terminal`・`at_terminal`：標準入力と標準エラーを人の端末につないだまま、`CPT_ERROR_FILE` で受け取った `cpt.error/1` から種類つきのエラーを返します |
-| 設定のファイル | `config_get`・`config_put`（下の「運用者のファイルを書く」） |
-| 運用者のプロセスか | `require_operator(what)`：`cpt caller`（`cpt.caller/1`）に、呼び出し元がエージェントのセッションの中かを尋ね、中なら `people_only` で断ります。セッションの変数があればその場で断り、変数を消してもエージェントが親のプロセスにいれば cpt が見つけます。プログラムが自分で変数を見て決めることはしません（`tests/boundaries.rs` が確かめます）。cpt の場所を渡されないプログラムは `Cpt::installed()`（同じフォルダ、なければ `PATH` の cpt）を使います |
-| バイト列、人の端末 | `command`（`tokio` 機能では `async_command`）：クライアントと同じ環境とフォルダの `Command` を返します。失敗の標準エラーは `cpt_client::failure` で種類つきのエラーにします |
-
-Python のプログラム（キットの `bin/` など）には、同じ約束の標準ライブラリだけのクライアント `crates/cpt-client/python/cpt_client.py` があります。`Cpt(<cpt の絶対パス>).call(args, schema)`（入力を渡すときは `send(args, request, schema)`）は、決まった環境変数（`KEPT`）だけを渡して cpt を呼び、答えの大きさに上限を設け、答えの `schema` が頼んだものでなければ断ります。cpt のエラーは、標準エラーの `cpt.error/1` の行から `kind` と文言をそのまま取り、`CptError` にします（人向けの行は使いません）。終了コード1で `cpt.error/1` が無く答えがあるときは、`held = False` の答えです。プログラムの約束（終了コード 0 済んだ・1 見つけた・2 エラー、エラーは `cpt.error/1` の1行）は `fail` と `run` です。キットはこのファイルの写しを `bin/cpt_client.py` に持ち、`programs` に挙げて一緒に入れます。写しが同じ内容であることは `tests/python_client.rs` が確かめます。
-
-**人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。コマンドの始めに確かめた後で変わった場合も、使うときに読んだ登録の sha256 を受け入れたものと比べるので、使いません。
-
-```toml
-# プログラム自身の設定（cpt settings <名前> で読む）。表より前に書く
-retries = 2
-
-[cpt]
-scopes = ["company-a", "operator"]   # 状態を置いてよい範囲：コンパートメント、operator、"*"（すべてのコンパートメント）
-surface = false                      # 人への問いを表示し、答えを運ぶ表示面か
-```
-
-### 状態（`cpt store`、`cpt.store/1`）
-
-- **範囲ごとに別のデータベースです。** 状態は（プログラム, 範囲）ごとに分かれていて、あるコンパートメントの状態と別のコンパートメントの状態を1つのクエリで結ぶことはできません。`operator` は、どのコンパートメントの情報も含まないもの（承認の参照、予定など）の範囲です。
-- **コンパートメントの状態は管理ツリーごとです。** 別のツリーに同じ名前のコンパートメント（`company-a`）があっても、同じコンパートメントではないので、状態は別々に置きます。`operator` の範囲は既定で機械に1つです。ツリーごとに分けたいときは、要求に `"tree_local": true` を付けるか、Rust クライアントの `Store::tree_local()` を使います。
-- **問いも管理ツリーごとです。** 質問キューは機械に1つですが、プログラムの問いは尋ねたツリーのものです。別のツリーからは、表示面にも `status` にも出ません。`reference` を付けると、同じ問いを再試行しても1回だけ尋ねます（`Dialog::inform_once`）。
-- **SQL は隠しません。実装は人が選びます。**
-  - バックエンドは `<config>/store.toml` の `backend` で選びます（既定は `sqlite`）。
-  - PostgreSQL / Aurora 用の `postgres` も約束には入っていますが、この版にはまだ実装がありません。
-  - 文は方言ごとに渡します（`{"sqlite": "...", "postgres": "..."}`、または両方に共通の1つの文字列）。cpt はバックエンドの方言の文を使います。無い方言は名前を挙げて断ります。
-- **できること：**
-  - `migrate`：版の順に適用します。適用済みの段は sha256 で覚え、変わっていたら断ります。
-  - `query`：読むだけです（10000 行まで。超えたら `truncated`）。
-  - `exec`：文を1つ実行します。
-  - `tx`：複数の文を1つのトランザクションで実行します。`expect: {"changed": 1}` のような期待が外れたら何も残さず、終了コード 1 と `committed: false` で答えます。1回限りの承認を、ちょうど1回だけ使う、といったことに使います。
-  - `kv.get|put|cas|list|delete`：表を作るまでもないものを置く、方言を問わないキーと値です。`kv.cas` は読んだ版がまだそのときだけ置きます（版 0 は「まだ無いときだけ」）。1回限りの借用（リース）を取る、といったことに使います。
-  - `info`：バックエンドの方言。
-- **SQL ができないこと：** 別のデータベースをつなぐ（`ATTACH`）、プラグマ、仮想表、自前のトランザクション（cpt が持ちます）、cpt の表（`cpt_*`）。これらは種類 `refused` で断ります。
-- **監査：** 書き込みは監査ログに1行ずつ残します。残すのは文の sha256 で、値は残しません。
-- `projects/workflow`（`cpt-workflow`）と `projects/control`（`cpt-control`）は、自分の表をこの store に置いています。
-- **使えるのはプログラムだけです。** エージェントのセッションは使えません。セッションの作業は、ラベルが決めるコンパートメントのフォルダに置きます。
-
-```sh
-echo '{"schema":"cpt.store/1","op":"tx","ext":"workflow","scope":"company-a",
-       "statements":[{"sql":{"sqlite":"UPDATE attempts SET phase=\'launching\' WHERE ref=?1 AND phase=\'planned\'",
-                             "postgres":"UPDATE attempts SET phase=\'launching\' WHERE ref=$1 AND phase=\'planned\'"},
-                      "params":["w1:1"],"expect":{"changed":1}}]}' | cpt store
-```
-
-### 人との対話（`cpt dialog`、`cpt.dialog/1`）
-
-- **core は最小限です。** 人が答える場所は端末、問いが待つ場所は人の質問キュー（`cpt queue`）です。プログラムの問いもこのキューに入ります。そのため、催促、コンパートメントのチャンネルへの投稿、保管期限は、ほかの問いと同じように扱われます。
-- `ask` と `inform` に `reference` を付けると、同じ管理ツリー・プログラム・範囲のキューに同じ要求が残っている間、再試行は既存の ID を返します。同じ参照で内容を変えると拒否します。
-- **種類は4つです。** `confirm`（yes / no）、`choose`（選択肢から1つ）、`text`（自由記述）、`inform`（知らせるだけ）。フォームのような込み入ったものは、問いを順に重ねて作ります。
-- **人がいれば端末で、いなければキューで。** 要求を `--in <file>` で渡し、標準入力が人の端末なら、その場で尋ねて答えを返します。そうでなければキューに入れ（`status: "queued"`）、プログラムは後から `status` で答えを受け取ります。
-- **拡張点は表示面（surface）です。** TUI、Web の画面、チャットボットなどが、問いを表示し（`pending`）、人の答えを持ち帰ります（`answer`）。
-  - 表示面が扱えるのは、登録された範囲にある、プログラムの問いだけです。cpt の判断（受理、送信、振り分け、昇格）は扱えません。
-  - `person_only`（端末で人だけが答える）や `carries`（他のコンパートメントの情報を含む。待っていることだけを表示する）の問いには答えられません。
-  - 答えには、どこから来たかを残します（`via: "ext:<表示面>"`）。
-
-```rust
-use cpt_client::{Asked, Cpt, Question};
-let cpt = Cpt::new("/usr/local/bin/cpt").in_dir("/tree/company-a");
-match cpt.dialog("workflow").ask("company-a", &Question::confirm("w1 を今実行しますか？"))? {
-    Asked::Answered { value, .. } => { /* "yes" / "no" */ }
-    Asked::Queued { id } => { /* 後で status(&id) */ }
-    Asked::Closed { .. } => {}
-}
-```
-
-### 設定（`cpt settings`）
-
-`cpt settings <名前>` は、登録ファイルの `[cpt]` 以外の部分を JSON で返します。プログラムは読むだけです。書くのは人です。`cpt settings` だけなら、登録された全プログラムと、選ばれているバックエンドの一覧を返します。
+待っていること・作業・セッション・コンテクスト・決定・監査ログを1つの画面で見ます（`projects/console`）。`cpt-console gui` はこの機械のブラウザで開く GUI、`cpt-console show` は同じものをテキストで出します。見た目とレイアウトは `<config>/console.toml`（GUI と TUI で共通、GUI から編集可）、パネルを書くプログラムや表示スクリプトは承認制の `<config>/ext/console.toml` です。cpt の判断はコンソールでは答えず、そのコンパートメントのフォルダで端末を開きます。届いた Work の成果物（Markdown）は「レビューする」で、行を直し・選んだ文にコメントして、レビューの回（`cpt.artifact-review/1`）としてそのコンパートメントの `inbox/reviews/` に新しいファイルで残せます（人の許可のあるコンソールだけ。判定は `cpt work review`）。詳しくは `projects/console/README.md`。
 
 ## 本人の機器：self に集めてコンパートメントへ振り分ける（`cpt device`、`cpt focus`）
 
@@ -2459,7 +2211,7 @@ device = "camera"
 - **機器の実装の差し替え（seam）：** 機器をどう動かすかは、seam（差し込み口）に分けています。Kyberion の `screen.capture-backend` や音声の seam と同じ考え方です。
   - **backend：** 機器ごとに、backend が複数あります。backend は、名前、動く OS、要るプログラム、人が付ける許可、優先度、そして実行する命令の組み立てを持ちます。
   - **組み込み：** macOS は `screencapture`・`osascript`・ffmpeg（avfoundation）・`say`、Linux は X11 の `import`・`xdotool`、Wayland の `grim`、ffmpeg（alsa・v4l2）・`espeak-ng`、Windows は PowerShell・ffmpeg（dshow）・SAPI です。画面とウィンドウの撮り方、マイクとカメラの録り方、読み上げ方（どのプログラムを、どの引数で動かすか）は、中核ではなく `cpt-adapter` の組み込みのドライバ（`driver::devices`）が決めます。要る環境変数（X11 は `DISPLAY`、Wayland は `WAYLAND_DISPLAY`）と優先度も、ドライバが持ちます。seam が頼むのは、画面全体かウィンドウか（ウィンドウなら位置か ID）、機器・入力・秒数、書き出すファイル、読み上げるファイルだけです。
-  - **会議の録音の機器：** `cpt meeting-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::meeting_audio::approved`、macOS は AVFoundation）の計画だけです。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`meeting-audio.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（今までどおり `ffmpeg = "..."`、再生は `ffplay = "..."`）。
+  - **会議の録音の機器：** `cpt meeting-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::meeting_audio::approved`、macOS は AVFoundation）の計画だけです。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`meeting-audio.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。
   - **選び方：** `<config>/devices.toml` の `[use]` に書いたものを使います。書いていなければ、その機械で動くもののうち、運用者が足した backend を優先し、その次に優先度の高い組み込みを使います。Wayland では `grim` が X11 の `import` より先です。
   - **運用者が足す：** `devices.toml` に、機器ごとに決まった置き換えだけを使う命令として書きます。命令の各語は、そのまま1つの引数になります（シェルを通しません）。
 
@@ -2847,90 +2599,9 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 - **料金表がないとき：** 予算を決めたコンパートメントは、料金表がないと費用がわからないので、起動を断ります。
 - **`cpt cost` での表示：** `budgets` に、コンパートメントごとの上限、使った額、残りが出ます。
 
-## 外部ツールとのやり取り（Kyberion など）
+## 開発者向けの文書
 
-外部ツールは、コアの外から決まった入口だけを使います。コアの判定を広げることはできません。見ること、止めること、狭めること、印付きで伝えることまでです。人がする操作（`cpt release`、`work review`、`new`、`close`、`share`）の代わりはできません。
-
-| 入口 | 何ができるか |
-|---|---|
-| `cpt ask` / `cpt talk` の報告 | 答えと、`facts.derived_from`（そのセッションが取り込んだ他のコンパートメントの情報）。答えの文章にも、それが入りうる |
-| `--ref <id>` | 外部ツール側の ID（Kyberion の task など）を、起動の記録・報告・拒否の口への問い合わせに残す |
-| `--carries <owner>:<agreement>` | 頼む文章が運ぶ他のコンパートメントの情報を宣言する。セッションはそれを取り込んだものとして扱われる |
-| `cpt audit follow [--from <行>]` | 監査ログを、追記されるそばから1行ずつ受け取る |
-| `cpt stop <run> --reason <理由>` | 動いているセッションを外から止める |
-| `cpt tell <run> (--carries … \| --carries-nothing) <文章>` | 動いているセッションに、印付きで伝える |
-| `<config>/gate.toml`（拒否の口） | 起動の前とツールの前に、外部のプログラムに問い合わせる。断ることしかできない |
-
-- **報告の形式：** 報告には `"schema"`（`cpt.ask/1`、`cpt.talk/1`、`cpt.cost/1`、`cpt.audit-follow/1`、`cpt.audit-show/1`、`cpt.sessions/1`、`cpt.tell/1`、`cpt.stop/1`、`cpt.error/1` など）が付きます。JSON Schema は `schemas/` にあります。中核の外が持つ形式（`cpt.voice-*`、`cpt.playground-*`、`cpt.minutes-lint/1` など）は、持ち主の `projects/<名前>/schemas/`、`kits/<名前>/schemas/` に置き、各ファイルの `x-owner` が持ち主を示します。中核と外のあいだで使う形式にはすべてファイルがあることを、`tests/schemas.rs` が確かめます。
-- **talk の始まり：** `cpt talk` は、全員の起動が始まって（フォルダの控えを取って）から最初の発言をさせます。だれかが書いたファイルは、全員のフォルダの変化として扱われます。
-- **答えの印：** 書いたファイルと同じく、答えの文章にも他のコンパートメントの情報が入りえます。`facts.derived_from` にそれを載せます。受け取ったものをどう扱うかは、受け手が決めます。
-- **宣言の決まり：** `--carries` で宣言できるのは、そのコンパートメントの情報をこのコンパートメントに開く、有効な契約があるものだけです。契約がない他のコンパートメントの情報は、宣言しても渡せません。`cpt tell` では、宣言（`--carries`）か「何も運ばない」（`--carries-nothing`）のどちらかを必ず書きます。
-- **伝わり方：** `cpt tell` の文章は、セッションが止まろうとしたとき（Stop フック）に、「外のツールからの、情報としての文章」と明示して渡します。止まらずに会話が終わったセッションには届きません。
-- **止め方：** `cpt stop` はまず監査ログに停止を記録します。すでに終わっていた起動を止めようとしたときは、エラーにせず `"stopped": false` と、その終わり方（`status`）を返します。それ以降、そのセッションのツールの呼び出しをすべて断ります。そのあと、エージェントに終了の合図（SIGTERM）を送ります。`cpt ask` の報告には「stopped from outside: <理由>」と出ます。
-- **拒否の口：**
-
-  ```toml
-  # <config>/gate.toml
-  command = ["kyberion", "cpt-gate"]
-  timeout_ms = 5000              # 既定 5000、最大 20000（フックの時間上限 25 秒より短く）
-  points = ["launch", "tool"]    # 既定は両方
-  ```
-
-  - **問い合わせと答え：** cpt は、標準入力に問い合わせ（`cpt.gate/1`）を1行書きます。答えは `{"decision":"allow"}` か `{"decision":"deny","reason":"…"}` です。時間切れ、起動の失敗、0以外の終了、形の違う答えは、すべて「断る」として扱います。
-  - **問い合わせの中身：** コンパートメント、起動、役割、`ref`、ツール名、届く先（パスと読み書き、接続先の名前）です。ツールが読み書きする中身は送りません。拒否の口は、すべてのコンパートメントの外にあるためです。
-  - **問い合わせるもの：** コアが許したものだけです。コアが断ったものは問い合わせず、拒否の口が許すこともできません。拒否の口が断ったアクセスは、断られたものとして記録されます。
-  - **記録：** 使う拒否の口は、起動の記録に残します。フックはそこから読むので、セッションが自分の設定から拒否の口を外すことはできません。ロールも同じく起動の記録から読みます。
-  - **動かす環境：** プログラムは `PATH` と `HOME` だけの環境で動かします。答えはすべて監査ログに残ります。
-- **実機での確認（Claude）：**
-
-  | 試したこと | 結果 |
-  |---|---|
-  | 拒否の口が起動を断る | `cpt ask` に理由が出た |
-  | 拒否の口がツールの呼び出しを断る | 断られた書き込みが、書いたものとして残らなかった |
-  | `cpt tell` で A 社の情報を印付きで伝える | セッションは「外からの文章」として受け取り、報告に A 社の印が付いた |
-  | `cpt stop` | すぐに終わり、`cpt audit follow` に停止と終了が流れた |
-
-### CPT の外にある業務プロジェクト
-
-同じ Cargo ワークスペースから個別にビルドできます。CPT の内部ライブラリを直接参照せず、公開 CLI の契約を使います。状態・人への問い・設定は、[cpt の上に作るプログラムの土台](#cpt-の上に作るプログラムの土台状態対話設定cpt-storecpt-dialogcpt-settings)（`crates/cpt-client`）を使えます。
-
-| プロジェクト | 利用する境界 |
-|---|---|
-| [Workflow](projects/workflow/README.md) | `cpt ask`、`cpt work`、監査と停止 |
-| [Knowledge](projects/knowledge/README.md) | `cpt knowledge snapshot` のコンパートメント内検索と版指定の取得 |
-| [Documents](projects/documents/README.md) | `cpt read --local --json` のローカル抽出と由来 |
-| [Control](projects/control/README.md) | CPT の拒否専用 gate を使った業務承認と実行上限 |
-| [Operator](projects/operator/README.md) | Work と承認の照会、人のレビューへの入口 |
-| [Desk](projects/desk/README.md) | 人が話す相手は1つ（窓口）。まとめ役がスレッドを開いて続け、各ターンは `cpt ask --role`/`--resume`。台帳は `cpt store`、止めるのは `cpt hold ext:desk/<c>` |
-| [Connections](projects/connections/README.md) | 受信、指紋付き送信確認、結果不明時の照合 |
-| [Box](projects/box/README.md) | 読み取り専用の Box のコネクタ（MCP、`box_search`・`box_download`）。コンパートメントの秘密のトークンと、許したフォルダの中だけ |
-
-[Playground](projects/playground/README.md) では、対応操作のチェック、読み取り試行、記録、ドラフトから Work への引き継ぎを行えます。
-
-[CPT Voice](projects/voice/README.md) は会議録音をトラック別に文字起こしします。[音声セッションの構想](docs/voice-concept.md) では、会議記録・リアルタイム対話・同時通訳を、共通のデバイス境界で扱う設計をまとめています。
-
-6プロジェクトとも `--settings /absolute/bin/cpt <操作> ...` で、登録された設定を読めます。設定ファイルのパスは運用者が管理する `<config>/ext/<名前>.toml` です。コンパートメントのパスは絶対パスで指定します。
-
-| 名前 | 設定項目 |
-|---|---|
-| `documents`、`knowledge`、`connections` | `folder` |
-| `workflow` | `folder`（表は cpt の store に置きます） |
-| `control` | （なし。表は cpt の store に置きます） |
-| `operator` | 既存プロファイルの項目から `cpt` を除いたもの |
-
-**境界は試験で守ります。** `tests/boundaries.rs` は、projects が cpt 本体（`cpt`、`cpt-adapter`）に依存していないこと、そして cpt の内部ファイル（状態、設定、監査ログ、索引、質問キュー、ストア）に直接触れていないことを確かめます。管理ツリーの判定は `cpt_client::layout`（`managed_root`、`ruled_by_cpt`、`is_managed_root`）を使います。cpt を呼べない場所（gate など）でも使えて、判定が `cpt which` の `root` と一致することを `tests/client.rs` で確かめています。cpt に別のフォルダを使わせるとき（テストなど）は、環境変数の名前を `cpt_client::env`（`CONFIG_DIR`、`STATE_DIR`、`SECRET_BACKEND`、`FILE_SECRETS`、`SESSION`、`RUN`、`ROOT`、`ROLE`、`AGENT_HOME`、`CONSOLE_GRANT`、`CHANNEL_TOKEN`）で指し、文字列を写しません。cpt がその名前を読むことも `tests/client.rs` で確かめています。projects が cpt を起動するのは `cpt_client` 経由（`call`、`lines`、`send`、端末やバイト列には `command`）だけで、cpt の変数名を文字列で書かないことも確かめます。キットとアダプターの Python も同じで、cpt は `cpt_client.py`（`crates/cpt-client/python/` の写し）で呼び、ほかのプログラムを起動するものは理由と一緒に試験に挙げます。こうしておけば、projects はいつでも別のリポジトリに移せます。
-
-Control の `gate` は `cpt settings` も `cpt store` も使えないセッションのツール呼び出しの中で呼ばれます。そこで `gate.toml` に `store = "control"` と書くと、cpt は gate の起動ごとに1回限りの許可（grant）を要求に入れて渡します。gate はそれで `control` の表を読み（launch では書き）、答えた時点で許可は無効になります（`cpt-control gate`、引数なし）。
-
-たとえば `cpt-documents --settings /absolute/bin/cpt work/source.md` は、設定の `folder` で読み取ります。従来の位置引数と Operator のプロファイルファイルも引き続き使えます。Workflow の実行試行と Control の承認台帳は、どちらも cpt の store に置きます。
-
-文書抽出から受理・配送までの一連の動作は、[6プロジェクトのローカル通し試験](eval/README.md#6プロジェクトのローカル通し試験)で確認できます。 Kyberion の既存 WorkItem の取り込みには、[隔離移行試験](eval/README.md#kyberion-の隔離移行試験)を使えます。
-
-## 開発
-
-GitHub Actions の CI は、`main` への push と pull request で動きます。Actions 画面からも手動で実行できます。macOS と Linux はワークスペース全体のテストと Clippy を実行します。Windows はワークスペースをビルドし、ユニットテスト、Clippy、ツールの検出・固定・変更検知の統合テスト（`cargo test --locked -p cpt --test tools`）を実行します。この統合テストは `rustc` でテスト用の実行ファイルを作ります。実際のエンジンを隔離して起動するテストは、対応する Unix 環境で実行します。
-
-```sh
-cargo test                                # 288件（振り分け役（規則で決まらなかったものだけ・受け取りを書いたコンパートメントだけ・受け取る側が auto なら送り propose なら人が確定・NONE と失敗は来た場所に残す・1日の上限・本文と理由を記録しない）、進行役（計画の検査と手順ごとの実行・ファイルで完了を判定・失敗したら立て直し・済んだ手順はやり直さない・立て直しても進まなければ許可つきで指揮・delegate はチームの役割だけ・回数と期限・許可のない起動の拒否）、1つのアクションを複数のエンジンで（指定したもの・最初の1つ・順番に試す・全部の結果、ラベルが許さないエンジンを除く、書けない場所なら何も動かさない、記録にプロンプトを残さない、コマンドと MCP）、レビューの改善（アドレスのドメインでの振り分けと表示名・似せたドメインの拒否、置いたファイルの名前の検査・フォルダの作成・出したファイルを忘れる、置けない項目を3回でよける、壊れたラベルを見せる、作業先の期限と定期の撮影は規則と一致したときだけ、同じ秒の2回の撮影、poll でマイクとカメラを動かさない、前からあったファイルを提出にしない・エラーの後でも書かれたものは提出、同じ id を1回だけ、1日の上限、自動で動く役割の検査、確認役の意見の本文をログに入れない、同時に開いた作業の番号、すべてのコンパートメントの作業の一覧と --help））、機器の seam（OS ごとの組み込み、Wayland を先に、運用者の backend と [use]、置き換えは機器ごとに決まったものだけ、シェルを通さない、運用者のスピーカーで貸したセッションが話す）、本人の機器（マイクとカメラは人が頼んだときだけ・作業先へ、スピーカーは貸す側と借りる側の両方が要る・同時に1社・本文を記録しない、作業先と規則が一致したコンパートメントだけへ・受け取るコンパートメントだけ・画面全体は self に残す・タイトルを記録に残さない・ラベルの検査・OS ごとの撮り方・人だけのコマンド）、作業をエージェントに渡す（確認役は別の役割で読むだけ・意見は人へ、項目の本文を渡す文に入れない、cpt が成果物を見て提出、rework は同じ会話と理由で・rounds まで、役割が変われば新しい会話、失敗は止めて見せる、レシピの版ごとの統計）、取り込み（初回の baseline、新しい項目・変わった項目で1回だけ作業、本文を目的にも記録にも入れない、混ざった受信箱の振り分け・受け取りを書いたコンパートメントだけ・2社に当たれば残す、失敗の間隔と stalled、人が置いたファイル、ラベルの検査、同時に1つ、OS ごとの定期実行、Codex のサインインでの読み取りとセッション内の拒否）、コネクタの見直し（長い名前の秘密が重ならないこと、組み込みの名前の書き間違いの案内、秘密がどの定義に使われ何が足りないか、type の無いリモートのコネクタ、Codex の http_headers、`--print` の案内、アプリ・コネクタ名の完全一致、`.` を含む名前、役割で絞ったときの起動、閉じるときの全エージェントのフォルダの削除、中継の同一オリジン・平文 http の拒否・秘密の伏せ字、見つけた定義の秘密の既定扱い、`/` までの .mcp.json とプラグインでの拒否、接続の案内の重複なし）、ChatGPT のアプリ（Codex のセッションでの有効・無効、アプリごとの判定と記録、tool_search、他の LLM からの直接の呼び出し、読む道具だけ、codex の許可も要る、設定を読まない起動）、リモートのコネクタの中継（ヘッダと URL の秘密、Streamable HTTP と SSE、セッション ID、他のコンパートメントの拒否）、ほかの LLM からの claude.ai コネクタ（1回だけ・引数どおり・生の結果、読む道具だけ、claude の許可も要る、役割、記録、設定を読まない起動）、claude.ai を残すときの起動（strict を外す条件、.mcp.json とサーバ定義での拒否）、LLM が使っている MCP の発見（値を出さない、秘密を参照に置き換える、貼れる定義）、claude.ai コネクタの個別の許可（1つずつ・全部・役割での絞り込みと広げられないこと・コネクタごとの記録）、コンパートメントごとの秘密（コンパートメントごとの値、値を書かない一覧、権限、コネクタへの渡し方と他のコンパートメントの拒否、人だけの操作、閉じるときの削除、API のキー）、エンジンの囲い（他のコンパートメント・ホーム・ネットワーク・環境変数・前の仕事のキャッシュ）、container の囲い（CPT_TEST_CONTAINER_IMAGE を設定したとき：実機での試験、ネットワークや私的な場所の漏れを見抜く）、署名付きパッケージ（公証・署名者・古い版の入れ直し）、古い container を使わない、囲いの試験（囲いなし・ネットワークを開けたままの囲い・私的な場所を忘れた囲いを見抜く）、container の起動の形、OS ごとのプロセス操作と囲いのコマンド、ドライバ（WebAssembly と組み込みの突き合わせ、計画の検査：宣言外のツール・PATH 上の別のプログラム・外を指すパス・`..`・環境変数・結果の場所）、ツールの実行環境（OS ごとの入れ方と配置、固定後の変更の検出、Python 環境のパッケージ、記述の検査、エンジンが動かしたプログラムの記録）、索引の同時更新、封じる途中や消す途中で止まったときの復旧、ルートのラベル、common 経由の又貸し、リンクにすり替えた成果物、`~` のパス、MCP の read の範囲、talk の始まり、片付け、区切りと封印、壊れた行の修理、時計の巻き戻し、受信箱の同時読み、プロセス ID の再利用、拒否の口の時間切れ、設定の保護、ログの索引、返却・破棄、予算、外部ツールとのやり取り、役割、シンボリックリンク、`..`、ラベルの書き換え、glob での脱出、契約の拡大、ログ改ざん、並行書き込み、由来の引き継ぎと又貸し、印の解除、接続先の定義と判定、ツールの判定、エンジン選択、作業の状態遷移、MCP、コンパートメントごとの記憶、コンパートメント・セッション・成果物のライフサイクルを含む）
-cargo clippy --all-targets -- -D warnings
-```
+- [docs/extending.md](docs/extending.md)：cpt の上にプログラムを作る（`cpt store`、`cpt dialog`、`cpt settings`、`cpt_client`）、拡張点（`cpt ext`）、エージェントの adapter と WebAssembly、ドライバ、OS の違い、外部ツール（Kyberion など）とのやり取り、開発とテストの手順。
+- [docs/development-policy.md](docs/development-policy.md)：開発の方針。
+- [docs/formal/README.md](docs/formal/README.md)：形式モデルと、その検査の結果。
+- 設計の文書：[案件と工程](docs/case-draft.md)、[窓口とスレッド](docs/desk-concept.md)、[外へ出るものの検査](docs/egress-enforcement.md)、[知識の工場](docs/knowledge-factory-plan.md)、[文書の読み取りと操作](docs/document-media-port-plan.md)、[音声セッション](docs/voice-concept.md)。
