@@ -447,14 +447,28 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
 
 /// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
 /// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
-/// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
-pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
+/// person changed (a label changed meanwhile is not overwritten). `narrow_only`: refused if
+/// it widens the label it replaces (a rule's change, checked against the label as it is when
+/// written, not as it was when the rule decided). Recorded in the audit log.
+///
+/// One writer at a time (`<root>/.cpt/label.lock`): the label read, checked and replaced in
+/// one step, so a change made meanwhile is neither lost nor widened back (docs/formal/autonomy A3).
+pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, narrow_only: bool, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
     let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
     let file = dir.join(LABEL_FILE);
+    let lock_path = root.join(crate::audit::AUDIT_DIR).join("label.lock");
+    std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    lock.lock().map_err(|e| format!("cannot lock the labels: {e}"))?;
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()));
+    }
+    if narrow_only {
+        if let Some(wider) = widens(&before, text) {
+            return Err(format!("{} changed since it was read, and this would widen it now ({wider}): read it again", file.display()));
+        }
     }
     let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
     if l.compartment != cid {
@@ -494,6 +508,28 @@ mod narrowing {
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(), Some("role.writer"));
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
+    }
+
+    #[test]
+    fn a_narrowing_is_checked_against_the_label_it_replaces_not_the_one_it_was_decided_on() {
+        let d = std::env::temp_dir().join(format!("cpt-label-narrow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let root = d.join("tree");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let file = root.join("b").join(LABEL_FILE);
+        std::fs::write(&file, "compartment = \"b\"\nallow = [\"claude\", \"web\"]\n").unwrap();
+        let known = |_: &str| true;
+        // A rule decided to drop claude while web was allowed; the person dropped web since.
+        let rule_text = "compartment = \"b\"\nallow = [\"web\"]\n";
+        assert_eq!(narrows(&root, "b", rule_text).unwrap(), None, "a narrowing when it was decided");
+        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, false, &known, "person:p").unwrap();
+        let e = set(&root, "b", rule_text, None, true, &known, "policy:r-1").unwrap_err();
+        assert!(e.contains("widen"), "{e}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("[\"claude\"]"), "the person's narrowing stands");
+        // A narrowing of the label as it is now is written.
+        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, true, &known, "policy:r-1").unwrap();
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

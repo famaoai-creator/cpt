@@ -472,76 +472,79 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
     if !by.starts_with("person:") {
         return Err(format!("a proposal is the person's to apply or reject, not {by}'s"));
     }
-    let p = locked(state, |s| s.items.iter().find(|p| p.id == id).cloned().ok_or(format!("no proposal {id}")))?;
-    if p.state != State::Proposed {
-        return Err(format!("{id} is already {:?}", p.state).to_lowercase());
-    }
-    // An answer on a channel is `person:<user>@<channel>`: whoever can write there. A rule of
-    // the policy, or a label that widens, is applied only at the terminal or the console.
-    if word == "apply" && by.contains('@') {
-        let widens = match p.what {
-            What::Policy => Some("a rule of the policy".to_owned()),
-            What::Ext => Some("an extension grant".to_owned()),
-            What::Label => {
-                let before = label_file(root, &p.compartment).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())))?;
-                crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
-            }
-        };
-        if let Some(what) = widens {
-            return Err(format!("{id} is {what}: applied at the terminal or the console (cpt queue answer), not on a channel"));
-        }
-    }
-    let result = match word {
-        "reject" if p.what == What::Ext => {
-            crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": false, "event": "ext-proposal-rejected", "proposal": id,
-                "compartment": p.compartment, "extension": p.ext, "sha256": sha(&p.text), "by": by }))?;
-            json!({ "proposal": id, "rejected": true })
-        }
-        "reject" => json!({ "proposal": id, "rejected": true }),
-        "apply" => match p.what {
-            What::Label => {
-                let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by)?;
-                json!({ "proposal": id, "label": v })
-            }
-            What::Policy => {
-                let (before, after) = policy_with(config, &p.text)?;
-                if sha(&before) != p.base_sha256 {
-                    return Err(format!("the policy changed since {id} was written: ask for it again"));
-                }
-                let path = config.join(crate::autonomy::POLICY_FILE);
-                let tmp = config.join(".autonomy.toml.cpt-tmp");
-                fs::write(&tmp, &after).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
-                if root.join(crate::ROOT_FILE).is_file() {
-                    crate::audit::append(root, &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true,
-                        "before_sha256": sha(&before), "sha256": sha(&after), "proposal": id, "proposed_by": p.by, "by": by }))?;
-                }
-                json!({ "proposal": id, "policy": path, "sha256": sha(&after) })
-            }
-            What::Ext => {
-                let name = p.ext.as_deref().ok_or_else(|| format!("{id} names no extension"))?;
-                // Checked again as when proposed, then against the sha256 audited then.
-                ext_for(config, name, &p.text, &p.compartment)?;
-                if audited_ext_sha(root, id)? != sha(&p.text) {
-                    return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
-                }
-                let before = ext_now(config, name, &p.compartment)?;
-                if before.as_deref().map(sha).unwrap_or_default() != p.base_sha256 {
-                    return Err(format!("{} changed since {id} was written: ask for it again", ext_relative(name)));
-                }
-                // The other files keep their standing; this one is accepted as written.
-                crate::ext::standing(Some(root), config, state)?;
-                let dir = config.join(crate::store::EXT_DIR);
-                crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let path = config.join(ext_relative(name));
-                let tmp = dir.join(format!(".{name}.cpt-tmp"));
-                fs::write(&tmp, &p.text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
-                let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), by, id)?;
-                json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
-            }
-        },
-        _ => return Err("apply or reject".into()),
-    };
+    // One step under the proposals' lock: checked, applied and marked, so two answers at
+    // once (the terminal and the console) apply neither one proposal twice nor two proposals
+    // written against the same version over each other (docs/formal/autonomy A4).
     locked(state, |s| {
+        let p = s.items.iter().find(|p| p.id == id).cloned().ok_or(format!("no proposal {id}"))?;
+        if p.state != State::Proposed {
+            return Err(format!("{id} is already {:?}", p.state).to_lowercase());
+        }
+        // An answer on a channel is `person:<user>@<channel>`: whoever can write there. A rule of
+        // the policy, or a label that widens, is applied only at the terminal or the console.
+        if word == "apply" && by.contains('@') {
+            let widens = match p.what {
+                What::Policy => Some("a rule of the policy".to_owned()),
+                What::Ext => Some("an extension grant".to_owned()),
+                What::Label => {
+                    let before = label_file(root, &p.compartment).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())))?;
+                    crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
+                }
+            };
+            if let Some(what) = widens {
+                return Err(format!("{id} is {what}: applied at the terminal or the console (cpt queue answer), not on a channel"));
+            }
+        }
+        let result = match word {
+            "reject" if p.what == What::Ext => {
+                crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": false, "event": "ext-proposal-rejected", "proposal": id,
+                    "compartment": p.compartment, "extension": p.ext, "sha256": sha(&p.text), "by": by }))?;
+                json!({ "proposal": id, "rejected": true })
+            }
+            "reject" => json!({ "proposal": id, "rejected": true }),
+            "apply" => match p.what {
+                What::Label => {
+                    let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), false, known, by)?;
+                    json!({ "proposal": id, "label": v })
+                }
+                What::Policy => {
+                    let (before, after) = policy_with(config, &p.text)?;
+                    if sha(&before) != p.base_sha256 {
+                        return Err(format!("the policy changed since {id} was written: ask for it again"));
+                    }
+                    let path = config.join(crate::autonomy::POLICY_FILE);
+                    let tmp = config.join(".autonomy.toml.cpt-tmp");
+                    fs::write(&tmp, &after).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                    if root.join(crate::ROOT_FILE).is_file() {
+                        crate::audit::append(root, &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true,
+                            "before_sha256": sha(&before), "sha256": sha(&after), "proposal": id, "proposed_by": p.by, "by": by }))?;
+                    }
+                    json!({ "proposal": id, "policy": path, "sha256": sha(&after) })
+                }
+                What::Ext => {
+                    let name = p.ext.as_deref().ok_or_else(|| format!("{id} names no extension"))?;
+                    // Checked again as when proposed, then against the sha256 audited then.
+                    ext_for(config, name, &p.text, &p.compartment)?;
+                    if audited_ext_sha(root, id)? != sha(&p.text) {
+                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
+                    }
+                    let before = ext_now(config, name, &p.compartment)?;
+                    if before.as_deref().map(sha).unwrap_or_default() != p.base_sha256 {
+                        return Err(format!("{} changed since {id} was written: ask for it again", ext_relative(name)));
+                    }
+                    // The other files keep their standing; this one is accepted as written.
+                    crate::ext::standing(Some(root), config, state)?;
+                    let dir = config.join(crate::store::EXT_DIR);
+                    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                    let path = config.join(ext_relative(name));
+                    let tmp = dir.join(format!(".{name}.cpt-tmp"));
+                    fs::write(&tmp, &p.text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), by, id)?;
+                    json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
+                }
+            },
+            _ => return Err("apply or reject".into()),
+        };
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
             x.state = if word == "apply" { State::Applied } else { State::Rejected };
             x.decided_by = Some(by.into());
@@ -550,7 +553,6 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 x.text.clear();
             }
         }
-        Ok(())
-    })?;
-    Ok(result)
+        Ok(result)
+    })
 }

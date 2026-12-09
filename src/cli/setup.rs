@@ -274,7 +274,9 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
             let text = v["text"].as_str().ok_or("text")?;
             // Narrowing a label may be a rule's; widening it is the person's alone.
-            let by = match cpt::label::narrows(&root, id, text)? {
+            let widens = cpt::label::narrows(&root, id, text)?;
+            let narrow_only = widens.is_none();
+            let by = match widens {
                 None => {
                     let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
                     person_or_rule("cpt label set", &a, env_session.as_deref(), &root, None)?.0
@@ -286,7 +288,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             };
             let config = config_dir().ok_or("HOME is not set")?;
             let c = cpt::connect::Connections::load(&config)?;
-            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by)?;
+            let r = cpt::label::set(&root, id, text, v["was"].as_str(), narrow_only, &|n| c.kind(n).is_some(), &by)?;
             print_json("cpt.label-set/1", &r);
             Ok(ExitCode::SUCCESS)
         }

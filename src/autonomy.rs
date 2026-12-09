@@ -498,12 +498,14 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         packs.insert(name.clone(), pack);
     }
     let mut breaker = f.breaker.clone();
+    // Against the limits as they apply (the defaults when the policy names none): a pack's
+    // looser limit never replaces a default (docs/formal/autonomy A2).
     for p in packs.values() {
         if let Some(n) = p.breaker.failures {
-            breaker.failures = Some(breaker.failures.map_or(n, |m| m.min(n)));
+            breaker.failures = Some(breaker.failures().min(n));
         }
         if let Some(n) = p.breaker.disagreements {
-            breaker.disagreements = Some(breaker.disagreements.map_or(n, |m| m.min(n)));
+            breaker.disagreements = Some(breaker.disagreements().min(n));
         }
     }
     let mut rules = Vec::new();
@@ -874,6 +876,11 @@ pub fn hold(root: &Path, state: &Path, scope: &str, reason: &str, by: &str) -> R
         return Err("give a reason".into());
     }
     let _l = lock(state)?;
+    hold_locked(root, state, scope, reason, by)
+}
+
+/// [`hold`], with the autonomy lock held by the caller.
+fn hold_locked(root: &Path, state: &Path, scope: &str, reason: &str, by: &str) -> Result<bool, String> {
     let mut h = holds(state)?;
     if h.iter().any(|x| x.scope == scope) {
         return Ok(false);
@@ -1072,6 +1079,8 @@ pub struct Ready {
     sample: f64,
     daily: Option<u32>,
     scopes: Vec<String>,
+    /// The agreed shadow decisions in a row a pack asks before the rule goes live.
+    agreed_min: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -1159,7 +1168,7 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
             }
         }
     }
-    Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), record_keys: e.rule.key_record.is_some(), sample: e.rule.sample, daily: e.rule.daily, scopes }))
+    Ok(Considered::Rule(Ready { rule: e.id.clone(), mode, why, keys: e.rule.keys.clone(), record_keys: e.rule.key_record.is_some(), sample: e.rule.sample, daily: e.rule.daily, scopes, agreed_min: e.shadow_agreed_min }))
 }
 
 /// record: why rule `e` does not start a meeting whose calendar entry a rule accepted (it
@@ -1207,7 +1216,8 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
 pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<Outcome, String> {
     let _l = lock(state)?;
     let mut l = ledger(state)?;
-    let mode = r.mode;
+    let mut mode = r.mode;
+    let mut why = r.why.clone();
     let today = crate::clock::date(now + p.tz_minutes * 60);
     // Again under the lock: another process may have decided, or someone held, since
     // `consider` (keys take minutes).
@@ -1227,10 +1237,14 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         if let Some(cap) = r.daily.filter(|c| live_today >= *c) {
             return Ok(Outcome::Person { why: format!("{cap} decided today already (daily)") });
         }
+        // The person may have disagreed with a shadow decision since (docs/formal/autonomy A1).
+        if let Some(min) = r.agreed_min.filter(|m| agreed_in_a_row(&l, &r.rule) < *m) {
+            (mode, why) = (Mode::Shadow, format!("{} of {min} agreed shadow decisions in a row before it goes live", agreed_in_a_row(&l, &r.rule)));
+        }
     }
     // What a rule in the shadow would do is recorded once per subject, not once a round.
     if mode == Mode::Shadow && l.iter().any(|d| d.rule == r.rule && d.subject == a.subject && d.decision == a.decision && d.mode == Mode::Shadow && d.agreed.is_none()) {
-        return Ok(Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() });
+        return Ok(Outcome::Shadow { rule: r.rule.clone(), why });
     }
     // The share sampled: decided by a hash, not by the agent or the time of day.
     let sampled = mode == Mode::Live && r.sample > 0.0 && {
@@ -1264,7 +1278,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     )?;
     Ok(match mode {
         Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled, again: false },
-        Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why: r.why.clone() },
+        Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why },
     })
 }
 
@@ -1366,30 +1380,29 @@ pub fn samples(state: &Path) -> Result<Vec<Decided>, String> {
 /// The person's check of sampled decision `n`. Disagreements past the breaker's limit hold
 /// the rule. Returns the hold's scope when one was set.
 pub fn check(root: &Path, state: &Path, p: &Policy, n: u64, agree: bool, note: &str, by: &str) -> Result<Option<String>, String> {
-    let rule = {
-        let _l = lock(state)?;
-        let mut l = ledger(state)?;
-        let d = l.iter_mut().find(|d| d.n == n && d.sampled).ok_or_else(|| format!("no sampled decision {n}"))?;
-        if d.agreed.is_some() {
-            return Err(format!("decision {n} was checked already"));
-        }
-        (d.agreed, d.checked_by, d.note) = (Some(agree), Some(by.into()), Some(note.chars().take(1000).collect()));
-        let rule = d.rule.clone();
-        audit::append(
-            root,
-            &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "checked", "n": n, "rule": rule, "agreed": agree,
-                     "subject": d.subject, "note": note, "by": by }),
-        )?;
-        write_json(&ledger_path(state), &l)?;
-        let wrong = l.iter().filter(|d| d.rule == rule && d.sampled && d.agreed == Some(false)).count() as u32;
-        if agree || wrong < p.breaker.disagreements() {
-            return Ok(None);
-        }
-        rule
-    };
-    let scope = format!("rule:{rule}");
-    hold(root, state, &scope, &format!("breaker: the person disagreed with sampled decision {n}"), "breaker")?;
-    Ok(Some(scope))
+    // One locked step, the hold written before the disagreement that trips it: no rule
+    // decides live between them, and a crash between them leaves the rule held, not the
+    // breaker tripped and the rule live (docs/formal/autonomy A1).
+    let _l = lock(state)?;
+    let mut l = ledger(state)?;
+    let d = l.iter_mut().find(|d| d.n == n && d.sampled).ok_or_else(|| format!("no sampled decision {n}"))?;
+    if d.agreed.is_some() {
+        return Err(format!("decision {n} was checked already"));
+    }
+    (d.agreed, d.checked_by, d.note) = (Some(agree), Some(by.into()), Some(note.chars().take(1000).collect()));
+    let (rule, subject) = (d.rule.clone(), d.subject.clone());
+    let wrong = l.iter().filter(|d| d.rule == rule && d.sampled && d.agreed == Some(false)).count() as u32;
+    let scope = (!agree && wrong >= p.breaker.disagreements()).then(|| format!("rule:{rule}"));
+    if let Some(scope) = &scope {
+        hold_locked(root, state, scope, &format!("breaker: the person disagreed with sampled decision {n}"), "breaker")?;
+    }
+    audit::append(
+        root,
+        &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "checked", "n": n, "rule": rule, "agreed": agree,
+                 "subject": subject, "note": note, "by": by }),
+    )?;
+    write_json(&ledger_path(state), &l)?;
+    Ok(scope)
 }
 
 /// After a handoff of a recipe's work: count failures in a row, and hold the recipe when
@@ -1408,27 +1421,27 @@ fn failures_in_a_row(root: &Path, state: &Path, p: &Policy, key: &str, kind: &st
     let path = dir(state).join("failures.json");
     // Recipes keep their old key (`<c>/<recipe>`); rules are `rule:<id>`.
     let key = if kind == "recipe" { key.to_owned() } else { format!("{kind}:{key}") };
-    let n = {
-        let _l = lock(state)?;
-        let mut m: BTreeMap<String, u32> = match fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
-            Err(_) => BTreeMap::new(),
-        };
-        let n = if ok { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
-        if n == 0 {
-            m.remove(&key);
-        } else {
-            m.insert(key.clone(), n);
-        }
-        write_json(&path, &m)?;
-        n
+    // One locked step, the hold written before the count that trips it (as in `check`).
+    let _l = lock(state)?;
+    let mut m: BTreeMap<String, u32> = match fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(_) => BTreeMap::new(),
     };
-    if n == 0 || n < p.breaker.failures() {
-        return Ok(None);
+    let n = if ok { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
+    let mut set = None;
+    if n > 0 && n >= p.breaker.failures() {
+        let scope = if kind == "recipe" { format!("recipe:{key}") } else { key.clone() };
+        if hold_locked(root, state, &scope, &format!("breaker: {n} {what} in a row"), "breaker")? {
+            set = Some(scope);
+        }
     }
-    let scope = if kind == "recipe" { format!("recipe:{key}") } else { key };
-    let set = hold(root, state, &scope, &format!("breaker: {n} {what} in a row"), "breaker")?;
-    Ok(set.then_some(scope))
+    if n == 0 {
+        m.remove(&key);
+    } else {
+        m.insert(key, n);
+    }
+    write_json(&path, &m)?;
+    Ok(set)
 }
 
 /// What happened since `since` (a date or time; default the last 24 hours): for the person
@@ -1837,5 +1850,59 @@ mod tests {
         assert!(matches!(decide(&root, &state, &p, &ask("company-b:w2"), 1_765_000_000).unwrap(), Outcome::Person { .. }));
         assert_eq!(handoff_outcome(&root, &state, &p, "company-b", "r", false).unwrap(), None);
         assert_eq!(handoff_outcome(&root, &state, &p, "company-b", "r", false).unwrap().as_deref(), Some("recipe:company-b/r"));
+    }
+
+    #[test]
+    fn a_failure_that_trips_the_breaker_holds_the_rule_even_if_its_count_is_not_written() {
+        let d = tmp("trip-first");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, "owner = \"P\"\n[breaker]\nfailures = 1\n");
+        let p = load(&cfg).unwrap();
+        // The count cannot be written (its path is a folder): the failure is not recorded...
+        fs::create_dir_all(dir(&state).join("failures.json").join("x")).unwrap();
+        assert!(rule_outcome(&root, &state, &p, "r-000000000001", true).is_err(), "a success is not written either");
+        assert!(held(&state, &["rule:r-000000000001".into()]).unwrap().is_none(), "a success holds nothing");
+        assert!(rule_outcome(&root, &state, &p, "r-000000000001", false).is_err());
+        // ...but the hold it trips is, first: the rule never runs on with its breaker tripped.
+        assert!(held(&state, &["rule:r-000000000001".into()]).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_rule_that_waits_for_agreed_shadow_decisions_is_checked_again_when_it_records() {
+        let d = tmp("streak");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, "controls/g.toml", "shadow_agreed_min = 1\n");
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n");
+        let p = load(&cfg).unwrap();
+        let now = 1_765_000_000;
+        // w1 in the shadow, the person agrees: the rule may go live.
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:w1"), now).unwrap(), Outcome::Shadow { .. }));
+        person_decided(&state, &["accept"], "company-b:w1", "accept", "person").unwrap();
+        let Considered::Rule(ready) = consider(&state, &p, &ask("company-b:w2"), now).unwrap() else { panic!("a rule decides") };
+        assert_eq!(ready.mode, Mode::Live);
+        assert!(matches!(record(&root, &state, &p, &ask("company-b:w2"), &ready, now).unwrap(), Outcome::Live { .. }), "agreed: it decides live");
+        // w3 pending in the shadow (written before the rule went live): considered live,
+        // then the person disagrees with w3 while its keys turn: it records in the shadow.
+        let shadow = Ready { mode: Mode::Shadow, ..ready.clone() };
+        assert!(matches!(record(&root, &state, &p, &ask("company-b:w3"), &shadow, now).unwrap(), Outcome::Shadow { .. }));
+        let Considered::Rule(ready) = consider(&state, &p, &ask("company-b:w4"), now).unwrap() else { panic!("a rule decides") };
+        assert_eq!(ready.mode, Mode::Live);
+        person_decided(&state, &["accept"], "company-b:w3", "rework", "person").unwrap();
+        let o = record(&root, &state, &p, &ask("company-b:w4"), &ready, now).unwrap();
+        assert!(matches!(&o, Outcome::Shadow { why, .. } if why.contains("0 of 1")), "{o:?}");
+    }
+
+    #[test]
+    fn a_packs_breaker_limit_tightens_the_default_and_never_loosens_it() {
+        let d = tmp("pack-breaker");
+        write(&d, "controls/loose.toml", "[breaker]\nfailures = 5\ndisagreements = 4\n");
+        write(&d, "controls/tight.toml", "[breaker]\nfailures = 2\n");
+        write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"loose\"]\n");
+        let p = load(&d).unwrap();
+        assert_eq!((p.breaker.failures(), p.breaker.disagreements()), (3, 1), "the defaults stand against a looser pack");
+        write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"tight\"]\n");
+        assert_eq!(load(&d).unwrap().breaker.failures(), 2, "a tighter pack tightens the default");
     }
 }
