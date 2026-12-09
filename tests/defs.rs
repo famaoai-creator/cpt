@@ -73,7 +73,7 @@ impl T {
         let input = if tool == "Read" { json!({ "file_path": p }) } else { json!({ "file_path": p, "content": "x" }) };
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s", "cwd": self.root.join(who), "tool_name": tool, "tool_input": input });
         let env = cpt::hook::HookEnv { session: Some(who), run: Some("r1"), ..Default::default() };
-        cpt::hook::claude(&payload.to_string(), &env).map(|o| {
+        cpt::hook::pre_tool_use(&payload.to_string(), &env).map(|o| {
             let v: Value = serde_json::from_str(&o).unwrap();
             v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
         })
