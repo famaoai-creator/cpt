@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_example_pack_fits_the_schema() {
-        let f = Forbids::parse(Kind::Pack, include_str!("../controls/financial.example.cedar"), "example").unwrap();
+        let f = Forbids::parse(Kind::Pack, include_str!("../templates/autonomy/fsa/fsa.example.cedar"), "example").unwrap();
         assert!(f.names.contains(&"disclosure-two-keys".to_string()));
     }
 

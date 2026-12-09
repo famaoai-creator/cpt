@@ -261,6 +261,10 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
 
 Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shadow):
+  cpt autonomy templates                   the policy templates: autonomous (the default: day-to-day
+                                           decisions without a person), fsa, nist (control packs over it)
+  cpt autonomy init --owner <name> [--template <t>] [--tz +09:00] [--replace]
+                                           write the template's autonomy.toml (and its packs)  [person]
   cpt autonomy [show]                      the policy as it applies (control packs folded in), rules not
                                            used and why, the holds
   cpt autonomy digest [--since 24h|7d|<day>] what rules decided (default: the last 24 hours), shadow
@@ -781,6 +785,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
             eprintln!("cpt:   1. add an LLM and other connections to allow in {}/.label.toml", dir.display());
             eprintln!("cpt:   2. cd {} && cpt run  (sign in on the first run: /login for 'claude', codex login for 'codex')", dir.display());
+            if config_dir().is_some_and(|c| !c.join(cpt::autonomy::POLICY_FILE).exists()) {
+                eprintln!("cpt:   3. cpt autonomy init --owner <you>  (the starting policy: day-to-day decisions without you; cpt autonomy templates for stricter ones)");
+            }
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),

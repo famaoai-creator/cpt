@@ -32,6 +32,7 @@ cargo install --path .                              # ~/.cargo/bin/cpt
 mkdir -p ~/work && touch ~/work/.cpt-root.toml      # ここから下が管理対象
 cd ~/work && cpt new company-a && cpt new company-b # 端末で（人の操作）
 # company-a/.label.toml の allow に "claude" を足す（そのコンパートメントの Claude Code のサインイン）
+cpt autonomy init --owner "山田太郎"                # 最初の方針：日々の判断は人なしで進む（下の「任せる判断と統制」）
 cd company-a && cpt run                             # 初回は /login（そのコンパートメントのアカウントで）
 ```
 
@@ -1391,7 +1392,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `[breaker]`：ブレーカーの上限（方針の値と既定値（失敗3回、不同意1回）より緩い値は効きません）
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数
-  - 例は `controls/financial.example.toml` です。法令との対応は、使う側で確かめてください。
+  - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
 - **人だけだった操作：** 次の操作も規則で任せられます。人がターミナルで実行すれば今までどおりです。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
   | decision | コマンド | 規則に書ける条件 |
@@ -1457,7 +1458,7 @@ cpt queue answer <q> apply      # 人の一語で適用（reject で見送り）
     - これまでの実績：`decided_today`、`agreed_in_a_row`
   - `@then("shadow")` を付けた forbid は、拒否する代わりに規則を影モードにとどめます。
   - `@reason("…")` は断るときの説明、`@id("…")` は監査ログや `cpt autonomy show` に出る名前です。
-  - 例は `controls/financial.example.cedar` です。
+  - 例は `templates/autonomy/fsa/fsa.example.cedar` です。
 - **gate：** `<config>/gate.cedar` に置きます。`gate.toml` のプログラムと併用でき、その場合は Cedar が先に判定します。単独でも使えます。
   - 起動前（`launch`）の context：`llm`、`agent`、`model`、`effort`、`role`、`ref`
   - ツール呼び出し前（`tool`）の context：`tool`、`reads`/`writes`（パス）、`shell`、`connection`

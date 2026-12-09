@@ -1,0 +1,3 @@
+title = "Autonomous (the starting policy)"
+description = "Day-to-day decisions go on without a person: live rules, sampled afterwards, a breaker on failures and disagreements. What widens permissions stays the person's."
+packs = []

@@ -9,6 +9,41 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
     }
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
+    // The templates come before the policy is read: init is how a first one is made.
+    match args {
+        ["templates"] => {
+            print_json("cpt.autonomy-templates/1", &json!({ "default": cpt::templates::DEFAULT, "items": cpt::templates::all() }));
+            return Ok(ExitCode::SUCCESS);
+        }
+        ["init", rest @ ..] => {
+            // Writing the policy is the person's: it is what they answer for.
+            people_only("cpt autonomy init", env_session)?;
+            let (mut name, mut owner, mut tz, mut replace) = (cpt::templates::DEFAULT, None, "+09:00", false);
+            let mut i = 0;
+            while i < rest.len() {
+                match (rest[i], rest.get(i + 1)) {
+                    ("--template", Some(v)) => (name, i) = (v, i + 1),
+                    ("--owner", Some(v)) => (owner, i) = (Some(*v), i + 1),
+                    ("--tz", Some(v)) => (tz, i) = (v, i + 1),
+                    ("--replace", _) => replace = true,
+                    _ => return Err(usage_of(&["autonomy", "init"])),
+                }
+                i += 1;
+            }
+            let owner = owner.ok_or("--owner names the person who answers for the rules")?;
+            let v = cpt::templates::install(&config, name, owner, tz, replace, cpt::clock::now_unix())?;
+            if let Some(root) = find_root(cwd) {
+                audit::append(&root, &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "template": name,
+                    "written": v["written"], "by": cpt::work::actor(true, None) }))?;
+            }
+            print_json("cpt.autonomy-init/1", &v);
+            if cpt::templates::all().iter().any(|t| t.name == name && !t.packs.is_empty()) {
+                eprintln!("cpt: the control packs are the operator's files: cpt ext accept takes them in");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
     let policy = cpt::autonomy::load(&config)?;
     match args {
         [] | ["show"] => {

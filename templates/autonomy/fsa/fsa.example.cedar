@@ -1,5 +1,5 @@
-// An example control pack in Cedar: copy it to <config>/controls/financial.cedar and name
-// "financial" in autonomy.toml's packs. Forbid policies only: cpt permits, these take
+// An example control pack in Cedar: copy it to <config>/controls/fsa.cedar (beside the template's fsa.toml) and name
+// "fsa" in autonomy.toml's packs (cpt autonomy init --template fsa does). Forbid policies only: cpt permits, these take
 // away. Check them with `cpt autonomy verify`; the schema is `cpt autonomy schema pack`.
 //
 // A starting point, not a legal mapping: check each policy against the guidance your

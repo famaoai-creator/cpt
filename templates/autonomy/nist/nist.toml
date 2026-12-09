@@ -1,0 +1,28 @@
+# Control pack "nist": controls shaped on NIST AI RMF 1.0 (NIST AI 100-1) and NIST SP 800-53
+# Rev. 5. A starting point, not an assessment: map each line to the controls of your own
+# baseline (and their organization-defined values) and write them in basis.
+title = "NIST AI RMF / SP 800-53: monitored delegation"
+basis = [
+  "AI RMF GOVERN: a named owner is accountable for each rule (owner in autonomy.toml)",
+  "AI RMF MEASURE: a rule's decisions are compared with the person's before it goes live (shadow) and sampled after",
+  "AI RMF MANAGE: a rule that fails or is disagreed with is stopped (breaker, cpt hold)",
+  "SP 800-53 AC-6 least privilege: compartments and roles only narrow; no rule widens a label",
+  "SP 800-53 CA-7 continuous monitoring: live decisions are sampled for review",
+  "SP 800-53 AU-11 audit record retention: the audit log is kept for the retention period",
+]
+
+# Opening and closing a compartment, and removing secrets, stay with the accountable person.
+forbid = ["new", "close", "secret-remove"]
+
+keys_min = { share = 1, release = 2 }
+
+# AU-11: set to your organization-defined retention; 2190 (six years) is a placeholder.
+keep_days_min = 2190
+
+live = true
+shadow_agreed_min = 10
+sample_min = 0.1
+
+[breaker]
+failures = 2
+disagreements = 1
