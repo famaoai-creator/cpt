@@ -530,6 +530,28 @@ mod narrowing {
     }
 
     #[test]
+    fn a_narrowing_is_checked_against_the_label_it_replaces_not_the_one_it_was_decided_on() {
+        let d = std::env::temp_dir().join(format!("cpt-label-narrow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let root = d.join("tree");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let file = root.join("b").join(LABEL_FILE);
+        std::fs::write(&file, "compartment = \"b\"\nallow = [\"claude\", \"web\"]\n").unwrap();
+        let known = |_: &str| true;
+        // A rule decided to drop claude while web was allowed; the person dropped web since.
+        let rule_text = "compartment = \"b\"\nallow = [\"web\"]\n";
+        assert_eq!(narrows(&root, "b", rule_text).unwrap(), None, "a narrowing when it was decided");
+        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p").unwrap();
+        let e = set(&root, "b", rule_text, None, &known, "policy:r-1").unwrap_err();
+        assert!(e.contains("widen"), "{e}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("[\"claude\"]"), "the person's narrowing stands");
+        // A narrowing of the label as it is now is written.
+        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1").unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_rule_does_not_add_a_process_or_repair_a_broken_label() {
         let old = Label::parse("compartment = \"b\"\nallow = [\"claude\"]\n").unwrap();
         let with_process = Label::parse(&format!("compartment = \"b\"\nallow = [\"claude\"]\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{}\"\n", "a".repeat(64))).unwrap();

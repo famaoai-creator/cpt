@@ -274,7 +274,8 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
             let text = v["text"].as_str().ok_or("text")?;
             // Narrowing a label may be a rule's; widening it is the person's alone.
-            let by = match cpt::label::narrows(&root, id, text)? {
+            let widens = cpt::label::narrows(&root, id, text)?;
+            let by = match widens {
                 None => {
                     let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
                     person_or_rule("cpt label set", &a, env_session.as_deref(), &root, None)?.0
