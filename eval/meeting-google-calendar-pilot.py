@@ -69,7 +69,7 @@ args=[{json.dumps(str(binding))}]
 ''')
     now = int(time.time())
     start, end = now - 5, now + 55
-    (config / "ext/meeting-audio.toml").write_text(f'''
+    (config / "ext/capture.toml").write_text(f'''
 folder={json.dumps(str(place))}
 output="work/clips"
 segment_seconds=60

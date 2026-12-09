@@ -24,15 +24,15 @@ pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Op
     by_rule(what, &a, root, keys).map(|by| (by, true))
 }
 
-/// Who starts recording a meeting its calendar put on the agenda (`cpt meeting-audio capture`
+/// Who starts recording an event its calendar put on the agenda (`cpt capture-audio capture`
 /// with no grant for the event): the person, or a live `record` rule of that compartment
 /// and calendar, only in its start window. Once a rule started it, the later segments go on
-/// while the rule stays live and nothing holds it (no new decision: `daily` counts meetings).
-pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<cpt::meeting_audio::RuleStart, CptError> {
-    use cpt::meeting_audio::RuleStart;
+/// while the rule stays live and nothing holds it (no new decision: `daily` counts events).
+pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<cpt::capture::RuleStart, CptError> {
+    use cpt::capture::RuleStart;
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
-    let subject = format!("{compartment}:meeting:{event}@{}", c.start_unix);
+    let subject = format!("{compartment}:capture:{event}@{}", c.start_unix);
     let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), ..Default::default() };
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
@@ -53,7 +53,7 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
             return rule_of(&p, &d.rule, by, false);
         }
     }
-    // The person capturing a meeting a rule already started goes on with that recording:
+    // The person capturing an event a rule already started goes on with that recording:
     // its span (lead, overrun) and its start row stand, and the rule's breaker does not
     // count what the person runs.
     if person(env_session) {
@@ -65,13 +65,13 @@ pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agend
             }
         }
     }
-    let what = "cpt meeting-audio capture of a meeting without a grant of its own";
+    let what = "cpt capture-audio capture of an event without a grant of its own";
     if person(env_session) || env_session.is_some() || under_a_session() {
         // The person (a session is refused): a rule decides only for a program, below.
         let (by, _) = person_or_rule(what, &a, env_session, &place.root, None)?;
         return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
     }
-    // A program, by a live rule. Two processes starting the same meeting at once: the one
+    // A program, by a live rule. Two processes starting the same event at once: the one
     // whose decision stands starts it; the other goes on with it (one start row).
     let mut a = a.clone();
     a.actor = Some("program");
@@ -88,7 +88,7 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
     }
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
-    let subject = format!("{compartment}:meeting:{event}@{}", c.start_unix);
+    let subject = format!("{compartment}:capture:{event}@{}", c.start_unix);
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let d = cpt::autonomy::live_on(&state, "record", &subject)?.ok_or_else(|| format!("no live record rule's decision stands for {event}"))?;
@@ -139,7 +139,7 @@ pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Opt
 }
 
 /// [`by_rule`], and whether the rule's decision was taken already (another process started
-/// the same meeting at once: its decision stands, this one decided nothing new).
+/// the same event at once: its decision stands, this one decided nothing new).
 fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), CptError> {
     use cpt::autonomy::{Considered, Mode, Outcome};
     // The decision goes into a tree's audit log: outside one, only the person decides.

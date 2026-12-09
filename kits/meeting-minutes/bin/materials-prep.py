@@ -11,7 +11,7 @@ in the tree. It asks cpt for everything, through cpt_client (each answer's schem
 cpt's errors kept with their kind):
   - the compartment's ledgers: cpt def list / cpt def show (cpt.source-ledger/1). No ledger:
     it says so and does nothing;
-  - the meeting: cpt agenda (the entry whose refs name meeting:<event> or intake:<src>/<event>);
+  - the meeting: cpt agenda (the entry whose refs name capture:<event> or intake:<src>/<event>);
   - where materials land: the compartment's drop source (cpt intake status, drop_into of
     [intake.<source>], kind = "drop"). It writes nowhere else;
   - a connector's tools: cpt act read (only the connector's reads, as the compartment);
@@ -213,10 +213,10 @@ def main():
 
     # 3. The meeting.
     entries = must(cpt, ["agenda", "--compartment", c, "--all"], "cpt.agenda/1").get("items") or []
-    want = {f"meeting:{event}"}
+    want = {f"capture:{event}"}
     meeting = next((e for e in entries if any(r in want or (r.startswith("intake:") and r.rsplit("/", 1)[-1] == event) for r in e.get("refs", []))), None)
     if meeting is None:
-        fail(f"no meeting {event} on {c}'s agenda (an entry with ref meeting:{event} or intake:<source>/{event})")
+        fail(f"no meeting {event} on {c}'s agenda (an entry with ref capture:{event} or intake:<source>/{event})")
     start = parse_time(meeting.get("start"))
     fields = {"title": meeting.get("title", ""), "date": (meeting.get("start") or "")[:10], "event": event}
     out["meeting"] = {"title": meeting.get("title"), "start": meeting.get("start"), "end": meeting.get("end"), "agenda": meeting.get("id")}

@@ -100,13 +100,13 @@ macOS と FFmpeg がある環境で実行します。FFmpeg の AVFoundation 入
 
 ```sh
 cargo build --locked --workspace --bins
-python3 eval/meeting-audio-pilot.py target/debug
+python3 eval/capture-audio-pilot.py target/debug
 ```
 
 同じ試験をハッシュ固定の WASM 経由で実行するには、[音声ドライバをビルド](../projects/playground/README.md#音声デバイスの-wasm-seam)して、次を使います。試験には WASM のハッシュ不一致による拒否も含まれます。
 
 ```sh
-python3 eval/meeting-audio-pilot.py target/debug   --wasm drivers/builtin-wasm/target/wasm32-unknown-unknown/release/builtin_drivers_wasm.wasm
+python3 eval/capture-audio-pilot.py target/debug   --wasm drivers/builtin-wasm/target/wasm32-unknown-unknown/release/builtin_drivers_wasm.wasm
 ```
 
 同じ試験は物理カメラ相当と OBS 相当の候補も列挙します。OBS を選んで合成フレームを JPEG として取得し、カメラ許可のないイベントでの拒否、画面キャプチャ用の擬似入力の除外、区間の重複防止を確認します。

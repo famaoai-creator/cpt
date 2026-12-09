@@ -53,7 +53,7 @@ impl Tree {
             "cwd": self.p("b"), "session_id": sid, "hook_event_name": event, "tool_name": tool, "tool_input": input,
         });
         let env = hook::HookEnv { session: Some("company-b"), role, ..Default::default() };
-        let out = hook::claude(&payload.to_string(), &env)?;
+        let out = hook::pre_tool_use(&payload.to_string(), &env)?;
         let v: Value = serde_json::from_str(&out).unwrap();
         Some(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or(&out).to_owned())
     }

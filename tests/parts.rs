@@ -692,7 +692,7 @@ fn what_mcp_reads_tags_what_the_same_run_writes() {
         "tool_name": "Write", "tool_input": { "file_path": t.p("b/summary.md") },
     });
     let env = hook::HookEnv { session: Some("company-b"), state_dir: None, run: Some("run-9"), ..Default::default() };
-    assert_eq!(hook::claude(&payload.to_string(), &env), None);
+    assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None);
     let last = audit::read(&t.root, None, Some(1)).unwrap().remove(0);
     assert_eq!(last["derived_from"][0]["owner"], "company-a");
 }
@@ -735,7 +735,7 @@ fn every_tool_is_judged_by_what_it_reaches() {
     let call = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": { "x": 1 } });
-        hook::claude(&payload.to_string(), &env)
+        hook::pre_tool_use(&payload.to_string(), &env)
     };
     for inside in ["Bash", "Task", "TodoWrite", "mcp__cpt__read"] {
         assert_eq!(call(inside), None, "{inside}");
@@ -760,7 +760,7 @@ fn every_tool_is_judged_by_what_it_reaches() {
     let free = hook::HookEnv::default();
     let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": "/tmp",
                           "tool_name": "SomeNewTool", "tool_input": {} });
-    assert_eq!(hook::claude(&payload.to_string(), &free), None);
+    assert_eq!(hook::pre_tool_use(&payload.to_string(), &free), None);
 }
 
 #[test]
@@ -781,7 +781,7 @@ fn a_session_keeps_its_own_memory_and_cannot_see_others() {
     let call = |tool: &str, input: serde_json::Value| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": input });
-        hook::claude(&payload.to_string(), &env)
+        hook::pre_tool_use(&payload.to_string(), &env)
     };
     let denied = |o: Option<String>| o.is_some_and(|s| s.contains("\"deny\""));
     assert!(!denied(call("Write", json!({ "file_path": own.join("memory.md") }))));
@@ -855,7 +855,7 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     let call = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": { "q": 1 } });
-        hook::claude(&payload.to_string(), &env)
+        hook::pre_tool_use(&payload.to_string(), &env)
     };
     t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai:Gmail\", \"claude-ai:google-drive\"]\n");
     assert_eq!(call("mcp__claude_ai_Gmail__search_threads"), None);
@@ -874,7 +874,7 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     let role_env = hook::HookEnv { session: Some("company-b"), role: Some("mail"), reads: Some(&reads), ..Default::default() };
     let as_role = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": t.p("b"), "tool_name": tool, "tool_input": {} });
-        hook::claude(&payload.to_string(), &role_env)
+        hook::pre_tool_use(&payload.to_string(), &role_env)
     };
     assert_eq!(as_role("mcp__claude_ai_Gmail__search"), None);
     assert!(as_role("mcp__claude_ai_Slack__post").is_some());

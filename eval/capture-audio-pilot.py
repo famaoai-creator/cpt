@@ -16,7 +16,7 @@ import wave
 
 
 def pilot(bin_dir, actual_ffmpeg, wasm=None):
-    with tempfile.TemporaryDirectory(prefix="cpt-meeting-audio-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cpt-capture-audio-") as tmp:
         base = Path(tmp).resolve()
         compartment = base / "tree" / "compartment"
         config = base / "config"
@@ -77,7 +77,7 @@ pathlib.Path({str(base / "played.pcm")!r}).write_bytes(first + sys.stdin.buffer.
             f'calendar_snapshot = {json.dumps(str(calendar))}\n'
             'events = ["pilot"]\nmax_snapshot_age_seconds = 60\n[cpt]\nscopes = ["compartment"]\n'
         )
-        (config / "ext" / "meeting-audio.toml").write_text(
+        (config / "ext" / "capture.toml").write_text(
             f'folder = {json.dumps(str(compartment))}\nffmpeg = {json.dumps(str(backend))}\n'
             f'ffplay = {json.dumps(str(player))}\n'
             'output = "work/clips"\nsegment_seconds = 60\ncamera_fps = 60\n'
@@ -179,13 +179,13 @@ else:
             f'command = [{json.dumps(str(window_tool))}, "{{out}}"]\n'
         )
         if wasm is not None:
-            driver = config / "meeting-audio.wasm"
+            driver = config / "capture-audio.wasm"
             shutil.copyfile(wasm, driver)
             pin = hashlib.sha256(driver.read_bytes()).hexdigest()
             with device_config.open("a") as output:
-                output.write(f'[meeting_audio]\ndriver = "meeting-audio.wasm"\nsha256 = "{pin}"\n')
+                output.write(f'[media]\ndriver = "capture-audio.wasm"\nsha256 = "{pin}"\n')
 
-        def call(*words, expected=True, session=None, kind="meeting-audio"):
+        def call(*words, expected=True, session=None, kind="capture-audio"):
             child_env = {**env, **({"CPT_SESSION": session} if session else {})}
             out = subprocess.run([playground, "--settings", cpt, kind, *words],
                                  cwd=compartment, env=child_env, capture_output=True, text=True, timeout=35)
@@ -204,7 +204,7 @@ else:
         assert unavailable["status"] == "unavailable" and not unavailable["usable"]
         assert "requires a terminal" in call("select", "pilot", "uid:mic", "uid:loop", expected=False)
         terminal = runpy.run_path(str(Path(__file__).with_name("project-pilot.py")))["terminal"]
-        select = [playground, "--settings", cpt, "meeting-audio", "select", "pilot"]
+        select = [playground, "--settings", cpt, "capture-audio", "select", "pilot"]
         terminal([*select, "uid:mic", "uid:mic"], compartment, env, expected=False)
         terminal(select, compartment, env, [(b"Microphone number:", "1"),
                                        (b"Speaker/loopback input number:", "2")])
@@ -219,14 +219,14 @@ else:
         assert audio_probe["frames"] <= 32000 and "path" not in audio_probe
         assert list((compartment / "work" / "clips").iterdir()) == []
         def stream(event):
-            return subprocess.run([cpt, "meeting-audio", "stream", event],
+            return subprocess.run([cpt, "capture-audio", "stream", event],
                                   cwd=compartment, env=env, capture_output=True, timeout=10)
 
         for event, reason in [("audio-only", b"does not have an audio stream grant"),
                               ("expired", b"outside its approved time window")]:
             refused = stream(event)
             assert refused.returncode != 0 and not refused.stdout and reason in refused.stderr
-            refused_mono = subprocess.run([cpt, "meeting-audio", "stream-mono", event, "loopback"],
+            refused_mono = subprocess.run([cpt, "capture-audio", "stream-mono", event, "loopback"],
                                           cwd=compartment, env=env, capture_output=True, timeout=10)
             assert refused_mono.returncode != 0 and not refused_mono.stdout and reason in refused_mono.stderr
         pcm = stream("pilot")
@@ -234,7 +234,7 @@ else:
         assert len(pcm.stdout) >= 64000 and len(pcm.stdout) % 4 == 0
         assert pcm.stdout[:64000:4] != pcm.stdout[2:64000:4]
         assert list((compartment / "work" / "clips").iterdir()) == []
-        registration = config / "ext" / "meeting-audio.toml"
+        registration = config / "ext" / "capture.toml"
         saved = registration.read_bytes()
         try:
             registration.write_bytes(saved.replace(b"stream = true", b"stream = true\nstream_tail_seconds = 60", 1))
@@ -245,7 +245,7 @@ else:
         finally:
             registration.write_bytes(saved)
             terminal([cpt, "ext", "accept"], compartment, env)
-        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot"], cwd=compartment,
+        with subprocess.Popen([cpt, "capture-audio", "stream", "pilot"], cwd=compartment,
                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
@@ -256,7 +256,7 @@ else:
             finally:
                 registration.write_bytes(saved)
         for host in ("not-granted.example", "not-allowed.example", "https://audio.example", "*.example"):
-            denied = subprocess.run([cpt, "meeting-audio", "check-stream", "pilot", "--to", host],
+            denied = subprocess.run([cpt, "capture-audio", "check-stream", "pilot", "--to", host],
                                     cwd=compartment, env=env, capture_output=True, timeout=5)
             assert denied.returncode != 0 and b"exact host" in denied.stderr
         permit = call("check-stream", "pilot", "--to", "audio.example")
@@ -272,13 +272,13 @@ else:
                 (permit["slot"], permit["expires"], "0" * 64),
             ]:
                 rejected = subprocess.run(
-                    [cpt, "meeting-audio", *command, "--authorization",
+                    [cpt, "capture-audio", *command, "--authorization",
                      str(slot), str(expires), revision],
                     cwd=compartment, env=env, input=b"", capture_output=True, timeout=3,
                 )
                 assert rejected.returncode != 0 and not rejected.stdout
                 assert b"authorization changed before the device opened" in rejected.stderr
-        with subprocess.Popen([cpt, "meeting-audio", "stream", "pilot", "--to", "audio.example"],
+        with subprocess.Popen([cpt, "capture-audio", "stream", "pilot", "--to", "audio.example"],
                               cwd=compartment, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
             try:
@@ -298,7 +298,7 @@ else:
         live = voice("pilot", "--output", "voice.wav")
         assert live.returncode == 0, live.stderr
         report = json.loads(live.stdout)
-        assert report["input_source"] == "cpt-meeting-audio"
+        assert report["input_source"] == "cpt-capture-audio"
         assert report["input_stream_id"] == "microphone"
         assert report["output_frames"] == 1 and report["input_frames"] > 1
         clip = compartment / "work/clips/voice.wav"
@@ -389,7 +389,7 @@ else:
         assert samples == (base / "played.pcm").read_bytes()
         assert hashlib.sha256(samples).hexdigest() == json.loads(played.stdout)["output_pcm_sha256"]
         played_clip.unlink()
-        refused = subprocess.run([cpt, "meeting-audio", "play", "audio-only"],
+        refused = subprocess.run([cpt, "capture-audio", "play", "audio-only"],
                                  cwd=compartment, env=env, input=bytes(640), capture_output=True)
         assert refused.returncode != 0 and b"playback grant" in refused.stderr
         cascaded = voice("pilot", "--play", mode="cascade")
@@ -414,7 +414,7 @@ else:
         marker = base / "player-started"
         marker.unlink()
         (base / "played.pcm").unlink()
-        command = [cpt, "meeting-audio", "play-controlled", "pilot"]
+        command = [cpt, "capture-audio", "play-controlled", "pilot"]
         with subprocess.Popen(command, cwd=compartment, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as controlled:
             controlled.stdin.write(struct.pack("<H", 640) + bytes(640))
@@ -476,14 +476,14 @@ else:
             assert not (compartment / "work/clips/short-stream.wav").exists()
         finally:
             (base / "short-capture").unlink()
-        cameras = call("devices", kind="meeting-camera")["items"]
+        cameras = call("devices", kind="capture-camera")["items"]
         assert [item["selector"] for item in cameras] == ["uid:physical", "uid:obs"]
-        assert "does not have a camera grant" in call("capture", "audio-only", kind="meeting-camera", expected=False)
-        assert "select the camera" in call("capture", "pilot", kind="meeting-camera", expected=False)
-        camera_select = [playground, "--settings", cpt, "meeting-camera", "select", "pilot"]
+        assert "does not have a camera grant" in call("capture", "audio-only", kind="capture-camera", expected=False)
+        assert "select the camera" in call("capture", "pilot", kind="capture-camera", expected=False)
+        camera_select = [playground, "--settings", cpt, "capture-camera", "select", "pilot"]
         terminal([*camera_select, "label:Capture screen 0"], compartment, env, expected=False)
         terminal(camera_select, compartment, env, [(b"Camera number:", "2")])
-        camera_probe = call("probe", "pilot", kind="meeting-camera")
+        camera_probe = call("probe", "pilot", kind="capture-camera")
         assert camera_probe["status"] == "ready" and camera_probe["frame_received"]
         assert camera_probe["usable"] and "path" not in camera_probe
         assert list((compartment / "work" / "clips").iterdir()) == []
@@ -507,12 +507,12 @@ else:
         snapshot(True)
         assert tick()["status"] == "eligible"
         assert list((compartment / "work" / "clips").iterdir()) == []
-        assert call("capture", "pilot", kind="meeting-window")["status"] == "window-mismatch"
+        assert call("capture", "pilot", kind="capture-window")["status"] == "window-mismatch"
         assert not window_marker.exists()
         change_window = base / "change-window"
         change_window.touch()
         foreground.write_text("Test Browser\tRelease Meeting\t0,0,64,48\n")
-        assert "changed during the capture" in call("capture", "pilot", kind="meeting-window", expected=False)
+        assert "changed during the capture" in call("capture", "pilot", kind="capture-window", expected=False)
         assert list((compartment / "work" / "clips").iterdir()) == []
         change_window.unlink()
         window_marker.unlink()
@@ -544,7 +544,7 @@ else:
         png.write_bytes(image)
         with ThreadPoolExecutor(max_workers=2) as workers:
             audio_capture = workers.submit(tick, "--live")
-            camera_capture = workers.submit(call, "capture", "pilot", kind="meeting-camera")
+            camera_capture = workers.submit(call, "capture", "pilot", kind="capture-camera")
             entry = audio_capture.result()
             report = entry["capture"]
             frame = camera_capture.result()
@@ -585,7 +585,7 @@ else:
         assert frame["input"] == "OBS Virtual Camera" and frame_bytes[:3] == b"\xff\xd8\xff"
         assert frame_bytes[-2:] == b"\xff\xd9"
         assert hashlib.sha256(frame_bytes).hexdigest() == frame["sha256"]
-        assert call("capture", "pilot", kind="meeting-camera")["status"] == "already-present"
+        assert call("capture", "pilot", kind="capture-camera")["status"] == "already-present"
         assert len(list(path.parent.iterdir())) == 3
         audit = subprocess.check_output([cpt, "audit", "verify"], cwd=compartment, env=env, text=True, timeout=10)
         assert json.loads(audit)["ok"]

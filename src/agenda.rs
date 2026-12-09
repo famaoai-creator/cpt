@@ -16,7 +16,7 @@ use std::path::Path;
 
 pub const ACCESS: &str = "agenda";
 /// due: a date something must be done by; event: something that happens then (a
-/// meeting); reminder: a time to look at something again.
+/// event); reminder: a time to look at something again.
 pub const KINDS: &[&str] = &["due", "event", "reminder"];
 const MAX_TITLE: usize = 200;
 const MAX_NOTE: usize = 2000;

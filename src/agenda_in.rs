@@ -550,7 +550,7 @@ pub struct Calendared {
     pub end_unix: i64,
     /// The neighbours on the same agenda (other timed events, not cancelled): the latest end
     /// of those starting before this one, and the earliest start of those starting after
-    /// it. A recording's margins stop at them, so two meetings are never recorded as one.
+    /// it. A recording's margins stop at them, so two events are never recorded as one.
     pub before_end: Option<i64>,
     pub after_start: Option<i64>,
     /// Who accepted the calendar's proposal onto the agenda (`person:…`, or a rule's

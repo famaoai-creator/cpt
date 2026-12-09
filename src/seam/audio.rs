@@ -1,13 +1,13 @@
-//! Host boundary for meeting audio. Devices propose commands and decode inventories.
+//! Host boundary for device capture. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
-pub use cpt_adapter::driver::meeting_audio::Input;
-use cpt_adapter::driver::meeting_audio::{
+pub use cpt_adapter::driver::media::Input;
+use cpt_adapter::driver::media::{
     approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY,
     SEGMENT_SECONDS_MAX,
 };
 use std::collections::BTreeMap;
 #[cfg(unix)]
-use cpt_adapter::driver::meeting_audio::{CAPTURE_MONO, PLAY};
+use cpt_adapter::driver::media::{CAPTURE_MONO, PLAY};
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
 use std::io::Read;
@@ -22,7 +22,7 @@ pub struct Definition {
     pub sha256: String,
 }
 
-pub struct MeetingDevices {
+pub struct CaptureDevices {
     driver: Box<dyn Driver>,
     /// The approved profile's driver: every plan must be its plan.
     reference: Box<dyn Driver>,
@@ -31,18 +31,18 @@ pub struct MeetingDevices {
     programs: BTreeMap<String, PathBuf>,
 }
 
-/// The programs the meeting-audio settings give for this system's approved profile: each
+/// The programs the capture-audio settings give for this system's approved profile: each
 /// set under its tool's name (an absolute path), the one the inventory runs required.
 pub fn programs(settings: &serde_json::Value) -> Result<BTreeMap<String, PathBuf>, String> {
     let os = crate::platform::Os::host().name();
-    let reference = approved(os).ok_or("no approved meeting device command profile for this OS")?;
+    let reference = approved(os).ok_or("no approved capture device command profile for this OS")?;
     let tools = reference.describe().tools;
     let programs: BTreeMap<String, PathBuf> =
         tools.iter().filter_map(|t| settings.get(t).and_then(|v| v.as_str()).map(|p| (t.clone(), PathBuf::from(p)))).collect();
     let job = Job { verb: INVENTORY.into(), host: Host { os: os.into(), ..Host::default() }, ..Job::default() };
     let needed = reference.plan(&job)?.steps.first().map(|s| s.tool.clone()).unwrap_or_default();
     if !programs.get(&needed).is_some_and(|p| p.is_absolute() && p.is_file()) {
-        return Err(format!("meeting audio settings need an absolute path of {needed} (\"{needed}\" = ...)"));
+        return Err(format!("capture settings need an absolute path of {needed} (\"{needed}\" = ...)"));
     }
     Ok(programs)
 }
@@ -52,7 +52,7 @@ pub fn program_settings() -> Vec<String> {
     approved(crate::platform::Os::host().name()).map(|r| r.describe().tools).unwrap_or_default()
 }
 
-impl MeetingDevices {
+impl CaptureDevices {
     pub fn here(
         config: &Path,
         definition: Option<&Definition>,
@@ -61,7 +61,7 @@ impl MeetingDevices {
     ) -> Result<Self, crate::CptError> {
         let os = crate::platform::Os::host().name();
         let Some(reference) = approved(os) else {
-            return Err("no approved meeting device command profile for this OS".into());
+            return Err("no approved capture device command profile for this OS".into());
         };
         let driver: Box<dyn Driver> = if let Some(definition) = definition {
             if definition.driver.as_os_str().is_empty()
@@ -81,7 +81,7 @@ impl MeetingDevices {
             }
             Box::new(WasmDriver::load(&requested, &definition.sha256)?)
         } else {
-            approved(os).ok_or("no approved meeting device command profile for this OS")?
+            approved(os).ok_or("no approved capture device command profile for this OS")?
         };
         let describe = driver.describe();
         let tools = reference.describe().tools;
@@ -97,7 +97,7 @@ impl MeetingDevices {
             || !tools.starts_with(&describe.tools)
         {
             return Err(
-                "device driver does not implement the requested meeting media profile".into(),
+                "device driver does not implement the requested capture media profile".into(),
             );
         }
         let host = Host {
@@ -130,9 +130,9 @@ impl MeetingDevices {
         // The host approves the exact bounded recipe of the approved profile. A generic
         // allowlist of the tool would also permit protocols, devices, filters and file writes.
         if plan != self.reference.plan(job)? {
-            return Err("meeting-audio driver proposed an unauthorized command plan".into());
+            return Err("capture-audio driver proposed an unauthorized command plan".into());
         }
-        let step = plan.steps.first().ok_or("the meeting-audio plan has no step")?;
+        let step = plan.steps.first().ok_or("the capture-audio plan has no step")?;
         let executable = match program {
             Some(p) => p,
             None => self
@@ -140,7 +140,7 @@ impl MeetingDevices {
                 .get(&step.tool)
                 .map(PathBuf::as_path)
                 .filter(|p| p.is_absolute() && p.is_file())
-                .ok_or_else(|| format!("this requires an absolute {} executable (\"{}\" = ... in the meeting-audio settings)", step.tool, step.tool))?,
+                .ok_or_else(|| format!("this requires an absolute {} executable (\"{}\" = ... in the capture-audio settings)", step.tool, step.tool))?,
         };
         let args: Vec<_> = step.args.iter().map(String::as_str).collect();
         Ok(media_command(executable, &args))
@@ -228,7 +228,7 @@ impl MeetingDevices {
     ) -> Result<Vec<u8>, String> {
         authorize()?;
         if seconds > self.segment_limit() {
-            return Err(format!("the meeting-audio device driver captures at most {} s at once (it does not declare {SEGMENTS_300}): rebuild it from this cpt, or set segment_seconds to {} or less", self.segment_limit(), self.segment_limit()));
+            return Err(format!("the capture-audio device driver captures at most {} s at once (it does not declare {SEGMENTS_300}): rebuild it from this cpt, or set segment_seconds to {} or less", self.segment_limit(), self.segment_limit()));
         }
         #[cfg(unix)]
         if self.can_stream_mono() {
@@ -439,7 +439,7 @@ fn device_failure(diagnostics: &str) -> &'static str {
     }
 }
 
-impl MeetingDevices {
+impl CaptureDevices {
     #[cfg(unix)]
     pub fn stream(
         &self,
@@ -575,7 +575,7 @@ impl Drop for MediaChild {
 }
 
 #[cfg(unix)]
-impl MeetingDevices {
+impl CaptureDevices {
     pub fn play(
         &self,
         seconds: u32,
@@ -953,7 +953,7 @@ fn forward_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpt_adapter::driver::meeting_audio::AvFoundation;
+    use cpt_adapter::driver::media::AvFoundation;
     use cpt_adapter::driver::{DriverDescribe, Plan};
 
     struct ChangedPlan;
@@ -1069,7 +1069,7 @@ mod tests {
         let note = t.path().join("on");
         std::fs::write(&stub, format!("#!/bin/sh\necho \"$$ $*\" > {}\nexec sleep 30\n", note.display())).unwrap();
         Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
-        let backend = MeetingDevices { driver: Box::new(AvFoundation), reference: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, programs: BTreeMap::new() };
+        let backend = CaptureDevices { driver: Box::new(AvFoundation), reference: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, programs: BTreeMap::new() };
         let guard = backend.keep_awake(&stub).unwrap().expect("the built-in driver keeps awake");
         let pid = guard.id();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1084,7 +1084,7 @@ mod tests {
         assert!(!alive(pid), "the keep-awake program ends with its guard");
         assert!(backend.keep_awake(Path::new("relative")).is_err());
         assert_eq!(backend.segment_limit(), SEGMENT_SECONDS_MAX);
-        let old = MeetingDevices { driver: Box::new(Legacy), reference: Box::new(AvFoundation), host: backend.host.clone(), programs: BTreeMap::new() };
+        let old = CaptureDevices { driver: Box::new(Legacy), reference: Box::new(AvFoundation), host: backend.host.clone(), programs: BTreeMap::new() };
         assert_eq!(old.segment_limit(), SEGMENT_SECONDS_LEGACY);
         assert!(old.keep_awake(&stub).unwrap().is_none());
     }
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn changed_device_plan_is_rejected_before_any_command_runs() {
-        let backend = MeetingDevices {
+        let backend = CaptureDevices {
             driver: Box::new(ChangedPlan),
             reference: Box::new(AvFoundation),
             host: Host {

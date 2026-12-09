@@ -38,7 +38,7 @@ impl Tree {
         json!({ "cwd": self.p("b"), "session_id": format!("c-{run}"), "hook_event_name": event, "tool_name": tool, "tool_input": input }).to_string()
     }
     fn call_as(&self, env: &hook::HookEnv, run: &str, tool: &str, input: Value) -> Option<String> {
-        let out = hook::claude(&self.payload("PreToolUse", run, tool, input), env)?;
+        let out = hook::pre_tool_use(&self.payload("PreToolUse", run, tool, input), env)?;
         Some(hook::denied_reason(&out).unwrap_or(out))
     }
     fn call(&self, run: &str, tool: &str, input: Value) -> Option<String> {
@@ -152,7 +152,7 @@ fn the_launch_record_outweighs_the_session_variables() {
     life::stop(&t.root, "r5", "enough", "test").unwrap();
     child.wait().unwrap();
     let payload = json!({ "cwd": t.base, "session_id": "c-r5", "hook_event_name": "PreToolUse", "tool_name": "TodoWrite", "tool_input": {} });
-    let out = hook::claude(&payload.to_string(), &honest).expect("refused");
+    let out = hook::pre_tool_use(&payload.to_string(), &honest).expect("refused");
     assert!(out.contains("stopped from outside"), "{out}");
 }
 

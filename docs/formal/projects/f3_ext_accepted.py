@@ -1,14 +1,14 @@
 """F3: an extension's registration is used only as the person accepted it (sha256 match)
 (src/ext.rs `require`, `accept_file`, `registration_accepted`; src/main.rs `extensions_ok`;
 src/cli/messages.rs `cpt store|dialog|settings`; src/cli/matters.rs `cpt act read --ext`;
-src/meeting_audio.rs `run`; src/proposal.rs applying a `cpt ext propose` grant).
+src/capture.rs `run`; src/proposal.rs applying a `cpt ext propose` grant).
 
 (a) Use. A governed command that runs on its own (not the person at a terminal):
   check:  `extensions_ok` -> `ext::require`: the fingerprint of the operator's files equals
           the accepted one, or it is refused;
   read:   `store::registered(config, name)` reads <config>/ext/<name>.toml (its bytes);
   verify: (fixed) `ext::registration_accepted`: the sha256 of those bytes is the accepted one;
-  use:    scopes, settings, the meeting-audio grant.
+  use:    scopes, settings, the capture-audio grant.
   Meanwhile another writer (an editor, the console, a kit) changes the file (v0 -> v1), and the
   person may run `cpt ext accept` (which accepts what is there: the person's act).
   Invariant: what is used is something the person accepted.

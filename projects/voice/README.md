@@ -36,7 +36,7 @@ python3 eval/voice-pilot.py
 
 会議の語彙をヒントとして与える場合は、`whisper-cpp` のプロバイダー設定に `initial_prompt` を指定できます。会議記録、段階型対話、段階型通訳の認識に適用します。人名や用語を指定した場合も、文字起こし結果は該当する音声と照合できます。
 
-文字起こし（`<イベント>-<開始>-transcript.*`）は、`cpt-voice --settings <cpt> transcripts-expire <日数>` で、その日数より前に書いたものを消します。文字起こしの途中の回が持っているロック（`.lock`）は消しません。Playground の `meeting-tick` は、`meeting-audio.toml` に `keep_days` があると、録音（`cpt meeting-audio expire`）と一緒にこれを毎回呼びます（`cpt.meeting-transcripts-expired/1`）。
+文字起こし（`<イベント>-<開始>-transcript.*`）は、`cpt-voice --settings <cpt> transcripts-expire <日数>` で、その日数より前に書いたものを消します。文字起こしの途中の回が持っているロック（`.lock`）は消しません。Playground の `meeting-tick` は、`capture.toml` に `keep_days` があると、録音（`cpt capture-audio expire`）と一緒にこれを毎回呼びます（`cpt.meeting-transcripts-expired/1`）。
 
 会議ごとの語彙は、`transcribe-meeting` と `transcribe-event` に `--prompt-file <名前>.txt` で渡します。ファイルは Voice の `folder` の中の `.txt`（名前だけ。`..` やフォルダは断ります）です。空白をまとめ、先頭から1024バイトまで（文字の途中では切りません）を、プロバイダーの `initial_prompt` の後ろに足して whisper.cpp の `--prompt` にします（全体で4096バイトまで）。Whisper はプロンプトの後ろの数百トークンしか読まず、長すぎると語を聞く代わりに繰り返すため、上限を設けています。`whisper-cpp` 以外のプロバイダー（ワーカー契約）では断ります。議事録キットの `meeting-hint.py` が、コンパートメントの `cpt.glossary/1` と会議の資料からこのファイルを作ります（`kits/meeting-minutes/README.md`）。
 
@@ -80,13 +80,13 @@ PCM16 のピーク値を20ミリ秒ごとに測定し、設定値以上の区間
 
 ### 終了した録音イベントの文字起こし
 
-`cpt-voice --settings "$CPT" transcribe-event <event-id> <provider>` は、終了した録音イベントの監査記録を照合します。録音ディレクトリが Voice の `folder` と一致し、監査上のハッシュと一致する WAV を、会議開始からの収録要求時刻に沿って文字起こしします。従来の WAV に時刻が記録されていない場合は収録枠の開始時刻を使います。cpt の `tracks = "split"` で区間がトラックごとのモノラル WAV（証拠の `track = "mic" | "loopback"`）なら、同じ枠の2つのファイルを1つの区間として、それぞれのハッシュを確かめてからトラックごとに文字起こしします（`source_wav` はマイク、`source_loopback_wav` は再生音のファイル。`source_pcm_sha256` はステレオで録った場合と同じ値です）。片方のトラックしか無い枠は文字起こしせず、欠測区間に入ります。`cpt meeting-audio done` で早く終わった会議は、その時点で `ended` になるので、予定の終わりを待たずに文字起こしできます。
+`cpt-voice --settings "$CPT" transcribe-event <event-id> <provider>` は、終了した録音イベントの監査記録を照合します。録音ディレクトリが Voice の `folder` と一致し、監査上のハッシュと一致する WAV を、会議開始からの収録要求時刻に沿って文字起こしします。従来の WAV に時刻が記録されていない場合は収録枠の開始時刻を使います。cpt の `tracks = "split"` で区間がトラックごとのモノラル WAV（証拠の `track = "mic" | "loopback"`）なら、同じ枠の2つのファイルを1つの区間として、それぞれのハッシュを確かめてからトラックごとに文字起こしします（`source_wav` はマイク、`source_loopback_wav` は再生音のファイル。`source_pcm_sha256` はステレオで録った場合と同じ値です）。片方のトラックしか無い枠は文字起こしせず、欠測区間に入ります。`cpt capture-audio done` で早く終わった会議は、その時点で `ended` になるので、予定の終わりを待たずに文字起こしできます。
 
 結果の `meeting_evidence` に、録音の欠測枠と画像を含む保存済み証拠の照合結果を残します。`unrecorded_audio_ranges_ms` には、会議開始を0とした録音のない概算区間を `[開始, 終了]` の対で返します。収録要求時刻を基準にするため、デバイスの起動遅延とハードウェアクロックの差は含みません。VAD のしきい値は Voice の `meeting_vad_peak` で指定できます。既定値は120です。
 
 ### 録音しながらの文字起こし（`transcribe-progress`）
 
-`cpt-voice --settings "$CPT" transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <開始> <終了>]` は、録音中の会議でも、cpt が監査ログで確かめた閉じた区間（`verified`）を文字起こしし、会議ごとの文字起こしに足します。証拠は `cpt meeting-audio evidence` が答えたもの（会議の許可か、規則の録音が始まった常設の許可で cpt が認めたもの）だけを読み、録音ディレクトリが Voice の `folder` と一致し、`--window` を付けたときはその回の開始・終了と一致しなければ断ります（`meeting-memo` と同じ）。会議の終わりは待ちません。
+`cpt-voice --settings "$CPT" transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <開始> <終了>]` は、録音中の会議でも、cpt が監査ログで確かめた閉じた区間（`verified`）を文字起こしし、会議ごとの文字起こしに足します。証拠は `cpt capture-audio evidence` が答えたもの（会議の許可か、規則の録音が始まった常設の許可で cpt が認めたもの）だけを読み、録音ディレクトリが Voice の `folder` と一致し、`--window` を付けたときはその回の開始・終了と一致しなければ断ります（`meeting-memo` と同じ）。会議の終わりは待ちません。
 
 ```toml
 [meeting_transcript]

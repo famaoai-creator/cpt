@@ -211,7 +211,7 @@ fn the_segment_monitor_flags_a_silent_or_missing_segment_and_passes_a_normal_one
         json!({"kind": "audio", "slot": slot, "file": file, "status": "verified", "sha256": sha})
     };
     let evidence = |artifacts: Vec<Value>, missing: Vec<i64>| {
-        json!({"schema": "cpt.meeting-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
+        json!({"schema": "cpt.capture-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
                "ended": false, "missing_audio_slots": missing, "artifacts": artifacts})
         .to_string()
     };
@@ -240,7 +240,7 @@ fn the_segment_monitor_reports_a_silent_track_after_the_first_closed_segment() {
     let first = |mic: i16, loopback: i16| {
         wav_tracks(&folder.join("weekly-1000.wav"), 3, mic, loopback);
         let sha = cpt::audit::sha256_hex(&fs::read(folder.join("weekly-1000.wav")).unwrap());
-        json!({"schema": "cpt.meeting-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
+        json!({"schema": "cpt.capture-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
                "ended": false, "missing_audio_slots": [1060, 1120, 1180],
                "artifacts": [{"kind": "audio", "slot": 1000, "file": "weekly-1000.wav", "status": "verified", "sha256": sha}]})
         .to_string()
@@ -301,7 +301,7 @@ fn the_segment_monitor_reads_a_segment_kept_as_one_file_per_track() {
             let sha = cpt::audit::sha256_hex(&fs::read(folder.join(&file)).unwrap());
             artifacts.push(json!({"kind": "audio", "slot": 1000, "track": track, "file": file, "status": "verified", "sha256": sha}));
         }
-        json!({"schema": "cpt.meeting-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
+        json!({"schema": "cpt.capture-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
                "ended": false, "missing_audio_slots": [1060], "artifacts": artifacts})
         .to_string()
     };
@@ -430,7 +430,7 @@ fn the_segment_monitor_times_a_segment_by_its_own_rate_and_takes_one_without_a_s
     let artifact = json!({"kind": "audio", "slot": 1000, "file": "weekly-1000.wav", "status": "verified", "sha256": sha});
     let mut slotless = artifact.clone();
     slotless.as_object_mut().unwrap().remove("slot");
-    let evidence = json!({"schema": "cpt.meeting-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
+    let evidence = json!({"schema": "cpt.capture-audio/1", "event": "weekly", "folder": folder, "start_unix": 1000, "end_unix": 1240,
                           "ended": false, "missing_audio_slots": [1060], "artifacts": [artifact, slotless]})
     .to_string();
     // 2 seconds at 48 kHz are 2 seconds, not 6.

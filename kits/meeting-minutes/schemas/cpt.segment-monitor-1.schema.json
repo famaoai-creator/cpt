@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.segment-monitor/1",
   "title": "segment-monitor report",
-  "description": "kits/meeting-minutes bin/segment-monitor.py's check of a cpt.meeting-audio/1 event's recorded segments.",
+  "description": "kits/meeting-minutes bin/segment-monitor.py's check of a cpt.capture-audio/1 event's recorded segments.",
   "x-owner": "kits/meeting-minutes",
   "type": "object",
   "required": [

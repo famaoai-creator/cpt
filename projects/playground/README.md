@@ -35,12 +35,12 @@ cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observation
 
 ## 会議音声の収集（macOS）
 
-`<config>/ext/meeting-audio.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
+`<config>/ext/capture.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
 
 ```toml
 folder = "/absolute/tree/company-a"
 ffmpeg = "/opt/homebrew/bin/ffmpeg"
-output = "work/meeting-audio"
+output = "work/capture-audio"
 segment_seconds = 60
 
 [[grants]]
@@ -53,9 +53,9 @@ scopes = ["company-a"]
 ```
 
 ```sh
-cpt-playground --settings "$CPT" meeting-audio devices
-cpt-playground --settings "$CPT" meeting-audio select approved-meeting-occurrence
-cpt-playground --settings "$CPT" meeting-audio capture approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-audio devices
+cpt-playground --settings "$CPT" capture-audio select approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-audio capture approved-meeting-occurrence
 ```
 
 `devices` の列挙には `folder`、`ffmpeg`、`[cpt].scopes` があれば使えます。FFmpeg が UID を報告しない場合は、入力を完全一致の `label` で指定できます。名前が重複すると拒否します。設定を更新したら必要に応じて `cpt ext accept` を実行します。
@@ -66,7 +66,7 @@ cpt-playground --settings "$CPT" meeting-audio capture approved-meeting-occurren
 
 `capture` は端末入力なしで指定イベントの現在の区間を1回収集し、左にマイク、右に再生音を入れた16 kHz PCM WAV を保存します。`segment_seconds` は3〜300秒で、区間は許可の終わりで切ります。`tracks = "split"` では、区間ごとにマイク（`-mic.wav`）と再生音（`-loopback.wav`）のモノラル WAV を別々に保存し、応答の `files` にそれぞれのパスと SHA-256 を返します。`keep_awake = "/usr/bin/caffeinate"` を書くと、収集している間だけスリープを止めます（本体 README「録音の区間とトラック」）。出力ディレクトリは事前に作成してください。既存ファイルを上書きしません。応答の `peak_pcm` は両経路の入力レベルを確認するために使えます。
 
-音声バックエンドが予定のサンプル数に達する前に終了した場合は、終了コードが成功でも録音ファイルを確定しません。例外は `cpt meeting-audio stop` と `done` です。収集中の区間をその場で閉じ、そこまでの音声を `closed_early` として保存します。画面撮影済みの枠でも、条件を再確認して音声収録を再試行できます。
+音声バックエンドが予定のサンプル数に達する前に終了した場合は、終了コードが成功でも録音ファイルを確定しません。例外は `cpt capture-audio stop` と `done` です。収集中の区間をその場で閉じ、そこまでの音声を `closed_early` として保存します。画面撮影済みの枠でも、条件を再確認して音声収録を再試行できます。
 
 録音の繰り返しには、このコマンドをイベント ID 付きで呼ぶスケジューラが必要です。現在の実装は区間ごとの録音で、タイマー遅延や機器の準備時間による欠測があり得ます。会議参加、カレンダーの読み取り、対象ウィンドウの確認、音声認識は別の処理です。実行側で、予定と実際の会議が一致することを確認してから呼び出してください。
 
@@ -76,13 +76,13 @@ cpt-playground --settings "$CPT" meeting-audio capture approved-meeting-occurren
 
 ```sh
 cargo build --locked --manifest-path drivers/builtin-wasm/Cargo.toml --release \
-  --target wasm32-unknown-unknown --features meeting-audio
+  --target wasm32-unknown-unknown --features capture-audio
 ```
 
 ```toml
 # <config>/devices.toml
-[meeting_audio]
-driver = "drivers/meeting-audio.wasm"
+[media]
+driver = "drivers/capture-audio.wasm"
 sha256 = "<WASM ファイルの SHA-256>"
 ```
 
@@ -90,22 +90,22 @@ WASM ドライバは既存の CPT Driver ABI を使います。機器の列挙�
 
 ### カメラ・OBS Virtual Camera
 
-同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`meeting-audio.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
+同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`capture.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
 
 ```sh
-cpt-playground --settings "$CPT" meeting-camera devices
-cpt-playground --settings "$CPT" meeting-camera select approved-meeting-occurrence
-cpt-playground --settings "$CPT" meeting-camera capture approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-camera devices
+cpt-playground --settings "$CPT" capture-camera select approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-camera capture approved-meeting-occurrence
 ```
 
-`select` では一覧の番号か、引数で `uid:…` / `label:…` を指定します。OBS を使う場合は、仮想カメラを OBS 側で有効にしてから一覧を取得します。`capture` は事前許可の時間内に JPEG を1枚保存します。同じ区間の画像は上書きしません。カメラアクセスの OS 権限は別途必要です。入力が30 fpsを受け付けない場合は、`meeting-audio.toml` のトップレベルに `camera_fps = 60` のように対応フレームレートを指定します。映像配信、動画の連続録画、OBS のシーン切り替えは別の処理です。
+`select` では一覧の番号か、引数で `uid:…` / `label:…` を指定します。OBS を使う場合は、仮想カメラを OBS 側で有効にしてから一覧を取得します。`capture` は事前許可の時間内に JPEG を1枚保存します。同じ区間の画像は上書きしません。カメラアクセスの OS 権限は別途必要です。入力が30 fpsを受け付けない場合は、`capture.toml` のトップレベルに `camera_fps = 60` のように対応フレームレートを指定します。映像配信、動画の連続録画、OBS のシーン切り替えは別の処理です。
 
 
 ### 収集前に機器を確認する
 
 ```sh
-cpt-playground --settings "$CPT" meeting-audio probe approved-meeting-occurrence
-cpt-playground --settings "$CPT" meeting-camera probe approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-audio probe approved-meeting-occurrence
+cpt-playground --settings "$CPT" capture-camera probe approved-meeting-occurrence
 ```
 
 `devices` は OS が列挙した候補を返します。`probe` は事前に許可した会議区間内で選択済みの機器を短時間だけ開き、ファイルを保存せずに結果を返します。音声は最大2秒で、マイクと再生音それぞれの信号の有無を返します。カメラは JPEG を1枚受信できたかを確認します。同じ区間に録音済みのファイルがあってもプローブできます。
@@ -114,15 +114,15 @@ cpt-playground --settings "$CPT" meeting-camera probe approved-meeting-occurrenc
 
 ### 連続 PCM の取得
 
-`cpt meeting-audio stream <event-id>` は、通常の収録と同じ seam/WASM とイベント別のデバイス選択を使います。イベントの `[[grants]]` に `stream = true` を明記し、端末で両方の音源を選択してから実行します。標準出力をパイプへ接続すると、16 kHz のステレオ PCM16 LE（左マイク、右ループバック）をヘッダーなしで送ります。
+`cpt capture-audio stream <event-id>` は、通常の収録と同じ seam/WASM とイベント別のデバイス選択を使います。イベントの `[[grants]]` に `stream = true` を明記し、端末で両方の音源を選択してから実行します。標準出力をパイプへ接続すると、16 kHz のステレオ PCM16 LE（左マイク、右ループバック）をヘッダーなしで送ります。
 
-`cpt meeting-audio stream-mono <event-id> microphone|loopback` は、選択した側のデバイスだけを開き、16 kHz のモノラル PCM16 LE を送ります。イベントの許可、失効、送信先の照合はステレオ収音と共通です。
+`cpt capture-audio stream-mono <event-id> microphone|loopback` は、選択した側のデバイスだけを開き、16 kHz のモノラル PCM16 LE を送ります。イベントの許可、失効、送信先の照合はステレオ収音と共通です。
 
 予定のサンプル数より手前で音源が終了すると、ステレオ・モノラルともにエラーを返します。受信済みの PCM がストリームに流れていても、Voice の応答 WAV は確定しません。
 
 ### 予定からの自動収音
 
-`ext/playground.toml` に、自動収音へ進めるイベント ID と、スケジューラが更新するカレンダーのスナップショットを指定します。イベントの時刻とデバイス選択は、事前に `meeting-audio` 側で許可・設定します。
+`ext/playground.toml` に、自動収音へ進めるイベント ID と、スケジューラが更新するカレンダーのスナップショットを指定します。イベントの時刻とデバイス選択は、事前に `capture-audio` 側で許可・設定します。
 
 ```toml
 [meeting_tick]
@@ -155,7 +155,7 @@ provider = "local"
 prompt_file = "hint-release-weekly.txt"   # 任意：Voice の folder の .txt（会議のヒント）
 ```
 
-- `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt meeting-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、`cpt-voice transcribe-progress <イベント> <provider> --window <開始> <終了>` を呼び、閉じた区間を文字起こしします。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
+- `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt capture-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、`cpt-voice transcribe-progress <イベント> <provider> --window <開始> <終了>` を呼び、閉じた区間を文字起こしします。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
 - 会議が終わると（`memo-eligible`、メモの設定が無ければ `transcribe-eligible`）、最後の区間までを文字起こししてから、メモを提出します。全部を文字起こしし終えると、コンパートメントの CPT Store に記録し、次からは `already-transcribed` です。その文字起こしのファイルが保存期間（`keep_days`）を過ぎて Voice の folder から消えていれば、`transcript-expired` と答え、ファイル名は示しません。
 
 #### cpt の予定（`cpt agenda`）から読む
@@ -169,21 +169,21 @@ events = ["release-weekly"]
 max_snapshot_age_seconds = 120
 ```
 
-`meeting-tick` は `meeting-audio.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref meeting:<イベント ID>` を1つ持つ項目です。
+`meeting-tick` は `capture.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref capture:<イベント ID>` を1つ持つ項目です。
 
 ```sh
 cpt agenda add --compartment company-a --kind event --title "週次定例" \
-  --at 2026-12-08T10:00+09:00 --end 2026-12-08T11:00+09:00 --ref meeting:release-weekly
+  --at 2026-12-08T10:00+09:00 --end 2026-12-08T11:00+09:00 --ref capture:release-weekly
 ```
 
 - 予定が開いている（または済み）なら確定、`cpt agenda cancel` で取りやめると `not-confirmed` になり、収録しません。
-- 時刻を変えた予定は、`meeting-audio.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
+- 時刻を変えた予定は、`capture.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
 - 取りやめた項目の代わりに新しい項目を足した場合は、新しい方を使います。取りやめていない項目が同じイベント ID に2つあると、どちらが正しいか決められないので、その回は失敗します。
-- 予定を足し、変えられるのは人（端末か、人が許したコンソール）か、`agenda` の規則です。ただし規則は `meeting:` の参照を付けた予定を載せられず、そうした予定を変えたり取りやめたりもできません。`meeting-tick` は読むだけです。
+- 予定を足し、変えられるのは人（端末か、人が許したコンソール）か、`agenda` の規則です。ただし規則は `capture:` の参照を付けた予定を載せられず、そうした予定を変えたり取りやめたりもできません。`meeting-tick` は読むだけです。
 
 #### カレンダーから入った予定を規則で録る（`calendar_sources`）
 
-`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`meeting-audio.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
+`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`capture.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
 
 ```toml
 [meeting_tick]
@@ -193,10 +193,10 @@ events = []
 max_snapshot_age_seconds = 120
 ```
 
-- 予定の開始の10分前から終わりの30分後まで（規則が取れる窓の最大）は `rule-eligible` と表示し、`--live` は `cpt meeting-audio capture <イベント ID>` を呼びます。ただし終わりの後は、次の会議の予定の開始までです（cpt は続けて行う会議を1つの録音にしません）。窓、件数、hold、影モード、前の会議の録音が続いているかは cpt が確かめ、断られた回は `not-recorded`（理由つき）です。
-- 窓の中でも、人が `cpt meeting-audio done <イベント>` で会議が終わったと言えば（証拠に `finished_unix`）、予定の終わりを待たずに `memo-eligible` になります（メモの設定が無ければ `finished`）。許可（`[[grants]]`）のある会議も同じです。`stop`（録音だけを止める）では、予定の終わりまで待ちます。
-- その窓を過ぎると `memo-eligible` になり、メモの提出では `cpt meeting-audio evidence` の範囲が予定の時刻を含み、規則の前後の幅（最大10分前・30分後）に収まることを確かめます。録音していない会議は `memo-failed` のままです。
-- 同じ予定に `meeting:` の参照もあれば、そちら（会議ごとの許可）を使います。
+- 予定の開始の10分前から終わりの30分後まで（規則が取れる窓の最大）は `rule-eligible` と表示し、`--live` は `cpt capture-audio capture <イベント ID>` を呼びます。ただし終わりの後は、次の会議の予定の開始までです（cpt は続けて行う会議を1つの録音にしません）。窓、件数、hold、影モード、前の会議の録音が続いているかは cpt が確かめ、断られた回は `not-recorded`（理由つき）です。
+- 窓の中でも、人が `cpt capture-audio done <イベント>` で会議が終わったと言えば（証拠に `finished_unix`）、予定の終わりを待たずに `memo-eligible` になります（メモの設定が無ければ `finished`）。許可（`[[grants]]`）のある会議も同じです。`stop`（録音だけを止める）では、予定の終わりまで待ちます。
+- その窓を過ぎると `memo-eligible` になり、メモの提出では `cpt capture-audio evidence` の範囲が予定の時刻を含み、規則の前後の幅（最大10分前・30分後）に収まることを確かめます。録音していない会議は `memo-failed` のままです。
+- 同じ予定に `capture:` の参照もあれば、そちら（会議ごとの許可）を使います。
 
 #### カレンダーに直接接続する
 
@@ -287,7 +287,7 @@ target/cpt-macos-front-window --check-permission
 
 権限は起動元によって異なります。常駐実行を構成するときは、端末からの確認に加えて、常駐ジョブと同じ起動元で `--check-permission` を実行します。
 
-`--check-microphone-permission` は音声デバイスを開かず、実行した起動元でのマイク権限を `authorized`、`not-determined`、`denied`、`restricted` のいずれかで表示します。実際に選んだマイク・ループバックが音声を返すかは、既存の `meeting-audio probe` で確認できます。 [Apple のマイク権限仕様](https://developer.apple.com/documentation/bundleresources/requesting-authorization-for-media-capture-on-macos)
+`--check-microphone-permission` は音声デバイスを開かず、実行した起動元でのマイク権限を `authorized`、`not-determined`、`denied`、`restricted` のいずれかで表示します。実際に選んだマイク・ループバックが音声を返すかは、既存の `capture-audio probe` で確認できます。 [Apple のマイク権限仕様](https://developer.apple.com/documentation/bundleresources/requesting-authorization-for-media-capture-on-macos)
 
 macOS の許可画面を開くには、対話中に `--request-permission` を明示的に実行します。アプリとして許可を申請する場合は、以下のようにバンドルへまとめます。常駐設定の `probe` と `command` には、同じバンドル内の実行ファイルの絶対パスを設定します。許可後は常駐ジョブ側で再確認します。 [Apple の権限確認と要求](https://developer.apple.com/forums/thread/839069?answerId=898801022)
 
@@ -320,9 +320,9 @@ command = ["/absolute/path/to/cpt-macos-front-window", "--capture", "{window_id}
 
 ### 前面に無い会議ウィンドウを撮る（`app-window`）
 
-人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `meeting-audio.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt meeting-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
+人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `capture.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt capture-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
 
-`meeting-audio.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt meeting-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`meeting-artifact-expired`）に残ります。
+`capture.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt capture-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`capture-artifact-expired`）に残ります。
 
 ```sh
 swiftc -target "$(uname -m)-apple-macosx14.0" projects/playground/screen/macos-app-window.swift -o target/cpt-macos-app-window
@@ -342,7 +342,7 @@ command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"
 1. Teams か Zoom で会議（または練習用の会議）を開き、別のアプリ（ブラウザなど）を前面にします。
 2. `target/cpt-macos-app-window com.microsoft.teams2 "" /tmp/t.png` を実行し、表示されたタイトルが会議のウィンドウで、`/tmp/t.png` に前面のアプリではなく会議のウィンドウだけが写っていることを見ます。
 3. 存在しないバンドル ID（`com.example.none`）で終了コード3になること、画面収録の権限を外した起動元でエラーになることを見ます。
-4. `devices.toml` に登録し、`[screen]` を書いた `meeting-audio.toml` を人が受け入れてから、会議中に `cpt meeting-audio screen <イベント>` を2回、間隔を空けて実行し、2回目が同じスライドなら `unchanged` になること、`cpt meeting-audio evidence <イベント>` に `kind = "screen"` が出ることを見ます。
+4. `devices.toml` に登録し、`[screen]` を書いた `capture.toml` を人が受け入れてから、会議中に `cpt capture-audio screen <イベント>` を2回、間隔を空けて実行し、2回目が同じスライドなら `unchanged` になること、`cpt capture-audio evidence <イベント>` に `kind = "screen"` が出ることを見ます。
 
 単独収音に対応したドライバーでは、ステレオの配信と WAV 保存でも2つのデバイスを別々に開き、CPT がサンプル順に結合します。片側が途中で止まった場合はエラーになり、不足した音声を無音で埋めません。各デバイスの実際の開始時刻やハードウェアクロックの差は、この結合では補正しません。
 
@@ -350,6 +350,6 @@ command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"
 
 一回のストリームは許可された収録スロット内に収まります。端末への直接出力は拒否します。コンパートメントの停止、登録ファイルの変更や削除、時間切れ、接続先の切断でデバイスを閉じます。CPT はストリーム開始と終了を監査に記録します。PCM は CPT の収録ファイルには保存されません。終了コードが非ゼロの場合は、途中まで受信した PCM を記録済みと扱わないでください。
 
-`cpt meeting-audio play <event-id>` は、登録済みのイベントの `playback = true` と設定の `ffplay` 絶対パスを使い、標準入力からモノラル PCM16 LE（16 kHz）を macOS の既定出力へ再生します。時間切れ、コンパートメントの停止、登録変更で再生バックエンドを終了します。WASM ドライバーを使う場合は再生 verb を含むビルドとその SHA-256 を登録してください。
+`cpt capture-audio play <event-id>` は、登録済みのイベントの `playback = true` と設定の `ffplay` 絶対パスを使い、標準入力からモノラル PCM16 LE（16 kHz）を macOS の既定出力へ再生します。時間切れ、コンパートメントの停止、登録変更で再生バックエンドを終了します。WASM ドライバーを使う場合は再生 verb を含むビルドとその SHA-256 を登録してください。
 
 Voice の `--play` は同じ再生 seam の `play-controlled` を使います。標準入力のパケットは2バイトの LE 長さと、その長さの PCM 本文です。正の偶数長は640バイトまで、長さ0は再生プロセスの停止、65535は正常終了です。終了パケットなしの切断では再生プロセスを停止します。

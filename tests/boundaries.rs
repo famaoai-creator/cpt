@@ -319,7 +319,7 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("/v1/messages", "a protocol's path"),
         ("/chat/completions", "a protocol's path"),
         ("tool_use_id", "a protocol's message"),
-        // Recording, playing and speaking are the drivers' (driver::devices, ::meeting_audio).
+        // Recording, playing and speaking are the drivers' (driver::devices, ::media).
         ("\"ffmpeg", "a media tool"),
         ("\"ffplay", "a media tool"),
         ("FFmpeg", "a media tool"),
@@ -460,4 +460,40 @@ fn projects_call_only_the_stable_core_surface() {
         "programs outside the core call commands that are not in the stable surface: add them to docs/core-surface.md (with a schema for their output) or use a stable one:\n{}",
         outside.join("\n")
     );
+}
+
+/// The core holds no business: what is done around a meeting (when to record it, its
+/// minutes, its transcript, its tick) is the projects' (`projects/voice`,
+/// `projects/playground`, the meeting-minutes kit). The core keeps the generic,
+/// host-enforced capture of a granted or scheduled agenda event (`cpt capture-audio`,
+/// `capture-camera`, `capture-window`, the `record` decision), named without the business
+/// it serves. Comments and unit tests count too: a word there is where the next business
+/// branch starts. Nor does the core define functions named after one agent (`claude_…`):
+/// the agents are the adapters'.
+#[test]
+fn the_core_speaks_no_business_and_names_no_agent_in_its_functions() {
+    // (text a line may hold, why): none today. An entry needs its reason and a review.
+    let allowed: &[(&str, &str)] = &[];
+    let words = ["meeting"];
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 50, "the core's code was not read");
+    let mut found = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&src).unwrap().display().to_string();
+        for (i, line) in fs::read_to_string(&f).unwrap().lines().enumerate() {
+            let lower = line.to_lowercase();
+            let excused = allowed.iter().any(|(a, _)| line.contains(a));
+            for w in words {
+                if lower.contains(w) && !excused {
+                    found.push(format!("src/{rel}:{}: {w}: {}", i + 1, line.trim()));
+                }
+            }
+            if line.contains("fn claude_") && !excused {
+                found.push(format!("src/{rel}:{}: a function named after an agent: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the core speaks of a business or names an agent in a function (move it to projects/ or an adapter, or list it with its reason):\n{}", found.join("\n"));
 }
