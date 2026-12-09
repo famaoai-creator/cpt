@@ -258,6 +258,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // knows the folder was looked at before anything the launch could be told.
             cpt::diff::baseline(&plan.root, &state, &run_id, &plan.dir)?;
             cpt::life::start_with(&plan.root, &plan.compartment, &run_id, &plan.llm, std::process::id(), more)?;
+            cpt::life::confirm_start(&plan.root, &plan.compartment, &run_id)?;
             cpt::mail::take_in(&plan.root, &plan.compartment, &run_id, &carried, "what the words it was started with carry, as declared (--carries)")?;
             eprintln!("cpt: starting {} as compartment '{}' ({run_id})", plan.agent, plan.compartment);
             for n in &plan.notes {
