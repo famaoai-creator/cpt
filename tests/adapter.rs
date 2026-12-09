@@ -133,20 +133,28 @@ fn the_wire_protocols_are_the_adapter_crates() {
     assert_eq!((r.text.as_str(), r.usage.input, r.usage.run.as_deref()), ("done", 5, Some("run-1")));
 }
 
-/// The files agents load by themselves are the adapters' to declare, and together they
-/// still cover every file the core once listed itself (none of them goes untagged).
+/// The files agents load by themselves are the adapters' to declare: what each agent was seen
+/// to load at its start (a probe on 2026-12-10: a codeword in each candidate file, the agent
+/// asked for the codewords it was given; runs with fewer files for what a file found first
+/// might hide). Skills, subagents and commands are loaded on use and were not probed.
 #[test]
-fn the_adapters_together_declare_every_instruction_file_the_core_once_listed() {
-    let once = [
-        "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", "AGENTS.md", "AGENTS.override.md", "GEMINI.md", "GROK.md",
-        ".github/copilot-instructions.md", ".cursorrules", ".windsurfrules",
-        ".claude/skills", ".claude/agents", ".claude/commands", ".agents/skills",
+fn each_adapter_declares_the_instruction_files_its_agent_was_seen_to_load() {
+    let seen: &[(&str, &[&str])] = &[
+        ("claude", &["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands"]),
+        ("codex", &["AGENTS.md", "AGENTS.override.md", ".agents/skills"]),
+        ("cursor", &[".cursorrules", ".cursor/rules", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]),
+        ("devin", &["AGENTS.md", "AGENT.md", "CLAUDE.md", ".windsurfrules", ".cursor/rules"]),
+        ("grok", &["AGENTS.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/CLAUDE.local.md", ".claude/rules", ".cursorrules", ".cursor/rules", ".grok/rules"]),
+        ("agy", &["GEMINI.md", "AGENTS.md"]),
+        ("api", &[]),
     ];
-    let mut now: Vec<&str> = cpt::hook::instruction_names().iter().map(String::as_str).collect();
-    let mut once = once.to_vec();
-    now.sort();
-    once.sort();
-    assert_eq!(now, once);
+    for (name, files) in seen {
+        let d = adapter::for_agent(Agent::Builtin(name)).unwrap().describe();
+        assert_eq!(d.instructions, files.iter().map(|f| f.to_string()).collect::<Vec<_>>(), "{name}");
+    }
+    // Every one is looked for, whichever agent runs.
+    let all = cpt::hook::instruction_names();
+    assert!(seen.iter().flat_map(|(_, f)| f.iter()).all(|f| all.iter().any(|n| n == f)));
 }
 
 /// The context windows cpt knows without `models.toml` are the ones the adapters publish

@@ -81,7 +81,9 @@ impl Adapter for Devin {
             sign_in: true,
             usage: vec![UsageSource { glob: "data/devin/cli/sessions.db".into(), sqlite: Some(USAGE_QUERY.into()) }],
             // Its own and, when imports are on, other tools' (cpt turns the imports off).
-            instructions: strings(&["AGENTS.md", ".windsurfrules", ".cursorrules", ".github/copilot-instructions.md"]),
+            // What the agent was seen to load at its start, by a probe (2026-12-10: a
+            // codeword in each candidate file, the agent asked for the codewords it was given).
+            instructions: strings(&["AGENTS.md", "AGENT.md", "CLAUDE.md", ".windsurfrules", ".cursor/rules"]),
             model_limits: Vec::new(),
             // cpt's servers are in the mcp_config.json cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),

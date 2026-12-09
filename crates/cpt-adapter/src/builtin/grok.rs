@@ -86,7 +86,12 @@ impl Adapter for Grok {
                 UsageSource { glob: ".grok/sessions/*/*/usage.json".into(), sqlite: None },
                 UsageSource { glob: ".grok/agent-host/sessions/*/usage.json".into(), sqlite: None },
             ],
-            instructions: strings(&["GROK.md", "AGENTS.md"]),
+            // What the agent was seen to load at its start, by a probe (2026-12-10: a
+            // codeword in each candidate file, the agent asked for the codewords it was given).
+            // Its project rules guide adds .claude/CLAUDE.local.md and the .md files of .cursor/rules.
+            instructions: strings(&[
+                "AGENTS.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/CLAUDE.local.md", ".claude/rules", ".cursorrules", ".cursor/rules", ".grok/rules",
+            ]),
             model_limits: Vec::new(),
             // cpt's servers are in the config cpt writes; a project's .mcp.json stops the
             // launch (refusals.project_files).

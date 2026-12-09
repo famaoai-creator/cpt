@@ -2476,7 +2476,7 @@ device = "camera"
 エージェントは、作業フォルダにある指示ファイル（CLAUDE.md、AGENTS.md、GEMINI.md など）を、ツールを呼ばずに起動時に読み込みます。この読み込みはフックを通りません。そのため cpt は、セッションの開始時に、そのセッションが読み込みうる指示ファイルを自分で探します。印の付いたファイルがあれば、その印をセッションに引き継ぎます。記憶と同じ扱いです。
 
 - **探す場所：** 作業フォルダから管理ツリーの根までの各フォルダと、自分のコンパートメントのフォルダの下のすべてのフォルダです。入れ子になった他のコンパートメントのフォルダは除きます。
-- **探すファイル：** 各エージェントが読む指示ファイルは、その adapter が `Describe` の `instructions` で示します。どのエージェントで動かすときも、すべての組み込みの adapter が示すファイルを探します（CLAUDE.md、CLAUDE.local.md、`.claude/CLAUDE.md`、`.claude/rules/`、AGENTS.md、AGENTS.override.md、GEMINI.md、GROK.md、`.github/copilot-instructions.md`、`.cursorrules`、`.windsurfrules`）。余分に探しても、印が増えるだけで漏れは起きません。
+- **探すファイル：** 各エージェントが読む指示ファイルは、その adapter が `Describe` の `instructions` で示します。どのエージェントで動かすときも、すべての組み込みの adapter が示すファイルを探します（CLAUDE.md、CLAUDE.local.md、`.claude/CLAUDE.md`、`.claude/CLAUDE.local.md`、`.claude/rules/`、AGENTS.md、AGENTS.override.md、AGENT.md、GEMINI.md、`.cursorrules`、`.cursor/rules/`、`.windsurfrules`、`.grok/rules/`。skill などのフォルダも）。一覧は、各エージェントが起動時に実際に読み込んだファイルを試して確かめたものです（2026-12-10）。余分に探しても、印が増えるだけで漏れは起きません。
 - **skills・サブエージェント・コマンドも含みます**（`.claude/skills/`、`.claude/agents/`、`.claude/commands/`、`.agents/skills/` の下のすべてのファイル）。エージェントは skill の説明を起動時に読み、本文は使うときに読みます（Claude の `Skill` ツールはフックを通るファイル読み取りをしません）。そのため、他のコンパートメントの情報を読んだセッションが書いた skill を、次のセッションが使うと、印が外れていました。いまは起動時に skill の印を引き継ぎます。skill が他のコンパートメントのファイルへのリンクなら、起動を断ります。
   - 残る限界：同じセッションの途中で、別のセッションが新しく書いた skill を使った場合は、そのセッションには印が付きません（次の起動からは付きます）。
 

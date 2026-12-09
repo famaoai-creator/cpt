@@ -80,7 +80,9 @@ impl Adapter for Cursor {
             credentials: Vec::new(),
             sign_in: true,
             usage: Vec::new(),
-            instructions: strings(&[".cursorrules", "AGENTS.md"]),
+            // What the agent was seen to load at its start, by a probe (2026-12-10: a
+            // codeword in each candidate file, the agent asked for the codewords it was given).
+            instructions: strings(&[".cursorrules", ".cursor/rules", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]),
             model_limits: Vec::new(),
             // cpt's servers are in the folder cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
