@@ -54,6 +54,7 @@ pub mod label;
 pub mod ledger;
 pub mod life;
 pub mod locate;
+pub mod loops;
 pub mod mail;
 pub mod mcp;
 pub mod mcp_bridge;

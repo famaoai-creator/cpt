@@ -207,7 +207,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            there; the person decides)
   cpt hold <scope> [--stop] --reason <text>...
                                            hold all, compartment:<c>, recipe:<c>/<r>, source:<c>/<s>,
-                                           decision:<d>, rule:<id> or ext:<name>/<c>[/<id>]
+                                           decision:<d>, rule:<id>, loop:<name> or ext:<name>/<c>[/<id>]
                                            (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
@@ -361,6 +361,16 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
   cpt intake schedule install|remove [--every <dur>] [<dir>]
                                            put it in place or take it away  [person]
 
+Loops (<config>/loops.toml [loop.<name>]: a program the OS runs for a compartment, such as an
+extension's tick; held by all, compartment:<c> or loop:<name>):
+  cpt loop [list]                          each loop: its last runs and whether it stalled
+  cpt loop status [<name>]                 the same; exit 1 if one stalled
+  cpt loop run <name>                      what the OS runs: one run (skipped when held or still
+                                           running; stopped past its timeout), recorded; a loop
+                                           that stalled is told in its compartment's queue
+  cpt loop schedule <name> [show]          the OS's scheduled run of cpt loop run <name>
+  cpt loop schedule <name> install|remove  put it in place or take it away  [person]
+
 The person's devices (collected in the compartment whose label says personal = true; device
 sources [intake.<name>] kind = device, device = screen, window, microphone or camera; a compartment
 takes them with a routed source from = \"self/<name>\"; the person lends the speaker with
@@ -511,6 +521,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             | ["ask", ..]
             | ["talk", ..]
             | ["intake", "poll" | "watch", ..]
+            | ["loop", "run", ..]
             | ["act", "read", ..]
             | ["autonomy", "tick", ..]
             | ["channel", "poll"]
@@ -713,6 +724,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["secret", rest @ ..] => secret_cmd(rest, env_session.as_deref(), &cwd),
         ["connectors", rest @ ..] => connectors_cmd(rest, env_session.as_deref(), &cwd),
         ["intake", rest @ ..] => intake_cmd(rest, env_session.as_deref(), &cwd),
+        ["loop", rest @ ..] => loop_cmd(rest, env_session.as_deref(), &cwd),
         ["focus", rest @ ..] => focus_cmd(rest, env_session.as_deref(), &cwd),
         ["device", rest @ ..] => device_cmd(rest, env_session.as_deref(), &cwd),
         // A connector started with its compartment's secrets in its environment.

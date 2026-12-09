@@ -213,6 +213,9 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
     }
     match args {
         [] | ["list"] | ["list", "--all"] => {
+            // A loop that stopped is something to know (a loops.toml cpt cannot read is
+            // left to cpt loop status to say).
+            let _ = cpt::loops::inform_stalled(&state, &config, now);
             let mut qs = cpt::queue::sync(&root, &state, now)?;
             if !args.contains(&"--all") {
                 qs.retain(|q| q.state == cpt::queue::State::Open);

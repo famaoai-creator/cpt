@@ -518,7 +518,12 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         }
     }
     cpt::queue::sync(root, state, now)?;
-    let informed = cpt::queue::inform_holds(root, state, now)?;
+    let mut informed = cpt::queue::inform_holds(root, state, now)?;
+    // A loop that stopped: its compartment's queue (and channels) hear of it.
+    match cpt::loops::inform_stalled(state, config, now) {
+        Ok(q) => informed.extend(q),
+        Err(e) => errors.push(format!("loops: {e}")),
+    }
     let posted = cpt::queue::post(root, state, config)?;
     let reminded = cpt::queue::remind(root, state, config, policy.remind, now)?;
     let expired = cpt::keep::apply(root, state, now)?;

@@ -1,0 +1,158 @@
+//! Loops: a program the OS runs again and again for a compartment; cpt runs it once at a
+//! time, stops it on a hold or past its timeout, records it, and tells the person when one
+//! stops.
+#![cfg(unix)]
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct T {
+    _t: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl T {
+    fn new() -> T {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let root = base.join("tree");
+        fs::create_dir_all(root.join("acme")).unwrap();
+        fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+        fs::write(root.join("acme/.label.toml"), "compartment = \"acme\"\n").unwrap();
+        let config = base.join("config");
+        fs::create_dir_all(&config).unwrap();
+        T { root, state: base.join("state"), config, _t: t }
+    }
+
+    /// One loop `x`: `sh -c <script>`, and the person's accept of the operator's files.
+    fn define(&self, script: &str, extra: &str) {
+        let text = format!(
+            "[loop.x]\ncompartment = \"acme\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", {:?}, \"{{cpt}}\"]\nevery = \"5m\"\n{extra}",
+            script
+        );
+        fs::write(self.config.join("loops.toml"), text).unwrap();
+        cpt::ext::accept(Some(&self.root), &self.config, &self.state, "person:test").unwrap();
+    }
+
+    fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(args)
+            .current_dir(&self.root)
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        (o.status.success(), serde_json::from_str(&out).unwrap_or(Value::Null), String::from_utf8_lossy(&o.stderr).into_owned())
+    }
+
+    fn mark(&self) -> PathBuf {
+        self.root.join("ran")
+    }
+}
+
+fn lines(p: &Path) -> usize {
+    fs::read_to_string(p).map(|t| t.lines().count()).unwrap_or(0)
+}
+
+#[test]
+fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
+    let t = T::new();
+    let mark = t.mark();
+    t.define(&format!("echo \"$0\" >> {}", mark.display()), "");
+    // Changed after the accept: nothing runs on its own.
+    fs::write(t.config.join("loops.toml"), fs::read_to_string(t.config.join("loops.toml")).unwrap() + "# changed\n").unwrap();
+    let (ok, _, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(!ok && err.contains("cpt ext accept"), "{err}");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(ok, "{err}");
+    assert_eq!(v["run"]["exit"], 0, "{v}");
+    // {cpt} is this cpt.
+    assert!(fs::read_to_string(&mark).unwrap().trim().ends_with("cpt"), "{}", fs::read_to_string(&mark).unwrap());
+    let (ok, v, _) = t.cpt(&["loop", "status"]);
+    assert!(ok, "{v}");
+    let item = &v["items"][0];
+    assert_eq!(item["record"]["runs"], 1);
+    assert!(item["record"]["ok_at"].is_i64() && item["stalled"].is_null(), "{item}");
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["tool"] == "cpt loop" && l["event"] == "run" && l["name"] == "x"));
+
+    // A hold stops it: anyone may hold, the run is skipped and says why.
+    for scope in ["loop:x", "compartment:acme", "all"] {
+        cpt::autonomy::hold(&t.root, &t.state, scope, "pause", "person:test").unwrap();
+        let (ok, v, _) = t.cpt(&["loop", "run", "x"]);
+        assert!(ok && v["run"]["skipped"].as_str().unwrap().contains(scope), "{v}");
+        cpt::autonomy::unhold(&t.root, &t.state, scope, "person:test").unwrap();
+    }
+    assert_eq!(lines(&mark), 1);
+
+    // The schedule is shown to anyone; installing it is a person's (or a rule's).
+    let (ok, v, _) = t.cpt(&["loop", "schedule", "x"]);
+    let text = v["files"][0]["text"].as_str().unwrap_or_default();
+    assert!(ok && v["every_seconds"] == 300 && text.contains("loop") && text.contains("run"), "{v}");
+    let (ok, _, err) = t.cpt(&["loop", "schedule", "x", "install"]);
+    assert!(!ok && err.contains("for a person"), "{err}");
+    // A session does not run loops.
+    let o = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).env("CPT_SESSION", "acme").output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("outside cpt run"));
+}
+
+#[test]
+fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
+    let t = T::new();
+    let mark = t.mark();
+    t.define(&format!("echo start >> {m}; sleep 3; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
+    let first = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).env_remove("CPT_SESSION").spawn().unwrap();
+    // Wait until the first has started its program.
+    for _ in 0..100 {
+        if lines(&mark) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (ok, v, _) = t.cpt(&["loop", "run", "x"]);
+    assert!(ok && v["run"]["skipped"].as_str().unwrap().contains("still going"), "{v}");
+    let o = first.wait_with_output().unwrap();
+    assert!(!o.status.success());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    // Stopped: it never wrote its end.
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "start\n");
+    let r = cpt::loops::record(&t.state, "x");
+    assert!(r.error.unwrap().contains("timeout") && r.failures == 1);
+}
+
+#[test]
+fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
+    let t = T::new();
+    t.define("exit 3", "");
+    let mut informed = Vec::new();
+    for _ in 0..2 {
+        let (ok, v, _) = t.cpt(&["loop", "run", "x"]);
+        assert!(!ok && v["run"]["exit"] == 3, "{v}");
+        informed.extend(v["informed"].as_array().unwrap().clone());
+    }
+    // The second failure stalls it, and the run that saw it tells the person.
+    assert_eq!(informed.len(), 1, "{informed:?}");
+    let (ok, v, _) = t.cpt(&["loop", "status", "x"]);
+    assert!(!ok && v["items"][0]["stalled"].as_str().unwrap().contains("2 times"), "{v}");
+    // Once: the next look finds it told.
+    assert!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().is_empty());
+    let q = cpt::queue::all(&t.state).unwrap();
+    assert!(q.iter().any(|q| q.compartment.as_str() == "acme" && q.title.contains("loop x") && q.title.contains("has stopped")), "{q:?}");
+
+    // Installed and never succeeding: stalled after stall_after, counted from the install.
+    let t = T::new();
+    t.define("exit 0", "");
+    let l = cpt::loops::read(&t.config).unwrap().remove(0);
+    cpt::loops::mark_installed(&t.state, "x", Some(1000)).unwrap();
+    let r = cpt::loops::record(&t.state, "x");
+    assert!(cpt::loops::stalled(&l, &r, 1000 + 900).is_none());
+    assert!(cpt::loops::stalled(&l, &r, 1000 + 901).is_some());
+}

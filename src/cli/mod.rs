@@ -7,6 +7,8 @@ mod connectors;
 pub(crate) use connectors::*;
 mod intake;
 pub(crate) use intake::*;
+mod loops;
+pub(crate) use loops::*;
 mod secrets;
 pub(crate) use secrets::*;
 mod documents;

@@ -41,6 +41,25 @@ cpt-desk --settings "$CPT" log [n]       # 窓口の会話（人、desk、各ス
 cpt-desk --settings "$CPT" close t1
 ```
 
+## 24時間回す
+
+`tick` は、cpt のループとして OS に登録します（README の「ループ」）。cpt が1つずつ動かし、hold で止め、止まったらコンパートメントのキューに知らせます。
+
+```toml
+# <config>/loops.toml
+[loop.desk-acme]
+compartment = "acme"
+program = "/abs/path/cpt-desk"
+args = ["--settings", "{cpt}", "tick"]
+every = "5m"
+```
+
+```sh
+cpt ext accept                              # 人：loops.toml を受け入れる
+cpt loop schedule desk-acme install         # 人：OS に登録する
+cpt loop status desk-acme                   # 最後の実行と、止まっていないか
+```
+
 ## 上限と止め方
 
 - **1つずつ。** 1つのコンパートメントで同時に動く `say`/`tick` は1つです（store の lane。プロセスが落ちても1時間で空きます）。重なったら `say` は断り、`tick` は `busy` と答えます。

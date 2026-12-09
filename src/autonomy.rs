@@ -928,12 +928,14 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
                 && id.is_none_or(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
         }
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
+        // A loop of <config>/loops.toml (cpt loop run checks it).
+        Some(("loop", name)) => crate::loops::name_ok(name),
         _ => false,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id> or ext:<name>/<c>[/<id>]"))
+        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id>, loop:<name> or ext:<name>/<c>[/<id>]"))
     }
 }
 

@@ -91,6 +91,44 @@ fn talk_tools() -> Vec<Value> {
     ]
 }
 
+/// A file's form, without its text (the `inspect` tool).
+pub fn inspect_bytes(b: &[u8]) -> Value {
+    let bom = if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        "utf-8"
+    } else if b.starts_with(&[0xFF, 0xFE]) {
+        "utf-16le"
+    } else if b.starts_with(&[0xFE, 0xFF]) {
+        "utf-16be"
+    } else {
+        "none"
+    };
+    let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\r' if b.get(i + 1) == Some(&b'\n') => {
+                crlf += 1;
+                i += 1;
+            }
+            b'\r' => cr += 1,
+            b'\n' => lf += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    let ends = b.ends_with(b"\n") || b.ends_with(b"\r");
+    json!({
+        "bytes": b.len(),
+        "sha256": crate::audit::sha256_hex(b),
+        "bom": bom,
+        "utf8": std::str::from_utf8(b).is_ok(),
+        "lines": lf + crlf + cr + usize::from(!b.is_empty() && !ends),
+        "line_endings": { "lf": lf, "crlf": crlf, "cr": cr },
+        "ends_with_line_ending": ends,
+        "nul_bytes": b.iter().filter(|x| **x == 0).count(),
+    })
+}
+
 fn tools() -> Value {
     let path = json!({ "type": "string", "description": "file path, relative to the session folder or absolute" });
     let id = json!({ "type": "string", "description": "work id, such as w1" });
@@ -105,6 +143,11 @@ fn tools() -> Value {
               (1-8, default 3). Folders you may not read are left out; access is checked and logged.",
              json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
                      "depth": { "type": "integer" } }), &[]),
+        tool("inspect", "The form of a file in your compartment, without its text: bytes, sha256, byte order mark \
+              (utf-8, utf-16le, utf-16be or none), whether it is valid UTF-8, lines, line endings (lf, crlf, cr), \
+              whether it ends with a line ending, NUL bytes. To check what you wrote (a CSV with a BOM, CRLF) when \
+              you have no shell. Access is checked and logged.",
+             json!({ "path": path }), &["path"]),
         tool("listen", "Transcript of an audio or video file, by an engine the data's label allows.",
              json!({ "path": path }), &["path"]),
         tool("speak", "Read a text file aloud into an audio file in your compartment.",
@@ -819,6 +862,34 @@ impl Server {
     /// file tool of their own that lists folders. Each folder is judged like a read before it is
     /// entered; names starting with a dot (labels, cpt's own files) are left out. Names only:
     /// what a file holds is read (and tagged) by `read` or the file tools.
+    fn inspect(&self, path: &str) -> Result<String, String> {
+        const MAX_BYTES: u64 = 64 << 20;
+        let me = self.session.as_ref().expect("checked");
+        let root = self.root()?;
+        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &self.cwd)?;
+        // Only the compartment's own files: what an agreement opens is read with read,
+        // which carries where it came from.
+        let own = d.allowed && d.agreement.is_none();
+        let event = json!({ "tool": "cpt inspect", "access": "read", "path": target.path, "session": me, "compartment": me,
+                            "run": self.run, "allowed": own, "reason": d.reason, "agreement": d.agreement });
+        crate::audit::append(&root, &event).map_err(|e| format!("audit log unavailable, so inspect is refused: {e}"))?;
+        if !d.allowed {
+            return Err(d.reason);
+        }
+        if !own {
+            return Err("inspect looks only at your compartment's own files: read this one with read".into());
+        }
+        let meta = std::fs::metadata(&target.path).map_err(|e| format!("{}: {e}", target.path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a file", target.path.display()));
+        }
+        if meta.len() > MAX_BYTES {
+            return Err(format!("{} is over {} MiB", target.path.display(), MAX_BYTES >> 20));
+        }
+        let bytes = std::fs::read(&target.path).map_err(|e| format!("cannot read {}: {e}", target.path.display()))?;
+        Ok(serde_json::to_string_pretty(&inspect_bytes(&bytes)).unwrap_or_default())
+    }
+
     fn list(&self, path: &str, depth: u64) -> Result<String, String> {
         const MAX_ENTRIES: usize = 500;
         let me = self.session.as_ref().expect("checked");
@@ -1125,6 +1196,7 @@ impl Server {
                 Ok(text.trim_end().to_owned())
             }
             "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
+            "inspect" => self.inspect(s("path")?),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),
             "send" => {
                 let me = self.session.as_ref().expect("checked");

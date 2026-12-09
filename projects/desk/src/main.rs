@@ -171,6 +171,19 @@ fn one(db: &dyn Db, statement: Statement) -> Result<bool> {
     Ok(t.committed)
 }
 
+/// The log's name for what the person did at the desk's command line, not in a message.
+const BY_HAND: &str = "person:cli";
+
+/// What the person did by hand since the coordinator's last answer (seen: the coordinator
+/// found a thread gone from the ledger and could only guess why).
+fn by_hand(db: &dyn Db) -> Result<Vec<String>> {
+    let rows = db.query(
+        sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
+        &[json!(BY_HAND)],
+    )?;
+    Ok(rows.iter().filter_map(|r| r["text"].as_str().map(str::to_owned)).collect())
+}
+
 fn log(db: &dyn Db, who: &str, text: &str) -> Result<()> {
     db.tx(&[Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
         .param(now())
@@ -448,9 +461,13 @@ enum Heard {
 fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message: &str) -> Result<(String, Vec<Value>)> {
     let front = db.query(sql("SELECT conversation FROM front WHERE name = 'coordinator'"), &[])?;
     let resume = front.first().and_then(|r| r["conversation"].as_str().map(str::to_owned));
+    let hand = by_hand(db)?;
+    let hand = if hand.is_empty() { String::new() } else { format!("Since your last answer, the person by hand: {}.\n\n", hand.join("; ")) };
     let prompt = format!(
         "You are the desk of compartment {}: the one agent the person talks to. You coordinate threads.\n\
-         Roles threads may run as (what each may do):\n{}\n\nThreads now:\n{}\n\n{}\n\n{}",
+         Roles threads may run as (what each may do):\n{}\n\
+         Every thread, shell or not, has cpt's tools: read and list (files it may read), inspect (a \
+         file's form without its text: bytes, byte order mark, UTF-8, line endings), work_* (work items).\n\nThreads now:\n{}\n\n{hand}{}\n\n{}",
         s.compartment,
         s.reach.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"),
         ledger(db)?,
@@ -640,6 +657,10 @@ fn main() -> Result<std::process::ExitCode> {
         ("close", [id]) => {
             db.migrate(&steps())?;
             let done = apply(db, &s, &Action::Close { thread: id.clone() })?;
+            if done.is_ok() {
+                // The coordinator hears of it at its next turn (see `by_hand`).
+                log(db, BY_HAND, &format!("closed {id} at the desk's command line"))?;
+            }
             json!({"schema": "cpt.desk-close/1", "thread": id, "closed": done.is_ok(), "why": done.err()})
         }
         _ => return Err(usage.into()),
@@ -834,6 +855,26 @@ mod tests {
         ]);
         say(&db, &host, &s, "retry").unwrap();
         assert_eq!(status(&db, "t1"), "failed");
+    }
+
+    #[test]
+    fn the_coordinator_hears_what_the_person_did_by_hand_once() {
+        let db = db();
+        let s = settings();
+        let host = Scripted::new(&[
+            ("coordinator", r#"{"reply": "ok", "actions": [{"open": {"title": "A", "role": "writer", "goal": "x"}}]}"#),
+            ("writer", "done"),
+            ("coordinator", r#"{"reply": "done"}"#),
+        ]);
+        say(&db, &host, &s, "go").unwrap();
+        apply(&db, &s, &Action::Close { thread: "t1".into() }).unwrap().unwrap();
+        log(&db, BY_HAND, "closed t1 at the desk's command line").unwrap();
+        let host = Scripted::new(&[("coordinator", r#"{"reply": "noted"}"#), ("coordinator", r#"{"reply": "again"}"#)]);
+        say(&db, &host, &s, "status?").unwrap();
+        say(&db, &host, &s, "and now?").unwrap();
+        let told = host.told.borrow();
+        assert!(told[0].2.contains("the person by hand: closed t1"), "{}", told[0].2);
+        assert!(!told[1].2.contains("by hand"), "{}", told[1].2);
     }
 
     #[test]

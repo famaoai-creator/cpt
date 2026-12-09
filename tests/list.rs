@@ -72,3 +72,49 @@ fn an_agent_does_not_open_a_second_work_for_an_artifact_under_way() {
     // The person (or a recipe) may still open what they mean to.
     assert!(work::open(&p, "a second report", art(), "person:P").is_ok());
 }
+
+/// The cpt tool `inspect`: a session with no shell checks the form of what it wrote (a CSV
+/// with a byte order mark, its line endings), without the text, in its own compartment only.
+#[test]
+fn a_session_inspects_the_form_of_its_own_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("work");
+    w(&root.join(cpt::ROOT_FILE), "");
+    w(&root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = []\n");
+    w(&root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = []\n");
+    fs::create_dir_all(root.join("company-b/work")).unwrap();
+    fs::write(root.join("company-b/work/list.csv"), b"\xEF\xBB\xBFname,mail\r\nA,a@x\r\nB,b@x").unwrap();
+    w(&root.join("company-a/inbox/price.md"), "secret\n");
+    fs::create_dir_all(base.join("state")).unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(cpt::CompartmentId::new("company-b").unwrap()),
+        run: Some("r-inspect".into()),
+        cwd: root.join("company-b"),
+        config_dir: None,
+        state_dir: base.join("state"),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let call = |args: Value| -> Value { server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "inspect", "arguments": args } })).unwrap() };
+    let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+    let v = call(json!({ "path": "work/list.csv" }));
+    let facts: Value = serde_json::from_str(&text(&v)).unwrap_or(Value::Null);
+    assert_eq!(facts["bom"], "utf-8", "{v}");
+    assert_eq!(facts["utf8"], true);
+    assert_eq!(facts["lines"], 3);
+    assert_eq!(facts["line_endings"], json!({ "lf": 0, "crlf": 2, "cr": 0 }));
+    assert_eq!(facts["ends_with_line_ending"], false);
+    assert!(!text(&v).contains("a@x"), "no text of the file");
+    // Another compartment's file: refused, and in the log.
+    let v = call(json!({ "path": "../company-a/inbox/price.md" }));
+    assert_eq!(v["result"]["isError"], true, "{v}");
+    let log = cpt::audit::read(&root, None, None).unwrap();
+    let seen: Vec<&Value> = log.iter().filter(|l| l["tool"] == "cpt inspect").collect();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().any(|l| l["allowed"] == false));
+    assert_eq!(cpt::mcp::inspect_bytes(b"")["lines"], 0);
+    assert_eq!(cpt::mcp::inspect_bytes(b"a\nb\n")["lines"], 2);
+}
