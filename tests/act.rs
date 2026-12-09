@@ -693,3 +693,124 @@ fn a_states_do_is_asked_again_after_its_first_request_failed_before_recording() 
     assert!(ok, "{all}");
     assert_eq!(t.seen().len(), n);
 }
+
+#[test]
+fn a_waiting_write_is_made_with_the_arguments_it_was_asked_with_and_refused_once_its_envelope_changed() {
+    let t = T::new();
+    t.launch("r1", None);
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("Not done yet"), "{a}");
+    let id = t.acts()[0]["act"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    // The envelope is in the compartment's out/, which its sessions may write.
+    let file = t.root.join(format!("b/out/act/{id}.json"));
+    let asked = fs::read_to_string(&file).unwrap();
+    fs::write(&file, asked.replace("\"x\"", "\"y\"")).unwrap();
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert!(t.seen().is_empty(), "a changed envelope is not made");
+    assert_eq!(t.acts()[0]["status"], "pending");
+    // As it was asked, it is made.
+    fs::write(&file, &asked).unwrap();
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "x" })]);
+}
+
+const LOOP: &str = r#"schema = "cpt.process/1"
+name = "file-issue"
+version = 3
+start = "draft"
+final = ["done"]
+open_on = { inbox = "asks" }
+
+[state.draft]
+work = "write"
+actions = ["fake:create_issue"]
+
+[state.review]
+max_visits = 3
+
+[[edge]]
+from = "draft"
+to = "review"
+cause = { person = true }
+
+[[edge]]
+from = "review"
+to = "draft"
+cause = { person = true }
+
+[[edge]]
+from = "draft"
+to = "done"
+cause = { act = "fake:create_issue" }
+"#;
+
+#[test]
+fn a_write_asked_in_an_earlier_stay_of_a_state_is_not_made_in_a_later_one() {
+    let t = T::new();
+    t.use_process(LOOP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    let a = t.call("r1", "create_issue", json!({ "title": "first" }));
+    assert!(text(&a).contains("Not done yet"), "{a}");
+    let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
+    for to in ["review", "draft"] {
+        cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", to, "", "person:test").unwrap();
+    }
+    // Asked again in this stay; a rule then delivers what waits.
+    let a = t.call("r1", "create_issue", json!({ "title": "second" }));
+    assert!(text(&a).contains("Not done yet"), "{a}");
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "second" })], "only this stay's write is made");
+}
+
+#[test]
+fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_answer() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    // From now on the connector takes two seconds and answers every call with an error;
+    // merge is reversible here.
+    let slow = FAKE.replace("import sys, json", "import sys, json, time").replace("        seen.flush()\n", "        seen.flush()\n        time.sleep(2)\n");
+    fs::write(t.base.join("fail.py"), slow.replace("\"isError\": False", "\"isError\": True")).unwrap();
+    fs::write(
+        t.config.join("connections.toml"),
+        format!(
+            "[fake]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"{}\", \"{}\"]\nreads = [\"search\"]\neffects = {{ \"create_*\" = \"reversible\", \"merge\" = \"reversible\" }}\n",
+            t.base.join("fail.py").display(),
+            t.base.join("seen.jsonl").display()
+        ),
+    )
+    .unwrap();
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    // A hold put and lifted while the merge is being made is not one after its answer.
+    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    c.args(["matter", "tick"]).current_dir(&t.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    t.env(&mut c);
+    let mut tick = c.spawn().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while merges() == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(merges(), 1, "the merge was not asked");
+    assert!(cpt::autonomy::hold(&t.root, &t.state, "matter:company-b/m1", "meanwhile", "person:test").unwrap());
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    tick.wait().unwrap();
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 1, "the error is not asked again by itself");
+    assert!(cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"));
+    // The person lifts the hold after the answer: asked again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 2);
+}

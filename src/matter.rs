@@ -764,11 +764,14 @@ fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -
     Ok(out)
 }
 
+/// Whether the matter's hold was lifted after a write's answer came (`at`, its fate's time):
+/// strictly after, so an unhold while the call was under way, or in the same second, does
+/// not count as the person having seen the error.
 fn unheld_after(root: &Path, c: &Compartment, m: &Matter, at: Option<i64>) -> Result<bool, String> {
     let Some(at) = at else { return Ok(false) };
     let scope = format!("matter:{}/{}", c.id, m.id);
     for l in crate::audit::read(root, None, None)? {
-        if l["event"] == "unhold" && l["scope"] == scope && l["time"].as_str().and_then(crate::clock::parse).is_some_and(|t| t >= at) {
+        if l["event"] == "unhold" && l["scope"] == scope && l["time"].as_str().and_then(crate::clock::parse).is_some_and(|t| t > at) {
             return Ok(true);
         }
     }
