@@ -322,20 +322,28 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
 mod tests {
     use super::*;
 
-    const ONE: &str = "[loop.desk-acme]\ncompartment = \"acme\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", \"exit 0\"]\nevery = \"5m\"\n";
+    #[cfg(windows)]
+    const PROGRAM: &str = "C:/Windows/System32/cmd.exe";
+    #[cfg(not(windows))]
+    const PROGRAM: &str = "/bin/sh";
+
+    fn one() -> String {
+        format!("[loop.desk-acme]\ncompartment = \"acme\"\nprogram = \"{PROGRAM}\"\nargs = [\"-c\", \"exit 0\"]\nevery = \"5m\"\n")
+    }
 
     #[test]
     fn a_loop_is_read_with_its_defaults_and_refused_when_unclear() {
-        let l = &parse(ONE).unwrap()[0];
+        let one = one();
+        let l = &parse(&one).unwrap()[0];
         assert_eq!((l.every, l.stall_after, l.timeout), (300, 900, 900));
         assert_eq!(l.scopes(), ["compartment:acme", "loop:desk-acme"]);
         assert_eq!(Loop { args: vec!["--settings".into(), "{cpt}".into()], ..l.clone() }.argv(Path::new("/x/cpt")), ["--settings", "/x/cpt"]);
         for bad in [
-            ONE.replace("/bin/sh", "sh"),
-            ONE.replace("5m", "10s"),
-            ONE.replace("desk-acme", "Desk"),
-            format!("{ONE}stall_after = \"5m\"\n"),
-            format!("{ONE}shell = true\n"),
+            one.replace(PROGRAM, "sh"),
+            one.replace("5m", "10s"),
+            one.replace("desk-acme", "Desk"),
+            format!("{one}stall_after = \"5m\"\n"),
+            format!("{one}shell = true\n"),
             "[loops.x]\n".to_owned(),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
@@ -344,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_loop_stalls_when_it_has_not_succeeded_for_a_while_or_failed_twice() {
-        let l = &parse(ONE).unwrap()[0];
+        let l = &parse(&one()).unwrap()[0];
         let mut r = Record::default();
         // Never installed, never run: nothing to wait for yet.
         assert_eq!(stalled(l, &r, 10_000), None);
