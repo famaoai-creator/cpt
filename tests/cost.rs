@@ -129,6 +129,18 @@ fn claude_settings_keep_hooks_and_permission_checks_on() {
     assert_eq!(p["settings"]["permissions"]["disableBypassPermissionsMode"], "disable");
 }
 
+#[test]
+fn claude_settings_keep_the_accounts_skills_and_plugins_out_of_the_compartment() {
+    let t = T::new("\"claude\"", "");
+    let p = t.plan(&[]);
+    assert_eq!(p["settings"]["syncClaudeAiSkills"], false);
+    assert_eq!(p["settings"]["syncClaudeAiPlugins"], false);
+    let reserved = cpt::adapter::Adapter::describe(&cpt::adapter::builtin::claude::Claude).reserved_settings;
+    for k in ["syncClaudeAiSkills", "syncClaudeAiPlugins"] {
+        assert!(reserved.iter().any(|r| r == k), "{k}");
+    }
+}
+
 // ---- prices ------------------------------------------------------------------------------
 
 const PRICES: &str = r#"{ "version": "1.0.0", "currency": "USD", "unit": "per_1k_tokens",

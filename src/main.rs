@@ -207,7 +207,8 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            there; the person decides)
   cpt hold <scope> [--stop] --reason <text>...
                                            hold all, compartment:<c>, recipe:<c>/<r>, source:<c>/<s>,
-                                           decision:<d> or rule:<id> (--stop: its sessions stop too)
+                                           decision:<d>, rule:<id> or ext:<name>/<c>[/<id>]
+                                           (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
   cpt audit follow [--from <line>] [<dir>]

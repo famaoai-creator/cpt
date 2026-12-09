@@ -916,13 +916,24 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
         Some(("compartment", c)) => crate::label::CompartmentId::new(c).is_ok(),
         Some(("recipe" | "source" | "process" | "matter", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
         Some(("decision", d)) => DELEGABLE.contains(&d) || PLANNED.contains(&d),
+        // An extension's own scope, which the extension checks (`cpt hold list`):
+        // `ext:<name>/<c>`, or something of it, `ext:<name>/<c>/<id>`.
+        Some(("ext", x)) => {
+            let mut parts = x.splitn(3, '/');
+            let (name, c, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next());
+            !name.is_empty()
+                && name.len() <= 32
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && crate::label::CompartmentId::new(c).is_ok()
+                && id.is_none_or(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+        }
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
         _ => false,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d> or rule:<id>"))
+        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id> or ext:<name>/<c>[/<id>]"))
     }
 }
 
@@ -1924,6 +1935,11 @@ mod tests {
         assert!(unhold(&root, &state, "compartment:company-b", "test").unwrap());
         assert!(matches!(decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap(), Outcome::Live { .. }));
         assert!(check_scope("compartment:Nope/x").is_err());
+        // An extension's scope: its name, a compartment, and what of it.
+        assert!(check_scope("ext:desk/company-b").is_ok() && check_scope("ext:desk/company-b/t1").is_ok());
+        for bad in ["ext:desk", "ext:Desk/company-b", "ext:desk/Nope", "ext:desk/company-b/", "ext:desk/company-b/a/b"] {
+            assert!(check_scope(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -987,11 +987,19 @@ pub mod local {
 
     impl Db for Local {
         fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error> {
+            // As cpt's store: a step applied once is not applied again.
             let c = self.0.lock().unwrap();
-            for (_, s) in steps {
-                c.execute_batch(s.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?).map_err(e)?;
+            c.execute_batch("CREATE TABLE IF NOT EXISTS local_steps (version INTEGER PRIMARY KEY)").map_err(e)?;
+            let mut applied = Vec::new();
+            for (v, s) in steps {
+                let done: bool = c.query_row("SELECT count(*) > 0 FROM local_steps WHERE version = ?1", [v], |r| r.get(0)).map_err(e)?;
+                if !done {
+                    c.execute_batch(s.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?).map_err(e)?;
+                    c.execute("INSERT INTO local_steps (version) VALUES (?1)", [v]).map_err(e)?;
+                    applied.push(*v);
+                }
             }
-            Ok(steps.iter().map(|(v, _)| *v).collect())
+            Ok(applied)
         }
         fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error> {
             let c = self.0.lock().unwrap();

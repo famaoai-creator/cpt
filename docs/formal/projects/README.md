@@ -13,6 +13,7 @@ uv run --no-project --with z3-solver python f4_device_window_z3.py   # Z3 を使
 python3 f5_meeting_tick.py
 python3 f6_workflow_prerequisites.py
 python3 f7_operator_tick_lease.py
+python3 f8_desk_threads.py
 ```
 
 どれも、期待どおりなら終了コード0です。期待どおりとは、直す前のコード（または守りの1行を外したもの）で反例が見つかり、今のコードで性質が成り立つことです。
@@ -28,6 +29,7 @@ python3 f7_operator_tick_lease.py
 | F5 | `projects/playground/src/meeting_tick.rs` から呼ぶ `meeting-audio capture`・`screen`、`Memo::submit` → Voice の `meeting::memo` → `cpt work open --ref` | 2つの tick が同時に動いても、1つの枠の録音・スクリーンショットは1回、1つの会議のメモの Work は1つ | 20 状態、45 状態すべてで成り立ちます。存在の確認をロックの前にした版、参照で Work を探さない版では反例が出ます |
 | F6 | `projects/workflow/src/main.rs` の `add_dependency`、`dependency_inputs` → `plan`・`start_attempt`（store の `tx` と `dependencies_are`） | 試行の依頼は、その Work の前工程すべてから作られている（その後も前工程は増えない） | 165 状態すべてで成り立ちます。数の確かめが無い版、試行があっても前工程を足せる版では、3手の反例が出ます |
 | F7 | `projects/operator/src/main.rs` の `TickLease`（store の `kv.get`・`kv.cas`） | 同じプロジェクトの tick は、借用の期限内に2つ同時に動かない（期限を過ぎて動き続けた tick とは重なりうる。同じ版の二重起動は F1 が防ぐ） | 21,337 状態すべてで成り立ちます。版を見ずに置く版では4手、返すときにキーを消す版では10手の反例（期限切れの tick が次の tick の借用を消す）が出ます |
+| F8 | `projects/desk/src/main.rs` の `run_threads`・`sweep`・`apply`（スレッドの番を取る・記録する・取り残しを中断にする） | 頼まれていない番は動かない（途中で落ちた番は `interrupted` になり、ひとりでにやり直さない）。同じスレッドの番は、取った期限の内に2つ同時に動かない。記録に残るのは、そのとき番を持っていた番の報告だけ | 984 状態すべてで成り立ちます。状態を見ずに番を取る版では2手、番を確かめずに記録する版では10手（期限切れの番の報告が、後の番の報告を上書きする）、取り残しを待ち行列に戻す版では6手の反例が出ます |
 
 ## 見つかったもの
 

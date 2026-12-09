@@ -15,8 +15,10 @@ use std::path::Path;
 pub struct Claude;
 
 /// Settings an LLM contract may not set.
-const RESERVED: &[&str] =
-    &["hooks", "permissions", "sandbox", "mcpServers", "enabledMcpjsonServers", "disableAllHooks", "model", "effortLevel"];
+const RESERVED: &[&str] = &[
+    "hooks", "permissions", "sandbox", "mcpServers", "enabledMcpjsonServers", "disableAllHooks", "model", "effortLevel",
+    "syncClaudeAiSkills", "syncClaudeAiPlugins",
+];
 
 /// Tools that reach nothing outside the session: the shell (confined by the sandbox),
 /// subagents (they run as the same session, through the hook), plans, to-dos and
@@ -216,6 +218,12 @@ impl Adapter for Claude {
             // Project settings sit below these: they cannot turn the hooks or the permission
             // checks off.
             "disableAllHooks": false,
+            // The account's claude.ai skills and plugins are the same in every compartment:
+            // synced into the agent folder they would pass by the skills cpt places from
+            // the compartment's knowledge (and the next launch stops on them, see
+            // skills::place). Seen with Claude Code 2.1.341 after /login.
+            "syncClaudeAiSkills": false,
+            "syncClaudeAiPlugins": false,
             "permissions": { "deny": deny, "allow": allow, "disableBypassPermissionsMode": "disable" },
             "sandbox": {
                 "enabled": true,

@@ -1193,7 +1193,7 @@ cpt work run --role senior w12     # この作業を、この役割で渡す（c
 cpt work stats                     # レシピの版ごとに：初回で受理された割合、rework、reject、review の理由、止まっている作業
 ```
 
-**改善のループ：** `cpt work stats` で、レシピの版ごとの結果と、人が書いた rework の理由を見ます。それをもとに、手順書（`roles/<役割>.md`）やレシピを直し、`version` を上げます。直すのは人です。エージェントが自分の手順書を書き換える経路はありません。版ごとに数字が分かれるので、直した前後を比べられます（版を上げた後に来た項目から、新しい版の数字になります）。学んだことはそのコンパートメントの中に閉じています。ほかのコンパートメントに使うときは、人が一般化してから移します。
+**改善のループ：** `cpt work stats` で、レシピの版ごとの結果と、人が書いた rework の理由を見ます。それをもとに、手順書（`roles/<役割>.md`）やレシピを直し、`version` を上げます。直すのは、人か、人が `write = ["roles"]` を与えた役割のエージェントです（[Desk](projects/desk/README.md) の改善役のスレッドなど）。コンパートメントの中の改善は自律的にしてよく、書いたものは監査ログと由来の印に残ります。版ごとに数字が分かれるので、直した前後を比べられます（版を上げた後に来た項目から、新しい版の数字になります）。学んだことはそのコンパートメントの中に閉じています。全コンパートメントに共通のナレッジに引き上げるのは判断です（`cpt knowledge adopt`。人か、人が書いた規則が決めます）。
 
 ## まとめ役の役割：振り分け役（classifier）と進行役（orchestrator）
 
@@ -1341,7 +1341,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `cpt hold <scope> --reason …`：誰でもかけられます（`--stop` を付けると、そのコンパートメントのセッションも止めます）。
   - `cpt unhold` で解除できるのは人だけです。
   - hold した範囲では、規則による判断も自動の受け渡しも、分類役も止まります。
-  - 範囲は `all`、`compartment:<c>`、`recipe:<c>/<r>`、`source:<c>/<s>`、`decision:<d>`、`rule:<id>` です。
+  - 範囲は `all`、`compartment:<c>`、`recipe:<c>/<r>`、`source:<c>/<s>`、`decision:<d>`、`rule:<id>`、`ext:<拡張>/<c>[/<id>]` です。`ext:` は拡張が自分で確かめる範囲です（`cpt hold list` を読みます。たとえば cpt-desk は `ext:desk/<c>` で窓口ごと、`ext:desk/<c>/<スレッド>` でスレッドを1つ止めます）。
 - **ブレーカー：** 失敗の連続や抜き取りでの不同意が上限に達すると、cpt が自分で hold をかけます（`by = "breaker"`）。hold は、上限に達した失敗や不同意を書くのと同じロックの中で、それより先に書きます。そのため、その間に規則が live で決めることはなく、途中でプロセスが落ちても hold は残ります。
 - **取り消し：** `cpt work retract <id> --reason …` で、受理済みの成果を `out/`（と `share/`）から下げ、由来の印ごと `work/retracted/<id>/` に移します。作業は人のレビュー待ちに戻ります。
 - **統制パック：** ガイドライン（金融庁の AI ディスカッションペーパーなど）が求める統制を、別のファイルで重ねられます。パックに書けるのは次のとおりで、どれも締める方向にだけ働きます。
@@ -2496,6 +2496,7 @@ skill は**知識の一つの形**として扱います（下の「知識」）�
 - skill は `SKILL.md` のあるフォルダです。`<エージェント>` は adapter の名前（`claude`、`codex` など）です。同じ名前の skill は、下の行（近い方）が上の行を置き換え、起動時の注記にそう出ます。
 - **起動時：** `cpt run` は、そのセッションの skills を、エージェントのフォルダの、エージェントが本人の skills を読む場所に写します。場所は adapter が `Describe` の `skills` で示します（Claude Code は `CLAUDE_CONFIG_DIR/skills/`、Codex は `CODEX_HOME/skills/`）。示さないエージェント（いまは Devin、Grok、Antigravity、API）には写さず、注記で知らせます。スクリプトの実行権は保たれます。`--print` と監査ログの開始の行に、名前・出どころ・sha256 が残ります。
 - **写しは cpt のものです。** セッションはエージェントのフォルダの skills に書けません（新しい名前でも）。skill を直すのは元の場所（`knowledge/skills/`）で、次の起動から効きます。cpt が置いた覚えのないものがそこにあれば、消さずに起動を止め、どこへ移すかを示します。
+- **アカウントの skills は写しません。** Claude Code はサインインしたアカウントの claude.ai の skills と plugins を、エージェントのフォルダに同期します。中身は全コンパートメントで同じで、cpt の配置を通りません。そのため cpt は、`syncClaudeAiSkills` と `syncClaudeAiPlugins` を `false` にして起動します（LLM の契約からは変えられません）。コンパートメントで使う skill は `knowledge/skills/` に置きます。
 - **由来：** コンパートメントの skill は、起動時に元の場所の印をセッションに引き継ぎます（写しには履歴がないため）。common の skill に他のコンパートメントの印が付いていれば、起動を断ります（common は他のコンパートメントの情報を渡さない）。skill の中のリンクと、リンクの skill は断ります。1つの skill は 32 MiB までです。
 - **改善の流れ：**
   1. コンパートメントのセッションが、そのコンパートメントの `knowledge/skills/` で skill を作り、直します（`cpt work` で目的と受理条件を付けてもかまいません）。
@@ -2861,6 +2862,7 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 | [Documents](projects/documents/README.md) | `cpt read --local --json` のローカル抽出と由来 |
 | [Control](projects/control/README.md) | CPT の拒否専用 gate を使った業務承認と実行上限 |
 | [Operator](projects/operator/README.md) | Work と承認の照会、人のレビューへの入口 |
+| [Desk](projects/desk/README.md) | 人が話す相手は1つ（窓口）。まとめ役がスレッドを開いて続け、各ターンは `cpt ask --role`/`--resume`。台帳は `cpt store`、止めるのは `cpt hold ext:desk/<c>` |
 | [Connections](projects/connections/README.md) | 受信、指紋付き送信確認、結果不明時の照合 |
 | [Box](projects/box/README.md) | 読み取り専用の Box のコネクタ（MCP、`box_search`・`box_download`）。コンパートメントの秘密のトークンと、許したフォルダの中だけ |
 

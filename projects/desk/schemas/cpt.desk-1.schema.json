@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.desk/1",
+  "title": "What one say or tick of the desk did",
+  "description": "cpt-desk say / tick (projects/desk/src/main.rs): the coordinator's reply, its actions (done or refused, with why), the thread turns that ran (or were held, or a note on a limit), and the coordinator's report on them. A tick may answer only held (a hold scope) or busy (another say/tick holds the lane). Owner: projects/desk.",
+  "x-owner": "projects/desk",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.desk/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "at": {
+      "type": "integer"
+    },
+    "reply": {
+      "type": "string"
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "object"
+          },
+          "done": {
+            "type": "string"
+          },
+          "refused": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ran": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "failed",
+              "superseded"
+            ]
+          },
+          "report": {
+            "type": "string"
+          },
+          "held": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "report": {
+      "type": "string"
+    },
+    "queued": {
+      "type": "array"
+    },
+    "held": {
+      "type": "string"
+    },
+    "busy": {
+      "const": true
+    }
+  }
+}
