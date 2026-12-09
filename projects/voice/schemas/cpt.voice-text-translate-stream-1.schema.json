@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-text-translate-stream/1",
+  "title": "Voice persistent text translation worker protocol (request)",
+  "description": "Persistent variant of cpt.voice-text-translate/1: the worker prints {\"type\":\"ready\"}, then reads one {\"text\"} per line and answers one cpt.voice-text-translation/1 per line.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-text-translate-stream/1"
+    },
+    "text": {
+      "type": "string",
+      "description": "the request read on stdin: {\"text\": ...} (no schema key)"
+    }
+  },
+  "additionalProperties": true
+}

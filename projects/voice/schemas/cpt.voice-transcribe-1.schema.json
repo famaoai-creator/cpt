@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-transcribe/1",
+  "title": "Voice transcription worker protocol",
+  "description": "Protocol name passed as argv[1] to an STT worker (`cpt.voice-transcribe/1 <model> <language> <track> <wav>`); no stdin; it answers cpt.voice-transcript/1. This schema only names the protocol.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-transcribe/1"
+    }
+  },
+  "additionalProperties": true
+}

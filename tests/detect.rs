@@ -79,3 +79,60 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
     assert_eq!(now, was, "the same variables as when core listed them");
     assert!(!inherited.iter().any(|p| "PATH".starts_with(p.as_str()) || "HOME".starts_with(p.as_str())));
 }
+
+/// What `cpt llms` looks for, and the connection it suggests, is the adapters' to say: the
+/// core fills in what it found (a variable's value, or a default), and a sign with no
+/// connection is listed for information only.
+#[test]
+fn the_signs_looked_for_and_the_connections_suggested_are_the_adapters() {
+    use cpt::adapter::detect::{fill, Sign};
+    assert_eq!(fill("a=${A} b=${B:-<b>} c=${C}", &|k| (k == "A").then(|| "1".to_owned())), "a=1 b=<b> c=");
+    let declared: Vec<Sign> = cpt::adapter::all().iter().flat_map(|a| a.detect()).collect();
+    assert!(declared.iter().any(|s| matches!(s, Sign::Server { port: 11434, .. })), "a local server the Claude adapter can talk to");
+    // The Vertex sign: the project from the environment, the region left for the person.
+    let env = |k: &str| match k {
+        "CLAUDE_CODE_USE_VERTEX" => Some("1".to_owned()),
+        "ANTHROPIC_VERTEX_PROJECT_ID" => Some("proj-x".to_owned()),
+        _ => None,
+    };
+    let found = detect::cloud(&env, &home());
+    let vertex = found.iter().find(|f| f.name == "vertex").unwrap();
+    let c = vertex.connection.as_deref().unwrap();
+    assert!(c.contains("ANTHROPIC_VERTEX_PROJECT_ID = \"proj-x\"") && c.contains("CLOUD_ML_REGION = \"<region>\""), "{c}");
+    assert!(vertex.usable_by_cpt_run && vertex.allow_name.as_deref() == Some("vertex"));
+    // A key only the API agent reads: listed, not offered.
+    let found = detect::cloud(&|k: &str| (k == "XAI_API_KEY").then(|| "x".to_owned()), &home());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "xai-grok");
+    assert!(!found[0].usable_by_cpt_run && found[0].connection.is_none() && found[0].detail.contains("agent = \"api\""));
+    // A server that lists no models: listed, not offered.
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| "{}".to_owned()));
+    assert_eq!((found.len(), found[0].name.as_str(), found[0].usable_by_cpt_run), (1, "lmstudio", false));
+}
+
+/// A local server or a profiles file is not trusted to write the TOML offered for pasting:
+/// a name with quotes, spaces or line breaks is left out, the plain ones are offered.
+#[test]
+fn a_name_that_could_write_toml_of_its_own_is_left_out_of_the_connection_offered() {
+    use cpt::adapter::detect::Sign;
+    let body = r#"{"data": [{"id": "qwen3:8b"}, {"id": "x\"\n[evil]\nkey = \"1"}]}"#;
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| body.to_owned()));
+    assert_eq!(found.len(), 1, "{found:?}");
+    let c = found[0].connection.as_deref().unwrap();
+    assert!(c.contains("qwen3:8b") && !c.contains("evil"), "{c}");
+    let declared: Vec<Sign> = cpt::adapter::all().iter().flat_map(|a| a.detect()).collect();
+    let (file, prefix) = declared
+        .iter()
+        .find_map(|s| match s {
+            Sign::Profiles { file, prefix, .. } => Some((file.clone(), prefix.clone())),
+            _ => None,
+        })
+        .expect("an adapter reads cloud profiles");
+    let home = std::env::temp_dir().join(format!("cpt-detect-profiles-{}", std::process::id()));
+    std::fs::create_dir_all(home.join(&file).parent().unwrap()).unwrap();
+    std::fs::write(home.join(&file), format!("[{prefix}work]\n[{prefix}bad\" x]\n")).unwrap();
+    let found = detect::cloud(&|_: &str| None, &home);
+    let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(found.len(), 1, "{names:?}");
+    assert!(found.iter().all(|f| f.connection.as_deref().is_none_or(|c| !c.contains("bad"))), "{found:?}");
+}

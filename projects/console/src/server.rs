@@ -9,7 +9,9 @@
 //!
 //! API (JSON): `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
 //! `POST /api/act`, `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
-//! `PUT|DELETE /api/layouts/<name>`.
+//! `PUT|DELETE /api/layouts/<name>`, `GET|POST /api/review` (a Work's artifact, one new
+//! review round), `GET /api/review/history`, `POST /api/review/frame` (a one-use address of
+//! the rendered page, `GET /frame/<ticket>`, served sandboxed: no scripts).
 
 use crate::config::{self, Config, Layout};
 use crate::model::Action;
@@ -24,7 +26,10 @@ const INDEX: &str = include_str!("../assets/index.html");
 const CSS: &str = include_str!("../assets/app.css");
 const JS: &str = include_str!("../assets/app.js");
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// A review's rendered page: no scripts at all (sandbox), its own inline styles, nothing
+/// loaded, framed only by the console's page.
+pub const FRAME_CSP: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const MAX_BODY: usize = 1 << 20;
 
 pub struct Server {
@@ -61,6 +66,8 @@ pub struct Response {
     pub status: u16,
     pub kind: &'static str,
     pub body: Vec<u8>,
+    /// The page's policy; the rendered page of a review is served sandboxed ([`FRAME_CSP`]).
+    pub csp: &'static str,
 }
 
 fn ok_json(v: Value) -> Response {
@@ -68,6 +75,7 @@ fn ok_json(v: Value) -> Response {
         status: 200,
         kind: "application/json; charset=utf-8",
         body: v.to_string().into_bytes(),
+        csp: CSP,
     }
 }
 fn err(status: u16, msg: impl Into<String>) -> Response {
@@ -75,6 +83,7 @@ fn err(status: u16, msg: impl Into<String>) -> Response {
         status,
         kind: "application/json; charset=utf-8",
         body: json!({ "error": msg.into() }).to_string().into_bytes(),
+        csp: CSP,
     }
 }
 
@@ -171,10 +180,11 @@ fn write_response(s: &mut TcpStream, r: &Response) {
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {CSP}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
         r.status,
         r.kind,
-        r.body.len()
+        r.body.len(),
+        r.csp
     );
     let _ = s.write_all(head.as_bytes());
     let _ = s.write_all(&r.body);
@@ -291,66 +301,47 @@ fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
     }
 }
 
-/// Folders of the operator's files (as cpt governs them) a new file may be written in.
-const OPERATOR_DIRS: &[&str] = &[
-    "controls/",
-    "tool-runtimes/",
-    "ext/",
-    "generation-extensions/",
-];
-
-/// Where operator's file `file` is: one cpt lists (`cpt ext files`), or a new file in one of
-/// the governed folders. Only from a console that acts for the person.
-fn operator_path(c: &Console, file: &str) -> Result<std::path::PathBuf, String> {
+/// Only a console that acts for the person reads or changes the operator's files.
+fn for_the_person(c: &Console) -> Result<(), String> {
     if c.source.person.is_none() {
         return Err(
             "this console acts for no one: start it at a terminal to change the operator's files"
                 .into(),
         );
     }
-    let simple = |n: &str| {
-        !n.is_empty()
-            && !n.starts_with('.')
-            && n.chars()
-                .all(|x| x.is_ascii_alphanumeric() || "-_.".contains(x))
-    };
-    let v = c.source.json(None, &["ext", "files"], "cpt.ext-files/1")?;
-    let config = std::path::PathBuf::from(v["config"].as_str().ok_or("cpt gave no config folder")?);
-    let listed = v["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|f| f["file"] == file);
-    let in_dir = OPERATOR_DIRS.iter().any(|d| {
-        file.strip_prefix(d)
-            .is_some_and(|n| simple(n) && (n.ends_with(".toml") || n.ends_with(".cedar")))
-    });
-    if file.contains("..")
-        || file.starts_with('/')
-        || !(listed || in_dir)
-        || file == "ext/accepted.json"
-    {
-        return Err(format!("{file:?} is not one of the operator's files"));
-    }
-    Ok(config.join(file))
+    Ok(())
 }
 
+/// One of the operator's files as cpt reads it (`cpt config get`): cpt says which files
+/// these are and where they are.
+pub(crate) fn read_operator(c: &Console, file: &str) -> Result<Value, String> {
+    for_the_person(c)?;
+    c.source
+        .client(None)
+        .config_get(file)
+        .map_err(|e| e.to_string())
+}
+
+/// Write one of the operator's files through cpt (`cpt config put`): cpt checks the text as
+/// it reads that file and writes it whole; it then waits for the person's `cpt ext accept`.
+/// `if_sha256`: the sha256 it was read with (`""`: none), so a change made meanwhile stays.
+/// Where it wrote and the new sha256; an answer that does not say where is an error.
 pub(crate) fn write_operator(
     c: &Console,
     file: &str,
     text: &str,
-) -> Result<std::path::PathBuf, String> {
-    let p = operator_path(c, file)?;
-    if file.ends_with(".toml") {
-        toml::from_str::<toml::Table>(text).map_err(|e| format!("{file}: not TOML: {e}"))?;
-    } else if file.ends_with(".json") {
-        serde_json::from_str::<Value>(text).map_err(|e| format!("{file}: not JSON: {e}"))?;
+    if_sha256: Option<&str>,
+) -> Result<(std::path::PathBuf, String), String> {
+    for_the_person(c)?;
+    let v = c
+        .source
+        .client(None)
+        .config_put(file, text, if_sha256)
+        .map_err(|e| e.message)?;
+    match v["path"].as_str().filter(|p| !p.is_empty()) {
+        Some(p) => Ok((std::path::PathBuf::from(p), v["sha256"].as_str().unwrap_or_default().to_owned())),
+        None => Err(format!("cpt config put did not say where it wrote {file}: look at it with cpt config get {file} before saving again")),
     }
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    replace_file(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(p)
 }
 
 /// Put `text` in place of the file `p` at once: written whole to a file of this write's own
@@ -386,16 +377,19 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             status: 200,
             kind: "text/html; charset=utf-8",
             body: INDEX.as_bytes().to_vec(),
+            csp: CSP,
         },
         ("GET", "/app.css") => Response {
             status: 200,
             kind: "text/css; charset=utf-8",
             body: CSS.as_bytes().to_vec(),
+            csp: CSP,
         },
         ("GET", "/app.js") => Response {
             status: 200,
             kind: "text/javascript; charset=utf-8",
             body: JS.as_bytes().to_vec(),
+            csp: CSP,
         },
         ("GET", p) if p.starts_with("/ui/") => match crate::ui_assets::FILES
             .iter()
@@ -405,6 +399,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 status: 200,
                 kind,
                 body: body.to_vec(),
+                csp: CSP,
             },
             None => err(404, "no such file"),
         },
@@ -416,11 +411,13 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                         status: 200,
                         kind: "text/javascript; charset=utf-8",
                         body: b,
+                        csp: CSP,
                     },
                     Err(e) => Response {
                         status: 404,
                         kind: "text/javascript; charset=utf-8",
                         body: format!("console.error({})", json!(e)).into_bytes(),
+                        csp: CSP,
                     },
                 },
                 Err(r) => r,
@@ -482,6 +479,60 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => r,
             }
         }
+        ("GET", p) if p.starts_with("/frame/") => match crate::review::frame_page(&p["/frame/".len()..]) {
+            Ok(body) => Response {
+                status: 200,
+                kind: "text/html; charset=utf-8",
+                body,
+                csp: FRAME_CSP,
+            },
+            Err(e) => err(404, e),
+        },
+        ("GET", "/api/review" | "/api/review/history") => {
+            let (Some(c), Some(w)) = (req.q("compartment"), req.q("work")) else {
+                return err(400, "compartment and work");
+            };
+            match read() {
+                Ok(con) => {
+                    let ja = con.config.locale != "en";
+                    let r = if req.path.ends_with("/history") {
+                        crate::review::target(&con.source, c, w).map(|t| crate::review::history(&t))
+                    } else {
+                        crate::review::view(&con.source, c, w, ja)
+                    };
+                    match r {
+                        Ok(v) => ok_json(v),
+                        Err(e) => err(409, e),
+                    }
+                }
+                Err(r) => r,
+            }
+        }
+        ("POST", "/api/review" | "/api/review/frame") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let (Some(c), Some(w)) = (b["compartment"].as_str(), b["work"].as_str()) else {
+                return err(400, "compartment and work");
+            };
+            match read() {
+                Ok(con) => {
+                    let r = if req.path.ends_with("/frame") {
+                        crate::review::target(&con.source, c, w)
+                            .and_then(|t| crate::review::frame_ticket(&t))
+                            .map(|t| json!({ "frame": format!("/frame/{t}") }))
+                    } else {
+                        crate::review::save(&con.source, c, w, &b, &crate::clock_now(), con.config.locale != "en")
+                    };
+                    match r {
+                        Ok(v) => ok_json(v),
+                        Err(e) => err(409, e),
+                    }
+                }
+                Err(r) => r,
+            }
+        }
         ("GET", "/api/operator") => match read() {
             Ok(c) => match c.source.json(None, &["ext", "files"], "cpt.ext-files/1") {
                 Ok(v) => ok_json(
@@ -492,9 +543,9 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             Err(r) => r,
         },
         ("GET", "/api/operator/file") => match read() {
-            Ok(c) => match operator_path(&c, req.q("file").unwrap_or_default()) {
-                Ok(p) => ok_json(
-                    json!({ "file": req.q("file"), "path": p, "text": std::fs::read_to_string(&p).unwrap_or_default(), "exists": p.is_file() }),
+            Ok(c) => match read_operator(&c, req.q("file").unwrap_or_default()) {
+                Ok(v) => ok_json(
+                    json!({ "file": v["file"], "path": v["path"], "text": v["text"].as_str().unwrap_or_default(), "exists": v["exists"], "sha256": v["sha256"].as_str().unwrap_or_default() }),
                 ),
                 Err(e) => err(400, e),
             },
@@ -509,8 +560,8 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 return err(400, "file and text");
             };
             match read() {
-                Ok(c) => match write_operator(&c, file, text) {
-                    Ok(p) => ok_json(json!({ "saved": true, "path": p })),
+                Ok(c) => match write_operator(&c, file, text, b["if_sha256"].as_str()) {
+                    Ok((p, sha256)) => ok_json(json!({ "saved": true, "path": p, "sha256": sha256 })),
                     Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
                 },
                 Err(r) => r,

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kyberion-tenants/1",
+  "title": "cpt-kyberion-migrate tenants plan (answer)",
+  "description": "Answer of cpt-kyberion-migrate's tenant preview/apply; plan_sha256 is the sha256 of the object without it.",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "kyberion_root",
+    "managed_root",
+    "tenants",
+    "plan_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kyberion-tenants/1"
+    },
+    "kyberion_root": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "tenants": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "plan_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    }
+  },
+  "additionalProperties": true
+}

@@ -616,10 +616,10 @@ fn record(
     by: &str,
     carries: Origin,
     check: impl FnOnce(&[Issue]) -> Result<Value, String>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), crate::CptError> {
     case_ok(case)?;
     if PERSON_ONLY.contains(&kind) && !is_person(by) {
-        return Err(format!("recording a {kind} event is for a person at a terminal (cpt decisions); a session may raise issues and propose"));
+        return Err(crate::CptError::people_only(format!("recording a {kind} event is for a person at a terminal (cpt decisions); a session may raise issues and propose")));
     }
     let lock_path = p.root.join(audit::AUDIT_DIR).join("ledger.lock");
     std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
@@ -639,7 +639,7 @@ fn record(
                 return Err(format!(
                     "no issue {i} in case {case} of '{}'",
                     p.compartment
-                ));
+                ).into());
             }
             i.to_owned()
         }

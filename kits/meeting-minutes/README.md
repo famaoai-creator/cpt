@@ -6,7 +6,9 @@
 
 ## プログラムの約束
 
-`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う、資料を取れなかった源がある）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。共通の部分（エラーの出し方、定義の読み方）は `bin/kitlib.py` にまとめてあり、キットと一緒に置かれます。
+`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う、資料を取れなかった源がある）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。cpt の約束（終了コード、エラーの出し方、cpt の呼び方）は Python のクライアント `bin/cpt_client.py` に従います。これは `crates/cpt-client/python/cpt_client.py` の写しで（試験が同じ内容であることを確かめます）、cpt の答えの `schema` を確かめ、cpt のエラーを `cpt.error/1` の `kind` と文言のまま受け取ります。キットだけの共通部分（渡されたファイルと定義の読み方）は `bin/kitlib.py` にあります。どちらもキットと一緒に置かれます。
+
+定義は必ず cpt から渡します。プログラムの `--format`・`--glossary`・`--design`・`--edition` には、`cpt def show <c> <型> <名前>` の答え（`cpt.def-show/1` の JSON）を保存したファイルを渡します。定義の TOML ファイルをそのまま渡すと、エラーで断ります（cpt が確かめて見せた内容だけを使うため）。
 
 ## 入れる
 
@@ -34,6 +36,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
 - `[intake.transcripts]`（`drop`）：文字起こしを置く場所 `inbox/transcripts/`。
 - `[intake.materials]`（`drop`）：`materials-prep.py` が会議の資料を置く場所 `inbox/materials/`。レシピは無く、Work は開きません。
+- `[intake.reviews]`（`drop`）：人のレビューの回（cpt-console が保存1回ごとに書く `<sid>--<work>--review-NNN.json`）を置く場所 `inbox/reviews/`。レシピは無く、Work は開きません。レビューは同じ議事録の Work を差し戻します（議事録1つに Work 1つ）。
 - `[recipe.minutes]`：置いた文字起こし1つにつき、議事録の **Work を1つ** 開きます。成果物は `work/minutes/<sid>.md`（Markdown）だけです。HTML や版はこの成果物から作る派生物で、別の Work は作りません（開発ポリシー §4）。
 - `[role.minutes-writer]`：`work/minutes` だけに書く。シェルなし、接続なし、skill `minutes-writer`。
 - `[role.minutes-check]`：何も書かない確認役。skill `minutes-check`。
@@ -127,6 +130,45 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
    デザインが無ければ素の HTML です。出力は外部のものを何も読み込みません（スタイルシート、スクリプト、フォント、画像へのリンクなし。Content-Security-Policy で読み込みを禁止。議事録の中のリンクは文字として出します）。`url(`、`@import`、`://` を含むデザインの値は使わず、`ignored_tokens` に出します。結果は `cpt.minutes-render/1`（出力のパスと SHA-256）です。
 7. **版**：`--edition <cpt.edition/1 の定義>` で、社内版・公式版を作ります。`drop_sections` の節、`<!-- internal -->`〜`<!-- /internal -->` のように印を付けた部分を外し、`redact_terms` を伏せ（強調やコードで語が分かれていても、読める文字の上で伏せます。例：`プロジェクト**青葉**`）、`banner` を上に出します。版も同じ成果物からの派生で、版ごとの Work はありません。社外へ出すのは、今までどおり `cpt release` などの判断を通します。
 
+### 会議の後：レビューと更新
+
+人が議事録を読み、直してほしいところを残し、書き手がそれを反映する流れです。回ごとの記録（何をレビューしたか、どのコメントか、それに何をしたか）が残ります。Work は議事録の1つのままで、レビューはその Work の差し戻しになります。
+
+1. **描く**：届いた（`delivered`）議事録を、議事録の横に HTML で描きます（レビューの画面が横の `<sid>.html` を見た目として出します）。
+
+   ```sh
+   python3 <config>/kits/meeting-minutes/bin/render-minutes.py \
+     work/minutes/<sid>.md work/minutes/<sid>.html --design design.json
+   ```
+
+2. **レビューする**：端末から `cpt-console gui` を起動し（人の許可のあるコンソール）、作業パネルの Work で「レビューする」を押します。「見た目を見る」で描いた HTML を枠の中に出し（スクリプトは動かず、何も読み込みません）、議事録の行をクリックして書き直し、行の中の文を選んで「選んだ文にコメント」。「レビューを保存」で **新しい回** が1つ、`inbox/reviews/<sid>--<work>--review-NNN.json`（`cpt.artifact-review/1`：回、いつ、議事録と HTML の sha256、コメント `{line, quote, note, context}`、修正 `{line, before, after}`、`reviewer = "person"`）にできます。前の回は上書きしません。画面を開いた後で議事録が変わっていたら保存しません。
+3. **取り込む**：`cpt intake poll` が回のファイルを取り込み、ハッシュを監査ログに残します。`[intake.reviews]` にはレシピが無いので、新しい Work は開きません。
+4. **差し戻す**：人が同じ Work を差し戻します。理由の文は回から作ってあり、コンソールの「判定する」の欄に入っています（端末で書くなら次のとおり）。
+
+   ```sh
+   cpt-console review <c> <work> --reason          # 最新の回の理由を1行で
+   cd <c> && cpt work review <work> --verdict rework --note "$(cpt-console review <c> <work> --reason)"
+   ```
+
+5. **書き直す（minutes-writer）**：書き手は理由が指す回（無ければいちばん新しい回）を読み、全部のコメントと修正を `work/minutes/<sid>.md` に反映し、回ごとの対応を `work/minutes/<sid>.review-log.md` に追記します（`## Round N` の下に、コメント `C1…`・修正 `E1…` を回のファイルの順に1行ずつ：何を変えたか、変えないなら「変えない」と理由）。議事録の決まり（時刻の引用、言われていない承認を決定にしない、話者）はレビューでも外しません。文字起こしに無いことを求められたら書かず、ログに理由を書きます。
+6. **確かめる（minutes-check と minutes-lint）**：確認役は、ログに回の見出しと全部の指摘の行があるか、反映したと書いたものが議事録にあるか、反映しない理由が成り立つかを確かめます。機械で決められる部分は lint です。
+
+   ```sh
+   python3 <config>/kits/meeting-minutes/bin/minutes-lint.py work/minutes/<sid>.md --format format.json \
+     --review inbox/reviews/<sid>--<work>--review-NNN.json --log work/minutes/<sid>.review-log.md
+   ```
+
+   見つけるもの：ログに `## Round N` が無い（`review-round-missing`）、答えていないコメント・修正（`review-unanswered`）、「変えない」と書かずに議事録に入っていない修正（`review-edit-not-applied`）。`--format` を省くと、この3つだけを確かめます。
+7. **受理して描き直す**：人が受理したら（`cpt work review <work> --verdict accept`）、もう一度描きます。`--history` で、ページの上に「レビュー：第N回（いつ）まで・対応済み M/N 回」を出せます（文字だけ。外部のものは読み込みません）。
+
+   ```sh
+   cpt-console review <c> <work> > history.json     # cpt.artifact-review-history/1
+   python3 <config>/kits/meeting-minutes/bin/render-minutes.py \
+     work/minutes/<sid>.md out/minutes-<sid>.html --design design.json --history history.json
+   ```
+
+   履歴（回・いつ・レビューした版の sha256・コメント数・修正数・対応済みか）は、コンソールの「これまでのレビュー」と `cpt-console review <c> <work>` で見られます。
+
 ## 議事録の決まり（skill に書いたこと）
 
 - **時刻を引用する**：決定・宿題・未決事項には、それが言われた時刻を `[HH:MM]` で付けます。引用できないものは書きません。
@@ -146,11 +188,13 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 | `skills/minutes-writer/` | skill | 文字起こしから議事録を書く |
 | `skills/minutes-check/` | skill | 議事録を文字起こしと書き方に照らして確かめる |
 | `skills/materials-prep/` | skill | 資料の台帳に沿って会議の資料を集める |
-| `bin/render-minutes.py` | プログラム | Markdown の議事録 → 1つの HTML（デザイン・版） |
+| `bin/render-minutes.py` | プログラム | Markdown の議事録 → 1つの HTML（デザイン・版・`--history` でレビューの回） |
 | `bin/segment-monitor.py` | プログラム | 閉じた区間の無音・欠けの報告（見るだけ） |
-| `bin/minutes-lint.py` | プログラム | 議事録を書式・用語集に照らす機械的な確認（時刻の引用、沈黙を決定にしない、名前、節） |
+| `bin/minutes-lint.py` | プログラム | 議事録を書式・用語集に照らす機械的な確認（時刻の引用、沈黙を決定にしない、名前、節）。`--review` / `--log` でレビューの回に全部答えたか |
 | `bin/materials-prep.py` | プログラム | 会議の資料を台帳（`cpt.source-ledger/1`）の方法だけで取り、`inbox/materials/` に記録と一緒に置く（`cpt act read`、確認は `cpt dialog`） |
 | `bin/meeting-hint.py` | プログラム | 用語集と資料の語から、Voice の `--prompt-file`（whisper のプロンプト）を作る |
+| `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し）：cpt の呼び方、終了コード、`cpt.error/1` |
+| `bin/kitlib.py` | ライブラリ | キットのプログラムの共通部分：渡されたファイル、記録、`cpt def show` の定義の読み方 |
 | `eval/` | 評価 | minutes-writer の評価の手順と架空の文字起こし、各プログラムの試験用の議事録（[eval/README.md](eval/README.md)） |
 | `types/*.md` | 文書 | 定義の型の中身（cpt は解釈しない） |
 | `examples/*` | 例 | 架空の `example-co` の定義と議事録の例 |

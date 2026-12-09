@@ -20,17 +20,16 @@ pub fn all() -> [&'static dyn Adapter; 7] {
 
 /// The built-in adapter of an agent; `None` for an agent cpt loads (WebAssembly).
 pub fn for_agent(agent: Agent) -> Option<&'static dyn Adapter> {
-    let name = match agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-        Agent::Devin => "devin",
-        Agent::Grok => "grok",
-        Agent::Cursor => "cursor",
-        Agent::Agy => "agy",
-        Agent::Api => "api",
-        Agent::Wasm => return None,
-    };
-    by_name(name)
+    match agent {
+        Agent::Builtin(name) => by_name(name),
+        Agent::Wasm => None,
+    }
+}
+
+/// The names of the built-in adapters, in their order.
+pub fn builtin_names() -> &'static [&'static str] {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| all().iter().map(|a| &*Box::leak(a.describe().name.into_boxed_str())).collect())
 }
 
 /// Where `a`'s program is: `PATH`, then where it installs itself ([`Adapter::install_paths`],
@@ -89,36 +88,31 @@ pub fn by_name(name: &str) -> Option<&'static dyn Adapter> {
 
 /// A built-in adapter by its name, as a handle.
 pub fn handle_by_name(name: &str) -> Option<Handle> {
-    [Agent::Claude, Agent::Codex, Agent::Devin, Agent::Grok, Agent::Cursor, Agent::Agy, Agent::Api]
-        .into_iter()
-        .filter_map(builtin_handle)
-        .find(|h| h.describe().name == name)
-}
-
-fn builtin_handle(agent: Agent) -> Option<Handle> {
-    Some(match agent {
-        Agent::Claude => Arc::new(builtin::claude::Claude),
-        Agent::Codex => Arc::new(builtin::codex::Codex),
-        Agent::Devin => Arc::new(builtin::devin::Devin),
-        Agent::Grok => Arc::new(builtin::grok::Grok),
-        Agent::Cursor => Arc::new(builtin::cursor::Cursor),
-        Agent::Agy => Arc::new(builtin::agy::Agy),
-        Agent::Api => Arc::new(builtin::api::Api),
-        Agent::Wasm => return None,
-    })
+    builtin::new(name)
 }
 
 /// The adapter of an LLM connection: built in, or the module its definition pins (a
 /// path relative to cpt's config folder, and its sha256).
 pub fn resolve(kind: &Kind, config_dir: &Path) -> Result<Handle, String> {
     let Kind::Llm { agent, wasm, .. } = kind else { return Err("not an LLM".into()) };
-    if let Some(h) = builtin_handle(*agent) {
-        return Ok(h);
+    if let Agent::Builtin(name) = agent {
+        return handle_by_name(name).ok_or_else(|| format!("no built-in adapter '{name}'"));
     }
     let w = wasm.as_ref().ok_or("a WebAssembly agent needs its module")?;
     let a = wasm::WasmAdapter::load(&config_dir.join(&w.path), &w.sha256)?;
     check_describe(&a.describe(), false)?;
     Ok(Arc::new(a))
+}
+
+/// The adapter that runs the LLM `name` (a built-in name, or an LLM connection of
+/// `config_dir`'s `connections.toml`).
+pub fn of_llm(config_dir: &Path, name: &str) -> Result<Handle, String> {
+    let c = crate::connect::Connections::load(config_dir)?;
+    match c.kind(name) {
+        Some(k @ Kind::Llm { .. }) => resolve(&k, config_dir),
+        Some(_) => Err(format!("'{name}' is not an LLM")),
+        None => Err(format!("no LLM '{name}': not a built-in name, and {} defines none", config_dir.join(crate::connect::CONNECTIONS_FILE).display())),
+    }
 }
 
 /// What cpt requires of an adapter's description. A loaded adapter may not reuse a
@@ -156,18 +150,18 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
 
 /// What cpt requires of a launch, whoever wrote it: files only in the agent's folder or
 /// cpt's run folder, and none of cpt's own variables or the hook's set by the adapter.
-pub fn check_launch(l: &Launch, rules: &Rules) -> Result<(), String> {
+pub fn check_launch(l: &Launch, rules: &Rules) -> Result<(), crate::CptError> {
     for (path, _) in &l.files {
         let p = Path::new(path);
         let clean = p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir));
         let inside = [&rules.agent_home, &rules.run_dir].iter().any(|d| p.starts_with(d.as_str()));
         if !clean || !inside {
-            return Err(format!("the adapter would write {path}, outside the agent's folder and cpt's run folder"));
+            return Err(format!("the adapter would write {path}, outside the agent's folder and cpt's run folder").into());
         }
     }
     for (k, _) in &l.env {
         if k.starts_with("CPT_") || rules.hook_env.iter().any(|(h, _)| h == k) {
-            return Err(format!("the adapter may not set {k}: cpt sets it"));
+            return Err(crate::CptError::refused(format!("the adapter may not set {k}: cpt sets it")));
         }
     }
     Ok(())

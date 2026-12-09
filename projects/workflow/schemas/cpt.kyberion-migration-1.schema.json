@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kyberion-migration/1",
+  "title": "cpt-kyberion-migrate WorkItem migration plan (answer)",
+  "description": "Answer of cpt-kyberion-migrate's WorkItem preview/apply; plan_sha256 is the sha256 of the object without it (and without imported, set when applied).",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "source_instance",
+    "source_root",
+    "source_data_root",
+    "source_namespace",
+    "scope",
+    "compartment",
+    "destination",
+    "control",
+    "items",
+    "plan_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kyberion-migration/1"
+    },
+    "source_instance": {},
+    "source_root": {
+      "type": "string"
+    },
+    "source_data_root": {
+      "type": "string"
+    },
+    "source_namespace": {},
+    "scope": {},
+    "compartment": {},
+    "destination": {
+      "type": "string"
+    },
+    "control": {},
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "plan_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "imported": {}
+  },
+  "additionalProperties": true
+}

@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::Read;
-use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
 struct Observation {
@@ -75,30 +74,14 @@ fn measure(items: &[&Work]) -> Metrics {
 }
 
 fn observation(cpt: &str, folder: &str, args: &[&str], recipe: &str) -> Result<Observation> {
-    const MAX: u64 = 8 * 1024 * 1024;
-    let mut child = Command::new(cpt)
-        .current_dir(folder)
-        .arg("knowledge")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or("missing observation output")?
-        .take(MAX + 1)
-        .read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() as u64 > MAX {
-        let _ = child.kill();
+    const MAX: usize = 8 * 1024 * 1024;
+    let mut call = vec!["knowledge"];
+    call.extend_from_slice(args);
+    let answer = cpt_client::Cpt::new(cpt).in_dir(folder).call_bounded(&call, "cpt.recipe-observations/1", MAX)?;
+    if !answer.held {
+        return Err("CPT observations did not complete".into());
     }
-    let status = child.wait()?;
-    read?;
-    if bytes.len() as u64 > MAX || !status.success() {
-        return Err("CPT observations failed or exceeded the output limit".into());
-    }
-    let response: Observation = serde_json::from_slice(&bytes)?;
+    let response: Observation = serde_json::from_value(answer.value)?;
     if response.schema != "cpt.recipe-observations/1"
         || response.recipe != recipe
         || response.items.iter().any(|item| {
@@ -253,11 +236,12 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
                 return Err("comparison changed or lacks decided work and a pinned candidate definition".into());
             }
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&recomputed)?));
-            let status = Command::new(cpt).current_dir(folder).args(["knowledge", "adopt-recipe", text("candidate")?,
-                text("candidate_recipe_sha256")?, &digest, &cutoff.to_string()]).status()?;
-            if !status.success() {
+            let adoption = client.call(&["knowledge", "adopt-recipe", text("candidate")?,
+                text("candidate_recipe_sha256")?, &digest, &cutoff.to_string()], "cpt.recipe-adoption/1")?;
+            if !adoption.held {
                 return Err("CPT did not record the recipe adoption".into());
             }
+            println!("{}", adoption.value);
         }
         ("measure", [recipe]) => {
             let source = observation(cpt, folder, &["measure-recipe", recipe], recipe)?;

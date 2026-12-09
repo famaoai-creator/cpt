@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.decisions/1",
+  "title": "cpt decisions list result",
+  "description": "Issue summaries of the decision ledger. print_json wraps a JSON array as {schema, items}. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.decisions/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "case",
+          "issue",
+          "title",
+          "state",
+          "evidence",
+          "proposals",
+          "changes"
+        ],
+        "properties": {
+          "case": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "open, proposed, decided, reopened or withdrawn"
+          },
+          "value": {},
+          "event": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decided_by": {},
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "via": {},
+          "assurance": {},
+          "evidence": {
+            "type": "integer"
+          },
+          "proposals": {
+            "type": "integer"
+          },
+          "changes": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

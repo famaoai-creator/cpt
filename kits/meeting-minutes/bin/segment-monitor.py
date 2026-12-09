@@ -25,9 +25,9 @@ import os
 import sys
 import wave
 
-# What the kit's programs share (kitlib.py, next to this one).
+# cpt's conventions (cpt_client.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kitlib import fail, run, FOUND  # noqa: E402
+from cpt_client import fail, run, FOUND  # noqa: E402
 
 
 TRACKS = ("microphone", "loopback")

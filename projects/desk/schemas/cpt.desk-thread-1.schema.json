@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.desk-thread/1",
+  "title": "One thread of the desk",
+  "description": "cpt-desk thread <id>: its row, with its last report and its conversation id. Owner: projects/desk.",
+  "x-owner": "projects/desk",
+  "type": "object",
+  "required": [
+    "schema",
+    "thread"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.desk-thread/1"
+    },
+    "thread": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "idle",
+            "failed",
+            "interrupted",
+            "closed"
+          ]
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conversation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updated": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

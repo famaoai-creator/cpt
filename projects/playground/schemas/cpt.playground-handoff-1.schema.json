@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-handoff/1",
+  "title": "Playground handoff (answer)",
+  "description": "A reviewed draft handed to CPT as a Work (the item is cpt work open's answer).",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "draft_sha256",
+    "work"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-handoff/1"
+    },
+    "draft_sha256": {
+      "type": "string"
+    },
+    "work": {
+      "type": "object",
+      "description": "the Work opening returned by cpt"
+    }
+  },
+  "additionalProperties": true
+}

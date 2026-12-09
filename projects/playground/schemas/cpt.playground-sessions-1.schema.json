@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-sessions/1",
+  "title": "Playground sessions list (answer)",
+  "description": "The Playground sessions of this scope.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-sessions/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "steps": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {}
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

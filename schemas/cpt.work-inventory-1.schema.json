@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-inventory/1",
+  "title": "cpt work inventory result",
+  "description": "Every Work of a compartment, for an operator process. Read by projects/operator.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "managed_root",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-inventory/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "work",
+          "status",
+          "revision",
+          "opened_sha256"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "opened_sha256": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

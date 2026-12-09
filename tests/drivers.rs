@@ -174,11 +174,11 @@ fn cpt_checks_every_step_a_driver_plans() {
     ];
     for (steps, result, want) in cases {
         let e = try_plan(steps.clone(), result).unwrap_or_else(|| panic!("{steps:?} was let through"));
-        assert!(e.contains(want), "{steps:?}: {e}");
+        assert!(e.message.contains(want), "{steps:?}: {e}");
     }
     let mut s = step("ffmpeg", "ffmpeg", &[]);
     s.env.insert("DYLD_INSERT_LIBRARIES".into(), "x".into());
-    assert!(try_plan(vec![s], "stdout").unwrap().contains("may not set"));
+    assert!(try_plan(vec![s], "stdout").unwrap().message.contains("may not set"));
     // The input and the scratch folder are fine.
     assert!(try_plan(vec![step("ffmpeg", "ffmpeg", &["-i", input.to_str().unwrap()])], "stdout").is_none());
 }
@@ -187,11 +187,11 @@ fn cpt_checks_every_step_a_driver_plans() {
 fn a_driver_engine_is_defined_with_a_pin() {
     let parse = |t: &str| cpt::connect::Connections::parse(t);
     let base = "[e]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"m4a\"]\n";
-    assert!(parse(&format!("{base}driver = \"d.wasm\"\n")).unwrap_err().contains("driver_sha256"));
-    assert!(parse(&format!("{base}driver = \"../d.wasm\"\ndriver_sha256 = \"{}\"\n", "a".repeat(64))).unwrap_err().contains("without .."));
-    assert!(parse(&format!("{base}driver = \"builtin:nope\"\n")).unwrap_err().contains("no built-in driver"));
-    assert!(parse(base).unwrap_err().contains("a command or a driver"));
-    assert!(parse(&format!("{base}command = [\"x\"]\ndriver = \"builtin:whisper.cpp\"\n")).unwrap_err().contains("not both"));
+    assert!(parse(&format!("{base}driver = \"d.wasm\"\n")).unwrap_err().message.contains("driver_sha256"));
+    assert!(parse(&format!("{base}driver = \"../d.wasm\"\ndriver_sha256 = \"{}\"\n", "a".repeat(64))).unwrap_err().message.contains("without .."));
+    assert!(parse(&format!("{base}driver = \"builtin:nope\"\n")).unwrap_err().message.contains("no built-in driver"));
+    assert!(parse(base).unwrap_err().message.contains("a command or a driver"));
+    assert!(parse(&format!("{base}command = [\"x\"]\ndriver = \"builtin:whisper.cpp\"\n")).unwrap_err().message.contains("not both"));
     assert!(parse(&format!("{base}driver = \"builtin:whisper.cpp\"\n")).is_ok());
 }
 

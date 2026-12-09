@@ -248,7 +248,7 @@ fn a_label_at_the_root_is_no_compartment() {
     let t = Tree::new();
     t.w(".label.toml", "compartment = \"company-x\"\n");
     let e = locate(&t.p(".cpt/audit.jsonl"), &t.root).unwrap_err();
-    assert!(e.contains("at the root of the managed tree"), "{e}");
+    assert!(e.message.contains("at the root of the managed tree"), "{e}");
 }
 
 #[test]

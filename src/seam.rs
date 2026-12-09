@@ -10,13 +10,13 @@
 //! goes, lending, the one-user lock and the audit record. A backend gets no compartment
 //! and no focus; changing backends changes none of the rules.
 //!
-//! Unlike Kyberion there is one seam, and backends come from two places only: the table
-//! below and the operator's `devices.toml`. No runtime registration.
+//! Unlike Kyberion there is one seam, and backends come from two places only: the
+//! driver's built-in table (`cpt_adapter::driver::devices`) and the operator's
+//! `devices.toml`. No runtime registration.
 pub mod audio;
 
-use crate::platform::{
-    capture_argv, front_window_probe, record_argv, speak_argv, FrontWindow, Os, Shot,
-};
+use crate::platform::{record_argv, speak_argv, FrontWindow, Os, Shot};
+use cpt_adapter::driver::devices;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,11 +40,11 @@ pub enum Req<'a> {
     Speak { file: &'a Path },
 }
 
-type Build = fn(&Req, &Path) -> Result<Vec<String>, String>;
-
 #[derive(Clone)]
 pub enum How {
-    Builtin(Build),
+    /// A built-in capturer, recorder or speaker: the driver (`cpt_adapter::driver::devices`)
+    /// builds its command.
+    Builtin,
     /// An operator's command, with placeholders.
     Command { command: Vec<String>, probe: Option<Vec<String>> },
 }
@@ -69,7 +69,7 @@ impl Backend {
     /// The command for `req`, writing to `out`.
     pub fn plan(&self, req: &Req, out: &Path) -> Result<Vec<String>, String> {
         match &self.how {
-            How::Builtin(b) => b(req, out),
+            How::Builtin => self.builtin_plan(req, out),
             How::Command { command, probe } => {
                 let template = match req {
                     Req::Probe => probe.as_ref().ok_or_else(|| format!("backend '{}' has no probe", self.id))?,
@@ -77,6 +77,26 @@ impl Backend {
                 };
                 fill(template, req, out)
             }
+        }
+    }
+
+    /// A built-in backend's command, built by its driver from the tool-neutral request.
+    fn builtin_plan(&self, req: &Req, out: &Path) -> Result<Vec<String>, String> {
+        let os = self.os.first().copied().unwrap_or(Os::Unknown);
+        match (self.device.as_str(), req) {
+            ("speaker", Req::Speak { file }) => speak_argv(os, file),
+            ("speaker", _) => Err("not speech".into()),
+            ("microphone" | "camera", Req::Record { input, seconds }) => record_argv(os, &self.device, *input, *seconds, out),
+            ("microphone" | "camera", _) => Err("not a recording".into()),
+            (_, Req::Shot(s)) => {
+                let shot = match s {
+                    Shot::Screen => devices::Shot::Screen,
+                    Shot::Window(FrontWindow { bounds, id, .. }) => devices::Shot::Window { bounds: *bounds, id: id.as_deref() },
+                };
+                devices::capture_argv(&self.id, &shot, &out.to_string_lossy())
+            }
+            (_, Req::Probe) => devices::window_probe(&self.id),
+            _ => Err("not a capture".into()),
         }
     }
 
@@ -144,92 +164,29 @@ fn fill(template: &[String], req: &Req, out: &Path) -> Result<Vec<String>, Strin
         .collect()
 }
 
-fn b(id: &str, device: &str, os: Os, needs: &[&str], ext: &str, grant: Option<&str>, how: Build) -> Backend {
-    Backend {
-        id: id.into(),
-        device: device.into(),
-        os: vec![os],
-        needs: needs.iter().map(|s| s.to_string()).collect(),
-        when_env: None,
-        grant: grant.map(str::to_owned),
-        priority: 10,
-        ext: ext.into(),
-        how: How::Builtin(how),
-        builtin: true,
-    }
-}
-
-const MAC_SCREEN: &str = "System Settings > Privacy & Security > Screen Recording: the terminal (or app) that runs cpt";
-const MAC_WINDOW: &str = "System Settings > Privacy & Security > Screen Recording and Accessibility: the terminal (or app) that runs cpt";
-const MAC_MIC: &str = "System Settings > Privacy & Security > Microphone: the terminal (or app) that runs cpt";
-const MAC_CAM: &str = "System Settings > Privacy & Security > Camera: the terminal (or app) that runs cpt";
-const WIN_DEVICE: &str = "the source's input: the device's name, as ffmpeg -list_devices true -f dshow -i dummy shows it";
-
-fn shot(os: Os) -> impl Fn(&Req, &Path) -> Result<Vec<String>, String> {
-    move |r, out| match r {
-        Req::Shot(s) => capture_argv(os, s, out),
-        Req::Probe => front_window_probe(os),
-        _ => Err("not a capture".into()),
-    }
-}
-
-/// The built-in backends.
+/// The built-in backends: the driver's capturers, recorders and speakers
+/// (`cpt_adapter::driver::devices`), each on the system it names.
 pub fn builtins() -> Vec<Backend> {
-    use Os::*;
-    let rec = |os: Os, device: &'static str| -> Build {
-        // One function per (system, device): fn pointers carry no state.
-        match (os, device) {
-            (Darwin, "microphone") => |r, o| rec_of(Darwin, "microphone", r, o),
-            (Darwin, _) => |r, o| rec_of(Darwin, "camera", r, o),
-            (Linux, "microphone") => |r, o| rec_of(Linux, "microphone", r, o),
-            (Linux, _) => |r, o| rec_of(Linux, "camera", r, o),
-            (_, "microphone") => |r, o| rec_of(Win32, "microphone", r, o),
-            _ => |r, o| rec_of(Win32, "camera", r, o),
-        }
-    };
-    let mut v = vec![
-        b("macos-screencapture", "screen", Darwin, &["screencapture"], "png", Some(MAC_SCREEN), |r, o| shot(Darwin)(r, o)),
-        b("macos-window", "window", Darwin, &["screencapture", "osascript"], "png", Some(MAC_WINDOW), |r, o| shot(Darwin)(r, o)),
-        b("x11-import", "screen", Linux, &["import"], "png", None, |r, o| shot(Linux)(r, o)),
-        b("x11-window", "window", Linux, &["import", "xdotool"], "png", None, |r, o| shot(Linux)(r, o)),
-        b("wayland-grim", "screen", Linux, &["grim"], "png", None, |r, o| match r {
-            Req::Shot(Shot::Screen) => Ok(vec!["grim".into(), o.to_string_lossy().into_owned()]),
-            _ => Err("grim captures the whole screen".into()),
-        }),
-        b("windows-gdi", "screen", Win32, &["powershell"], "png", None, |r, o| shot(Win32)(r, o)),
-        b("ffmpeg-avfoundation", "microphone", Darwin, &["ffmpeg"], "wav", Some(MAC_MIC), rec(Darwin, "microphone")),
-        b("ffmpeg-avfoundation", "camera", Darwin, &["ffmpeg"], "jpg", Some(MAC_CAM), rec(Darwin, "camera")),
-        b("ffmpeg-alsa", "microphone", Linux, &["ffmpeg"], "wav", None, rec(Linux, "microphone")),
-        b("ffmpeg-v4l2", "camera", Linux, &["ffmpeg"], "jpg", None, rec(Linux, "camera")),
-        b("ffmpeg-dshow", "microphone", Win32, &["ffmpeg"], "wav", Some(WIN_DEVICE), rec(Win32, "microphone")),
-        b("ffmpeg-dshow", "camera", Win32, &["ffmpeg"], "jpg", Some(WIN_DEVICE), rec(Win32, "camera")),
-        b("macos-say", "speaker", Darwin, &["say"], "", None, |r, _| speak_of(Darwin, r)),
-        b("espeak-ng", "speaker", Linux, &["espeak-ng"], "", None, |r, _| speak_of(Linux, r)),
-        b("windows-sapi", "speaker", Win32, &["powershell"], "", None, |r, _| speak_of(Win32, r)),
-    ];
-    for x in &mut v {
-        match x.id.as_str() {
-            "x11-import" | "x11-window" => x.when_env = Some("DISPLAY".into()),
-            // On Wayland, grim before X11's import.
-            "wayland-grim" => (x.when_env, x.priority) = (Some("WAYLAND_DISPLAY".into()), 20),
-            _ => {}
-        }
-    }
-    v
-}
-
-fn rec_of(os: Os, device: &str, r: &Req, out: &Path) -> Result<Vec<String>, String> {
-    match r {
-        Req::Record { input, seconds } => record_argv(os, device, *input, *seconds, out),
-        _ => Err("not a recording".into()),
-    }
-}
-
-fn speak_of(os: Os, r: &Req) -> Result<Vec<String>, String> {
-    match r {
-        Req::Speak { file } => speak_argv(os, file),
-        _ => Err("not speech".into()),
-    }
+    devices::capturers()
+        .into_iter()
+        .chain(devices::recorders())
+        .chain(devices::speakers())
+        .filter_map(|r| {
+            let os = Some(Os::parse(&r.os)).filter(|o| *o != Os::Unknown)?;
+            Some(Backend {
+                id: r.id,
+                device: r.device,
+                os: vec![os],
+                needs: r.needs,
+                when_env: r.when_env,
+                grant: r.grant,
+                priority: r.priority,
+                ext: r.ext,
+                how: How::Builtin,
+                builtin: true,
+            })
+        })
+        .collect()
 }
 
 /// `<config>/devices.toml`: the operator's backends and choices.

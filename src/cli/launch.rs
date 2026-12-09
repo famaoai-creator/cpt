@@ -3,14 +3,14 @@
 use crate::*;
 
 /// `cpt run ...`.
-pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["run", rest @ ..] => {
             if env_session.is_some() {
-                return Err("cpt run starts an agent; a session (CPT_SESSION is set) does not start others".into());
+                return Err(CptError::people_only("cpt run starts an agent; a session (CPT_SESSION is set) does not start others"));
             }
             let (mut print_only, mut llm, mut rest, mut from_ask, mut model, mut effort, mut peer_of, mut role) = (false, None, rest, false, None, None, None, None);
             let (mut ext_ref, mut carries): (Option<&str>, Vec<String>) = (None, Vec::new());
@@ -49,13 +49,13 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             }
             if let Some(r) = ext_ref {
                 if !valid_ref(r) {
-                    return Err(format!("--ref {r:?}: letters, digits and . _ : / - (at most 128)"));
+                    return Err(format!("--ref {r:?}: letters, digits and . _ : / - (at most 128)").into());
                 }
             }
             let extra: Vec<&str> = match rest {
                 ["--", tail @ ..] => tail.to_vec(),
                 [] => Vec::new(),
-                _ => return Err("usage: cpt run [--print] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--ref <id>] [--carries <owner>:<agreement>]... [-- <agent args>...]".into()),
+                _ => return Err(CptError::usage("usage: cpt run [--print] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--ref <id>] [--carries <owner>:<agreement>]... [-- <agent args>...]")),
             };
             let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
             let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
@@ -67,9 +67,12 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let connections = cpt::connect::Connections::load(&config)?;
             let agents = state_dir().ok_or("HOME is not set")?.join("agents");
             let run_id = format!("run-{}-{}", cpt::clock::now_unix(), std::process::id());
-            let mut pass_env: Vec<(String, String)> = ["CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_WHISPER_MODEL", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
+            // cpt's own settings, and the variables the built-in engine drivers read.
+            let mut pass_env: Vec<(String, String)> = ["CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
                 .iter()
-                .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
+                .map(|k| k.to_string())
+                .chain(cpt_adapter::driver::builtin::env_vars())
+                .filter_map(|k| std::env::var(&k).ok().map(|v| (k, v)))
                 .collect();
             if let Some(d) = delegated_by {
                 // Only a running directing session with a live grant, in this compartment,
@@ -77,7 +80,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 let root = find_root(&cwd).ok_or("not inside a managed tree")?;
                 let state = state_dir().ok_or("HOME is not set")?;
                 let Some((_, g)) = cpt::orchestrate::grant_of_run(&root, &state, d, cpt::clock::now_unix()) else {
-                    return Err(format!("--delegated-by {d}: no directing session with a live grant"));
+                    return Err(format!("--delegated-by {d}: no directing session with a live grant").into());
                 };
                 let here = locate(&cwd, &cwd)?.location.compartment().cloned();
                 if !from_ask || here.as_ref() != Some(&g.compartment) || !role.is_some_and(|r: &str| g.team.iter().any(|t| t == r)) {
@@ -108,7 +111,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let described = plan.adapter.describe();
             let refusals = &described.refusals;
             if let Some(bad) = refused_arg(refusals, &extra, from_ask) {
-                return Err(format!("{}'s '{bad}' is not run as a compartment: {}", plan.agent_display, refusals.why));
+                return Err(format!("{}'s '{bad}' is not run as a compartment: {}", plan.agent_display, refusals.why).into());
             }
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
@@ -123,7 +126,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // (Only cpt's own: the agent rewrites some of the others itself.)
             let own: Vec<PathBuf> = plan.files.iter().map(|(f, _)| f.clone()).filter(|f| f.starts_with(&plan.agent_home)).collect();
             let before = cpt::run::fingerprint(&own);
-            let last = cpt::index::load(&plan.root)?
+            let last = cpt::index::load(&plan.root)
+                .map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?
                 .launches()?
                 .into_iter()
                 .rev()
@@ -148,8 +152,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let state = state_dir().ok_or("HOME is not set")?;
             // The log checked before a launch: the seals, and the open segment line by line
             // (the hook then reads only what is appended). A full segment is sealed.
-            audit::verify_open(&plan.root).map_err(|e| format!("the audit log cannot be trusted, so nothing starts: {e}"))?;
-            cpt::index::load(&plan.root).map_err(|e| format!("the audit log cannot be trusted, so nothing starts: {e}"))?;
+            audit::verify_open(&plan.root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?;
+            cpt::index::load(&plan.root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?;
             if let Some(s) = cpt::index::seal(&plan.root, false)? {
                 eprintln!("cpt: the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1);
             }
@@ -168,22 +172,22 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 // What a model without a price cost is not known: a budget that cannot be
                 // checked is not a budget.
                 if !b.unpriced.is_empty() {
-                    return Err(format!(
+                    return Err(CptError::budget(format!(
                         "compartment '{}' has a budget but used models without a price this month ({}): add them to the \
                          price list (prices.toml), then start again",
                         plan.compartment,
                         b.unpriced.join(", ")
-                    ));
+                    )));
                 }
                 if b.left <= 0.0 {
-                    return Err(format!(
+                    return Err(CptError::budget(format!(
                         "compartment '{}' has spent its budget for {} ({:.2} of {:.2} {}); nothing starts until next month or a larger budget",
                         plan.compartment,
                         b.month,
                         b.spent,
                         b.monthly,
                         b.currency.as_deref().unwrap_or("")
-                    ));
+                    )));
                 }
                 eprintln!("cpt: budget {}: {:.2} of {:.2} {} spent", b.month, b.spent, b.monthly, b.currency.as_deref().unwrap_or(""));
             }
@@ -235,7 +239,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                         "retention": plan.contract.retention.map(|r| r.to_string()), "routing": plan.contract.routing,
                     });
                     if let Some(why) = cpt::gate::consult(&plan.root, g, request) {
-                        return Err(why);
+                        return Err(CptError::gate(why));
                     }
                 }
                 more.insert("gate".into(), json!(g));
@@ -282,21 +286,21 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             cmd.envs(plan.env.iter().map(|(k, v)| (k, v)));
             let err = cpt::platform::exec(cmd); // only returns on failure
             cpt::life::end(&plan.root, &run_id, "failed to start")?;
-            Err(format!("cannot start {program}: {err}"))
+            Err(format!("cannot start {program}: {err}").into())
         }
         _ => Err(usage_of(&a)),
     }
 }
 
 /// `cpt ask ...`.
-pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["ask", rest @ ..] => {
             if env_session.is_some() {
-                return Err("cpt ask starts an agent; a session (CPT_SESSION is set) does not start others".into());
+                return Err(CptError::people_only("cpt ask starts an agent; a session (CPT_SESSION is set) does not start others"));
             }
             let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) =
                 (None, None, rest, None, None, None);
@@ -320,7 +324,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
             }
             if rest.is_empty() {
-                return Err("usage: cpt ask [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]".into());
+                return Err(CptError::usage("usage: cpt ask [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]"));
             }
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
@@ -367,7 +371,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
 }
 
 /// `cpt hook ...`.
-pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -446,7 +450,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
 }
 
 /// `cpt context ...`.
-pub(crate) fn context_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn context_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -489,20 +493,20 @@ pub(crate) fn context_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 }
 
 /// `cpt sessions ...`.
-pub(crate) fn sessions_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn sessions_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["sessions", "--ref", reference] => {
             if env_session.is_some() || under_a_session() || !valid_ref(reference) {
-                return Err("cpt sessions --ref requires an operator process and a valid reference".into());
+                return Err(cpt::CptError::people_only("cpt sessions --ref requires an operator process and a valid reference"));
             }
             let located = locate(&cwd, &cwd)?;
             let Location::Compartment { label, root, .. } = located.location else {
                 return Err("run cpt sessions --ref inside the intended compartment".into());
             };
-            let items = cpt::index::load(&root)?.launches_by_ref(&label.compartment, reference)?;
+            let items = cpt::index::load(&root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted: {e}")))?.launches_by_ref(&label.compartment, reference)?;
             print_json("cpt.sessions-ref/1", &json!({
                 "compartment": label.compartment, "ref": reference, "items": items,
             }));
@@ -529,14 +533,14 @@ pub(crate) fn sessions_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) ->
 }
 
 /// `cpt tell ...`.
-pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["tell", run, rest @ ..] => {
             if env_session.is_some() {
-                return Err("cpt tell is the operator's; a session talks with talk_send".into());
+                return Err(CptError::people_only("cpt tell is the operator's; a session talks with talk_send"));
             }
             let (mut carries, mut nothing, mut rest) = (Vec::new(), false, rest);
             loop {
@@ -547,12 +551,13 @@ pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 }
             }
             if rest.is_empty() || (carries.is_empty() != nothing) {
-                return Err("usage: cpt tell <run> (--carries <owner>:<agreement>... | --carries-nothing) <text>...: \
-                            say what the words carry of other compartments, or that they carry nothing"
-                    .into());
+                return Err(CptError::usage(
+                            "usage: cpt tell <run> (--carries <owner>:<agreement>... | --carries-nothing) <text>...: \
+                             say what the words carry of other compartments, or that they carry nothing",
+                ));
             }
             let root = root_of(None, &cwd)?;
-            let r = cpt::life::runs(&root)?.into_iter().find(|r| r.run == *run).ok_or_else(|| format!("no run '{run}'; cpt sessions lists them"))?;
+            let r = cpt::life::runs(&root)?.into_iter().find(|r| r.run == *run).ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
             let today = cpt::clock::today(&root)?;
             let carried = cpt::mail::declared(&root, &r.compartment, &carries, &today)?;
             let id = cpt::mail::tell(&root, run, &rest.join(" "), &carried, &caller())?;

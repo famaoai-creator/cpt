@@ -76,9 +76,10 @@ pub const POINTS: &[Point] = &[
     Point { kind: "filter", class: Class::Narrow, extends: "a look at what comes in and goes out, by content (secrets, personal data, injected instructions)", declared_in: "<config>/filters.toml [filter.<id>] (builtin: cpt's own checks)", contract: "cpt.filter/1 (a request file in; pass|flag|hold|refuse and findings on stdout)", trust: "sha256 pin, cpt's box, no network; can only flag, hold for the person or refuse; never rewrites content" },
     Point { kind: "judge", class: Class::Narrow, extends: "a typed judgment (bool, score, choice) a rule asks before deciding, beside its key roles", declared_in: "<config>/judges.toml [judge.<id>]; keys = [\"judge:<id>\"] in a rule", contract: "cpt.judgment/1", trust: "sha256 pin, cpt's box, no network; can only say not yet; every judgment recorded and compared with the person's later decisions" },
     Point { kind: "role", class: Class::Narrow, extends: "a narrower set for one kind of work", declared_in: "[role.<name>] in a label", contract: "TOML", trust: "only narrows the label" },
+    Point { kind: "loop", class: Class::Observe, extends: "a program the OS runs again and again for one compartment (an extension's tick), and noticing when it stops", declared_in: "<config>/loops.toml [loop.<name>]", contract: "the program's own; run by cpt loop run (holds, one at a time, timeout, recorded)", trust: "the person's governed file; optional sha256 pin; the program acts only through cpt's commands; stops on a hold" },
     Point { kind: "observer", class: Class::Observe, extends: "a program that follows what cpt records", declared_in: "the program's own", contract: "cpt audit follow (schemas/cpt.audit-follow-1), cpt.*/1 answers", trust: "reads; acts only through cpt's commands" },
     Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...], effects = {...}", contract: "MCP", trust: "a label allows it; its reads are called freely; a write declared in effects passes cpt's one decision (inline, deferred or refused: cpt act); any other tool is refused at the bridge" },
-    Point { kind: "channel", class: Class::Carry, extends: "where words go out and come back (Slack, a webhook, a program)", declared_in: "[channel.<name>] in a label; <config>/channels.toml [backend.<id>]", contract: "cpt.channel/1 (schemas/cpt.channel-1.schema.json)", trust: "carries envelopes cpt decided; program: cleared environment, sha256 pin" },
+    Point { kind: "channel", class: Class::Carry, extends: "where words go out and come back (a webhook, a program; bundled: cpt-channel-<kind>, e.g. slack)", declared_in: "[channel.<name>] in a label; <config>/channels.toml [backend.<id>]", contract: "cpt.channel/1 (schemas/cpt.channel-1.schema.json)", trust: "carries envelopes cpt decided; program: cleared environment (token, env settings), sha256 pin" },
     Point { kind: "device", class: Class::Carry, extends: "how a screen, microphone, camera or speaker is reached", declared_in: "<config>/devices.toml [backend.<id>]", contract: "a command with {out}/{in} placeholders", trust: "a label asks for the device; the person lends it" },
     Point { kind: "intake", class: Class::Carry, extends: "what comes into a compartment (pull, drop, routed, device)", declared_in: "[intake.<name>] in a label", contract: "TOML; pull: read-only connector tools", trust: "the receiving compartment's label" },
     Point { kind: "engine", class: Class::Compute, extends: "reading, listening, speaking, making images, video, music", declared_in: "<config>/connections.toml (kind = \"engine\")", contract: "a command with {in}/{out}/{tmp}", trust: "runs in a box; the data's label allows it; its program's sha256 logged" },
@@ -87,7 +88,7 @@ pub const POINTS: &[Point] = &[
     Point { kind: "adapter", class: Class::Translate, extends: "a new agent CLI", declared_in: "<config>/connections.toml adapter, adapter_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter: describe, launch, classify, render, ask, usage)", trust: "sha256 pin, no imports, fuel; compared with the built-in" },
     Point { kind: "driver", class: Class::Translate, extends: "how an engine's tool is called and its output read", declared_in: "<config>/connections.toml driver, driver_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter driver: describe, plan, read)", trust: "sha256 pin; every planned step checked by cpt" },
     Point { kind: "client", class: Class::Grant, extends: "a program built on cpt (projects/*): the scopes it keeps state for, whether it is a surface, its own settings", declared_in: "<config>/ext/<name>.toml ([cpt] scopes, surface)", contract: "cpt CLI + cpt.*/1 JSON (crates/cpt-client); cpt settings <name>", trust: "the person registers it; it acts only through cpt's commands" },
-    Point { kind: "store", class: Class::Carry, extends: "where a client's state is kept (SQLite built in; PostgreSQL / Aurora in the contract)", declared_in: "<config>/store.toml (backend); the client's SQL per dialect", contract: "cpt.store/1 (schemas/cpt.store-1.schema.json)", trust: "a database per client and scope; no attach, pragma, own transaction or cpt_ table; writes audited" },
+    Point { kind: "store", class: Class::Carry, extends: "where a client's state is kept (SQLite built in; PostgreSQL / Aurora in the contract)", declared_in: "<config>/store.toml (backend)", contract: "cpt.store/1 (schemas/cpt.store-1.schema.json)", trust: "a key-value table per client and scope, its SQL cpt's own; writes audited" },
     Point { kind: "surface", class: Class::Carry, extends: "where the person sees and answers questions (a TUI, a web page, a bot)", declared_in: "[cpt] surface = true in <config>/ext/<name>.toml", contract: "cpt.dialog/1 pending, answer (schemas/cpt.dialog-1.schema.json)", trust: "carries answers to extensions' questions of its scopes only; never decisions, person_only or another compartment's information" },
     Point { kind: "recipe", class: Class::Grant, extends: "what is done with what comes in", declared_in: "[recipe.<name>] in a label", contract: "TOML, versioned (version = n)", trust: "the person's label" },
 ];
@@ -119,7 +120,9 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         }
     }
     for (id, p) in crate::channel::Programs::load(config)?.backend {
-        out.push(json!({ "kind": "channel", "id": id, "command": p.command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
+        // No command: the program bundled with cpt for this id.
+        let command = if p.command.is_empty() { crate::channel::bundled(&id).map(|c| vec![c]).unwrap_or_default() } else { p.command };
+        out.push(json!({ "kind": "channel", "id": id, "command": command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
     }
     let devices = crate::seam::Config::load(Some(config))?;
     if let Some(audio) = devices.meeting_audio {
@@ -234,10 +237,40 @@ pub const GOVERNED: &[&str] = &[
     "processes/",
     "kits/",
     "filters.toml",
+    "loops.toml",
     "judges.toml",
     "ext/",
     "generation-extensions/",
 ];
+
+/// The operator's files that declare limits (the gate, control packs) or grants
+/// (extension registrations): a program may write them through `cpt config put`, but only
+/// the person accepts a change to them. A rule that accepted them could accept the change
+/// that lifts its own limit.
+pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/"];
+
+/// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
+pub fn file_in(files: &[String], file: &str) -> bool {
+    files.iter().any(|f| match f.strip_suffix('/') {
+        Some(dir) => file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1),
+        None => f == file,
+    })
+}
+
+/// Whether a `config` rule may accept changes to `file` (a name or a folder with `/`):
+/// one of the governed files, not one the person accepts ([`PERSONS_TO_ACCEPT`]).
+pub fn rule_may_accept(file: &str) -> Result<(), String> {
+    let governed = GOVERNED.iter().any(|g| *g == file || g.strip_suffix('/').is_some_and(|d| file.strip_prefix(d).is_some_and(|r| r.starts_with('/'))));
+    if !governed {
+        return Err(format!("{file:?} is not one of the operator's files (cpt ext files lists them)"));
+    }
+    let persons: Vec<String> = PERSONS_TO_ACCEPT.iter().map(|s| s.to_string()).collect();
+    let overlaps = file_in(&persons, file) || persons.iter().any(|p| p == file || (file.ends_with('/') && p.starts_with(file)));
+    if overlaps {
+        return Err(format!("{file:?} declares limits or grants (gate, controls, ext): the person accepts a change to it"));
+    }
+    Ok(())
+}
 
 const ACCEPTED: &str = "ext/accepted.json";
 const NOTICED: &str = "ext/noticed";
@@ -280,7 +313,7 @@ pub fn fingerprint(config: &Path) -> std::collections::BTreeMap<String, String> 
 /// own uses it only as the person accepted it (its sha256), so a change made after cpt compared
 /// the operator's files at the command's start is not used either. The person at a terminal
 /// goes on, as with [`require`].
-pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, person: bool) -> Result<(), String> {
+pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, person: bool) -> Result<(), crate::CptError> {
     if person {
         return Ok(());
     }
@@ -288,7 +321,7 @@ pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, perso
 }
 
 /// A registered extension may run only with the exact manifest the operator accepted.
-pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), String> {
+pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), crate::CptError> {
     let accepted = std::fs::read(state.join(ACCEPTED))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
@@ -297,7 +330,7 @@ pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Re
         .and_then(|value| value["files"][relative].as_str())
         != Some(expected)
     {
-        return Err(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal"));
+        return Err(crate::CptError::refused(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal")));
     }
     Ok(())
 }
@@ -420,7 +453,7 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
 
 /// Whether what runs now may use the operator's files: always for the person at a
 /// terminal; otherwise only as accepted.
-pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -> Result<Option<Standing>, String> {
+pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -> Result<Option<Standing>, crate::CptError> {
     let s = standing(root, config, state)?;
     if s.accepted {
         return Ok(None);
@@ -429,8 +462,175 @@ pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -
     if person {
         return Ok(Some(s));
     }
-    Err(format!(
+    Err(crate::CptError::refused(format!(
         "the operator's files changed since the person accepted them ({}): nothing runs on its own until the person looks and runs cpt ext accept",
         what.join(", ")
-    ))
+    )))
+}
+
+// ---- the operator's files, written through cpt (`cpt config get|put`) ----
+//
+// A program built on cpt (a console) changes the operator's files through cpt, never by
+// writing cpt's folder itself: cpt checks the path is one of the governed files, checks the
+// text with the parser cpt reads that file with, and writes it whole. What is written waits
+// for the person's `cpt ext accept`, as any change of these files does.
+
+/// The largest text `cpt config put` writes.
+pub const MAX_CONFIG_TEXT: usize = 1 << 20;
+
+/// `file` (relative to the config folder) as one of the operator's governed files: a file
+/// [`GOVERNED`] names, or a file in one of its folders. Never a link, never outside.
+pub fn governed_path(config: &Path, file: &str) -> Result<std::path::PathBuf, crate::CptError> {
+    let refused = |why: &str| crate::CptError::refused(format!("{file:?} is not one of the operator's files cpt config writes: {why}"));
+    let simple = |n: &str| !n.is_empty() && !n.starts_with('.') && n.len() <= 128 && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let parts: Vec<&str> = file.split('/').collect();
+    if file.len() > 512 || parts.len() > 5 || !parts.iter().all(|p| simple(p)) {
+        return Err(refused("a path relative to the config folder, of plain names (no '..', no leading '/' or '.')"));
+    }
+    let listed = GOVERNED.iter().any(|g| match g.strip_suffix('/') {
+        Some(dir) => parts.len() >= 2 && parts[0] == dir,
+        None => *g == file,
+    });
+    if !listed || file == NOTICED || file == ACCEPTED {
+        return Err(refused("it is not governed (cpt ext files lists them)"));
+    }
+    // No link on the way: a link could take the write out of the config folder.
+    let mut at = config.to_path_buf();
+    for p in &parts {
+        at.push(p);
+        if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(refused(&format!("{} is a link", at.display())));
+        }
+    }
+    Ok(at)
+}
+
+/// The gate's answer at its `config` point for a write of `file`: `Some(reason)` when a
+/// forbid of `<config>/gate.cedar` stops it. A gate.cedar cpt cannot read refuses.
+fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool, was_sha256: &str, sha256: &str) -> Result<Option<String>, crate::CptError> {
+    let path = config.join(crate::gate::CEDAR_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(crate::CptError::gate(format!("{}: {e}: nothing is written while the gate cannot be read", path.display()))),
+    };
+    let f = crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, &text, &path.display().to_string()).map_err(|e| crate::CptError::gate(format!("{e}: nothing is written while the gate cannot be read")))?;
+    let ctx = json!({ "run": "", "llm": "", "file": file, "by": by, "exists": exists, "was_sha256": was_sha256, "sha256": sha256 });
+    Ok(f.check(("Cpt::Operator", "config"), "config", ("Cpt::Operator", "config"), ctx)?.map(|x| x.reason))
+}
+
+/// Check `text` as cpt reads `file`: the file's own parser where cpt has one, else its form
+/// (TOML, JSON, UTF-8 text).
+pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
+    match file {
+        crate::connect::CONNECTIONS_FILE => crate::connect::Connections::parse(text).map(|_| ()).map_err(String::from),
+        crate::context::LIMITS_FILE => crate::context::Limits::parse(text).map(|_| ()),
+        crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
+        _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
+            Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
+            None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),
+            None if file.ends_with(".json") => serde_json::from_str::<Value>(text).map(|_| ()).map_err(|e| e.to_string()),
+            None => Ok(()),
+        },
+    }
+}
+
+/// One operator's file as it is (`cpt config get`): its text, or that there is none.
+pub fn config_get(config: &Path, file: &str) -> Result<Value, crate::CptError> {
+    let p = governed_path(config, file)?;
+    match std::fs::read(&p) {
+        Ok(b) if b.len() > MAX_CONFIG_TEXT => Err(format!("{}: larger than 1 MiB", p.display()).into()),
+        Ok(b) => {
+            let text = String::from_utf8(b).map_err(|_| format!("{}: not UTF-8", p.display()))?;
+            Ok(json!({ "file": file, "path": p, "exists": true, "sha256": crate::audit::sha256_hex(text.as_bytes()), "text": text }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({ "file": file, "path": p, "exists": false, "sha256": null, "text": null })),
+        Err(e) => Err(format!("{}: {e}", p.display()).into()),
+    }
+}
+
+/// Write one operator's file whole (`cpt config put`), after checking it as cpt reads it.
+/// `if_sha256` (when given) is the sha256 the file must have now (`""` for no file), so two
+/// writers do not lose each other's change. The file then waits for `cpt ext accept`.
+pub fn config_put(root: Option<&Path>, config: &Path, state: &Path, file: &str, text: &str, if_sha256: Option<&str>, by: &str) -> Result<Value, crate::CptError> {
+    let p = governed_path(config, file)?;
+    if text.len() > MAX_CONFIG_TEXT {
+        return Err(crate::CptError::usage(format!("{file}: larger than 1 MiB")));
+    }
+    check_config_text(file, text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
+    // One writer at a time from the check to the rename: two with the same `if_sha256`
+    // would both pass the check otherwise, and the later rename would drop the earlier change.
+    let _lock = {
+        std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+        let l = state.join("config-put.lock");
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&l).map_err(|e| format!("{}: {e}", l.display()))?;
+        f.lock().map_err(|e| format!("cannot lock {}: {e}", l.display()))?;
+        f
+    };
+    let was = match std::fs::read(&p) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", p.display()).into()),
+    };
+    let was_sha = was.as_deref().map(crate::audit::sha256_hex).unwrap_or_default();
+    let sha256 = crate::audit::sha256_hex(text.as_bytes());
+    // What the operator declared programs may not change: the gate's `config` point, with
+    // the gate.cedar there is now (a write cannot lift the forbid that stops it).
+    if let Some(reason) = config_forbidden(config, file, by, was.is_some(), &was_sha, &sha256)? {
+        if let Some(root) = root {
+            crate::audit::append(root, &json!({ "tool": "cpt config", "access": "ext", "allowed": false, "event": "config-refused", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by, "reason": reason }))?;
+        }
+        return Err(crate::CptError::gate(format!("{file}: not written: the gate forbids it ({reason})")));
+    }
+    if let Some(want) = if_sha256 {
+        let now = was_sha.clone();
+        if !now.eq_ignore_ascii_case(want) {
+            return Err(crate::CptError::refused(format!("{file} changed since it was read (sha256 {}): not written; read it again", if now.is_empty() { "none" } else { &now })));
+        }
+    }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    // A program (kits/<k>/bin/...) keeps the mode it had: the new text is written 0600.
+    let mode = was.as_ref().and_then(|_| std::fs::metadata(&p).ok()).map(|m| m.permissions());
+    crate::intake::write_new(&p, text.as_bytes())?;
+    if let Some(m) = mode {
+        std::fs::set_permissions(&p, m).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    // Who changed which file, from what to what: in the log as every change of cpt's is.
+    if let Some(root) = root {
+        crate::audit::append(root, &json!({ "tool": "cpt config", "access": "ext", "allowed": true, "event": "config-written", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by }))?;
+    }
+    let state_word = files(config, state).into_iter().find(|f| f["file"] == file).and_then(|f| f["state"].as_str().map(str::to_owned)).unwrap_or_else(|| "added".into());
+    Ok(json!({ "file": file, "path": p, "sha256": sha256, "state": state_word, "written": true }))
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn only_governed_files_inside_the_config_folder_are_written() {
+        let d = tempfile::tempdir().unwrap();
+        for bad in ["../x.toml", "/etc/passwd", "labels.toml", "ext/../connections.toml", ".hidden", "ext/.x.toml", "ext/noticed", "", "controls"] {
+            assert_eq!(governed_path(d.path(), bad).unwrap_err().kind, crate::ErrorKind::Refused, "{bad}");
+        }
+        for good in ["connections.toml", "models.toml", "ext/console.toml", "ext/console/panels/a.json", "controls/fin.cedar"] {
+            assert_eq!(governed_path(d.path(), good).unwrap(), d.path().join(good));
+        }
+    }
+
+    #[test]
+    fn a_text_cpt_would_not_read_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let s = tempfile::tempdir().unwrap();
+        let e = config_put(None, d.path(), s.path(), "models.toml", "[model.\"x\"]\ncontext = 0\n", None, "program").unwrap_err();
+        assert_eq!(e.kind, crate::ErrorKind::Usage, "{e}");
+        assert!(!d.path().join("models.toml").exists());
+        let v = config_put(None, d.path(), s.path(), "models.toml", "[model.\"x\"]\ncontext = 1000\n", None, "program").unwrap();
+        assert_eq!(v["written"], true);
+        assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"], "[model.\"x\"]\ncontext = 1000\n");
+        let stale = config_put(None, d.path(), s.path(), "models.toml", "", Some(""), "program").unwrap_err();
+        assert_eq!(stale.kind, crate::ErrorKind::Refused);
+    }
 }

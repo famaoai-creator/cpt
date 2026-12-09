@@ -129,6 +129,18 @@ fn claude_settings_keep_hooks_and_permission_checks_on() {
     assert_eq!(p["settings"]["permissions"]["disableBypassPermissionsMode"], "disable");
 }
 
+#[test]
+fn claude_settings_keep_the_accounts_skills_and_plugins_out_of_the_compartment() {
+    let t = T::new("\"claude\"", "");
+    let p = t.plan(&[]);
+    assert_eq!(p["settings"]["syncClaudeAiSkills"], false);
+    assert_eq!(p["settings"]["syncClaudeAiPlugins"], false);
+    let reserved = cpt::adapter::Adapter::describe(&cpt::adapter::builtin::claude::Claude).reserved_settings;
+    for k in ["syncClaudeAiSkills", "syncClaudeAiPlugins"] {
+        assert!(reserved.iter().any(|r| r == k), "{k}");
+    }
+}
+
 // ---- prices ------------------------------------------------------------------------------
 
 const PRICES: &str = r#"{ "version": "1.0.0", "currency": "USD", "unit": "per_1k_tokens",
@@ -227,7 +239,7 @@ fn claude_transcripts_give_each_call_once() {
         claude_line("s2", "m3", "2026-12-05T10:00:04Z", 9, 9, 9, 0, 0, "standard"),
         claude_line("s1", "m0", "2026-12-05T09:00:00Z", 7, 7, 7, 0, 0, "standard"),
     ]);
-    let a = adapter::for_agent(cpt::connect::Agent::Claude).unwrap();
+    let a = adapter::for_agent(cpt::connect::Agent::Builtin("claude")).unwrap();
     let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
     let convs: BTreeSet<String> = ["s1".to_owned()].into();
     let mut u = cpt::usage::collect(a, home.path(), start, start + 60, &convs).unwrap();
@@ -263,7 +275,7 @@ fn codex_rollouts_give_each_call_once() {
         tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
         tc("2026-12-05T10:00:02Z", 2500, 1500, 1200, 30),
     ]);
-    let a = adapter::for_agent(cpt::connect::Agent::Codex).unwrap();
+    let a = adapter::for_agent(cpt::connect::Agent::Builtin("codex")).unwrap();
     let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
     let u = cpt::usage::collect(a, home.path(), start, start + 60, &BTreeSet::new()).unwrap();
     assert_eq!(u.len(), 2, "the repeated event is one call: {u:?}");
@@ -280,7 +292,7 @@ fn codex_rollouts_give_each_call_once() {
 
 #[test]
 fn devin_answers_carry_their_metrics() {
-    let a = adapter::for_agent(cpt::connect::Agent::Devin).unwrap();
+    let a = adapter::for_agent(cpt::connect::Agent::Builtin("devin")).unwrap();
     let row = json!({ "conversation": "spiny-dirigible", "id": "m1", "time": 1_796_474_174_i64, "model": "swe-2-high",
                       "metrics": { "input_tokens": 137, "output_tokens": 117, "cache_read_tokens": 12160, "cache_creation_tokens": null } });
     let u = a.usage(0, "data/devin/cli/sessions.db", &[row.to_string()]).unwrap();
@@ -322,6 +334,25 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
 }
 
 #[test]
+fn a_url_setting_on_this_machine_makes_calls_free_only_for_the_agent_that_calls_that_url() {
+    // Claude Code calls its own API whatever `url` says: its calls are priced.
+    let t = T::new("\"b-claude\"", "[b-claude]\nkind = \"llm\"\nmodel = \"claude-opus-5-5\"\nsettings = { url = \"http://localhost:9\" }\n");
+    fs::write(t.config.join(cpt::prices::PRICES_FILE), PRICES).unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let home = t.state.join("agents/company-b");
+    let now = cpt::clock::now_unix();
+    write(&home.join("projects/-w-b/s1.jsonl"), &[claude_line("s1", "m1", &cpt::clock::rfc3339(now + 1), 1000, 1000, 0, 0, 0, "standard")]);
+    let mut more = serde_json::Map::new();
+    more.insert("agent_home".into(), json!(home));
+    cpt::life::start_with(&t.root, &b, "r1", "b-claude", 1, more).unwrap();
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    assert_eq!(cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap(), ["r1"]);
+    let rows = cpt::usage::report(&t.root, Prices::load(&t.config).unwrap().as_ref(), &["compartment"], None, None).unwrap();
+    assert!(close(rows[0].cost.unwrap(), 0.024), "{:?}", rows[0].cost);
+}
+
+#[test]
 fn a_database_whose_new_rows_sit_in_its_wal_is_read() {
     // Devin's database in WAL mode: the main file keeps an old time, its `-wal` the new one.
     let home = tempfile::tempdir().unwrap();
@@ -337,7 +368,7 @@ fn a_database_whose_new_rows_sit_in_its_wal_is_read() {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     fs::File::options().write(true).open(&db).unwrap().set_modified(old).unwrap();
     fs::write(dir.join("sessions.db-wal"), "").unwrap();
-    let a = adapter::for_agent(cpt::connect::Agent::Devin).unwrap();
+    let a = adapter::for_agent(cpt::connect::Agent::Builtin("devin")).unwrap();
     let now = cpt::clock::now_unix();
     let u = cpt::usage::collect(a, home.path(), now - 10, now + 10, &BTreeSet::new()).unwrap();
     assert_eq!(u.iter().map(|x| (x.input, x.output)).collect::<Vec<_>>(), [(5, 7)]);
@@ -400,7 +431,7 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
 
     // A budget without a price list cannot be kept: refused, not guessed.
     fs::remove_file(t.config.join(cpt::prices::PRICES_FILE)).unwrap();
-    assert!(cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap_err().contains("no price list"));
+    assert!(cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap_err().message.contains("no price list"));
     assert!(cpt::budget::load(&t.config).is_ok());
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = -1\n").unwrap();
     assert!(cpt::budget::load(&t.config).is_err());

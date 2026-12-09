@@ -45,16 +45,16 @@ with tempfile.TemporaryDirectory(prefix="kyberion-cpt-pilot-") as tmp:
     (cp/'.cpt-root.toml').touch()
     (a/'.label.toml').write_text('compartment = "pilot"')
     control=cptdir/'cpt-control'
-    db=base/'control.sqlite'
-    run(control,'init',db)
-    run(control,'project',db,'pilot-project','cpt-pilot','pilot-org','pilot',cp)
+    cpt=cptdir/'cpt'
+    run(control,'--settings',cpt,'init')
+    run(control,'--settings',cpt,'project','pilot-project','cpt-pilot','pilot-org','pilot',cp)
     mapping=base/'mapping.json'
     mapping.write_text(json.dumps({
         'source_instance': 'cpt-pilot', 'kyberion_root': str(repo), 'pnpm': shutil.which('pnpm'),
         'source_data_root': str(root), 'source_namespace': 'cpt-pilot',
         'cpt':str(cptdir/'cpt'),'managed_root':str(cp),'compartment_folder':str(a),'compartment':'pilot',
         'scope':{'tenant_slug':'cpt-pilot','organization_id':'pilot-org','project_id':'pilot-project'},
-        'control':{'executable':str(control),'database':str(db),'project':'pilot-project','actor':'pilot'},
+        'control':{'executable':str(control),'project':'pilot-project','actor':'pilot'},
         'items':[{'item_id':row['item_id'],'artifact':'work/output.txt','acceptance':['Review source']}]
     }))
     cli=cptdir/'cpt-kyberion-migrate'
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix="kyberion-cpt-pilot-") as tmp:
     assert updated['description'] != row['description'], updated
     run(cli, 'apply', mapping, preview['plan_sha256'],
         expected_error='migration plan changed; review a new preview')
-    assert json.loads(run(control, 'project-works', db, 'pilot-project'))['items'] == []
+    assert json.loads(run(control, '--settings', cpt, 'project-works', 'pilot-project'))['items'] == []
     assert json.loads(run(cptdir / 'cpt', 'work', 'inventory', cwd=a))['items'] == []
 
     refreshed = json.loads(run(cli, 'preview', mapping))
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix="kyberion-cpt-pilot-") as tmp:
     first = json.loads(run(cli, 'apply', mapping, refreshed['plan_sha256']))
     again = json.loads(run(cli, 'apply', mapping, refreshed['plan_sha256']))
     assert first['imported']==again['imported']
-    assert len(json.loads(run(control,'project-works',db,'pilot-project'))['items'])==1
+    assert len(json.loads(run(control,'--settings',cpt,'project-works','pilot-project'))['items'])==1
     # Re-approval of a changed mapping cannot overwrite an existing Work opening.
     revised_mapping = json.loads(mapping.read_text())
     revised_mapping['items'][0].update(
@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix="kyberion-cpt-pilot-") as tmp:
     first_work = first['imported'][0]['work']
     second_work = second['imported'][0]['work']
     assert first_work != second_work
-    bindings = json.loads(run(control, 'project-works', db, 'pilot-project'))['items']
+    bindings = json.loads(run(control, '--settings', cpt, 'project-works', 'pilot-project'))['items']
     assert len(bindings) == 2, bindings
     print(json.dumps({
         'source': 'actual Kyberion CLI',

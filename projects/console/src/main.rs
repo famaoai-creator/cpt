@@ -5,6 +5,9 @@
 //!                                            a layout as text
 //!   cpt-console panel <name> [--compartment C] [--json]
 //!                                            one panel (built-in or ext:<name>)
+//!   cpt-console review <compartment> <work> [--reason]
+//!                                            a Work's review rounds (cpt.artifact-review-history/1),
+//!                                            or the latest round's rework note
 //!   cpt-console check                        what is wrong with the settings
 //!   cpt-console project-panel check <file>     check a project panel contribution
 //!   cpt-console project-panel install <file>... install them (the person then runs cpt ext accept; --no-layout only registers)
@@ -27,6 +30,9 @@ const USAGE: &str = "cpt-console: the person's console for cpt
                                                a layout, as text
   cpt-console panel <name> [--compartment C] [--json]
                                                one panel (built-in or ext:<name>)
+  cpt-console review <compartment> <work> [--reason]
+                                               the review rounds of a Work's artifact (cpt.artifact-review-history/1;
+                                               rounds are saved from the GUI), or the latest round's rework note
   cpt-console check                            what is wrong with the settings
   cpt-console project-panel check <file>       check a cpt.console-project-panel/1 file
   cpt-console project-panel install <file>...   install into <config>/ext/console* (then: cpt ext accept); --no-layout only registers
@@ -206,11 +212,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ["project-panel", "install", files @ ..] if !files.is_empty() => {
-            let config = cpt_console::source::config_folder(&exe)?;
-            let registration = config.join("ext").join("console.toml");
-            let old_registration = cpt_console::project_panel::read_registration(&registration)?;
+            // The operator's files are read and written through cpt (cpt config get|put).
+            let cpt = cpt_client::Cpt::new(&exe);
+            let (old_registration, _) = cpt_console::project_panel::registration_of(&cpt)?;
             let views = cpt_console::project_panel::registered_views(&old_registration)
-                .map_err(|e| format!("{}: {e}", registration.display()))?;
+                .map_err(|e| format!("ext/console.toml: {e}"))?;
             // Check the whole batch before writing anything. One bad file should not leave
             // the earlier panels half-installed.
             let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
@@ -228,7 +234,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     cpt_console::project_panel::install_contribution_with_layout(
                         c,
                         &path,
-                        &config,
+                        &cpt,
                         !a.has("--no-layout"),
                     )
                     .map_err(|e| format!("{file}: {e}"))?,
@@ -259,6 +265,25 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 }
             }
             println!("next       look at the change, then run: cpt ext accept");
+            Ok(ExitCode::SUCCESS)
+        }
+        ["review", compartment, work] => {
+            let c = Console::open(&path, exe.clone(), &cwd)?;
+            let t = cpt_console::review::target(&c.source, compartment, work)?;
+            let h = cpt_console::review::history(&t);
+            if !a.has("--reason") {
+                println!("{}", serde_json::to_string_pretty(&h).map_err(|e| e.to_string())?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let last = h["rounds"]
+                .as_array()
+                .and_then(|r| r.last())
+                .ok_or(format!("{work} has no review round yet: save one from the GUI (cpt-console gui, the works panel, Review)"))?;
+            let n = |k: &str| last[k].as_u64().unwrap_or(0) as usize;
+            println!(
+                "{}",
+                cpt_console::review::reason(&t, n("round") as u32, last["file"].as_str().unwrap_or_default(), n("comments"), n("edits"), c.config.locale != "en")
+            );
             Ok(ExitCode::SUCCESS)
         }
         ["check"] => {

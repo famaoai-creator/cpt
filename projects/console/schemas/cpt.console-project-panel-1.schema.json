@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console-project-panel/1",
+  "title": "A project's static console panel contribution (input file)",
+  "description": "console.panel.json kept beside a project's source (projects/*/console.panel.json); read and checked by `cpt-console project-panel check|install` (projects/console/src/project_panel.rs, unknown keys refused there). Owner: projects/console (the reader that validates it); the projects are the writers.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "kind",
+    "panel"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.console-project-panel/1"
+    },
+    "project": {
+      "type": "string",
+      "description": "lowercase letters, digits and '-'"
+    },
+    "kind": {
+      "type": "string",
+      "const": "static"
+    },
+    "panel": {
+      "type": "object",
+      "description": "a cpt.panel/1 (projects/console/schemas/cpt.panel-1.schema.json)"
+    }
+  },
+  "additionalProperties": true
+}

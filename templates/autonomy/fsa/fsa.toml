@@ -1,0 +1,33 @@
+# Control pack "fsa": the controls a financial institution in Japan is commonly asked for
+# when it lets AI decide. A starting point, not a legal mapping: check each line against
+# the guidance your institution follows and the sections you rely on, and write them in
+# basis. Sources to check it against include the FSA's AI Discussion Paper (2025), the
+# FSA's Guidelines on Cybersecurity in the Financial Sector (2024) and the AI Guidelines
+# for Business (MIC and METI).
+title = "Financial services (Japan): human oversight of delegated decisions"
+basis = [
+  "accountability: a named person answers for each rule (owner in autonomy.toml)",
+  "human oversight: a rule proves itself in the shadow before it goes live; live decisions are sampled",
+  "disclosure: two independent read-only reviewers before information leaves a compartment",
+  "records: every delegated decision is in the audit log, kept for the retention period",
+]
+
+# Opening and closing a compartment stays with the accountable person.
+forbid = ["new", "close"]
+
+# Disclosures need two read-only reviewers (keys) that both say OK.
+keys_min = { share = 2, release = 2 }
+
+# The log is kept at least this many days, whatever a prune rule says. Set it to the
+# retention period your institution is bound to; 3650 is a placeholder.
+keep_days_min = 3650
+
+live = true
+shadow_agreed_min = 20
+sample_min = 0.1
+daily_max = 30
+hours = "08:00-20:00"
+
+[breaker]
+failures = 2
+disagreements = 1

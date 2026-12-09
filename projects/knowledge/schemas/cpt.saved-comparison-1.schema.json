@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.saved-comparison/1",
+  "title": "cpt-knowledge compare-save (answer)",
+  "description": "Answer of `process compare-save`: the cpt.recipe-comparison/1 report stored under its sha256.",
+  "x-owner": "projects/knowledge",
+  "type": "object",
+  "required": [
+    "schema",
+    "sha256",
+    "compartment",
+    "comparison"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.saved-comparison/1"
+    },
+    "sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "comparison": {
+      "type": "object",
+      "description": "a cpt.recipe-comparison/1 document"
+    }
+  },
+  "additionalProperties": true
+}

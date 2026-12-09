@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit/1",
+  "title": "kit.toml (cpt.kit/1)",
+  "description": "A kit's manifest (input, TOML), read by cpt kit install/status. cpt refuses unknown keys (serde deny_unknown_fields); this schema stays open. Written by kits/*.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name",
+    "version"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kit/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "description": {
+      "type": "string"
+    },
+    "processes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "object"
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "connections": {
+          "type": "string"
+        },
+        "autonomy": {
+          "type": "string"
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "programs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

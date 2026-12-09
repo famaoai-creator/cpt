@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-cascade-report/1",
+  "title": "Voice cascade report (answer)",
+  "description": "Result of a cascade (STT, reasoning, TTS) voice session.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "profile",
+    "language",
+    "models",
+    "turns"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-cascade-report/1"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "stt": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "tts": {
+          "type": "string"
+        }
+      }
+    },
+    "turns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "start_ms": {
+            "type": "integer"
+          },
+          "end_ms": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "reply": {
+            "type": "string"
+          },
+          "reply_samples": {
+            "type": "integer"
+          },
+          "processing_ms": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

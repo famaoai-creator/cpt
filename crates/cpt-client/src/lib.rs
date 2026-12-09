@@ -3,31 +3,53 @@
 //! cpt is reached as a program, never linked: the trust boundary is the process. This crate
 //! runs the cpt binary the operator names (an absolute path), with a small environment,
 //! sends versioned JSON, checks the answer's `schema`, and turns `cpt.error/1` into an
-//! [`Error`] with its kind. On top of that:
+//! [`Error`] with its kind. Every way of calling cpt goes through here, whatever its answer:
 //!
-//! * [`Store`] — the program's state (`cpt.store/1`): migrations, queries, transactions with
-//!   expectations, a key-value table. The SQL is the program's, per dialect ([`Sql`]); the
-//!   backend (SQLite, PostgreSQL) is the person's choice.
+//! * one JSON document: [`Cpt::call`], [`Cpt::call_bounded`], [`Cpt::send`],
+//!   [`Cpt::send_bounded`] (and [`Cpt::call_async`] with the `tokio` feature);
+//! * one JSON document per line: [`Cpt::lines`], each line checked as it comes;
+//! * text (a command that answers no JSON): [`Cpt::call_text`];
+//! * bytes or the person's terminal: [`Cpt::command`] (and [`Cpt::async_command`]), the
+//!   command as this client runs it; [`failure`] reads its `cpt.error/1` afterwards.
+//!
+//! On top of that:
+//!
+//! * [`Store`] — the program's state (`cpt.store/1`), a database per program and scope:
+//!   migrations, queries, transactions with expectations, and a key-value table with
+//!   compare-and-swap. The SQL is the program's, per dialect ([`Sql`]); the backend
+//!   (SQLite, PostgreSQL) is the person's choice.
 //! * [`Dialog`] — questions to the person (`cpt.dialog/1`): asked at the terminal when the
 //!   person is there, else queued.
-//! * [`Cpt::settings`] — the program's settings as the person wrote them (read only).
+//! * [`Cpt::extension_settings`] — the program's settings as the person wrote them (read only).
 //!
 //! ```no_run
-//! use cpt_client::{Cpt, Sql, Statement};
+//! use cpt_client::{Cpt, Sql, Statement, OPERATOR};
+//! use serde_json::json;
 //! let cpt = Cpt::new("/usr/local/bin/cpt").in_dir("/work/company-a");
 //! let store = cpt.store("workflow", "company-a");
 //! store.migrate(&[(1, Sql::same("CREATE TABLE attempts (ref TEXT PRIMARY KEY, phase TEXT NOT NULL)"))])?;
+//! // A one-time launch: kept only if it was still planned.
 //! let done = store.tx(&[Statement::new(Sql::per("UPDATE attempts SET phase = 'launching' WHERE ref = ?1 AND phase = 'planned'",
 //!                                               "UPDATE attempts SET phase = 'launching' WHERE ref = $1 AND phase = 'planned'"))
 //!     .param("w1:1").changed(1)])?;
 //! if !done.committed { /* someone else launched it */ }
+//! // Or, without tables: take a lease once (`None` when someone else took it first).
+//! if cpt.store("my-program", OPERATOR).cas("lease/w1", &json!({ "by": "me" }), 0)?.is_none() { /* taken */ }
+//! for row in cpt.lines(&["knowledge", "snapshot"], "cpt.knowledge-snapshot/1", 1 << 20)? {
+//!     let row = row?; // a line that is not the schema, or cpt's error at the end, is an Error
+//! }
 //! # Ok::<(), cpt_client::Error>(())
 //! ```
 
 use serde_json::{json, Value};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+
+/// What [`Cpt::call`] and [`Cpt::send`] take at most from cpt's answer.
+pub const MAX_ANSWER: usize = 64 << 20;
+/// What is kept of cpt's diagnostics (standard error) to find its `cpt.error/1`.
+const MAX_DIAGNOSTICS: u64 = 64 * 1024;
 
 /// What went wrong: `kind` is cpt's (`usage`, `refused`, `people_only`, `not_found`, ...),
 /// or `spawn` / `protocol` for this side.
@@ -49,14 +71,79 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
     Error { kind: kind.into(), message: message.into() }
 }
 
-/// The variables a cpt call keeps (the rest is cleared).
-const KEPT: &[&str] = &["PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "TMPDIR", "TEMP", "SystemRoot", "CPT_CONFIG_DIR", "CPT_STATE_DIR", "CPT_SECRET_BACKEND", "USER", "USERNAME",
-    "CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"];
+/// The variables cpt reads that programs built on it name. A program (or its tests) names
+/// them by these, never by cpt's internals or a copy of the string.
+pub mod env {
+    /// cpt's configuration folder (else `~/.config/cpt`).
+    pub const CONFIG_DIR: &str = "CPT_CONFIG_DIR";
+    /// cpt's state folder (else `~/.local/state/cpt`).
+    pub const STATE_DIR: &str = "CPT_STATE_DIR";
+    /// Where cpt keeps secrets (`file`: cpt's own file, as tests use it).
+    pub const SECRET_BACKEND: &str = "CPT_SECRET_BACKEND";
+    /// cpt's own secrets file on Linux (`1`: opted in).
+    pub const FILE_SECRETS: &str = "CPT_FILE_SECRETS";
+    /// The session a call is made in (`cpt run` sets it for the agent).
+    pub const SESSION: &str = "CPT_SESSION";
+    /// The run a session belongs to (`cpt run`).
+    pub const RUN: &str = "CPT_RUN";
+    /// A session's managed tree (`cpt run`).
+    pub const ROOT: &str = "CPT_ROOT";
+    /// The role a session runs as (`cpt run`).
+    pub const ROLE: &str = "CPT_ROLE";
+    /// A session agent's own home folder (`cpt run`).
+    pub const AGENT_HOME: &str = "CPT_AGENT_HOME";
+    /// The grant the person gave a console (`cpt console grant`): a command run with it is
+    /// the person's.
+    pub const CONSOLE_GRANT: &str = "CPT_CONSOLE_GRANT";
+    /// A channel backend's token, as cpt gives it (never an argument).
+    pub const CHANNEL_TOKEN: &str = "CPT_CHANNEL_TOKEN";
+    /// A file where cpt also writes its `cpt.error/1` line, for a caller whose standard error
+    /// is the person's terminal ([`super::Cpt::call_terminal`] sets it).
+    pub const ERROR_FILE: &str = "CPT_ERROR_FILE";
+}
+
+/// What `cpt run` sets for a session: cpt tells a call from a session by them.
+const SESSION_VARS: &[&str] = &[env::SESSION, env::RUN, env::ROOT, env::ROLE, env::AGENT_HOME];
+
+/// cpt's own folders and secrets backend.
+const FOLDERS: &[&str] = &[env::CONFIG_DIR, env::STATE_DIR, env::SECRET_BACKEND, env::FILE_SECRETS];
+
+/// The user's basics, and where the desktop's display and sound are (cpt's drivers record,
+/// play and capture through them: on Linux without these there is no screen or audio).
+const BASICS: &[&str] = &[
+    "PATH", "HOME", "USERPROFILE", "USER", "USERNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM", "TMPDIR", "TEMP", "SystemRoot",
+    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS",
+];
+
+/// The variables a cpt call keeps (the rest is cleared): the basics, cpt's folders, and a
+/// session's own (so that cpt knows a call from a session for one).
+fn kept() -> impl Iterator<Item = &'static str> {
+    BASICS.iter().chain(FOLDERS).chain(SESSION_VARS).copied()
+}
 
 /// The variables a program started for cpt's sake keeps (cpt's own folders, the user's
 /// basics), as they are in this process.
 pub fn kept_env() -> Vec<(String, std::ffi::OsString)> {
-    KEPT.iter().filter(|k| !k.starts_with("CPT_") || ["CPT_CONFIG_DIR", "CPT_STATE_DIR", "CPT_SECRET_BACKEND"].contains(k)).filter_map(|k| std::env::var_os(k).map(|v| (k.to_string(), v))).collect()
+    BASICS.iter().chain(FOLDERS).filter_map(|k| std::env::var_os(k).map(|v| (k.to_string(), v))).collect()
+}
+
+/// The error of a cpt that failed: its `cpt.error/1` (the last one on standard error), with
+/// cpt's kind, else what it wrote (`error`).
+pub fn failure(code: Option<i32>, stderr: &[u8]) -> Error {
+    let text = String::from_utf8_lossy(stderr);
+    match error_line(&text) {
+        Some(v) => err(v["kind"].as_str().unwrap_or("error"), v["error"].as_str().unwrap_or_default().trim()),
+        None => err("error", format!("cpt exited {code:?}: {}", text.trim())),
+    }
+}
+
+/// The last `cpt.error/1` line of `text`.
+fn error_line(text: &str) -> Option<Value> {
+    text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["schema"] == "cpt.error/1")
+}
+
+fn has_error_line(stderr: &[u8]) -> bool {
+    error_line(&String::from_utf8_lossy(stderr)).is_some()
 }
 
 /// The cpt binary, and where it is run (a folder of the managed tree).
@@ -91,12 +178,12 @@ impl Cpt {
     }
 
     /// The command that runs `cpt <args>` as this client does (cleared environment but for
-    /// what cpt reads, in its folder): for answers that are not one JSON (JSON lines, a
-    /// person's command with its own variables).
+    /// what cpt reads, in its folder): for bytes in and out, or the person's terminal. What
+    /// it says when it fails: [`failure`].
     pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.exe);
         c.args(args).env_clear();
-        for k in KEPT {
+        for k in kept() {
             if let Some(v) = std::env::var_os(k) {
                 c.env(k, v);
             }
@@ -110,17 +197,25 @@ impl Cpt {
         c
     }
 
+    /// [`Cpt::command`] for tokio: the same program, environment and folder.
+    #[cfg(feature = "tokio")]
+    pub fn async_command(&self, args: &[&str]) -> tokio::process::Command {
+        tokio::process::Command::from(self.command(args))
+    }
+
+    /// The answer of a finished `cpt` (one run with [`Cpt::command`]): its JSON, which must
+    /// be `schema`, or its error with cpt's kind.
+    pub fn answer(out: Output, schema: &str) -> Result<Answer, Error> {
+        Self::finish(out, schema)
+    }
+
     fn finish(out: std::process::Output, schema: &str) -> Result<Answer, Error> {
         let code = out.status.code();
         if code != Some(0) {
             // A refusal exits 1, an error 2; both say so in cpt.error/1. An exit 1 without it
             // is an answer that did not hold (a transaction's expectation).
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if let Some(v) = stderr.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["schema"] == "cpt.error/1") {
-                return Err(err(v["kind"].as_str().unwrap_or("error"), v["error"].as_str().unwrap_or_default().trim()));
-            }
-            if code != Some(1) || out.stdout.is_empty() {
-                return Err(err("error", format!("cpt exited {code:?}: {}", stderr.trim())));
+            if code != Some(1) || out.stdout.is_empty() || has_error_line(&out.stderr) {
+                return Err(failure(code, &out.stderr));
             }
         }
         let value: Value = serde_json::from_slice(&out.stdout).map_err(|e| err("protocol", format!("cpt's answer is not JSON: {e}")))?;
@@ -130,24 +225,64 @@ impl Cpt {
         Ok(Answer { value, held: code == Some(0) })
     }
 
-    /// Run `cpt <args>` with no input; its answer must be `schema`.
+    /// Run `cpt <args>` with no input; its answer must be `schema` (at most [`MAX_ANSWER`]).
     pub fn call(&self, args: &[&str], schema: &str) -> Result<Answer, Error> {
-        let out = self.command(args).stdin(Stdio::null()).output().map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
-        Self::finish(out, schema)
+        self.call_bounded(args, schema, MAX_ANSWER)
     }
 
     /// Run a single JSON command with a hard stdout limit and bounded diagnostics.
     pub fn call_bounded(&self, args: &[&str], schema: &str, max_bytes: usize) -> Result<Answer, Error> {
-        let mut child = self.command(args)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        Self::finish(self.exchange(args, None, max_bytes)?, schema)
+    }
+
+    /// Run `cpt <args>` with `request` on its standard input, its answer at most `max_bytes`.
+    pub fn send_bounded(&self, args: &[&str], request: &Value, schema: &str, max_bytes: usize) -> Result<Answer, Error> {
+        let body = serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?;
+        Self::finish(self.exchange(args, Some(body), max_bytes)?, schema)
+    }
+
+    /// Run a command that answers text, not JSON (at most `max_bytes`): its text when it
+    /// succeeded, else its error with cpt's kind.
+    pub fn call_text(&self, args: &[&str], max_bytes: usize) -> Result<String, Error> {
+        let out = self.exchange(args, None, max_bytes)?;
+        if !out.status.success() {
+            return Err(failure(out.status.code(), &out.stderr));
+        }
+        String::from_utf8(out.stdout).map_err(|e| err("protocol", format!("cpt's answer is not text: {e}")))
+    }
+
+    /// Run a command that answers one JSON document per line, each `schema`. The lines come
+    /// as cpt writes them (none longer than `max_line` bytes); a line that is not `schema`
+    /// stops cpt and is the last item, and so is cpt's error when it failed.
+    pub fn lines(&self, args: &[&str], schema: &str, max_line: usize) -> Result<Lines, Error> {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
-        let mut stderr = child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?;
-        let drain = std::thread::spawn(move || -> io::Result<Vec<u8>> {
-            let mut kept = Vec::new();
-            stderr.by_ref().take(64 * 1024).read_to_end(&mut kept)?;
-            io::copy(&mut stderr, &mut io::sink())?;
-            Ok(kept)
-        });
+        let stderr = child.stderr.take().map(drain);
+        let out = io::BufReader::new(child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?);
+        Ok(Lines { child, out, stderr, schema: schema.to_owned(), max_line, done: false })
+    }
+
+    /// Run `cpt <args>`, `input` on its standard input (else none), reading at most
+    /// `max_bytes` of its answer and [`MAX_DIAGNOSTICS`] of its diagnostics.
+    fn exchange(&self, args: &[&str], input: Option<Vec<u8>>, max_bytes: usize) -> Result<Output, Error> {
+        let mut child = self
+            .command(args)
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        // Written apart, so that a cpt that answers before reading all of it never blocks us.
+        let writer = match (input, child.stdin.take()) {
+            (Some(body), Some(mut stdin)) => Some(std::thread::spawn(move || stdin.write_all(&body))),
+            _ => None,
+        };
+        let diagnostics = drain(child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?);
         let mut stdout = Vec::new();
         let read = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?
             .take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout);
@@ -155,13 +290,54 @@ impl Cpt {
             let _ = child.kill();
         }
         let status = child.wait().map_err(|e| err("spawn", e.to_string()))?;
-        let stderr = drain.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?
+        if let Some(w) = writer {
+            // A cpt that stopped reading (it refused early) says why on stderr.
+            let _ = w.join();
+        }
+        let stderr = diagnostics.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?
             .map_err(|e| err("spawn", e.to_string()))?;
         read.map_err(|e| err("spawn", e.to_string()))?;
         if stdout.len() > max_bytes {
             return Err(err("protocol", "CPT response exceeds the output size limit"));
         }
-        Self::finish(std::process::Output { status, stdout, stderr }, schema)
+        Ok(Output { status, stdout, stderr })
+    }
+
+    /// [`Cpt::call_bounded`] for tokio. cpt is killed when the future is dropped (a timeout).
+    #[cfg(feature = "tokio")]
+    pub async fn call_async(&self, args: &[&str], schema: &str, max_bytes: usize) -> Result<Answer, Error> {
+        use tokio::io::AsyncReadExt;
+        let mut child = self
+            .async_command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        let mut out = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?;
+        let mut diagnostics = child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?;
+        let answer = async {
+            let mut stdout = Vec::new();
+            let read = (&mut out).take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout).await;
+            if read.is_err() || stdout.len() > max_bytes {
+                let _ = child.start_kill();
+            }
+            read.map(|_| stdout)
+        };
+        let errors = async {
+            let mut kept = Vec::new();
+            (&mut diagnostics).take(MAX_DIAGNOSTICS).read_to_end(&mut kept).await?;
+            tokio::io::copy(&mut diagnostics, &mut tokio::io::sink()).await?;
+            Ok::<_, io::Error>(kept)
+        };
+        let (stdout, stderr) = tokio::join!(answer, errors);
+        let status = child.wait().await.map_err(|e| err("spawn", e.to_string()))?;
+        let (stdout, stderr) = (stdout.map_err(|e| err("spawn", e.to_string()))?, stderr.map_err(|e| err("spawn", e.to_string()))?);
+        if stdout.len() > max_bytes {
+            return Err(err("protocol", "CPT response exceeds the output size limit"));
+        }
+        Self::finish(Output { status, stdout, stderr }, schema)
     }
 
     /// Run a versioned JSON command while preserving the person's terminal.
@@ -169,24 +345,30 @@ impl Cpt {
         if !std::io::stdin().is_terminal() {
             return Err(err("people_only", "this command requires a terminal"));
         }
-        let out = self.command(args).stdin(Stdio::inherit()).stderr(Stdio::inherit())
-            .output().map_err(|e| err("spawn", e.to_string()))?;
-        Self::finish(out, schema)
+        Self::finish(self.with_terminal(args)?, schema)
     }
 
-    /// Run `cpt <args>` with `request` on its standard input.
+    /// Run `cpt <args>` with this process's terminal for its standard input and error, its
+    /// answer piped. Its message goes to the person; its `cpt.error/1` comes back through a
+    /// file of this call's own ([`env::ERROR_FILE`]), as if cpt had written it on a pipe.
+    fn with_terminal(&self, args: &[&str]) -> Result<Output, Error> {
+        let path = std::env::temp_dir().join(format!("cpt-error-{}-{}.json", std::process::id(), nonce()));
+        write_private(&path, b"").map_err(|e| err("spawn", format!("{}: {e}", path.display())))?;
+        let out = self.command(args).env(env::ERROR_FILE, &path).stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::inherit()).output();
+        let mut said = Vec::new();
+        if let Ok(f) = std::fs::File::open(&path) {
+            let _ = f.take(MAX_DIAGNOSTICS).read_to_end(&mut said);
+        }
+        let _ = std::fs::remove_file(&path);
+        let mut out = out.map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        out.stderr = said;
+        Ok(out)
+    }
+
+    /// Run `cpt <args>` with `request` on its standard input (an answer of at most
+    /// [`MAX_ANSWER`]).
     pub fn send(&self, args: &[&str], request: &Value, schema: &str) -> Result<Answer, Error> {
-        let mut child = self
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
-        let body = serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?;
-        child.stdin.take().ok_or_else(|| err("spawn", "no stdin"))?.write_all(&body).map_err(|e| err("spawn", e.to_string()))?;
-        let out = child.wait_with_output().map_err(|e| err("spawn", e.to_string()))?;
-        Self::finish(out, schema)
+        self.send_bounded(args, request, schema, MAX_ANSWER)
     }
 
     /// Run `cpt <args> --in <file>` with this process's terminal: the person may be asked.
@@ -197,32 +379,34 @@ impl Cpt {
         let p = path.to_string_lossy().into_owned();
         let mut a: Vec<&str> = args.to_vec();
         a.extend(["--in", p.as_str()]);
-        let out = self.command(&a).stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::inherit()).output();
+        let out = self.with_terminal(&a);
         let _ = std::fs::remove_file(&path);
-        let out = out.map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
+        let out = out?;
         let code = out.status.code();
         if code != Some(0) {
-            // Its message went to the person's terminal; the kind follows cpt's exit code.
+            if has_error_line(&out.stderr) {
+                return Err(failure(code, &out.stderr));
+            }
+            // Its message went to the person's terminal, and no cpt.error/1 came back (a cpt
+            // older than CPT_ERROR_FILE): the kind follows cpt's exit code.
             let kind = if code == Some(1) { "refused" } else { "error" };
             return Err(err(kind, format!("cpt exited {code:?}; its message is above")));
         }
         Self::finish(out, schema)
     }
 
-    /// The program `ext`'s settings, as the person wrote them in `<config>/ext/<ext>.toml`.
-    pub fn settings(&self, ext: &str) -> Result<Value, Error> {
+    /// `cpt settings <ext>`, as cpt answers it ([`Cpt::extension_settings`] checks it).
+    fn settings(&self, ext: &str) -> Result<Value, Error> {
         Ok(self.call(&["settings", ext], "cpt.settings/1")?.value)
     }
 
-    /// Read the content of the registered extension file, checking its identity and shape.
+    /// The program `ext`'s settings, as the person wrote them in `<config>/ext/<ext>.toml`,
+    /// for an operator process with an absolute cpt: checked to be `ext`'s and a table.
     pub fn extension_settings(&self, ext: &str) -> Result<Value, Error> {
         if !self.exe.is_absolute() {
             return Err(err("usage", "CPT executable must be an absolute path"));
         }
-        if ["CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some())
-        {
+        if session_vars_set() {
             return Err(err("people_only", "extension settings require an operator process"));
         }
         let answer = self.settings(ext)?;
@@ -242,17 +426,175 @@ impl Cpt {
 
     /// The state of program `ext` for `scope` (a compartment, or [`OPERATOR`]).
     pub fn store(&self, ext: &str, scope: &str) -> Store {
-        Store { cpt: self.clone(), ext: ext.into(), scope: scope.into(), tree_local: false }
+        Store { cpt: self.clone(), ext: ext.into(), scope: scope.into(), tree_local: false, grant: None }
     }
 
     /// Program `ext`'s questions to the person.
     pub fn dialog(&self, ext: &str) -> Dialog {
         Dialog { cpt: self.clone(), ext: ext.into() }
     }
+
+    /// One of the operator's files (`file` relative to cpt's config folder, as `cpt ext
+    /// files` names it): `cpt.config-get/1` (`exists`, `text`, `sha256`, `path`).
+    pub fn config_get(&self, file: &str) -> Result<Value, Error> {
+        Ok(self.call(&["config", "get", file], "cpt.config-get/1")?.value)
+    }
+
+    /// Write one of the operator's files whole through cpt (`cpt config put`): cpt checks
+    /// the text as it reads that file, and it then waits for the person's `cpt ext accept`.
+    /// `if_sha256`: the sha256 it must have now (`""`: no file yet).
+    pub fn config_put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<Value, Error> {
+        let mut request = json!({ "schema": "cpt.config-put/1", "file": file, "text": text });
+        if let Some(h) = if_sha256 {
+            request["if_sha256"] = json!(h);
+        }
+        Ok(self.send(&["config", "put"], &request, "cpt.config-put/1")?.value)
+    }
+
+    /// cpt as installed with this program (`cargo install` puts them in one folder), else
+    /// the first `cpt` on `PATH`: for a program that is not given cpt's path.
+    pub fn installed() -> Result<Cpt, Error> {
+        let name = if cfg!(windows) { "cpt.exe" } else { "cpt" };
+        let beside = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join(name)));
+        let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|d| d.join(name));
+        beside
+            .into_iter()
+            .chain(on_path)
+            .find(|p| p.is_absolute() && p.is_file())
+            .map(Cpt::new)
+            .ok_or_else(|| err("not_found", "cpt is neither beside this program nor on PATH"))
+    }
+
+    /// `cpt caller` (cpt.caller/1): whether this process runs inside an agent session, as
+    /// cpt decides it for its own commands: a launch's variables, or a running launch's
+    /// agent among this process's parents (in the managed tree of [`Cpt::in_dir`]'s folder,
+    /// else of this process's).
+    pub fn caller(&self) -> Result<Value, Error> {
+        Ok(self.call(&["caller"], "cpt.caller/1")?.value)
+    }
+
+    /// Go on only in an operator's process, never inside an agent session: refused (kind
+    /// `people_only`) at once when a session's variables are set, else as `cpt caller`
+    /// says, so removing the variables does not get a session past it.
+    pub fn require_operator(&self, what: &str) -> Result<(), Error> {
+        if session_vars_set() {
+            return Err(err("people_only", format!("{what} is the operator's: it does not run inside an agent session")));
+        }
+        let c = self.caller()?;
+        if c["session"] != false {
+            let by = c["by"].as_str().unwrap_or("cpt");
+            return Err(err("people_only", format!("{what} is the operator's: cpt finds this process inside an agent session ({by})")));
+        }
+        Ok(())
+    }
 }
 
+/// Whether one of a session's variables is set in this process.
+fn session_vars_set() -> bool {
+    SESSION_VARS.iter().any(|key| std::env::var_os(key).is_some())
+}
+
+/// Read a pipe apart (keeping the first [`MAX_DIAGNOSTICS`] bytes) so that it never fills.
+fn drain(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        pipe.by_ref().take(MAX_DIAGNOSTICS).read_to_end(&mut kept)?;
+        io::copy(&mut pipe, &mut io::sink())?;
+        Ok(kept)
+    })
+}
+
+/// The lines of a command that answers JSON lines ([`Cpt::lines`]). Dropping it before the
+/// end stops cpt.
+pub struct Lines {
+    child: std::process::Child,
+    out: io::BufReader<std::process::ChildStdout>,
+    stderr: Option<std::thread::JoinHandle<io::Result<Vec<u8>>>>,
+    schema: String,
+    max_line: usize,
+    done: bool,
+}
+
+impl Lines {
+    fn step(&mut self) -> Option<Result<Value, Error>> {
+        loop {
+            let mut line = Vec::new();
+            let read = (&mut self.out).take((self.max_line as u64).saturating_add(1)).read_until(b'\n', &mut line);
+            match read {
+                Err(e) => return Some(Err(self.stop(err("spawn", e.to_string())))),
+                Ok(0) => return self.end().err().map(Err),
+                Ok(_) => {}
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.len() > self.max_line {
+                return Some(Err(self.stop(err("protocol", format!("a line of cpt's answer is longer than {} bytes", self.max_line)))));
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let value = match serde_json::from_slice::<Value>(&line) {
+                Ok(v) if v["schema"] == self.schema.as_str() => v,
+                Ok(v) => return Some(Err(self.stop(err("protocol", format!("expected {}, cpt answered {}", self.schema, v["schema"]))))),
+                Err(e) => return Some(Err(self.stop(err("protocol", format!("cpt's answer is not JSON lines: {e}"))))),
+            };
+            return Some(Ok(value));
+        }
+    }
+
+    /// Stop cpt: `e` is the last item.
+    fn stop(&mut self, e: Error) -> Error {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        e
+    }
+
+    /// The end of the answer: cpt's error, if it failed.
+    fn end(&mut self) -> Result<(), Error> {
+        let status = self.child.wait().map_err(|e| err("spawn", e.to_string()))?;
+        let stderr = match self.stderr.take() {
+            Some(h) => h.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?.map_err(|e| err("spawn", e.to_string()))?,
+            None => Vec::new(),
+        };
+        if status.success() {
+            Ok(())
+        } else {
+            Err(failure(status.code(), &stderr))
+        }
+    }
+}
+
+impl Iterator for Lines {
+    type Item = Result<Value, Error>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let item = self.step();
+        if !matches!(item, Some(Ok(_))) {
+            self.done = true;
+        }
+        item
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A number for a temp file's name, never the same twice in this process: the clock alone
+/// repeats (two threads in the same microsecond), and a repeated name would make a call
+/// fail (`create_new`) or read another call's file.
 fn nonce() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    (t << 20) ^ u128::from(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -324,6 +666,24 @@ impl Sql {
     pub fn per(sqlite: &str, postgres: &str) -> Sql {
         Sql(json!({ "sqlite": sqlite, "postgres": postgres }))
     }
+    /// SQLite's text and PostgreSQL's from one: parameters `?N` become `$N` (outside quotes),
+    /// and `WITHOUT ROWID` (SQLite's storage choice) goes. For statements written in the
+    /// common subset of both.
+    pub fn numbered(text: &str) -> Sql {
+        let mut pg = String::with_capacity(text.len());
+        let (mut chars, mut quoted) = (text.chars().peekable(), false);
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                quoted = !quoted;
+            }
+            if c == '?' && !quoted && chars.peek().is_some_and(char::is_ascii_digit) {
+                pg.push('$');
+            } else {
+                pg.push(c);
+            }
+        }
+        Sql::per(text, &pg.replace(" WITHOUT ROWID", ""))
+    }
     /// Only SQLite's (refused, by name, where the person chose postgres).
     pub fn sqlite(text: &str) -> Sql {
         Sql(json!({ "sqlite": text }))
@@ -331,6 +691,10 @@ impl Sql {
     /// Only PostgreSQL's.
     pub fn postgres(text: &str) -> Sql {
         Sql(json!({ "postgres": text }))
+    }
+    /// The text for `dialect` (`sqlite`, `postgres`), as cpt picks it.
+    pub fn text(&self, dialect: &str) -> Option<&str> {
+        self.0.as_str().or_else(|| self.0[dialect].as_str())
     }
 }
 
@@ -343,6 +707,10 @@ pub struct Statement {
 }
 
 impl Statement {
+    /// Its SQL, parameters and expectation (`{"changed": n}` or `{"rows": bool}`).
+    pub fn parts(&self) -> (&Sql, &[Value], Option<&Value>) {
+        (&self.sql, &self.params, self.expect.as_ref())
+    }
     pub fn new(sql: Sql) -> Statement {
         Statement { sql, params: Vec::new(), expect: None }
     }
@@ -393,6 +761,7 @@ pub struct Store {
     ext: String,
     scope: String,
     tree_local: bool,
+    grant: Option<String>,
 }
 
 impl Store {
@@ -403,10 +772,32 @@ impl Store {
         self
     }
 
+    /// For the operator's gate: the grant cpt gave this start of it (`store.grant` in its
+    /// `cpt.gate/1` request). See [`Store::for_gate`].
+    pub fn granted(mut self, grant: &str) -> Self {
+        self.grant = Some(grant.to_owned());
+        self
+    }
+
+    /// The operator's gate's store, from its `cpt.gate/1` request: `None` when gate.toml
+    /// names no store. `scope`: [`OPERATOR`] or the request's compartment.
+    pub fn for_gate(request: &Value, scope: &str) -> Option<Store> {
+        let s = &request["store"];
+        let (ext, grant, cpt) = (s["ext"].as_str()?, s["grant"].as_str()?, s["cpt"].as_str()?);
+        let mut cpt = Cpt::new(cpt);
+        if let Some(root) = request["managed_root"].as_str() {
+            cpt = cpt.in_dir(root);
+        }
+        Some(cpt.store(ext, scope).granted(grant))
+    }
+
     fn req(&self, op: &str) -> Value {
         let mut request = json!({ "schema": "cpt.store/1", "op": op, "ext": self.ext, "scope": self.scope });
         if self.tree_local {
             request["tree_local"] = json!(true);
+        }
+        if let Some(g) = &self.grant {
+            request["grant"] = json!(g);
         }
         request
     }
@@ -496,6 +887,144 @@ impl Store {
         let mut r = self.req("kv.delete");
         r["key"] = json!(key);
         Ok(self.go(&r)?.value["deleted"] == true)
+    }
+}
+
+/// What a program needs of its store: cpt's ([`Store`]), or, in its tests, a local SQLite
+/// with the same semantics (`local::Local`, feature `local-store`).
+pub trait Db {
+    fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error>;
+    fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error>;
+    fn tx(&self, statements: &[Statement]) -> Result<Tx, Error>;
+}
+
+impl Db for Store {
+    fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error> {
+        Store::migrate(self, steps)
+    }
+    fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error> {
+        Store::query(self, sql, params)
+    }
+    fn tx(&self, statements: &[Statement]) -> Result<Tx, Error> {
+        Store::tx(self, statements)
+    }
+}
+
+/// A store for a program's tests: SQLite in memory, kept as cpt's SQLite backend keeps it
+/// (one IMMEDIATE transaction per `tx`, nothing kept when an expectation does not hold, the
+/// same answers). It does not refuse what cpt refuses (ATTACH, pragmas, `cpt_*`): test
+/// those against `cpt store`.
+#[cfg(feature = "local-store")]
+pub mod local {
+    use super::{err, Db, Error, Sql, Statement, Tx};
+    use rusqlite::types::Value as Q;
+    use serde_json::{json, Map, Value};
+    use std::sync::Mutex;
+
+    pub struct Local(Mutex<rusqlite::Connection>);
+
+    fn q(v: &Value) -> Q {
+        match v {
+            Value::Null => Q::Null,
+            Value::Bool(b) => Q::Integer(*b as i64),
+            Value::Number(n) => n.as_i64().map(Q::Integer).unwrap_or_else(|| Q::Real(n.as_f64().unwrap_or_default())),
+            Value::String(s) => Q::Text(s.clone()),
+            other => Q::Text(other.to_string()),
+        }
+    }
+
+    fn e(x: rusqlite::Error) -> Error {
+        err("store", x.to_string())
+    }
+
+    /// `(answer, changed, rows)`, as cpt answers one statement.
+    fn one(c: &rusqlite::Connection, text: &str, params: &[Value]) -> Result<(Value, usize, usize), Error> {
+        let mut s = c.prepare(text).map_err(e)?;
+        let names: Vec<String> = s.column_names().into_iter().map(str::to_owned).collect();
+        if names.is_empty() {
+            let n = s.execute(rusqlite::params_from_iter(params.iter().map(q))).map_err(e)?;
+            return Ok((json!({ "changed": n }), n, 0));
+        }
+        let mut out = Vec::new();
+        let mut r = s.query(rusqlite::params_from_iter(params.iter().map(q))).map_err(e)?;
+        while let Some(row) = r.next().map_err(e)? {
+            let mut o = Map::new();
+            for (i, n) in names.iter().enumerate() {
+                let v = match row.get::<_, Q>(i).map_err(e)? {
+                    Q::Null => Value::Null,
+                    Q::Integer(x) => json!(x),
+                    Q::Real(x) => json!(x),
+                    Q::Text(t) => json!(t),
+                    Q::Blob(_) => Value::Null,
+                };
+                o.insert(n.clone(), v);
+            }
+            out.push(Value::Object(o));
+        }
+        let n = out.len();
+        Ok((json!({ "columns": names, "rows": out, "truncated": false }), 0, n))
+    }
+
+    impl Local {
+        /// An empty store with `steps` applied.
+        pub fn new(steps: &[(i64, Sql)]) -> Local {
+            let c = rusqlite::Connection::open_in_memory().expect("in-memory SQLite");
+            c.pragma_update(None, "foreign_keys", "ON").expect("foreign keys");
+            let l = Local(Mutex::new(c));
+            l.migrate(steps).expect("the steps apply");
+            l
+        }
+        /// Statements run as they are, for a test's setup.
+        pub fn exec(&self, text: &str) {
+            self.0.lock().unwrap().execute_batch(text).unwrap();
+        }
+        /// One value (the first column of the first row).
+        pub fn value(&self, text: &str) -> Value {
+            let c = self.0.lock().unwrap();
+            one(&c, text, &[]).unwrap().0["rows"][0].as_object().and_then(|o| o.values().next().cloned()).unwrap_or(Value::Null)
+        }
+    }
+
+    impl Db for Local {
+        fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error> {
+            // As cpt's store: a step applied once is not applied again.
+            let c = self.0.lock().unwrap();
+            c.execute_batch("CREATE TABLE IF NOT EXISTS local_steps (version INTEGER PRIMARY KEY)").map_err(e)?;
+            let mut applied = Vec::new();
+            for (v, s) in steps {
+                let done: bool = c.query_row("SELECT count(*) > 0 FROM local_steps WHERE version = ?1", [v], |r| r.get(0)).map_err(e)?;
+                if !done {
+                    c.execute_batch(s.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?).map_err(e)?;
+                    c.execute("INSERT INTO local_steps (version) VALUES (?1)", [v]).map_err(e)?;
+                    applied.push(*v);
+                }
+            }
+            Ok(applied)
+        }
+        fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error> {
+            let c = self.0.lock().unwrap();
+            let text = sql.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?;
+            Ok(one(&c, text, params)?.0["rows"].as_array().cloned().unwrap_or_default())
+        }
+        fn tx(&self, statements: &[Statement]) -> Result<Tx, Error> {
+            let mut c = self.0.lock().unwrap();
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+            let mut results = Vec::new();
+            for (i, s) in statements.iter().enumerate() {
+                let (sql, params, expect) = s.parts();
+                let text = sql.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?;
+                let (v, changed, rows) = one(&tx, text, params).map_err(|x| err("store", format!("statement {i}: {}", x.message)))?;
+                results.push(v);
+                if let Some(x) = expect {
+                    let bad = x["changed"].as_u64().is_some_and(|n| n as usize != changed) || x["rows"].as_bool().is_some_and(|w| w != (rows > 0));
+                    if bad {
+                        return Ok(Tx { committed: false, results, failed: Some(json!({ "statement": i, "expected": x, "changed": changed, "rows": rows })) });
+                    }
+                }
+            }
+            tx.commit().map_err(e)?;
+            Ok(Tx { committed: true, results, failed: None })
+        }
     }
 }
 
@@ -624,5 +1153,67 @@ impl Dialog {
         r["word"] = json!(word);
         r["note"] = json!(note);
         Ok(asked(&self.cpt.send(&["dialog"], &r, "cpt.dialog/1")?.value))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A stand-in for cpt that fails with `kind`, its `cpt.error/1` only in `CPT_ERROR_FILE`
+    /// (as a cpt whose standard error is the person's terminal writes it).
+    fn failing(kind: &str, code: i32) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("cpt-client-fake-{}-{}", std::process::id(), nonce()));
+        let script = format!(
+            "#!/bin/sh\necho 'cpt: nothing here' >&2\n[ -n \"$CPT_ERROR_FILE\" ] && printf '%s\\n' '{{\"schema\":\"cpt.error/1\",\"error\":\"nothing here\",\"kind\":\"{kind}\"}}' > \"$CPT_ERROR_FILE\"\nexit {code}\n"
+        );
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_call_at_the_terminal_keeps_the_kind_cpt_wrote_to_its_error_file() {
+        let exe = failing("not_found", 2);
+        let c = Cpt::new(&exe).in_dir(std::env::temp_dir());
+        let e = Cpt::finish(c.with_terminal(&["work", "show", "w9"]).unwrap(), "cpt.work/1").unwrap_err();
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("not_found", "nothing here"));
+        let e = c.at_terminal(&["dialog"], &json!({}), "cpt.dialog/1").unwrap_err();
+        assert_eq!(e.kind, "not_found");
+        let _ = std::fs::remove_file(exe);
+    }
+
+    #[test]
+    fn a_refusal_at_the_terminal_is_a_refusal_not_an_answer() {
+        let exe = failing("people_only", 1);
+        let c = Cpt::new(&exe).in_dir(std::env::temp_dir());
+        let e = c.at_terminal(&["queue", "answer"], &json!({}), "cpt.queue/1").unwrap_err();
+        assert_eq!(e.kind, "people_only");
+        let _ = std::fs::remove_file(exe);
+    }
+}
+
+#[cfg(test)]
+mod error_line_tests {
+    use super::*;
+
+    #[test]
+    fn two_names_asked_for_at_once_are_never_the_same() {
+        let names: std::collections::HashSet<u128> = (0..10_000).map(|_| nonce()).collect();
+        assert_eq!(names.len(), 10_000);
+    }
+
+    #[test]
+    fn the_error_line_is_found_even_with_other_json_after_it() {
+        let text = "cpt: no\n{\"schema\":\"cpt.error/1\",\"error\":\"no\",\"kind\":\"refused\"}\n42\n{\"other\":1}\n";
+        assert_eq!(error_line(text).unwrap()["kind"], "refused");
+    }
+
+    #[test]
+    fn the_desktops_display_and_sound_are_kept_for_cpts_drivers() {
+        for k in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER"] {
+            assert!(kept().any(|x| x == k), "{k}");
+        }
     }
 }

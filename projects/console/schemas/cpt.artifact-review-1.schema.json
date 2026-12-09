@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.artifact-review/1",
+  "title": "One artifact review round (a file cpt-console writes)",
+  "description": "A review round the person saved in the console GUI, written new as <stem>--<work>--review-NNN.json (older rounds: <stem>--review-NNN.json, matched by their work and artifact) into the compartment's `reviews` drop source (projects/console/src/review.rs). Read by kits/meeting-minutes (minutes-lint.py --review) to check every comment and edit was answered. Owner: projects/console (the writer defines the format).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "round",
+    "at",
+    "compartment",
+    "work",
+    "artifact",
+    "artifact_sha256",
+    "rendered",
+    "reviewer",
+    "via",
+    "comments",
+    "edits"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.artifact-review/1"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "at": {
+      "type": "string",
+      "description": "when the round was saved"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string"
+    },
+    "artifact": {
+      "type": "string",
+      "description": "the artifact's path, relative"
+    },
+    "artifact_sha256": {
+      "type": "string"
+    },
+    "rendered": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "the rendered page beside the artifact: {path, sha256}",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "reviewer": {
+      "type": "string",
+      "const": "person"
+    },
+    "via": {
+      "type": "string",
+      "const": "cpt-console"
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

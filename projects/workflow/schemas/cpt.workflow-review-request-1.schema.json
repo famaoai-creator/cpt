@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.workflow-review-request/1",
+  "title": "cpt-workflow review request (answer)",
+  "description": "Answer when cpt-workflow asks the person to review a delivered Work through the core's dialog.",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "work",
+    "question"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.workflow-review-request/1"
+    },
+    "work": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string",
+      "description": "dialog question id"
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-record/1",
+  "title": "Playground record (answer)",
+  "description": "A step recorded (or staged) into a Playground session.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "session",
+    "step",
+    "result_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-record/1"
+    },
+    "session": {
+      "type": "string"
+    },
+    "step": {
+      "type": "integer",
+      "description": "index of the step in the session"
+    },
+    "result_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

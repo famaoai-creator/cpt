@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-render/1",
+  "title": "render-minutes result",
+  "description": "The HTML page kits/meeting-minutes bin/render-minutes.py wrote (design, edition, review line).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "out",
+    "sha256",
+    "design",
+    "edition",
+    "ignored_tokens",
+    "review"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-render/1"
+    },
+    "out": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "design": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "edition": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ignored_tokens": {
+      "type": "array"
+    },
+    "review": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "cpt.artifact-review/1",
+  "round": 1,
+  "at": "2026-01-15T03:00:00Z",
+  "compartment": "example-co",
+  "work": "w1",
+  "artifact": "work/minutes/weekly-0115.md",
+  "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rendered": null,
+  "reviewer": "person",
+  "via": "cpt-console",
+  "comments": [
+    { "line": 11, "quote": "開始日は決まっていない", "note": "開始日の案（2月第1週）も書く", "context": "試行の対象を決めた。開始日は決まっていない。" },
+    { "line": 29, "quote": "", "note": "見積もりの金額の上限も書く", "context": "| 環境の準備の見積もり | 星野さん | 2026-01-22 | [10:22] |" }
+  ],
+  "edits": [
+    { "line": 4, "before": "- 場所：オンライン", "after": "- 場所：オンライン（Teams）" }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-replay/1",
+  "title": "Playground replay (answer)",
+  "description": "A draft replayed: each step's fresh result digest against the recorded one.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "draft_sha256",
+    "results"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-replay/1"
+    },
+    "draft_sha256": {
+      "type": "string"
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "enum": [
+                  "read-local",
+                  "show-work",
+                  "engines"
+                ]
+              },
+              "input": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "result_sha256": {
+            "type": "string"
+          },
+          "matches_recording": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

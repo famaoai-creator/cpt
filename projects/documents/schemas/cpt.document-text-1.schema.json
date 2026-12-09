@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.document-text/1",
+  "title": "cpt-documents extracted text (answer)",
+  "description": "Answer of cpt-documents: the text the core's built-in reader (cpt.act/1, verb read) extracted from a document.",
+  "x-owner": "projects/documents",
+  "type": "object",
+  "required": [
+    "schema",
+    "source",
+    "engine",
+    "text_sha256",
+    "lines",
+    "words",
+    "elapsed_ms",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.document-text/1"
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "compartment": {
+          "type": "string"
+        },
+        "path": {},
+        "derived_from": {
+          "type": "array"
+        }
+      }
+    },
+    "engine": {},
+    "text_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "lines": {
+      "type": "integer"
+    },
+    "words": {
+      "type": "integer"
+    },
+    "elapsed_ms": {
+      "type": "integer"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

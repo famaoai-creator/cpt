@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.design/1",
+  "title": "Minutes page design (definition)",
+  "description": "How render-minutes.py draws the minutes page. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML (src/defs.rs); the rest is this kit's business (kits/meeting-minutes/types/design.md).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.design/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "tokens": {
+      "type": "object",
+      "description": "CSS tokens; unknown ones are reported as ignored_tokens"
+    },
+    "footer": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

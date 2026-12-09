@@ -2,6 +2,7 @@
 //! only in its start window, under the person's standing grant (`rule_record` in an accepted
 //! meeting-audio.toml), within its daily cap, and stopped by the shadow, holds, Cedar
 //! forbids, its breaker, and the person. FFmpeg is a stand-in script (no microphone opens).
+#![cfg(target_os = "macos")]
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

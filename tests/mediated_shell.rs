@@ -98,6 +98,7 @@ fn the_gate_can_refuse_the_mediated_shell() {
         points: vec!["tool".into()],
         cedar: Some(r#"@id("no-shell") @reason("no shell this week")
             forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#.into()),
+        store: None,
     };
     let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate))].into_iter().collect();
     cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "agy", 99999990, more).unwrap();
@@ -192,6 +193,7 @@ fn the_gate_is_asked_of_what_is_typed_into_a_terminal() {
         points: vec!["tool".into()],
         cedar: Some(r#"@id("no-shell") @reason("no shell this week")
             forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#.into()),
+        store: None,
     };
     let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate))].into_iter().collect();
     cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "agy", 99999990, more).unwrap();

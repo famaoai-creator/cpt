@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-hint/1",
+  "title": "meeting-hint result",
+  "description": "The vocabulary hint file kits/meeting-minutes bin/meeting-hint.py wrote from glossaries and materials.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "path",
+    "bytes",
+    "sha256",
+    "words"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-hint/1"
+    },
+    "path": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "words": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-reason/1",
+  "title": "Voice reasoning worker protocol (request)",
+  "description": "Protocol name passed as argv[1] to a reasoning worker (`cpt.voice-reason/1 <model> <language>`); it reads one request on stdin (no schema key) and answers cpt.voice-reply/1.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-reason/1"
+    },
+    "text": {
+      "type": "string",
+      "description": "the request read on stdin: {\"text\": ...} (no schema key)"
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

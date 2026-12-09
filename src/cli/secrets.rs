@@ -23,15 +23,15 @@ pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Vec<String> {
 }
 
 /// `cpt secret`: each compartment's secrets, in the OS's credential store.
-pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
     let store = cpt::secrets::Store::host(&config)?;
-    let compartment = |name: &str| -> Result<cpt::CompartmentId, String> {
+    let compartment = |name: &str| -> Result<cpt::CompartmentId, CptError> {
         let id = cpt::CompartmentId::new(name)?;
         known_compartment(id.as_str(), cwd)?;
         // From inside a session, only its own compartment's names.
         if let Some(own) = env_session.filter(|s| *s != id.as_str()) {
-            return Err(format!("a session of '{own}' sees only its own compartment's secrets"));
+            return Err(format!("a session of '{own}' sees only its own compartment's secrets").into());
         }
         Ok(id)
     };
@@ -110,7 +110,7 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let a = cpt::autonomy::Ask { decision: "secret-remove", compartment: id.as_str(), subject: &subject, what: "remove", ..Default::default() };
             person_or_rule("cpt secret remove", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
             if !store.remove(&id, name)? {
-                return Err(format!("compartment '{id}' has no secret '{name}'"));
+                return Err(format!("compartment '{id}' has no secret '{name}'").into());
             }
             record("remove", &id, name)?;
             eprintln!("cpt: removed {name} of '{id}'");
@@ -130,10 +130,10 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
 /// is started as the bridge's child, its `{secret:}` values filled in its environment.
 /// Either way the bridge checks every `tools/call` against the launch's gate policies
 /// (`CPT_RUN`, `CPT_ROOT` name the launch) before it reaches the connector.
-pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
+pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, CptError> {
     let id = cpt::CompartmentId::new(compartment)?;
     if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
-        return Err(format!("the secrets of '{id}' are for a connector of its own session"));
+        return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
     }
     let store = cpt::secrets::Store::host(&config_dir().ok_or("HOME is not set")?)?;
     let env = |k: &str| std::env::var(k).ok();
@@ -156,7 +156,7 @@ pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
         let uses = |p: &str| args.iter().any(|a| a.contains(p)) || std::env::var("CPT_MCP_ENV").is_ok_and(|e| e.contains(p));
         let compartment_dir = if uses("{work}") || uses("{compartment}") {
             let root = root.as_deref().ok_or("{compartment} and {work} are the compartment's folders: the connector runs in a managed tree")?;
-            Some(cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{id}' in the tree"))?)
+            Some(cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| CptError::not_found(format!("no compartment '{id}' in the tree")))?)
         } else {
             None
         };
@@ -222,10 +222,10 @@ pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> Result<ExitCode, String> {
+pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> Result<ExitCode, CptError> {
     let id = cpt::CompartmentId::new(compartment)?;
     if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
-        return Err(format!("the secrets of '{id}' are for a connector of its own session"));
+        return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
     }
     let config = config_dir().ok_or("HOME is not set")?;
     let store = cpt::secrets::Store::host(&config)?;
@@ -237,11 +237,11 @@ pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> R
         }
     }
     let e = cpt::platform::exec(cmd);
-    Err(format!("cannot start {program}: {e}"))
+    Err(format!("cannot start {program}: {e}").into())
 }
 
 /// `cpt tools`: the managed tool runtimes of this machine.
-pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let state = state_dir().ok_or("HOME is not set")?;
     let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
     let ids = |names: &[&str]| -> Result<Vec<&cpt::runtime::Record>, String> {
@@ -300,7 +300,7 @@ pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
                 let what = format!("cpt tools {verb} {}", r.tool_id);
                 let (_, by_rule) = person_or_rule(&what, &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
                 if by_rule && *verb == "install" && !pinned {
-                    return Err(format!("{what} is for a person at a terminal: its install is not a hash-pinned download (or needs the administrator)"));
+                    return Err(CptError::people_only(format!("{what} is for a person at a terminal: its install is not a hash-pinned download (or needs the administrator)")));
                 }
                 let row = match *verb {
                     "install" => {

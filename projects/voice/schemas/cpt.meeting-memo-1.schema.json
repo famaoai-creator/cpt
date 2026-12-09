@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-memo/1",
+  "title": "Voice meeting memo (answer)",
+  "description": "A meeting memo drafted by Voice and submitted to CPT as a Work (read by the Playground meeting tick).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "event",
+    "work",
+    "status",
+    "file",
+    "sha256",
+    "history"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-memo/1"
+    },
+    "event": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string"
+    },
+    "status": {
+      "description": "the Work's status (e.g. open, delivered)"
+    },
+    "file": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "history": {
+      "type": "array"
+    }
+  },
+  "additionalProperties": true
+}

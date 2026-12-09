@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work/1",
+  "title": "Work (cpt work show / basis / evidence)",
+  "description": "One Work item as cpt keeps it. Read by projects/console, projects/playground, projects/voice and projects/workflow.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "goal",
+    "opened_sha256",
+    "criteria",
+    "opened_by",
+    "status",
+    "evidence",
+    "notes",
+    "handoffs",
+    "reworks",
+    "due"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "opened_sha256": {
+      "type": "string"
+    },
+    "criteria": {
+      "type": "array"
+    },
+    "opened_by": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "status": {
+      "enum": [
+        "open",
+        "delivered",
+        "accepted",
+        "rejected"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "description": "latest evidence per criterion index"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recipe": {
+      "type": "string"
+    },
+    "recipe_sha256": {
+      "type": "string"
+    },
+    "run_as": {
+      "type": "string"
+    },
+    "rounds": {
+      "type": "integer"
+    },
+    "handoffs": {
+      "type": "integer"
+    },
+    "conversation": {
+      "type": "string"
+    },
+    "last_role": {
+      "type": "string"
+    },
+    "reworks": {
+      "type": "integer"
+    },
+    "due": {
+      "type": "boolean"
+    },
+    "rework_note": {
+      "type": "string"
+    },
+    "last_error": {
+      "type": "string"
+    },
+    "advice": {},
+    "plan": {},
+    "steps": {
+      "type": "array"
+    },
+    "out": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

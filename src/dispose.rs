@@ -51,8 +51,8 @@ pub struct Holdings {
 }
 
 /// Everything that carries agreement `id`'s tag.
-pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, String> {
-    let a = crate::agreement::load(root)?.into_iter().find(|a| a.id == id).ok_or_else(|| format!("no agreement '{id}'"))?;
+pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, crate::CptError> {
+    let a = crate::agreement::load(root)?.into_iter().find(|a| a.id == id).ok_or_else(|| crate::CptError::not_found(format!("no agreement '{id}'")))?;
     let owner_dir = crate::run::compartments(root)?.into_iter().find(|(c, _)| c == &a.owner).map(|(_, d)| d);
     let index = crate::index::load(root)?;
     let mut held = Vec::new();

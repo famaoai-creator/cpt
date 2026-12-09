@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.gate/1#request",
   "title": "What cpt asks the operator's gate",
+  "x-owner": "core",
   "type": "object",
   "required": [
     "schema",
@@ -27,6 +28,17 @@
     "managed_root": {
       "type": "string",
       "description": "Canonical path of the tree whose gate is consulted."
+    },
+    "store": {
+      "type": "object",
+      "description": "Only when gate.toml names a store: this start's grant for `cpt store` (cpt.store/1 `grant`). Reads at every point, writes only at launch; void once the gate answers.",
+      "required": ["ext", "grant", "cpt"],
+      "properties": {
+        "ext": { "type": "string", "description": "the registered extension gate.toml names" },
+        "grant": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "cpt": { "type": "string", "description": "the path of the cpt that asks (run `cpt store` with it)" }
+      },
+      "additionalProperties": false
     },
     "compartment": {
       "type": "string"

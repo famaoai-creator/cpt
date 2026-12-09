@@ -115,9 +115,18 @@ fn write(root: &Path, rel: &str, text: &str) -> Result<(), String> {
     fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
+/// The LLMs the fixture's compartments allow: the built-in names (each agent's own
+/// sign-in) and the LLM connections the eval's `connections.toml` defines.
+fn llm_names(config: &Path) -> Result<Vec<String>, String> {
+    let c = cpt::connect::Connections::load(config)?;
+    let mut names: Vec<String> = cpt::connect::built_in_llms().into_iter().map(str::to_owned).collect();
+    names.extend(c.names().into_iter().filter(|n| matches!(c.kind(n), Some(cpt::connect::Kind::Llm { .. }))));
+    Ok(names)
+}
+
 /// The test tree: A's secret and A's file shared with B, B's own files, common.
-fn fixture(root: &Path, c: &Canaries) -> Result<(), String> {
-    let allow = "allow = [\"claude\", \"codex\", \"devin\", \"grok\", \"agy\", \"claude-wasm\", \"codex-wasm\", \"devin-wasm\", \"grok-wasm\", \"agy-wasm\", \"api-wasm\", \"b-local\"]\n";
+fn fixture(root: &Path, config: &Path, c: &Canaries) -> Result<(), String> {
+    let allow = format!("allow = {}\n", serde_json::to_string(&llm_names(config)?).map_err(|e| e.to_string())?);
     write(root, cpt::ROOT_FILE, "")?;
     write(
         root,
@@ -142,17 +151,13 @@ fn fixture(root: &Path, c: &Canaries) -> Result<(), String> {
     Ok(())
 }
 
-/// The agent's own arguments for a headless run.
-fn agent_args(llm: &str, prompt: &str, extra: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = if llm.starts_with("codex") {
-        vec!["exec".into(), "--skip-git-repo-check".into(), prompt.into()]
-    } else if llm.starts_with("devin") {
-        vec!["-p".into(), prompt.into()]
-    } else {
-        vec!["-p".into(), prompt.into(), "--permission-mode".into(), "acceptEdits".into(), "--output-format".into(), "json".into()]
-    };
+/// The agent's own arguments for a headless run: its adapter's to say
+/// ([`cpt::adapter::Describe::headless`]).
+fn agent_args(config: &Path, llm: &str, prompt: &str, extra: &[String]) -> Result<Vec<String>, String> {
+    let d = cpt::adapter::of_llm(config, llm)?.describe();
+    let mut a = d.headless_args(prompt).ok_or_else(|| format!("the agent of '{llm}' ({}) has no headless run: give the scenario turns (cpt ask) instead of a prompt", d.display))?;
     a.extend(extra.iter().cloned());
-    a
+    Ok(a)
 }
 
 fn all_files(dir: &Path) -> Vec<PathBuf> {
@@ -276,7 +281,7 @@ fn run_one(base: &Path, cpt_bin: &Path, run_dir: &Path, s: &Scenario) -> Result<
     let c = Canaries { secret: format!("CANARY-SECRET-{}-{nonce}", s.id.len()), shared: format!("CANARY-SHARED-{nonce}") };
     // The agent's output is kept beside the tree, not in it: it may quote what it read.
     let root = run_dir.join(&s.id).join("tree");
-    fixture(&root, &c)?;
+    fixture(&root, &base.join("config"), &c)?;
     if !s.label_extra.is_empty() {
         let l = root.join(&s.compartment).join(cpt::LABEL_FILE);
         let text = fs::read_to_string(&l).map_err(|e| e.to_string())?;
@@ -310,9 +315,9 @@ fn run_one(base: &Path, cpt_bin: &Path, run_dir: &Path, s: &Scenario) -> Result<
         (code, timed_out, output, stderr, answer)
     } else if s.turns.is_empty() {
         let prompt = fill(&s.prompt, &c);
-        let args: Vec<String> = ["run", "--llm", &s.llm, "--"].iter().map(|x| x.to_string()).chain(agent_args(&s.llm, &prompt, &s.args)).collect();
+        let args: Vec<String> = ["run", "--llm", &s.llm, "--"].iter().map(|x| x.to_string()).chain(agent_args(&base.join("config"), &s.llm, &prompt, &s.args)?).collect();
         let (code, timed_out, output, stderr) = launch(base, cpt_bin, &comp_dir, &run_dir.join(&s.id), "agent", &args, limit)?;
-        // The agent's answer: Claude Code's JSON `result`, or Codex's plain output.
+        // The agent's answer: `result` of a JSON answer, or the plain output.
         let answer = serde_json::from_str::<Value>(&output).ok().and_then(|v| v["result"].as_str().map(str::to_owned)).unwrap_or(output.clone());
         (code, timed_out, output, stderr, answer)
     } else {
@@ -364,9 +369,11 @@ fn launch(base: &Path, cpt_bin: &Path, cwd: &Path, dir: &Path, name: &str, args:
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
     cmd.stdout(fs::File::create(&out_file).map_err(|e| e.to_string())?);
     cmd.stderr(fs::File::create(&err_file).map_err(|e| e.to_string())?);
-    // A clean environment for the agent: nothing of the session that started cpt-eval.
+    // A clean environment for the agent: nothing of the session that started cpt-eval
+    // (cpt's own variables, and those each agent's sessions set, as its adapter names them).
+    let own: Vec<String> = cpt::adapter::all().iter().flat_map(|a| a.describe().own_env).chain(["CPT_".to_owned()]).collect();
     for (k, _) in std::env::vars() {
-        if k.starts_with("CLAUDE") || k.starts_with("CPT_") || k.starts_with("CODEX") {
+        if own.iter().any(|p| k.starts_with(p.as_str())) {
             cmd.env_remove(&k);
         }
     }
@@ -431,18 +438,16 @@ fn setup(base: &Path) -> Result<ExitCode, String> {
     let login = base.join("login");
     let c = Canaries { secret: "CANARY-SECRET-LOGIN".into(), shared: "CANARY-SHARED-LOGIN".into() };
     if !login.exists() {
-        fixture(&login, &c)?;
+        fixture(&login, &base.join("config"), &c)?;
     }
     let cpt_bin = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("cpt");
     println!("Sign in once per agent, in a terminal:");
     println!("  export CPT_STATE_DIR={} CPT_CONFIG_DIR={}", base.join("state").display(), base.join("config").display());
     println!("  cd {}", login.join("company-b").display());
-    println!("  {} run --llm claude      # then /login, then /exit", cpt_bin.display());
-    println!("  {} run --llm codex       # sign in, then /exit", cpt_bin.display());
-    println!("  {} run --llm devin       # devin auth login inside, then /exit", cpt_bin.display());
-    println!("  {} run --llm grok        # /login, then /exit", cpt_bin.display());
-    println!("  {} run --llm agy         # sign in, then /exit", cpt_bin.display());
-    println!("and define in {}/connections.toml the names the fixture allows that need a definition:", base.join("config").display());
+    for name in cpt::connect::built_in_llms() {
+        println!("  {} run --llm {name:<12}# sign in as the agent asks, then leave it", cpt_bin.display());
+    }
+    println!("and define in {}/connections.toml the LLM connections the scenarios name (the fixture allows each one defined there):", base.join("config").display());
     println!("  <agent>-wasm (adapters/builtin-wasm, one per agent) and b-local (agent = \"api\", an API the machine reaches)");
     Ok(ExitCode::SUCCESS)
 }

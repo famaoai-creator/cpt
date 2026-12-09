@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.document-artifact/1",
+  "x-owner": "core",
   "type": "object",
   "required": ["schema", "artifact", "source", "engine", "lines", "words"],
   "properties": {

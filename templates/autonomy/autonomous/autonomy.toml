@@ -1,0 +1,84 @@
+# cpt autonomy template "autonomous": the starting policy. Work goes on without a person:
+# these rules decide live, a share of what they decide is sampled for the person to look at
+# afterwards (cpt autonomy check), and a breaker holds a rule that fails or that the person
+# disagrees with. To tighten, add a control pack (templates fsa, nist) or a Cedar forbid.
+#
+# Not here, on purpose: what widens a permission or restarts what stopped (label widening,
+# cpt unhold, cpt ext accept, secrets, new and closed compartments, microphone and camera)
+# stays the person's. Disclosure between compartments (share, release) and promoting
+# knowledge to every compartment need key roles, read-only roles the label defines; the
+# commented rules at the end show how.
+owner = "{owner}"
+tz = "{tz}"
+
+# A delivered work the reviewer role called ok is accepted; one it had concerns about goes
+# back with them, in the same conversation.
+[[rule]]
+decision = "accept"
+compartment = "*"
+mode = "live"
+advice = "ok"
+sample = 0.05
+
+[[rule]]
+decision = "rework"
+compartment = "*"
+mode = "live"
+
+# What a classifier proposed goes to the compartment it proposed.
+[[rule]]
+decision = "dispatch"
+compartment = "*"
+mode = "live"
+sample = 0.05
+
+# An envelope a session wrote is sent on its compartment's channel.
+[[rule]]
+decision = "send"
+compartment = "*"
+mode = "live"
+daily = 100
+sample = 0.05
+
+# The OS's scheduled runs (cpt intake schedule, cpt loop schedule).
+[[rule]]
+decision = "schedule"
+compartment = "*"
+mode = "live"
+
+# The compartment's agenda.
+[[rule]]
+decision = "agenda"
+compartment = "*"
+mode = "live"
+
+# What an ended agreement left behind is disposed of; the sealed audit log is pruned after
+# keep_days.
+[[rule]]
+decision = "dispose"
+compartment = "*"
+mode = "live"
+
+[[rule]]
+decision = "prune"
+compartment = "*"
+mode = "live"
+keep_days = 400
+
+[breaker]
+failures = 3
+disagreements = 1
+
+# With key roles in the labels (read-only: shell = false, write = []):
+#
+# [[rule]]
+# decision = "share"
+# compartment = "*"
+# mode = "live"
+# keys = ["checker"]
+#
+# [[rule]]
+# decision = "knowledge"
+# compartment = "*"
+# mode = "live"
+# keys = ["checker"]

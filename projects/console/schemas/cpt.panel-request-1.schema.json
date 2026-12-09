@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.panel-request/1",
+  "title": "Request to an extension panel program (input on its stdin)",
+  "description": "The one JSON request the console writes to a panel program's standard input (projects/console/src/extension.rs); the program answers with one cpt.panel/1.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "panel",
+    "filter",
+    "options",
+    "locale",
+    "compartment"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.panel-request/1"
+    },
+    "panel": {
+      "type": "string",
+      "description": "the [[panel]] name in ext/console.toml"
+    },
+    "filter": {},
+    "options": {},
+    "locale": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

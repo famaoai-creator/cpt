@@ -863,9 +863,8 @@ pub struct Capture {
 /// The largest capture kept.
 pub const CAPTURE_BYTES: u64 = 64 << 20;
 
-/// Capture with this system's own tools (see [`crate::platform::capture_argv`] and
-/// [`crate::platform::record_argv`]). `input`: which microphone or camera; `seconds`: how
-/// long the microphone records.
+/// Capture with this system's own tools (the device seam's backends, [`crate::seam`]).
+/// `input`: which microphone or camera; `seconds`: how long the microphone records.
 pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<Capture, String> {
     capture_checked(device, input, seconds, None, false)?.ok_or_else(|| "capture did not match its window".into())
 }
@@ -1017,19 +1016,19 @@ pub fn focus(state: &Path, root: &Path, now: i64) -> Option<Focus> {
 
 /// Set (or clear, `None`) the focus. Only an active compartment that is not the personal
 /// one is a focus.
-pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64, for_secs: i64, by: &str) -> Result<(), String> {
+pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64, for_secs: i64, by: &str) -> Result<(), crate::CptError> {
     if !(60..=FOCUS_MAX).contains(&for_secs) {
-        return Err(format!("a focus lasts 1m to {}h", FOCUS_MAX / 3600));
+        return Err(format!("a focus lasts 1m to {}h", FOCUS_MAX / 3600).into());
     }
     let p = focus_path(state, root);
     match to {
         Some(c) => {
             let all = compartments(root)?;
             let Some(x) = all.iter().find(|x| &x.id == c) else {
-                return Err(format!("'{c}' is not an active compartment of this tree"));
+                return Err(crate::CptError::not_found(format!("'{c}' is not an active compartment of this tree")));
             };
             if x.label.personal {
-                return Err(format!("'{c}' is the personal compartment: captures stay there anyway (cpt focus --clear)"));
+                return Err(format!("'{c}' is the personal compartment: captures stay there anyway (cpt focus --clear)").into());
             }
             crate::platform::create_private_dir(p.parent().expect("in a folder")).map_err(|e| e.to_string())?;
             write_new(&p, &serde_json::to_vec(&Focus { compartment: c.clone(), at: now, by: by.into(), until: now + for_secs }).map_err(|e| e.to_string())?)?;
@@ -1038,9 +1037,9 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
             let _ = fs::remove_file(&p);
         }
     }
-    audit::append(root, &json!({ "tool": "cpt focus", "access": "intake", "event": "focus", "allowed": true, "compartment": to, "by": by,
+    Ok(audit::append(root, &json!({ "tool": "cpt focus", "access": "intake", "event": "focus", "allowed": true, "compartment": to, "by": by,
                                  "until": to.map(|_| now + for_secs) }))
-        .map(|_| ())
+        .map(|_| ())?)
 }
 
 /// Reads through the compartment's own sign-ins: the connectors their vendors host, as each

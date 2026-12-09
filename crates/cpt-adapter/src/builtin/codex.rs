@@ -6,7 +6,7 @@
 
 use super::claude;
 use crate::{
-    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Refusals, Rules,
+    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules,
     Usage, UsageSource,
 };
 use serde_json::{json, Map, Value};
@@ -70,7 +70,17 @@ impl Adapter for Codex {
             shell_mediated: false,
             probe: strings(&["--version"]),
             own_env: strings(&["CODEX_"]),
+            headless: strings(&["exec", "--skip-git-repo-check", "{prompt}"]),
+            credentials: strings(&["OPENAI_", "AZURE_OPENAI"]),
+            sign_in: true,
             usage: vec![UsageSource { glob: "sessions/**/*.jsonl".into(), sqlite: None }],
+            // What the agent was seen to load at its start, by a probe (2026-12-10: a
+            // codeword in each candidate file, the agent asked for the codewords it was given).
+            instructions: strings(&["AGENTS.md", "AGENTS.override.md", ".agents/skills"]),
+            model_limits: Vec::new(),
+            // cpt's servers are in the config.toml cpt writes; nothing else is loaded.
+            mcp: Some(McpLoading::default()),
+            endpoint_setting: None,
         }
     }
 

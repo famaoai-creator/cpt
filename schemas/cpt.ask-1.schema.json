@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.ask/1",
   "title": "cpt ask report",
+  "x-owner": "core",
   "type": "object",
   "required": [
     "schema",

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-screen-ocr/1",
+  "title": "Meeting screen OCR worker reply",
+  "description": "Protocol of the screen OCR worker: the name is argv[1] (`cpt.meeting-screen-ocr/1 <language>`, PNG on stdin) and the schema of its stdout reply (adapters/meeting-screen-vision.swift).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "lines"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-screen-ocr/1"
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "at most 128 nonempty lines"
+    }
+  },
+  "additionalProperties": true
+}

@@ -276,7 +276,7 @@ fn a_claude_local_settings_file_in_the_tree_stops_a_cursor_launch() {
     std::fs::create_dir_all(root.join("b/.claude")).unwrap();
     std::fs::write(root.join("b/.claude/settings.local.json"), r#"{"hooks": {}}"#).unwrap();
     let err = cpt::run::plan(&input()).unwrap_err();
-    assert!(err.contains(".claude/settings.local.json") && err.contains("project settings"), "{err}");
+    assert!(err.message.contains(".claude/settings.local.json") && err.message.contains("project settings"), "{err}");
 }
 
 /// cpt's hook translates a payload once: an input that is a JSON text of a JSON text is

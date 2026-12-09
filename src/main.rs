@@ -1,4 +1,4 @@
-use cpt::{audit, find_root, hook, judge, locate, merge_traced, Access, Location, ROOT_FILE};
+use cpt::{audit, find_root, hook, judge, locate, merge_traced, Access, CptError, Location, ROOT_FILE};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -147,14 +147,19 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt ext propose <file> [--why <reason>] [--name <ext>] [--compartment <c>]
                                            propose <config>/ext/<name>.toml (scopes = [own compartment] only);
                                            it waits in cpt queue; the person applies (writes + accepts it) or rejects
+  cpt config get <file> | put [--in <file>]
+                                           one of the operator's files (as cpt ext files names it), read, or
+                                           written whole from a cpt.config-put/1 request ({file, text, if_sha256?})
+                                           after cpt checks it as it reads that file; it then waits for cpt ext
+                                           accept  [operator's programs, not a session]
   cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
                                            the person's console (cpt-console): at a terminal, the person lets
                                            the console that ran this act for them until it ends  [person]
 
 Programs built on cpt (registered by the person in <config>/ext/<name>.toml; crates/cpt-client):
-  cpt store [--in <file>]                  a program's state (cpt.store/1, JSON on stdin): migrate,
-                                           query, exec, tx (with expectations), kv.*; a database per
-                                           program and scope; the backend is <config>/store.toml's
+  cpt store [--in <file>]                  a program's state (cpt.store/1, JSON on stdin): a key-value
+                                           table (kv.get|list|put|cas|delete); a database per program
+                                           and scope; the backend is <config>/store.toml's
   cpt dialog [--in <file>]                 a program's questions to the person (cpt.dialog/1): ask,
                                            inform, status; asked at the terminal when the person is
                                            there, else queued. Surfaces: pending, answer
@@ -202,11 +207,14 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            there; the person decides)
   cpt hold <scope> [--stop] --reason <text>...
                                            hold all, compartment:<c>, recipe:<c>/<r>, source:<c>/<s>,
-                                           decision:<d> or rule:<id> (--stop: its sessions stop too)
+                                           decision:<d>, rule:<id>, loop:<name> or ext:<name>/<c>[/<id>]
+                                           (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
-  cpt audit follow [--from <line>] [<dir>]
+  cpt audit follow [--from <line>] [--until-now] [--compartment <c>] [<dir>]
                                            the audit log's lines as they are written, one JSON per line
+                                           (--until-now: those there are now, then stop; --compartment:
+                                           only that compartment's)
   cpt context [<run>] [--compartment <c>] [--over <share>]
                                            how full each conversation's context is: tokens given in
                                            the last call, the model's window (<config>/models.toml,
@@ -218,8 +226,9 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
   cpt work open --goal <text> [--artifact <path>]... [--check <cmd>]... [--ask <question>]...
           [--decision <case>/<E-id>]...    the decisions it rests on (cpt decisions affected)
   cpt work basis <id> <case>/<E-id>...     add decisions a work rests on
-  cpt work open ... --ref <source-id> --source-sha256 <sha256> [--json]
+  cpt work open ... --ref <source-id> --source-sha256 <sha256>
   cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
+                                           (open answers cpt.work-open/1, deliver cpt.work-deliver/1)
 
 People only (at a terminal, outside cpt run; a program outside sessions too, when a live rule of
 <config>/autonomy.toml delegates it: see Autonomy):
@@ -254,6 +263,10 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
 
 Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shadow):
+  cpt autonomy templates                   the policy templates: autonomous (the default: day-to-day
+                                           decisions without a person), fsa, nist (control packs over it)
+  cpt autonomy init --owner <name> [--template <t>] [--tz +09:00] [--replace]
+                                           write the template's autonomy.toml (and its packs)  [person]
   cpt autonomy [show]                      the policy as it applies (control packs folded in), rules not
                                            used and why, the holds
   cpt autonomy digest [--since 24h|7d|<day>] what rules decided (default: the last 24 hours), shadow
@@ -282,8 +295,8 @@ The audit log:
                                            connector calls that happened, before they are turned on
 
 Documents and media (engines the data's label allows; checked and logged):
-  cpt read|listen|watch <file>             text of a document, image, recording or video
-                                           (read: --images <dir> extracts embedded images; --ocr reads image text)
+  cpt read|listen|watch <file>             text of a document, image, recording or video, as cpt.act/1 JSON
+                                           (results[].text; read: --images <dir> extracts embedded images; --ocr reads image text)
   cpt document digest <file>               what a document holds (format, sections, counts)
   cpt document patch <in> -o <out>         replace text (--replace a=b) in pptx/docx,
                                            set cells (--set-cell 1:A1=v) in xlsx [--force]
@@ -354,6 +367,16 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
   cpt intake schedule install|remove [--every <dur>] [<dir>]
                                            put it in place or take it away  [person]
 
+Loops (<config>/loops.toml [loop.<name>]: a program the OS runs for a compartment, such as an
+extension's tick; held by all, compartment:<c> or loop:<name>):
+  cpt loop [list]                          each loop: its last runs and whether it stalled
+  cpt loop status [<name>]                 the same; exit 1 if one stalled
+  cpt loop run <name>                      what the OS runs: one run (skipped when held or still
+                                           running; stopped past its timeout), recorded; a loop
+                                           that stalled is told in its compartment's queue
+  cpt loop schedule <name> [show]          the OS's scheduled run of cpt loop run <name>
+  cpt loop schedule <name> install|remove  put it in place or take it away  [person]
+
 The person's devices (collected in the compartment whose label says personal = true; device
 sources [intake.<name>] kind = device, device = screen, window, microphone or camera; a compartment
 takes them with a routed source from = \"self/<name>\"; the person lends the speaker with
@@ -389,6 +412,7 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
 
 Low-level:
   cpt which <path>                         which compartment a path belongs to
+  cpt caller                               whether the caller runs in an agent session (cpt.caller/1)
   cpt check [--as <id>] <read|write> <path>
                                            may the session read/write it (exit 1 = deny)
   cpt policy <path>...                     the connections every input allows
@@ -402,8 +426,13 @@ Exit codes: 0 done; 1 refused, declined, broken or a turn failed; 2 an error (th
 Errors go to stderr as `cpt: <message>`; when stderr is not a terminal (or CPT_OUTPUT=json), a
 JSON line follows: {\"schema\":\"cpt.error/1\",\"error\":...,\"kind\":...}.";
 
-/// The usage line of the command `a` starts, for a call that does not fit it.
-fn usage_of(a: &[&str]) -> String {
+/// The usage error of the command `a` starts, for a call that does not fit it.
+fn usage_of(a: &[&str]) -> CptError {
+    CptError::usage(usage_text(a))
+}
+
+/// The usage line of the command `a` starts.
+fn usage_text(a: &[&str]) -> String {
     let words: Vec<&str> = a.iter().take(2).copied().collect();
     let lines: Vec<&str> = USAGE.lines().filter(|l| l.trim_start().starts_with("cpt ")).collect();
     let find = |n: usize| -> Vec<&str> {
@@ -432,72 +461,62 @@ fn usage_of(a: &[&str]) -> String {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Where a caller that keeps the person's terminal for stderr wants the error too: this
+    // process's, not its children's.
+    let error_file = std::env::var_os(cpt::error::ERROR_FILE_ENV).filter(|p| !p.is_empty());
+    std::env::remove_var(cpt::error::ERROR_FILE_ENV);
     match run(&args) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("cpt: {e}");
-            let kind = error_kind(&e);
             use std::io::IsTerminal;
             if std::env::var("CPT_OUTPUT").is_ok_and(|v| v == "json") || !std::io::stderr().is_terminal() {
-                eprintln!("{}", json!({ "schema": "cpt.error/1", "error": e, "kind": kind }));
+                eprintln!("{}", e.to_json());
             }
-            // A refusal is an answer (exit 1, as a denied check); the rest did not run (2).
-            ExitCode::from(if matches!(kind, "refused" | "gate" | "budget" | "people_only") { 1 } else { 2 })
+            if let Some(path) = error_file {
+                // The caller made the file; failing to write it loses only the copy.
+                let _ = write_error_file(std::path::Path::new(&path), &format!("{}\n", e.to_json()));
+            }
+            ExitCode::from(e.kind.exit_code())
         }
     }
 }
 
-/// What kind of error, for a program to act on.
-fn error_kind(e: &str) -> &'static str {
-    if e.starts_with("usage:") || e.starts_with("unknown command") || e.starts_with("unexpected argument") || e.contains("is answered with one of") || e.starts_with("not a cpt.") {
-        "usage"
-    } else if e.contains("budget") {
-        "budget"
-    } else if e.contains("operator's gate") {
-        "gate"
-    } else if e.contains("is for a person at a terminal") || e.contains("is the operator's") || e.contains("is the person's queue") || e.contains("does not start others") {
-        "people_only"
-    } else if e.contains("cannot be trusted") || e.contains("fails verification") {
-        "audit_log"
-    } else if e.starts_with("no run") || e.starts_with("no work ") || e.contains("is not an active compartment") || e.starts_with("no agreement") || e.contains("no compartment") || e.contains("no .cpt-root.toml") || e.contains("is not registered") || e.starts_with("no question")
-        || e.starts_with("no matter ")
-        || e.starts_with("no action ")
-        || e.starts_with("no kit ")
-        || e.contains("is not a compartment of this tree")
-        || e.contains("is not an action id")
-        || e.starts_with("no process ")
-        || e.starts_with("no definition ")
-    {
-        "not_found"
-    } else if e.contains("does not allow")
-        || e.contains("allows no LLM")
-        || e.contains("refused")
-        || e.contains("may not")
-        || e.contains("does not send to")
-        || e.contains("this session acts for")
-        || e.contains("carries information from")
-        || e.contains("is the person's to answer")
-        || e.contains("is about another compartment's information")
-        || e.contains("is not a surface")
-        || e.contains("not pending")
-        || e.contains("a filter holds it")
-        || e.contains("a filter refuses")
-        || e.contains("is not a question surface")
-    {
-        "refused"
-    } else {
-        "error"
+/// Write the error line to the caller's `CPT_ERROR_FILE`: only into a file that is there,
+/// regular, empty (as `cpt_client` makes it) and not a link, and never for a session. cpt
+/// writes it, not the agent, so the hook's write checks do not see it: it may not be a way
+/// to overwrite another file.
+fn write_error_file(path: &std::path::Path, line: &str) -> Result<(), String> {
+    use std::io::Write;
+    if std::env::var_os("CPT_SESSION").is_some() || under_a_session() {
+        return Err("a session's error file is not written".into());
     }
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() || meta.len() != 0 {
+        return Err("not an empty regular file".into());
+    }
+    #[cfg(unix)]
+    let mut f: std::fs::File = {
+        use rustix::fs::{Mode, OFlags};
+        rustix::fs::open(path, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?.into()
+    };
+    #[cfg(not(unix))]
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
+    let opened = f.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || opened.len() != 0 {
+        return Err("not an empty regular file".into());
+    }
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
-fn run(args: &[String]) -> Result<ExitCode, String> {
+fn run(args: &[String]) -> Result<ExitCode, CptError> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current directory: {e}"))?;
     let env_session = std::env::var("CPT_SESSION").ok();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     // `cpt <command> --help`: its usage, on stdout, and done.
     if a.len() >= 2 && a.iter().skip(1).any(|w| ["--help", "-h"].contains(w)) {
         let words: Vec<&str> = a.iter().copied().take_while(|w| !w.starts_with('-')).collect();
-        println!("{}", usage_of(&words).trim_start_matches("usage: "));
+        println!("{}", usage_text(&words).trim_start_matches("usage: "));
         return Ok(ExitCode::SUCCESS);
     }
     // What starts agents or runs extensions uses the operator's files only as the person
@@ -508,6 +527,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             | ["ask", ..]
             | ["talk", ..]
             | ["intake", "poll" | "watch", ..]
+            | ["loop", "run", ..]
             | ["act", "read", ..]
             | ["autonomy", "tick", ..]
             | ["channel", "poll"]
@@ -524,6 +544,14 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         extensions_ok(&cwd, env_session.as_deref())?;
     }
     match a.as_slice() {
+        // Who calls: an agent session or not, as cpt decides it for its own commands. For
+        // programs built on cpt (cpt_client::Cpt::require_operator), so none has to guess
+        // from variables a session can remove.
+        ["caller"] => {
+            let by = if env_session.is_some() { Some("variables") } else { session_evidence() };
+            print_json("cpt.caller/1", &json!({ "session": by.is_some(), "by": by, "person": person(env_session.as_deref()) }));
+            Ok(ExitCode::SUCCESS)
+        }
         ["which", path] => {
             let r = locate(Path::new(path), &cwd)?;
             let out = match &r.location {
@@ -620,11 +648,11 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         ["agreement", ..] => agreement_cmd(&a, &cwd, env_session.as_deref()),
         ["stop", run, "--reason", reason @ ..] if !reason.is_empty() => {
             if env_session.is_some() {
-                return Err("cpt stop is the operator's; a session does not stop others".into());
+                return Err(CptError::people_only("cpt stop is the operator's; a session does not stop others"));
             }
             let root = root_of(None, &cwd)?;
             let r = cpt::life::run_info(&root, run)?
-                .ok_or_else(|| format!("no run '{run}'; cpt sessions lists them"))?;
+                .ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
             if r.status != cpt::life::RunStatus::Running {
                 // Ended before the stop came: nothing to stop, and no error to a program that lost the race.
                 print_json("cpt.stop/1", &json!({ "run": run, "stopped": false, "signalled": false, "status": r.status }));
@@ -659,6 +687,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         ["channel", rest @ ..] => channel_cmd(rest, env_session.as_deref(), &cwd),
         ["knowledge", ..] => knowledge_cmd(&a, &cwd, env_session.as_deref()),
         ["ext", ..] => ext_cmd(&a, &cwd, env_session.as_deref()),
+        ["config", rest @ ..] => config_cmd(rest, env_session.as_deref()),
         ["connections", ..] => connections_cmd(&a, &cwd, env_session.as_deref()),
         ["models"] => {
             let config = config_dir();
@@ -686,7 +715,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
                 _ => return Err("cpt __session [--tty] -- <program> <args>".into()),
             };
             let argv: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
-            Err(cpt::boxed::session_main(tty, &argv))
+            Err(cpt::boxed::session_main(tty, &argv).into())
         }
         #[cfg(unix)]
         ["__watch", pid, seconds] => {
@@ -701,6 +730,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         ["secret", rest @ ..] => secret_cmd(rest, env_session.as_deref(), &cwd),
         ["connectors", rest @ ..] => connectors_cmd(rest, env_session.as_deref(), &cwd),
         ["intake", rest @ ..] => intake_cmd(rest, env_session.as_deref(), &cwd),
+        ["loop", rest @ ..] => loop_cmd(rest, env_session.as_deref(), &cwd),
         ["focus", rest @ ..] => focus_cmd(rest, env_session.as_deref(), &cwd),
         ["device", rest @ ..] => device_cmd(rest, env_session.as_deref(), &cwd),
         // A connector started with its compartment's secrets in its environment.
@@ -757,6 +787,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
             eprintln!("cpt:   1. add an LLM and other connections to allow in {}/.label.toml", dir.display());
             eprintln!("cpt:   2. cd {} && cpt run  (sign in on the first run: /login for 'claude', codex login for 'codex')", dir.display());
+            if config_dir().is_some_and(|c| !c.join(cpt::autonomy::POLICY_FILE).exists()) {
+                eprintln!("cpt:   3. cpt autonomy init --owner <you>  (the starting policy: day-to-day decisions without you; cpt autonomy templates for stricter ones)");
+            }
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
@@ -766,7 +799,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             let to = cpt::CompartmentId::new(to)?;
             let r = locate(Path::new(file), &cwd)?;
             let (Some(from), Location::Compartment { root, .. }) = (r.location.compartment().cloned(), &r.location) else {
-                return Err(format!("{} is in no compartment", r.path.display()));
+                return Err(CptError::not_found(format!("{} is in no compartment", r.path.display())));
             };
             let subject = format!("{}->{to}", r.path.display());
             let a = cpt::autonomy::Ask { decision: "share", compartment: from.as_str(), subject: &subject, what: "share", to: Some(to.as_str()), ..Default::default() };
@@ -786,9 +819,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ["help", rest @ ..] => {
-            let u = usage_of(rest);
+            let u = usage_text(rest);
             if u.starts_with("unknown command") {
-                return Err(u);
+                return Err(CptError::usage(u));
             }
             println!("{}", u.trim_start_matches("usage: "));
             Ok(ExitCode::SUCCESS)
@@ -803,13 +836,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 
 /// The adapter of `cpt hook <name>` (built in) or `cpt hook llm <connection>` (loaded);
 /// `None` when the words name neither.
-fn hook_adapter(words: &[&str]) -> Option<Result<cpt::adapter::Handle, String>> {
+fn hook_adapter(words: &[&str]) -> Option<Result<cpt::adapter::Handle, CptError>> {
     match words {
         [name] => cpt::adapter::handle_by_name(name).map(Ok),
-        ["llm", name] => Some((|| {
+        ["llm", name] => Some((|| -> Result<cpt::adapter::Handle, CptError> {
             let config = config_dir().ok_or("HOME is not set")?;
             let kind = cpt::connect::Connections::load(&config)?.kind(name).ok_or_else(|| format!("no connection '{name}'"))?;
-            cpt::adapter::resolve(&kind, &config)
+            Ok(cpt::adapter::resolve(&kind, &config)?)
         })()),
         _ => None,
     }
@@ -830,7 +863,7 @@ fn refused_arg<'a>(r: &cpt::adapter::Refusals, extra: &[&'a str], from_ask: bool
 }
 
 /// The LLM a launch in `cwd` runs, and its adapter (see [`cpt::ask::agent_for`]).
-fn agent_for(cwd: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn cpt::adapter::Adapter>), String> {
+fn agent_for(cwd: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn cpt::adapter::Adapter>), CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
     cpt::ask::agent_for(cwd, &config, llm, role)
 }
@@ -867,7 +900,7 @@ fn valid_ref(r: &str) -> bool {
 }
 
 /// The operator's files as the person accepted them; the person at a terminal goes on, told.
-fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), String> {
+fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> {
     let (Some(config), Some(state)) = (config_dir(), state_dir()) else { return Ok(()) };
     let root = find_root(cwd);
     if let Some(s) = cpt::ext::require(root.as_deref(), &config, &state, person(env_session))? {
@@ -877,17 +910,17 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn people_only(what: &str, env_session: Option<&str>) -> Result<(), String> {
+fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     if person(env_session) {
         Ok(())
     } else {
-        Err(format!("{what} is for a person at a terminal, outside cpt run"))
+        Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run")))
     }
 }
 
 /// The box for agents' checks, from `<config>/box.toml` (`kind = "native"`, the default,
 /// or `kind = "container"` with `image = "..."`).
-fn box_kind() -> Result<cpt::platform::BoxKind, String> {
+fn box_kind() -> Result<cpt::platform::BoxKind, CptError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct BoxFile {
@@ -902,8 +935,8 @@ fn box_kind() -> Result<cpt::platform::BoxKind, String> {
     match (f.kind.as_str(), f.image) {
         ("native", None) => Ok(cpt::platform::BoxKind::Native),
         ("container", Some(image)) if !image.trim().is_empty() => Ok(cpt::platform::BoxKind::Container { image }),
-        ("container", _) => Err(format!("{}: a container box needs image (pin it: name@sha256:...)", path.display())),
-        (k, _) => Err(format!("{}: kind {k:?}: use native or container", path.display())),
+        ("container", _) => Err(format!("{}: a container box needs image (pin it: name@sha256:...)", path.display()).into()),
+        (k, _) => Err(format!("{}: kind {k:?}: use native or container", path.display()).into()),
     }
 }
 
@@ -916,10 +949,10 @@ fn net_client() -> Option<Vec<String>> {
 /// and common but nothing else of the tree, writes only the compartment's work/, and its
 /// network — when the compartment allows hosts — is one audited door (see cpt::boxed).
 /// The box is tried on a probe first; `Err` says why there is none.
-fn check_command(root: &Path, dir: &Path, cmd: &str) -> Result<cpt::boxed::Prepared, String> {
+fn check_command(root: &Path, dir: &Path, cmd: &str) -> Result<cpt::boxed::Prepared, CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
-    cpt::boxed::prepare(root, dir, cmd, &config, &state, "")
+    Ok(cpt::boxed::prepare(root, dir, cmd, &config, &state, "")?)
 }
 
 /// A person at a terminal, outside every agent session.
@@ -949,19 +982,26 @@ fn by_console() -> bool {
 /// (`env -u CPT_SESSION script -q /dev/null cpt release ...` gives a terminal too): a cpt
 /// variable is set, or a running launch's agent is among its parents.
 fn under_a_session() -> bool {
+    session_evidence().is_some()
+}
+
+/// Why this process is taken to run under an agent session, if it is: `variables` (a cpt
+/// variable of a launch is set) or `parents` (a running launch's agent, in the managed tree
+/// of the current folder, is among its parents).
+fn session_evidence() -> Option<&'static str> {
     if ["CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some()) {
-        return true;
+        return Some("variables");
     }
-    let Some(root) = std::env::current_dir().ok().and_then(|d| find_root(&d)) else { return false };
+    let root = std::env::current_dir().ok().and_then(|d| find_root(&d))?;
     let running: Vec<u32> =
         cpt::life::unfinished_runs(&root).unwrap_or_default().into_iter().filter(cpt::life::running).map(|r| r.pid).collect();
     if running.is_empty() {
-        return false;
+        return None;
     }
-    cpt::platform::parents(std::process::id(), 64).iter().any(|p| running.contains(p))
+    cpt::platform::parents(std::process::id(), 64).iter().any(|p| running.contains(p)).then_some("parents")
 }
 
-fn ask(prompt: &str) -> Result<String, String> {
+fn ask(prompt: &str) -> Result<String, CptError> {
     eprint!("{prompt}");
     let mut a = String::new();
     std::io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
@@ -1013,7 +1053,7 @@ fn settled(p: &Path) -> PathBuf {
 }
 
 /// The managed root at or above `dir` (default: the current directory).
-fn root_of(dir: Option<&str>, cwd: &Path) -> Result<PathBuf, String> {
+fn root_of(dir: Option<&str>, cwd: &Path) -> Result<PathBuf, CptError> {
     let start = dir.map_or_else(|| cwd.to_path_buf(), |d| cwd.join(d));
     let start = start.canonicalize().map_err(|e| format!("{}: {e}", start.display()))?;
     find_root(&start).ok_or_else(|| not_managed(&start))
@@ -1021,7 +1061,7 @@ fn root_of(dir: Option<&str>, cwd: &Path) -> Result<PathBuf, String> {
 
 /// A compartment named on the command line must be one of the tree's: a typo is an error,
 /// not a compartment that holds nothing.
-fn known_compartment(id: &str, cwd: &Path) -> Result<(), String> {
+fn known_compartment(id: &str, cwd: &Path) -> Result<(), CptError> {
     // Outside a tree there is nothing to check the name against.
     let Ok(root) = root_of(None, cwd) else { return Ok(()) };
     let all = cpt::run::compartments(&root)?;
@@ -1029,15 +1069,15 @@ fn known_compartment(id: &str, cwd: &Path) -> Result<(), String> {
         return Ok(());
     }
     let names: Vec<&str> = all.iter().map(|(c, _)| c.as_str()).collect();
-    Err(format!("no compartment '{id}' under {} (there are: {})", root.display(), names.join(", ")))
+    Err(CptError::not_found(format!("no compartment '{id}' under {} (there are: {})", root.display(), names.join(", "))))
 }
 
 /// The error for a folder outside every managed tree, with what to do.
-fn not_managed(dir: &Path) -> String {
-    format!(
+fn not_managed(dir: &Path) -> CptError {
+    CptError::not_found(format!(
         "no {ROOT_FILE} at or above {}: cd into your managed tree, or make one with `touch <folder>/{ROOT_FILE}`",
         dir.display()
-    )
+    ))
 }
 
 /// Print what a command answers, as JSON that names its form (`schema`, see schemas/): an

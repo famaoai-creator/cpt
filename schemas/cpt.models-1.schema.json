@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.models/1",
+  "title": "cpt models result",
+  "description": "Context and output limits of models: set in the config, and built in. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "file",
+    "set",
+    "builtin"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.models/1"
+    },
+    "file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "set": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "context": {},
+          "output": {}
+        }
+      }
+    },
+    "builtin": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "context": {
+            "type": "integer"
+          },
+          "output": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

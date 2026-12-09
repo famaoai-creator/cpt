@@ -117,7 +117,7 @@ fn save(state: &Path, s: &Store) -> Result<(), String> {
 }
 
 /// One lock for the queue: the watcher and the person's terminal may both change it.
-fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let dir = state.join("queue");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
@@ -275,7 +275,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
 
 /// Bring the queue up to date with what waits: a new decision gets a question; a decision
 /// made elsewhere (a person at `cpt work review`, a rule) closes its question.
-pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String> {
+pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
     let w = waiting(root, state)?;
     let waits: std::collections::HashSet<String> = w.iter().map(|x| x.2.clone()).collect();
     let keep: std::collections::HashMap<CompartmentId, i64> = crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
@@ -311,7 +311,7 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, String
 }
 
 /// Close the open questions about `subject` (a note whose matter is done elsewhere).
-pub(crate) fn close_subject(state: &Path, subject: &str, by: &str, now: i64) -> Result<(), String> {
+pub(crate) fn close_subject(state: &Path, subject: &str, by: &str, now: i64) -> Result<(), crate::CptError> {
     locked(state, |s| {
         for q in s.questions.iter_mut().filter(|q| q.state == State::Open && q.subject == subject) {
             q.state = State::Closed;
@@ -323,20 +323,20 @@ pub(crate) fn close_subject(state: &Path, subject: &str, by: &str, now: i64) -> 
 
 /// Put a question of a session (`answer`) or a note (`inform`) to the person.
 #[allow(clippy::too_many_arguments)]
-pub fn put(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, now: i64) -> Result<String, String> {
+pub fn put(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, now: i64) -> Result<String, crate::CptError> {
     put_with(state, c, kind, title, options, from, carries, false, now)
 }
 
 /// [`put`], and whether only the person at the terminal may answer it.
 #[allow(clippy::too_many_arguments)]
-pub fn put_with(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64) -> Result<String, String> {
+pub fn put_with(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64) -> Result<String, crate::CptError> {
     put_referenced(state, c, kind, title, options, from, carries, person_only, now, None, false)
 }
 
 /// [`put_with`] with its subject (`from` when `None`); with `reuse`, a question of the same
 /// subject asked before is given back (a retry asks once).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_referenced(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64, subject: Option<&str>, reuse: bool) -> Result<String, String> {
+pub(crate) fn put_referenced(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64, subject: Option<&str>, reuse: bool) -> Result<String, crate::CptError> {
     if kind == Kind::Decide {
         return Err("decisions come from where they wait, not from put".into());
     }
@@ -378,8 +378,8 @@ pub(crate) fn put_referenced(state: &Path, c: &CompartmentId, kind: Kind, title:
     })
 }
 
-pub fn get(state: &Path, id: &str) -> Result<Question, String> {
-    load(state)?.questions.into_iter().find(|q| q.id == id).ok_or_else(|| format!("no question {id}"))
+pub fn get(state: &Path, id: &str) -> Result<Question, crate::CptError> {
+    load(state)?.questions.into_iter().find(|q| q.id == id).ok_or_else(|| crate::CptError::not_found(format!("no question {id}")))
 }
 
 /// Every question (open ones first when listed).
@@ -395,26 +395,26 @@ pub fn of_run(state: &Path, run: &str) -> Result<Vec<Question>, String> {
 /// Answer question `id` with `word` (and a note): do what the answer means. `by` and `via`
 /// say who answered and where; the caller has checked that they may.
 #[allow(clippy::too_many_arguments)]
-pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, note: &str, by: &str, via: &str, now: i64) -> Result<Value, String> {
+pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, note: &str, by: &str, via: &str, now: i64) -> Result<Value, crate::CptError> {
     let word = word.trim().to_lowercase();
     let given = Answer { word: word.clone(), note: note.into(), by: by.into(), via: via.into(), at: now };
     // Taken under the lock before anything is done: a reply on a channel and the person at
     // the terminal at once do it once.
     let q = locked(state, |s| {
-        let q = s.questions.iter_mut().find(|q| q.id == id).ok_or_else(|| format!("no question {id}"))?;
+        let q = s.questions.iter_mut().find(|q| q.id == id).ok_or_else(|| crate::CptError::not_found(format!("no question {id}")))?;
         if q.state != State::Open {
-            return Err(format!("{id} is {}, not open", q.state.word()));
+            return Err(format!("{id} is {}, not open", q.state.word()).into());
         }
         if q.carries && via != "terminal" {
-            return Err(format!("{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"));
+            return Err(crate::CptError::refused(format!("{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)")));
         }
         if q.person_only && via != "terminal" {
-            return Err(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)"));
+            return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")));
         }
         // A session's question takes any answer; a decision's and an extension's, one of its options.
         let free = q.kind == Kind::Answer && !q.from.starts_with("ext:");
         if !q.options.is_empty() && !q.options.contains(&word) && !free {
-            return Err(format!("{id} is answered with one of: {}", q.options.join(", ")));
+            return Err(crate::CptError::usage(format!("{id} is answered with one of: {}", q.options.join(", "))));
         }
         q.state = State::Answered;
         q.answer = Some(given.clone());
@@ -448,7 +448,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, note: &str, by: &str, now: i64) -> Result<Value, String> {
+fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, note: &str, by: &str, now: i64) -> Result<Value, crate::CptError> {
     let mut parts = q.subject.splitn(3, ':');
     let (kind, rest) = (parts.next().unwrap_or_default(), q.subject.split_once(':').map(|x| x.1).unwrap_or_default());
     match kind {
@@ -458,7 +458,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             let w = work::show(&place, wid)?;
             let open = w.criteria.iter().enumerate().any(|(i, x)| !matches!(x, Criterion::Artifact(_)) && !w.evidence.get(&i).is_some_and(|e| e.ok));
             if word == "accept" && open {
-                return Err(format!("work {wid} has a check to run or a question to answer: review it at the terminal (cpt work review {wid})"));
+                return Err(format!("work {wid} has a check to run or a question to answer: review it at the terminal (cpt work review {wid})").into());
             }
             let v = match word {
                 "accept" => Verdict::Accept,
@@ -523,13 +523,13 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
         }
         "proposal" => {
             let c = crate::connect::Connections::load(config)?;
-            crate::proposal::decide(root, state, config, rest, word, by, &|n| c.kind(n).is_some())
+            Ok(crate::proposal::decide(root, state, config, rest, word, by, &|n| c.kind(n).is_some())?)
         }
         "dispatch" => {
             let d = if word == "keep" { crate::classify::Decide::Keep } else { crate::classify::Decide::To(CompartmentId::new(word)?) };
             crate::classify::decide(root, state, rest, d, by)
         }
-        _ => Err(format!("{}: cpt does not know how to answer this", q.subject)),
+        _ => Err(format!("{}: cpt does not know how to answer this", q.subject).into()),
     }
 }
 
@@ -607,7 +607,7 @@ pub fn posted_open(state: &Path, c: &CompartmentId, name: &str) -> Result<Vec<Po
         .collect())
 }
 
-pub fn mark_read(state: &Path, id: &str, channel: &str, msg: &str) -> Result<(), String> {
+pub fn mark_read(state: &Path, id: &str, channel: &str, msg: &str) -> Result<(), crate::CptError> {
     locked(state, |s| {
         if let Some(p) = s.questions.iter_mut().find(|q| q.id == id).and_then(|q| q.posted.iter_mut().find(|p| p.channel == channel)) {
             p.read = Some(msg.into());

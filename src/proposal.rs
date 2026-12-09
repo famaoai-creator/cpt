@@ -105,8 +105,8 @@ fn sha(t: &str) -> String {
     crate::audit::sha256_hex(t.as_bytes())
 }
 
-fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, String> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptError> {
+    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     Ok(dir.join(LABEL_FILE))
 }
 
@@ -294,12 +294,12 @@ fn ext_now(config: &Path, name: &str, c: &str) -> Result<Option<String>, String>
 /// Propose `text` as the whole registration of extension `name` (`<config>/ext/<name>.toml`),
 /// granting for compartment `c` alone. Nothing is active until the person applies it.
 #[allow(clippy::too_many_arguments)]
-pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, name: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
+pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, name: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, crate::CptError> {
     if !root.join(crate::ROOT_FILE).is_file() {
-        return Err(format!("{} is not a managed tree: a proposed grant is audited there", root.display()));
+        return Err(format!("{} is not a managed tree: a proposed grant is audited there", root.display()).into());
     }
     if !crate::run::compartments(root)?.iter().any(|(x, _)| x == c) {
-        return Err(format!("no compartment {c} in {}", root.display()));
+        return Err(crate::CptError::not_found(format!("no compartment {c} in {}", root.display())));
     }
     if why.contains('\n') {
         return Err("give the reason in one line".into());
@@ -315,13 +315,13 @@ pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, 
     if let Some(v) = named.unanchored.first() {
         return Err(format!(
             "the proposed grant names {v:?}, a path relative to a home or the current folder (or a command that is not absolute): give the absolute path (e.g. /usr/bin/caffeinate), so the person sees where it leads"
-        ));
+        ).into());
     }
     let on_path: Vec<std::path::PathBuf> = named.on_path.iter().map(|(_, p)| p.clone()).collect();
     for path in named.absolute.iter().chain(&on_path) {
         let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
         if [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d)) {
-            return Err(format!("the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them", path.display()));
+            return Err(format!("the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them", path.display()).into());
         }
     }
     let before = ext_now(config, name, c.as_str())?;
@@ -487,7 +487,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
                 What::Label => {
-                    let before = label_file(root, &p.compartment).and_then(|f| fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())))?;
+                    let before = label_file(root, &p.compartment).and_then(|f| Ok(fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?))?;
                     crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
                 }
             };

@@ -193,25 +193,23 @@ def pilot(bin_dir):
             (config / "channels.toml").write_text(
                 f'[backend.pilot]\ncommand = [{toml(connections)}, "backend", "{endpoint}/channel"]\nsha256 = "{pin}"\n'
             )
-            db = base / "control.sqlite"
-            (config / "gate.toml").write_text(f'command = [{toml(control)}, "gate", {toml(db)}]\npoints = ["launch", "tool"]\n')
+            (config / "gate.toml").write_text(f'command = [{toml(control)}, "gate"]\nstore = "control"\npoints = ["launch", "tool"]\n')
             ext = config / "ext"
             ext.mkdir()
-            journal = base / "workflow.sqlite"
             profiles = {
                 "documents": {"folder": folder},
                 "knowledge": {"folder": folder},
                 "connections": {"folder": folder},
-                "workflow": {"folder": folder, "journal": journal},
-                "control": {"database": db},
+                "workflow": {"folder": folder},
+                "control": {},
                 "operator": {"workflow": workflow, "control": control, "folder": folder,
-                             "managed_root": root, "workflow_db": journal, "control_db": db,
+                             "managed_root": root,
                              "compartment": "tenant", "project": "pilot"},
             }
             for name, profile in profiles.items():
                 (ext / f"{name}.toml").write_text(
                     "".join(f"{key} = {toml(value)}\n" for key, value in profile.items())
-                    + '\n[cpt]\nscopes = ["tenant"]\n'
+                    + ('\n[cpt]\nscopes = ["operator"]\n' if name == "control" else '\n[cpt]\nscopes = ["tenant"]\n')
                     + ('surface = true\n' if name == "operator" else "")
                 )
             # Use isolated CPT and provider state. Clear proxy variables for the loopback test.
@@ -236,8 +234,8 @@ def pilot(bin_dir):
             search = json.loads(call(knowledge, "--settings", cpt, "search", "synthetic figure", measure="search"))
             require(len(search["matches"]) == 1, "expected one scoped reporting note")
             hit = search["matches"][0]
-            work = call(cpt, "work", "open", "--goal", "Use the extracted source and reporting note",
-                        "--artifact", "work/report.txt")
+            work = json.loads(call(cpt, "work", "open", "--goal", "Use the extracted source and reporting note",
+                                   "--artifact", "work/report.txt"))["work"]
             material = json.loads(call(knowledge, "--settings", cpt, "resolve", hit["compartment"], hit["note"], hit["sha256"], work))
             require(material["text"] == NOTE + "\n", "knowledge resolution mismatch")
 
@@ -265,7 +263,7 @@ def pilot(bin_dir):
             failed = json.loads(call(*tick, "--live", expected=False))
             require(failed["consecutive_failures"] == 1 and server.model_requests == 0,
                     "missing gate did not fail closed")
-            gate_command = json.dumps([str(control), "gate", str(db)], separators=(",", ":"))
+            gate_command = json.dumps([str(control), "gate"], separators=(",", ":"))
             gate_digest = hashlib.sha256(gate_command.encode()).hexdigest()
             call(cpt, "ask", "--role", "writer", "--ref", plan["attempt"]["ref"],
                  "--require-gate-sha256", gate_digest, "Synthetic gate test", expected=False)
@@ -305,7 +303,9 @@ def pilot(bin_dir):
             require(stored == saved["comparison"], "the saved comparison did not round-trip")
             terminal([operator, "--settings", cpt, "review", work], folder, env,
                      [(b"verdict [", "accept"), (b"note: ", "synthetic review")])
-            terminal([knowledge, "--settings", cpt, "used", work, "0", hit["compartment"], hit["note"], hit["sha256"]], folder, env)
+            # A program records the use: cpt's built-in rule passes it, without asking the person.
+            used = json.loads(call(knowledge, "--settings", cpt, "used", work, "0", hit["compartment"], hit["note"], hit["sha256"]))
+            require(used.get("attested_by") == "policy:default-knowledge-used (cpt (built-in))", f"the use was not recorded by cpt's built-in rule: {used}")
             draft = json.loads(call(connections, "--settings", cpt, "draft-work", "results", "destination", work, "0"))
             review = json.loads(call(connections, "--settings", cpt, "inspect", draft["envelope"]))
             start = time.monotonic()

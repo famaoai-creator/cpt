@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-stream-report/1",
+  "title": "Voice stream report (answer)",
+  "description": "Result of a streaming voice session (duplex, cascade or translation).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "session_id",
+    "input_stream_id",
+    "input_source",
+    "output_stream_id",
+    "mode",
+    "provider",
+    "model",
+    "language",
+    "input_frames",
+    "input_samples",
+    "input_pcm_sha256",
+    "output_frames",
+    "played",
+    "output_pcm_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-stream-report/1"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "input_stream_id": {
+      "type": "string"
+    },
+    "input_source": {
+      "enum": [
+        "cpt-meeting-audio",
+        "recording"
+      ]
+    },
+    "output_stream_id": {
+      "enum": [
+        "translation",
+        "response"
+      ]
+    },
+    "mode": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "destination": {},
+    "model": {
+      "type": "string"
+    },
+    "stage_models": {},
+    "language": {
+      "type": "string"
+    },
+    "target_language": {},
+    "input_frames": {
+      "type": "integer"
+    },
+    "input_samples": {
+      "type": "integer"
+    },
+    "input_pcm_sha256": {
+      "type": "string"
+    },
+    "worker_ready_ms": {},
+    "provider_audio_seconds": {},
+    "output_frames": {
+      "type": "integer"
+    },
+    "output_clock": {},
+    "played": {
+      "type": "boolean"
+    },
+    "output_pcm_sha256": {
+      "type": "string"
+    },
+    "first_output_ms": {},
+    "first_signal_output_ms": {},
+    "input_end_ms": {},
+    "signal_before_input_end": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "interruption_timings": {
+      "type": "array"
+    },
+    "response_timings": {
+      "type": "array"
+    },
+    "captions": {
+      "type": "array"
+    },
+    "interruptions": {},
+    "resumptions": {},
+    "dropped_frames": {}
+  },
+  "additionalProperties": true
+}

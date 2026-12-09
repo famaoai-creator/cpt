@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::error::Error;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -32,40 +31,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("prefix relative input names beginning with '-' with './'".into());
     }
     let start = Instant::now();
-    let mut command = Command::new(cpt);
-    command
-        .current_dir(folder)
-        .args(["read", "--json", "--local", input]);
-    if let [flag, path] = rest {
-        if flag != "--into" {
-            return Err("expected --into <work-artifact>".into());
+    let mut args = vec!["read", "--json", "--local", input.as_str()];
+    // With --into, CPT answers the artifact it wrote; else the text it read.
+    let schema = match rest {
+        [flag, path] if flag == "--into" => {
+            args.extend([flag.as_str(), path.as_str()]);
+            "cpt.document-artifact/1"
         }
-        command.args([flag, path]);
-    } else if !rest.is_empty() {
-        return Err("expected --into <work-artifact>".into());
+        [] => "cpt.act/1",
+        _ => return Err("expected --into <work-artifact>".into()),
+    };
+    const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+    let answer = cpt_client::Cpt::new(cpt)
+        .in_dir(folder)
+        .call_bounded(&args, schema, MAX_OUTPUT)?;
+    if !answer.held {
+        return Err("CPT document extraction did not complete".into());
     }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or("missing CPT output")?
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut bytes);
-    let oversized = bytes.len() as u64 > MAX_OUTPUT;
-    if read.is_err() || oversized {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    read?;
-    if oversized || !status.success() {
-        return Err("CPT document extraction failed or exceeded the output limit".into());
-    }
-    let mut extracted: Value = serde_json::from_slice(&bytes)?;
+    let mut extracted = answer.value;
     if !rest.is_empty() {
         if extracted["schema"] != "cpt.document-artifact/1" {
             return Err("invalid CPT document artifact response".into());

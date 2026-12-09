@@ -2,9 +2,10 @@
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::meeting_audio::Input;
 use cpt_adapter::driver::meeting_audio::{
-    AvFoundation, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY,
+    approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY,
     SEGMENT_SECONDS_MAX,
 };
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use cpt_adapter::driver::meeting_audio::{CAPTURE_MONO, PLAY};
 use cpt_adapter::driver::{Driver, Host, Job};
@@ -23,21 +24,45 @@ pub struct Definition {
 
 pub struct MeetingDevices {
     driver: Box<dyn Driver>,
+    /// The approved profile's driver: every plan must be its plan.
+    reference: Box<dyn Driver>,
     host: Host,
-    executable: PathBuf,
+    /// The programs the plans run, by the tool a step names (the person's settings).
+    programs: BTreeMap<String, PathBuf>,
+}
+
+/// The programs the meeting-audio settings give for this system's approved profile: each
+/// set under its tool's name (an absolute path), the one the inventory runs required.
+pub fn programs(settings: &serde_json::Value) -> Result<BTreeMap<String, PathBuf>, String> {
+    let os = crate::platform::Os::host().name();
+    let reference = approved(os).ok_or("no approved meeting device command profile for this OS")?;
+    let tools = reference.describe().tools;
+    let programs: BTreeMap<String, PathBuf> =
+        tools.iter().filter_map(|t| settings.get(t).and_then(|v| v.as_str()).map(|p| (t.clone(), PathBuf::from(p)))).collect();
+    let job = Job { verb: INVENTORY.into(), host: Host { os: os.into(), ..Host::default() }, ..Job::default() };
+    let needed = reference.plan(&job)?.steps.first().map(|s| s.tool.clone()).unwrap_or_default();
+    if !programs.get(&needed).is_some_and(|p| p.is_absolute() && p.is_file()) {
+        return Err(format!("meeting audio settings need an absolute path of {needed} (\"{needed}\" = ...)"));
+    }
+    Ok(programs)
+}
+
+/// The names of the settings [`programs`] reads (for the settings' own check).
+pub fn program_settings() -> Vec<String> {
+    approved(crate::platform::Os::host().name()).map(|r| r.describe().tools).unwrap_or_default()
 }
 
 impl MeetingDevices {
     pub fn here(
         config: &Path,
         definition: Option<&Definition>,
-        executable: &Path,
+        programs: &BTreeMap<String, PathBuf>,
         camera: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::CptError> {
         let os = crate::platform::Os::host().name();
-        if os != "darwin" {
+        let Some(reference) = approved(os) else {
             return Err("no approved meeting device command profile for this OS".into());
-        }
+        };
         let driver: Box<dyn Driver> = if let Some(definition) = definition {
             if definition.driver.as_os_str().is_empty()
                 || !definition
@@ -52,13 +77,14 @@ impl MeetingDevices {
             let directory = config.canonicalize().map_err(|e| e.to_string())?;
             let requested = directory.join(&definition.driver);
             if requested.canonicalize().map_err(|e| e.to_string())? != requested {
-                return Err("device driver may not traverse links".into());
+                return Err(crate::CptError::refused("device driver may not traverse links"));
             }
             Box::new(WasmDriver::load(&requested, &definition.sha256)?)
         } else {
-            Box::new(AvFoundation)
+            approved(os).ok_or("no approved meeting device command profile for this OS")?
         };
         let describe = driver.describe();
+        let tools = reference.describe().tools;
         if !describe.platforms.iter().any(|platform| platform == os)
             || !(if camera {
                 [CAMERAS, FRAME]
@@ -67,7 +93,8 @@ impl MeetingDevices {
             })
             .into_iter()
             .all(|verb| describe.verbs.iter().any(|v| v == verb))
-            || (describe.tools != ["ffmpeg"] && describe.tools != ["ffmpeg", "ffplay"])
+            || describe.tools.is_empty()
+            || !tools.starts_with(&describe.tools)
         {
             return Err(
                 "device driver does not implement the requested meeting media profile".into(),
@@ -79,8 +106,9 @@ impl MeetingDevices {
         };
         Ok(Self {
             driver,
+            reference,
             host,
-            executable: executable.into(),
+            programs: programs.clone(),
         })
     }
 
@@ -92,18 +120,29 @@ impl MeetingDevices {
         }
     }
 
+    /// The command of `job`'s plan, run with the program the settings give for its tool.
     fn command(&self, job: &Job) -> Result<Command, String> {
-        self.command_using(job, &self.executable)
+        self.command_using(job, None)
     }
 
-    fn command_using(&self, job: &Job, executable: &Path) -> Result<Command, String> {
+    fn command_using(&self, job: &Job, program: Option<&Path>) -> Result<Command, String> {
         let plan = self.driver.plan(job)?;
-        // The host approves the exact bounded AVFoundation recipe. A generic FFmpeg
-        // allowlist would also permit protocols, devices, filters and file writes.
-        if plan != AvFoundation.plan(job)? {
+        // The host approves the exact bounded recipe of the approved profile. A generic
+        // allowlist of the tool would also permit protocols, devices, filters and file writes.
+        if plan != self.reference.plan(job)? {
             return Err("meeting-audio driver proposed an unauthorized command plan".into());
         }
-        let args: Vec<_> = plan.steps[0].args.iter().map(String::as_str).collect();
+        let step = plan.steps.first().ok_or("the meeting-audio plan has no step")?;
+        let executable = match program {
+            Some(p) => p,
+            None => self
+                .programs
+                .get(&step.tool)
+                .map(PathBuf::as_path)
+                .filter(|p| p.is_absolute() && p.is_file())
+                .ok_or_else(|| format!("this requires an absolute {} executable (\"{}\" = ... in the meeting-audio settings)", step.tool, step.tool))?,
+        };
+        let args: Vec<_> = step.args.iter().map(String::as_str).collect();
         Ok(media_command(executable, &args))
     }
 
@@ -124,7 +163,7 @@ impl MeetingDevices {
         }
         // Keep the full inventory so a driver cannot hide an ambiguous label or
         // attach a granted UID to a different native device index.
-        let inventory = AvFoundation.read(&job, &raw)?;
+        let inventory = self.reference.read(&job, &raw)?;
         let verified: Vec<Input> = serde_json::from_str(&inventory).map_err(|e| e.to_string())?;
         let mut used = std::collections::BTreeSet::new();
         if inputs.len() != verified.len()
@@ -165,7 +204,7 @@ impl MeetingDevices {
         let mut job = self.job(KEEP_AWAKE);
         job.options.insert("pid".into(), std::process::id().to_string());
         let child = self
-            .command_using(&job, program)?
+            .command_using(&job, Some(program))?
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -313,9 +352,9 @@ fn collect_until(
         .spawn()
         .map_err(|e| format!("could not start audio backend: {e}"))?;
     let stream: Box<dyn Read + Send> = if listing {
-        Box::new(child.stderr.take().expect("FFmpeg stderr is piped"))
+        Box::new(child.stderr.take().expect("the media program's stderr is piped"))
     } else {
-        Box::new(child.stdout.take().expect("FFmpeg stdout is piped"))
+        Box::new(child.stdout.take().expect("the media program's stdout is piped"))
     };
     let diagnostics = child.stderr.take().map(|mut stderr| {
         std::thread::spawn(move || {
@@ -539,7 +578,6 @@ impl Drop for MediaChild {
 impl MeetingDevices {
     pub fn play(
         &self,
-        executable: &Path,
         seconds: u32,
         controlled: bool,
         mut authorize: impl FnMut() -> Result<(), String>,
@@ -558,7 +596,7 @@ impl MeetingDevices {
             std::fs::File::from(rustix::io::dup(&input).map_err(|error| error.to_string())?);
         fcntl_setfl(&input, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
         let result = run_playback(source, controlled, seconds, &mut authorize, || {
-            self.command_using(&self.job(PLAY), executable)
+            self.command(&self.job(PLAY))
         });
         let restored = fcntl_setfl(&input, flags).map_err(|error| error.to_string());
         result.and_then(|samples| restored.map(|()| samples))
@@ -915,6 +953,7 @@ fn forward_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpt_adapter::driver::meeting_audio::AvFoundation;
     use cpt_adapter::driver::{DriverDescribe, Plan};
 
     struct ChangedPlan;
@@ -1030,7 +1069,7 @@ mod tests {
         let note = t.path().join("on");
         std::fs::write(&stub, format!("#!/bin/sh\necho \"$$ $*\" > {}\nexec sleep 30\n", note.display())).unwrap();
         Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
-        let backend = MeetingDevices { driver: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, executable: "/never/run".into() };
+        let backend = MeetingDevices { driver: Box::new(AvFoundation), reference: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, programs: BTreeMap::new() };
         let guard = backend.keep_awake(&stub).unwrap().expect("the built-in driver keeps awake");
         let pid = guard.id();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1045,7 +1084,7 @@ mod tests {
         assert!(!alive(pid), "the keep-awake program ends with its guard");
         assert!(backend.keep_awake(Path::new("relative")).is_err());
         assert_eq!(backend.segment_limit(), SEGMENT_SECONDS_MAX);
-        let old = MeetingDevices { driver: Box::new(Legacy), host: backend.host.clone(), executable: "/never/run".into() };
+        let old = MeetingDevices { driver: Box::new(Legacy), reference: Box::new(AvFoundation), host: backend.host.clone(), programs: BTreeMap::new() };
         assert_eq!(old.segment_limit(), SEGMENT_SECONDS_LEGACY);
         assert!(old.keep_awake(&stub).unwrap().is_none());
     }
@@ -1069,11 +1108,12 @@ mod tests {
     fn changed_device_plan_is_rejected_before_any_command_runs() {
         let backend = MeetingDevices {
             driver: Box::new(ChangedPlan),
+            reference: Box::new(AvFoundation),
             host: Host {
                 os: "darwin".into(),
                 ..Host::default()
             },
-            executable: "/never/run".into(),
+            programs: BTreeMap::from([("ffmpeg".to_owned(), PathBuf::from("/never/run"))]),
         };
         let job = backend.job(INVENTORY);
         assert!(backend

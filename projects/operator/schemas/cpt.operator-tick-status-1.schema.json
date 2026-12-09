@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator-tick-status/1",
+  "title": "cpt-operator tick-status (answer)",
+  "description": "Answer of `cpt-operator tick-status`: the last saved cpt.operator-tick/1 report, or null.",
+  "x-owner": "projects/operator",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "last"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.operator-tick-status/1"
+    },
+    "project": {
+      "type": "string"
+    },
+    "last": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

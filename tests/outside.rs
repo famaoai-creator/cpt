@@ -55,7 +55,7 @@ fn a_stopped_launch_is_refused_every_call_and_its_agent_is_signalled() {
     let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
     t.start("run-s", child.id(), json!({}));
     assert_eq!(t.write("run-s", "b/a.md"), None);
-    assert!(life::stop(&t.root, "run-s", "  ", "program").unwrap_err().contains("reason"));
+    assert!(life::stop(&t.root, "run-s", "  ", "program").unwrap_err().message.contains("reason"));
     assert!(life::stop(&t.root, "run-x", "why", "program").is_err(), "no such launch");
     assert!(life::stop(&t.root, "run-s", "the mission was cancelled", "program").unwrap(), "signalled");
     let status = child.wait().unwrap();
@@ -190,6 +190,33 @@ fn the_log_can_be_followed_from_a_line_or_from_now() {
     let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["event"]["note"], "later");
+}
+
+#[test]
+fn a_program_that_ends_reads_the_log_up_to_now_and_only_its_compartments_lines() {
+    let t = Tree::new();
+    audit::append(&t.root, &json!({ "tool": "test", "access": "note", "compartment": "company-b", "note": "b" })).unwrap();
+    audit::append(&t.root, &json!({ "tool": "test", "access": "note", "compartment": "company-a", "note": "a" })).unwrap();
+    let follow = |args: &[&str]| -> Vec<Value> {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(["audit", "follow"])
+            .args(args)
+            .current_dir(&t.root)
+            .env("CPT_STATE_DIR", t.tmp.join("state"))
+            .env_remove("CPT_SESSION")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    // It ends: what is there, from line 1.
+    let all = follow(&["--from", "1", "--until-now"]);
+    assert_eq!(all.len(), 2, "{all:?}");
+    let b = follow(&["--from", "1", "--until-now", "--compartment", "company-b"]);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(b[0]["event"]["note"], "b");
+    // From now: nothing yet, and it still ends.
+    assert!(follow(&["--until-now"]).is_empty());
 }
 
 #[test]

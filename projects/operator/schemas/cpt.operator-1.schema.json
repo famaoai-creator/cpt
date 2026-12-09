@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator/1",
+  "title": "cpt-operator now (answer)",
+  "description": "Answer of `cpt-operator now <work>`: one Work as the operator sees it and the next step. Built from projects/workflow's cpt.workflow/1 and projects/control's answers.",
+  "x-owner": "projects/operator",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "compartment",
+    "work",
+    "revision",
+    "status",
+    "attempt",
+    "plan",
+    "authority",
+    "binding",
+    "opened_sha256",
+    "blocked_prerequisites",
+    "observed_run",
+    "next"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.operator/1"
+    },
+    "project": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string"
+    },
+    "revision": {},
+    "status": {},
+    "attempt": {},
+    "plan": {},
+    "authority": {},
+    "binding": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "opened_sha256": {},
+    "blocked_prerequisites": {},
+    "observed_run": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "next": {
+      "type": "string",
+      "description": "plan, closed, review, run, approval, inspect-approval, submit, stop-or-inspect, inspect-stop, inspect-result, inspect-run, inspect-evidence"
+    }
+  },
+  "additionalProperties": true
+}

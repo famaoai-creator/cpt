@@ -688,12 +688,12 @@ pub fn exe() -> Result<PathBuf, String> {
 
 /// The LLM a launch in `cwd` runs, and its adapter: the label's first LLM (that `role`
 /// allows), or `llm` when given.
-pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), String> {
+pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), crate::CptError> {
     // The agent that runs the LLM: from the label's allow list and connections.toml.
     let connections = crate::connect::Connections::load(config)?;
     let here = crate::locate::locate(cwd, cwd)?;
     let crate::locate::Location::Compartment { label, .. } = here.location else {
-        return Err(format!("{} is not inside a compartment", cwd.display()));
+        return Err(format!("{} is not inside a compartment", cwd.display()).into());
     };
     let allowed = connections.resolve(&label)?;
     let by_role = match role {
@@ -712,11 +712,11 @@ pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str
                 .map(|(n, _)| n.as_str())
                 .collect();
             let me = &label.compartment;
-            match (llm, names.is_empty()) {
-                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow", crate::connect::CLAUDE),
+            crate::CptError::refused(match (llm, names.is_empty()) {
+                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow", cpt_adapter::builtin::DEFAULT),
                 (Some(w), false) => format!("compartment '{me}' does not allow the LLM '{w}' (it allows: {})", names.join(", ")),
                 (None, false) => format!("compartment '{me}' allows no LLM"),
-            }
+            })
         })?;
     let adapter = crate::adapter::resolve(&chosen.1, config)?;
     if adapter.ask(None).is_none() {
@@ -724,7 +724,7 @@ pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str
             "cpt ask does not drive {} yet; use cpt run --llm {} -- <its own arguments>",
             adapter.describe().display,
             chosen.0
-        ));
+        ).into());
     }
     Ok((chosen.0.clone(), adapter))
 }

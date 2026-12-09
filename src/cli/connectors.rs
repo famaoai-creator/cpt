@@ -3,7 +3,7 @@
 use crate::*;
 
 /// `cpt connectors`: the MCP servers the LLMs on this machine are connected to.
-pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, String> {
+pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
     let config = config_dir().ok_or("HOME is not set")?;
     let defined = cpt::connect::Connections::load(&config)?;
@@ -64,7 +64,7 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
             let id = cpt::CompartmentId::new(compartment)?;
             known_compartment(id.as_str(), cwd)?;
             if let Some(own) = env_session.filter(|s| *s != id.as_str()) {
-                return Err(format!("a session of '{own}' sees only its own compartment's connectors"));
+                return Err(format!("a session of '{own}' sees only its own compartment's connectors").into());
             }
             let state = state_dir().ok_or("HOME is not set")?;
             let cpt::hosted::Answer::Connectors { connectors } = cpt::hosted::Use::open(adapter, &state, &id)?.run(&cpt::hosted::Op::List)? else {

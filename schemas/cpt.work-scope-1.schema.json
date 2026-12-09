@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-scope/1",
+  "title": "cpt work scope result",
+  "description": "The compartment and managed root an operator process works in. Read by projects/playground.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "managed_root"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-scope/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    }
+  }
+}

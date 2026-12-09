@@ -77,35 +77,50 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
-/// A Claude launch that keeps the claude.ai connectors cannot use `--strict-mcp-config`
-/// (it drops them too), so it refuses while other MCP servers are defined where Claude
-/// Code would load them: `.mcp.json` from the working directory up to the root (a session
-/// can write one) and the compartment's `.claude.json` (user and project scope).
-pub fn other_mcp_servers(cwd: &Path, root: &Path, agent_home: &Path) -> Result<(), String> {
+/// A launch that loads MCP servers besides cpt's (see [`crate::adapter::McpLoading`]: one
+/// not made strict, as Claude Code's that keeps the claude.ai connectors, since its strict
+/// argument drops them too) refuses while other MCP servers are defined where the agent
+/// would load them: the adapter's project files from the working directory up to `/` (a
+/// session can write one) and what its folder holds (the adapter's hosted guard). An
+/// adapter that does not say where its agent loads servers from is refused.
+pub fn other_mcp_servers(cwd: &Path, root: &Path, adapter: &dyn crate::adapter::Adapter, agent_home: &Path) -> Result<(), String> {
     let _ = root;
-    let why = "the label keeps claude.ai connectors (claude-ai...), and Claude Code then runs without --strict-mcp-config, which would drop them";
-    for d in cwd.ancestors() {
-        let f = d.join(".mcp.json");
-        if f.exists() {
-            return Err(format!(
-                "cannot start Claude Code here: {} defines MCP servers that Claude Code would load, because {why}. Move the file \
-                 out of the way, turn its servers into cpt connectors (cpt connectors prints entries), or drop claude-ai from the label",
-                f.display()
-            ));
+    let d = adapter.describe();
+    let Some(mcp) = &d.mcp else {
+        return Err(format!(
+            "the adapter '{}' does not say where {} loads MCP servers from (an adapter built before cpt asked); rebuild it to launch",
+            d.name, d.display
+        ));
+    };
+    let display = &d.display;
+    let why = format!("the launch keeps {display}'s own connectors, and {display} then loads MCP servers besides cpt's");
+    for dir in cwd.ancestors() {
+        for name in &mcp.project_files {
+            let f = dir.join(name);
+            if f.exists() {
+                return Err(format!(
+                    "cannot start {display} here: {} defines MCP servers that {display} would load, because {why}. Move the file \
+                     out of the way, turn its servers into cpt connectors (cpt connectors prints entries), or drop the connectors from the label",
+                    f.display()
+                ));
+            }
         }
     }
-    own_mcp_servers(agent_home).map_err(|e| format!("{e} ({why})"))
+    own_mcp_servers(adapter, agent_home).map_err(|e| format!("{e} ({why})"))
 }
 
-/// Refuse while the compartment's Claude folder defines MCP servers or turns on plugins
-/// (`claude mcp add`, `enabledPlugins`): without --strict-mcp-config Claude Code would start
-/// them, outside every sandbox.
-pub fn own_mcp_servers(agent_home: &Path) -> Result<(), String> {
+/// Refuse while the agent's folder holds what `adapter`'s hosted connectors' guard refuses
+/// (Claude Code's own MCP servers or plugins: unless strict it would start them, outside
+/// every sandbox). The adapter is the one the launch runs, built-in or WebAssembly; one
+/// that declares no guard is refused, since nothing says its folder is safe.
+pub fn own_mcp_servers(adapter: &dyn crate::adapter::Adapter, agent_home: &Path) -> Result<(), String> {
     // What the folder may not hold is the adapter's to say (its hosted connectors' guard).
-    let a = crate::adapter::by_name(crate::connect::CLAUDE).ok_or("no Claude adapter")?;
-    match a.hosted() {
-        Some(h) => crate::hosted::guard(a, &h, agent_home),
-        None => Ok(()),
+    match adapter.hosted() {
+        Some(h) => crate::hosted::guard(adapter, &h, agent_home),
+        None => Err(format!(
+            "the adapter '{}' launches its agent loading MCP servers besides cpt's but declares no guard for its own",
+            adapter.describe().name
+        )),
     }
 }
 
@@ -221,7 +236,7 @@ pub struct Input<'a> {
     pub effort: Option<&'a str>,
     /// The role of the label to run as (see [`crate::label::Role`]); `None`: none.
     pub role: Option<&'a str>,
-    /// cpt's own settings (`CPT_STATE_DIR`, `CPT_CONFIG_DIR`, `CPT_WHISPER_MODEL`) to pass on
+    /// cpt's own settings (`CPT_STATE_DIR`, `CPT_CONFIG_DIR`, what built-in drivers read) to pass on
     /// to the MCP server, which Claude Code starts with a bare environment.
     pub pass_env: &'a [(String, String)],
     /// Where the compartments' Claude Code config folders live (`<state>/agents`).
@@ -235,33 +250,34 @@ pub struct Input<'a> {
 /// `CPT_AGENT_HOME`.
 pub const PRIVATE_ENV: &str = "CPT_PRIVATE";
 
-/// LLM credentials and cpt's own variables: the starting shell's are not inherited.
-const CREDENTIAL_PREFIXES: &[&str] = &[
-    "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX",
-    "XAI_", "OPENROUTER_",
-];
-
-/// Prefixes of the variables of the starting shell an agent does not inherit: agent
-/// sessions' own, as each built-in adapter names them (Claude Code's messaging socket and
-/// session ids, Codex's; [`crate::adapter::Describe::own_env`]), and LLM credentials. An LLM
-/// contract sets what its sessions need in `env`.
+/// Prefixes of the variables of the starting shell an agent does not inherit: cpt's own
+/// (`CPT_`), agent sessions' own, as each built-in adapter names them
+/// ([`crate::adapter::Describe::own_env`]), and the LLM credentials and settings each names
+/// ([`crate::adapter::Describe::credentials`]). An LLM contract sets what its sessions need
+/// in `env`.
 pub fn inherited_prefixes() -> Vec<String> {
-    let mut out: Vec<String> = crate::adapter::all().iter().flat_map(|a| a.describe().own_env).collect();
-    out.extend(CREDENTIAL_PREFIXES.iter().map(|p| (*p).to_owned()));
+    let mut out: Vec<String> = vec!["CPT_".to_owned()];
+    for d in crate::adapter::all().iter().map(|a| a.describe()) {
+        for p in d.own_env.into_iter().chain(d.credentials) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
     out
 }
 pub const AGENT_HOME_ENV: &str = "CPT_AGENT_HOME";
 
 /// Plan a session for the compartment that contains `cwd`.
-pub fn plan(i: &Input) -> Result<Plan, String> {
+pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let (cwd, cpt_exe, home, today) = (i.cwd, i.cpt_exe, i.home, i.today);
     let here = locate(cwd, cwd)?;
     let Location::Compartment { label, label_dir, root } = here.location else {
-        return Err(format!("{} is not inside a compartment; cd into one first", cwd.display()));
+        return Err(format!("{} is not inside a compartment; cd into one first", cwd.display()).into());
     };
     let me = label.compartment.clone();
     if label.status != crate::label::Status::Active {
-        return Err(format!("compartment '{me}' is {}; sessions run only in active compartments", label.status));
+        return Err(format!("compartment '{me}' is {}; sessions run only in active compartments", label.status).into());
     }
     let mut allowed = i.connections.resolve(&label)?;
     // A role uses part of what the label allows.
@@ -277,13 +293,13 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         Some(want) => llms.iter().find(|(n, _)| n == want).ok_or_else(|| {
             let names: Vec<&str> = llms.iter().map(|(n, _)| n.as_str()).collect();
             let as_role = i.role.map(|r| format!(" as the role '{r}'")).unwrap_or_default();
-            format!("compartment '{me}' does not allow the LLM '{want}'{as_role} (it allows: {})", names.join(", "))
+            crate::CptError::refused(format!("compartment '{me}' does not allow the LLM '{want}'{as_role} (it allows: {})", names.join(", ")))
         })?,
         None => llms.first().ok_or_else(|| {
-            format!(
+            crate::CptError::refused(format!(
                 "compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow",
-                connect::CLAUDE
-            )
+                cpt_adapter::builtin::DEFAULT
+            ))
         })?,
     };
     let (llm_name, kind) = (*chosen).clone();
@@ -293,27 +309,27 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     let (model, effort) = choice.pick(i.model, i.effort).map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
     if let Some(e) = &effort {
         if described.efforts.is_empty() {
-            return Err(format!("{} takes no effort", described.display));
+            return Err(format!("{} takes no effort", described.display).into());
         }
         if !described.efforts.contains(e) {
-            return Err(format!("{} takes the efforts {}, not '{e}'", described.display, described.efforts.join(", ")));
+            return Err(format!("{} takes the efforts {}, not '{e}'", described.display, described.efforts.join(", ")).into());
         }
     }
     if let Some(m) = &model {
         let ok = !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c));
         if !ok {
-            return Err(format!("'{m}' is no model name"));
+            return Err(format!("'{m}' is no model name").into());
         }
     }
     // The compartment's key, when the contract names one: stored before anything starts.
     if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
         let stored = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?;
         if !stored.iter().any(|s| s.name == name) {
-            return Err(format!("{llm_name} takes its key from the secret '{name}' of '{me}', which is not stored: a person stores it with: cpt secret set {me} {name}"));
+            return Err(format!("{llm_name} takes its key from the secret '{name}' of '{me}', which is not stored: a person stores it with: cpt secret set {me} {name}").into());
         }
     }
     if let Some(r) = llm_settings.keys().find(|k| described.reserved_settings.contains(k)) {
-        return Err(format!("the LLM '{llm_name}' may not set '{r}'; cpt run owns it"));
+        return Err(crate::CptError::refused(format!("the LLM '{llm_name}' may not set '{r}'; cpt run owns it")));
     }
     let display = described.display.clone();
     let has = |k: &Kind| allowed.iter().any(|(_, x)| x == k);
@@ -527,7 +543,7 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
         return Err(format!(
             "{} is {display} project settings, which could widen the compartment's rules; move it out of the tree to run {display} here",
             f.display()
-        ));
+        ).into());
     }
 
     let rules = crate::adapter::Rules {
@@ -563,8 +579,10 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     };
     let launch = adapter.launch(&rules)?;
     crate::adapter::check_launch(&launch, &rules)?;
-    if launch.args.iter().any(|a| a == "--mcp-config") && !launch.args.iter().any(|a| a == "--strict-mcp-config") {
-        other_mcp_servers(cwd, &root, &agent_home)?;
+    // MCP servers the agent would load besides cpt's: the adapter says where from; one that
+    // does not say is refused (other_mcp_servers).
+    if described.mcp.as_ref().is_none_or(|m| m.loads_others(&launch.args)) {
+        other_mcp_servers(cwd, &root, &*adapter, &agent_home)?;
     }
     // The adapter's own lines on connectors of other sign-ins are said above, once.
     notes.extend(launch.notes.into_iter().filter(|n| !n.starts_with("claude.ai:") && !n.starts_with("chatgpt:")));

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.control-missing/1",
+  "title": "cpt-control lookup: no such approval (answer)",
+  "description": "Answer of `cpt-control lookup <ref>` when the approval does not exist. Read by projects/operator.",
+  "x-owner": "projects/control",
+  "type": "object",
+  "required": [
+    "schema",
+    "ref",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.control-missing/1"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "status": {
+      "const": "missing"
+    }
+  },
+  "additionalProperties": true
+}

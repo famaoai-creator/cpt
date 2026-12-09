@@ -4,6 +4,7 @@
 //! dropping a picture near-identical to the last one kept; of a meeting a `record` rule
 //! started only when the person's grant says `rule_screenshots = true`. The window backend is
 //! a stand-in script (no screen in tests): it holds a list of windows, the first in front.
+#![cfg(target_os = "macos")]
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};

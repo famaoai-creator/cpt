@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-operation/1",
+  "title": "Playground operation description (answer)",
+  "description": "One operation Playground can run.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "item"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-operation/1"
+    },
+    "item": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "argument": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effect": {
+          "const": "read"
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

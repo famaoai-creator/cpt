@@ -66,3 +66,323 @@ fn projects_reach_cpt_only_through_its_commands() {
     }
     assert!(found.is_empty(), "projects reach into cpt: go through what the core provides (its commands, cpt_client, MCP tools, adapter/WASM/seam ABIs, schemas):\n{}", found.join("\n"));
 }
+
+/// The channel programs bundled with cpt (adapters/channel-*) are outside the core too: they
+/// depend on cpt-client at most, and name nothing of cpt's internals or files.
+#[test]
+fn bundled_channel_programs_stay_outside_the_core() {
+    let adapters = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters");
+    let mut seen = 0;
+    for e in fs::read_dir(&adapters).unwrap().flatten() {
+        if !e.file_name().to_string_lossy().starts_with("channel-") {
+            continue;
+        }
+        seen += 1;
+        let manifest = e.path().join("Cargo.toml");
+        let t: toml::Table = toml::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+        for (name, dep) in t.get("dependencies").and_then(|d| d.as_table()).cloned().unwrap_or_default() {
+            assert!(name != "cpt" && name != "cpt-adapter", "{}: {name}", manifest.display());
+            if let Some(path) = dep.get("path").and_then(|p| p.as_str()) {
+                assert!(path.ends_with("crates/cpt-client"), "{}: {name} by path {path}", manifest.display());
+            }
+        }
+        let mut files = Vec::new();
+        sources(&e.path(), &mut files);
+        for f in files {
+            let text = fs::read_to_string(&f).unwrap();
+            for b in ["cpt::", "cpt_adapter", "CPT_STATE_DIR", "CPT_CONFIG_DIR", ".label.toml"] {
+                assert!(!text.contains(b), "{}: {b}", f.display());
+            }
+        }
+    }
+    assert!(seen > 0, "no bundled channel programs found");
+}
+
+/// The names of cpt's own environment variables, as `cpt_client::env` gives them (read from
+/// its source, so a name added there is covered here).
+fn cpt_env_names() -> Vec<String> {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-client/src/lib.rs")).unwrap();
+    let module = &text[text.find("pub mod env {").expect("cpt_client::env")..];
+    let module = &module[..module.find("\n}").unwrap()];
+    let names: Vec<String> = module
+        .lines()
+        .filter(|l| l.trim_start().starts_with("pub const"))
+        .filter_map(|l| l.split('"').nth(1).map(str::to_owned))
+        .collect();
+    assert!(names.len() >= 5, "cpt_client::env lists too few names: {names:?}");
+    names
+}
+
+/// A project names cpt's variables through cpt_client::env, never as its own string: a
+/// renamed variable is then one change in the client, and a copy cannot drift.
+#[test]
+fn projects_name_cpts_variables_through_the_client() {
+    let mut files = Vec::new();
+    sources(&projects(), &mut files);
+    let names = cpt_env_names();
+    let mut found = Vec::new();
+    for f in &files {
+        let text = fs::read_to_string(f).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            for n in &names {
+                if line.contains(&format!("\"{n}\"")) {
+                    found.push(format!("{}:{}: {n}", f.strip_prefix(projects()).unwrap().display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "use cpt_client::env for cpt's variables:\n{}", found.join("\n"));
+}
+
+/// A project starts cpt only through cpt_client (`call`, `lines`, `send`, `command`, ...),
+/// which keeps cpt's environment rules and reads its errors with their kind. Spotted by
+/// what a `Command::new` is given: a name that says it is cpt.
+#[test]
+fn projects_start_cpt_only_through_the_client() {
+    let mut files = Vec::new();
+    sources(&projects(), &mut files);
+    let mut found = Vec::new();
+    for f in &files {
+        let text = fs::read_to_string(f).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            let Some(at) = line.find("Command::new(") else { continue };
+            let arg = &line[at + "Command::new(".len()..];
+            let arg = &arg[..arg.find(')').unwrap_or(arg.len())];
+            let names_cpt = arg
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|w| w == "cpt" || w.starts_with("cpt_"));
+            if names_cpt {
+                found.push(format!("{}:{}: {}", f.strip_prefix(projects()).unwrap().display(), i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "start cpt with cpt_client (Cpt::command for a terminal or a stream):\n{}", found.join("\n"));
+}
+
+/// The Python programs outside the core (kits, adapters) keep the same rules: no cpt
+/// internals or files, cpt's variables only in the Python cpt_client, and they start
+/// programs only through that client, except where a reason is written here.
+#[test]
+fn python_outside_the_core_reaches_cpt_through_its_client() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Programs that start something other than cpt, and why.
+    let starts_others = [
+        ("kits/software-factory/bin/dev-mcp.py", "runs cargo for the development MCP server; never cpt"),
+        ("adapters/generation/macos/mflux.py", "becomes mflux (execve) for the generation adapter; never cpt"),
+    ];
+    fn python(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == "target" || n == "__pycache__") {
+                continue;
+            }
+            if p.is_dir() {
+                python(&p, out);
+            } else if p.extension().is_some_and(|x| x == "py") {
+                out.push(p);
+            }
+        }
+    }
+    for (p, why) in starts_others {
+        assert!(root.join(p).is_file() && !why.is_empty(), "{p}: listed as starting a program, but it is gone: take it off the list");
+    }
+    let mut files = Vec::new();
+    python(&root.join("kits"), &mut files);
+    python(&root.join("adapters"), &mut files);
+    assert!(!files.is_empty(), "no Python found under kits/ or adapters/");
+    let canonical = fs::read(root.join("crates/cpt-client/python/cpt_client.py")).unwrap();
+    let names = cpt_env_names();
+    let banned = [".cpt/", "audit.jsonl", "index.db", "queue.json", "tree-stores", ".local/state/cpt", ".config/cpt", ".cpt-root.toml", ".label.toml"];
+    let mut found = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let bytes = fs::read(f).unwrap();
+        // The client's copies are the client (tests/python_client.rs keeps them equal).
+        if f.file_name().is_some_and(|n| n == "cpt_client.py") {
+            assert_eq!(bytes, canonical, "{rel}: a cpt_client.py that is not the client's copy");
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (i, line) in text.lines().enumerate() {
+            for b in banned {
+                if line.contains(b) {
+                    found.push(format!("{rel}:{}: {b}", i + 1));
+                }
+            }
+            for n in &names {
+                if line.contains(n.as_str()) {
+                    found.push(format!("{rel}:{}: {n} (cpt_client names it)", i + 1));
+                }
+            }
+            let starts = ["subprocess", "os.system(", "os.popen(", "os.exec", "os.spawn"].iter().any(|s| line.contains(s));
+            if starts && !starts_others.iter().any(|(p, _)| *p == rel) {
+                found.push(format!("{rel}:{}: starts a program (use cpt_client for cpt; list another program with its reason here)", i + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "Python outside the core reaches into cpt:\n{}", found.join("\n"));
+}
+
+/// A project decides whether it runs inside an agent session only by asking cpt
+/// (`cpt_client::Cpt::require_operator`, `cpt caller`), never from the session's variables,
+/// which a session can remove: cpt also looks at the caller's parents.
+#[test]
+fn projects_ask_cpt_whether_they_run_in_a_session() {
+    let mut files = Vec::new();
+    sources(&projects(), &mut files);
+    let session = ["env::SESSION", "env::RUN", "env::ROOT", "env::ROLE", "env::AGENT_HOME"];
+    let mut found = Vec::new();
+    for f in files.iter().filter(|f| !f.components().any(|c| c.as_os_str() == "tests")) {
+        let text = fs::read_to_string(f).unwrap();
+        // A program's own tests module may set them to try the refusal.
+        let text = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for (i, line) in text.lines().enumerate() {
+            for v in session {
+                if line.contains(v) {
+                    found.push(format!("{}:{}: {v}", f.strip_prefix(projects()).unwrap().display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "ask cpt with cpt_client::Cpt::require_operator instead:\n{}", found.join("\n"));
+}
+
+/// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
+fn core_code() -> Vec<(String, usize, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut out = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&src).unwrap().display().to_string();
+        let text = fs::read_to_string(&f).unwrap();
+        let mut lines = text.lines().enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            let t = line.trim_start();
+            // A unit-test module: skipped to its closing brace.
+            if t.starts_with("#[cfg(test)]") && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{')) {
+                let mut depth = 0i32;
+                for (_, l) in lines.by_ref() {
+                    depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
+                    if depth <= 0 && l.contains('}') {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if t.starts_with("//") {
+                continue;
+            }
+            out.push((rel.clone(), i + 1, line.to_owned()));
+        }
+    }
+    out
+}
+
+/// What the core once branched on and now leaves to the extension points (adapters, drivers,
+/// the channel program): the core's code names none of these tools again. Where a name must
+/// stay, it is listed below with its reason.
+#[test]
+fn the_core_names_no_tool_it_left_to_an_extension_point() {
+    let refused: &[(&str, &str)] = &[
+        // The channel program says where reading starts (cpt.channel/1's cursor).
+        (".000000", "a Slack ts made up by the core"),
+        // The agents are the adapter registry's (connect::Agent::Builtin(<name>)).
+        ("Agent::Claude", "an agent enum"),
+        ("Agent::Codex", "an agent enum"),
+        ("Agent::Devin", "an agent enum"),
+        ("Agent::Grok", "an agent enum"),
+        ("Agent::Cursor", "an agent enum"),
+        ("Agent::Agy", "an agent enum"),
+        ("Agent::Api", "an agent enum"),
+        ("BUILT_IN_LLMS", "a list of agents"),
+        ("connect::CLAUDE", "an agent's name"),
+        ("\"codex\"", "an agent's name"),
+        ("starts_with(\"codex", "an agent's arguments chosen by name"),
+        ("starts_with(\"CLAUDE", "an agent's variables named by the core"),
+        ("starts_with(\"CODEX", "an agent's variables named by the core"),
+        // What cpt llms looks for is the adapters' (Adapter::detect).
+        ("\"gemini\"", "an agent CLI to detect"),
+        ("\"opencode\"", "an agent CLI to detect"),
+        ("ANTHROPIC_API_KEY", "a key to detect"),
+        ("OPENAI_", "a key to detect or keep from sessions"),
+        ("GEMINI_", "a key to detect or keep from sessions"),
+        ("CLAUDE_CODE_USE_", "a backend's setting"),
+        (".aws/config", "a cloud's profiles"),
+        ("\"ollama\"", "a local server"),
+        ("\"lmstudio\"", "a local server"),
+        ("\"llamacpp\"", "a local server"),
+        // The LLM APIs' wire protocols are cpt_adapter::llm_api's.
+        ("anthropic-version", "a protocol's header"),
+        ("/v1/messages", "a protocol's path"),
+        ("/chat/completions", "a protocol's path"),
+        ("tool_use_id", "a protocol's message"),
+        // Recording, playing and speaking are the drivers' (driver::devices, ::meeting_audio).
+        ("\"ffmpeg", "a media tool"),
+        ("\"ffplay", "a media tool"),
+        ("FFmpeg", "a media tool"),
+        ("avfoundation", "a media tool's device backend"),
+        ("AvFoundation", "a media driver named by the core"),
+        ("\"dshow\"", "a media tool's device backend"),
+        ("\"v4l2\"", "a media tool's device backend"),
+        ("\"alsa\"", "a media tool's device backend"),
+        // Taking a picture of the screen or a window is the drivers' (driver::devices).
+        ("screencapture", "a capture tool"),
+        ("osascript", "a window probe's tool"),
+        ("xdotool", "a window probe's tool"),
+        ("\"grim\"", "a capture tool"),
+        ("CopyFromScreen", "a capture tool's script"),
+        ("WAYLAND_DISPLAY", "a capture tool's session"),
+        // The tool-runtime records cpt ships are the distribution's (driver::runtimes).
+        ("tool-runtimes/ffmpeg", "a bundled tool-runtime record"),
+        ("tool-runtimes/whisper_cpp", "a bundled tool-runtime record"),
+        // The built-in tool engines are driver::engines'.
+        ("\"textutil\"", "an engine's tool"),
+        ("\"tesseract\"", "an engine's tool"),
+        ("\"pdftotext\"", "an engine's tool"),
+        ("\"espeak-ng\"", "an engine's tool"),
+        ("\"say\"", "an engine's tool"),
+        ("\"apple-vision\"", "an engine chosen by name"),
+        ("swiftc", "a helper's compiler"),
+        ("import Vision", "a helper's source"),
+        // The files an agent loads by itself are its adapter's (Describe::instructions).
+        ("CLAUDE.md", "an agent's instruction file"),
+        ("CLAUDE.local.md", "an agent's instruction file"),
+        (".claude/", "an agent's instruction folder"),
+        ("AGENTS.md", "an agent's instruction file"),
+        ("GEMINI.md", "an agent's instruction file"),
+        ("GROK.md", "an agent's instruction file"),
+        ("copilot-instructions", "an agent's instruction file"),
+        (".cursorrules", "an agent's instruction file"),
+        (".windsurfrules", "an agent's instruction file"),
+        (".agents/skills", "an agent's skills folder"),
+        // The models' context windows are the adapters' (Describe::model_limits).
+        ("claude-opus", "a model's window"),
+        ("claude-sonnet", "a model's window"),
+        ("claude-haiku", "a model's window"),
+        // Where an agent loads MCP servers from is its adapter's (Describe::mcp).
+        (".mcp.json", "an agent's project MCP file"),
+        ("\"--mcp-config", "an agent's MCP argument"),
+        ("--strict-mcp-config", "an agent's MCP argument"),
+        // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
+        ("builtin::api::Api", "an agent picked out by the core"),
+    ];
+    // Lines that may still say one of them, and why.
+    // None today. Still named in the core because no extension point serves them yet:
+    // none either. The screen-capture backends, the agents' instruction
+    // files, the models' context limits, the agents' MCP settings and the bundled
+    // tool-runtime recipes all moved to the adapters and drivers, and are refused above.
+    let allowed: &[(&str, &str, &str)] = &[];
+    let code = core_code();
+    assert!(code.len() > 10_000 && code.iter().any(|(f, _, l)| f == "perceive.rs" && l.contains("helper(")), "the core's code was not read");
+    let mut found = Vec::new();
+    for (file, n, line) in code {
+        for (name, what) in refused {
+            if line.contains(name) && !allowed.iter().any(|(f, a, _)| *f == file && line.contains(a)) {
+                found.push(format!("src/{file}:{n}: {name} ({what})"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the core names a tool an extension point serves; move it behind the adapter, driver or program (or list it here with its reason):\n{}", found.join("\n"));
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.panel/1",
+  "title": "What a console panel shows",
+  "description": "One shape for every face (projects/console/src/model.rs Panel). Built-in panels make it from cpt's answers; extension panel programs (answering cpt.panel-request/1) and static panel files (projects/*/console.panel.json, inside cpt.console-project-panel/1) write it; the console reads and checks it. Owner: projects/console (the reader that validates it). `schema` may be omitted by writers (it defaults).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "title",
+    "view"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.panel/1"
+    },
+    "title": {
+      "type": "string"
+    },
+    "badge": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "a number beside the title"
+    },
+    "hint": {
+      "type": "string",
+      "description": "what the panel is about, in a line"
+    },
+    "view": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "table, tiles, list, timeline, calendar, text, error, a2ui, or a registered custom view type"
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

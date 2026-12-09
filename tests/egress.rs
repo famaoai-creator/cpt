@@ -176,7 +176,7 @@ fn an_engine_with_hosts_reaches_them_through_the_door_only() {
 #[test]
 fn an_engine_may_not_have_both_hosts_and_an_open_network() {
     let bad = cpt::connect::Connections::parse("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nnetwork = true\nhosts = [\"github.com\"]\n").unwrap_err();
-    assert!(bad.contains("drop network"), "{bad}");
+    assert!(bad.message.contains("drop network"), "{bad}");
     let bad = cpt::connect::Connections::parse("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nhosts = [\"https://github.com\"]\n").unwrap_err();
-    assert!(bad.contains("no host name"), "{bad}");
+    assert!(bad.message.contains("no host name"), "{bad}");
 }

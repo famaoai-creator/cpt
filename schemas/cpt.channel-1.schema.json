@@ -2,7 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.channel/1",
   "title": "cpt channel program backend (cpt.channel/1)",
-  "description": "A channel backend that is a program (<config>/channels.toml [backend.<id>] command = [...], sha256 = \"...\"). cpt runs it once per call with a cleared environment (PATH, HOME, LANG, TMPDIR only), writes one request as JSON on stdin and reads one answer as JSON on stdout; exit 0 means the answer is good. The channel's token, if any, is in CPT_CHANNEL_TOKEN, never an argument. The program only carries: it never decides what is sent (cpt has decided before it is called) and what it reads is checked by cpt (whose words count, which thread).",
+  "x-owner": "core",
+  "description": "A channel backend that is a program: the operator's (<config>/channels.toml [backend.<id>] command = [...], sha256 = \"...\") or one bundled with cpt that a label's kind names (kind = \"slack\" runs cpt-channel-slack, beside cpt or on PATH; [backend.<kind>] may still set command, sha256 and env). cpt runs it once per call with a cleared environment (PATH, HOME, LANG, TMPDIR, and the backend's env settings only), writes one request as JSON on stdin and reads one answer as JSON on stdout; exit 0 means the answer is good. The channel's token, if any, is in CPT_CHANNEL_TOKEN, never an argument. The program only carries: it never decides what is sent (cpt has decided before it is called) and what it reads is checked by cpt (whose words count, which thread).",
   "oneOf": [
     {
       "title": "send request",
@@ -35,12 +36,14 @@
   "$defs": {
     "send answer": {
       "type": "object",
-      "properties": { "id": { "type": "string", "description": "the posted message's id" } }
+      "required": ["id"],
+      "properties": { "id": { "type": "string", "minLength": 1, "description": "the posted message's id" } }
     },
     "read answer": {
       "type": "object",
       "required": ["messages"],
       "properties": {
+        "cursor": { "type": ["string", "null"], "description": "where the next read continues (its since), in the program's own id format: the last message's id, or, when there is none, the program's id for now. cpt never makes one up: without it, a first read of an empty place takes all the place has at the next read" },
         "messages": {
           "type": "array",
           "description": "oldest first",

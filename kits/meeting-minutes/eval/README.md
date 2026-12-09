@@ -15,10 +15,13 @@
 | 話者を推測で書く | 出席者にも用語集にも無い名前で印の無いものを見つける。用語集があれば、それで知っている名前と聞き違いの形を確かめる | `tests/meeting_minutes_kit.rs` |
 | 必須の定義が無いまま動く | 任意の定義だけでは `cpt kit status` が満たさない（終了コード1） | `tests/meeting_minutes_kit.rs` |
 | 社内向けの部分が公式版に残る | `cpt def show` の版の定義で、`<!-- internal -->` の部分を外す | `tests/meeting_minutes_kit.rs` |
+| レビューのコメントに答えないまま受理する | 回（`review-round-001.json`）のコメント・修正に、ログ（`review-log-*.md`）の行が無い、修正が議事録に無いのに「変えない」と書いていない、ログに回の見出しが無い、を `minutes-lint --review` が見つける | `tests/meeting_minutes_kit.rs` |
+| レビューの記録が上書きされる・別の Work が開く | 保存1回ごとに新しい番号のファイル、前の回は同じまま。取り込んでも Work は1つ。人の許可の無いコンソール、開いた後で変わった議事録、行に無い引用、鍵・Origin の違う要求は断る。描いた HTML は1回限りのアドレスで、スクリプトの動かない枠に | `projects/console/tests/review.rs` |
 
 ```sh
 cargo test --test meeting_minutes_kit --test rule_recording
 cargo test -p cpt-playground meeting_tick
+cargo build -p cpt && cargo test -p cpt-console --test review
 ```
 
 WAV は試験の中で作ります（大きな音声ファイルはリポジトリに入れません）。
@@ -49,10 +52,13 @@ WAV は試験の中で作ります（大きな音声ファイルはリポジト�
 3. 書かれた議事録に、決まった答えのある確認をかけます。
 
    ```sh
+   cpt def show example-co cpt.minutes-format/1 default > format.json
+   cpt def show example-co cpt.glossary/1 staff > glossary.json
    python3 kits/meeting-minutes/bin/minutes-lint.py work/minutes/<sid>.md \
-     --format kits/meeting-minutes/examples/minutes-format.toml \
-     --glossary kits/meeting-minutes/examples/glossary.toml
+     --format format.json --glossary glossary.json
    ```
+
+   定義は 1. で入れたものを `cpt def show` で渡します（TOML ファイルをそのまま渡すとエラーです）。
 
    終了コード0でなければ、そのケースは不合格です。
 4. `cases.toml` の `expect` を確かめます。`decisions_include`・`decisions_must_not_include` は決定事項の節、`open_include` は未決事項の節、`actions_include` は宿題の節、`must_include`・`must_not_include` は議事録全体、`header_mentions` は最初の節より前の部分に、その文字列があるか（無いか）です。

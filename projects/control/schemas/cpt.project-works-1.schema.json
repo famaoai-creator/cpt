@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.project-works/1",
+  "title": "cpt-control project-works (answer)",
+  "description": "Answer of `cpt-control project-works <project>`: the Works bound to a project. Read by projects/operator.",
+  "x-owner": "projects/control",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "compartment",
+    "managed_root",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.project-works/1"
+    },
+    "project": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "work",
+          "opened_sha256",
+          "bound_by",
+          "bound_at"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "opened_sha256": {
+            "type": "string"
+          },
+          "bound_by": {
+            "type": "string"
+          },
+          "bound_at": {
+            "type": "integer",
+            "description": "unix seconds"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

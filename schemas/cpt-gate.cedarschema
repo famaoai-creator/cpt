@@ -54,4 +54,20 @@ namespace Cpt {
   };
   // The gate inside a connector's bridge, before the call reaches the connector.
   action "connect" appliesTo { principal: [Compartment], resource: [Compartment], context: Connect };
+
+  // The operator's files (the config folder): principal and resource are Operator::"config".
+  entity Operator;
+  // A write of one of the operator's files through cpt (cpt config put), asked before it
+  // is written, with the gate.cedar there is now: a forbid here is how the operator says
+  // which files programs may not change (gate.cedar itself, controls/, connections.toml...).
+  type Config = {
+    run: String,             // "" (no session): here so a policy of every point still reads
+    llm: String,             // "" (no LLM)      run and llm, as at the other points
+    file: String,            // relative to the config folder: connections.toml, ext/x.toml
+    by: String,              // who asks: "program", or person:<name>
+    exists: Bool,            // the file is there now
+    was_sha256: String,      // its sha256 now ("" when it is not there)
+    sha256: String,          // the sha256 of the text to be written
+  };
+  action "config" appliesTo { principal: [Operator], resource: [Operator], context: Config };
 }

@@ -166,7 +166,8 @@ fn a_shadow_rule_records_and_the_persons_verdict_is_compared() {
     work::verdict(&t.place(), "w1", work::Verdict::Accept, "", "person:me").unwrap();
     autonomy::person_decided(&t.state, &["accept", "rework"], "company-b:w1", "accept", "person:me").unwrap();
     let d = autonomy::digest(&t.state, &p, "").unwrap();
-    let r = d["rules"].as_object().unwrap().values().next().unwrap();
+    // The person's rule (cpt's built-in ones are listed too).
+    let r = d["rules"].as_object().unwrap().iter().find(|(id, _)| id.starts_with("r-")).unwrap().1;
     assert_eq!((r["shadow"].as_u64(), r["shadow_agreed"].as_u64()), (Some(1), Some(1)));
 }
 

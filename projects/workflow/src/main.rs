@@ -1,15 +1,13 @@
 #![forbid(unsafe_code)]
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use cpt_client::{Db, Sql, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 type Fingerprints = BTreeMap<usize, Option<String>>;
 
@@ -42,7 +40,7 @@ enum Criterion {
     Ask(String),
 }
 
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Input {
     work: String,
     criterion: usize,
@@ -60,43 +58,23 @@ struct Attempt {
 }
 
 impl Cpt {
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.executable);
-        command
-            .current_dir(&self.compartment)
-            .args(args)
-            .stdin(Stdio::null());
-        command
+    fn client(&self) -> cpt_client::Cpt {
+        cpt_client::Cpt::new(&self.executable).in_dir(&self.compartment)
     }
 
-    fn output(&self, args: &[&str]) -> Result<Vec<u8>> {
-        const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
-        let mut child = self
-            .command(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdout = child.stdout.take().ok_or("missing CPT stdout")?;
-        let mut output = Vec::new();
-        let read = (&mut stdout)
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut output);
-        let too_large = output.len() as u64 > MAX_RESPONSE;
-        if read.is_err() || too_large {
-            drop(stdout);
-            let _ = child.kill();
-            child.wait()?;
-            read?;
-            return Err("CPT response exceeds 16 MiB".into());
+    /// `cpt <args>` in the compartment, answering `schema` (at most 16 MiB); an answer that
+    /// did not hold is an error, and so is cpt's, with its kind.
+    fn output(&self, args: &[&str], schema: &str) -> Result<Value> {
+        const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+        let answer = self.client().call_bounded(args, schema, MAX_RESPONSE)?;
+        if !answer.held {
+            return Err(format!("CPT {} did not complete", args[0]).into());
         }
-        if !child.wait()?.success() {
-            return Err(format!("CPT {} failed", args[0]).into());
-        }
-        Ok(output)
+        Ok(answer.value)
     }
 
     fn work(&self, id: &str) -> Result<Work> {
-        let work: Work = serde_json::from_slice(&self.output(&["work", "show", id])?)?;
+        let work: Work = serde_json::from_value(self.output(&["work", "show", id], "cpt.work/1")?)?;
         if work.schema != "cpt.work/1" || work.id != id {
             return Err("unexpected CPT Work response".into());
         }
@@ -104,8 +82,7 @@ impl Cpt {
     }
 
     fn fingerprints(&self, work: &Work) -> Result<Fingerprints> {
-        let value: Value =
-            serde_json::from_slice(&self.output(&["work", "fingerprint", &work.id])?)?;
+        let value = self.output(&["work", "fingerprint", &work.id], "cpt.work-fingerprint/1")?;
         if value["schema"] != "cpt.work-fingerprint/1"
             || value["work"] != work.id
             || value["revision"] != work.reworks
@@ -129,7 +106,7 @@ impl Cpt {
             .collect();
         let mut args = vec!["work", "accepted-artifacts"];
         args.extend(specs.iter().map(String::as_str));
-        let row: Value = serde_json::from_slice(&self.output(&args)?)?;
+        let row = self.output(&args, "cpt.accepted-artifacts/1")?;
         if row["schema"] != "cpt.accepted-artifacts/1" || row["compartment"] != compartment {
             return Err("unexpected CPT accepted artifacts response".into());
         }
@@ -198,8 +175,7 @@ impl Cpt {
             args.extend(["--require-gate-sha256", gate, "--llm", llm]);
         }
         args.push(task);
-        let output = self.output(&args)?;
-        let report: Value = serde_json::from_slice(&output)?;
+        let report = self.output(&args, "cpt.ask/1")?;
         if report["schema"] != "cpt.ask/1" || report["ref"] != reference {
             return Err("unexpected CPT ask response".into());
         }
@@ -229,8 +205,7 @@ impl Cpt {
     }
 
     fn audit_runs(&self, compartment: &str, reference: &str) -> Result<Vec<Value>> {
-        let report: Value =
-            serde_json::from_slice(&self.output(&["sessions", "--ref", reference])?)?;
+        let report = self.output(&["sessions", "--ref", reference], "cpt.sessions-ref/1")?;
         if report["schema"] != "cpt.sessions-ref/1"
             || report["compartment"] != compartment
             || report["ref"] != reference
@@ -247,83 +222,105 @@ impl Cpt {
     }
 }
 
-fn operator_journal(path: &Path, scope: &Path) -> Result<PathBuf> {
-    let base = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .canonicalize()?;
-    let file = path
-        .file_name()
-        .ok_or("missing operator journal filename")?;
-    let journal = base.join(file);
-    if cpt_client::layout::ruled_by_cpt(&base)?
-        || scope.starts_with(&journal)
-        || journal.is_symlink()
-    {
-        return Err(
-            "keep the workflow journal in an operator-only directory outside managed trees".into(),
-        );
-    }
-    Ok(journal)
+/// The extension's name, as the person registers it (`<config>/ext/workflow.toml`).
+const EXT: &str = "workflow";
+
+/// For a caller that still names the journal (Workflow's own SQLite before its tables moved
+/// into cpt's store).
+const JOURNAL_GONE: &str = "the workflow journal is no longer used: Workflow keeps its tables in cpt's store (extension workflow, the Work's compartment)";
+
+/// SQLite's text and PostgreSQL's from one (`?N` → `$N`, no `WITHOUT ROWID`).
+fn sql(text: &str) -> Sql {
+    Sql::numbered(text)
 }
 
-fn open_db(path: &Path) -> Result<Connection> {
-    let db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS attempts (
-            compartment_path TEXT NOT NULL, work TEXT NOT NULL, revision INTEGER NOT NULL,
+fn st(text: &str, params: Vec<Value>) -> Statement {
+    params.into_iter().fold(Statement::new(sql(text)), Statement::param)
+}
+
+/// The steps of the tables, in order. A step that ran may not change: add one.
+fn steps() -> Vec<(i64, Sql)> {
+    vec![(
+        1,
+        sql("CREATE TABLE attempts (
+            compartment_path TEXT NOT NULL, work TEXT NOT NULL, revision BIGINT NOT NULL,
             reference TEXT NOT NULL UNIQUE, phase TEXT NOT NULL,
-            run TEXT, ask_ms INTEGER, fingerprints TEXT,
+            run TEXT, ask_ms BIGINT, fingerprints TEXT,
             PRIMARY KEY (compartment_path, work, revision)
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS plans (
+        CREATE TABLE plans (
             reference TEXT PRIMARY KEY, role TEXT NOT NULL, task_sha256 TEXT NOT NULL,
             compartment TEXT NOT NULL
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS plan_work (
+        CREATE TABLE plan_work (
             reference TEXT PRIMARY KEY, opened_sha256 TEXT NOT NULL
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS plan_project (
+        CREATE TABLE plan_project (
             reference TEXT PRIMARY KEY, project TEXT NOT NULL
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS dependencies (
+        CREATE TABLE dependencies (
             compartment_path TEXT NOT NULL, work TEXT NOT NULL, predecessor TEXT NOT NULL,
-            criterion INTEGER NOT NULL, PRIMARY KEY (compartment_path, work, predecessor, criterion)
+            criterion BIGINT NOT NULL, PRIMARY KEY (compartment_path, work, predecessor, criterion)
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS attempt_inputs (
+        CREATE TABLE attempt_inputs (
             reference TEXT PRIMARY KEY, fingerprints TEXT NOT NULL
         ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS retired_attempts (
+        CREATE TABLE retired_attempts (
             reference TEXT PRIMARY KEY, compartment_path TEXT NOT NULL, work TEXT NOT NULL,
-            revision INTEGER NOT NULL, runs TEXT NOT NULL, retired_unix INTEGER NOT NULL
-        ) WITHOUT ROWID;",
-    )?;
-    Ok(db)
+            revision BIGINT NOT NULL, runs TEXT NOT NULL, retired_unix BIGINT NOT NULL
+        ) WITHOUT ROWID;"),
+    )]
 }
 
-fn attempt(db: &Connection, scope: &str, work: &Work) -> Result<Option<Attempt>> {
-    Ok(db
-        .query_row(
-            "SELECT reference, phase, run, ask_ms, fingerprints FROM attempts
-         WHERE compartment_path = ?1 AND work = ?2 AND revision = ?3",
-            params![scope, work.id, work.reworks],
-            |row| {
-                Ok(Attempt {
-                    reference: row.get(0)?,
-                    phase: row.get(1)?,
-                    run: row.get(2)?,
-                    ask_ms: row.get(3)?,
-                    fingerprints: row.get(4)?,
-                })
-            },
-        )
-        .optional()?)
+/// The index of the statement whose expectation did not hold.
+fn failed_at(t: &Tx) -> Option<u64> {
+    t.failed.as_ref().and_then(|f| f["statement"].as_u64())
+}
+
+/// A new attempt's reference: `workflow:` and 128 random bits.
+fn nonce() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn attempt(db: &dyn Db, scope: &str, work: &Work) -> Result<Option<Attempt>> {
+    let rows = db.query(
+        sql("SELECT reference, phase, run, ask_ms, fingerprints FROM attempts
+         WHERE compartment_path = ?1 AND work = ?2 AND revision = ?3"),
+        &[json!(scope), json!(work.id), json!(work.reworks)],
+    )?;
+    Ok(rows.first().map(|row| Attempt {
+        reference: row["reference"].as_str().unwrap_or_default().to_owned(),
+        phase: row["phase"].as_str().unwrap_or_default().to_owned(),
+        run: row["run"].as_str().map(str::to_owned),
+        ask_ms: row["ask_ms"].as_u64(),
+        fingerprints: row["fingerprints"].as_str().map(str::to_owned),
+    }))
+}
+
+/// Kept only if the Work still has `count` prerequisites. They are only ever added (and
+/// only before a revision has an attempt), so the same count is the same set.
+fn dependencies_are(scope: &str, work: &Work, count: usize) -> Statement {
+    st(
+        "SELECT 1 AS same WHERE (SELECT count(*) FROM dependencies WHERE compartment_path=?1 AND work=?2) = ?3",
+        vec![json!(scope), json!(work.id), json!(count)],
+    )
+    .rows(true)
+}
+
+/// A new attempt of the current revision: kept only if the revision has none yet.
+fn new_attempt(scope: &str, work: &Work, reference: &str, phase: &str) -> Statement {
+    st(
+        "INSERT INTO attempts (compartment_path, work, revision, reference, phase)
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+        vec![json!(scope), json!(work.id), json!(work.reworks), json!(reference), json!(phase)],
+    )
+    .changed(1)
 }
 
 fn add_dependency(
-    db: &mut Connection,
+    db: &dyn Db,
     scope: &str,
     work: &Work,
     predecessor: &Work,
@@ -342,170 +339,227 @@ fn add_dependency(
             "a prerequisite must specify another Work's artifact in the same compartment".into(),
         );
     }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if attempt(&tx, scope, work)?.is_some() {
-        return Err("add prerequisites before planning or starting this revision".into());
+    let edge = vec![json!(scope), json!(work.id), json!(predecessor.id), json!(criterion)];
+    let t = db.tx(&[
+        st(
+            "SELECT 1 AS planned FROM attempts WHERE compartment_path=?1 AND work=?2 AND revision=?3",
+            vec![json!(scope), json!(work.id), json!(work.reworks)],
+        )
+        .rows(false),
+        st(
+            "WITH RECURSIVE ancestors(id) AS (
+                SELECT ?3 UNION SELECT d.predecessor FROM dependencies d JOIN ancestors a ON d.work=a.id
+                WHERE d.compartment_path=?1
+            ) SELECT 1 AS cycle FROM ancestors WHERE id=?2",
+            vec![json!(scope), json!(work.id), json!(predecessor.id)],
+        )
+        .rows(false),
+        st(
+            "INSERT INTO dependencies SELECT ?1,?2,?3,?4
+             WHERE (SELECT count(*) FROM dependencies WHERE compartment_path=?1 AND work=?2) < 128
+             ON CONFLICT DO NOTHING",
+            edge.clone(),
+        ),
+        st(
+            "SELECT 1 AS kept FROM dependencies WHERE compartment_path=?1 AND work=?2 AND predecessor=?3 AND criterion=?4",
+            edge,
+        )
+        .rows(true),
+    ])?;
+    match (t.committed, failed_at(&t)) {
+        (true, _) => Ok(()),
+        (false, Some(0)) => Err("add prerequisites before planning or starting this revision".into()),
+        (false, Some(1)) => Err("dependency would create a cycle".into()),
+        _ => Err("a Work may have at most 128 prerequisite artifact criteria".into()),
     }
-    let cycle: bool = tx.query_row(
-        "WITH RECURSIVE ancestors(id) AS (
-            SELECT ?3 UNION SELECT d.predecessor FROM dependencies d JOIN ancestors a ON d.work=a.id
-            WHERE d.compartment_path=?1
-        ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?2)",
-        params![scope, work.id, predecessor.id],
-        |r| r.get(0),
-    )?;
-    if cycle {
-        return Err("dependency would create a cycle".into());
-    }
-    let added = tx.execute(
-        "INSERT OR IGNORE INTO dependencies
-         SELECT ?1,?2,?3,?4 WHERE (SELECT count(*) FROM dependencies WHERE compartment_path=?1 AND work=?2) < 128",
-        params![scope, work.id, predecessor.id, criterion],
-    )?;
-    if added == 0 && !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM dependencies WHERE compartment_path=?1 AND work=?2 AND predecessor=?3 AND criterion=?4)",
-        params![scope, work.id, predecessor.id, criterion], |r| r.get::<_,bool>(0),
-    )? {
-        return Err("a Work may have at most 128 prerequisite artifact criteria".into());
-    }
-    tx.commit()?;
-    Ok(())
 }
 
+/// The Work's accepted prerequisite artifacts, those not available yet, and how many
+/// prerequisites it has.
 fn dependency_inputs(
-    db: &Connection,
+    db: &dyn Db,
     cpt: &Cpt,
     scope: &str,
     work: &Work,
-) -> Result<(Vec<Input>, Vec<Value>)> {
-    let mut stmt = db.prepare_cached(
-        "SELECT predecessor,criterion FROM dependencies WHERE compartment_path=?1 AND work=?2
-         ORDER BY predecessor,criterion",
+) -> Result<(Vec<Input>, Vec<Value>, usize)> {
+    let rows = db.query(
+        sql("SELECT predecessor, criterion FROM dependencies WHERE compartment_path=?1 AND work=?2
+         ORDER BY predecessor, criterion"),
+        &[json!(scope), json!(work.id)],
     )?;
-    let dependencies = stmt
-        .query_map(params![scope, work.id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    cpt.accepted_inputs(&dependencies, &work.compartment)
+    let dependencies = rows
+        .iter()
+        .map(|row| {
+            Ok((
+                row["predecessor"].as_str().ok_or("invalid prerequisite row")?.to_owned(),
+                usize::try_from(row["criterion"].as_u64().ok_or("invalid prerequisite row")?)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (inputs, blocked) = cpt.accepted_inputs(&dependencies, &work.compartment)?;
+    Ok((inputs, blocked, dependencies.len()))
 }
 
-fn prepare(db: &Connection, scope: &str, work: &Work) -> Result<String> {
-    let reference: String = db
-        .query_row(
-            "INSERT INTO attempts (compartment_path, work, revision, reference, phase)
-         VALUES (?1, ?2, ?3, 'workflow:' || lower(hex(randomblob(16))), 'launching')
-         ON CONFLICT (compartment_path, work, revision) DO NOTHING
-         RETURNING reference",
-            params![scope, work.id, work.reworks],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or("revision already has an attempt; use status, submit, or stop")?;
+/// A launch attempt of the current revision with no plan: refused when it has one.
+#[cfg(test)]
+fn prepare(db: &dyn Db, scope: &str, work: &Work) -> Result<String> {
+    let reference = format!("workflow:{}", nonce()?);
+    if !db.tx(&[new_attempt(scope, work, &reference, "launching")])?.committed {
+        return Err("revision already has an attempt; use status, submit, or stop".into());
+    }
     Ok(reference)
 }
 
+/// Record the plan of the current revision (its role and task hash), replacing a plan that
+/// was not started. `prerequisites`: how many the task was built from.
 fn plan(
-    tx: &Connection,
+    db: &dyn Db,
     scope: &str,
     work: &Work,
     role: &str,
     hash: &str,
     project: Option<&str>,
+    prerequisites: usize,
 ) -> Result<()> {
-    if let Some(state) = attempt(tx, scope, work)? {
-        let registered: Option<String> = tx
-            .query_row(
-                "SELECT project FROM plan_project WHERE reference=?1",
-                [&state.reference],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if registered.is_some() && registered.as_deref() != project {
+    let mut statements = vec![dependencies_are(scope, work, prerequisites)];
+    if let Some(state) = attempt(db, scope, work)? {
+        let rows = db.query(
+            sql("SELECT p.role, p.task_sha256, p.compartment, w.opened_sha256, j.project FROM plans p
+                 LEFT JOIN plan_work w ON w.reference=p.reference
+                 LEFT JOIN plan_project j ON j.reference=p.reference WHERE p.reference=?1"),
+            &[json!(state.reference)],
+        )?;
+        let row = rows.first();
+        let registered = row.and_then(|row| row["project"].as_str());
+        if registered.is_some() && registered != project {
             return Err("this Work revision already has a plan for a specific project".into());
         }
-        let same_task: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM plans WHERE reference=?1 AND role=?2
-                 AND task_sha256=?3 AND compartment=?4 AND EXISTS (
-                     SELECT 1 FROM plan_work w WHERE w.reference=?1 AND w.opened_sha256=?5
-                 ))",
-            params![
-                state.reference,
-                role,
-                hash,
-                work.compartment,
-                work.opened_sha256
-            ],
-            |row| row.get(0),
-        )?;
         if state.phase != "planned" {
             return Err("revision already has an execution attempt".into());
         }
-        if same_task && registered.as_deref() == project {
+        let same_task = row.is_some_and(|row| {
+            row["role"] == role
+                && row["task_sha256"] == hash
+                && row["compartment"] == work.compartment.as_str()
+                && row["opened_sha256"] == work.opened_sha256.as_str()
+        });
+        if same_task && registered == project {
             return Ok(());
         }
-        tx.execute(
-            "DELETE FROM attempts WHERE reference=?1 AND phase='planned'",
-            [&state.reference],
-        )?;
+        statements.push(
+            st(
+                "DELETE FROM attempts WHERE reference=?1 AND phase='planned'",
+                vec![json!(state.reference)],
+            )
+            .changed(1),
+        );
+        for table in ["plans", "plan_work", "plan_project"] {
+            statements.push(st(
+                &format!("DELETE FROM {table} WHERE reference=?1"),
+                vec![json!(state.reference)],
+            ));
+        }
     }
-    let provisional = prepare(tx, scope, work)?;
+    let nonce = nonce()?;
     let reference = if let Some(project) = project {
         let identity = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(project, &work.opened_sha256))?)
         );
-        let nonce = provisional
-            .strip_prefix("workflow:")
-            .ok_or("invalid provisional reference")?;
         format!("workflow:project:{identity}:{nonce}")
     } else {
-        provisional.clone()
+        format!("workflow:{nonce}")
     };
-    tx.execute(
-        "UPDATE attempts SET phase='planned', reference=?1 WHERE reference=?2",
-        params![reference, provisional],
-    )?;
+    statements.push(new_attempt(scope, work, &reference, "planned"));
     if let Some(project) = project {
-        tx.execute(
-            "INSERT INTO plan_project VALUES (?1,?2)",
-            params![reference, project],
-        )?;
+        statements.push(
+            st("INSERT INTO plan_project VALUES (?1,?2)", vec![json!(reference), json!(project)])
+                .changed(1),
+        );
     }
-    tx.execute(
-        "INSERT INTO plans VALUES(?1,?2,?3,?4)",
-        params![reference, role, hash, work.compartment],
-    )?;
-    tx.execute(
-        "INSERT INTO plan_work VALUES(?1,?2)",
-        params![reference, work.opened_sha256],
-    )?;
-    Ok(())
+    statements.push(
+        st(
+            "INSERT INTO plans VALUES (?1,?2,?3,?4)",
+            vec![json!(reference), json!(role), json!(hash), json!(work.compartment)],
+        )
+        .changed(1),
+    );
+    statements.push(
+        st(
+            "INSERT INTO plan_work VALUES (?1,?2)",
+            vec![json!(reference), json!(work.opened_sha256)],
+        )
+        .changed(1),
+    );
+    let t = db.tx(&statements)?;
+    match (t.committed, failed_at(&t)) {
+        (true, _) => Ok(()),
+        (false, Some(0)) => Err("prerequisites changed while planning; plan again".into()),
+        _ => Err("this Work revision changed while planning; check status and plan again".into()),
+    }
 }
 
+/// Reserve the launch of the current revision: its plan if it has one (the same role, task
+/// and opening), or a new attempt. `expected`: the approved attempt it must be. `built_from`:
+/// the prerequisites' artifacts the task was built from (kept with the attempt), and how many
+/// prerequisites the Work had.
 fn start_attempt(
-    db: &Connection,
+    db: &dyn Db,
     scope: &str,
     work: &Work,
     role: &str,
     hash: &str,
+    expected: Option<&str>,
+    (inputs, prerequisites): (&[Input], usize),
 ) -> Result<String> {
-    if let Some(state) = attempt(db, scope, work)? {
-        let changed = db.execute(
-            "UPDATE attempts SET phase='launching' WHERE reference=?1 AND phase='planned'
-             AND EXISTS(SELECT 1 FROM plans WHERE reference=?1 AND role=?2
-                 AND task_sha256=?3 AND compartment=?4)
-             AND NOT EXISTS(SELECT 1 FROM plan_work w WHERE w.reference=?1 AND w.opened_sha256!=?5)",
-            params![state.reference, role, hash, work.compartment, work.opened_sha256],
-        )?;
-        if changed != 1 {
-            return Err(
-                "revision already has an attempt or the approved launch plan has changed".into(),
-            );
+    let state = attempt(db, scope, work)?;
+    if let Some(expected) = expected {
+        if state.as_ref().map(|state| state.reference.as_str()) != Some(expected) {
+            return Err("approved attempt changed before reservation".into());
         }
-        Ok(state.reference)
+    }
+    let mut statements = vec![dependencies_are(scope, work, prerequisites)];
+    let planned = state.is_some();
+    let reference = if let Some(state) = state {
+        statements.push(
+            st(
+                "UPDATE attempts SET phase='launching' WHERE reference=?1 AND phase='planned'
+                 AND EXISTS(SELECT 1 FROM plans WHERE reference=?1 AND role=?2
+                     AND task_sha256=?3 AND compartment=?4)
+                 AND NOT EXISTS(SELECT 1 FROM plan_work w WHERE w.reference=?1 AND w.opened_sha256!=?5)",
+                vec![
+                    json!(state.reference),
+                    json!(role),
+                    json!(hash),
+                    json!(work.compartment),
+                    json!(work.opened_sha256),
+                ],
+            )
+            .changed(1),
+        );
+        state.reference
     } else {
-        prepare(db, scope, work)
+        let reference = format!("workflow:{}", nonce()?);
+        statements.push(new_attempt(scope, work, &reference, "launching"));
+        reference
+    };
+    if !inputs.is_empty() {
+        statements.push(
+            st(
+                "INSERT INTO attempt_inputs VALUES (?1,?2)",
+                vec![json!(reference), json!(serde_json::to_string(inputs)?)],
+            )
+            .changed(1),
+        );
+    }
+    let t = db.tx(&statements)?;
+    match (t.committed, failed_at(&t)) {
+        (true, _) => Ok(reference),
+        (false, Some(0)) => Err("prerequisites changed meanwhile; plan the Work again".into()),
+        _ if planned => {
+            Err("revision already has an attempt or the approved launch plan has changed".into())
+        }
+        _ => Err("revision already has an attempt; use status, submit, or stop".into()),
     }
 }
 
@@ -514,9 +568,8 @@ fn start_attempt(
 /// that may still be running, or that cannot be found, is never retried behind its back.
 /// `runs` are the launches of `reference`: an attempt that is not that one (another retry
 /// retired it and a new attempt began meanwhile) is left alone.
-fn retire_attempt(db: &mut Connection, scope: &str, work: &Work, reference: &str, runs: &[Value]) -> Result<String> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let state = attempt(&tx, scope, work)?.ok_or("no attempt for current revision")?;
+fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: &[Value]) -> Result<String> {
+    let state = attempt(db, scope, work)?.ok_or("no attempt for current revision")?;
     if state.reference != reference {
         return Err(format!("the attempt is now {}, not {reference} whose launches were checked; run retry again", state.reference).into());
     }
@@ -530,35 +583,55 @@ fn retire_attempt(db: &mut Connection, scope: &str, work: &Work, reference: &str
         return Err("a launch for this attempt may still be running; stop it first".into());
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-    tx.execute(
-        "INSERT INTO retired_attempts VALUES(?1,?2,?3,?4,?5,?6)",
-        params![state.reference, scope, work.id, work.reworks, serde_json::to_string(runs)?, i64::try_from(now)?],
-    )?;
+    let mut statements = vec![
+        st(
+            "SELECT 1 AS unconfirmed FROM attempts WHERE reference=?1 AND phase='launching' AND run IS NULL",
+            vec![json!(state.reference)],
+        )
+        .rows(true),
+        st(
+            "INSERT INTO retired_attempts VALUES (?1,?2,?3,?4,?5,?6)",
+            vec![
+                json!(state.reference),
+                json!(scope),
+                json!(work.id),
+                json!(work.reworks),
+                json!(serde_json::to_string(runs)?),
+                json!(now),
+            ],
+        )
+        .changed(1),
+    ];
     for table in ["attempts", "plans", "plan_work", "plan_project", "attempt_inputs"] {
-        tx.execute(&format!("DELETE FROM {table} WHERE reference=?1"), [&state.reference])?;
+        statements.push(st(
+            &format!("DELETE FROM {table} WHERE reference=?1"),
+            vec![json!(state.reference)],
+        ));
     }
-    tx.commit()?;
+    if !db.tx(&statements)?.committed {
+        return Err("the attempt changed while it was being retired; check status and run retry again".into());
+    }
     Ok(state.reference)
 }
 
-fn recorded_inputs(db: &Connection, reference: &str) -> Result<Vec<Input>> {
-    let recorded: Option<String> = db
-        .query_row(
-            "SELECT fingerprints FROM attempt_inputs WHERE reference=?1",
-            [reference],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(recorded
-        .as_deref()
+fn recorded_inputs(db: &dyn Db, reference: &str) -> Result<Vec<Input>> {
+    let rows = db.query(
+        sql("SELECT fingerprints FROM attempt_inputs WHERE reference=?1"),
+        &[json!(reference)],
+    )?;
+    Ok(rows
+        .first()
+        .and_then(|row| row["fingerprints"].as_str())
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default())
 }
 
-fn submit(db: &mut Connection, cpt: &Cpt, scope: &str, work: &Work) -> Result<()> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let state = attempt(&tx, scope, work)?.ok_or("no attempt for current revision")?;
+/// Deliver the Work of a confirmed successful attempt, after checking its artifacts and
+/// prerequisites again. Delivering twice is refused by cpt (the Work is no longer open), so
+/// two submissions at once deliver once.
+fn submit(db: &dyn Db, cpt: &Cpt, scope: &str, work: &Work) -> Result<()> {
+    let state = attempt(db, scope, work)?.ok_or("no attempt for current revision")?;
     if state.phase != "ready" && state.phase != "submitted" {
         return Err("attempt has no confirmed successful run".into());
     }
@@ -568,8 +641,8 @@ fn submit(db: &mut Connection, cpt: &Cpt, scope: &str, work: &Work) -> Result<()
     }
     match current.status.as_str() {
         "open" if state.phase == "ready" => {
-            let (current_inputs, blocked) = dependency_inputs(&tx, cpt, scope, &current)?;
-            let prior = recorded_inputs(&tx, &state.reference)?;
+            let (current_inputs, blocked, _) = dependency_inputs(db, cpt, scope, &current)?;
+            let prior = recorded_inputs(db, &state.reference)?;
             if !blocked.is_empty() || current_inputs != prior {
                 return Err("a prerequisite changed after launch; review the work before it can be submitted".into());
             }
@@ -584,9 +657,10 @@ fn submit(db: &mut Connection, cpt: &Cpt, scope: &str, work: &Work) -> Result<()
             }
             for (index, criterion) in current.criteria.iter().enumerate() {
                 if matches!(criterion, Criterion::Artifact(_)) {
-                    let evidence =
-                        cpt.output(&["work", "evidence", &current.id, &index.to_string()])?;
-                    let evidence: Value = serde_json::from_slice(&evidence)?;
+                    let evidence = cpt.output(
+                        &["work", "evidence", &current.id, &index.to_string()],
+                        "cpt.work/1",
+                    )?;
                     if evidence["schema"] != "cpt.work/1"
                         || evidence["ok"] != true
                         || evidence["sha256"].as_str()
@@ -596,16 +670,22 @@ fn submit(db: &mut Connection, cpt: &Cpt, scope: &str, work: &Work) -> Result<()
                     }
                 }
             }
-            cpt.output(&["work", "deliver", &current.id])?;
+            cpt.output(
+                &["work", "deliver", &current.id, "--json"],
+                "cpt.work-deliver/1",
+            )?;
         }
         "delivered" | "accepted" | "rejected" => {}
         _ => return Err("Work is no longer open for submission".into()),
     }
-    tx.execute(
-        "UPDATE attempts SET phase = 'submitted' WHERE reference = ?1",
-        [&state.reference],
-    )?;
-    tx.commit()?;
+    let t = db.tx(&[st(
+        "UPDATE attempts SET phase='submitted' WHERE reference=?1 AND phase IN ('ready','submitted')",
+        vec![json!(state.reference)],
+    )
+    .changed(1)])?;
+    if !t.committed {
+        return Err("the attempt changed during submission; check status".into());
+    }
     Ok(())
 }
 
@@ -613,26 +693,29 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
-            let settings = cpt_client::Cpt::new(cpt).extension_settings("workflow")?;
+            let settings = cpt_client::Cpt::new(cpt).extension_settings(EXT)?;
+            if settings.get("journal").is_some() {
+                return Err(format!("{JOURNAL_GONE}: remove journal from the workflow settings").into());
+            }
             let mut configured = vec![
                 cpt.clone(),
                 cpt_client::Cpt::path_setting(&settings, "folder")?.into(),
-                cpt_client::Cpt::path_setting(&settings, "journal")?.into(),
             ];
             configured.extend_from_slice(rest);
             configured
         }
         _ => args,
     };
-    let [executable, folder, journal, action, id, tail @ ..] = args.as_slice() else {
-        return Err("usage: cpt-workflow <absolute-cpt-exe> <compartment-folder> <operator-db> depend <work-id> <predecessor> <criterion> | plan <work-id> <role> | run <work-id> <role> | status <work-id> | submit <work-id> | retry <work-id> | stop <work-id>".into());
-    };
-    if std::env::var_os("CPT_SESSION").is_some() || std::env::var_os("CPT_RUN").is_some() {
-        return Err("workflow is an operator process".into());
+    if args.get(2).is_some_and(|a| Path::new(a).is_absolute()) {
+        return Err(format!("{JOURNAL_GONE}: drop the journal argument").into());
     }
+    let [executable, folder, action, id, tail @ ..] = args.as_slice() else {
+        return Err("usage: cpt-workflow <absolute-cpt-exe> <compartment-folder> depend <work-id> <predecessor> <criterion> | plan <work-id> <role> | run <work-id> <role> | status <work-id> | submit <work-id> | retry <work-id> | stop <work-id>".into());
+    };
     if !Path::new(executable).is_absolute() {
         return Err("CPT executable must be an absolute path".into());
     }
+    cpt_client::Cpt::new(executable).in_dir(folder).require_operator("workflow")?;
     let cpt = Cpt {
         executable: PathBuf::from(executable),
         compartment: Path::new(folder).canonicalize()?,
@@ -647,8 +730,8 @@ fn main() -> Result<()> {
             work.id
         );
         let reference = format!("review:{}:{}", work.opened_sha256, work.reworks);
-        let result = cpt_client::Cpt::new(&cpt.executable)
-            .in_dir(&cpt.compartment)
+        let result = cpt
+            .client()
             .dialog("workflow")
             .inform_once(&work.compartment, &reference, &prompt)?;
         let id = match result {
@@ -667,11 +750,13 @@ fn main() -> Result<()> {
         .to_str()
         .ok_or("compartment path must be UTF-8")?;
     let work = cpt.work(id)?;
-    let mut db = open_db(&operator_journal(Path::new(journal), &cpt.compartment)?)?;
+    let store = cpt.client().store(EXT, &work.compartment);
+    store.migrate(&steps())?;
+    let db: &dyn Db = &store;
     match (action.as_str(), tail) {
         ("depend", [predecessor, criterion]) => {
             let predecessor = cpt.work(predecessor)?;
-            add_dependency(&mut db, scope, &work, &predecessor, criterion.parse()?)?;
+            add_dependency(db, scope, &work, &predecessor, criterion.parse()?)?;
         }
         ("plan" | "run", [role])
         | ("plan-project", [role, _])
@@ -718,8 +803,7 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let (inputs, blocked) = dependency_inputs(&tx, &cpt, scope, &work)?;
+            let (inputs, blocked, prerequisites) = dependency_inputs(db, &cpt, scope, &work)?;
             if !blocked.is_empty() {
                 return Err(
                     format!("prerequisite artifacts are unavailable: {}", json!(blocked)).into(),
@@ -728,27 +812,18 @@ fn main() -> Result<()> {
             let task = cpt.task(&work, &inputs)?;
             let hash = format!("{:x}", Sha256::digest(task.as_bytes()));
             if !launch {
-                plan(&tx, scope, &work, role, &hash, project)?;
-                tx.commit()?;
+                plan(db, scope, &work, role, &hash, project, prerequisites)?;
             } else {
                 let before = before.ok_or("missing initial artifact fingerprints")?;
-                if let Some((expected, _, _)) = pinned {
-                    if attempt(&tx, scope, &work)?
-                        .as_ref()
-                        .map(|state| state.reference.as_str())
-                        != Some(expected)
-                    {
-                        return Err("approved attempt changed before reservation".into());
-                    }
-                }
-                let reference = start_attempt(&tx, scope, &work, role, &hash)?;
-                if !inputs.is_empty() {
-                    tx.execute(
-                        "INSERT INTO attempt_inputs VALUES(?1,?2)",
-                        params![reference, serde_json::to_string(&inputs)?],
-                    )?;
-                }
-                tx.commit()?;
+                let reference = start_attempt(
+                    db,
+                    scope,
+                    &work,
+                    role,
+                    &hash,
+                    pinned.map(|(expected, _, _)| expected),
+                    (&inputs, prerequisites),
+                )?;
                 let start = Instant::now();
                 match cpt.launch(
                     &work,
@@ -769,10 +844,15 @@ fn main() -> Result<()> {
                             )
                             .into());
                         }
-                        db.execute(
-                        "UPDATE attempts SET phase = 'ready', run = ?1, ask_ms = ?2, fingerprints = ?3 WHERE reference = ?4",
-                        params![run, ms, serde_json::to_string(&after)?, reference],
-                    )?;
+                        let t = db.tx(&[st(
+                            "UPDATE attempts SET phase='ready', run=?1, ask_ms=?2, fingerprints=?3
+                             WHERE reference=?4 AND phase='launching'",
+                            vec![json!(run), json!(ms), json!(serde_json::to_string(&after)?), json!(reference)],
+                        )
+                        .changed(1)])?;
+                        if !t.committed {
+                            return Err(format!("{reference}: the attempt changed during the launch; inspect status").into());
+                        }
                     }
                     Err(err) => {
                         return Err(format!(
@@ -781,28 +861,31 @@ fn main() -> Result<()> {
                         .into())
                     }
                 }
-                submit(&mut db, &cpt, scope, &work)?;
+                submit(db, &cpt, scope, &work)?;
             }
         }
-        ("submit", []) => submit(&mut db, &cpt, scope, &work)?,
+        ("submit", []) => submit(db, &cpt, scope, &work)?,
         ("retry", []) => {
             if work.status != "open" {
                 return Err("retry needs an open Work; a delivered one is reviewed".into());
             }
-            let state = attempt(&db, scope, &work)?.ok_or("no attempt for current revision")?;
+            let state = attempt(db, scope, &work)?.ok_or("no attempt for current revision")?;
             let runs = cpt.audit_runs(&work.compartment, &state.reference)?;
-            let retired = retire_attempt(&mut db, scope, &work, &state.reference, &runs)?;
+            let retired = retire_attempt(db, scope, &work, &state.reference, &runs)?;
             eprintln!("cpt-workflow: retired {retired}; run the Work again to start a new attempt");
         }
         ("status", []) => {}
         ("stop", []) => {
-            let state = attempt(&db, scope, &work)?.ok_or("no attempt for current revision")?;
+            let state = attempt(db, scope, &work)?.ok_or("no attempt for current revision")?;
             let runs = cpt.audit_runs(&work.compartment, &state.reference)?;
             let [run] = runs.as_slice() else {
                 return Err("cannot identify exactly one CPT run for this attempt".into());
             };
             let id = run["run"].as_str().ok_or("missing CPT run ID")?;
-            cpt.output(&["stop", id, "--reason", "stopped by workflow operator"])?;
+            cpt.output(
+                &["stop", id, "--reason", "stopped by workflow operator"],
+                "cpt.stop/1",
+            )?;
         }
         _ => return Err("invalid workflow action or arguments".into()),
     }
@@ -811,7 +894,7 @@ fn main() -> Result<()> {
     } else {
         cpt.work(id)?
     };
-    let state = attempt(&db, scope, &current)?;
+    let state = attempt(db, scope, &current)?;
     let audit_runs = match &state {
         Some(state) if state.run.is_none() && state.phase != "planned" => {
             cpt.audit_runs(&current.compartment, &state.reference)?
@@ -819,24 +902,21 @@ fn main() -> Result<()> {
         _ => Vec::new(),
     };
     let plan = if let Some(state) = &state {
-        db.query_row(
-            "SELECT p.role,p.task_sha256,w.opened_sha256,j.project FROM plans p
+        db.query(
+            sql("SELECT p.role, p.task_sha256, w.opened_sha256, j.project FROM plans p
                  LEFT JOIN plan_work w ON w.reference=p.reference
-                 LEFT JOIN plan_project j ON j.reference=p.reference WHERE p.reference=?1",
-            [&state.reference],
-            |row| {
-                Ok(json!({"role":row.get::<_,String>(0)?, "task_sha256":row.get::<_,String>(1)?,
-                    "opened_sha256":row.get::<_,Option<String>>(2)?, "project":row.get::<_,Option<String>>(3)?}))
-            },
-        )
-        .optional()?
+                 LEFT JOIN plan_project j ON j.reference=p.reference WHERE p.reference=?1"),
+            &[json!(state.reference)],
+        )?
+        .into_iter()
+        .next()
     } else {
         None
     };
-    let (inputs, blocked) = dependency_inputs(&db, &cpt, scope, &current)?;
+    let (inputs, blocked, _) = dependency_inputs(db, &cpt, scope, &current)?;
     let inputs_stale = match state.as_ref() {
         Some(state) if state.phase == "ready" => {
-            !blocked.is_empty() || inputs != recorded_inputs(&db, &state.reference)?
+            !blocked.is_empty() || inputs != recorded_inputs(db, &state.reference)?
         }
         _ => false,
     };
@@ -873,135 +953,142 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpt_client::local::Local;
 
-    #[test]
-    fn concurrent_start_and_restart_cannot_launch_the_same_work_revision_twice() {
-        let folder = tempfile::tempdir().unwrap();
-        let journal = folder.path().join("workflow.sqlite");
-        open_db(&journal).unwrap();
-        let work = Work {
-            schema: "cpt.work/1".into(),
-            id: "w1".into(),
-            compartment: "tenant".into(),
-            goal: "Summarize source".into(),
-            status: "open".into(),
-            criteria: vec![],
-            reworks: 0,
-            opened_sha256: "a".repeat(64),
-            rework_note: None,
-            recipe: None,
-        };
-        let replies = std::thread::scope(|threads| {
-            let one = threads.spawn(|| prepare(&open_db(&journal).unwrap(), "/scope", &work).ok());
-            let two = threads.spawn(|| prepare(&open_db(&journal).unwrap(), "/scope", &work).ok());
-            [one.join().unwrap(), two.join().unwrap()]
-        });
-        assert_eq!(replies.iter().flatten().count(), 1);
-        let db = open_db(&journal).unwrap();
-        assert!(prepare(&db, "/scope", &work).is_err());
-        assert_eq!(
-            attempt(&db, "/scope", &work).unwrap().unwrap().phase,
-            "launching"
-        );
-        assert!(prepare(&db, "/another-scope", &work).is_ok());
-        assert!(prepare(&db, "/scope", &Work { reworks: 1, ..work }).is_ok());
+    fn local() -> Local {
+        Local::new(&steps())
     }
-    #[test]
-    fn only_a_launch_that_is_over_is_retired() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
-        let work = Work {
-            schema: "cpt.work/1".into(),
-            id: "w1".into(),
-            compartment: "tenant".into(),
-            goal: "Summarize source".into(),
-            status: "open".into(),
-            criteria: vec![],
-            reworks: 0,
-            opened_sha256: "a".repeat(64),
-            rework_note: None,
-            recipe: None,
-        };
-        let first = prepare(&db, "/scope", &work).unwrap();
-        let run = |status: &str| json!({"run":"run-1","start_seq":1,"status":status,"stop_recorded":false});
-        // Nothing in the audit, or a launch that may still run: left alone.
-        assert!(retire_attempt(&mut db, "/scope", &work, &first, &[]).is_err());
-        assert!(retire_attempt(&mut db, "/scope", &work, &first, &[run("running")]).is_err());
-        assert!(prepare(&db, "/scope", &work).is_err());
-        // Every launch is over: the revision may run again, and the old attempt is kept on record.
-        assert_eq!(retire_attempt(&mut db, "/scope", &work, &first, &[run("ended")]).unwrap(), first);
-        let second = prepare(&db, "/scope", &work).unwrap();
-        assert_ne!(first, second);
-        let kept: i64 = db.query_row("SELECT count(*) FROM retired_attempts WHERE reference=?1", [&first], |r| r.get(0)).unwrap();
-        assert_eq!(kept, 1);
-        // A confirmed success is submitted, not retried.
-        db.execute("UPDATE attempts SET phase='ready', run='run-2' WHERE reference=?1", [&second]).unwrap();
-        assert!(retire_attempt(&mut db, "/scope", &work, &second, &[run("ended")]).is_err());
-    }
-    #[test]
-    fn a_retry_retires_only_the_attempt_whose_launches_it_checked() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
-        let work = Work {
-            schema: "cpt.work/1".into(),
-            id: "w1".into(),
-            compartment: "tenant".into(),
-            goal: "Summarize source".into(),
-            status: "open".into(),
-            criteria: vec![],
-            reworks: 0,
-            opened_sha256: "a".repeat(64),
-            rework_note: None,
-            recipe: None,
-        };
-        let ended = [json!({"run":"run-1","start_seq":1,"status":"ended","stop_recorded":false})];
-        let first = prepare(&db, "/scope", &work).unwrap();
-        // Another retry retired the first attempt, and a new one began.
-        assert_eq!(retire_attempt(&mut db, "/scope", &work, &first, &ended).unwrap(), first);
-        let second = prepare(&db, "/scope", &work).unwrap();
-        // A retry that checked the first attempt's launches leaves the new one alone.
-        assert!(retire_attempt(&mut db, "/scope", &work, &first, &ended).is_err());
-        assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().reference, second);
-        // Checked against its own launches, the new one is retired.
-        assert_eq!(retire_attempt(&mut db, "/scope", &work, &second, &ended).unwrap(), second);
-    }
-    #[test]
-    fn dependencies_are_scoped_acyclic_and_sealed_after_planning() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut db = open_db(&folder.path().join("workflow.sqlite")).unwrap();
-        let work = |id: &str, compartment: &str| Work {
+
+    fn work(id: &str, compartment: &str, criteria: Vec<Criterion>) -> Work {
+        Work {
             schema: "cpt.work/1".into(),
             id: id.into(),
             compartment: compartment.into(),
-            goal: "task".into(),
+            goal: "Summarize source".into(),
             status: "open".into(),
-            criteria: vec![Criterion::Artifact("work/result".into())],
+            criteria,
             reworks: 0,
             opened_sha256: "a".repeat(64),
             rework_note: None,
             recipe: None,
-        };
-        let a = work("w1", "a");
-        let b = work("w2", "a");
-        let c = work("w3", "a");
-        assert!(add_dependency(&mut db, "/a", &a, &work("w2", "b"), 0).is_err());
-        add_dependency(&mut db, "/a", &a, &b, 0).unwrap();
-        add_dependency(&mut db, "/a", &b, &c, 0).unwrap();
-        assert!(add_dependency(&mut db, "/a", &c, &a, 0).is_err());
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        plan(&tx, "/a", &c, "writer", "first", None).unwrap();
-        tx.commit().unwrap();
-        assert!(add_dependency(&mut db, "/a", &c, &a, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn the_sql_is_given_for_both_dialects() {
+        assert!(steps().iter().all(|(_, s)| s.text("postgres").is_some_and(|t| !t.contains("WITHOUT ROWID"))));
+        let guard = dependencies_are("/s", &work("w1", "t", vec![]), 0);
+        assert!(guard.parts().0.text("postgres").unwrap().contains("$3"));
+    }
+
+    #[test]
+    fn concurrent_start_and_restart_cannot_launch_the_same_work_revision_twice() {
+        let db = local();
+        let work = work("w1", "tenant", vec![]);
+        let replies = std::thread::scope(|threads| {
+            let one = threads.spawn(|| prepare(&db, "/scope", &work).ok());
+            let two = threads.spawn(|| prepare(&db, "/scope", &work).ok());
+            [one.join().unwrap(), two.join().unwrap()]
+        });
+        assert_eq!(replies.iter().flatten().count(), 1);
+        assert!(prepare(&db, "/scope", &work).is_err());
+        assert!(start_attempt(&db, "/scope", &work, "writer", "h", None, (&[], 0)).is_err());
+        assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().phase, "launching");
+        assert!(prepare(&db, "/another-scope", &work).is_ok());
+        assert!(prepare(&db, "/scope", &Work { reworks: 1, ..work }).is_ok());
+    }
+
+    #[test]
+    fn only_a_launch_that_is_over_is_retired() {
+        let db = local();
+        let work = work("w1", "tenant", vec![]);
+        let first = prepare(&db, "/scope", &work).unwrap();
+        let run = |status: &str| json!({"run":"run-1","start_seq":1,"status":status,"stop_recorded":false});
+        // Nothing in the audit, or a launch that may still run: left alone.
+        assert!(retire_attempt(&db, "/scope", &work, &first, &[]).is_err());
+        assert!(retire_attempt(&db, "/scope", &work, &first, &[run("running")]).is_err());
+        assert!(prepare(&db, "/scope", &work).is_err());
+        // Every launch is over: the revision may run again, and the old attempt is kept on record.
+        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &[run("ended")]).unwrap(), first);
+        let second = prepare(&db, "/scope", &work).unwrap();
+        assert_ne!(first, second);
+        let kept = db.value(&format!("SELECT count(*) FROM retired_attempts WHERE reference='{first}'"));
+        assert_eq!(kept, json!(1));
+        // A confirmed success is submitted, not retried.
+        db.exec(&format!("UPDATE attempts SET phase='ready', run='run-2' WHERE reference='{second}'"));
+        assert!(retire_attempt(&db, "/scope", &work, &second, &[run("ended")]).is_err());
+    }
+
+    #[test]
+    fn a_retry_retires_only_the_attempt_whose_launches_it_checked() {
+        let db = local();
+        let work = work("w1", "tenant", vec![]);
+        let ended = [json!({"run":"run-1","start_seq":1,"status":"ended","stop_recorded":false})];
+        let first = prepare(&db, "/scope", &work).unwrap();
+        // Another retry retired the first attempt, and a new one began.
+        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &ended).unwrap(), first);
+        let second = prepare(&db, "/scope", &work).unwrap();
+        // A retry that checked the first attempt's launches leaves the new one alone.
+        assert!(retire_attempt(&db, "/scope", &work, &first, &ended).is_err());
+        assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().reference, second);
+        // Checked against its own launches, the new one is retired.
+        assert_eq!(retire_attempt(&db, "/scope", &work, &second, &ended).unwrap(), second);
+    }
+
+    #[test]
+    fn dependencies_are_scoped_acyclic_and_sealed_after_planning() {
+        let db = local();
+        let w = |id: &str, compartment: &str| work(id, compartment, vec![Criterion::Artifact("work/result".into())]);
+        let (a, b, c) = (w("w1", "a"), w("w2", "a"), w("w3", "a"));
+        assert!(add_dependency(&db, "/a", &a, &w("w2", "b"), 0).is_err());
+        add_dependency(&db, "/a", &a, &b, 0).unwrap();
+        // The same prerequisite again is no change.
+        add_dependency(&db, "/a", &a, &b, 0).unwrap();
+        add_dependency(&db, "/a", &b, &c, 0).unwrap();
+        let cycle = add_dependency(&db, "/a", &c, &a, 0).err().unwrap().to_string();
+        assert!(cycle.contains("cycle"), "{cycle}");
+        plan(&db, "/a", &c, "writer", "first", None, 0).unwrap();
+        let sealed = add_dependency(&db, "/a", &c, &a, 0).err().unwrap().to_string();
+        assert!(sealed.contains("before planning"), "{sealed}");
         let old = attempt(&db, "/a", &c).unwrap().unwrap().reference;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        plan(&tx, "/a", &c, "writer", "second", None).unwrap();
-        tx.commit().unwrap();
+        // The same plan again keeps its reference; a changed one replaces it.
+        plan(&db, "/a", &c, "writer", "first", None, 0).unwrap();
+        assert_eq!(attempt(&db, "/a", &c).unwrap().unwrap().reference, old);
+        plan(&db, "/a", &c, "writer", "second", None, 0).unwrap();
         assert_ne!(attempt(&db, "/a", &c).unwrap().unwrap().reference, old);
-        assert!(start_attempt(&db, "/a", &c, "writer", "first").is_err());
-        assert!(start_attempt(&db, "/a", &c, "writer", "second").is_ok());
+        assert_eq!(db.value(&format!("SELECT count(*) FROM plans WHERE reference='{old}'")), json!(0));
+        assert!(start_attempt(&db, "/a", &c, "writer", "first", None, (&[], 0)).is_err());
+        assert!(start_attempt(&db, "/a", &c, "writer", "second", None, (&[], 0)).is_ok());
+        assert!(plan(&db, "/a", &c, "writer", "third", None, 0).is_err());
+    }
+
+    #[test]
+    fn a_prerequisite_added_meanwhile_stops_the_plan_and_the_launch() {
+        let db = local();
+        let w = |id: &str| work(id, "a", vec![Criterion::Artifact("work/result".into())]);
+        let (a, b) = (w("w1"), w("w2"));
+        // Built from no prerequisites, but one was added since: nothing is kept.
+        add_dependency(&db, "/a", &a, &b, 0).unwrap();
+        let err = plan(&db, "/a", &a, "writer", "h", None, 0).err().unwrap().to_string();
+        assert!(err.contains("prerequisites changed"), "{err}");
+        assert!(attempt(&db, "/a", &a).unwrap().is_none());
+        assert!(start_attempt(&db, "/a", &a, "writer", "h", None, (&[], 0)).is_err());
+        assert!(attempt(&db, "/a", &a).unwrap().is_none());
+        plan(&db, "/a", &a, "writer", "h", None, 1).unwrap();
+    }
+
+    #[test]
+    fn a_project_plan_is_bound_to_its_project_and_an_approved_launch_to_its_attempt() {
+        let db = local();
+        let w = work("w1", "a", vec![Criterion::Artifact("work/result".into())]);
+        plan(&db, "/a", &w, "writer", "h", Some("p1"), 0).unwrap();
+        let reference = attempt(&db, "/a", &w).unwrap().unwrap().reference;
+        assert!(reference.starts_with("workflow:project:"));
+        assert!(plan(&db, "/a", &w, "writer", "h", Some("p2"), 0).is_err());
+        assert!(plan(&db, "/a", &w, "writer", "h", None, 0).is_err());
+        assert!(start_attempt(&db, "/a", &w, "writer", "h", Some("workflow:project:other"), (&[], 0)).is_err());
+        let input = Input { work: "w0".into(), criterion: 0, acceptance_seq: 3, path: "work/r".into(), sha256: "b".repeat(64) };
+        assert_eq!(start_attempt(&db, "/a", &w, "writer", "h", Some(&reference), (std::slice::from_ref(&input), 0)).unwrap(), reference);
+        assert_eq!(recorded_inputs(&db, &reference).unwrap(), vec![input]);
     }
 }

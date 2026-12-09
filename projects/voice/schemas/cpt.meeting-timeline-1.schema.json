@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-timeline/1",
+  "title": "Voice meeting timeline transcript (answer)",
+  "description": "Transcripts of a meeting's captures aligned to the meeting's start (transcribe-timeline / transcribe-event).",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "duration_ms",
+    "vad_peak",
+    "captures"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-timeline/1"
+    },
+    "duration_ms": {
+      "type": "integer"
+    },
+    "vad_peak": {
+      "type": "integer"
+    },
+    "captures": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "unrecorded_audio_ranges_ms": {
+      "type": "array",
+      "description": "for a meeting event: gaps without a recording"
+    },
+    "meeting_evidence": {
+      "type": "object",
+      "description": "for a meeting event: the evidence it was transcribed from"
+    }
+  },
+  "additionalProperties": true
+}

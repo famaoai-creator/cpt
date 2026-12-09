@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.def-list/1",
+  "title": "cpt def list result",
+  "description": "Definitions installed in compartments (shape only; cpt never reads a definition's content). Read by kits/meeting-minutes and projects/voice.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.def-list/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "compartment",
+          "type",
+          "name",
+          "sha256",
+          "bytes",
+          "path"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "cpt.<type>/<version>"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

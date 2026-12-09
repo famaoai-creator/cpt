@@ -443,7 +443,7 @@ fn a_matters_message_is_its_send_action_and_its_delivery_moves_the_matter() {
     let c = cpt::CompartmentId::new("company-b").unwrap();
     // The state allows send:hook to room only.
     let other = cpt::act::matter_allows(&t.root, &t.config, &t.state, &c, "m1", "send:hook", &json!({ "to": "elsewhere" }));
-    assert!(other.unwrap_err().contains("argument \"to\" must be \"room\""));
+    assert!(other.unwrap_err().message.contains("argument \"to\" must be \"room\""));
     assert!(cpt::act::matter_allows(&t.root, &t.config, &t.state, &c, "m1", "send:other", &json!({ "to": "room" })).is_err());
     cpt::act::matter_allows(&t.root, &t.config, &t.state, &c, "m1", "send:hook", &json!({ "to": "room" })).unwrap();
     cpt::channel::compose_for(&t.root, &t.state, &c, "hook", "room", None, "filed", Default::default(), "run:r1", 1, Some("m1")).unwrap();
@@ -542,7 +542,7 @@ fn a_message_with_a_secret_is_not_written_and_one_with_a_card_waits_for_the_pers
     t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"hook\"]\nmode = \"live\"\n");
     let e = &pending[0].0;
     let r = cpt::channel::deliver(&t.root, &t.state, &t.config, e, "policy:r-x", 1);
-    assert!(r.unwrap_err().contains("a filter holds it"));
+    assert!(r.unwrap_err().message.contains("a filter holds it"));
     let _ = c;
 }
 

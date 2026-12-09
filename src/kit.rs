@@ -507,8 +507,8 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
                "requires": requires, "requires_satisfied": satisfied, "missing_required": missing, "requires_hint": hint }))
 }
 
-fn load_installed(home: &Path) -> Result<(Kit, Value), String> {
-    let text = fs::read_to_string(home.join("kit.toml")).map_err(|_| format!("no kit installed at {}", home.display()))?;
+fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {
+    let text = fs::read_to_string(home.join("kit.toml")).map_err(|_| crate::CptError::not_found(format!("no kit installed at {}", home.display())))?;
     let k = parse(&text)?;
     // Programs and declarations as installed.
     let pdir = home.parent().and_then(Path::parent).map(|c| c.join(crate::process::DIR)).ok_or("no config folder")?;

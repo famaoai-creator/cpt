@@ -384,6 +384,9 @@ async function doAction(a, ctx) {
       if (a.layout.startsWith("settings:")) return openSettings(a.layout.slice(9), a.filter && a.filter.file);
       if (a.filter && a.filter.compartment) S.compartment = a.filter.compartment;
       showLayout(a.layout); return;
+    case "review":
+      closeDrawer();
+      return openReview(a.compartment, a.work);
     case "person": {
       const v = await personForm(a);
       if (!v) return;
@@ -414,6 +417,117 @@ async function doAction(a, ctx) {
       return;
     }
   }
+}
+
+// ---------------------------------------------------------------- review of a Work's artifact
+// The artifact's lines: correct one in place, select text and comment on it, Save. Saving
+// writes one new review round (the console checks it again: the person's, the artifact as
+// read). The rendered page (beside the artifact) is shown in a sandboxed frame, read only.
+const RVW = {
+  ja: { title: "レビュー", comment: "選んだ文にコメント", whole: "（行全体）", note: "コメント", save: "レビューを保存（新しい回）", saved: "保存しました：第{n}回",
+    rendered: "見た目を見る（HTML）", history: "これまでのレビュー", round: "回", at: "いつ", comments: "コメント", edits: "修正", answered: "対応", yes: "済", no: "未",
+    none: "まだありません", viewOnly: "見るだけです（端末で cpt-console gui を起動すると保存できます）", pick: "直したい行の中で文を選んでから押してください", nothing: "コメントも修正もありません",
+    note2: "差し戻しの理由（最新の回から）", hint: "行をクリックして直す・文を選んでコメント。保存すると新しい回として残り、前の回は上書きしません。" },
+  en: { title: "Review", comment: "Comment on the selection", whole: "(whole line)", note: "Comment", save: "Save the review (a new round)", saved: "Saved: round {n}",
+    rendered: "See the rendered page (HTML)", history: "Rounds so far", round: "Round", at: "At", comments: "Comments", edits: "Edits", answered: "Answered", yes: "yes", no: "no",
+    none: "None yet", viewOnly: "View only (start cpt-console gui at a terminal to save)", pick: "Select text inside one line first", nothing: "No comment and no edit",
+    note2: "Rework note (from the latest round)", hint: "Click a line to correct it, select text to comment. Saving keeps a new round; earlier rounds are never overwritten." },
+};
+async function openReview(c, w) {
+  const R = RVW[S.desc?.config.locale === "en" ? "en" : "ja"];
+  const q = `compartment=${encodeURIComponent(c)}&work=${encodeURIComponent(w)}`;
+  let v;
+  try { v = await api("GET", `/api/review?${q}`); } catch (e) { toast(e.message, "bad"); return; }
+  const edits = new Map();
+  const comments = [];
+  const blocks = h("div", { class: "rv-blocks" });
+  const cmts = h("ol", { class: "rv-comments" });
+  const drawComments = () => cmts.replaceChildren(...comments.map((x, i) => h("li", {},
+    h("q", { text: x.quote || R.whole }), " — ", x.note, " ", btn(T.remove, "ghost", () => { comments.splice(i, 1); drawComments(); }, { small: true }))));
+  for (const b of v.blocks) {
+    if (b.kind === "meta") { blocks.append(h("div", { class: "rv-meta", text: b.prefix })); continue; }
+    const el = h("div", { class: `rv-b rv-${b.kind}`, "data-line": String(b.line), spellcheck: "false", text: b.text });
+    if (v.can_save) {
+      el.contentEditable = "plaintext-only";
+      if (el.contentEditable !== "plaintext-only") el.contentEditable = "true";
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+      el.addEventListener("input", () => {
+        const t = el.textContent.replace(/\s*\n\s*/g, " ");
+        if (t === b.text) edits.delete(b.line); else edits.set(b.line, t);
+        el.classList.toggle("rv-edited", edits.has(b.line));
+      });
+    }
+    blocks.append(el);
+  }
+  // The selection, taken before the button takes the focus (a click), else when the button
+  // is pressed (the keyboard); used once.
+  let picked = null;
+  const take = () => {
+    const sel = window.getSelection();
+    const of = (n) => (n && (n.nodeType === 1 ? n : n.parentElement))?.closest?.(".rv-b");
+    const a = sel && of(sel.anchorNode), f = sel && of(sel.focusNode);
+    picked = a && a === f && blocks.contains(a) ? { line: Number(a.dataset.line), quote: sel.toString().trim(), el: a } : null;
+  };
+  const commentBtn = btn(R.comment, "secondary", async () => {
+    if (!picked) take();
+    const p = picked;
+    picked = null;
+    if (!p) { toast(R.pick, "warn"); return; }
+    const note = field("ui:textarea", { label: R.note, rows: 3, required: true });
+    const text = await modalStack(R.comment, [h("blockquote", { class: "rv-quote", text: p.quote || R.whole }), note.el], () => note.get().trim() || undefined);
+    if (!text) return;
+    comments.push({ line: p.line, quote: p.quote, note: text });
+    p.el.classList.add("rv-commented");
+    drawComments();
+  }, { small: true });
+  commentBtn.addEventListener("mousedown", take);
+  const frame = h("div", { class: "rv-frame-box" });
+  const renderedBtn = v.rendered ? btn(R.rendered, "ghost", async () => {
+    try {
+      const f = await api("POST", "/api/review/frame", { compartment: c, work: w });
+      frame.replaceChildren(h("iframe", { class: "rv-frame", src: f.frame, sandbox: "", referrerpolicy: "no-referrer", title: v.rendered.path }));
+    } catch (e) { toast(e.message, "bad"); }
+  }, { small: true }) : null;
+  const saveBtn = v.can_save ? btn(R.save, "primary", async () => {
+    if (!comments.length && !edits.size) { toast(R.nothing, "warn"); return; }
+    try {
+      const r = await api("POST", "/api/review", { compartment: c, work: w, artifact_sha256: v.artifact_sha256,
+        comments: comments.map(({ line, quote, note }) => ({ line, quote, note })), edits: [...edits].map(([line, text]) => ({ line, text })) });
+      toast(R.saved.replace("{n}", r.round));
+      $("modal").close();
+      openReview(c, w);
+    } catch (e) { toast(e.message, "bad"); }
+  }) : null;
+  const rows = (v.history.rounds || []).map((r) => h("tr", {}, h("td", { text: String(r.round) }), h("td", { text: r.at || "" }),
+    h("td", { text: String(r.comments) }), h("td", { text: String(r.edits) }), h("td", {}, badgeEl(r.answered ? R.yes : R.no, r.answered ? "success" : "warning")),
+    h("td", {}, h("code", { text: String(r.artifact_sha256 || "").slice(0, 12) }))));
+  const history = kb("ui:section", { title: R.history }, rows.length
+    ? h("table", { class: "rv-history" }, h("thead", {}, h("tr", {}, [R.round, R.at, R.comments, R.edits, R.answered, "sha256"].map((x) => h("th", { text: x })))), h("tbody", {}, rows))
+    : kb("ui:text", { text: R.none, variant: "muted" }));
+  const body = [
+    h("div", { class: "row" }, h("code", { text: `${c} · ${v.artifact}` }), renderedBtn),
+    v.can_save ? kb("ui:text", { text: R.hint, variant: "muted" }) : callout("info", R.viewOnly),
+    frame,
+    blocks,
+    v.can_save ? h("div", { class: "row" }, commentBtn, saveBtn) : null,
+    cmts,
+    history,
+    v.rework_note ? kb("ui:section", { title: R.note2 }, kb("ui:text", { text: v.rework_note })) : null,
+    actionsBlock(v.actions, {}),
+  ];
+  await modal(`${R.title}: ${w}`, body, [{ label: T.close, result: true, variant: "ghost" }], true);
+}
+// A small question over the review (the review's dialog stays open beneath).
+function modalStack(title, body, value) {
+  const d = h("dialog", { class: "modal" });
+  document.body.append(d);
+  return new Promise((resolve) => {
+    const done = (x) => { d.close(); d.remove(); resolve(x); };
+    d.append(h("div", { class: "m-head" }, h("h2", { text: title })), h("div", { class: "m-body" }, body),
+      h("div", { class: "m-foot" }, btn(T.cancel, "ghost", () => done(null)), btn(T.ok, "primary", () => { const x = value(); if (x !== undefined) done(x); })));
+    d.addEventListener("cancel", () => done(null));
+    d.showModal();
+  });
 }
 
 // A date, and a time if one is given: "YYYY-MM-DD", or "YYYY-MM-DDThh:mm" with the zone of
@@ -897,11 +1011,12 @@ function operatorEditor(want) {
     ta.input?.setAttribute("spellcheck", "false"); ta.input?.classList.add("mono");
     const msg = h("div", {});
     const path = h("div", {});
-    let current = null;
+    // The file as it was read: written back only if it is still so ("" : no file yet).
+    let current = null, sha = "";
     async function load(file) {
       if (file === "+") { const n = prompt(T.newFile); if (!n) return; file = n; }
       if (!file) return;
-      try { const x = await api("GET", `/api/operator/file?file=${encodeURIComponent(file)}`); current = file; ta.input.value = x.text; path.replaceChildren(kb("ui:text", { text: x.path, variant: "caption" })); msg.replaceChildren(); }
+      try { const x = await api("GET", `/api/operator/file?file=${encodeURIComponent(file)}`); current = file; sha = x.exists ? (x.sha256 || "") : ""; ta.input.value = x.text; path.replaceChildren(kb("ui:text", { text: x.path, variant: "caption" })); msg.replaceChildren(); }
       catch (e) { msg.replaceChildren(callout("danger", e.message)); }
     }
     const sel = field("ui:select", { label: T.pick, value: want || "", placeholder: `— ${T.pick} —`,
@@ -914,7 +1029,7 @@ function operatorEditor(want) {
       h("div", { class: "row end" }, kb("ui:text", { text: T.opHint, variant: "caption" }),
         btn(T.save, "primary", async () => {
           if (!current) return;
-          try { const x = await api("PUT", "/api/operator/file", { file: current, text: ta.input.value }); if (x.saved) { toast(T.saved); $("modal").close(); await reload(); again(); } else msg.replaceChildren(callout("danger", T.notSaved, x.problems.join("\n"))); }
+          try { const x = await api("PUT", "/api/operator/file", { file: current, text: ta.input.value, if_sha256: sha }); if (x.saved) { toast(T.saved); $("modal").close(); await reload(); again(); } else msg.replaceChildren(callout("danger", T.notSaved, x.problems.join("\n"))); }
           catch (e) { msg.replaceChildren(callout("danger", e.message)); }
         }, { disabled: !r.person })));
     if (want) load(want);

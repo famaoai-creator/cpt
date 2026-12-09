@@ -207,7 +207,7 @@ fn cache(state: &Path, c: &CompartmentId) -> BTreeMap<String, Outcome> {
     fs::read(cache_path(state, c)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Outcome>) -> Result<T, String>) -> Result<T, String> {
+fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Outcome>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let d = state.join("filter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
@@ -278,7 +278,7 @@ pub fn item(root: &Path, config: &Path, state: &Path, c: &CompartmentId, dir: &P
 }
 
 /// Let content a filter held (or flagged) through: a person's decision, recorded.
-pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str) -> Result<usize, String> {
+pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str) -> Result<usize, crate::CptError> {
     if sha.len() < 12 || !sha.chars().all(|x| x.is_ascii_hexdigit()) {
         return Err("give the content's sha256 (at least 12 hex digits), as cpt filter list shows it".into());
     }
@@ -286,7 +286,7 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
         let mut n = 0;
         for o in m.values_mut().filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass) {
             if o.verdict == Verdict::Refuse {
-                return Err(format!("{} was refused by a filter: refused content is not let through; change it, or change the filter", &o.sha256[..12]));
+                return Err(crate::CptError::refused(format!("{} was refused by a filter: refused content is not let through; change it, or change the filter", &o.sha256[..12])));
             }
             o.passed_by = Some(by.into());
             n += 1;
@@ -294,7 +294,7 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
         Ok(n)
     })?;
     if n == 0 {
-        return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}"));
+        return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
     }
     audit::append(root, &json!({ "tool": "cpt filter", "access": ACCESS, "allowed": true, "event": "passed", "compartment": c, "sha256": sha, "by": by, "reason": reason }))?;
     Ok(n)

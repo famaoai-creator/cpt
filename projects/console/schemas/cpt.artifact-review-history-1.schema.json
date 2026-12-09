@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.artifact-review-history/1",
+  "title": "The review rounds of one artifact (cpt-console review)",
+  "description": "History of an artifact's review rounds and whether each was answered in <stem>.review-log.md (projects/console/src/review.rs history). Read by kits/meeting-minutes render-minutes.py --history. Owner: projects/console.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "work",
+    "artifact",
+    "log",
+    "log_exists",
+    "rounds"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.artifact-review-history/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string"
+    },
+    "artifact": {
+      "type": "string"
+    },
+    "log": {
+      "type": "string",
+      "description": "the review log beside the artifact"
+    },
+    "log_exists": {
+      "type": "boolean"
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "round": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "at": {},
+          "reviewer": {},
+          "artifact_sha256": {},
+          "rendered_sha256": {},
+          "comments": {
+            "type": "integer"
+          },
+          "edits": {
+            "type": "integer"
+          },
+          "answered": {
+            "type": "boolean"
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "whether the file is a cpt.artifact-review/1"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -353,6 +353,25 @@ fn act_read_keeps_out_an_answer_a_filter_holds_and_names_the_program_that_asked(
 }
 
 #[test]
+fn materials_prep_passes_on_cpt_s_error_with_its_kind_and_needs_an_absolute_cpt() {
+    let t = T::new();
+    // A compartment cpt does not know: cpt's own kind and message, as one cpt.error/1 line.
+    let (code, v, all) = t.prep("no-such-co");
+    assert_eq!((code, &v), (Some(2), &Value::Null), "{all}");
+    let line: Value = all.lines().rev().find_map(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+    assert_eq!(line["schema"], "cpt.error/1", "{all}");
+    assert_eq!(line["kind"], "not_found", "{all}");
+    assert!(line["error"].as_str().unwrap().starts_with("cpt def list: ") && line["error"].as_str().unwrap().contains("no-such-co"), "{all}");
+    // cpt named by a bare name: refused before anything runs.
+    let mut cmd = Command::new("python3");
+    cmd.arg(kit_dir().join("bin/materials-prep.py")).args(["--cpt", "cpt", "--compartment", "example-co", "--event", "w1"]);
+    t.env(&mut cmd);
+    let o = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.code() == Some(2) && o.stdout.is_empty() && err.contains("\"kind\": \"usage\"") && err.contains("absolute path"), "{err}");
+}
+
+#[test]
 fn a_ledger_source_whose_take_is_not_a_whole_number_is_an_error_not_zero() {
     let t = T::new();
     let ledger = "schema = \"cpt.source-ledger/1\"\nname = \"default\"\n\n[[source]]\nkind = \"notes\"\nhow = \"file\"\nwhere = \"notes\"\ntake = \"three\"\n\n[[source]]\nkind = \"agenda\"\nhow = \"file\"\nwhere = \"notes\"\ntake = 1\n";

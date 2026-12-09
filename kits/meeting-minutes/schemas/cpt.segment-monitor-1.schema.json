@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.segment-monitor/1",
+  "title": "segment-monitor report",
+  "description": "kits/meeting-minutes bin/segment-monitor.py's check of a cpt.meeting-audio/1 event's recorded segments.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "event",
+    "silence_dbfs",
+    "items",
+    "missing_slots",
+    "warnings",
+    "ok"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.segment-monitor/1"
+    },
+    "event": {},
+    "silence_dbfs": {
+      "type": "number"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "missing_slots": {
+      "type": "array"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

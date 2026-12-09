@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-calendar/1",
+  "title": "Meeting calendar snapshot",
+  "description": "Calendar snapshot written by the Playground calendar adapters (calendar/eventkit.swift, calendar/google.py) and read (deny_unknown_fields, freshness-checked) by the Playground meeting tick.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at_unix",
+    "events"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-calendar/1"
+    },
+    "generated_at_unix": {
+      "type": "integer"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "start_unix",
+          "end_unix",
+          "confirmed"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "start_unix": {
+            "type": "integer"
+          },
+          "end_unix": {
+            "type": "integer"
+          },
+          "confirmed": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

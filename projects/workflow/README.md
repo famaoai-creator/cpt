@@ -1,6 +1,6 @@
 # CPT Workflow
 
-Rust 製の業務進行 CLI。CPT の内部ライブラリへの依存はなく、既存の CPT CLI と版付き JSON を使います。CPT は Work、成果物の証跡、提出と人による受理を管理します。Workflow は CPT の Work の版と実行試行を SQLite で関連付けます。
+Rust 製の業務進行 CLI。CPT の内部ライブラリへの依存はなく、既存の CPT CLI と版付き JSON を使います。CPT は Work、成果物の証跡、提出と人による受理を管理します。Workflow は CPT の Work の版と実行試行を、cpt の store（拡張 `workflow`、Work のコンパートメントの範囲）の表で関連付けます。
 
 ## 実行
 
@@ -9,10 +9,10 @@ cargo build --locked --release -p cpt -p cpt-workflow --bins
 
 # 運用者が用意するもの
 # - CPT のコンパートメントと、許可済みの writer 役割
-# - エージェントから書き込めない運用者用ディレクトリ
+# - <config>/ext/workflow.toml の [cpt] scopes に、そのコンパートメント
 cd /path/to/compartment
 /path/to/cpt work open --goal "資料の要約を作成" --artifact work/summary.md
-/path/to/cpt-workflow /path/to/cpt "$PWD" /path/to/operator/workflow.sqlite run w1 writer
+/path/to/cpt-workflow /path/to/cpt "$PWD" run w1 writer
 /path/to/cpt work review w1
 ```
 
@@ -24,11 +24,11 @@ cd /path/to/compartment
 - 起動結果が不明な場合は同じ版を再送しません。`status` で監査上の起動を確認します。
 - `retry w1` は、成功が確認されないまま終わった試行（起動が落ちた、成果物が揃わなかった）を退役させ、同じ版をもう一度 `run` できるようにします。監査に起動が1件以上あり、すべて終了（`ended` か `aborted`）している場合だけです。実行中かもしれない起動や、監査に見つからない起動は退役させません。監査で確かめた試行が、退役させる時点の試行と同じ参照であることも確かめます（2つの `retry` が同時に走り、片方が退役させた後に始まった新しい試行を、もう片方が古い試行の監査で退役させることはありません）。退役した試行は `retired_attempts` に run ID ごと残ります。
 
-各運用環境で同じジャーナルを使ってください。Work の本文、モデル応答、成果物本体は Workflow の SQLite に保存せず、CPT 側の管理下に置きます。CPT コマンドは運用者が指定した信頼済みバイナリの絶対パスで実行します。
+表は cpt が管理し、セッションからは読み書きできません。Work の本文、モデル応答、成果物本体は Workflow の表に保存せず、CPT 側の管理下に置きます。以前のジャーナル（`<operator-db>` の引数、設定の `journal`）は使いません。渡すと名前を挙げて断ります。CPT コマンドは運用者が指定した信頼済みバイナリの絶対パスで実行します。
 
 ## 性能
 
-試行のキーはコンパートメントのパス、Work ID、版です。起動中に SQLite の書き込みトランザクションを保持しません。成果物の指紋は CPT がストリーミングで計算します。起動応答を失った場合は、`cpt sessions --ref` でコンパートメントと参照に一致する起動を監査索引から取得します。状態と停止記録は監査上の情報です。起動が見つからない場合も、元の試行を自動で再送しません。
+試行のキーはコンパートメントのパス、Work ID、版です。起動中も提出中もトランザクションを保持しません。cpt の store の1回のトランザクションで、読んだ状態がまだ同じであること（試行の段階、前工程の数）を確かめてから書きます。前工程は追加されるだけなので、数が同じなら同じ組です。途中で変わっていれば何も残さず、計画し直すよう答えます。成果物の指紋は CPT がストリーミングで計算します。起動応答を失った場合は、`cpt sessions --ref` でコンパートメントと参照に一致する起動を監査索引から取得します。状態と停止記録は監査上の情報です。起動が見つからない場合も、元の試行を自動で再送しません。
 
 ## 業務承認が必要な実行
 
@@ -76,8 +76,8 @@ cpt-kyberion-migrate apply mapping.json "$PLAN_SHA256"
 ## 前工程の成果物を引き継ぐ
 
 ```sh
-cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" depend w2 w1 0
-cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" status w2
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" depend w2 w1 0
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" status w2
 ```
 
 `depend` は w2 が w1 の成果物 criterion 0 を必要とすることを記録します。依存関係は同じコンパートメント内で、後続 Work を計画する前に設定します。循環は登録できません。CPT が最大128件の前工程の証跡を一括で照合します。
@@ -90,7 +90,6 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" "$WORKFLOW_DB" status w2
 {
   "control": {
     "executable": "/absolute/bin/cpt-control",
-    "database": "/operator/control.sqlite",
     "project": "target-project",
     "actor": "operator"
   }

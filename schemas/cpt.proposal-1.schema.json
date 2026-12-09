@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.proposal/1",
+  "title": "proposal",
+  "description": "A proposed change of a label, the policy or an extension's registration, waiting on the person's decision. Read by projects/workflow.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "what",
+    "compartment",
+    "text",
+    "base_sha256",
+    "why",
+    "by",
+    "created",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.proposal/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "what": {
+      "enum": [
+        "label",
+        "policy",
+        "ext"
+      ]
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "base_sha256": {
+      "type": "string"
+    },
+    "why": {
+      "type": "string"
+    },
+    "by": {
+      "type": "string"
+    },
+    "created": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "proposed",
+        "applied",
+        "rejected"
+      ]
+    },
+    "decided_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ext": {
+      "type": "string"
+    }
+  }
+}

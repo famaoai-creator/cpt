@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-reply/1",
+  "title": "Voice reasoning reply",
+  "description": "Reply of a reasoning worker (adapters/reason-mlx.py, adapters/macos/reason.swift), read by Voice's cascade.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-reply/1"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

@@ -3,7 +3,7 @@
 use crate::*;
 
 /// `cpt ext ...`.
-pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -29,7 +29,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     let state = state_dir().ok_or("HOME is not set")?;
                     cpt::generation_registry::register(find_root(&cwd).as_deref(), &config, &state, Path::new(path), expected)?
                 }
-                _ => return Err("usage: cpt ext generation list | check <manifest.json> | register <manifest.json> <sha256>".into()),
+                _ => return Err(CptError::usage("usage: cpt ext generation list | check <manifest.json> | register <manifest.json> <sha256>")),
             };
             print_json("cpt.generation-registry/1", &result);
             Ok(ExitCode::SUCCESS)
@@ -44,6 +44,24 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 ["status"] => {
                     let state = state_dir().ok_or("HOME is not set")?;
                     print_json("cpt.ext-status/1", &json!(cpt::ext::standing(find_root(&cwd).as_deref(), &config, &state)?));
+                }
+                ["accept", file, "--sha256", sha] => {
+                    // One file as it is now (its sha256: what the caller wrote or saw), by the
+                    // person, or for a program by a live `config` rule that names the file.
+                    // The files that declare limits or grants stay the person's.
+                    if !valid_sha256(sha) {
+                        return Err(CptError::usage("--sha256 takes the file's sha256 (64 lowercase hex)"));
+                    }
+                    cpt::ext::governed_path(&config, file)?;
+                    let state = state_dir().ok_or("HOME is not set")?;
+                    let root = find_root(&cwd);
+                    if !person(env_session.as_deref()) {
+                        cpt::ext::rule_may_accept(file).map_err(CptError::people_only)?;
+                    }
+                    let a = cpt::autonomy::Ask { decision: "config", compartment: "*", subject: file, what: "accept", ..Default::default() };
+                    let (by, _) = person_or_rule("cpt ext accept", &a, env_session.as_deref(), root.as_deref().unwrap_or(Path::new("")), None)?;
+                    let h = cpt::ext::accept_file(root.as_deref(), &config, &state, file, sha, &by, "")?;
+                    print_json("cpt.ext-accept/1", &json!({ "accepted": true, "file": file, "sha256": h, "by": by }));
                 }
                 ["accept"] => {
                     people_only("cpt ext accept", env_session.as_deref())?;
@@ -71,9 +89,9 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     let in_session = env_session.as_deref().is_some_and(|s| !s.is_empty()) || under_a_session();
                     let own = hook::session_for(env_session.as_deref(), &cwd)?;
                     let c = match (asked.map(cpt::CompartmentId::new).transpose()?, own) {
-                        (Some(a), Some(o)) if a != o && in_session => return Err(format!("a session of {o} proposes grants for {o} only, not {a}")),
+                        (Some(a), Some(o)) if a != o && in_session => return Err(format!("a session of {o} proposes grants for {o} only, not {a}").into()),
                         (Some(a), None) if in_session => {
-                            return Err(format!("cpt ext propose: this session's compartment is not known, so it proposes no grant (not for {a}); run it in the compartment's folder"))
+                            return Err(format!("cpt ext propose: this session's compartment is not known, so it proposes no grant (not for {a}); run it in the compartment's folder").into())
                         }
                         (Some(a), _) => a,
                         (None, Some(o)) => o,
@@ -112,7 +130,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
 }
 
 /// `cpt engines ...`.
-pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -138,6 +156,7 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                         &registration.manifest_sha256,
                     )
                     .err()
+                    .map(|e| e.message)
                 });
                 let usable = if pending.is_some() {
                     Some(false)
@@ -161,7 +180,7 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 }
 
 /// `cpt connections ...`.
-pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -204,7 +223,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
 }
 
 /// `cpt llms ...`.
-pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -238,7 +257,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
 }
 
 /// `cpt label ...`.
-pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -254,7 +273,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let root = root_of(None, &cwd)?;
             if let Some(own) = env_session.as_deref().filter(|s| !s.is_empty()) {
                 if own != *id {
-                    return Err(format!("a session of {own} proposes changes to {own}'s label only"));
+                    return Err(format!("a session of {own} proposes changes to {own}'s label only").into());
                 }
             }
             let mut input = String::new();
@@ -296,7 +315,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
 }
 
 /// `cpt console ...`.
-pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -309,7 +328,7 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                     // Only a person at a terminal gives a console the right to act for them.
                     use std::io::IsTerminal;
                     if env_session.is_some() || under_a_session() || !std::io::stdin().is_terminal() {
-                        return Err("cpt console grant is for a person at a terminal, outside cpt run".into());
+                        return Err(CptError::people_only("cpt console grant is for a person at a terminal, outside cpt run"));
                     }
                     let pid: u32 = pid.parse().map_err(|_| "--pid: a process id")?;
                     let hours = match more {
@@ -348,7 +367,7 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 }
 
 /// `cpt cost ...`.
-pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -365,17 +384,17 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     ["--by", b, tail @ ..] => (by, rest) = (b.to_string(), tail),
                     [d, tail @ ..] if dir.is_none() && !d.starts_with('-') => (dir, rest) = (Some(*d), tail),
                     [] => break,
-                    _ => return Err("usage: cpt cost [--since <date>] [--until <date>] [--by <keys>] [<dir>]".into()),
+                    _ => return Err(CptError::usage("usage: cpt cost [--since <date>] [--until <date>] [--by <keys>] [<dir>]")),
                 }
             }
             for d in since.iter().chain(until.iter()) {
                 if !cpt::clock::is_date(d) {
-                    return Err(format!("'{d}' is not a date (YYYY-MM-DD)"));
+                    return Err(format!("'{d}' is not a date (YYYY-MM-DD)").into());
                 }
             }
             let keys: Vec<&str> = by.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
             if let Some(k) = keys.iter().find(|k| !["compartment", "llm", "model", "effort", "run", "day", "month"].contains(k)) {
-                return Err(format!("cannot sum by '{k}': use compartment, llm, model, effort, run, day or month"));
+                return Err(format!("cannot sum by '{k}': use compartment, llm, model, effort, run, day or month").into());
             }
             let start = dir.map_or_else(|| cwd.clone(), |d| cwd.join(d));
             let root = cpt::find_root(&start).ok_or_else(|| not_managed(&start))?;
@@ -390,7 +409,7 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 match cpt::budget::standing(&root, &config, c, &today) {
                     Ok(Some(s)) => budgets.push(json!(s)),
                     Ok(None) => {}
-                    Err(e) => budgets.push(json!({ "compartment": c, "error": e })),
+                    Err(e) => budgets.push(json!({ "compartment": c, "error": e.message })),
                 }
             }
             // The total of what has a price; what has none is named beside it.
@@ -420,7 +439,7 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
 }
 
 /// `cpt close ...`.
-pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
@@ -429,7 +448,7 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let delete_data = match rest {
                 [] => false,
                 ["--delete-data"] => true,
-                _ => return Err("usage: cpt close <compartment> [--delete-data]".into()),
+                _ => return Err(CptError::usage("usage: cpt close <compartment> [--delete-data]")),
             };
             let id = cpt::CompartmentId::new(name)?;
             let root = root_of(None, &cwd)?;
@@ -449,5 +468,43 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),
+    }
+}
+
+/// `cpt config get <file>` and `cpt config put [--in <file>]` (a `cpt.config-put/1` request):
+/// the operator's files, read and written through cpt by an operator's program.
+pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<ExitCode, CptError> {
+    operator_program("cpt config", env_session)?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    match rest {
+        ["get", file] => {
+            print_json("cpt.config-get/1", &cpt::ext::config_get(&config, file)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["put", args @ ..] => {
+            let (v, _) = request_of(args)?;
+            if v["schema"] != "cpt.config-put/1" {
+                return Err(CptError::usage(format!("not a cpt.config-put/1 request (schema {})", v["schema"])));
+            }
+            let (Some(file), Some(text)) = (v["file"].as_str(), v["text"].as_str()) else {
+                return Err(CptError::usage("not a cpt.config-put/1 request: it gives file and text"));
+            };
+            let if_sha256 = match &v["if_sha256"] {
+                serde_json::Value::Null => None,
+                serde_json::Value::String(s) => Some(s.as_str()),
+                _ => return Err(CptError::usage("not a cpt.config-put/1 request: if_sha256 is a string")),
+            };
+            let state = state_dir().ok_or("HOME is not set")?;
+            let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
+            let mut answer = cpt::ext::config_put(root.as_deref(), &config, &state, file, text, if_sha256, &caller())?;
+            answer["next"] = json!(if cpt::ext::rule_may_accept(file).is_ok() {
+                "the person runs cpt ext accept, or a program asks a config rule: cpt ext accept <file> --sha256 <sha256>"
+            } else {
+                "the person looks at it and runs cpt ext accept (a change to the gate, controls or ext is the person's to accept)"
+            });
+            print_json("cpt.config-put/1", &answer);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(&["config"])),
     }
 }

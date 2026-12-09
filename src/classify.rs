@@ -332,14 +332,14 @@ fn keep(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, b
 /// Send the item to `x`: it lands in x's inbox (its recipes open their works) and leaves
 /// the compartment it came into.
 #[allow(clippy::too_many_arguments)]
-fn send(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, x: &Candidate, by: &str, run: Option<&str>, how: &str) -> Result<(), String> {
+fn send(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, x: &Candidate, by: &str, run: Option<&str>, how: &str) -> Result<(), crate::CptError> {
     let _held = intake::lock_wait(state)?;
     let all = compartments(root)?;
-    let to = all.iter().find(|y| y.id == x.compartment).ok_or_else(|| format!("'{}' is not an active compartment", x.compartment))?;
+    let to = all.iter().find(|y| y.id == x.compartment).ok_or_else(|| crate::CptError::not_found(format!("'{}' is not an active compartment", x.compartment)))?;
     let from_path = c.dir.join(&p.path);
     let body = fs::read(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
     if audit::sha256_hex(&body) != p.hash {
-        return Err(format!("{} changed since it came in: nothing sent", p.path));
+        return Err(format!("{} changed since it came in: nothing sent", p.path).into());
     }
     let ctx = Ctx { root, state, now: crate::clock::now_unix(), force: false };
     let rel = format!("{}/{}/{}.json", crate::life::INBOX, x.source, intake::sid(&p.id));
@@ -353,12 +353,12 @@ fn send(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, x
         let item = format!("{}/{}/{}", x.compartment, x.source, intake::sid(&p.id));
         crate::triage::record(state, &x.compartment, &item, &rel, &format!("{}/{source}", c.id), t, ctx.now)?;
     }
-    audit::append(
+    Ok(audit::append(
         root,
         &json!({ "tool": "cpt intake", "access": "intake", "event": "classified", "compartment": c.id, "source": source,
                  "path": p.path, "sha256": p.hash, "sent": x.compartment, "to_source": x.source, "how": how, "works": l.works, "run": run, "by": by, "triage": crate::triage::logged(p.triage.as_ref()) }),
     )
-    .map(|_| ())
+    .map(|_| ())?)
 }
 
 /// The proposals waiting for a person, and the items still waiting for the classifier.
@@ -390,13 +390,13 @@ pub enum Decide {
 
 /// A person's decision on `item` (`<compartment>/<source>/<sid>`): send it to a compartment
 /// that accepts from the source (the one proposed or another), or keep it where it is.
-pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Result<Value, String> {
+pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Result<Value, crate::CptError> {
     let mut parts = item.splitn(3, '/');
     let (Some(cc), Some(source), Some(sid)) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(format!("{item:?}: <compartment>/<source>/<sid>, as cpt intake dispatch lists"));
+        return Err(format!("{item:?}: <compartment>/<source>/<sid>, as cpt intake dispatch lists").into());
     };
     let all = compartments(root)?;
-    let c = all.iter().find(|x| x.id.as_str() == cc).ok_or_else(|| format!("'{cc}' is not an active compartment"))?;
+    let c = all.iter().find(|x| x.id.as_str() == cc).ok_or_else(|| crate::CptError::not_found(format!("'{cc}' is not an active compartment")))?;
     let p = load(state, &c.id, source)?.items.into_iter().find(|p| intake::sid(&p.id) == sid).ok_or_else(|| format!("no item {item} waits"))?;
     match d {
         Decide::Keep => {

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.hold/1",
+  "title": "cpt hold / cpt unhold result",
+  "description": "A hold set (held true) or lifted (held false). Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "scope",
+    "held"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.hold/1"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "held": {
+      "type": "boolean"
+    },
+    "new": {
+      "type": "boolean",
+      "description": "held true: whether the hold is new"
+    },
+    "stopped": {
+      "description": "held true: what the hold stopped"
+    },
+    "lifted": {
+      "description": "held false: what was lifted"
+    }
+  }
+}

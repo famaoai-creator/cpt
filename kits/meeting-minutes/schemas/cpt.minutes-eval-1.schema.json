@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-eval/1",
+  "title": "minutes-writer evaluation cases (TOML input)",
+  "description": "kits/meeting-minutes/eval/fixtures/cases.toml: fictional cases to evaluate the minutes writer, each a transcript and what the minutes must (not) contain.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "case"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-eval/1"
+    },
+    "case": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "transcript"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          },
+          "meeting": {
+            "type": "string"
+          },
+          "recording_start": {
+            "type": "string"
+          },
+          "scheduled": {
+            "type": "string"
+          },
+          "expect": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

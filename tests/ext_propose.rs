@@ -42,7 +42,7 @@ impl T {
         cpt::CompartmentId::new("company-a").unwrap()
     }
     fn propose(&self, text: &str, why: &str) -> Result<proposal::Proposal, String> {
-        proposal::propose_ext(&self.root, &self.config, &self.state, &T::a(), "meeting-audio", text, why, "agent:r1", 1)
+        proposal::propose_ext(&self.root, &self.config, &self.state, &T::a(), "meeting-audio", text, why, "agent:r1", 1).map_err(String::from)
     }
     fn decide(&self, id: &str, word: &str, by: &str) -> Result<Value, String> {
         proposal::decide(&self.root, &self.state, &self.config, id, word, by, &|_| true)

@@ -252,14 +252,20 @@ pub fn by_model(usages: &[Usage], prices: Option<&Prices>) -> Value {
     )
 }
 
-/// The adapter of a launch's LLM, and the agent's folder for it.
-/// The launch's LLM is an API on this machine (`http://localhost`, `http://127.0.0.1`).
+/// The launch's LLM is on this machine: its adapter names the setting that says where the
+/// agent's calls go (`Describe::endpoint_setting`, the API agent's `url`), and the contract
+/// sets it to `http://localhost` or `http://127.0.0.1`. Another agent's setting of the same
+/// name is not where its calls go, and its calls are priced.
 fn on_this_machine(l: &Launch, config_dir: &Path) -> bool {
     let Ok(c) = crate::connect::Connections::load(config_dir) else { return false };
-    let Some(crate::connect::Kind::Llm { agent: crate::connect::Agent::Api, settings, .. }) = c.kind(&l.llm) else { return false };
-    settings.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1"))
+    let Some(kind) = c.kind(&l.llm) else { return false };
+    let crate::connect::Kind::Llm { settings, .. } = &kind else { return false };
+    let Ok(adapter) = crate::adapter::resolve(&kind, config_dir) else { return false };
+    let Some(setting) = adapter.describe().endpoint_setting else { return false };
+    settings.get(&setting).and_then(Value::as_str).is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1"))
 }
 
+/// The adapter of a launch's LLM, and the agent's folder for it.
 pub(crate) fn agent_of(l: &Launch, config_dir: &Path, state_dir: &Path) -> Result<(crate::adapter::Handle, PathBuf), String> {
     let connections = crate::connect::Connections::load(config_dir)?;
     let kind = connections.kind(&l.llm).ok_or_else(|| format!("the LLM '{}' is no longer defined", l.llm))?;

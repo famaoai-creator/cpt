@@ -102,13 +102,13 @@ fn messages_go_only_between_running_sessions_of_one_compartment() {
     t.launch("company-b", "run-1-1");
     t.launch("company-c", "run-3-3");
     let send = |to: &str| cpt::mail::send(&t.root, &t.b, "run-1-1", "x", to, "hi").unwrap_err();
-    assert!(send("run-3-3").contains("no running session"), "another compartment's session");
-    assert!(send("run-9-9").contains("no running session"), "no such session");
-    assert!(send("run-1-1").contains("itself"));
-    assert!(send("../x").contains("not a launch id"));
+    assert!(send("run-3-3").message.contains("no running session"), "another compartment's session");
+    assert!(send("run-9-9").message.contains("no running session"), "no such session");
+    assert!(send("run-1-1").message.contains("itself"));
+    assert!(send("../x").message.contains("not a launch id"));
     t.launch("company-b", "run-4-4");
     cpt::life::end(&t.root, "run-4-4", "exit").unwrap();
-    assert!(send("run-4-4").contains("no running session"), "a session that ended");
+    assert!(send("run-4-4").message.contains("no running session"), "a session that ended");
     let others = cpt::mail::sessions(&t.root, &t.b, Some("run-1-1")).unwrap();
     assert!(others.is_empty(), "{others:?}");
 }
@@ -119,7 +119,7 @@ fn the_label_decides_whether_and_how_much_sessions_talk() {
     t.launch("company-b", "run-1-1");
     t.launch("company-b", "run-2-2");
     let e = cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap_err();
-    assert!(e.contains("no [talk]"), "{e}");
+    assert!(e.message.contains("no [talk]"), "{e}");
     assert!(!tool_names(&t.server("run-1-1")).iter().any(|n| n.starts_with("talk_")), "no talk tools offered");
     assert!(!call(&t.server("run-1-1"), "talk_send", json!({ "to": "run-2-2", "text": "hi" })).0);
 
@@ -130,7 +130,7 @@ fn the_label_decides_whether_and_how_much_sessions_talk() {
         cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap();
     }
     let e = cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap_err();
-    assert!(e.contains("2 messages"), "{e}");
+    assert!(e.message.contains("2 messages"), "{e}");
     cpt::mail::send(&t.root, &t.b, "run-2-2", "y", "run-1-1", "the other one may still").unwrap();
     assert!(cpt::label::Label::parse("compartment = \"x\"\n[talk]\nmesages = 3\n").is_err(), "a misspelt key is an error");
 }

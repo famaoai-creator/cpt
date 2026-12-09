@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-lint/1",
+  "title": "minutes-lint report",
+  "description": "Findings of kits/meeting-minutes bin/minutes-lint.py on a minutes file (format rules, glossary, review round answered).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "format",
+    "review",
+    "glossaries",
+    "findings",
+    "ok"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-lint/1"
+    },
+    "format": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "review": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "round": {},
+        "comments": {
+          "type": "integer"
+        },
+        "edits": {
+          "type": "integer"
+        }
+      }
+    },
+    "glossaries": {
+      "type": "array"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "line": {},
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.engines/1",
+  "title": "cpt engines result",
+  "description": "Perception engines and whether each is usable here. print_json wraps a JSON array as {schema, items}. Read by projects/playground.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.engines/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "verb",
+          "runs_on"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "verb": {
+            "type": "string"
+          },
+          "runs_on": {
+            "type": "string",
+            "description": "this machine or a connection"
+          },
+          "exts": {
+            "type": "array"
+          },
+          "tools": {
+            "type": "array"
+          },
+          "platforms": {
+            "type": "array"
+          },
+          "usable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "unusable_here": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

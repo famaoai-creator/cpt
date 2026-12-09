@@ -58,8 +58,8 @@ fn clean(note: &str) -> Result<String, String> {
     Ok(n)
 }
 
-fn compartment_dir(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
-    crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))
+fn compartment_dir(root: &Path, c: &CompartmentId) -> Result<PathBuf, crate::CptError> {
+    crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))
 }
 
 fn common_dir(root: &Path) -> Result<PathBuf, String> {
@@ -368,7 +368,7 @@ pub fn keep(state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
 /// What the filters say before something becomes common (stage `promote`): a refusal stops
 /// it; a hold waits for a person to let that content through (`cpt filter pass`); a flag
 /// lets only a person promote it, not a rule.
-fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents: &[(String, Vec<u8>)], by: &str) -> Result<(), String> {
+fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents: &[(String, Vec<u8>)], by: &str) -> Result<(), crate::CptError> {
     let mut outcomes = Vec::new();
     for (path, bytes) in contents {
         outcomes.push(crate::filter::check(root, config, state, c, "promote", bytes, json!({ "knowledge": path }))?);
@@ -377,22 +377,22 @@ fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents:
     let (strongest, flags) = crate::filter::strongest(&outcomes);
     match strongest {
         crate::filter::Verdict::Pass => Ok(()),
-        crate::filter::Verdict::Refuse => Err(format!("a filter refuses it ({}): it does not become common", flags.join(", "))),
-        crate::filter::Verdict::Hold => Err(format!(
+        crate::filter::Verdict::Refuse => Err(crate::CptError::refused(format!("a filter refuses it ({}): it does not become common", flags.join(", ")))),
+        crate::filter::Verdict::Hold => Err(crate::CptError::refused(format!(
             "a filter holds it ({}): a person looks and lets it through with cpt filter pass {} {}, then promotes it",
             flags.join(", "),
             c,
             held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
-        )),
+        ))),
         crate::filter::Verdict::Flag if !by.starts_with("person:") => {
-            Err(format!("a filter flagged it ({}): only a person promotes it, not a rule", flags.join(", ")))
+            Err(crate::CptError::refused(format!("a filter flagged it ({}): only a person promotes it, not a rule", flags.join(", "))))
         }
         crate::filter::Verdict::Flag => Ok(()),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, String> {
+pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, name: Option<&str>, by: &str) -> Result<Value, crate::CptError> {
     let note = clean(note)?;
     if c.is_common() {
         return Err("the note is common already".into());
@@ -409,13 +409,13 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
     let bytes = crate::work::read_artifact(&src).map_err(|e| format!("{c}/knowledge/{note}: {e}"))?;
     let carries: Vec<String> = crate::origin::of_content(root, &src, &crate::audit::sha256_hex(&bytes))?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !carries.is_empty() {
-        return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
+        return Err(crate::CptError::refused(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", "))));
     }
     screen(root, state, config, c, &[(note.clone(), bytes.clone())], by)?;
     let to_name = clean(name.unwrap_or(&note))?;
     let dst = common_dir(root)?.join(DIR).join(&to_name);
     if dst.exists() {
-        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)"));
+        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)").into());
     }
     if let Some(d) = dst.parent() {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -451,7 +451,7 @@ fn is_skill(p: &Path) -> bool {
 /// Promote a skill whole: every file of it is checked, and it is copied to the same place in
 /// common's knowledge (`skills/<name>` or `skills-<agent>/<name>`, or `--as`).
 #[allow(clippy::too_many_arguments)]
-fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, String> {
+fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, crate::CptError> {
     let mut files = Vec::new();
     walk(src, src, &mut files);
     files.sort();
@@ -462,7 +462,7 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
     for rel in &files {
         let p = src.join(rel);
         if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{} is a link: a skill is promoted with its own files only", p.display()));
+            return Err(format!("{} is a link: a skill is promoted with its own files only", p.display()).into());
         }
         // Read first, then the tags of those bytes (as for a note).
         let bytes = crate::work::read_artifact(&p)?;
@@ -473,13 +473,13 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
     if !carries.is_empty() {
         carries.sort();
         carries.dedup();
-        return Err(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", ")));
+        return Err(crate::CptError::refused(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", "))));
     }
     screen(root, state, config, c, &contents, by)?;
     let to_name = clean(name.unwrap_or(note))?;
     let dst = common_dir(root)?.join(DIR).join(&to_name);
     if dst.exists() {
-        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)"));
+        return Err(format!("common/knowledge/{to_name} exists: give another name (--as)").into());
     }
     let sha = crate::audit::sha256_hex(hashed.as_bytes());
     crate::audit::append(

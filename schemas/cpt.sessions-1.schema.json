@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.sessions/1",
   "title": "cpt sessions: the launches of the tree, oldest first",
+  "x-owner": "core",
   "type": "object",
   "required": [
     "schema",

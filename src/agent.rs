@@ -70,206 +70,20 @@ impl Config {
 
 // ---- the APIs ---------------------------------------------------------------------------
 
-/// A tool the model may call.
-#[derive(Debug, Clone)]
-pub struct ToolDef {
-    pub name: String,
-    pub description: String,
-    pub schema: Value,
-}
+// How a call is written and its answer read is the adapter crate's (`cpt_adapter::llm_api`).
+pub use cpt_adapter::llm_api::{Call, Endpoint, Protocol, Reply, ToolDef};
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Call {
-    pub id: String,
-    pub name: String,
-    pub input: Value,
-}
-
-/// One answer of the API, read.
-#[derive(Debug, Clone)]
-pub struct Reply {
-    /// The message to keep in the conversation, as the API gave it.
-    pub message: Value,
-    pub text: String,
-    pub calls: Vec<Call>,
-    /// The API stopped for a reason that ends the turn with an error.
-    pub refused: Option<String>,
-    /// The API paused the turn and wants the same request again.
-    pub paused: bool,
-    pub usage: Usage,
-    /// Server-side compaction steps of the call (Anthropic's `compact_20260112`): their
-    /// tokens are not in the call's top-level usage, and they are billed. Kept as records
-    /// of their own (`<id>#compaction<n>`), so the call's record still shows the context
-    /// as it was after the summary.
-    pub compactions: Vec<Usage>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Protocol {
-    Anthropic,
-    OpenAi,
-}
-
-impl Protocol {
-    pub fn of(name: &str) -> Result<Self, String> {
-        match name {
-            "anthropic" => Ok(Self::Anthropic),
-            "openai" => Ok(Self::OpenAi),
-            p => Err(format!("unknown protocol '{p}'")),
-        }
-    }
-
-    /// The URL and body of the next call.
-    pub fn request(self, c: &Config, system: &str, tools: &[ToolDef], messages: &[Value]) -> (String, Value) {
-        let mut body = Value::Object(c.body.clone());
-        match self {
-            Self::Anthropic => {
-                body["model"] = json!(c.model);
-                body["max_tokens"] = json!(c.max_tokens);
-                body["system"] = json!(system);
-                body["messages"] = json!(messages);
-                body["tools"] = tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema })).collect();
-                // The conversation's prefix is the same call after call: cache it.
-                if body.get("cache_control").is_none() {
-                    body["cache_control"] = json!({ "type": "ephemeral" });
-                }
-                if let Some(e) = &c.effort {
-                    body["output_config"]["effort"] = json!(e);
-                }
-                (format!("{}/v1/messages", c.url), body)
-            }
-            Self::OpenAi => {
-                body["model"] = json!(c.model);
-                let mut all = vec![json!({ "role": "system", "content": system })];
-                all.extend(messages.iter().cloned());
-                body["messages"] = json!(all);
-                if !tools.is_empty() {
-                    body["tools"] = tools
-                        .iter()
-                        .map(|t| json!({ "type": "function", "function": { "name": t.name, "description": t.description, "parameters": t.schema } }))
-                        .collect();
-                }
-                if let Some(e) = &c.effort {
-                    body["reasoning_effort"] = json!(e);
-                }
-                (format!("{}/chat/completions", c.url), body)
-            }
-        }
-    }
-
-    pub fn headers(self, c: &Config, key: Option<&str>) -> Vec<(String, String)> {
-        let mut h: Vec<(String, String)> = c.headers.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned()))).collect();
-        if self == Self::Anthropic && !h.iter().any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version")) {
-            h.push(("anthropic-version".into(), "2026-10-21".into()));
-        }
-        if let Some(k) = key {
-            h.push(match c.auth.as_str() {
-                "x-api-key" => ("x-api-key".into(), k.to_owned()),
-                _ => ("authorization".into(), format!("Bearer {k}")),
-            });
-        }
-        h
-    }
-
-    pub fn user(self, text: &str) -> Value {
-        json!({ "role": "user", "content": text })
-    }
-
-    /// The messages that answer the calls, in order: (call, output, is_error).
-    pub fn results(self, done: &[(Call, String, bool)]) -> Vec<Value> {
-        match self {
-            Self::Anthropic => vec![json!({ "role": "user", "content": done.iter().map(|(c, out, err)| json!({
-                "type": "tool_result", "tool_use_id": c.id, "content": out, "is_error": err,
-            })).collect::<Vec<_>>() })],
-            Self::OpenAi => done.iter().map(|(c, out, _)| json!({ "role": "tool", "tool_call_id": c.id, "content": out })).collect(),
-        }
-    }
-
-    pub fn reply(self, v: &Value, conversation: &str, now: i64) -> Result<Reply, String> {
-        let run = std::env::var("CPT_RUN").ok();
-        let mut usage = Usage { conversation: Some(conversation.to_owned()), time: Some(now), run, ..Usage::default() };
-        let t = |x: &Value| x.as_u64().unwrap_or(0);
-        match self {
-            Self::Anthropic => {
-                let content = v["content"].as_array().ok_or_else(|| format!("no content in the answer: {}", short(v)))?;
-                let text = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("");
-                let calls = content
-                    .iter()
-                    .filter(|b| b["type"] == "tool_use")
-                    .map(|b| Call { id: b["id"].as_str().unwrap_or_default().to_owned(), name: b["name"].as_str().unwrap_or_default().to_owned(), input: b["input"].clone() })
-                    .collect();
-                let u = &v["usage"];
-                let h1 = t(&u["cache_creation"]["ephemeral_1h_input_tokens"]);
-                usage.id = v["id"].as_str().map(str::to_owned);
-                usage.model = v["model"].as_str().map(str::to_owned);
-                usage.input = t(&u["input_tokens"]);
-                usage.output = t(&u["output_tokens"]);
-                usage.cache_read = t(&u["cache_read_input_tokens"]);
-                usage.cache_write_1h = h1;
-                usage.cache_write = t(&u["cache_creation_input_tokens"]).saturating_sub(h1);
-                usage.web_searches = t(&u["server_tool_use"]["web_search_requests"]);
-                // As Claude Code records them (see the claude adapter).
-                usage.speed = u["speed"].as_str().map(str::to_owned);
-                usage.geo = u["inference_geo"].as_str().map(str::to_owned);
-                let compactions = u["iterations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|i| i["type"] == "compaction")
-                    .enumerate()
-                    .map(|(n, i)| Usage {
-                        id: usage.id.as_ref().map(|id| format!("{id}#compaction{n}")),
-                        input: t(&i["input_tokens"]),
-                        output: t(&i["output_tokens"]),
-                        cache_read: t(&i["cache_read_input_tokens"]),
-                        cache_write: t(&i["cache_creation_input_tokens"]),
-                        cache_write_1h: 0,
-                        web_searches: 0,
-                        ..usage.clone()
-                    })
-                    .collect();
-                let stop = v["stop_reason"].as_str().unwrap_or_default();
-                let refused = (stop == "refusal").then(|| {
-                    let d = &v["stop_details"];
-                    format!("the model declined ({})", d["category"].as_str().or(d["explanation"].as_str()).unwrap_or("refusal"))
-                });
-                // `compaction`: paused after a summary (pause_after_compaction); asked again.
-                Ok(Reply { message: json!({ "role": "assistant", "content": content }), text, calls, refused, paused: stop == "pause_turn" || stop == "compaction", usage, compactions })
-            }
-            Self::OpenAi => {
-                let choice = &v["choices"][0];
-                let m = &choice["message"];
-                if m.is_null() {
-                    return Err(format!("no message in the answer: {}", short(v)));
-                }
-                let calls = m["tool_calls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|c| {
-                        let args = &c["function"]["arguments"];
-                        let input = match args {
-                            Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "_unparsed": s })),
-                            other => other.clone(),
-                        };
-                        Call { id: c["id"].as_str().unwrap_or_default().to_owned(), name: c["function"]["name"].as_str().unwrap_or_default().to_owned(), input }
-                    })
-                    .collect();
-                let u = &v["usage"];
-                let cached = t(&u["prompt_tokens_details"]["cached_tokens"]);
-                usage.id = v["id"].as_str().map(str::to_owned);
-                usage.model = v["model"].as_str().map(str::to_owned);
-                usage.input = t(&u["prompt_tokens"]).saturating_sub(cached);
-                usage.cache_read = cached;
-                usage.output = t(&u["completion_tokens"]);
-                let mut message = m.clone();
-                if let Value::Object(o) = &mut message {
-                    o.retain(|_, v| !v.is_null());
-                    o.entry("content").or_insert(json!(""));
-                }
-                let refused = (choice["finish_reason"] == "content_filter").then(|| "the API filtered the answer".to_owned());
-                Ok(Reply { message, text: m["content"].as_str().unwrap_or_default().to_owned(), calls, refused, paused: false, usage, compactions: Vec::new() })
-            }
+impl Config {
+    /// What the protocol reads of the settings.
+    pub fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            url: self.url.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            max_tokens: self.max_tokens,
+            auth: self.auth.clone(),
+            headers: self.headers.clone(),
+            body: self.body.clone(),
         }
     }
 }
@@ -410,7 +224,8 @@ fn tool_name(server: &str, tool: &str) -> Option<String> {
 
 pub struct Agent {
     pub config: Config,
-    protocol: Protocol,
+    protocol: &'static dyn Protocol,
+    endpoint: Endpoint,
     key: Option<String>,
     http: ureq::Agent,
     servers: Vec<Server>,
@@ -476,7 +291,8 @@ fn valid_id(id: &str) -> bool {
 
 impl Agent {
     pub fn start(config: Config) -> Result<Self, String> {
-        let protocol = Protocol::of(&config.protocol)?;
+        let protocol = cpt_adapter::llm_api::protocol(&config.protocol)?;
+        let endpoint = config.endpoint();
         let key = match config.key_command.split_first() {
             None if config.key_secret.is_some() => {
                 let name = config.key_secret.as_deref().unwrap_or_default();
@@ -500,6 +316,7 @@ impl Agent {
         let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).http_status_as_error(false).build().into();
         let mut agent = Self {
             protocol,
+            endpoint,
             key,
             http,
             servers: Vec::new(),
@@ -608,12 +425,12 @@ impl Agent {
     }
 
     fn post(&self) -> Result<Value, String> {
-        let (url, body) = self.protocol.request(&self.config, &self.system, &self.tools, &self.messages);
+        let (url, body) = self.protocol.request(&self.endpoint, &self.system, &self.tools, &self.messages);
         let text = body.to_string();
         let mut wait = Duration::from_secs(2);
         for attempt in 0..5 {
             let mut req = self.http.post(&url).header("content-type", "application/json");
-            for (k, v) in self.protocol.headers(&self.config, self.key.as_deref()) {
+            for (k, v) in self.protocol.headers(&self.endpoint, self.key.as_deref()) {
                 req = req.header(k, v);
             }
             match req.send(text.as_str()) {
@@ -655,7 +472,7 @@ impl Agent {
         let mut last = String::new();
         for _ in 0..MAX_STEPS {
             let v = self.post()?;
-            let reply = self.protocol.reply(&v, &self.conversation, crate::clock::now_unix())?;
+            let reply = self.protocol.reply(&v, &self.conversation, crate::clock::now_unix(), std::env::var("CPT_RUN").ok())?;
             if let Err(e) = reply.compactions.iter().chain([&reply.usage]).try_for_each(|u| self.record(u)) {
                 eprintln!("cpt agent: what this call used is not kept: {e}");
             }
@@ -838,17 +655,17 @@ fn html_text(html: &str) -> String {
 /// Open an existing file the hook judged, refusing if it was swapped for a link (or
 /// another file) between the hook's look and now: the file opened must be the one found
 /// at the path's real location, with no link on the way.
-fn open_same(p: &Path, write: bool) -> Result<std::fs::File, String> {
+fn open_same(p: &Path, write: bool) -> Result<std::fs::File, crate::CptError> {
     let real = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
     let before = std::fs::symlink_metadata(&real).map_err(|e| format!("{}: {e}", p.display()))?;
     if !before.is_file() {
-        return Err(format!("{} is not a file", p.display()));
+        return Err(format!("{} is not a file", p.display()).into());
     }
     let f = std::fs::OpenOptions::new().read(true).write(write).open(&real).map_err(|e| format!("{}: {e}", p.display()))?;
     let after = f.metadata().map_err(|e| e.to_string())?;
     let again = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
     if crate::platform::file_id(&after) != crate::platform::file_id(&before) || again != real {
-        return Err(format!("{} changed while it was opened; refused", p.display()));
+        return Err(crate::CptError::refused(format!("{} changed while it was opened; refused", p.display())));
     }
     Ok(f)
 }
@@ -981,7 +798,7 @@ fn grep(p: &Path, pattern: &str, found: &mut Vec<String>, depth: usize) {
 // ---- how it runs ------------------------------------------------------------------------
 
 /// `cpt agent --config <file> [--resume <id>] [-p <task> | acp]`.
-pub fn main(args: &[&str]) -> Result<(), String> {
+pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
     let (mut config, mut resume, mut task, mut acp, mut rest) = (None, None, None, false, args);
     loop {
         match rest {
@@ -990,7 +807,7 @@ pub fn main(args: &[&str]) -> Result<(), String> {
             ["-p" | "--print", t, tail @ ..] => (task, rest) = (Some(*t), tail),
             ["acp", tail @ ..] => (acp, rest) = (true, tail),
             [] => break,
-            _ => return Err("usage: cpt agent --config <file> [--resume <conversation>] [-p <task> | acp]".into()),
+            _ => return Err(crate::CptError::usage("usage: cpt agent --config <file> [--resume <conversation>] [-p <task> | acp]")),
         }
     }
     let path = config.ok_or("cpt agent runs under cpt run")?;
@@ -1001,7 +818,7 @@ pub fn main(args: &[&str]) -> Result<(), String> {
         eprintln!("cpt agent: {n}");
     }
     if acp {
-        return serve_acp(&mut agent);
+        return Ok(serve_acp(&mut agent)?);
     }
     agent.open(resume)?;
     eprintln!("cpt agent: conversation {}", agent.conversation);
@@ -1036,7 +853,7 @@ pub fn main(args: &[&str]) -> Result<(), String> {
         }
     };
     agent.close("other");
-    result
+    Ok(result?)
 }
 
 /// cpt's own agent runs only with the settings `cpt run` wrote for the running launch: the

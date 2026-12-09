@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console/1",
+  "title": "What the console's faces need to draw",
+  "description": "The console's description: layouts, panels, views, look and keys (projects/console/src/lib.rs describe), served to the GUI.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "config",
+    "panels",
+    "views",
+    "compartments",
+    "root",
+    "cpt",
+    "settings_file",
+    "surface",
+    "person",
+    "problems",
+    "builtin_views",
+    "colors",
+    "commands"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.console/1"
+    },
+    "config": {
+      "type": "object",
+      "description": "the console settings"
+    },
+    "panels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array"
+          },
+          "builtin": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "compartments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "root": {
+      "type": "string"
+    },
+    "cpt": {
+      "type": "string",
+      "description": "the cpt executable"
+    },
+    "settings_file": {
+      "type": "string"
+    },
+    "surface": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "person": {
+      "type": "boolean",
+      "description": "whether the console acts for the person"
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "builtin_views": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "colors": {},
+    "commands": {}
+  },
+  "additionalProperties": true
+}

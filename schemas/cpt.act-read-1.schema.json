@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.act-read/1",
+  "title": "cpt act read result",
+  "description": "A connector read made now through the act gate (cpt act read). Exit status 1 unless outcome is ok. Read by kits/meeting-minutes.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "tool",
+    "outcome",
+    "answer_sha256",
+    "values",
+    "error",
+    "flags"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.act-read/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string",
+      "description": "<connection>:<tool>"
+    },
+    "outcome": {
+      "type": "string",
+      "description": "ok, error or filtered"
+    },
+    "answer_sha256": {
+      "type": "string"
+    },
+    "values": {
+      "description": "the answer's values; null when filtered or absent"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "flags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

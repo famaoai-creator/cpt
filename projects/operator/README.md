@@ -8,8 +8,6 @@ workflow = "/absolute/bin/cpt-workflow"
 control = "/absolute/bin/cpt-control"
 folder = "/path/to/tree/company-a"
 managed_root = "/path/to/tree"
-workflow_db = "/operator/workflow.sqlite"
-control_db = "/operator/control.sqlite"
 compartment = "company-a"
 project = "p1"
 ```
@@ -67,7 +65,7 @@ cpt-operator --settings "$CPT" answer "$QUESTION_ID" yes
 運用者が登録した Operator プロファイルと既存の Control gate を使います。
 `ext/operator.toml` の `[cpt].scopes` に対象コンパートメントを入れます。
 `gate.toml` の `command` は、プロファイルと同じ絶対パスで
-`[control, "gate", control_db]` と指定し、`launch` と `tool` を対象にします。
+`[control, "gate"]` と指定し、`store = "control"` を書いて、`launch` と `tool` を対象にします。
 
 ```sh
 cpt-operator --settings "$CPT" tick          # 処理候補を表示
@@ -87,4 +85,4 @@ CPT コアの `intake schedule` は引き続き取り込み用です。Operator 
 - 承認待ち、前工程待ち、レビュー待ち、結果が確定していない試行は、報告の `next` に出ます。
   中断した起動の自動再実行、判断の代行、外部への自動送信は行いません。
 - ツリー単位の `cpt store` に開始・終了時刻、最後に成功した時刻、連続失敗数、選択した案件を保存します。
-  Workflow ジャーナルの隣のロックで、同じジャーナルを使う一巡の重複を避けます。
+  同じプロジェクトの一巡は同時に1つだけです（store の `kv.cas` で取る借用。終わると返し、プロセスが止められたときは1時間で切れます）。

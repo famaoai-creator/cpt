@@ -141,7 +141,7 @@ fn rework_continues_the_conversation_with_the_note_until_rounds_run_out() {
     assert!(!t.work("w1").due);
     assert!(t.run(Pick::Due(3), &a).is_empty());
     let e = handoff::run(&t.root, &t.state, Some(&CompartmentId::new("company-b").unwrap()), Pick::These(&["w1".into()], None), &a, "p").unwrap_err();
-    assert!(e.contains("rounds"), "{e}");
+    assert!(e.message.contains("rounds"), "{e}");
 }
 
 #[test]

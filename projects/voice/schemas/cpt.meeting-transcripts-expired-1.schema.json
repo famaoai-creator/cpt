@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcripts-expired/1",
+  "title": "Voice expired transcripts (answer)",
+  "description": "Transcripts removed from the Voice folder after keep_days; read by the Playground meeting tick.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "keep_days",
+    "removed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-transcripts-expired/1"
+    },
+    "keep_days": {
+      "type": "integer"
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

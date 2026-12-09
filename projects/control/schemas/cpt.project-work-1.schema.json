@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.project-work/1",
+  "title": "cpt-control bind-work result (answer)",
+  "description": "Answer of `cpt-control bind-work`: a Work bound to a project. Read by projects/workflow (cpt-kyberion-migrate).",
+  "x-owner": "projects/control",
+  "type": "object",
+  "required": [
+    "schema",
+    "project",
+    "compartment",
+    "managed_root",
+    "work",
+    "opened_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.project-work/1"
+    },
+    "project": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "work": {
+      "type": "string",
+      "description": "Work ID (w<digits>)"
+    },
+    "opened_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    }
+  },
+  "additionalProperties": true
+}

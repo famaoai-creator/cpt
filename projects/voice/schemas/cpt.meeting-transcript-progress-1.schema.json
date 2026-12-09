@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcript-progress/1",
+  "title": "Voice meeting transcript progress (answer)",
+  "description": "Incremental transcription of a meeting; read by the Playground meeting tick.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "event",
+    "status"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-transcript-progress/1"
+    },
+    "event": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "busy",
+        "transcribed",
+        "up-to-date"
+      ]
+    },
+    "start_unix": {
+      "type": "integer"
+    },
+    "added": {
+      "type": "integer"
+    },
+    "segments": {
+      "type": "integer"
+    },
+    "ended": {
+      "type": "boolean"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "record": {
+      "type": "string"
+    },
+    "files": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": true
+}

@@ -20,8 +20,6 @@ struct Profile {
     control: PathBuf,
     folder: PathBuf,
     managed_root: PathBuf,
-    workflow_db: PathBuf,
-    control_db: PathBuf,
     compartment: String,
     project: String,
 }
@@ -34,8 +32,6 @@ impl Profile {
             &self.control,
             &self.folder,
             &self.managed_root,
-            &self.workflow_db,
-            &self.control_db,
         ] {
             if !path.is_absolute() {
                 return Err("operator profile paths must be absolute".into());
@@ -50,6 +46,15 @@ impl Profile {
     }
 }
 
+/// A profile written before Control and Workflow moved into cpt's store names their
+/// databases; say so by name.
+fn refuse_old_databases(keys: &[&str]) -> Result<()> {
+    if let Some(key) = keys.iter().find(|k| ["control_db", "workflow_db"].contains(k)) {
+        return Err(format!("{key} is no longer used: Control and Workflow keep their tables in the store of the profile's cpt; remove it from the profile").into());
+    }
+    Ok(())
+}
+
 fn call(command: &mut Command) -> Result<Value> {
     let output = command.stdin(Stdio::null()).output()?;
     if !output.status.success() {
@@ -58,11 +63,14 @@ fn call(command: &mut Command) -> Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// `cpt-control --settings <cpt> <verb> <args>`: Control keeps its tables in the store of
+/// the profile's cpt.
 fn control(profile: &Profile, verb: &str, args: &[&str]) -> Result<Value> {
     call(
         Command::new(&profile.control)
+            .arg("--settings")
+            .arg(&profile.cpt)
             .arg(verb)
-            .arg(&profile.control_db)
             .args(args),
     )
 }
@@ -80,13 +88,14 @@ fn project_works(profile: &Profile) -> Result<Value> {
 }
 
 fn inventory(profile: &Profile) -> Result<Value> {
-    let value = call(
-        Command::new(&profile.cpt)
-            .current_dir(&profile.folder)
-            .args(["work", "inventory"]),
-    )?;
-    if value["schema"] != "cpt.work-inventory/1"
-        || value["compartment"] != profile.compartment
+    let answer = cpt_client::Cpt::new(&profile.cpt)
+        .in_dir(&profile.folder)
+        .call(&["work", "inventory"], "cpt.work-inventory/1")?;
+    if !answer.held {
+        return Err("CPT inventory did not complete".into());
+    }
+    let value = answer.value;
+    if value["compartment"] != profile.compartment
         || value["managed_root"].as_str() != profile.managed_root.canonicalize()?.to_str()
     {
         return Err("CPT inventory does not match the profile's scope".into());
@@ -149,7 +158,7 @@ fn attach(profile: &Profile, id: &str) -> Result<Value> {
 fn work(profile: &Profile, id: &str) -> Result<Value> {
     let work = call(
         Command::new(&profile.workflow)
-            .args([&profile.cpt, &profile.folder, &profile.workflow_db])
+            .args([&profile.cpt, &profile.folder])
             .args(["status", id]),
     )?;
     if work["schema"] != "cpt.workflow/1"
@@ -181,12 +190,7 @@ fn now(profile: &Profile, id: &str) -> Result<Value> {
     let mut authority = Value::Null;
     let mut inconsistent = false;
     if let Some(reference) = work["attempt"]["ref"].as_str() {
-        authority = call(
-            Command::new(&profile.control)
-                .arg("lookup")
-                .arg(&profile.control_db)
-                .arg(reference),
-        )?;
+        authority = control(profile, "lookup", &[reference])?;
         if authority["ref"] != reference {
             return Err("control returned a different reference".into());
         }
@@ -320,7 +324,7 @@ fn checked_launch(
     }
     let role = view["plan"]["role"].as_str().ok_or("plan has no role")?;
     let mut cmd = Command::new(&profile.workflow);
-    cmd.args([&profile.cpt, &profile.folder, &profile.workflow_db]);
+    cmd.args([&profile.cpt, &profile.folder]);
     if let Some(gate) = pinned_gate {
         let reference = view["attempt"]["ref"]
             .as_str()
@@ -354,33 +358,45 @@ fn tick_store(profile: &Profile) -> cpt_client::Store {
         .tree_local()
 }
 
+/// A live tick's hold on its project, in the operator's store: given back when the tick ends,
+/// and over by itself after [`TickLease::SECONDS`] when the process was killed.
+struct TickLease<'a> {
+    store: &'a cpt_client::Store,
+    key: String,
+    version: i64,
+}
+
+impl<'a> TickLease<'a> {
+    const SECONDS: u64 = 3600;
+
+    fn take(store: &'a cpt_client::Store, project: &str) -> Result<Option<Self>> {
+        let key = format!("tick-lease:{project}");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let held = store.get(&key)?;
+        if held.value.as_ref().is_some_and(|v| v["until"].as_u64().is_some_and(|until| until > now)) {
+            return Ok(None);
+        }
+        let lease = json!({"pid": std::process::id(), "until": now + Self::SECONDS});
+        Ok(store.cas(&key, &lease, held.version)?.map(|version| TickLease { store, key, version }))
+    }
+}
+
+impl Drop for TickLease<'_> {
+    fn drop(&mut self) {
+        // Only this tick's own lease: one that ran out and was taken since is left alone.
+        let _ = self.store.cas(&self.key, &json!({"until": 0}), self.version);
+    }
+}
+
 fn tick(profile: &Profile, live: bool) -> Result<bool> {
     const SCAN_LIMIT: usize = 25;
     let key = format!("tick:{}", profile.project);
     let store = tick_store(profile);
-    // A killed process releases this lock. The Workflow reservation itself remains durable.
-    let _lock = if live {
-        let parent = profile
-            .workflow_db
-            .parent()
-            .ok_or("workflow journal needs a parent")?
-            .canonicalize()?;
-        let journal = profile
-            .workflow_db
-            .file_name()
-            .ok_or("workflow journal needs a filename")?;
-        let lock = parent.join(journal).with_added_extension("tick.lock");
-        if cpt_client::layout::ruled_by_cpt(&parent)? || lock.is_symlink() {
-            return Err("keep the tick lock beside the journal in an operator-only directory outside managed trees".into());
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock)?;
-        match file.try_lock() {
-            Ok(()) => Some(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
+    // One tick at a time per project. The Workflow reservation itself remains durable.
+    let _lease = if live {
+        match TickLease::take(&store, &profile.project)? {
+            Some(lease) => Some(lease),
+            None => {
                 println!(
                     "{}",
                     json!({"schema":"cpt.operator-tick/1","project":profile.project,
@@ -388,7 +404,6 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
                 );
                 return Ok(true);
             }
-            Err(error) => return Err(error.into()),
         }
     } else {
         None
@@ -454,7 +469,7 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
             if live {
                 if next == "run" {
                     let gate =
-                        serde_json::to_vec(&(&profile.control, "gate", &profile.control_db))?;
+                        serde_json::to_vec(&(&profile.control, "gate"))?;
                     let digest = format!("{:x}", Sha256::digest(gate));
                     let gate_check = cpt_client::Cpt::new(&profile.cpt)
                         .in_dir(&profile.folder)
@@ -469,7 +484,7 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
                     store.put(&key, &report)?;
                     let result = call(
                         Command::new(&profile.workflow)
-                            .args([&profile.cpt, &profile.folder, &profile.workflow_db])
+                            .args([&profile.cpt, &profile.folder])
                             .args(["submit", id]),
                     )?;
                     if result["schema"] != "cpt.workflow/1"
@@ -543,29 +558,22 @@ fn main() -> Result<std::process::ExitCode> {
         }
         return Ok(std::process::ExitCode::SUCCESS);
     }
-    if [
-        "CPT_SESSION",
-        "CPT_RUN",
-        "CPT_ROOT",
-        "CPT_ROLE",
-        "CPT_AGENT_HOME",
-    ]
-    .into_iter()
-    .any(|key| std::env::var_os(key).is_some())
-    {
-        return Err("operator console requires an operator process".into());
-    }
     let profile: Profile = if registered {
         let mut settings = cpt_client::Cpt::new(config).extension_settings("operator")?;
         if settings.get("cpt").is_some() {
             return Err("CPT executable is supplied on the command line".into());
         }
         settings["cpt"] = json!(config);
+        refuse_old_databases(&settings.as_object().map(|o| o.keys().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default())?;
         serde_json::from_value(settings)?
     } else {
-        toml::from_str(&std::fs::read_to_string(Path::new(config))?)?
+        let text = std::fs::read_to_string(Path::new(config))?;
+        let table = toml::from_str::<toml::Table>(&text).unwrap_or_default();
+        refuse_old_databases(&table.keys().map(String::as_str).collect::<Vec<_>>())?;
+        toml::from_str(&text)?
     };
     profile.validate()?;
+    cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).require_operator("operator console")?;
     if verb == "tick" {
         let live = match rest {
             [] => false,
@@ -634,7 +642,7 @@ fn main() -> Result<std::process::ExitCode> {
             }
             let plan = call(
                 Command::new(&profile.workflow)
-                    .args([&profile.cpt, &profile.folder, &profile.workflow_db])
+                    .args([&profile.cpt, &profile.folder])
                     .args(["plan-project", id, role, &profile.project]),
             )?;
             println!("{plan}");
@@ -663,7 +671,7 @@ fn main() -> Result<std::process::ExitCode> {
             }
             let result = call(
                 Command::new(&profile.workflow)
-                    .args([&profile.cpt, &profile.folder, &profile.workflow_db])
+                    .args([&profile.cpt, &profile.folder])
                     .args(["stop", id]),
             )?;
             println!("{result}");
@@ -674,9 +682,10 @@ fn main() -> Result<std::process::ExitCode> {
                     "Work requires a delivered status and consistent evidence before review".into(),
                 );
             }
-            if !Command::new(&profile.cpt)
-                .current_dir(&profile.folder)
-                .args(["work", "review", id])
+            // The person reviews at this terminal, through CPT as the client runs it.
+            if !cpt_client::Cpt::new(&profile.cpt)
+                .in_dir(&profile.folder)
+                .command(&["work", "review", id])
                 .status()?
                 .success()
             {
@@ -686,4 +695,18 @@ fn main() -> Result<std::process::ExitCode> {
         _ => return Err("unknown operator command or option".into()),
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod old_profile_tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_naming_the_old_databases_is_refused_by_name() {
+        assert!(refuse_old_databases(&["cpt", "folder", "project"]).is_ok());
+        for key in ["control_db", "workflow_db"] {
+            let err = refuse_old_databases(&["folder", key]).err().unwrap().to_string();
+            assert!(err.starts_with(key) && err.contains("no longer used"), "{err}");
+        }
+    }
 }

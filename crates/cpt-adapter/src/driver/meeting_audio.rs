@@ -28,6 +28,13 @@ pub struct Input {
 
 pub struct AvFoundation;
 
+/// The meeting media profile approved for the system `os` (darwin, linux, win32): the
+/// driver whose plans the host runs. A loaded driver must declare the same tools (or the
+/// first of them) and propose exactly the same plans. None: no profile for that system.
+pub fn approved(os: &str) -> Option<Box<dyn Driver>> {
+    (os == "darwin").then(|| Box::new(AvFoundation) as Box<dyn Driver>)
+}
+
 impl Driver for AvFoundation {
     fn describe(&self) -> DriverDescribe {
         DriverDescribe {

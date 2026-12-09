@@ -791,10 +791,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-channel-slack"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "cpt-client"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -825,10 +836,17 @@ name = "cpt-control"
 version = "0.1.0"
 dependencies = [
  "cpt-client",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "cpt-desk"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde_json",
 ]
 
 [[package]]
@@ -910,11 +928,10 @@ name = "cpt-workflow"
 version = "0.1.0"
 dependencies = [
  "cpt-client",
- "rusqlite",
+ "getrandom 0.2.17",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.desk-close/1",
+  "title": "A thread closed",
+  "description": "cpt-desk close <id>: whether it closed, else why (no such thread, or it is running). Owner: projects/desk.",
+  "x-owner": "projects/desk",
+  "type": "object",
+  "required": [
+    "schema",
+    "thread",
+    "closed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.desk-close/1"
+    },
+    "thread": {
+      "type": "string"
+    },
+    "closed": {
+      "type": "boolean"
+    },
+    "why": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

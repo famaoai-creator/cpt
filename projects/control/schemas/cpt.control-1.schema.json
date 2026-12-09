@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.control/1",
+  "title": "cpt-control command result (answer)",
+  "description": "Answer of `cpt-control init|project|charter|revoke`; the keys depend on the command (init: initialized; project: project, compartment, managed_root; charter: charter; revoke: revoked, kind).",
+  "x-owner": "projects/control",
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.control/1"
+    },
+    "initialized": {
+      "type": "boolean"
+    },
+    "project": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "charter": {
+      "type": "string"
+    },
+    "revoked": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "approval",
+        "charter"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-draft-receipt/1",
+  "title": "Playground draft receipt (answer of emit)",
+  "description": "A cpt.playground-draft/1 with its sha256.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "sha256",
+    "draft"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-draft-receipt/1"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "draft": {
+      "type": "object",
+      "description": "cpt.playground-draft/1"
+    }
+  },
+  "additionalProperties": true
+}

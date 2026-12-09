@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.recipe-followup/1",
+  "title": "cpt-knowledge recipe follow-up (answer)",
+  "description": "Answer of `process measure <recipe>`: metrics of Works run on the adopted recipe definition.",
+  "x-owner": "projects/knowledge",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "recipe",
+    "adoption",
+    "start_seq",
+    "cutoff_seq",
+    "metrics",
+    "excluded_unmatched_definition"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.recipe-followup/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "recipe": {
+      "type": "string"
+    },
+    "adoption": {
+      "type": "object"
+    },
+    "start_seq": {},
+    "cutoff_seq": {},
+    "metrics": {
+      "type": "object"
+    },
+    "excluded_unmatched_definition": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": true
+}

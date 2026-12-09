@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcript-progress-state/1",
+  "title": "Voice meeting transcript record (state file)",
+  "description": "Voice's own record `<event>-<start>-transcript.json` of the segments transcribed so far, per language.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "event",
+    "start_unix",
+    "segments"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.meeting-transcript-progress-state/1"
+    },
+    "event": {
+      "type": "string"
+    },
+    "start_unix": {
+      "type": "integer"
+    },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "start_ms": {
+            "type": "integer"
+          },
+          "language": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "track": {
+                  "type": "string",
+                  "description": "mic or loopback"
+                },
+                "start_ms": {
+                  "type": "integer"
+                },
+                "end_ms": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

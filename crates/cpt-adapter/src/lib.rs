@@ -31,8 +31,10 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 pub mod builtin;
+pub mod detect;
 pub mod driver;
 pub mod hosted;
+pub mod llm_api;
 pub mod mcp_configs;
 pub mod wire;
 
@@ -240,6 +242,86 @@ pub struct Describe {
     /// the agent's does not reach back into it.
     #[serde(default)]
     pub own_env: Vec<String>,
+    /// The arguments that run one prompt to the end without a terminal and print the
+    /// answer (as plain text, or JSON with the answer in `result`); `{prompt}` stands for
+    /// the prompt. Empty: the agent has no such run (the eval suite cannot drive it).
+    #[serde(default)]
+    pub headless: Vec<String>,
+    /// Prefixes of the variables that carry the credentials and settings of the LLMs the
+    /// agent reaches (API keys, cloud profiles): no agent cpt starts inherits them from the
+    /// shell; an LLM contract sets what its sessions need in `env`.
+    #[serde(default)]
+    pub credentials: Vec<String>,
+    /// The agent signs in by itself (an account kept in its own folder, one per
+    /// compartment): its name alone is an LLM a label may allow, with no connection. False:
+    /// a connection must say how it reaches its LLM (the API agent's key).
+    #[serde(default)]
+    pub sign_in: bool,
+    /// Files the agent loads into a session by itself, without a tool call (its instructions,
+    /// rules, skills, subagents, commands): a name found in any folder, or (with a `/`) a path
+    /// relative to one; a folder stands for every file in it. cpt tags a session with what
+    /// they carry and refuses a start where one leads to another compartment. The core looks
+    /// for every built-in adapter's, whichever agent runs.
+    #[serde(default)]
+    pub instructions: Vec<String>,
+    /// Context windows of the models the agent's maker publishes, for `cpt context` and
+    /// `cpt models`; `<config>/models.toml` overrides them.
+    #[serde(default)]
+    pub model_limits: Vec<ModelLimit>,
+    /// Where the agent loads MCP servers from besides cpt's. `None`: the adapter does not
+    /// say (a module built before cpt asked), and cpt refuses to launch it.
+    #[serde(default)]
+    pub mcp: Option<McpLoading>,
+    /// The setting of an LLM contract that holds the address the agent sends its calls to
+    /// (the API agent's `url`). `None`: no setting says where the calls go.
+    #[serde(default)]
+    pub endpoint_setting: Option<String>,
+}
+
+/// A model's context window, as its maker publishes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLimit {
+    /// The model's id, without a cloud's prefix, a date or a version suffix.
+    pub model: String,
+    /// Tokens the model takes in.
+    pub context: u64,
+    /// Tokens it writes at most.
+    #[serde(default)]
+    pub output: Option<u64>,
+}
+
+/// Where an agent loads MCP servers from besides the configuration cpt gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpLoading {
+    /// Files the agent loads servers from, looked for in the working directory and every
+    /// folder above it up to `/`, unless the launch has `strict_arg`.
+    #[serde(default)]
+    pub project_files: Vec<String>,
+    /// The argument by which a launch adds cpt's MCP configuration; the agent then also
+    /// starts the servers of its own folder, unless the launch has `strict_arg`. `None`: cpt's
+    /// servers reach the agent another way (its folder's settings, written by cpt).
+    #[serde(default)]
+    pub config_arg: Option<String>,
+    /// The argument that makes the agent load cpt's configuration alone. `None`: it has none.
+    #[serde(default)]
+    pub strict_arg: Option<String>,
+}
+
+impl McpLoading {
+    /// Whether a launch with `args` loads MCP servers besides cpt's: it is not strict, and it
+    /// adds cpt's configuration by argument or the agent reads project files. cpt then
+    /// checks that none are defined.
+    pub fn loads_others(&self, args: &[String]) -> bool {
+        let has = |a: &Option<String>| a.as_ref().is_some_and(|a| args.iter().any(|x| x == a));
+        !has(&self.strict_arg) && (has(&self.config_arg) || !self.project_files.is_empty())
+    }
+}
+
+impl Describe {
+    /// [`Describe::headless`] for `prompt`, `None` when the agent has none.
+    pub fn headless_args(&self, prompt: &str) -> Option<Vec<String>> {
+        (!self.headless.is_empty()).then(|| self.headless.iter().map(|a| if a == "{prompt}" { prompt.to_owned() } else { a.clone() }).collect())
+    }
 }
 
 /// Records of use the agent keeps: files matching `glob` (relative to the agent's
@@ -361,6 +443,12 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     /// reason if not.
     fn hosted_guard(&self, _name: &str, _path: &str, _home: &str, _text: &str) -> Option<String> {
         None
+    }
+    /// The signs that this machine can reach an LLM the agent runs (a key in the
+    /// environment, a cloud profile, a server on localhost), and the connection to suggest
+    /// for each; `cpt llms` looks for them. None by default.
+    fn detect(&self) -> Vec<detect::Sign> {
+        Vec::new()
     }
 }
 

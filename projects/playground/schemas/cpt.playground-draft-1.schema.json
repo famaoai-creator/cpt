@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-draft/1",
+  "title": "Playground draft",
+  "description": "The recorded steps of one Playground session in its scope; its sha256 is what replay and handoff confirm.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "scope",
+    "session",
+    "steps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-draft/1"
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "compartment": {
+          "type": "string"
+        },
+        "managed_root": {
+          "type": "string"
+        }
+      }
+    },
+    "session": {
+      "type": "string"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "enum": [
+                  "read-local",
+                  "show-work",
+                  "engines"
+                ]
+              },
+              "input": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "result_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

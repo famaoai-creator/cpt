@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.playground-check/1",
+  "title": "Playground step check (answer)",
+  "description": "A Playground step parsed and validated without running it.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "step",
+    "executed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.playground-check/1"
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "enum": [
+            "read-local",
+            "show-work",
+            "engines"
+          ]
+        },
+        "input": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "executed": {
+      "const": false,
+      "description": "always false"
+    }
+  },
+  "additionalProperties": true
+}

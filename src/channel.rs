@@ -12,8 +12,11 @@
 //!   compartment's own channels; the person's reply in the thread is an answer when the
 //!   person's policy accepts that channel for that decision (`[[via]]`).
 //!
-//! A channel belongs to one compartment, in its label; it only carries. Its backend is
-//! built in (`slack`, `http`) or the operator's program (`<config>/channels.toml`).
+//! A channel belongs to one compartment, in its label; it only carries. Its backend is a
+//! webhook (`http`), the operator's program (`program`, `<config>/channels.toml`), or a
+//! program bundled with cpt that the kind names (`kind = "slack"` runs `cpt-channel-slack`,
+//! found beside cpt or on PATH). Every program speaks `cpt.channel/1`; cpt knows no
+//! service's API.
 //!
 //! ```toml
 //! [channel.ops]
@@ -43,12 +46,51 @@ pub const SEND_DIR: &str = "out/send";
 /// The longest text one envelope carries.
 pub const MAX_TEXT: usize = 8000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// How a channel's words travel.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    Slack,
+    /// A webhook: cpt posts to one address.
     Http,
+    /// The operator's program, `[backend.<id>]` in `<config>/channels.toml`.
     Program,
+    /// A program bundled with cpt, `cpt-channel-<name>` (`[backend.<name>]` may set its
+    /// command, pin and settings).
+    Bundled(String),
+}
+
+impl Kind {
+    pub fn name(&self) -> &str {
+        match self {
+            Kind::Http => "http",
+            Kind::Program => "program",
+            Kind::Bundled(n) => n,
+        }
+    }
+}
+
+impl Serialize for Kind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = String::deserialize(d)?;
+        match n.as_str() {
+            "http" => Ok(Kind::Http),
+            "program" => Ok(Kind::Program),
+            _ if program_id(&n) => Ok(Kind::Bundled(n)),
+            _ => Err(serde::de::Error::custom(format!(
+                "kind {n:?}: http, program, or the name of a channel program bundled with cpt (cpt-channel-<name>; lowercase letters, digits and '-')"
+            ))),
+        }
+    }
+}
+
+/// A name a bundled program may have (`cpt-channel-<name>`).
+fn program_id(n: &str) -> bool {
+    n.len() <= 40 && n.starts_with(|c: char| c.is_ascii_lowercase()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// `[channel.<name>]` in a label.
@@ -91,6 +133,16 @@ impl Channel {
         self.to.iter().chain(&self.listen).any(|t| t == to) || (self.kind == Kind::Http && self.to.is_empty() && to == "-")
     }
 
+    /// The program backend it runs (`[backend.<id>]`): a program channel's backend, or a
+    /// bundled kind's own name; none for a webhook.
+    pub fn program(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Http => None,
+            Kind::Program => self.backend.as_deref(),
+            Kind::Bundled(n) => Some(n.as_str()),
+        }
+    }
+
     /// Whose words count here.
     pub fn speaks(&self, user: &str) -> bool {
         if self.speakers.is_empty() {
@@ -124,7 +176,7 @@ pub fn check(l: &Label) -> Result<(), String> {
         if let Some(t) = &c.token {
             crate::secrets::valid_name(t).map_err(|e| format!("channel '{name}': token: {e}"))?;
         }
-        match c.kind {
+        match &c.kind {
             Kind::Http => {
                 let u = c.url.as_deref().unwrap_or_default();
                 if !(u.starts_with("https://") || u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")) {
@@ -135,7 +187,6 @@ pub fn check(l: &Label) -> Result<(), String> {
                 }
             }
             Kind::Program if c.backend.as_deref().is_none_or(|b| !plain(b)) => return bad("a program channel names its backend".into()),
-            Kind::Slack if c.token.is_none() => return bad("a slack channel names the secret of its token".into()),
             _ => {}
         }
         if c.kind != Kind::Http && c.url.is_some() || c.kind != Kind::Program && c.backend.is_some() {
@@ -189,8 +240,19 @@ pub trait Backend {
     fn send_envelope(&self, e: &Envelope) -> Result<String, String> {
         self.send(&e.to, e.thread.as_deref(), &e.text)
     }
-    /// Messages in `from` (or in its `thread`) after `since`, oldest first.
-    fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Vec<Msg>, String>;
+    /// Messages in `from` (or in its `thread`) after `since`, oldest first, and where the
+    /// next read continues when the backend says so.
+    fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Page, String>;
+}
+
+/// What one read gives: the messages, and the backend's own cursor (its id for "now",
+/// say), which only the backend knows how to write. cpt never makes one up.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Page {
+    #[serde(default)]
+    pub messages: Vec<Msg>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// The operator's program backends: `[backend.<id>] command = ["prog", "arg"]`.
@@ -201,52 +263,90 @@ pub struct Programs {
     pub backend: BTreeMap<String, Program>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Program {
+    /// The program and its arguments. None: the program bundled with cpt for this id,
+    /// `cpt-channel-<id>` (beside cpt, else on PATH).
+    #[serde(default)]
     pub command: Vec<String>,
     /// The program's sha256: when given, cpt runs it only while it matches.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Settings for the program, set in its otherwise cleared environment (an API's base
+    /// address, say). Not for secrets: the token comes from the compartment's secret.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
+
+/// Whether setting variable `k` could make a program load other code than its own (as
+/// engine steps may not set them either).
+fn loads_code(k: &str) -> bool {
+    let up = k.to_ascii_uppercase();
+    up == "PATH" || up == "PYTHONPATH" || up.starts_with("LD_") || up.starts_with("DYLD_") || up.starts_with("CPT_") || up.starts_with("XDG_")
+}
+
+/// The variable cpt sets itself: the channel's token, from the compartment's secret.
+pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 
 impl Programs {
     pub fn load(config: &Path) -> Result<Self, String> {
         let p = config.join(CHANNELS_FILE);
-        match fs::read_to_string(&p) {
-            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        let me: Self = match fs::read_to_string(&p) {
+            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+        };
+        for (id, b) in &me.backend {
+            if let Some(k) = b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')) {
+                return Err(format!(
+                    "{}: [backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")",
+                    p.display()
+                ));
+            }
+            // What would load or find other code than the pinned program: the loader's
+            // variables, PATH, and cpt's own. The channel program of the id keeps its own
+            // settings, CPT_<ID>_* (as cpt-channel-slack reads CPT_SLACK_API).
+            let own = format!("CPT_{}_", id.to_ascii_uppercase().replace('-', "_"));
+            if let Some(k) = b.env.keys().find(|k| loads_code(k) && !k.starts_with(&own)) {
+                return Err(format!(
+                    "{}: [backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*",
+                    p.display()
+                ));
+            }
         }
+        Ok(me)
+    }
+
+    /// The program of backend `id`, its command filled in. `declared`: it must be in the
+    /// file (a `program` channel); otherwise the bundled program serves when it is not.
+    pub fn get(config: &Path, id: &str, declared: bool) -> Result<Program, String> {
+        let mut p = match Self::load(config)?.backend.remove(id) {
+            Some(p) => p,
+            None if !declared => Program::default(),
+            None => return Err(format!("no backend '{id}' in {}", config.join(CHANNELS_FILE).display())),
+        };
+        if p.command.is_empty() {
+            p.command = vec![bundled(id)?];
+        }
+        Ok(p)
     }
 }
 
-struct Slack {
-    base: String,
-    token: String,
-}
-
-impl Slack {
-    fn call(&self, method: &str, body: Value) -> Result<Value, String> {
-        let mut resp = agent()
-            .post(&format!("{}/{method}", self.base))
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("Content-Type", "application/json; charset=utf-8")
-            .send_json(&body)
-            .map_err(|e| format!("slack {method}: {}", redact(&e.to_string(), &self.token)))?;
-        if resp.status().as_u16() == 429 {
-            let after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).unwrap_or("?").to_owned();
-            return Err(format!("slack {method}: rate limited (retry after {after} s); read again next round"));
-        }
-        if !resp.status().is_success() {
-            return Err(format!("slack {method}: HTTP {}", resp.status().as_u16()));
-        }
-        let v: Value = resp.body_mut().read_json().map_err(|e| format!("slack {method}: {e}"))?;
-        if v["ok"] != true {
-            return Err(format!("slack {method}: {}", v["error"].as_str().unwrap_or("not ok")));
-        }
-        Ok(v)
+/// Where the channel program bundled for `id` is: beside the running cpt, only. It is handed
+/// the compartment's token, so it is not looked for on PATH (where any earlier folder, or a
+/// relative one, could put another program first) nor beside a `CPT_EXE`.
+pub fn bundled(id: &str) -> Result<String, String> {
+    if !program_id(id) {
+        return Err(format!("backend '{id}' names no command, and no bundled program is called so"));
     }
+    let name = format!("cpt-channel-{id}{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(&name)))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .ok_or_else(|| format!("no channel program {name} beside cpt: install it there (cpt's own: cargo install --path adapters/channel-{id}), or name its command in {CHANNELS_FILE} ([backend.{id}] command = [...], with its sha256)"))
 }
 
 fn redact(s: &str, secret: &str) -> String {
@@ -259,70 +359,6 @@ fn agent() -> &'static ureq::Agent {
     A.get_or_init(|| {
         ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).max_redirects(0).http_status_as_error(false).build().into()
     })
-}
-
-/// The most pages one read of a place takes (Slack gives at most 200 messages a page).
-const MAX_PAGES: usize = 10;
-
-impl Backend for Slack {
-    fn send(&self, to: &str, thread: Option<&str>, text: &str) -> Result<String, String> {
-        let mut body = json!({ "channel": to, "text": text, "unfurl_links": false, "unfurl_media": false });
-        if let Some(t) = thread {
-            body["thread_ts"] = json!(t);
-        }
-        let v = self.call("chat.postMessage", body)?;
-        v["ts"].as_str().map(str::to_owned).ok_or_else(|| "slack chat.postMessage: no ts".into())
-    }
-
-    fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Vec<Msg>, String> {
-        let (method, mut body) = match thread {
-            Some(t) => ("conversations.replies", json!({ "channel": from, "ts": t, "limit": 200 })),
-            None => ("conversations.history", json!({ "channel": from, "limit": 200 })),
-        };
-        if let Some(s) = since {
-            body["oldest"] = json!(s);
-        }
-        // Page through all of it: a busy place has more than one page between two reads.
-        let mut all: Vec<Value> = Vec::new();
-        for _ in 0..MAX_PAGES {
-            let v = self.call(method, body.clone())?;
-            all.extend(v["messages"].as_array().cloned().unwrap_or_default());
-            match v["response_metadata"]["next_cursor"].as_str().filter(|c| !c.is_empty()) {
-                Some(next) if v["has_more"] == true => body["cursor"] = json!(next),
-                _ => break,
-            }
-        }
-        let mut out: Vec<Msg> = all
-            .iter()
-            .filter_map(|m| {
-                let id = m["ts"].as_str()?.to_owned();
-                let th = m["thread_ts"].as_str().filter(|t| *t != id).map(str::to_owned);
-                Some(Msg {
-                    id,
-                    user: m["user"].as_str().unwrap_or_default().to_owned(),
-                    text: m["text"].as_str().unwrap_or_default().to_owned(),
-                    thread: th,
-                    bot: m.get("bot_id").is_some_and(|b| !b.is_null()) || m["subtype"].is_string(),
-                })
-            })
-            .collect();
-        // Slack's oldest is exclusive, but say so ourselves; and a thread's first message is
-        // in its replies too.
-        out.retain(|m| since.is_none_or(|s| ts_after(&m.id, s)) && Some(m.id.as_str()) != thread);
-        out.sort_by(|a, b| ts_key(&a.id).partial_cmp(&ts_key(&b.id)).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(out)
-    }
-}
-
-fn ts_key(s: &str) -> f64 {
-    s.parse().unwrap_or(0.0)
-}
-
-fn ts_after(a: &str, b: &str) -> bool {
-    match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(x), Ok(y)) => x > y,
-        _ => a > b,
-    }
 }
 
 struct Http {
@@ -346,24 +382,24 @@ impl Backend for Http {
         Ok(v["id"].as_str().map(str::to_owned).unwrap_or_else(|| "-".into()))
     }
 
-    fn read(&self, _from: &str, _thread: Option<&str>, _since: Option<&str>) -> Result<Vec<Msg>, String> {
+    fn read(&self, _from: &str, _thread: Option<&str>, _since: Option<&str>) -> Result<Page, String> {
         Err("an http channel only sends".into())
     }
 }
 
-/// The operator's program: one JSON request on stdin, one JSON answer on stdout. The
-/// token, if any, is in `CPT_CHANNEL_TOKEN`, never an argument.
+/// A program backend (the operator's, or one bundled with cpt): one JSON request on stdin,
+/// one JSON answer on stdout. The token, if any, is in `CPT_CHANNEL_TOKEN`, never an
+/// argument; the backend's `env` settings are set beside it, and nothing else of the person's.
 struct Prog {
-    command: Vec<String>,
-    sha256: Option<String>,
+    program: Program,
     token: Option<String>,
 }
 
 impl Prog {
     fn run(&self, req: Value) -> Result<Value, String> {
         use std::io::Write;
-        let (prog, args) = self.command.split_first().ok_or("the backend's command is empty")?;
-        if let Some(sha) = &self.sha256 {
+        let (prog, args) = self.program.command.split_first().ok_or("the backend's command is empty")?;
+        if let Some(sha) = &self.program.sha256 {
             crate::ext::pin_holds(prog, sha)?;
         }
         let mut c = std::process::Command::new(prog);
@@ -374,8 +410,9 @@ impl Prog {
                 c.env(k, v);
             }
         }
+        c.envs(&self.program.env);
         if let Some(t) = &self.token {
-            c.env("CPT_CHANNEL_TOKEN", t);
+            c.env(TOKEN_VAR, t);
         }
         let mut child = c.spawn().map_err(|e| format!("cannot start {prog}: {e}"))?;
         child.stdin.take().ok_or("no stdin")?.write_all(req.to_string().as_bytes()).map_err(|e| e.to_string())?;
@@ -403,9 +440,11 @@ impl Backend for Prog {
             .ok_or_else(|| "channel backend did not return a posted message id".into())
     }
 
-    fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Vec<Msg>, String> {
+    fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Page, String> {
         let v = self.run(json!({ "schema": "cpt.channel/1", "op": "read", "from": from, "thread": thread, "since": since }))?;
-        serde_json::from_value(v["messages"].clone()).map_err(|e| format!("the backend's messages: {e}"))
+        let messages = serde_json::from_value(v["messages"].clone()).map_err(|e| format!("the backend's messages: {e}"))?;
+        let cursor = v["cursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+        Ok(Page { messages, cursor })
     }
 }
 
@@ -415,16 +454,11 @@ pub fn backend(config: &Path, compartment: &CompartmentId, c: &Channel) -> Resul
         Some(name) => Some(crate::secrets::Store::host(config)?.get(compartment, name)?),
         None => None,
     };
-    Ok(match c.kind {
-        Kind::Slack => Box::new(Slack {
-            base: std::env::var("CPT_SLACK_API").unwrap_or_else(|_| "https://slack.com/api".into()),
-            token: token.ok_or("a slack channel needs its token")?,
-        }),
+    Ok(match &c.kind {
         Kind::Http => Box::new(Http { url: c.url.clone().ok_or("an http channel needs its url")?, token }),
-        Kind::Program => {
-            let id = c.backend.as_deref().unwrap_or_default();
-            let p = Programs::load(config)?.backend.remove(id).ok_or_else(|| format!("no backend '{id}' in {}", config.join(CHANNELS_FILE).display()))?;
-            Box::new(Prog { command: p.command, sha256: p.sha256, token })
+        k => {
+            let id = c.program().ok_or("a program channel names its backend")?;
+            Box::new(Prog { program: Programs::get(config, id, *k == Kind::Program)?, token })
         }
     })
 }
@@ -527,7 +561,7 @@ fn save_fates(state: &Path, c: &CompartmentId, f: &BTreeMap<String, Fate>) -> Re
 }
 
 /// Change the fates of `c`'s envelopes, one process at a time.
-fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, String>) -> Result<T, String> {
+fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let dir = state.join("send");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!(".{c}.lock"))).map_err(|e| e.to_string())?;
@@ -547,12 +581,12 @@ pub fn write_json(p: &Path, v: &Value) -> Result<(), String> {
     crate::intake::write_new(p, cpt_adapter::pretty(v).as_bytes()).map_err(|e| format!("cannot write {e}"))
 }
 
-fn folder(root: &Path, c: &CompartmentId) -> Result<(PathBuf, Label), String> {
+fn folder(root: &Path, c: &CompartmentId) -> Result<(PathBuf, Label), crate::CptError> {
     crate::intake::compartments(root)?
         .into_iter()
         .find(|x| &x.id == c)
         .map(|x| (x.dir, x.label))
-        .ok_or_else(|| format!("'{c}' is not an active compartment"))
+        .ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not an active compartment")))
 }
 
 /// The channel `name` of compartment `c`.
@@ -571,20 +605,20 @@ pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
 
 /// Write an envelope: what `by` wants said on `channel` to `to`. Nothing is sent yet.
 #[allow(clippy::too_many_arguments)]
-pub fn compose(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64) -> Result<Envelope, String> {
+pub fn compose(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64) -> Result<Envelope, crate::CptError> {
     compose_for(root, state, c, channel, to, thread, text, derived_from, by, now, None)
 }
 
 /// [`compose`] for a matter's work: the matter learns when it was delivered.
 #[allow(clippy::too_many_arguments)]
-pub fn compose_for(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, matter: Option<&str>) -> Result<Envelope, String> {
+pub fn compose_for(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, matter: Option<&str>) -> Result<Envelope, crate::CptError> {
     compose_inner(root, state, c, ComposeRequest {
         channel, to, thread, text, derived_from, by, now, reference: None, artifact: None, matter,
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compose_draft(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, reference: &str) -> Result<Envelope, String> {
+pub fn compose_draft(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, reference: &str) -> Result<Envelope, crate::CptError> {
     if reference.is_empty() || reference.len() > 128
         || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
     {
@@ -596,7 +630,7 @@ pub fn compose_draft(root: &Path, state: &Path, c: &CompartmentId, channel: &str
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draft_work(place: &crate::work::Place, state: &Path, channel: &str, to: &str, work_id: &str, criterion: usize, by: &str, now: i64) -> Result<Envelope, String> {
+pub fn draft_work(place: &crate::work::Place, state: &Path, channel: &str, to: &str, work_id: &str, criterion: usize, by: &str, now: i64) -> Result<Envelope, crate::CptError> {
     use std::io::Read;
     let _acceptance = crate::work::lock_acceptance(place, work_id)?;
     let binding = crate::work::accepted_artifact(place, work_id, criterion)?;
@@ -630,14 +664,14 @@ struct ComposeRequest<'a> {
     matter: Option<&'a str>,
 }
 
-fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeRequest<'_>) -> Result<Envelope, String> {
+fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeRequest<'_>) -> Result<Envelope, crate::CptError> {
     let ComposeRequest { channel, to, thread, text, derived_from, by, now, reference, artifact, matter } = request;
     let (dir, ch) = channel_of(root, c, channel)?;
     if !ch.sends_to(to) {
-        return Err(format!("channel '{channel}' of '{c}' does not send to {to:?} (it sends to: {})", ch.to.iter().chain(&ch.listen).collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect::<Vec<_>>().join(", ")));
+        return Err(crate::CptError::refused(format!("channel '{channel}' of '{c}' does not send to {to:?} (it sends to: {})", ch.to.iter().chain(&ch.listen).collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect::<Vec<_>>().join(", "))));
     }
     if text.trim().is_empty() || text.chars().count() > MAX_TEXT {
-        return Err(format!("the text is empty or longer than {MAX_TEXT} characters"));
+        return Err(format!("the text is empty or longer than {MAX_TEXT} characters").into());
     }
     if thread.is_some_and(|t| !plain(t)) {
         return Err("thread is a message id".into());
@@ -647,7 +681,7 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
     if let Some(config) = crate::secrets::config_dir_from_env() {
         let o = crate::filter::check(root, &config, state, c, "send", text.as_bytes(), json!({ "channel": channel, "to": to }))?;
         if o.effective() == crate::filter::Verdict::Refuse {
-            return Err(format!("a filter refuses these words ({}): nothing is written", o.flags().join(", ")));
+            return Err(crate::CptError::refused(format!("a filter refuses these words ({}): nothing is written", o.flags().join(", "))));
         }
         if o.verdict != crate::filter::Verdict::Pass {
             filtered.push(o);
@@ -755,8 +789,8 @@ fn reviewed_route(config: &Path, e: &Envelope, ch: &Channel, expires_at: i64) ->
     if !ch.exact_review || ch.kind != Kind::Program {
         return Err("exact review requires a channel configured for a pinned program".into());
     }
-    let program = Programs::load(config)?.backend.remove(ch.backend.as_deref().unwrap_or_default())
-        .ok_or("channel has no backend definition")?;
+    let program = Programs::get(config, ch.backend.as_deref().unwrap_or_default(), true)
+        .map_err(|e| format!("channel has no backend definition: {e}"))?;
     let executable = program.command.first().filter(|path| Path::new(path).is_absolute())
         .ok_or("exact review requires an absolute program path")?;
     let pin = program.sha256.as_deref().ok_or("exact review requires a program SHA-256 pin")?;
@@ -795,7 +829,7 @@ pub fn inspect(root: &Path, state: &Path, config: &Path, c: &CompartmentId, id: 
     let blocked = refusal(root, &e)?.or_else(|| lock_bound_artifact(root, &e).err());
     Ok(json!({
         "envelope": e, "review_sha256": digest, "expires_at": expires_at, "fate": fate,
-        "transport": { "backend": ch.backend, "command": program.command, "program_sha256": program.sha256 },
+        "transport": { "backend": ch.backend, "command": program.command, "program_sha256": program.sha256, "env": program.env },
         "text_sha256": audit::sha256_hex(e.text.as_bytes()),
         "refusal": blocked,
     }))
@@ -803,20 +837,20 @@ pub fn inspect(root: &Path, state: &Path, config: &Path, c: &CompartmentId, id: 
 
 /// Deliver once someone entitled to has decided. Exact-review channels use the terminal
 /// confirmation entry point, even when a standing policy would normally permit delivery.
-pub fn deliver(root: &Path, state: &Path, config: &Path, e: &Envelope, by: &str, now: i64) -> Result<String, String> {
+pub fn deliver(root: &Path, state: &Path, config: &Path, e: &Envelope, by: &str, now: i64) -> Result<String, crate::CptError> {
     deliver_checked(root, state, config, e, None, by, now)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn deliver_reviewed(root: &Path, state: &Path, config: &Path, e: &Envelope, digest: &str, expires_at: i64, by: &str, now: i64) -> Result<String, String> {
+pub fn deliver_reviewed(root: &Path, state: &Path, config: &Path, e: &Envelope, digest: &str, expires_at: i64, by: &str, now: i64) -> Result<String, crate::CptError> {
     deliver_checked(root, state, config, e, Some((digest, expires_at)), by, now)
 }
 
-fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, review: Option<(&str, i64)>, by: &str, now: i64) -> Result<String, String> {
+fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, review: Option<(&str, i64)>, by: &str, now: i64) -> Result<String, crate::CptError> {
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
     if let Some(why) = e.held(state) {
-        return Err(format!("envelope {}: {why}", e.id));
+        return Err(crate::CptError::refused(format!("envelope {}: {why}", e.id)));
     }
     let (_, current) = load_envelope(root, &e.compartment, &e.id)?;
     if &current != e {
@@ -825,17 +859,17 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
     // As written by cpt send: out/ is the session's to write, the state folder is not.
     let written = fates(state, &e.compartment)?.get(&e.id).and_then(|f| f.sha256.clone());
     if written.as_deref() != Some(written_sha(e)?.as_str()) {
-        return Err(format!("envelope {} changed since cpt send wrote it (or was written before cpt kept its sha256): not sent; withdraw it and send it again", e.id));
+        return Err(crate::CptError::refused(format!("envelope {} changed since cpt send wrote it (or was written before cpt kept its sha256): not sent; withdraw it and send it again", e.id)));
     }
     if let Some(why) = refusal(root, e)? {
-        return Err(why);
+        return Err(crate::CptError::refused(why));
     }
     let (_, ch) = channel_of(root, &e.compartment, &e.channel)?;
     let transport = match (e.exact_review || ch.exact_review, review) {
         (true, Some((expected, expires_at))) => {
             let scopes = [format!("compartment:{}", e.compartment), "decision:send".into()];
             if let Some(hold) = crate::autonomy::held(state, &scopes)? {
-                return Err(format!("exact delivery is held by scope {}", hold.scope));
+                return Err(crate::CptError::refused(format!("exact delivery is held by scope {}: {} (cpt unhold {} at the terminal)", hold.scope, hold.reason, hold.scope)));
             }
             if !(now < expires_at && expires_at <= now.saturating_add(300)) {
                 return Err("envelope review expired or has an invalid expiry".into());
@@ -847,7 +881,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
             let token = ch.token.as_deref().map(|name| {
                 crate::secrets::Store::host(config)?.get(&e.compartment, name)
             }).transpose()?;
-            Box::new(Prog { command: program.command, sha256: program.sha256, token }) as Box<dyn Backend>
+            Box::new(Prog { program, token }) as Box<dyn Backend>
         }
         (true, None) => return Err("this channel requires terminal confirmation of the exact envelope and route".into()),
         (false, Some(_)) => return Err("channel no longer uses exact review".into()),
@@ -857,7 +891,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
     let shadowed = with_fates(state, &e.compartment, |f| {
         let fate = f.get_mut(&e.id).ok_or_else(|| format!("no envelope {}", e.id))?;
         if fate.status != Status::Pending {
-            return Err(format!("envelope {} is {}, not pending", e.id, fate.status.word()));
+            return Err(crate::CptError::refused(format!("envelope {} is {}, not pending", e.id, fate.status.word())));
         }
         fate.status = Status::Sending;
         fate.at = Some(now);
@@ -896,7 +930,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
     }
     // Transport errors are ambiguous, including failed/malformed replies after posting.
     // Keep the durable Sending state rather than issuing another request.
-    posted
+    Ok(posted?)
 }
 
 /// Record the receipt a person independently verified after an ambiguous outcome.
@@ -937,7 +971,7 @@ fn tell_matter(root: &Path, e: &Envelope, posted: &str) -> Result<(), String> {
 }
 
 /// Withdraw a pending envelope: it will never be sent.
-pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<(), String> {
+pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<(), crate::CptError> {
     with_fates(state, c, |f| match f.get_mut(id) {
         Some(x) if x.status == Status::Pending => {
             x.status = Status::Withdrawn;
@@ -945,14 +979,14 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
             x.by = Some(by.into());
             Ok(())
         }
-        Some(x) => Err(format!("envelope {id} is {}, not pending", x.status.word())),
-        None => Err(format!("compartment '{c}' has no envelope {id}")),
+        Some(x) => Err(crate::CptError::refused(format!("envelope {id} is {}, not pending", x.status.word()))),
+        None => Err(format!("compartment '{c}' has no envelope {id}").into()),
     })?;
     audit::append(root, &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "withdrawn", "compartment": c, "envelope": id, "by": by }))
-        .map(|_| ())
+        .map(|_| ()).map_err(Into::into)
 }
 
-pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), String> {
+pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), crate::CptError> {
     with_fates(state, c, |f| {
         if let Some(x) = f.get_mut(id) {
             x.shadowed = true;
@@ -963,7 +997,7 @@ pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), St
 
 /// Forget the envelopes of `c` sent or withdrawn before `before`; their ids (the caller
 /// removes their files).
-pub fn expire(state: &Path, c: &CompartmentId, before: i64) -> Result<Vec<String>, String> {
+pub fn expire(state: &Path, c: &CompartmentId, before: i64) -> Result<Vec<String>, crate::CptError> {
     if !fates_path(state, c).is_file() {
         return Ok(Vec::new());
     }
@@ -1090,7 +1124,7 @@ pub fn contested(compartments: &[crate::intake::Compartment]) -> std::collection
 }
 
 pub fn place_key(ch: &Channel, place: &str) -> String {
-    format!("{:?}:{}:{place}", ch.kind, ch.backend.as_deref().unwrap_or_default())
+    format!("{}:{place}", ch.program().unwrap_or(ch.kind.name()))
 }
 
 /// What takes the person's reply on a channel: (compartment, channel, the reply, question).
@@ -1171,7 +1205,7 @@ fn poll_one(
     if ch.questions.is_some() {
         for (qid, place, posted, since) in crate::queue::posted_open(state, c, name)? {
             let msgs = match b.read(&place, Some(&posted), since.as_deref()) {
-                Ok(m) => m,
+                Ok(p) => p.messages,
                 Err(e) => {
                     failed(r, &format!("question {qid}"), e);
                     continue;
@@ -1197,18 +1231,25 @@ fn poll_one(
     // What people write where it listens; and the threads its converse role answers.
     for place in &ch.listen {
         let first = !s.cursor.contains_key(place);
-        let msgs = match b.read(place, None, s.cursor.get(place).map(String::as_str)) {
-            Ok(m) => m,
+        // An empty cursor: the place was empty when reading started, so all it has is news.
+        let since = s.cursor.get(place).map(String::as_str).filter(|c| !c.is_empty());
+        let page = match b.read(place, None, since) {
+            Ok(p) => p,
             Err(e) => {
                 failed(r, place, e);
                 continue;
             }
         };
+        let msgs = page.messages;
         // The first read only marks where reading starts: what was there before is not news.
+        // Where that is, is the backend's to say (its last message, or its cursor). With
+        // neither, nothing marks where reading starts: the place stays a first read, so a
+        // backend that later answers with the whole history does not make all of it news.
         if first {
-            let start = msgs.last().map(|m| m.id.clone()).unwrap_or_else(|| format!("{now}.000000"));
-            s.cursor.insert(place.clone(), start);
-            save_seen(state, c, name, &s)?;
+            if let Some(start) = msgs.last().map(|m| m.id.clone()).or(page.cursor) {
+                s.cursor.insert(place.clone(), start);
+                save_seen(state, c, name, &s)?;
+            }
             continue;
         }
         for m in &msgs {
@@ -1229,7 +1270,7 @@ fn poll_one(
     let threads: Vec<(String, Thread)> = s.threads.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     for (tid, t) in threads {
         let msgs = match b.read(&t.place, Some(&tid), t.last.as_deref()) {
-            Ok(m) => m,
+            Ok(p) => p.messages,
             Err(e) => {
                 failed(r, &format!("thread {tid}"), e);
                 continue;

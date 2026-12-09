@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-status/1",
+  "title": "cpt ext status result",
+  "description": "Whether the extension files stand as the person accepted them. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "accepted",
+    "added",
+    "changed",
+    "removed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-status/1"
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

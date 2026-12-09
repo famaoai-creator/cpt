@@ -343,8 +343,8 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
 /// change (`decision = "label"`). `None`: it only narrows (or changes nothing); `Some(what)`:
 /// the first thing it widens, which is the person's alone. A label that does not parse now
 /// gives nothing to compare with: repairing it is the person's.
-pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<String>, String> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<String>, crate::CptError> {
+    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
@@ -452,8 +452,8 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
 /// Anyone but a person (`by` not `person:…`, a rule) only narrows: checked here against the
 /// label as it is read for the write, under a lock that cpt's other writes of the label wait
 /// for, so a change made since the caller's own check is not widened back.
-pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
-    let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, crate::CptError> {
+    let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let locks = root.join(crate::audit::AUDIT_DIR).join("label");
     crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{id}.lock"))).map_err(|e| format!("{}: {e}", locks.display()))?;
@@ -462,22 +462,22 @@ pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, know
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
-        return Err(format!("{} changed since it was read: read it again", file.display()));
+        return Err(format!("{} changed since it was read: read it again", file.display()).into());
     }
     if !by.starts_with("person:") {
         if let Some(w) = widens(&before, text) {
-            return Err(format!("{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again", file.display()));
+            return Err(format!("{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again", file.display()).into());
         }
     }
     let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
     if l.compartment != cid {
-        return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
+        return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()).into());
     }
     if l.personal != Label::parse(&before).map(|b| b.personal).unwrap_or(l.personal) {
         return Err("whether a compartment is the person's own (personal) is not changed here".into());
     }
     if let Some(n) = l.allow.iter().find(|n| !known(n)) {
-        return Err(format!("allow {n:?}: not defined in connections.toml (nor built in)"));
+        return Err(format!("allow {n:?}: not defined in connections.toml (nor built in)").into());
     }
     let after_sha = crate::audit::sha256_hex(text.as_bytes());
     if after_sha == before_sha {
@@ -521,7 +521,7 @@ mod narrowing {
         std::fs::write(&file, text("\"claude\"")).unwrap();
         let rule = "policy:narrow (owner person:me)";
         let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule).unwrap_err();
-        assert!(e.contains("only a person widens"), "{e}");
+        assert!(e.message.contains("only a person widens"), "{e}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"claude\""));
         // What still narrows the label as it is now, the rule writes; the person widens.
         set(&root, "company-b", &text(""), None, &|_| true, rule).unwrap();
@@ -544,7 +544,7 @@ mod narrowing {
         assert_eq!(narrows(&root, "b", rule_text).unwrap(), None, "a narrowing when it was decided");
         set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p").unwrap();
         let e = set(&root, "b", rule_text, None, &known, "policy:r-1").unwrap_err();
-        assert!(e.contains("widen"), "{e}");
+        assert!(e.message.contains("widen"), "{e}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("[\"claude\"]"), "the person's narrowing stands");
         // A narrowing of the label as it is now is written.
         set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1").unwrap();

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.config-put/1",
+  "title": "A request to write one of the operator's files: `cpt config put` reads it (stdin, or --in <file>) from an operator's program, checks the text as cpt reads that file, writes it whole and answers cpt.config-put/1 ({file, path, sha256, state, written}). The file then waits for the person's cpt ext accept.",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "file",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.config-put/1"
+    },
+    "file": {
+      "type": "string",
+      "description": "relative to cpt's config folder, one of the governed files (cpt ext files): e.g. connections.toml, models.toml, ext/console.toml, ext/console/panels/x.json"
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 1048576
+    },
+    "if_sha256": {
+      "type": "string",
+      "description": "the sha256 the file must have now (\"\" for no file); otherwise nothing is written (kind refused)"
+    }
+  },
+  "additionalProperties": false
+}

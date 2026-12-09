@@ -734,13 +734,13 @@ mod worker_env_tests {
     fn a_worker_sees_only_the_environment_it_needs() {
         // SAFETY: tests of this module set no variable another test reads.
         unsafe {
-            std::env::set_var("CPT_CONSOLE_GRANT", "g-secret");
+            std::env::set_var(cpt_client::env::CONSOLE_GRANT, "g-secret");
             std::env::set_var("CPT_VOICE_TEST_KEY", "k");
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let out = runtime.block_on(async { super::worker("/usr/bin/env", &["CPT_VOICE_TEST_KEY".to_owned()]).output().await }).unwrap();
         let env = String::from_utf8_lossy(&out.stdout);
-        assert!(!env.contains("CPT_CONSOLE_GRANT"), "{env}");
+        assert!(!env.contains(cpt_client::env::CONSOLE_GRANT), "{env}");
         // What its setting names (env = [...]) is passed too.
         assert!(env.contains("CPT_VOICE_TEST_KEY=k"), "{env}");
         assert!(env.lines().all(|l| l.starts_with("CPT_VOICE_TEST_KEY=") || super::WORKER_ENV.iter().any(|n| l.starts_with(&format!("{n}=")))), "{env}");

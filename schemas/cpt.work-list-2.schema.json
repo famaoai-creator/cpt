@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-list/2",
+  "title": "cpt work list (across compartments) result",
+  "description": "Work items across compartments, with where each stands and what to do next. print_json wraps a JSON array as {schema, items}. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-list/2"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "compartment",
+          "work",
+          "status",
+          "stands",
+          "goal",
+          "round",
+          "next"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "<compartment>:<work>"
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "work": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stands": {
+            "type": "string",
+            "description": "status, or due / stuck for open work"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "recipe": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "round": {
+            "type": "integer"
+          },
+          "rounds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "advice": {},
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

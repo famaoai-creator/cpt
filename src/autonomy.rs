@@ -4,7 +4,10 @@
 //! The person writes `<config>/autonomy.toml` (a session never can: the config folder is
 //! closed to agents). Nothing is delegated unless a rule names it, and a new rule runs in
 //! the shadow: cpt records what it would have decided while the person still decides, so
-//! the person can see how often they agree before turning it live.
+//! the person can see how often they agree before turning it live. The exception is cpt's
+//! built-in rules ([`builtin_rules`]): decisions that only keep a record (that a Work used a
+//! knowledge note), live from the start, which a rule of the person's replaces and a pack,
+//! a Cedar forbid or a hold stops.
 //!
 //! ```toml
 //! owner = "Taro Yamada"      # the person accountable for what the rules decide (required)
@@ -61,7 +64,7 @@ pub const CEDAR_FILE: &str = "autonomy.cedar";
 pub const CONTROLS_DIR: &str = "controls";
 
 /// The decisions a rule may delegate.
-pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer", "agenda", "knowledge", "label", "define", "record"];
+pub const DELEGABLE: &[&str] = &["accept", "rework", "dispatch", "share", "release", "dispose", "prune", "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer", "agenda", "knowledge", "label", "define", "record", "config"];
 /// record: the most a rule may start before a meeting's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most meetings a day it may start.
 pub const RECORD_LEAD_MAX: u32 = 10;
@@ -128,6 +131,11 @@ pub struct Rule {
     /// act: may decide writes the operator marked irreversible too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub irreversible: bool,
+    /// config: the operator's files (relative to the config folder; a trailing `/` names a
+    /// folder) whose change a program wrote through `cpt config put` the rule may accept.
+    /// Never the files that declare limits or grants (`crate::ext::rule_may_accept`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// The record each key must have against the person's later decisions before the rule
     /// goes live (see `crate::judgment`); until then it runs in the shadow, its keys asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +153,9 @@ pub struct Rule {
     /// it, only those a person accepted, so a person is in the chain before the microphone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rule_accepted: bool,
+    /// A built-in rule: only asks about this (`Ask::what`). Never written by the person.
+    #[serde(skip)]
+    pub only: Option<&'static str>,
 }
 
 impl Rule {
@@ -383,6 +394,31 @@ impl Policy {
 
 /// The rule's id: a hash of what it says, so a changed rule is a new rule (with its own
 /// counts and its own shadow record).
+/// Who a rule's decision is by: `policy:<rule> (owner <owner>)`, or for a built-in rule, cpt's
+/// (no one wrote it; the person may replace or forbid it).
+pub fn decided_by(rule: &str, owner: Option<&str>) -> String {
+    if builtin_rules().iter().any(|(id, _)| *id == rule) {
+        format!("policy:{rule} ({BUILTIN})")
+    } else {
+        format!("policy:{rule} (owner {})", owner.unwrap_or_default())
+    }
+}
+
+/// Where cpt's built-in rules are written, as `cpt autonomy show` says.
+pub const BUILTIN: &str = "cpt (built-in)";
+
+/// cpt's built-in rules, live from the start: decisions that only keep a record, whose asking
+/// the person every time would be noise. Each is the person's to replace (a rule of theirs
+/// for the decision) or forbid (a pack, a Cedar forbid, a hold).
+/// * `default-knowledge-used`: recording that a Work's criterion used a knowledge note
+///   (`cpt knowledge used`: the statistics knowledge is measured by). Adopting a recipe from
+///   that evidence (`cpt knowledge adopt-recipe`) is not covered.
+pub fn builtin_rules() -> Vec<(&'static str, Rule)> {
+    let mut used: Rule = toml::from_str("decision = \"knowledge\"\nmode = \"live\"").expect("the built-in rule parses");
+    used.only = Some("used");
+    vec![("default-knowledge-used", used)]
+}
+
 pub fn rule_id(r: &Rule) -> String {
     let text = serde_json::to_string(r).unwrap_or_default();
     format!("r-{}", &audit::sha256_hex(text.as_bytes())[..12])
@@ -448,11 +484,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", cedar_path.display())),
     };
-    let f = match read_toml::<PolicyFile>(&path)? {
-        Some(f) => f,
-        None if cedar_text.is_none() => return Ok(Policy { tz: "+00:00".into(), ..Default::default() }),
-        None => PolicyFile::default(),
-    };
+    // No policy: only cpt's built-in rules (below).
+    let f = read_toml::<PolicyFile>(&path)?.unwrap_or_default();
     // What every decision names: both files' text.
     let sha256 = Some(audit::sha256_hex(format!("{}\n--\n{}", fs::read_to_string(&path).unwrap_or_default(), cedar_text.clone().unwrap_or_default()).as_bytes()));
     let tz = f.tz.clone().unwrap_or_else(|| "+00:00".into());
@@ -553,6 +586,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("grace_minutes", r.grace_minutes.is_some(), &["record"][..]),
             ("overrun_minutes", r.overrun_minutes.is_some(), &["record"][..]),
             ("rule_accepted", r.rule_accepted, &["record"][..]),
+            ("files", !r.files.is_empty(), &["config"][..]),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
@@ -568,6 +602,14 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         if d == "record" {
             check_record(&r).map_err(|e| format!("{}: a record rule {e}", path.display()))?;
+        }
+        if d == "config" {
+            if r.files.is_empty() || r.compartment != "*" {
+                return Err(format!("{}: a config rule names the files it may accept (files = [...]), and is for the whole tree (compartment = \"*\")", path.display()));
+            }
+            for f in &r.files {
+                crate::ext::rule_may_accept(f).map_err(|e| format!("{}: a config rule: {e}", path.display()))?;
+            }
         }
         if let Some((name, _)) = packs.iter().find(|(_, p)| p.forbid.contains(&r.decision)) {
             dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
@@ -620,6 +662,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 grace_minutes: None,
                 overrun_minutes: None,
                 rule_accepted: false,
+                only: None,
+                files: Vec::new(),
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
                 irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
                     None | Some("false") => false,
@@ -639,6 +683,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             if spec.actions.iter().any(|a| a == "release") && rule.keys.is_empty() {
                 return Err(format!("{origin}: rule {}: a release rule names @keys (roles whose agents read the file first)", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "config") {
+                return Err(format!("{origin}: rule {}: a config rule is written in {POLICY_FILE} (it names the files it may accept, and cpt keeps the gate, controls and ext the person's); Cedar may forbid config", spec.name));
             }
             if spec.actions.iter().any(|a| a == "record") {
                 return Err(format!("{origin}: rule {}: a record rule is written in {POLICY_FILE} (cpt checks its calendar source, start window and daily cap); Cedar may forbid record", spec.name));
@@ -660,6 +707,25 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             e.bound = Some(std::sync::Arc::new(crate::cedar::Bound::new(&bound_text, &origin)?));
             rules.push(e);
         }
+    }
+    // cpt's built-in rules, after the person's: each only where no rule of the person's takes
+    // its decision (the person's rule, even in the shadow, decides instead), and narrowed or
+    // forbidden by the packs as any rule.
+    for (id, r) in builtin_rules() {
+        if rules.iter().any(|e: &Effective| e.decisions.contains(&r.decision)) {
+            continue;
+        }
+        let say = |why: String| json!({ "id": id, "decision": r.decision, "why": why });
+        if let Some((name, _)) = packs.iter().find(|(_, p)| p.forbid.contains(&r.decision)) {
+            dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
+            continue;
+        }
+        if let Some((name, n)) = packs.iter().find_map(|(name, p)| p.keys_min.get(&r.decision).filter(|n| **n > 0).map(|n| (name, n))) {
+            dropped.push(say(format!("pack '{name}' needs {n} key(s) for {}; the built-in rule names none", r.decision)));
+            continue;
+        }
+        let decisions = vec![r.decision.clone()];
+        rules.push(fold(&packs, id.into(), r, decisions, BUILTIN.into(), None));
     }
     for v in &f.via {
         let bad = |why: String| Err(format!("{}: via {:?}: {why}", path.display(), v.channel));
@@ -803,6 +869,13 @@ pub fn as_cedar(e: &Effective) -> String {
     if !r.tools.is_empty() {
         c.push(format!("(context has tool && {}.contains(context.tool))", list(&r.tools)));
     }
+    if !r.files.is_empty() {
+        let one = |f: &String| match f.strip_suffix('/') {
+            Some(dir) => format!("context.subject like {}", cedar_str(&format!("{dir}/*"))),
+            None => format!("context.subject == {}", cedar_str(f)),
+        };
+        c.push(format!("({})", r.files.iter().map(one).collect::<Vec<_>>().join(" || ")));
+    }
     format!(
         "@id({}) permit (principal, action == Cpt::Action::{}, {resource})\nwhen {{ {} }};",
         cedar_str(&e.id),
@@ -843,13 +916,26 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
         Some(("compartment", c)) => crate::label::CompartmentId::new(c).is_ok(),
         Some(("recipe" | "source" | "process" | "matter", x)) => x.split_once('/').is_some_and(|(c, r)| crate::label::CompartmentId::new(c).is_ok() && !r.is_empty()),
         Some(("decision", d)) => DELEGABLE.contains(&d) || PLANNED.contains(&d),
+        // An extension's own scope, which the extension checks (`cpt hold list`):
+        // `ext:<name>/<c>`, or something of it, `ext:<name>/<c>/<id>`.
+        Some(("ext", x)) => {
+            let mut parts = x.splitn(3, '/');
+            let (name, c, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next());
+            !name.is_empty()
+                && name.len() <= 32
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && crate::label::CompartmentId::new(c).is_ok()
+                && id.is_none_or(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+        }
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
+        // A loop of <config>/loops.toml (cpt loop run checks it).
+        Some(("loop", name)) => crate::loops::name_ok(name),
         _ => false,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d> or rule:<id>"))
+        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id>, loop:<name> or ext:<name>/<c>[/<id>]"))
     }
 }
 
@@ -1032,6 +1118,8 @@ fn matches(r: &Rule, a: &Ask) -> bool {
         && (r.tools.is_empty() || a.tool.is_some_and(|t| r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))))
         && (a.effect != Some("irreversible") || r.irreversible)
         && (a.decision != "record" || a.scheduled.is_some())
+        && (a.decision != "config" || crate::ext::file_in(&r.files, a.subject))
+        && r.only.is_none_or(|w| w == a.what)
 }
 
 /// The scopes a decision falls under, for holds.
@@ -1229,7 +1317,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         // the decision that stands, and the meeting counts once toward `daily`.
         if a.decision == "record" {
             if let Some(d) = l.iter().rev().find(|d| d.rule == r.rule && d.decision == a.decision && d.subject == a.subject && d.mode == Mode::Live) {
-                let by = format!("policy:{} (owner {})", r.rule, p.owner.clone().unwrap_or_default());
+                let by = decided_by(&r.rule, p.owner.as_deref());
                 return Ok(Outcome::Live { rule: r.rule.clone(), by, sampled: d.sampled, again: true });
             }
         }
@@ -1253,7 +1341,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     };
     let n = l.last().map_or(1, |d| d.n + 1);
     let owner = p.owner.clone().unwrap_or_default();
-    let by = format!("policy:{} (owner {owner})", r.rule);
+    let by = decided_by(&r.rule, p.owner.as_deref());
     l.push(Decided {
         n,
         at: crate::clock::rfc3339(now),
@@ -1474,6 +1562,10 @@ pub fn digest(state: &Path, p: &Policy, since: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    /// The rules the person wrote (not cpt's built-in ones).
+    fn written(p: &super::Policy) -> usize {
+        p.rules.iter().filter(|e| e.written_in != super::BUILTIN).count()
+    }
     use super::*;
 
     fn write(dir: &Path, name: &str, text: &str) {
@@ -1502,9 +1594,38 @@ mod tests {
     }
 
     #[test]
+    fn recording_a_knowledge_use_passes_by_cpts_built_in_rule_until_the_person_says_otherwise() {
+        let (state, noon) = (tmp("builtin-state"), 1_765_368_000);
+        let ask = |what| Ask { decision: "knowledge", compartment: "company-b", subject: "company-b:w1:0", what, actor: Some("program"), ..Default::default() };
+        // No policy: recording a use passes, live, by cpt's rule; adopting a recipe does not.
+        let d = tmp("builtin-none");
+        let p = load(&d).unwrap();
+        assert!(matches!(consider(&state, &p, &ask("used"), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Live, .. })));
+        assert!(matches!(consider(&state, &p, &ask("adopt"), noon).unwrap(), Considered::Person(_)));
+        assert_eq!(decided_by("default-knowledge-used", Some("P")), "policy:default-knowledge-used (cpt (built-in))");
+        assert_eq!(decided_by("r-1", Some("P")), "policy:r-1 (owner P)");
+        // A rule of the person's for knowledge replaces it, even one in the shadow.
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"knowledge\"\n");
+        let p = load(&d).unwrap();
+        assert!(p.rules.iter().all(|e| e.written_in != BUILTIN));
+        assert!(matches!(consider(&state, &p, &ask("used"), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Shadow, .. })));
+        // One for another compartment too: the person's rules govern knowledge from then on.
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"knowledge\"\ncompartment = \"company-a\"\nmode = \"live\"\n");
+        let p = load(&d).unwrap();
+        assert!(matches!(consider(&state, &p, &ask("used"), noon).unwrap(), Considered::Person(_)));
+        // A pack that forbids delegating knowledge stops it, and says so.
+        write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"strict\"]\n");
+        write(&d, "controls/strict.toml", "title = \"t\"\nforbid = [\"knowledge\"]\n");
+        let p = load(&d).unwrap();
+        assert!(p.rules.is_empty() && p.dropped.iter().any(|x| x["id"] == "default-knowledge-used"), "{:?}", p.dropped);
+        assert!(matches!(consider(&state, &p, &ask("used"), noon).unwrap(), Considered::Person(_)));
+    }
+
+    #[test]
     fn no_file_delegates_nothing_and_rules_need_an_owner() {
         let d = tmp("owner");
-        assert!(load(&d).unwrap().rules.is_empty());
+        assert_eq!(written(&load(&d).unwrap()), 0);
+        assert_eq!(load(&d).unwrap().rules.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["default-knowledge-used"], "only cpt's built-in rule");
         write(&d, POLICY_FILE, "[[rule]]\ndecision = \"accept\"\n");
         assert!(load(&d).unwrap_err().contains("owner"));
         write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"policy\"\n");
@@ -1517,7 +1638,7 @@ mod tests {
         assert!(load(&d).unwrap_err().contains("keys is for"));
         write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"share\"\n[[rule]]\ndecision = \"accept\"\n");
         let p = load(&d).unwrap();
-        assert_eq!(p.rules.len(), 2);
+        assert_eq!(written(&p), 2);
         assert_eq!(p.rules[0].rule.mode, Mode::Shadow, "a new rule starts in the shadow");
     }
 
@@ -1531,7 +1652,7 @@ mod tests {
             "owner = \"P\"\npacks = [\"strict\"]\n[breaker]\nfailures = 5\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\nsample = 0.05\ndaily = 50\n[[rule]]\ndecision = \"dispatch\"\n",
         );
         let p = load(&d).unwrap();
-        assert_eq!(p.rules.len(), 1);
+        assert_eq!(written(&p), 1);
         let r = &p.rules[0];
         assert_eq!(r.rule.sample, 0.2);
         assert_eq!(r.rule.daily, Some(5));
@@ -1608,7 +1729,7 @@ mod tests {
                @id("no-friday") forbid (principal, action, resource) when { context.weekday == 5 };"#,
         );
         let p = load(&cfg).unwrap();
-        assert_eq!(p.rules.len(), 2);
+        assert_eq!(written(&p), 2);
         assert!(p.rules[0].written_in.contains("b-accept"));
         assert_eq!(p.cedar_policies[CEDAR_FILE], vec!["no-friday"]);
         let sat_noon = 1_765_022_400; // Saturday 2025-12-06 12:00 UTC
@@ -1653,7 +1774,7 @@ mod tests {
         let d = tmp("record-load");
         write(&d, POLICY_FILE, RECORD);
         let p = load(&d).unwrap();
-        assert_eq!((p.rules.len(), p.rules[0].rule.mode), (1, Mode::Shadow), "a new record rule starts in the shadow");
+        assert_eq!((written(&p), p.rules[0].rule.mode), (1, Mode::Shadow), "a new record rule starts in the shadow");
         assert_eq!(p.rules[0].rule.record_window(), (300, 300, 0));
         for (bad, why) in [
             (RECORD.replace("compartment = \"company-b\"", "compartment = \"*\""), "one compartment"),
@@ -1816,6 +1937,11 @@ mod tests {
         assert!(unhold(&root, &state, "compartment:company-b", "test").unwrap());
         assert!(matches!(decide(&root, &state, &p, &ask("company-b:w5"), now + 86_400).unwrap(), Outcome::Live { .. }));
         assert!(check_scope("compartment:Nope/x").is_err());
+        // An extension's scope: its name, a compartment, and what of it.
+        assert!(check_scope("ext:desk/company-b").is_ok() && check_scope("ext:desk/company-b/t1").is_ok());
+        for bad in ["ext:desk", "ext:Desk/company-b", "ext:desk/Nope", "ext:desk/company-b/", "ext:desk/company-b/a/b"] {
+            assert!(check_scope(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

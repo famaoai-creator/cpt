@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.recipe-comparison/1",
+  "title": "cpt-knowledge recipe comparison (answer)",
+  "description": "Answer of `process compare`: two recipe versions measured over Work cohorts; input to `adopt`, which ends in the core's cpt.recipe-adoption/1.",
+  "x-owner": "projects/knowledge",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "managed_root",
+    "baseline_cohort_sha256",
+    "candidate_cohort_sha256",
+    "baseline",
+    "candidate",
+    "start_seq",
+    "split_seq",
+    "cutoff_seq",
+    "baseline_metrics",
+    "candidate_metrics",
+    "first_pass_change_points",
+    "candidate_recipe_sha256",
+    "baseline_definition_count",
+    "candidate_definition_count",
+    "adoption_review_ready"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.recipe-comparison/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {},
+    "baseline_cohort_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "candidate_cohort_sha256": {
+      "type": "string",
+      "description": "lowercase hex SHA-256"
+    },
+    "baseline": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "string"
+    },
+    "start_seq": {
+      "type": "integer"
+    },
+    "split_seq": {
+      "type": "integer"
+    },
+    "cutoff_seq": {
+      "type": "integer"
+    },
+    "baseline_metrics": {
+      "type": "object"
+    },
+    "candidate_metrics": {
+      "type": "object"
+    },
+    "first_pass_change_points": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "candidate_recipe_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseline_definition_count": {
+      "type": "integer"
+    },
+    "candidate_definition_count": {
+      "type": "integer"
+    },
+    "adoption_review_ready": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

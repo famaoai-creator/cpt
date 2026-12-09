@@ -143,7 +143,7 @@ pub fn fates(state: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Fate>, 
     }
 }
 
-fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, String>) -> Result<T, String> {
+fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let d = state.join("act");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
@@ -154,17 +154,17 @@ fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
     Ok(r)
 }
 
-fn folder(root: &Path, c: &CompartmentId) -> Result<PathBuf, String> {
-    crate::run::compartments(root)?.into_iter().find(|(id, _)| id == c).map(|(_, d)| d).ok_or_else(|| format!("'{c}' is not a compartment of this tree"))
+fn folder(root: &Path, c: &CompartmentId) -> Result<PathBuf, crate::CptError> {
+    crate::run::compartments(root)?.into_iter().find(|(id, _)| id == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not a compartment of this tree")))
 }
 
 pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(crate::life::OUT).join("act").join(format!("{id}.json"))
 }
 
-pub fn load(root: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, String> {
+pub fn load(root: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crate::CptError> {
     if !id.starts_with("a-") || !id[2..].chars().all(|x| x.is_ascii_hexdigit()) {
-        return Err(format!("{id:?} is not an action id"));
+        return Err(crate::CptError::not_found(format!("{id:?} is not an action id")));
     }
     let p = envelope_path(&folder(root, c)?, id);
     let b = crate::work::read_artifact(&p).map_err(|_| format!("'{c}' has no action {id}"))?;
@@ -197,18 +197,18 @@ pub struct MatterCtx {
 }
 
 /// Why a matter's write may not be asked for now; the matter's state when it may.
-pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId, matter: &str, action: &str, args: &Value) -> Result<MatterCtx, String> {
-    let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| format!("no matter {matter} in {c}"))?;
+pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId, matter: &str, action: &str, args: &Value) -> Result<MatterCtx, crate::CptError> {
+    let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
     if m.status != crate::matter::Status::Active {
-        return Err(format!("matter {matter} is no longer active"));
+        return Err(format!("matter {matter} is no longer active").into());
     }
     if let Some(h) = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))? {
-        return Err(format!("matter {matter} is held ({}): {}", h.scope, h.reason));
+        return Err(format!("matter {matter} is held ({}): {}", h.scope, h.reason).into());
     }
     let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
     let (p, _) = crate::matter::declaration(config, &compartment, &m.process)?;
     let Some(allowed) = p.state.get(&m.state).and_then(|s| s.action(action)) else {
-        return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state));
+        return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state).into());
     };
     crate::process::args_bound(&allowed.args, args, &m.vars).map_err(|why| format!("matter {matter}, state {}: {action}: {why}", m.state))?;
     Ok(MatterCtx { id: m.id.clone(), process: m.process.clone(), state: m.state.clone(), visited: m.visits.keys().cloned().collect(), vars: m.vars.clone(), entered_seq: m.entered_seq })
@@ -295,7 +295,7 @@ pub fn ask<'a>(e: &'a Envelope, subject: &'a str, m: Option<&'a MatterCtx>, flag
 
 /// Decide a write asked for by a session (through the bridge): inline when a live rule
 /// decides at once, else deferred; refused when it may not be asked for at all.
-pub fn request(r: Request<'_>) -> Result<Verdict, String> {
+pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
     let args_text = r.args.to_string();
     if args_text.len() > MAX_ARGS {
         return Ok(Verdict::Refused(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10)));
@@ -304,7 +304,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
     let mctx = match r.matter {
         Some(m) => match matter_allows(r.root, r.config, r.state, r.compartment, m, &action, r.args) {
             Ok(x) => Some(x),
-            Err(why) => return Ok(Verdict::Refused(why)),
+            Err(why) => return Ok(Verdict::Refused(why.message)),
         },
         None => None,
     };
@@ -370,7 +370,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
         Ok(by) => {
             with_fates(r.state, r.compartment, |f| {
                 if f.contains_key(&id) {
-                    return Err(format!("action {id} exists already"));
+                    return Err(format!("action {id} exists already").into());
                 }
                 f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None, sha256: sha256.clone() });
                 Ok(())
@@ -381,7 +381,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, String> {
         Err(why) => {
             with_fates(r.state, r.compartment, |f| {
                 if f.contains_key(&id) {
-                    return Err(format!("action {id} exists already"));
+                    return Err(format!("action {id} exists already").into());
                 }
                 f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()), sha256: sha256.clone() });
                 Ok(())
@@ -428,7 +428,7 @@ pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, S
 
 /// The outcome of a call: `ok` when the connector answered without an error, `error` when
 /// it answered with one, `unknown` when no answer came.
-pub fn outcome_of(answer: &Result<Value, String>) -> &'static str {
+pub fn outcome_of<E>(answer: &Result<Value, E>) -> &'static str {
     match answer {
         Ok(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
         Ok(_) => "ok",
@@ -454,13 +454,13 @@ pub fn answer_values(answer: &Value) -> Value {
 /// Record what a call came back with, and tell the matter.
 /// `now` is when it was asked; the fate keeps when the answer came (an unhold before then
 /// is not one that came after the outcome was known).
-pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &Result<Value, String>, now: i64) -> Result<(), String> {
+pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &Result<Value, String>, now: i64) -> Result<(), crate::CptError> {
     let e = load(root, c, id)?;
     let outcome = outcome_of(answer);
     let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
     let seen = pin(&e)?;
     let same = with_fates(state, c, |f| {
-        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
         fate.status = Status::Done;
         fate.outcome = Some(outcome.into());
         fate.at = Some(now.max(crate::clock::now_unix()));
@@ -470,7 +470,7 @@ pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &R
                                    "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }))?;
     // An envelope changed since it was asked names no matter cpt trusts: none is told.
     if !same {
-        return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer"));
+        return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer").into());
     }
     if let Some(m) = &e.matter {
         let values = answer.as_ref().map(answer_values).unwrap_or(Value::Null);
@@ -522,32 +522,32 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
 /// is a connector the label does not allow. Recorded with the hashes of the arguments
 /// and the answer, never their text.
 #[allow(clippy::too_many_arguments)]
-pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, by: &str) -> Result<Value, String> {
+pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, by: &str) -> Result<Value, crate::CptError> {
     let args_text = args.to_string();
     if !args.is_object() {
         return Err("--args is a JSON object".into());
     }
     if args_text.len() > MAX_ARGS {
-        return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10));
+        return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10).into());
     }
     let conns = crate::connect::Connections::load(config)?;
     if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
-        return Err(format!("'{connection}' is not a connector of connections.toml"));
+        return Err(format!("'{connection}' is not a connector of connections.toml").into());
     }
     let reads = conns.reads.get(connection).map(Vec::as_slice).unwrap_or_default();
     if !crate::connect::reads_tool(reads, tool) {
-        return Err(format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request"));
+        return Err(format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request").into());
     }
     if conns.effects.get(connection).and_then(|t| effect_of(t, tool)).is_some() {
-        return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)"));
+        return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)").into());
     }
-    let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))?;
+    let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
     let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
     if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
-        return Err(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow"));
+        return Err(crate::CptError::refused(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow")));
     }
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
-        return Err(format!("held ({}): {}", h.scope, h.reason));
+        return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
     }
     let answer = call(root, config, c, connection, tool, args);
     let outcome = outcome_of(&answer);
@@ -584,37 +584,37 @@ pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, con
 
 /// Deliver a deferred action: decided already (by the person, or a rule); cpt makes the
 /// call through the connector's bridge, outside any session.
-pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, String> {
+pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, crate::CptError> {
     let e = load(root, c, id)?;
     let asked = pin(&e)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
-        return Err(format!("action {id} carries another compartment's information: it is not called"));
+        return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
     }
     if let Some(m) = &e.matter {
         let now_in = matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
         // Asked in an earlier entry of its state (or another state): this entry asks anew.
         if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
-            return Err(format!("action {id} was asked in an earlier stay of matter {m} in its state; it is not made now (cpt act withdraw {c}/{id})"));
+            return Err(format!("action {id} was asked in an earlier stay of matter {m} in its state; it is not made now (cpt act withdraw {c}/{id})").into());
         }
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
     let _ = by;
     if let Some(why) = crate::filter::person_only_any(&filtered_now(state, &e)) {
-        return Err(format!("action {id}: {why}"));
+        return Err(format!("action {id}: {why}").into());
     }
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}"), "decision:act".into()])? {
-        return Err(format!("held ({}): {}", h.scope, h.reason));
+        return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
     }
     with_fates(state, c, |f| {
-        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
         if fate.status != Status::Pending {
-            return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+            return Err(crate::CptError::refused(format!("action {id} is {:?}, not pending", fate.status).to_lowercase()));
         }
         if fate.sha256.as_deref() != Some(asked.as_str()) {
             return Err(format!(
                 "action {id} is not what was asked: its envelope in out/act changed since (or it was asked before cpt kept its fingerprint); withdraw it (cpt act withdraw {c}/{id}) and ask again"
-            ));
+            ).into());
         }
         fate.status = Status::Executing;
         fate.at = Some(now);
@@ -625,11 +625,11 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
     let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
     finish(root, state, c, id, &answer, now)?;
-    answer
+    Ok(answer?)
 }
 
 /// A rule in the shadow has recorded what it would do about this action (once).
-pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), String> {
+pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), crate::CptError> {
     with_fates(state, c, |f| {
         if let Some(x) = f.get_mut(id) {
             x.shadowed = true;
@@ -639,19 +639,19 @@ pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), St
 }
 
 /// Withdraw a deferred action (anyone outside sessions: it only narrows).
-pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<(), String> {
+pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<(), crate::CptError> {
     let e = load(root, c, id)?;
     with_fates(state, c, |f| {
-        let fate = f.get_mut(id).ok_or_else(|| format!("no action {id}"))?;
+        let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
         if fate.status != Status::Pending {
-            return Err(format!("action {id} is {:?}, not pending", fate.status).to_lowercase());
+            return Err(crate::CptError::refused(format!("action {id} is {:?}, not pending", fate.status).to_lowercase()));
         }
         fate.status = Status::Withdrawn;
         fate.at = Some(now);
         fate.by = Some(by.into());
         Ok(())
     })?;
-    log(root, &e, "withdrawn", json!({ "by": by }))
+    Ok(log(root, &e, "withdrawn", json!({ "by": by }))?)
 }
 
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the

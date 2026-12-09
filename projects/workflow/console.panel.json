@@ -11,23 +11,23 @@
       "items": [
         {
           "title": "作業の状態を確認",
-          "subtitle": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" \"$WORKFLOW_DB\" status \"$WORK_ID\"",
+          "subtitle": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" status \"$WORK_ID\"",
           "actions": [
             {
               "kind": "copy",
               "label": "コマンドをコピー",
-              "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" \"$WORKFLOW_DB\" status \"$WORK_ID\""
+              "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" status \"$WORK_ID\""
             }
           ]
         },
         {
           "title": "作業の実行計画を確認",
-          "subtitle": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" \"$WORKFLOW_DB\" plan \"$WORK_ID\" writer",
+          "subtitle": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" plan \"$WORK_ID\" writer",
           "actions": [
             {
               "kind": "copy",
               "label": "コマンドをコピー",
-              "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" \"$WORKFLOW_DB\" plan \"$WORK_ID\" writer"
+              "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" plan \"$WORK_ID\" writer"
             }
           ]
         }

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.desks/1",
+  "title": "tick or threads over several desks",
+  "description": "cpt-desk tick / threads with several desks in desk.toml and no --to (projects/desk/src/main.rs): one item per desk, in its compartment: that desk's cpt.desk/1 or cpt.desk-threads/1 answer, or the error that stopped it (the others still ran). Shown to the person only; no desk's coordinator sees another's. Owner: projects/desk.",
+  "x-owner": "projects/desk",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.desks/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "compartment"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

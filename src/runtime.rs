@@ -3,8 +3,9 @@
 //! A tool (ffmpeg, whisper.cpp, an mlx-whisper Python environment) is described by a
 //! record in Kyberion's format (`tool-runtimes/<id>.json`): which platforms it runs on,
 //! how to probe it, how to install it per platform, and where its managed environment
-//! lives. cpt ships some records and reads the operator's from `<config>/tool-runtimes/`
-//! (same `tool_id`: the operator's wins), so a record written for Kyberion works here as is.
+//! lives. cpt ships some records (the distribution's list, [`cpt_adapter::driver::runtimes`])
+//! and reads the operator's from `<config>/tool-runtimes/` (same `tool_id`: the operator's
+//! wins), so a record written for Kyberion works here as is.
 //!
 //! What differs between operating systems is read from [`crate::platform::Facts`] and
 //! from the record (`platforms`, `install_backend_platform_overrides`, the `{os}-{arch}`
@@ -27,18 +28,6 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-
-/// The records cpt ships (Kyberion's, plus whisper.cpp for cpt's own listen engine).
-const BUNDLED: &[&str] = &[
-    include_str!("../tool-runtimes/ffmpeg.json"),
-    include_str!("../tool-runtimes/poppler.json"),
-    include_str!("../tool-runtimes/tesseract.json"),
-    include_str!("../tool-runtimes/espeak_ng.json"),
-    include_str!("../tool-runtimes/mlx_whisper.json"),
-    include_str!("../tool-runtimes/faster_whisper.json"),
-    include_str!("../tool-runtimes/whisper_cpp.json"),
-    include_str!("../tool-runtimes/apple_container.json"),
-];
 
 pub const DIR: &str = "tool-runtimes";
 
@@ -294,7 +283,7 @@ impl Registry {
 
     pub fn load_for(config_dir: Option<&Path>, state_dir: &Path, facts: Facts, arch: &str) -> Result<Registry, String> {
         let mut records = BTreeMap::new();
-        for (i, text) in BUNDLED.iter().enumerate() {
+        for (i, (_, text)) in cpt_adapter::driver::runtimes::BUNDLED.iter().enumerate() {
             for r in parse(text, &format!("bundled record {i}"))? {
                 records.insert(r.tool_id.clone(), r);
             }
@@ -556,13 +545,13 @@ impl Registry {
     }
 
     /// What `cpt tools install` would do on this machine, as argv lists, without doing it.
-    pub fn plan(&self, r: &Record) -> Result<Plan, String> {
+    pub fn plan(&self, r: &Record) -> Result<Plan, crate::CptError> {
         let s = self.status(r);
         if matches!(s.stage.as_str(), "disabled" | "unsupported") {
-            return Err(format!("{} is {}: {}", r.tool_id, s.stage, s.reason.unwrap_or_default()));
+            return Err(format!("{} is {}: {}", r.tool_id, s.stage, s.reason.unwrap_or_default()).into());
         }
         if !r.supported_modes.iter().any(|m| m == "approved_install" || m == "installed") {
-            return Err(format!("{}'s record does not allow installing it", r.tool_id));
+            return Err(crate::CptError::refused(format!("{}'s record does not allow installing it", r.tool_id)));
         }
         let env = self.env_dir(r);
         if let Some((mb, a)) = r.artifact_for(self.facts.os, &self.arch) {

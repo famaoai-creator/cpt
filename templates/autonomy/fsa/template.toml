@@ -1,0 +1,3 @@
+title = "Financial services (Japan FSA)"
+description = "The autonomous rules under a control pack for financial institutions: rules prove themselves in the shadow before they go live, decisions only in office hours, two keys for disclosure, a larger sample, a long log."
+packs = ["fsa"]

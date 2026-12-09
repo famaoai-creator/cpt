@@ -48,12 +48,12 @@ fn dir(root: &Path, run: &str) -> PathBuf {
 }
 
 /// The talk rules of `compartment`, or why its sessions may not talk.
-pub fn rules(root: &Path, compartment: &CompartmentId) -> Result<TalkRules, String> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(id, _)| id == compartment).ok_or_else(|| format!("no compartment '{compartment}'"))?;
+pub fn rules(root: &Path, compartment: &CompartmentId) -> Result<TalkRules, crate::CptError> {
+    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(id, _)| id == compartment).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{compartment}'")))?;
     let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?;
-    crate::Label::parse(&text)?
+    Ok(crate::Label::parse(&text)?
         .talk
-        .ok_or_else(|| format!("compartment '{compartment}' does not let its sessions talk with each other (no [talk] in its label)"))
+        .ok_or_else(|| format!("compartment '{compartment}' does not let its sessions talk with each other (no [talk] in its label)"))?)
 }
 
 /// A running launch of `compartment` other sessions may talk with.
@@ -119,7 +119,7 @@ pub fn note_turn(root: &Path, compartment: &CompartmentId, from: &str, to: &str,
 }
 
 /// Send `text` from launch `from` to launch `to`, both running in `compartment`.
-pub fn send(root: &Path, compartment: &CompartmentId, from: &str, from_name: &str, to: &str, text: &str) -> Result<String, String> {
+pub fn send(root: &Path, compartment: &CompartmentId, from: &str, from_name: &str, to: &str, text: &str) -> Result<String, crate::CptError> {
     let r = rules(root, compartment)?;
     if !valid_run(from) || !valid_run(to) {
         return Err("not a launch id".into());
@@ -131,7 +131,7 @@ pub fn send(root: &Path, compartment: &CompartmentId, from: &str, from_name: &st
         return Err("a session does not message itself".into());
     }
     if !sessions(root, compartment, Some(from))?.iter().any(|p| p.run == to) {
-        return Err(format!("no running session '{to}' in compartment '{compartment}' (see talk_sessions)"));
+        return Err(crate::CptError::not_found(format!("no running session '{to}' in compartment '{compartment}' (see talk_sessions)")));
     }
     within_limit(root, from, &r)?;
     let now = crate::clock::now_unix();
@@ -301,16 +301,16 @@ pub fn take_in(root: &Path, compartment: &CompartmentId, run: &str, carried: &Or
 
 /// Leave `text` for the running launch `to` from outside the compartments, carrying
 /// `carries` (see [`declared`]). Its Stop hook gives it to the agent. Returns its id.
-pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Result<String, String> {
+pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Result<String, crate::CptError> {
     if !valid_run(to) {
         return Err("not a launch id".into());
     }
     if text.trim().is_empty() {
         return Err("say something".into());
     }
-    let r = crate::life::runs(root)?.into_iter().find(|r| r.run == to).ok_or_else(|| format!("no run '{to}'; cpt sessions lists them"))?;
+    let r = crate::life::runs(root)?.into_iter().find(|r| r.run == to).ok_or_else(|| crate::CptError::not_found(format!("no run '{to}'; cpt sessions lists them")))?;
     if r.status != crate::life::RunStatus::Running {
-        return Err(format!("the run '{to}' is not running"));
+        return Err(format!("the run '{to}' is not running").into());
     }
     let now = crate::clock::now_unix();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());

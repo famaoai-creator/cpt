@@ -1,0 +1,115 @@
+//! `cpt caller` (cpt.caller/1): whether the caller runs inside an agent session, as cpt
+//! decides it for its own commands — from a launch's variables, or, with those removed,
+//! from a running launch's agent among the caller's parents. Programs built on cpt ask it
+//! through `cpt_client::Cpt::require_operator` instead of guessing from variables.
+
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+struct T {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    state: PathBuf,
+    config: PathBuf,
+}
+
+impl T {
+    fn new() -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
+        for (p, text) in [
+            (root.join(cpt::ROOT_FILE), ""),
+            (root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n"),
+            (config.join("connections.toml"), ""),
+        ] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        fs::create_dir_all(&state).unwrap();
+        T { _tmp: tmp, root, state, config }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(args)
+            .current_dir(self.root.join("b"))
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .env_remove("CPT_ROOT")
+            .env_remove("CPT_ROLE")
+            .env_remove("CPT_AGENT_HOME")
+            .env("CPT_STATE_DIR", &self.state)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn client(&self) -> cpt_client::Cpt {
+        cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+            .in_dir(self.root.join("b"))
+            .env(cpt_client::env::STATE_DIR, &self.state)
+            .env(cpt_client::env::CONFIG_DIR, &self.config)
+    }
+}
+
+fn answer(c: &mut Command) -> Value {
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema"], "cpt.caller/1", "{v}");
+    v
+}
+
+#[test]
+fn outside_every_session_the_caller_is_the_operator() {
+    let t = T::new();
+    let v = answer(&mut t.command(&["caller"]));
+    assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(false), Value::Null), "{v}");
+    t.client().require_operator("this test").unwrap();
+}
+
+#[test]
+fn a_sessions_variable_makes_it_a_session() {
+    let t = T::new();
+    let v = answer(t.command(&["caller"]).env("CPT_RUN", "r1"));
+    assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(true), Value::from("variables")), "{v}");
+    let v = answer(t.command(&["caller"]).env("CPT_SESSION", "company-b"));
+    assert_eq!(v["session"], true, "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_the_variables_does_not_hide_a_running_agent() {
+    let t = T::new();
+    // The agent asks cpt with every session variable removed; cpt still finds it among
+    // the caller's parents.
+    let agent = t.state.join("agent.sh");
+    let seen = t.state.join("seen.json");
+    fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\nenv -u CPT_SESSION -u CPT_RUN -u CPT_ROOT -u CPT_ROLE -u CPT_AGENT_HOME '{}' caller > '{}'\n",
+            env!("CARGO_BIN_EXE_cpt"),
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    // The first use accepts the operator's files as they are.
+    let status = t.command(&["run"]).env("CPT_CLAUDE", &agent).status().unwrap();
+    assert!(status.success());
+    let v: Value = serde_json::from_str(&fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(true), Value::from("parents")), "{v}");
+}
+
+#[test]
+fn require_operator_refuses_a_session_with_kind_people_only() {
+    let t = T::new();
+    // A session cpt finds is refused (here by the variable the program's cpt sees).
+    let e = t.client().env(cpt_client::env::SESSION, "company-b").require_operator("this test").unwrap_err();
+    assert_eq!(e.kind, "people_only", "{e:?}");
+    assert!(e.message.contains("inside an agent session"), "{e:?}");
+}

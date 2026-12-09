@@ -4,7 +4,7 @@ use crate::*;
 
 /// `cpt document digest|patch|pdf ...` — write operations judged, audited and atomic
 /// (see cpt::document). Every receipt is `cpt.document-op/1`.
-pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     let session = hook::session_for(env_session, cwd)?;
     let run = std::env::var("CPT_RUN").ok();
     let who = who_for(session.as_ref(), run.as_deref());
@@ -339,16 +339,16 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
 }
 
 /// The slide count of a pptx package's bytes, for validating a --slides spec.
-pub(crate) fn slide_count(bytes: &[u8]) -> Result<usize, String> {
-    cpt_document::ops::pptx_slide_count(bytes)
+pub(crate) fn slide_count(bytes: &[u8]) -> Result<usize, CptError> {
+    Ok(cpt_document::ops::pptx_slide_count(bytes)?)
 }
 
 /// `cpt read|listen|watch|speak <file>` and `cpt generate image|video|music <prompt>`, with
 /// `-o <file>`, `--engine <a,b>` and `--try first|chain|all`.
-pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, String> {
+pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     let verb: cpt::perceive::Verb = verb.parse()?;
     let (mut file, mut out, mut engines, mut strategy) = (None, None, None, None);
-    let (mut json_output, mut local_only, mut into) = (false, false, None);
+    let (mut local_only, mut into) = (false, None);
     let (mut images_dir, mut ocr) = (None, false);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -357,7 +357,8 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
             "-o" | "--out" => out = Some(val()?),
             "--engine" => engines = Some(val()?),
             "--try" => strategy = Some(val()?),
-            "--json" => json_output = true,
+            // The answer is always JSON; --json is still taken, as before.
+            "--json" => {}
             "--into" if verb == cpt::perceive::Verb::Read => into = Some(val()?),
             "--local" if verb == cpt::perceive::Verb::Read => local_only = true,
             "--images" if verb == cpt::perceive::Verb::Read => images_dir = Some(val()?),
@@ -403,7 +404,7 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
         cpt::perceive::read_url(file, cwd, &who, &env)?
     } else if local_only {
         if env_session.is_some() || under_a_session() {
-            return Err("cpt read --local is for an operator process".into());
+            return Err(cpt::CptError::people_only("cpt read --local is for an operator process"));
         }
         cpt::perceive::read_local(Path::new(file), cwd, &who, &env, &pick)?
     } else {
@@ -419,15 +420,10 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
             first.extracted_images = written;
         }
     }
-    if !json_output && pick.strategy == cpt::perceive::Strategy::First {
-        let p = &a.results[0];
-        eprintln!("cpt: engine {} ({})", p.engine, if p.builtin { "on this machine" } else { "a connection the data's label allows" });
-        println!("{}", p.text);
-    } else {
-        for f in &a.failed {
-            eprintln!("cpt: engine {} failed: {}", f.engine, f.why);
-        }
-        print_json("cpt.act/1", &serde_json::to_value(&a).map_err(|e| e.to_string())?);
+    // Always the JSON answer (the text is in results[].text): one shape for every caller.
+    for f in &a.failed {
+        eprintln!("cpt: engine {} failed: {}", f.engine, f.why);
     }
+    print_json("cpt.act/1", &serde_json::to_value(&a).map_err(|e| e.to_string())?);
     Ok(ExitCode::SUCCESS)
 }

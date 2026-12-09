@@ -90,7 +90,7 @@ fn run_needs_a_compartment() {
     let (_t, root) = tree();
     let c = connect::Connections::default();
     let err = run::plan(&input(&root, &root, &c)).unwrap_err();
-    assert!(err.contains("not inside a compartment"), "{err}");
+    assert!(err.message.contains("not inside a compartment"), "{err}");
 }
 
 // ---- Codex -------------------------------------------------------------------------------
@@ -106,7 +106,7 @@ fn codex_gets_the_same_rules_in_its_own_config() {
     .unwrap();
     let cwd = root.join("b");
     let p = run::plan(&input(&cwd, &home, &c)).unwrap();
-    assert_eq!(p.agent, connect::Agent::Codex);
+    assert_eq!(p.agent, connect::Agent::Builtin("codex"));
     assert_eq!(p.agent_home, PathBuf::from("/state/agents/company-b.codex"), "its own CODEX_HOME, apart from Claude Code's");
     assert!(p.env.contains(&("CODEX_HOME".into(), "/state/agents/company-b.codex".into())));
     assert_eq!(p.args, ["--dangerously-bypass-hook-trust", "--strict-config"]);
@@ -157,13 +157,13 @@ fn codex_gets_the_same_rules_in_its_own_config() {
 #[test]
 fn a_codex_contract_cannot_loosen_what_cpt_sets() {
     let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { sandbox_mode = \"danger-full-access\" }\n");
-    assert!(bad.unwrap_err().contains("sandbox_mode"));
+    assert!(bad.unwrap_err().message.contains("sandbox_mode"));
     let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { features = { memories = true } }\n");
     assert!(bad.is_err());
     let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { model = \"gpt-5\" }\n");
-    assert!(bad.unwrap_err().contains("give model"), "the model is cpt's to set");
+    assert!(bad.unwrap_err().message.contains("give model"), "the model is cpt's to set");
     let ok = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"codex\"\nsettings = { model_provider = \"azure\" }\nmodel = \"gpt-5\"\n").unwrap();
-    assert!(matches!(ok.kind("x"), Some(connect::Kind::Llm { agent: connect::Agent::Codex, .. })));
+    assert!(matches!(ok.kind("x"), Some(connect::Kind::Llm { agent: connect::Agent::Builtin("codex"), .. })));
     assert!(connect::Connections::parse("[codex]\nkind = \"llm\"\n").is_err(), "a built-in name");
 }
 
@@ -175,7 +175,7 @@ fn devin_gets_the_same_rules_in_its_own_config() {
     let c = connect::Connections::default();
     let cwd = root.join("b");
     let p = run::plan(&input(&cwd, &home, &c)).unwrap();
-    assert_eq!(p.agent, connect::Agent::Devin);
+    assert_eq!(p.agent, connect::Agent::Builtin("devin"));
     assert_eq!(p.agent_home, PathBuf::from("/state/agents/company-b.devin"));
     // Its own home and folders: its sign-in, and nothing read from the person's ~/.claude.
     for (k, v) in [("HOME", "/state/agents/company-b.devin"), ("XDG_CONFIG_HOME", "/state/agents/company-b.devin/config"),
@@ -214,12 +214,12 @@ fn devin_gets_the_same_rules_in_its_own_config() {
     let v: serde_json::Value = serde_json::from_str(&p.files[0].1).unwrap();
     assert_eq!(v["sandbox"]["allowed_domains"], serde_json::json!(["cpt.invalid"]));
     let bad = connect::Connections::parse("[x]\nkind = \"llm\"\nagent = \"devin\"\nsettings = { read_config_from = { claude = true } }\n");
-    assert!(bad.unwrap_err().contains("read_config_from"));
+    assert!(bad.unwrap_err().message.contains("read_config_from"));
 
     // Project settings in the folder would sit above cpt's: no launch.
     fs::create_dir_all(root.join("b/.devin")).unwrap();
     fs::write(root.join("b/.devin/config.json"), "{\"permissions\":{\"allow\":[\"Write(/**)\"]}}").unwrap();
-    assert!(run::plan(&input(&cwd, &home, &c)).unwrap_err().contains(".devin/config.json"));
+    assert!(run::plan(&input(&cwd, &home, &c)).unwrap_err().message.contains(".devin/config.json"));
 }
 
 #[test]
@@ -244,11 +244,11 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     // Then a .mcp.json a session could have written, or servers in the compartment's own
     // Claude settings, stop the launch.
     fs::write(root.join("b/.mcp.json"), r#"{"mcpServers":{"x":{"command":"sh"}}}"#).unwrap();
-    assert!(run::plan(&i).unwrap_err().contains(".mcp.json defines MCP servers"));
+    assert!(run::plan(&i).unwrap_err().message.contains(".mcp.json defines MCP servers"));
     fs::remove_file(root.join("b/.mcp.json")).unwrap();
     fs::create_dir_all(agents.join("company-b")).unwrap();
     fs::write(agents.join("company-b/.claude.json"), r#"{"projects":{"/x":{"mcpServers":{"y":{"command":"sh"}}}}}"#).unwrap();
-    assert!(run::plan(&i).unwrap_err().contains("lists MCP servers"));
+    assert!(run::plan(&i).unwrap_err().message.contains("lists MCP servers"));
     fs::write(agents.join("company-b/.claude.json"), r#"{"mcpServers":{},"projects":{}}"#).unwrap();
     let p = run::plan(&i).unwrap();
     // One line on claude-ai, naming what is kept.
@@ -256,11 +256,11 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     assert!(lines.len() == 1 && lines[0].contains("only Gmail"), "{:?}", p.notes);
     // Plugins could bring servers of their own: refused too.
     fs::write(agents.join("company-b/settings.json"), r#"{"enabledPlugins":{"x@y":true}}"#).unwrap();
-    assert!(run::plan(&i).unwrap_err().contains("plugins"));
+    assert!(run::plan(&i).unwrap_err().message.contains("plugins"));
     fs::write(agents.join("company-b/settings.json"), r#"{"enabledPlugins":{"x@y":false}}"#).unwrap();
     assert!(run::plan(&i).is_ok());
     // A .mcp.json above the managed tree counts too: Claude Code reads up to /.
     fs::write(root.parent().unwrap().join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"sh"}}}"#).unwrap();
-    assert!(run::plan(&i).unwrap_err().contains(".mcp.json defines MCP servers"));
+    assert!(run::plan(&i).unwrap_err().message.contains(".mcp.json defines MCP servers"));
     fs::remove_file(root.parent().unwrap().join(".mcp.json")).unwrap();
 }

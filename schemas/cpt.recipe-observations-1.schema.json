@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.recipe-observations/1",
+  "title": "cpt knowledge recipe-observations / measure result",
+  "description": "The Work items a recipe opened in an audit window, with its adoption record. Read by projects/knowledge.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "managed_root",
+    "recipe",
+    "start_seq",
+    "cutoff_seq",
+    "adoption",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.recipe-observations/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "recipe": {
+      "type": "string"
+    },
+    "start_seq": {
+      "type": "integer"
+    },
+    "cutoff_seq": {
+      "type": "integer"
+    },
+    "adoption": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "work",
+          "opened_seq",
+          "status",
+          "reworks",
+          "handoffs"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "opened_seq": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "reworks": {
+            "type": "integer"
+          },
+          "handoffs": {
+            "type": "integer"
+          },
+          "recipe_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

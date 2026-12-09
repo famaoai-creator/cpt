@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-timeline/1",
+  "title": "Voice capture timeline (request)",
+  "description": "Input manifest of transcribe-timeline (a JSON file relative to the recording folder); Voice also builds it from cpt meeting-audio evidence for transcribe-event.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema",
+    "vad_peak",
+    "captures"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-timeline/1"
+    },
+    "vad_peak": {
+      "type": "integer"
+    },
+    "captures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_ms",
+          "wav"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "start_ms": {
+            "type": "integer"
+          },
+          "wav": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loopback_wav": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "loopback_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

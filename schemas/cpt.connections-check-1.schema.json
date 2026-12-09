@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.connections-check/1",
+  "title": "cpt connections check result",
+  "description": "Whether cpt would take a candidate connections.toml, given on stdin as {\"text\": ...}. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "error"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.connections-check/1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

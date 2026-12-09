@@ -50,10 +50,10 @@ pub struct Standing {
 }
 
 /// The standing of `compartment` in the month of `today`, if it has a budget.
-pub fn standing(root: &Path, config_dir: &Path, compartment: &str, today: &str) -> Result<Option<Standing>, String> {
+pub fn standing(root: &Path, config_dir: &Path, compartment: &str, today: &str) -> Result<Option<Standing>, crate::CptError> {
     let Some(b) = load(config_dir)?.remove(compartment) else { return Ok(None) };
     let prices = crate::prices::Prices::load(config_dir)?
-        .ok_or_else(|| format!("compartment '{compartment}' has a budget, but there is no price list to tell what it spent"))?;
+        .ok_or_else(|| crate::CptError::budget(format!("compartment '{compartment}' has a budget, but there is no price list to tell what it spent")))?;
     let month = &today[..7];
     let since = format!("{month}-01");
     let rows = crate::usage::report(root, Some(&prices), &["compartment"], Some(&since), None)?;

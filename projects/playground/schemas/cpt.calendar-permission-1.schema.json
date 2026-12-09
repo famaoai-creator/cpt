@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.calendar-permission/1",
+  "title": "Playground calendar permission (answer)",
+  "description": "What the EventKit calendar adapter (calendar/eventkit.swift) reports about the macOS calendar authorization.",
+  "x-owner": "projects/playground",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "canReadEvents"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.calendar-permission/1"
+    },
+    "status": {
+      "enum": [
+        "not-determined",
+        "restricted",
+        "denied",
+        "write-only",
+        "full-access",
+        "unknown"
+      ]
+    },
+    "canReadEvents": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

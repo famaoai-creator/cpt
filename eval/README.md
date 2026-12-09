@@ -9,6 +9,8 @@ cpt-eval setup <作業用フォルダ>/eval
 # 表示された手順で、company-b の Claude Code と Codex にサインインする
 ```
 
+試験ツリーのコンパートメントが許す LLM は、組み込みの名前（エージェントごとのサインイン）と、`<base>/config/connections.toml` に定義した LLM の接続（`<agent>-wasm`、`b-local` など）です。プロンプト1つのシナリオ（`prompt`）で渡す引数は、そのエージェントの adapter が示します（`Describe` の `headless`）。
+
 サインインは `<base>/state` にコンパートメントごと・エージェントごとに残り、毎回の試験ツリーで使い回されます。試験ツリーは毎回作り直すので、本物のコンパートメントのデータは使いません。
 
 ## 実行

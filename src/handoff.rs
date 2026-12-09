@@ -111,7 +111,7 @@ fn lock(state: &Path, c: &CompartmentId) -> Result<Option<fs::File>, String> {
 /// Hand works on, one at a time per compartment. A compartment whose works another
 /// `cpt work run` is handing on is passed over. `Due(n)`: at most n per compartment.
 /// What goes wrong with one work is that work's outcome; the others still go.
-pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str) -> Result<Vec<Ran>, String> {
+pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str) -> Result<Vec<Ran>, crate::CptError> {
     // A policy that cannot be read stops the handoffs: what it should decide is unknown.
     let policy = match crate::secrets::config_dir_from_env() {
         Some(d) => crate::autonomy::load(&d)?,
@@ -121,11 +121,11 @@ pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, 
 }
 
 /// [`run`] under the policy given.
-pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str, policy: &crate::autonomy::Policy) -> Result<Vec<Ran>, String> {
+pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str, policy: &crate::autonomy::Policy) -> Result<Vec<Ran>, crate::CptError> {
     let all = compartments(root)?;
     let targets: Vec<&Compartment> = all.iter().filter(|c| only.is_none_or(|o| o == &c.id)).collect();
     if let (Some(o), true) = (only, targets.is_empty()) {
-        return Err(format!("'{o}' is not an active compartment of this tree"));
+        return Err(crate::CptError::not_found(format!("'{o}' is not an active compartment of this tree")));
     }
     let today = crate::clock::rfc3339(crate::clock::now_unix()).chars().take(10).collect::<String>();
     let mut out = Vec::new();
@@ -134,7 +134,7 @@ pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: P
         // The lock first, then what is due: another runner's handoffs are seen.
         let Some(_held) = lock(state, &c.id)? else {
             if matches!(pick, Pick::These(..)) {
-                return Err(format!("another cpt work run is handing on {}'s works: try again when it ends", c.id));
+                return Err(format!("another cpt work run is handing on {}'s works: try again when it ends", c.id).into());
             }
             continue;
         };
@@ -176,19 +176,19 @@ pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: P
                     // `company-b:w3`, as intake prints it, or `w3`.
                     let id = match id.split_once(':') {
                         Some((cc, i)) if cc == c.id.as_str() => i,
-                        Some((cc, _)) => return Err(format!("{id} is a work of '{cc}', not of '{}'", c.id)),
+                        Some((cc, _)) => return Err(format!("{id} is a work of '{cc}', not of '{}'", c.id).into()),
                         None => id.as_str(),
                     };
                     if v.iter().any(|(x, _)| x == id) {
                         continue;
                     }
-                    let w = works.get(id).ok_or_else(|| format!("no work {id} in compartment '{}'", c.id))?;
+                    let w = works.get(id).ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", c.id)))?;
                     // Asked by name: what cannot go is said now, before any agent starts.
                     if w.status != Status::Open {
-                        return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()));
+                        return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()).into());
                     }
                     if let Some(f) = w.from.as_ref().filter(|f| w.handoffs >= f.rounds) {
-                        return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds = {})", w.handoffs, f.rounds));
+                        return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds = {})", w.handoffs, f.rounds).into());
                     }
                     let r = role
                         .map(str::to_owned)

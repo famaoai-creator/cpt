@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings/1",
+  "title": "cpt settings result",
+  "description": "Registered extensions (list: items) or one extension's settings (ext). Read by crates/cpt-client, projects/console and kit programs.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "backend"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.settings/1"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "ext"
+        ],
+        "properties": {
+          "ext": {
+            "type": "string"
+          },
+          "scopes": {},
+          "surface": {},
+          "file": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ext": {
+      "type": "string"
+    },
+    "settings": {},
+    "scopes": {},
+    "surface": {},
+    "file": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    }
+  }
+}

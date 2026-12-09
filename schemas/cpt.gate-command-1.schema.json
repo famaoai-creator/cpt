@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.gate-command/1",
+  "title": "cpt gate check-command result",
+  "description": "The command hash the gate requires was checked (operator process only). Read by projects/operator.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "sha256",
+    "points"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.gate-command/1"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

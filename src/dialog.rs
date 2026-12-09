@@ -91,7 +91,7 @@ fn options_of(kind: &str, given: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// Put an extension's question in the person's queue.
-pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -> Result<Question, String> {
+pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -> Result<Question, crate::CptError> {
     let scope = r.scope.as_deref().ok_or("a question needs its scope: the compartment it is about, or \"operator\"")?;
     store::scope_ok(reg, scope, root)?;
     let kind = if r.op == "inform" { "inform" } else { r.kind.as_deref().ok_or("ask needs kind: confirm, choose or text")? };
@@ -105,7 +105,7 @@ pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -
     let (subject, reuse) = match r.reference.as_deref() {
         Some(reference) => {
             if reference.is_empty() || reference.len() > 128 || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b)) {
-                return Err("dialog reference must contain 1 to 128 identifier characters".to_owned());
+                return Err("dialog reference must contain 1 to 128 identifier characters".to_owned().into());
             }
             (format!("dialog:{tree}:{reference}"), true)
         }
@@ -139,20 +139,20 @@ pub fn view(q: &Question) -> Value {
 }
 
 /// An extension's own question.
-pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Question, String> {
+pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Question, crate::CptError> {
     let q = queue::get(state, id)?;
     if q.from != from_of(&reg.name) || !in_tree(&tree_identity(root)?, &q) {
-        return Err(format!("no question {id} of extension '{}'", reg.name));
+        return Err(crate::CptError::not_found(format!("no question {id} of extension '{}'", reg.name)));
     }
     store::scope_ok(reg, q.compartment.as_str(), root)?;
     Ok(q)
 }
 
-fn surface(reg: &Registered) -> Result<(), String> {
+fn surface(reg: &Registered) -> Result<(), crate::CptError> {
     if reg.surface {
         Ok(())
     } else {
-        Err(format!("extension '{}' is not a surface: the person sets [cpt] surface = true in {}", reg.name, reg.file.display()))
+        Err(crate::CptError::refused(format!("extension '{}' is not a surface: the person sets [cpt] surface = true in {}", reg.name, reg.file.display())))
     }
 }
 
@@ -173,7 +173,7 @@ fn kind_of(q: &Question) -> &'static str {
 }
 
 /// The questions a surface shows: extensions' open questions of its scopes.
-pub fn pending(root: &Path, state: &Path, reg: &Registered) -> Result<Vec<Value>, String> {
+pub fn pending(root: &Path, state: &Path, reg: &Registered) -> Result<Vec<Value>, crate::CptError> {
     surface(reg)?;
     let tree = tree_identity(root)?;
     let mut out = Vec::new();
@@ -189,11 +189,11 @@ pub fn pending(root: &Path, state: &Path, reg: &Registered) -> Result<Vec<Value>
 
 /// A surface brings back the person's answer.
 #[allow(clippy::too_many_arguments)]
-pub fn answer(root: &Path, state: &Path, config: &Path, reg: &Registered, id: &str, word: &str, note: &str, now: i64) -> Result<Value, String> {
+pub fn answer(root: &Path, state: &Path, config: &Path, reg: &Registered, id: &str, word: &str, note: &str, now: i64) -> Result<Value, crate::CptError> {
     surface(reg)?;
     let q = queue::get(state, id)?;
     if !shown_to(reg, &q) || !in_tree(&tree_identity(root)?, &q) || q.kind == Kind::Inform {
-        return Err(format!("{id} is not a question surface '{}' may answer (cpt's decisions are answered where they are; a surface answers extensions' questions of its scopes)", reg.name));
+        return Err(crate::CptError::refused(format!("{id} is not a question surface '{}' may answer (cpt's decisions are answered where they are; a surface answers extensions' questions of its scopes)", reg.name)));
     }
     let (word, note) = if q.options.is_empty() && q.kind == Kind::Answer { ("", format!("{word} {note}").trim().to_owned()) } else { (word, note.to_owned()) };
     queue::answer(root, state, config, id, word, &note, &format!("person via {}", reg.name), &from_of(&reg.name), now)?;

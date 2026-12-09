@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.operator-questions/1",
+  "title": "cpt-operator questions (answer)",
+  "description": "Answer of `cpt-operator questions`: pending dialog questions (from cpt_client's dialog).",
+  "x-owner": "projects/operator",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.operator-questions/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "additionalProperties": true
+}
