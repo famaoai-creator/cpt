@@ -73,13 +73,14 @@ pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Va
         if !transcript || !meta.is_file() || meta.modified()? >= before {
             continue;
         }
-        // A lock's time never changes while a run holds it: a held lock stays. Taking it
-        // here keeps a run from starting on it until it is gone.
+        // A lock's time never changes while a run holds it: a held lock stays. One taken here
+        // is removed only if the name is still that file: another expire may have removed it
+        // since it was opened, and a run made a new one there that it holds.
         let _held = if name.ends_with("-transcript.lock") {
             let lock = std::fs::OpenOptions::new().write(true).open(entry.path())?;
             match lock.try_lock() {
-                Ok(()) => Some(lock),
-                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Ok(()) if names(&entry.path(), &lock)? => Some(lock),
+                Ok(()) | Err(std::fs::TryLockError::WouldBlock) => continue,
                 Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         } else {
@@ -90,6 +91,27 @@ pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Va
     }
     removed.sort();
     Ok(json!({"schema":"cpt.meeting-transcripts-expired/1","keep_days":days,"removed":removed}))
+}
+
+/// Whether `path` still names the open file `file` (not a file made there since it was opened).
+fn names(path: &Path, file: &std::fs::File) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = match path.symlink_metadata() {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let open = file.metadata()?;
+        Ok(now.dev() == open.dev() && now.ino() == open.ino())
+    }
+    // Elsewhere an open file is not removed from under its name.
+    #[cfg(not(unix))]
+    {
+        let _ = (path, file);
+        Ok(true)
+    }
 }
 
 const STATE_SCHEMA: &str = "cpt.meeting-transcript-progress-state/1";
@@ -269,9 +291,11 @@ pub(super) fn progress_with(
         return Err("the transcript's lock is not a plain file".into());
     }
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
+    // The lock counts only if the name is still the file locked: transcripts-expire may have
+    // removed it between the open and the lock, and another run then made and holds a new one.
     match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => {
+        Ok(()) if names(&lock_path, &lock)? => {}
+        Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {
             return Ok(json!({"schema":"cpt.meeting-transcript-progress/1","event":event,"status":"busy"}))
         }
         Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
@@ -670,6 +694,30 @@ mod expire_tests {
         drop(held);
         let v = expire(dir.path(), 1, later).unwrap();
         assert_eq!(v["removed"], serde_json::json!(["m-1-transcript.lock"]), "{v}");
+    }
+
+    /// The interleaving the model check found (docs/formal): run A opens the old lock, expire
+    /// takes and removes it, run B makes a new one and holds it, then A's lock succeeds on the
+    /// removed file. A lock counts only while its name is still that file.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_file_removed_since_it_was_opened_is_not_the_meetings_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m-1-transcript.lock");
+        let open = |create| std::fs::OpenOptions::new().create(create).truncate(false).write(true).open(&path).unwrap();
+        drop(open(true));
+        let a = open(false);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2 * 86_400);
+        assert_eq!(expire(dir.path(), 1, later).unwrap()["removed"], serde_json::json!(["m-1-transcript.lock"]));
+        let b = open(true);
+        b.try_lock().unwrap();
+        assert!(super::names(&path, &b).unwrap(), "B's lock is the meeting's");
+        a.try_lock().unwrap();
+        assert!(!super::names(&path, &a).unwrap(), "A's lock is on a removed file: A is busy");
+        // B's lock, held, stays.
+        drop(a);
+        assert_eq!(expire(dir.path(), 1, later).unwrap()["removed"], serde_json::json!([]));
+        assert!(path.exists());
     }
 }
 

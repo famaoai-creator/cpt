@@ -118,6 +118,8 @@ impl T {
             .env("HOME", &self.base)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_STATE_DIR", &self.state)
+            // The connector's bridge fills secrets: the file store, as on a system with no OS store (Linux).
+            .env("CPT_SECRET_BACKEND", "file")
             .env_remove("CPT_SESSION");
     }
 
