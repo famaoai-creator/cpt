@@ -435,9 +435,14 @@ fn version_for(dest: &Path, bytes: &[u8]) -> (PathBuf, bool) {
     }
 }
 
-/// Copy `src` to `dest` (or its next version) and record the write with `tags`.
-fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str) -> Result<PathBuf, String> {
+/// Copy `src` to `dest` (or its next version) and record the write with `tags`. `expect`:
+/// the sha256 of the content that was decided on; other bytes are not copied.
+#[allow(clippy::too_many_arguments)]
+fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
     let bytes = crate::work::read_artifact(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
+    if expect.is_some_and(|h| h != audit::sha256_hex(&bytes)) {
+        return Err(format!("{} changed since its evidence was recorded: nothing is copied; record its evidence again", src.display()));
+    }
     let (dest, new) = version_for(dest, &bytes);
     if !new {
         return Ok(dest);
@@ -457,7 +462,7 @@ fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags
 /// Move a file within a compartment, keeping its tags (they follow the path in the log).
 pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tool: &str, by: &str) -> Result<PathBuf, String> {
     let tags = origin::of_path(root, src)?;
-    let to = place(root, compartment, src, dest, &tags, tool, by)?;
+    let to = place(root, compartment, src, dest, &tags, tool, by, None)?;
     fs::remove_file(src).map_err(|e| format!("cannot remove {}: {e}", src.display()))?;
     event(root, json!({ "tool": tool, "access": "delete", "path": src, "compartment": compartment, "moved_to": to, "by": by }))?;
     Ok(to)
@@ -465,7 +470,8 @@ pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &
 
 /// Copy an accepted artifact into `out/`, keeping its path below `work/` (or below the
 /// compartment) and its tags. A different result under the same name becomes a new version.
-pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str) -> Result<PathBuf, String> {
+/// `expect`: the sha256 the acceptance was about (its evidence): the copy is those bytes, or none.
+pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
     if fixed_area(dir, src).is_some_and(|a| a.0 == OUT) {
         return Ok(src.to_path_buf());
     }
@@ -474,7 +480,7 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
         .or_else(|_| src.strip_prefix(dir))
         .map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
     let tags = origin::of_path(root, src)?;
-    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by)
+    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by, expect)
 }
 
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
@@ -506,5 +512,5 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<Pa
     }
     let name = r.path.file_name().ok_or("no file name")?;
     let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
-    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by)
+    place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, None)
 }

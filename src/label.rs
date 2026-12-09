@@ -448,13 +448,26 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
 /// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
 /// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
 /// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
+///
+/// Anyone but a person (`by` not `person:…`, a rule) only narrows: checked here against the
+/// label as it is read for the write, under a lock that cpt's other writes of the label wait
+/// for, so a change made since the caller's own check is not widened back.
 pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, String> {
     let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or(format!("no compartment {id}"))?;
+    let locks = root.join(crate::audit::AUDIT_DIR).join("label");
+    crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{id}.lock"))).map_err(|e| format!("{}: {e}", locks.display()))?;
+    lock.lock().map_err(|e| format!("cannot lock {id}'s label: {e}"))?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()));
+    }
+    if !by.starts_with("person:") {
+        if let Some(w) = widens(&before, text) {
+            return Err(format!("{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again", file.display()));
+        }
     }
     let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
     if l.compartment != cid {
@@ -494,6 +507,26 @@ mod narrowing {
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(), Some("role.writer"));
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
+    }
+
+    #[test]
+    fn a_rule_does_not_widen_a_label_the_person_narrowed_since_its_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join(ROOT_FILE), "").unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        let file = root.join("b").join(LABEL_FILE);
+        let text = |allow: &str| format!("compartment = \"company-b\"\nallow = [{allow}]\n");
+        // The rule checked against ["claude", "web"]; the person has narrowed it to ["claude"] since.
+        std::fs::write(&file, text("\"claude\"")).unwrap();
+        let rule = "policy:narrow (owner person:me)";
+        let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule).unwrap_err();
+        assert!(e.contains("only a person widens"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"claude\""));
+        // What still narrows the label as it is now, the rule writes; the person widens.
+        set(&root, "company-b", &text(""), None, &|_| true, rule).unwrap();
+        set(&root, "company-b", &text("\"web\""), None, &|_| true, "person:me").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"web\""));
     }
 
     #[test]

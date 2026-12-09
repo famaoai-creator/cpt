@@ -210,6 +210,19 @@ fn a_release_holds_only_for_the_reviewed_content() {
 }
 
 #[test]
+fn a_release_counts_for_the_bytes_it_reviewed_not_for_what_the_file_holds_later() {
+    let t = Tree::new();
+    let (file, b) = tagged_proposal(&t);
+    let read_before = audit::sha256_hex(b"what a reader took before the release");
+    origin::release(&t.root, &file, &b, "reviewer", "checked").unwrap();
+    // The reviewed bytes are clear; bytes read from the file before it was rewritten and
+    // released are not, though the file now is.
+    assert!(origin::of_content(&t.root, &file, &audit::sha256_hex(&fs::read(&file).unwrap())).unwrap().is_empty());
+    assert_eq!(origin::of_content(&t.root, &file, &read_before).unwrap().len(), 1);
+    assert!(origin::of_path(&t.root, &file).unwrap().is_empty());
+}
+
+#[test]
 fn a_later_write_through_the_hook_voids_a_release() {
     let t = Tree::new();
     let (file, b) = tagged_proposal(&t);

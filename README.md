@@ -1355,7 +1355,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref meeting:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
   | record | `cpt meeting-audio capture <イベント>`（その会議の許可が無いとき） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」 |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
-  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです |
+  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです |
 
 - **二重の鍵：** share、release、send の規則には `keys = ["checker", "second"]` のように役割を書けます。
   - それぞれの役割のエージェントが、別々の会話でファイルを読みます。全員が OK で始めたときだけ通します。
@@ -1889,6 +1889,7 @@ version = 1
 cpt 自身の検査（`builtin`）は `filters.toml` がなくても、すべての段で効きます。
 
 - **秘密**：`sk-ant-`、`ghp_`、`xoxb-`、`AIza`、`AKIA…`、秘密鍵などの形。コンパートメントの秘密の値そのもの。書き込み・送信・全体の知識への格上げでは refuse、事実では hold、ほかでは flag です。
+  - コンパートメントの秘密が一覧にあるのに値を読めないとき（キーチェーンがロックされている、ファイルが壊れているなど）は、確かめられないので、書き込み・送信・格上げ・事実では hold にします（`secret-unchecked`）。通しません。
 - **カード番号**：Luhn で確かめます。書き込み・送信・格上げでは hold です。
 - **仕込まれた指示**：「ignore previous instructions」「これまでの指示を無視」などの言い回し。
 - **見えない文字**：ゼロ幅文字や向きを変える文字。
