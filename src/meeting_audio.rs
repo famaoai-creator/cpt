@@ -137,6 +137,9 @@ pub struct RuleHook<'a> {
     /// Whether what the rule started may go on now (it is live, not held, not forbidden),
     /// without deciding anything: for screenshots of a recording the rule started.
     pub goes_on: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<(), String>,
+    /// Whether the registration, as read for this use, is the one the person accepted (what
+    /// runs on its own; see [`crate::ext::registration_accepted`]).
+    pub accepted: &'a dyn Fn(&store::Registered) -> Result<(), String>,
     /// Set when a rule's recording opened the devices: the rule, for its breaker.
     pub started: std::cell::RefCell<Option<String>>,
 }
@@ -466,6 +469,9 @@ pub fn run(
         _ => (args, None),
     };
     let reg = store::registered(config, "meeting-audio")?;
+    if let Some(hook) = hook {
+        (hook.accepted)(&reg)?;
+    }
     store::scope_ok(&reg, place.compartment.as_str(), &place.root)?;
     let crate::locate::Location::Compartment { label, .. } =
         crate::locate::locate(&place.dir, &place.dir)?.location
@@ -1462,7 +1468,13 @@ fn screen(
         &json!({"tool":"cpt meeting-audio","access":"capture","event":"meeting-screen-start","meeting":event,"any_window":any_window,
         "compartment":place.compartment,"slot":slot,"app":app,"title_sha256":wanted,"rule":rule,"registration_sha256":registration}),
     )?;
-    let Some(shot) = crate::intake::capture_app_window(app, title, Duration::from_secs(15))? else {
+    // The window is taken inside the grant: the backend is stopped at its end (a shot taken
+    // after it would be dropped below, but the screen would have been read).
+    let left = grant.end_unix - crate::clock::now_unix();
+    if left < 1 {
+        return Err("meeting capture authorization expired or was revoked".into());
+    }
+    let Some(shot) = crate::intake::capture_app_window(app, title, Duration::from_secs(left.min(15) as u64))? else {
         return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
     };
     authorize()?;

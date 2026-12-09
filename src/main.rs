@@ -591,7 +591,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             }
             let start = |event: &str, c: &cpt::agenda_in::Calendared| record_start(&place, event, c, env_session.as_deref());
             let goes_on = |event: &str, c: &cpt::agenda_in::Calendared| record_goes_on(&place, event, c, env_session.as_deref());
-            let rule_hook = cpt::meeting_audio::RuleHook { start: &start, goes_on: &goes_on, started: Default::default() };
+            let accepted = |reg: &cpt::store::Registered| cpt::ext::registration_accepted(&state, reg, person(env_session.as_deref()));
+            let rule_hook = cpt::meeting_audio::RuleHook { start: &start, goes_on: &goes_on, accepted: &accepted, started: Default::default() };
             let report = cpt::meeting_audio::run(&config, &state, &place, rest, camera, window, Some(&rule_hook));
             // What a rule started counts toward its breaker: failures in a row hold the rule.
             if let Some(rule) = rule_hook.started.take() {

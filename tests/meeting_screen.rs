@@ -269,3 +269,28 @@ fn the_grants_title_narrows_which_window_of_the_app_is_taken() {
     let (ok, _, err) = t.screen("e1", &[]);
     assert!(!ok && err.contains("[screen] title"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_window_is_taken_only_inside_the_grant_and_a_slow_backend_is_stopped_at_its_end() {
+    let slow = |seconds: u32| WINDOW.replacen("dir=$(dirname \"$0\")", &format!("sleep {seconds}\ndir=$(dirname \"$0\")"), 1);
+    let screen = format!("[screen]\napps = [\"{TEAMS}\"]\ninterval_seconds = 10\n");
+    // Inside the grant, with time to spare: a slow backend's window is taken.
+    let t = T::new(true, &screen);
+    t.w(&t.bin.join("window"), &slow(2));
+    let (ok, v, err) = t.screen("e1", &[]);
+    assert!(ok && v["status"] == "recorded", "{v} {err}");
+    // The grant ends in 2 seconds and the backend takes 6: it is stopped at the grant's end.
+    let t = T::new(true, &screen);
+    let now = cpt::clock::now_unix();
+    let file = t.config.join("ext/meeting-audio.toml");
+    let text = fs::read_to_string(&file).unwrap();
+    let grant = text.lines().skip_while(|l| !l.starts_with("start_unix")).take(2).collect::<Vec<_>>().join("\n");
+    t.w(&file, &text.replace(&grant, &format!("start_unix = {}\nend_unix = {}", now - 10, now + 2)));
+    t.w(&t.bin.join("window"), &slow(6));
+    let began = std::time::Instant::now();
+    let (ok, v, err) = t.screen("e1", &[]);
+    assert!(!ok, "{v}");
+    assert!(began.elapsed() < std::time::Duration::from_millis(4500), "the backend ran past the grant's end: {err}");
+    assert_eq!(t.pictures(), 0);
+}

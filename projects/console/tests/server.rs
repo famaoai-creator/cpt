@@ -318,3 +318,30 @@ fn sha256(b: &[u8]) -> String {
         .map(|x| format!("{x:02x}"))
         .collect()
 }
+
+// Unix: Windows may refuse a rename over a file another rename is replacing at that moment.
+#[cfg(unix)]
+#[test]
+fn two_writes_of_one_file_at_once_leave_one_whole_text_never_a_mix() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("console.toml");
+    let texts: Vec<String> = ["a", "b"].iter().map(|c| format!("x = \"{}\"\n", c.repeat(200_000))).collect();
+    cpt_console::server::replace_file(&p, &texts[0]).unwrap();
+    std::thread::scope(|s| {
+        for t in &texts {
+            let p = &p;
+            s.spawn(move || {
+                for _ in 0..20 {
+                    cpt_console::server::replace_file(p, t).unwrap();
+                }
+            });
+        }
+        // Whoever reads meanwhile reads one whole text.
+        for _ in 0..200 {
+            let now = std::fs::read_to_string(&p).unwrap();
+            assert!(texts.contains(&now), "a half-written or mixed file ({} bytes)", now.len());
+        }
+    });
+    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "no temporary file stays: {left:?}");
+}

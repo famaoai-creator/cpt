@@ -288,3 +288,38 @@ fn the_clients_layout_rule_is_cpts() {
     assert!(cpt_client::layout::ruled_by_cpt(&loose).unwrap());
     assert_eq!(cpt_client::layout::managed_root(&loose).unwrap(), None);
 }
+
+#[test]
+fn a_registration_read_for_a_use_is_used_only_as_the_person_accepted_it() {
+    let t = T::new();
+    // First use: taken as it is.
+    cpt::ext::standing(None, &t.config, &t.state).unwrap();
+    let reg = cpt::store::registered(&t.config, "workflow").unwrap();
+    assert!(cpt::ext::registration_accepted(&t.state, &reg, false).is_ok());
+    // Changed after cpt compared the operator's files: what runs on its own does not use it,
+    // the person at a terminal goes on.
+    w(&t.config.join("ext/workflow.toml"), "[cpt]\nscopes = [\"*\", \"operator\"]\n");
+    let changed = cpt::store::registered(&t.config, "workflow").unwrap();
+    let e = cpt::ext::registration_accepted(&t.state, &changed, false).unwrap_err();
+    assert!(e.contains("cpt ext accept"), "{e}");
+    assert!(cpt::ext::registration_accepted(&t.state, &changed, true).is_ok());
+}
+
+#[test]
+fn an_applied_grant_is_accepted_only_as_it_was_written() {
+    let t = T::new();
+    cpt::ext::standing(None, &t.config, &t.state).unwrap();
+    let applied = "[cpt]\nscopes = [\"company-b\"]\n";
+    let sha = cpt::audit::sha256_hex(applied.as_bytes());
+    w(&t.config.join("ext/web.toml"), applied);
+    let h = cpt::ext::accept_file(None, &t.config, &t.state, "ext/web.toml", &sha, "person:test", "p1").unwrap();
+    assert_eq!(h, sha);
+    let reg = cpt::store::registered(&t.config, "web").unwrap();
+    assert!(cpt::ext::registration_accepted(&t.state, &reg, false).is_ok());
+    // Another writer changed it between the write and the accept: not accepted.
+    w(&t.config.join("ext/web.toml"), "[cpt]\nscopes = [\"*\"]\nsurface = true\n");
+    let e = cpt::ext::accept_file(None, &t.config, &t.state, "ext/web.toml", &sha, "person:test", "p1").unwrap_err();
+    assert!(e.contains("not accepted"), "{e}");
+    let reg = cpt::store::registered(&t.config, "web").unwrap();
+    assert!(cpt::ext::registration_accepted(&t.state, &reg, false).is_err());
+}

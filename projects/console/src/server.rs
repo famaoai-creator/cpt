@@ -282,8 +282,7 @@ fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
     if let Some(d) = c.path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let tmp = c.path.with_extension("toml.tmp");
-    if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &c.path)) {
+    if let Err(e) = replace_file(&c.path, text) {
         return err(500, format!("{}: {e}", c.path.display()));
     }
     match c.reload() {
@@ -350,11 +349,27 @@ pub(crate) fn write_operator(
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let tmp = p.with_extension("console-tmp");
-    std::fs::write(&tmp, text)
-        .and_then(|_| std::fs::rename(&tmp, &p))
-        .map_err(|e| format!("{}: {e}", p.display()))?;
+    replace_file(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(p)
+}
+
+/// Put `text` in place of the file `p` at once: written whole to a file of this write's own
+/// (a new name, created here), then renamed over `p`. Two writes at once (two requests, two
+/// consoles) each rename a whole text: `p` is never a half-written or mixed file.
+pub fn replace_file(p: &std::path::Path, text: &str) -> std::io::Result<()> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp = p.with_extension(format!("console-tmp-{}-{n}", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all()))
+        .and_then(|_| std::fs::rename(&tmp, p));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) -> Response {

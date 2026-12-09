@@ -535,7 +535,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 let path = config.join(ext_relative(name));
                 let tmp = dir.join(format!(".{name}.cpt-tmp"));
                 fs::write(&tmp, &p.text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
-                let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), by, id)?;
+                let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), &sha(&p.text), by, id)?;
                 json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
             }
         },
