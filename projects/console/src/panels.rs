@@ -1528,8 +1528,8 @@ fn agenda_fields(a: &Ask, compartments: Option<Vec<String>>, e: Option<&Value>) 
         Field::new(
             "ref",
             a.t(
-                "関係するもの（work:w1、meeting:<録音のイベントID> など、1行に1つ）",
-                "About (work:w1, meeting:<recording event id>, ..., one a line)",
+                "関係するもの（work:w1、capture:<録音のイベントID> など、1行に1つ）",
+                "About (work:w1, capture:<recording event id>, ..., one a line)",
             ),
             "textarea",
         )
@@ -1619,7 +1619,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
             .as_array()
             .into_iter()
             .flatten()
-            .find_map(|r| r.as_str()?.strip_prefix("meeting:"));
+            .find_map(|r| r.as_str()?.strip_prefix("capture:"));
         if let Some(m) = meeting {
             badges.push(format!("{} {m}", a.t("録音", "recording")));
         }

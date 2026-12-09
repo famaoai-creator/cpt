@@ -14,7 +14,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
   | seam / WASM ドライバー（`devices.toml`、`drivers/`） | 画面・音声・カメラなど OS の機器 | AVFoundation の会議音声 |
   | コマンド・ワーカー契約（`cpt.voice-transcribe/1` など） | STT、OCR、要約など外部プログラム | whisper-cpp、Vision |
   | チャンネルのプログラム（`cpt.channel/1`、`channels.toml`、同梱は `cpt-channel-<kind>`） | 外部サービスとの送受信 | Slack（`adapters/channel-slack/`）、メール |
-  | 拡張の設定（`<config>/ext/*.toml`、`cpt ext accept`） | projects/ 側の設定 | `meeting-audio.toml` |
+  | 拡張の設定（`<config>/ext/*.toml`、`cpt ext accept`） | projects/ 側の設定 | `capture.toml` |
 
 - 中核に足してよいのは、どのツールにも当てはまる一般的な仕組み（trait のメソッド、wire の要求、スキーマ）だけです。ツールの名前や文言で分岐するコードは中核に置きません。
 - 中核の外（`projects/`、拡張、外部のプログラム）は、必ず中核が提供する連携機能を通して cpt にアクセスします。連携機能は次のとおりです。
@@ -50,8 +50,8 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
   - 規則が、コンパートメント1つ、そのカレンダーの取り込み源（`source`）、1日の件数（`daily`）を書いていること。
   - 会議が、そのカレンダーの候補から受け入れた予定で、時刻がカレンダーのままであること。受け入れたのは既定では人で、`agenda` の規則が受け入れた予定は、人が `record` の規則に `rule_accepted = true` と書いたときだけです。場当たりの依頼や、手で動かした予定からは始めません。
   - 予定の開始の `lead_minutes`（10分まで）前から `grace_minutes`（15分まで）後までに始め、予定の終わりから `overrun_minutes`（30分まで）で止まること。
-  - 人が受け入れた `meeting-audio.toml` が、そのコンパートメントで規則の録音を許していること（`rule_record = true`）。規則は許可を広げません（音声だけです。会議のウィンドウの撮影は、人が同じファイルの `[screen]` に `rule_screenshots = true` と書いたときだけです）。
-  - 安全装置：影モードから始めます。hold と Cedar の forbid で止まります。続けて失敗したときと、規則が始めた録音を人が予定より早く止めたときは、ブレーカーが規則を止めます。人はいつでも止められます（`cpt meeting-audio stop`）。始めたことは人の録音と同じく監査ログに残し、規則、会議、ハッシュを記録します。
+  - 人が受け入れた `capture.toml` が、そのコンパートメントで規則の録音を許していること（`rule_record = true`）。規則は許可を広げません（音声だけです。会議のウィンドウの撮影は、人が同じファイルの `[screen]` に `rule_screenshots = true` と書いたときだけです）。
+  - 安全装置：影モードから始めます。hold と Cedar の forbid で止まります。続けて失敗したときと、規則が始めた録音を人が予定より早く止めたときは、ブレーカーが規則を止めます。人はいつでも止められます（`cpt capture-audio stop`）。始めたことは人の録音と同じく監査ログに残し、規則、会議、ハッシュを記録します。
 - 任せる仕組みには、次の安全装置を必ず付けます。
   - 規則の `mode` を書かなければ影モード（shadow）です。live にするのは、人が書くか、ひな形が書いたときです。統制パックの `live = false` と `shadow_agreed_min` で、影モードからの開始を強制できます。
   - 開示にあたる判断（share、release、send、answer、knowledge promote）には、読むだけの役割による鍵（keys）を付けられるようにします。

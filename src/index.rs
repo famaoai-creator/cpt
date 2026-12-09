@@ -132,8 +132,8 @@ CREATE TABLE IF NOT EXISTS agenda (seq INTEGER PRIMARY KEY, compartment TEXT NOT
 CREATE TABLE IF NOT EXISTS matter (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS matter_by_scope ON matter(compartment, seq);
 CREATE INDEX IF NOT EXISTS agenda_by_scope ON agenda(compartment, seq);
-CREATE TABLE IF NOT EXISTS meeting (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, meeting TEXT NOT NULL, line TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS meeting_by_scope ON meeting(compartment, meeting, seq);
+CREATE TABLE IF NOT EXISTS capture (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, event_id TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS capture_by_scope ON capture(compartment, event_id, seq);
 CREATE TABLE IF NOT EXISTS recipe_adoptions (seq INTEGER PRIMARY KEY, compartment TEXT NOT NULL, recipe TEXT NOT NULL, line TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS recipe_adoptions_by_scope ON recipe_adoptions(compartment, recipe, seq);
 CREATE INDEX IF NOT EXISTS works_source_reference ON works(json_extract(line, '$.source.reference'))
@@ -152,7 +152,7 @@ const TABLES: &[&str] = &[
     "ledger",
     "agenda",
     "matter",
-    "meeting",
+    "capture",
 ];
 
 fn open(p: &Path) -> Result<Connection, String> {
@@ -351,12 +351,12 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
         )
         .map_err(sql)?;
     }
-    // What cpt meeting-audio recorded of a meeting (starts, segments, screenshots, stops).
-    if let (Some(event), Some(meeting), Some(compartment)) = (l["event"].as_str(), l["meeting"].as_str(), l["compartment"].as_str()) {
-        if event.starts_with("meeting-") {
+    // What cpt capture-audio recorded of an event (starts, segments, screenshots, stops).
+    if let (Some(event), Some(event_id), Some(compartment)) = (l["event"].as_str(), l["event_id"].as_str(), l["compartment"].as_str()) {
+        if event.starts_with("capture-") {
             c.execute(
-                "INSERT OR REPLACE INTO meeting (seq, compartment, meeting, line) VALUES (?1, ?2, ?3, ?4)",
-                params![l["seq"].as_u64().unwrap_or(0) as i64, compartment, meeting, l.to_string()],
+                "INSERT OR REPLACE INTO capture (seq, compartment, event_id, line) VALUES (?1, ?2, ?3, ?4)",
+                params![l["seq"].as_u64().unwrap_or(0) as i64, compartment, event_id, l.to_string()],
             )
             .map_err(sql)?;
         }
@@ -827,14 +827,14 @@ impl Index {
         })
     }
 
-    /// The lines cpt meeting-audio wrote for `compartment`'s meetings (of `meeting`, or of
+    /// The lines cpt capture-audio wrote for `compartment`'s events (of `event_id`, or of
     /// all), in order.
-    pub fn meetings(&self, compartment: &str, meeting: Option<&str>) -> Result<Vec<Value>, String> {
+    pub fn captures(&self, compartment: &str, event_id: Option<&str>) -> Result<Vec<Value>, String> {
         self.with(|c| {
             let mut s = c
-                .prepare_cached("SELECT line FROM meeting WHERE compartment = ?1 AND (?2 IS NULL OR meeting = ?2) ORDER BY seq")
+                .prepare_cached("SELECT line FROM capture WHERE compartment = ?1 AND (?2 IS NULL OR event_id = ?2) ORDER BY seq")
                 .map_err(sql)?;
-            let rows = s.query_map(params![compartment, meeting], |r| r.get::<_, String>(0)).map_err(sql)?;
+            let rows = s.query_map(params![compartment, event_id], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
         })
     }

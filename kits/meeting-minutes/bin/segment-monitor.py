@@ -2,10 +2,10 @@
 """segment-monitor: are a meeting's closed recording segments audible, and is any missing?
 
 Usage:
-  cpt meeting-audio evidence <event> | segment-monitor.py [--last N] [--silence-dbfs -50] [--strict]
+  cpt capture-audio evidence <event> | segment-monitor.py [--last N] [--silence-dbfs -50] [--strict]
   segment-monitor.py --evidence <file> [...]
 
-Reads only what cpt's evidence (cpt.meeting-audio/1) lists: the audio segments cpt verified
+Reads only what cpt's evidence (cpt.capture-audio/1) lists: the audio segments cpt verified
 (closed and hashed in the audit log), in the folder it names, each checked again against
 its sha256. A segment is one stereo WAV (left: microphone, right: loopback) or, with
 `tracks = "split"`, one mono WAV per track (`track`: "mic" | "loopback"). It measures each
@@ -121,8 +121,8 @@ def main(argv):
         ev = json.loads(raw)
     except json.JSONDecodeError as e:
         fail(f"evidence is not JSON: {e}")
-    if ev.get("schema") != "cpt.meeting-audio/1" or not isinstance(ev.get("artifacts"), list):
-        fail("expected cpt meeting-audio evidence (cpt.meeting-audio/1)")
+    if ev.get("schema") != "cpt.capture-audio/1" or not isinstance(ev.get("artifacts"), list):
+        fail("expected cpt capture-audio evidence (cpt.capture-audio/1)")
     folder = ev.get("folder")
     if not isinstance(folder, str) or not os.path.isabs(folder):
         fail("evidence names no absolute recording folder")

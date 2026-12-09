@@ -503,8 +503,8 @@ impl Server {
             ));
             list.push(tool(
                 "propose_extension_grant",
-                "Propose an extension's registration for this compartment alone (the whole new <config>/ext/<name>.toml text, with [cpt] scopes = [\"<this compartment>\"]), e.g. a meeting-audio grant for a meeting. It is checked as cpt reads it, waits in the person's queue with the lines it changes and your one-line reason, and is active only when the person applies it at the terminal. Do not wait for it.",
-                json!({ "name": { "type": "string", "description": "the extension (e.g. meeting-audio)" }, "text": { "type": "string", "description": "the whole registration" }, "why": { "type": "string", "description": "one line" } }),
+                "Propose an extension's registration for this compartment alone (the whole new <config>/ext/<name>.toml text, with [cpt] scopes = [\"<this compartment>\"]), e.g. a capture-audio grant for an event. It is checked as cpt reads it, waits in the person's queue with the lines it changes and your one-line reason, and is active only when the person applies it at the terminal. Do not wait for it.",
+                json!({ "name": { "type": "string", "description": "the extension (e.g. capture-audio)" }, "text": { "type": "string", "description": "the whole registration" }, "why": { "type": "string", "description": "one line" } }),
                 &["name", "text", "why"],
             ));
         }

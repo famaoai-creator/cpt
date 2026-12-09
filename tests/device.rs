@@ -376,7 +376,7 @@ fn a_focus_ends_by_itself_and_alone_routes_only_what_a_person_captures() {
 /// profile approved for a system is the adapter crate's too.
 #[test]
 fn the_recorders_and_their_arguments_are_the_drivers() {
-    use cpt::adapter::driver::{devices, meeting_audio};
+    use cpt::adapter::driver::{devices, media};
     let rows: Vec<(String, String, Vec<String>)> = cpt::seam::builtins().into_iter().filter(|b| ["microphone", "camera", "speaker"].contains(&b.device.as_str())).map(|b| (b.id, b.device, b.needs)).collect();
     let declared: Vec<(String, String, Vec<String>)> = devices::recorders().into_iter().chain(devices::speakers()).map(|r| (r.id, r.device, r.needs)).collect();
     assert_eq!(rows, declared);
@@ -386,7 +386,7 @@ fn the_recorders_and_their_arguments_are_the_drivers() {
         devices::record_argv("linux", "microphone", Some("hw:1"), 3, "/tmp/a.wav").unwrap()
     );
     assert!(devices::record_argv("plan9", "microphone", None, 3, "/x").unwrap_err().contains("this system"));
-    assert!(meeting_audio::approved("darwin").is_some() && meeting_audio::approved("linux").is_none());
+    assert!(media::approved("darwin").is_some() && media::approved("linux").is_none());
 }
 
 /// Which program takes a picture of the screen or the front window, and how, is the built-in
@@ -404,11 +404,11 @@ fn the_capturers_and_their_arguments_are_the_drivers() {
     assert_eq!(screen.plan(&cpt::seam::Req::Shot(&Shot::Screen), Path::new("/tmp/c.png")).unwrap(), devices::capture_argv("x11-import", &devices::Shot::Screen, "/tmp/c.png").unwrap());
 }
 
-/// The meeting-audio settings give each program the approved device driver runs under its
+/// The capture-audio settings give each program the approved device driver runs under its
 /// tool's name; the one its inventory runs is required, and the core names no tool itself.
 #[cfg(target_os = "macos")]
 #[test]
-fn the_meeting_audio_settings_name_their_programs_by_the_drivers_tools() {
+fn the_capture_settings_name_their_programs_by_the_drivers_tools() {
     let e = cpt::seam::audio::programs(&json!({ "folder": "/x" })).unwrap_err();
     assert!(e.contains("absolute path of ffmpeg"), "{e}");
     let p = cpt::seam::audio::programs(&json!({ "ffmpeg": "/bin/sh", "ffplay": "/bin/sh", "other": "/bin/sh" })).unwrap();

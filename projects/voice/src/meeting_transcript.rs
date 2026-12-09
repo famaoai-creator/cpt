@@ -56,7 +56,7 @@ struct State {
 
 /// Remove the transcripts (`<event>-<start>-transcript.json`, `.<lang>.md`, `.<lang>.clean.md`
 /// and their lock) last written more than `days` ago from the Voice folder: the person's
-/// `keep_days` of meeting-audio.toml, as the meeting tick passes it. Only plain files.
+/// `keep_days` of capture.toml, as the meeting tick passes it. Only plain files.
 pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Value> {
     if days == 0 {
         return Err("transcripts-expire takes the days to keep (1 or more)".into());
@@ -943,12 +943,12 @@ mod tests {
 
         /// A stub cpt: the meeting's evidence (exit `code`), and a glossary adding a filler.
         fn cpt(m: &Meeting, code: u8) -> PathBuf {
-            std::fs::write(m.dir.join("evidence.json"), serde_json::to_vec(&json!({"schema":"cpt.meeting-audio/1"}).as_object().unwrap().clone().into_iter()
+            std::fs::write(m.dir.join("evidence.json"), serde_json::to_vec(&json!({"schema":"cpt.capture-audio/1"}).as_object().unwrap().clone().into_iter()
                 .chain(m.evidence(&m.artifacts, true).as_object().unwrap().clone()).collect::<serde_json::Map<_, _>>()).unwrap()).unwrap();
             let exe = m.dir.join("cpt-stub");
             executable(&exe, &format!(
                 "#!/bin/sh\ncase \"$1 $2\" in\n\
-                 'meeting-audio evidence') /bin/cat {d}/evidence.json; exit {code};;\n\
+                 'capture-audio evidence') /bin/cat {d}/evidence.json; exit {code};;\n\
                  'def list') printf '{{\"schema\":\"cpt.def-list/1\",\"items\":[{{\"type\":\"cpt.glossary/1\",\"name\":\"staff\",\"error\":null}}]}}';;\n\
                  'def show') printf '{{\"schema\":\"cpt.def-show/1\",\"content\":{{\"fillers\":[\"こんにちは\"]}}}}';;\n\
                  *) exit 2;;\nesac\n",

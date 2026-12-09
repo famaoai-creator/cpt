@@ -4,14 +4,14 @@ screenshot or open a memo Work twice. Transcription is M1 (docs/formal/m1_transc
 Two ticks run at once (a schedule and a person's `cpt-playground meeting-tick`, or two
 schedules); each asks cpt for the same meeting slot.
 
-(a) Recording, `cpt meeting-audio capture` (src/meeting_audio.rs `run`):
+(a) Recording, `cpt capture-audio capture` (src/capture.rs `run`):
     lock:    open + try_lock `capture.lock` (busy: answer busy);
     present: the slot's file exists? (`already-present`);
     record:  the audit's start line, then the device writes the slot's file;
     release: the process ends (the lock goes with it).
-(b) Screenshot, `cpt meeting-audio screen` (`screen`): the same shape with `screen.lock`, the
+(b) Screenshot, `cpt capture-audio screen` (`screen`): the same shape with `screen.lock`, the
     audit's rows for the slot (`screen_history`: `already-taken`) and the slot's file.
-(c) Memo (`Memo::submit` -> Voice `meeting::memo` -> `cpt work open --ref`):
+(c) Memo (`Memo::submit` -> Voice `capture::memo` -> `cpt work open --ref`):
     get:     the Store receipt for the occurrence (none: go on);
     file:    `persist_noclobber` of `<id>-<start>-memo.md` (an atomic create; if it exists, its
              hash must be this memo's: the same evidence gives the same text);

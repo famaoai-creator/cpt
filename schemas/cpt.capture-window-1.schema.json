@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "cpt.meeting-camera/1",
-  "title": "cpt meeting-audio --camera result",
-  "description": "What a meeting-audio verb did with the camera. The shape depends on the verb. Read by projects/playground.",
+  "$id": "cpt.capture-window/1",
+  "title": "cpt capture-audio --window result",
+  "description": "What a capture-audio verb did with a window capture. The shape depends on the verb. Read by projects/playground.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -11,19 +11,13 @@
   ],
   "properties": {
     "schema": {
-      "const": "cpt.meeting-camera/1"
+      "const": "cpt.capture-window/1"
     },
     "event": {
       "type": "string"
     },
     "status": {
       "type": "string"
-    },
-    "items": {
-      "type": "array",
-      "items": {
-        "type": "object"
-      }
     },
     "slot": {},
     "path": {

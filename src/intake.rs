@@ -869,11 +869,11 @@ pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<C
     capture_checked(device, input, seconds, None, false)?.ok_or_else(|| "capture did not match its window".into())
 }
 
-pub(crate) fn capture_meeting_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
+pub(crate) fn capture_front_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
     capture_checked("window", None, 1, Some((app, title, timeout)), false)
 }
 
-pub(crate) fn confirm_meeting_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<bool, String> {
+pub(crate) fn confirm_front_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<bool, String> {
     Ok(capture_checked("window", None, 1, Some((app, title, timeout)), true)?.is_some())
 }
 
@@ -923,7 +923,7 @@ fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
         c.args(&argv[1..]);
         let timeout = deadline.map_or(Duration::from_secs(secs), |end| end.saturating_duration_since(std::time::Instant::now()));
         if timeout.is_zero() {
-            return Err("meeting window capture timed out".into());
+            return Err("app window capture timed out".into());
         }
         let o = crate::runtime::output_within(c, timeout)?;
         if !o.status.success() {

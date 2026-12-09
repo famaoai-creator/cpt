@@ -112,8 +112,8 @@ fn event_evidence(cpt: &Cpt, folder: &Path, event: &str) -> Result<Value> {
 /// and its recording directory must be the Voice folder.
 pub(super) fn recording_evidence(cpt: &Cpt, folder: &Path, event: &str) -> Result<Value> {
     let answer = cpt.clone().in_dir(folder).call_bounded(
-        &["meeting-audio", "evidence", event],
-        "cpt.meeting-audio/1",
+        &["capture-audio", "evidence", event],
+        "cpt.capture-audio/1",
         MAX_RESPONSE,
     )?;
     let evidence = answer.value;

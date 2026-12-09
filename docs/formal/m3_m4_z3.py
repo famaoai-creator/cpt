@@ -1,6 +1,6 @@
 """M3 and M4, proved with Z3.
 
-M3 (src/meeting_audio.rs running(), src/seam/audio.rs collect_until/forward_pcm):
+M3 (src/capture.rs running(), src/seam/audio.rs collect_until/forward_pcm):
   The capture loop calls running() at times c_0 < c_1 < ..., each gap at most POLL ms
   (100 ms recheck + one 10 ms sleep). running() checks the compartment hold every call, and
   the rule's goes_on (rule:<id>, decision:record, Cedar forbid, rule_accepted) only when

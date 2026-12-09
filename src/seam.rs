@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The devices, and what each backend is asked for.
-/// `app-window`: a chosen app's window, in front or not (a meeting's window while the
+/// `app-window`: a chosen app's window, in front or not (an event's window while the
 /// person works in another). No built-in backend: the operator adds one in `devices.toml`.
 pub const DEVICES: [&str; 6] = ["screen", "window", "app-window", "microphone", "camera", "speaker"];
 
@@ -194,7 +194,7 @@ pub fn builtins() -> Vec<Backend> {
 pub struct Config {
     pub use_: BTreeMap<String, String>,
     pub backends: Vec<Backend>,
-    pub meeting_audio: Option<audio::Definition>,
+    pub media: Option<audio::Definition>,
 }
 
 #[derive(Deserialize)]
@@ -204,7 +204,7 @@ struct File {
     use_: BTreeMap<String, String>,
     #[serde(default)]
     backend: BTreeMap<String, Def>,
-    meeting_audio: Option<audio::Definition>,
+    media: Option<audio::Definition>,
 }
 
 #[derive(Deserialize)]
@@ -328,7 +328,7 @@ impl Config {
         Ok(Config {
             use_: f.use_,
             backends,
-            meeting_audio: f.meeting_audio,
+            media: f.media,
         })
     }
 

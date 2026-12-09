@@ -149,9 +149,9 @@ def main():
         driver = (config / "media.wasm")
         shutil.copyfile(args.wasm, driver)
         digest = hashlib.sha256(driver.read_bytes()).hexdigest()
-        (config / "devices.toml").write_text(f'[meeting_audio]\ndriver = "media.wasm"\nsha256 = "{digest}"\n')
+        (config / "devices.toml").write_text(f'[media]\ndriver = "media.wasm"\nsha256 = "{digest}"\n')
         now = int(time.time())
-        (config / "ext" / "meeting-audio.toml").write_text(
+        (config / "ext" / "capture.toml").write_text(
             f'folder = {json.dumps(str(folder))}\nffmpeg = {json.dumps(ffmpeg)}\n'
             f'ffplay = {json.dumps(ffplay)}\noutput = "work/clips"\nsegment_seconds = 55\n'
             f'[[grants]]\nevent = "stop-test"\nstart_unix = {now}\nend_unix = {now + 55}\n'
@@ -159,7 +159,7 @@ def main():
         )
         env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
         env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"))
-        base_command = [cpt, "meeting-audio"]
+        base_command = [cpt, "capture-audio"]
         terminal([*base_command, "select", "stop-test", args.microphone, args.loopback], folder, env)
         command = (["stream-mono", "stop-test", "microphone"] if args.mono_capture
                    else ["stream", "stop-test"])

@@ -1,20 +1,20 @@
 """M2: a record rule's decisions (src/autonomy.rs consider/record, src/cli/decide.rs).
 
-Processes (ticks) decide meetings concurrently. Each:
+Processes (ticks) decide events concurrently. Each:
   consider  (no lock): held? -> person; not_after_rule_accept? -> person; today's live >= daily? -> person
   record    (under the autonomy lock, atomic): held? -> person;
             a live decision on this subject already? -> Live again (nothing written);
             today's live >= daily? -> person; else append Live + one "decided" audit row -> Live fresh
-  start     meeting_audio writes "meeting-record-start" when the start is fresh.
+  start     capture writes "capture-record-start" when the start is fresh.
 The person may hold decision:record at any moment.
 
-Meetings: m1, m2 accepted by a person; m3 accepted by a rule (the record rule has no
+Events: m1, m2 accepted by a person; m3 accepted by a rule (the record rule has no
 rule_accepted). Two processes race on m1. daily = 1.
 
 Invariants:
-  I1 one live ledger entry per meeting          I2 one "decided" row per meeting
-  I3 one "meeting-record-start" row per meeting I4 live meetings today <= daily
-  I5 no live outcome for a meeting a rule accepted (rule_accepted = false)
+  I1 one live ledger entry per event          I2 one "decided" row per event
+  I3 one "capture-record-start" row per event I4 live events today <= daily
+  I5 no live outcome for a event a rule accepted (rule_accepted = false)
   I6 no live outcome from a record that ran after the hold
 `old=True` is the code before the fix: a second start was also fresh (fresh = true always).
 """
@@ -65,7 +65,7 @@ def model(old=False):
                     go("start", "live-fresh", ledger=ledger + (m,), decided=decided + (m,), label="record: decided live")
             elif pc == "start":
                 fresh = old or outs[k] == "live-fresh"
-                go("done", starts=starts + ((m,) if fresh else ()), label="meeting-record-start" if fresh else "start: not fresh, no row")
+                go("done", starts=starts + ((m,) if fresh else ()), label="capture-record-start" if fresh else "start: not fresh, no row")
         return out
 
     def invariant(s):
@@ -76,9 +76,9 @@ def model(old=False):
             if decided.count(m) > 1:
                 return f"I2: {decided.count(m)} decided rows for {m}"
             if starts.count(m) > 1:
-                return f"I3: {starts.count(m)} meeting-record-start rows for {m}"
+                return f"I3: {starts.count(m)} capture-record-start rows for {m}"
         if len(set(ledger)) > DAILY:
-            return f"I4: {len(set(ledger))} meetings live today, daily is {DAILY}"
+            return f"I4: {len(set(ledger))} events live today, daily is {DAILY}"
         for (p, m), o in zip(PROCS, outs):
             if o.startswith("live") and not ACCEPTED_BY[m].startswith("person:") and not RULE_ACCEPTED_OK:
                 return f"I5: {p} records {m}, which a rule accepted"
@@ -105,7 +105,7 @@ def hold_is_respected():
 
 if __name__ == "__main__":
     ok = True
-    print("M2 record decisions: two ticks start one meeting; hold; daily; who accepted")
+    print("M2 record decisions: two ticks start one event; hold; daily; who accepted")
     ok &= not report("before the fix (expect a counterexample: two start rows)", check(*model(old=True)))
     ok &= report("as merged: I1-I5", check(*model()))
     ok &= report("as merged: I6", hold_is_respected())

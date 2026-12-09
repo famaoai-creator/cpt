@@ -41,20 +41,21 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
     let root = root_of(None, cwd)?;
     let spec = || Spec { kind: one("kind"), title: one("title"), at: one("at"), end: one("end"), refs: many("ref"), note: one("note") };
     // The person, or a live `agenda` rule for the compartment (a program: Kyberion, a scheduler).
-    // A rule never puts a meeting (`meeting:`) on the agenda; a `record` rule starts from the
+    // A rule never puts an entry with a `capture:` reference (the person's mark that it is
+    // recorded) on the agenda; a `record` rule starts from the
     // entry a calendar made instead (see `record_start`): by default only one a person
     // accepted; one this rule accepts only if the record rule says `rule_accepted = true`.
     let by = if verb == "list" {
         caller()
     } else {
-        // The entry a change or a cancellation is about, and whether it is a meeting.
-        let (mut a_meeting, mut calendared) = (false, false);
+        // The entry a change or a cancellation is about, and whether the person marked it for capture.
+        let (mut a_capture, mut calendared) = (false, false);
         let compartment = match (verb, words.as_slice()) {
             ("add", []) => one("compartment").ok_or("--compartment is needed")?,
             ("accept" | "decline", [pid]) => cpt::agenda_in::find(&state_dir().ok_or("HOME is not set")?, &root, pid)?.compartment,
             (_, [id]) => {
                 let i = agenda::find(&root, id)?;
-                a_meeting = i.refs.iter().any(|r| r.starts_with("meeting:"));
+                a_capture = i.refs.iter().any(|r| r.starts_with("capture:"));
                 calendared = i.refs.iter().any(|r| r.starts_with("intake:"));
                 i.compartment
             }
@@ -64,8 +65,8 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         let what = format!("agenda {verb}");
         let a = cpt::autonomy::Ask { decision: "agenda", compartment: &compartment, subject: &subject, what: &what, ..Default::default() };
         let (by, rule) = person_or_rule(&format!("cpt agenda {verb}"), &a, env_session, &root, None)?;
-        if rule && spec().refs.iter().flatten().any(|r| r.starts_with("meeting:")) {
-            return Err("a rule does not put a meeting (--ref meeting:...) on the agenda; a record rule starts recording a meeting its calendar put there".into());
+        if rule && spec().refs.iter().flatten().any(|r| r.starts_with("capture:")) {
+            return Err("a rule does not mark an entry for capture (--ref capture:...): that is the person's; a record rule starts recording from the entry a calendar made".into());
         }
         // What a calendar put on the agenda (and a record rule may record) is the person's
         // to bring back or move: a rule cancels it, never reopens or changes it, and never
@@ -76,8 +77,8 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         if rule && calendared && matches!(verb, "reopen" | "change") {
             return Err(format!("a rule does not {verb} an entry its calendar made (it has an intake: reference): bringing it back or moving it is the person's").into());
         }
-        if rule && a_meeting {
-            return Err(format!("a rule does not {verb} a meeting on the agenda (it has a meeting: reference): what is recorded is the person's").into());
+        if rule && a_capture {
+            return Err(format!("a rule does not {verb} an entry marked for capture (it has a capture: reference): what is recorded is the person's").into());
         }
         by
     };

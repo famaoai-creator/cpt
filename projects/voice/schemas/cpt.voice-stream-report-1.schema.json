@@ -34,7 +34,7 @@
     },
     "input_source": {
       "enum": [
-        "cpt-meeting-audio",
+        "cpt-capture-audio",
         "recording"
       ]
     },

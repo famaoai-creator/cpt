@@ -406,21 +406,21 @@ fn main() -> Result<()> {
         println!("{}", meeting_tick::run(exe, &client, live)?);
         return Ok(());
     }
-    if let [device @ ("meeting-audio" | "meeting-camera" | "meeting-window"), rest @ ..] = command
+    if let [device @ ("capture-audio" | "capture-camera" | "capture-window"), rest @ ..] = command
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
         .as_slice()
     {
-        let settings = client.extension_settings("meeting-audio")?;
+        let settings = client.extension_settings("capture")?;
         let folder = Cpt::path_setting(&settings, "folder")?;
         let mut args = vec![*device];
-        let schema = if *device == "meeting-camera" {
-            "cpt.meeting-camera/1"
-        } else if *device == "meeting-window" {
-            "cpt.meeting-window/1"
+        let schema = if *device == "capture-camera" {
+            "cpt.capture-camera/1"
+        } else if *device == "capture-window" {
+            "cpt.capture-window/1"
         } else {
-            "cpt.meeting-audio/1"
+            "cpt.capture-audio/1"
         };
         args.extend_from_slice(rest);
         let client = client.in_dir(folder);

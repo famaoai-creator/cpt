@@ -104,7 +104,7 @@ impl T {
                 title: Some("週次定例".into()),
                 at: Some("2026-12-10T10:00:00+09:00".into()),
                 end: Some("2026-12-10T11:00:00+09:00".into()),
-                refs: Some(vec!["meeting:w1".into()]),
+                refs: Some(vec!["capture:w1".into()]),
                 note: None,
             };
             cpt::agenda::add(&root, c, &spec, "person:t").unwrap();

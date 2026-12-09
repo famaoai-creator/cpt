@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.voice-timeline/1",
   "title": "Voice capture timeline (request)",
-  "description": "Input manifest of transcribe-timeline (a JSON file relative to the recording folder); Voice also builds it from cpt meeting-audio evidence for transcribe-event.",
+  "description": "Input manifest of transcribe-timeline (a JSON file relative to the recording folder); Voice also builds it from cpt capture-audio evidence for transcribe-event.",
   "x-owner": "projects/voice",
   "type": "object",
   "required": [
