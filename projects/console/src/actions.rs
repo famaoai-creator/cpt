@@ -6,6 +6,9 @@
 //! * `terminal`: a terminal opens in the compartment's folder with one of a few person's
 //!   commands; the person answers cpt there (cpt checks it is a person at a terminal).
 //! * `cpt`: `stop` or `hold`, with the reason the person gave (what an outside tool may do).
+//! * `person`: one of the person's commands ([`PERSON`]), with the console's grant.
+//! * `program`: a program panel's own action, only when the panel offers it now
+//!   ([`program_input`]).
 //!
 //! `go` and `copy` are the face's own.
 
@@ -221,6 +224,8 @@ pub const PERSON: &[PersonCmd] = &[
     ),
     pc(&["agenda", "decline"], 1, &["--reason"], &[], 0, false),
     pc(&["unhold"], 1, &[], &[], 0, false),
+    // A sampled decision checked: `cpt autonomy check <n> agree|disagree [--note ...]`.
+    pc(&["autonomy", "check"], 2, &["--note"], &[], 0, false),
     pc(&["stop"], 1, &["--reason"], &[], 0, false),
     pc(&["hold"], 1, &["--reason"], &[], 0, false),
     pc(&["release"], 1, &["--reason"], &[], 0, true),
@@ -391,15 +396,66 @@ pub fn person_argv(
     Ok((out, cmd.in_compartment))
 }
 
-/// Do `action`. `input`: the answer's word and note, or the reason.
+/// The input a program panel's action is given: only its declared fields, each text (one
+/// of its options when it has some), required ones present. Nothing else of the face's.
+pub fn program_input(fields: &[crate::model::Field], input: &Value) -> Result<Value, String> {
+    let mut out = serde_json::Map::new();
+    if let Some(k) = input.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !fields.iter().any(|f| &f.name == *k)) {
+        return Err(format!("{k:?}: not a field of this action"));
+    }
+    for f in fields {
+        if !token_ok(&f.name) {
+            return Err(format!("{:?} is not a field name", f.name));
+        }
+        let v = match &input[&f.name] {
+            Value::String(t) if !t.trim().is_empty() => t.trim().to_owned(),
+            Value::String(_) | Value::Null if !f.required => continue,
+            Value::String(_) | Value::Null => return Err(format!("{} is needed", f.label)),
+            _ => return Err(format!("{}: text", f.label)),
+        };
+        if v.chars().count() > 4000 || v.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            return Err(format!("{}: up to 4000 characters of text", f.label));
+        }
+        if !f.options.is_empty() && !f.options.contains(&v) {
+            return Err(format!("{}: one of {}", f.label, f.options.join(", ")));
+        }
+        out.insert(f.name.clone(), Value::String(v));
+    }
+    Ok(Value::Object(out))
+}
+
+/// Do `action`. `input`: the answer's word and note, or the reason. `locale`: the console's.
 pub fn act(
     src: &Source,
     ext: &Extensions,
     surface: Option<&str>,
     action: &Action,
     input: &Value,
+    locale: &str,
 ) -> Result<Value, String> {
     match action {
+        Action::Program { panel, name, .. } => {
+            if !token_ok(panel) || !token_ok(name) {
+                return Err(format!("{panel:?} {name:?}: not a panel's action"));
+            }
+            // The panel as it is now: the action must be one it offers (same name, same
+            // fields); the face's copy of it is not trusted.
+            let req = json!({ "filter": {}, "options": {}, "locale": locale, "compartment": Value::Null });
+            let now = ext.run_panel(src, panel, &req)?;
+            let offered = now
+                .all_actions()
+                .into_iter()
+                .find_map(|a| match a {
+                    Action::Program { panel: p, name: n, fields, .. } if p == panel && n == name => Some(fields.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("panel {panel} does not offer {name} now: open it again"))?;
+            let given = program_input(&offered, input)?;
+            let mut req = req;
+            req["action"] = json!({ "name": name, "input": given });
+            let after = ext.run_panel(src, panel, &req)?;
+            Ok(json!({ "done": name, "message": after.hint, "panel": after }))
+        }
         Action::Answer {
             id, options, text, ..
         } => {

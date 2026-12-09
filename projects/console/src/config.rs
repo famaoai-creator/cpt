@@ -71,7 +71,7 @@ pub struct Config {
 }
 
 fn start_default() -> String {
-    "overview".into()
+    TODAY.into()
 }
 fn locale_default() -> String {
     "ja".into()
@@ -259,8 +259,14 @@ fn rows_default() -> u8 {
     1
 }
 
+/// The day's layout: every console has it.
+pub const TODAY: &str = "today";
+/// The keys that come with it when a file has none of its own for them.
+const DAY_KEYS: &[&str] = &["g t", "a"];
+
 /// Commands a key may run, in every face.
 pub const COMMANDS: &[&str] = &[
+    "act",
     "layout",
     "refresh",
     "pause",
@@ -292,6 +298,22 @@ impl Config {
         }
         if c.keys.is_empty() {
             c.keys = Config::defaults().keys;
+        }
+        // The day's layout and its keys come with every console, also one whose file was
+        // written before it existed. A [layout.today] the person wrote is kept as written.
+        if !c.layout.contains_key(TODAY) {
+            let d = Config::defaults();
+            if let Some(l) = d.layout.get(TODAY) {
+                c.layout.insert(TODAY.into(), l.clone());
+            }
+            if !c.tabs.is_empty() && !c.tabs.iter().any(|t| t == TODAY) {
+                c.tabs.insert(0, TODAY.into());
+            }
+            for (k, v) in d.keys.iter().filter(|(k, v)| DAY_KEYS.contains(&k.as_str()) && !v.is_empty()) {
+                if !c.keys.contains_key(k) && !c.keys.values().any(|x| x == v) {
+                    c.keys.insert(k.clone(), v.clone());
+                }
+            }
         }
         Ok(c)
     }
@@ -565,6 +587,21 @@ mod tests {
     }
 
     #[test]
+    fn the_days_layout_comes_with_an_older_file_and_a_written_one_is_kept() {
+        let c = Config::parse("tabs = [\"work\"]\n[keys]\n\"r\" = \"refresh\"\n[layout.work]\ncolumns = 12\n").unwrap();
+        assert!(c.layout.contains_key(TODAY) && c.layout.contains_key("work"));
+        assert_eq!(c.tabs, ["today", "work"]);
+        assert_eq!(c.keys.get("g t").map(String::as_str), Some("layout today"));
+        assert_eq!(c.keys.get("a").map(String::as_str), Some("act"));
+        assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
+        let mine = Config::parse("[keys]\n\"a\" = \"refresh\"\n[layout.today]\ntitle = \"mine\"\ncolumns = 6\n").unwrap();
+        assert_eq!(mine.layout[TODAY].title.as_deref(), Some("mine"));
+        assert_eq!(mine.keys["a"], "refresh", "a key the person bound stays theirs");
+        // The defaults open on it.
+        assert_eq!(Config::defaults().start, TODAY);
+    }
+
+    #[test]
     fn problems_are_named() {
         let c = Config::parse("start = \"x\"\n[look]\ntheme = \"neon\"\naccent = \"red\"\n[keys]\n\"q\" = \"explode\"\n[layout.x]\ncolumns = 4\n[[layout.x.panel]]\nuse = \"nope\"\nspan = 9\n").unwrap();
         let p = c.problems(&builtin()).join("\n");
@@ -614,8 +651,8 @@ mod tests {
         let t = format!("tabs = [\"mine\", \"work\"]\n{t}");
         assert_eq!(
             Config::parse(&t).unwrap().tab_order(),
-            ["mine"],
-            "a tab with no layout is not shown"
+            ["today", "mine"],
+            "a tab with no layout is not shown (the day's layout is always there)"
         );
         let t = remove_layout(&t, "mine").unwrap();
         let c = Config::parse(&t).unwrap();

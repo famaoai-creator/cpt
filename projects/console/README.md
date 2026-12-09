@@ -18,8 +18,8 @@ cpt-console review <c> <work>        # 成果物のレビューの回の履歴�
 | 層 | 中身 | ファイル |
 |---|---|---|
 | 設定 | 見た目・レイアウト・キー。GUI からも書き換えられる（コメントは残る） | `src/config.rs`, `console.example.toml` |
-| モデル | パネルの形 `cpt.panel/1`（table / tiles / list / timeline / calendar / text / error / a2ui と拡張の型）と、できること（action） | `src/model.rs` |
-| 組み込みパネル | cpt の JSON から作る：summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions | `src/panels.rs` |
+| モデル | パネルの形 `cpt.panel/1`（table / tiles / list / timeline / calendar / board / text / error / a2ui と拡張の型）と、できること（action） | `src/model.rs` |
+| 組み込みパネル | cpt の JSON から作る：today, summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions。一日の分（rules, loops, budget, desk）は `src/panels/day.rs` | `src/panels.rs` |
 | 拡張 | パネルを書くプログラム、表示スクリプト、端末の開き方（`ext/console.toml`、承認制） | `src/extension.rs` |
 | 操作 | 顔から来た action をここでもう一度確かめて実行 | `src/actions.rs` |
 | レビュー | Work の成果物のレビュー：回を新しいファイルで1つずつ書く、履歴、描いたページの枠 | `src/review.rs` |
@@ -164,6 +164,38 @@ GUI の部品と見た目は Kyberion の UI キットの写しです（`assets/
 ```sh
 projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 ```
+
+## 今日の画面（`today` レイアウト）
+
+最初に開く画面です。その日の作業をここで済ませられるように、次を1枚に並べます（設計と調べた製品は [docs/console-day-ui.md](../../docs/console-day-ui.md)）。
+
+| 枠 | パネル | ここでできること |
+|---|---|---|
+| 今日 | `today` | ほかの枠の数をタイルで。0 でないものから片付ける。押すとそのレイアウトへ |
+| あなたを待つこと | `queue` | 答える・受理する・送る・差し戻す（人の許可があるとき） |
+| 窓口とスレッド | `desk` | 窓口に話す、スレッドを続ける・閉じる（cpt-desk を `desk` として登録したとき。未登録なら登録のしかた） |
+| 判定を待つ作業 | `works`（`status = "delivered"`） | 成果物を開いてレビュー（行を直す・文にコメント、新しい回として保存） |
+| 予定 | `agenda` | 期限・予定・候補。足す・済みにする・変える |
+| 規則が決めたこと | `rules` | `cpt autonomy digest`。抜き取りの確認待ちが先頭。「同意する」「同意しない」（`cpt autonomy check`、人の許可が要る） |
+| ループ | `loops` | `cpt loop list`。最後の実行・成功・連続失敗、止まったら赤。見張り（`cpt loop watch`）が遅れていれば知らせる。止める（理由つき）・止めるのをやめる（人） |
+| 保留 | `holds` | 止めているもの。解く（人） |
+| 予算 | `budget` | `cpt cost` の `budgets`：今月の使った割合。80% で黄、100% で赤 |
+
+`today` レイアウトはどのコンソールにもあります。古い `console.toml` を読んでも足し（`tabs` があれば先頭に、キー `g t` と `a` は空いていれば）、自分で書いた `[layout.today]` はそのまま使います。
+
+キー：`g t` で今日へ、`j`/`k` でパネル間、↑↓ で行・カードの間、`a` で選んだ行の最初の操作、Enter で詳細。
+
+## 表示 `board` と、拡張パネル自身の操作（`program`）
+
+`board` は、カードをレーンに分けて並べる表示です（拡張パネルも使えます）：`{"type": "board", "lanes": [{"key", "title", "tone"?, "items": [<list の item>]}], "empty"?}`。レーンは12まで、カードは合わせて2000まで。レーンの色（`tone`）が点とカードの端に出ます。
+
+拡張パネル（プログラム）は、自分の操作を出せます：`{"kind": "program", "label", "panel": <登録名>, "name": <操作名>, "fields": [<欄>], "confirm"?, "tone"?}`。押されると、コンソールは次を行います。
+
+1. そのパネルをもう一度動かし、いまもその `name` の操作が出ているかを確かめる（画面から来た内容は信用しない）。
+2. そのとき宣言された欄だけを受け付ける（宣言のない欄・4000字を超える文・制御文字・選択肢にない値・欠けた必須欄は断る）。
+3. パネルのリクエストに `"action": {"name", "input"}` を添えてもう一度動かし、答えのパネル（`hint` が結果の知らせ）を表示する。
+
+プログラムはふだんの拡張パネルと同じ制限で動き、人の許可（`CPT_CONSOLE_GRANT`）は受け取りません。人だけの cpt の操作は、これまでどおり `person` の操作です。
 
 ## 予定（`agenda` パネルと `calendar` 表示）
 

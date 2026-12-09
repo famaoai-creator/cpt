@@ -146,7 +146,10 @@ impl Console {
     /// Build the panel a layout's spec names. `compartment`: the console's compartment filter.
     pub fn panel(&self, spec: &PanelSpec, compartment: Option<&str>) -> Panel {
         let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
-        if let Some(name) = spec.kind.strip_prefix("ext:") {
+        // The desk is the program panel `desk` when one is registered (cpt-desk panel);
+        // else the built-in one says how to register it.
+        let desk = spec.kind == "desk" && self.ext.panels.iter().any(|p| p.name == "desk");
+        if let Some(name) = spec.kind.strip_prefix("ext:").or(desk.then_some("desk")) {
             let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
             let p = self
                 .ext

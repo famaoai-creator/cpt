@@ -2,8 +2,8 @@
 # console (the GUI, the text views, a TUI). It never says what may run: programs are
 # declared in <config>/ext/console.toml, which the person accepts (cpt ext accept).
 
-start = "overview"          # the layout shown first
-tabs = ["overview", "work", "agenda", "decisions", "sessions", "audit"]   # the tabs' order
+start = "today"             # the layout shown first
+tabs = ["today", "overview", "work", "agenda", "decisions", "sessions", "audit"]   # the tabs' order
 locale = "ja"               # ja | en
 # root = "/work/tree"         # else found from the folder the console starts in
 # surface = "console"         # the registered extension that answers extensions' questions
@@ -31,6 +31,7 @@ width = 0                   # 0: the terminal's width
 
 # Keys, the same in every face. A key, or up to three in a row.
 [keys]
+"g t" = "layout today"
 "g o" = "layout overview"
 "g w" = "layout work"
 "g d" = "layout decisions"
@@ -46,6 +47,7 @@ width = 0                   # 0: the terminal's width
 "j" = "focus-next"
 "k" = "focus-prev"
 "escape" = "drawer-close"
+"a" = "act"                 # the focused row's or card's first action (answer, review, ...)
 
 # A theme of your own: [theme.<name>], base light or dark, then the colors to change.
 [theme.calm]
@@ -53,6 +55,61 @@ base = "dark"
 colors = { bg = "#14181f", surface = "#1b212b", accent = "#5fb3a1" }
 
 # ---- layouts: a grid of panels. use = a built-in panel or ext:<panel> ----
+
+# The day: what waits on you, the desk, what to review, what rules decided, the loops, the
+# agenda, holds and budgets. Every console has it (a [layout.today] you write is kept).
+[layout.today]
+title = "今日"
+icon = "today"
+columns = 12
+
+[[layout.today.panel]]
+use = "today"
+span = 12
+
+[[layout.today.panel]]
+use = "queue"
+span = 7
+rows = 3
+title = "あなたを待つこと"
+
+[[layout.today.panel]]
+use = "desk"
+span = 5
+rows = 3
+
+[[layout.today.panel]]
+use = "works"
+span = 7
+rows = 2
+filter = { status = "delivered" }
+title = "判定を待つ作業"
+
+[[layout.today.panel]]
+use = "agenda"
+span = 5
+rows = 2
+title = "予定"
+
+[[layout.today.panel]]
+use = "rules"
+span = 7
+rows = 2
+
+[[layout.today.panel]]
+use = "loops"
+span = 5
+rows = 2
+
+[[layout.today.panel]]
+use = "holds"
+span = 7
+rows = 1
+
+[[layout.today.panel]]
+use = "budget"
+span = 5
+rows = 1
 
 [layout.overview]
 title = "概要"

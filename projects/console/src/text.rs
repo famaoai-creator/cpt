@@ -216,6 +216,21 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
                 }
             }
         }
+        View::Board { lanes, empty } => {
+            if lanes.iter().all(|l| l.items.is_empty()) {
+                out.push(format!("  {}", empty.as_deref().unwrap_or("—")));
+            }
+            for l in lanes.iter().filter(|l| !l.items.is_empty()) {
+                out.push(format!("{} {} ({})", mark(l.tone.as_deref(), unicode), l.title, l.items.len()));
+                for i in &l.items {
+                    let b = if i.badges.is_empty() { String::new() } else { format!(" [{}]", i.badges.join(", ")) };
+                    out.push(fit(&format!("    {} {}{b}", mark(i.tone.as_deref(), unicode), i.title), w).trim_end().to_owned());
+                    if let Some(s) = i.subtitle.as_deref().filter(|s| !s.is_empty()) {
+                        out.push(fit(&format!("      {s}"), w).trim_end().to_owned());
+                    }
+                }
+            }
+        }
         View::Timeline { events, empty } => {
             if events.is_empty() {
                 out.push(format!("  {}", empty.as_deref().unwrap_or("—")));
