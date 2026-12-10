@@ -11,12 +11,14 @@ cpt の改善を、人の言葉から PR まで、1本のループで回すた�
                                                          inbox/issues/desk-….md
                                                                     ▼
 software-factory の工程 develop（案件ひとつ）
-  implement  実装役（シェルなし。repo/ と work/ だけ書ける。検査役のレビュー付き）
+  prepare    案件ごとのチェックアウト（trees/<案件>、origin/main からの git worktree）
+  implement  実装役（シェルなし。trees/<案件>/ と work/ だけ書ける。検査役のレビュー付き）
   verify     cpt が cargo test を頼む（dev:cargo_test。規則で自動）
   check      cpt が運用者の検査を頼む（dev:checks。clippy、形式モデル、境界）
   publish    cpt が PR を頼む（dev:publish。人か、人が書いた規則が決める）
-  done       PR は人がレビューしてマージ（cpt はマージしない）
+  done       PR は人がレビューしてマージ（cpt はマージしない）。PR を開いたら木は消す
   失敗はどれも implement に戻る（3回まで）
+  案件は slots（既定3）個まで同時に進む。ほかは開くのを待つ
 ```
 
 ## 権限の分け方
@@ -24,7 +26,7 @@ software-factory の工程 develop（案件ひとつ）
 | だれ | できること | できないこと |
 | --- | --- | --- |
 | 窓口（cpt-desk） | 自分のコンパートメントの `drop` の源に issue を置く（`cpt intake put`） | コードを書く、ほかのコンパートメントに置く、hold 中に置く |
-| 実装役 | `repo/`（チェックアウト）と `work/` を書く。テストは接続の道具で頼む | シェル、ネットワーク、検査の中身を変える（検査は運用者の接続の設定） |
+| 実装役 | 自分の案件の `trees/<案件>/`（チェックアウト）と `work/` を書く。テストは接続の道具で頼む | シェル、ネットワーク、検査の中身を変える（検査は運用者の接続の設定） |
 | cpt | 状態に入ったら検証・検査・PR を頼む（`do`） | 規則も人の許可もない書き込み |
 | 人 | PR をレビューしてマージ。PR を開くことを規則に任せるかどうか決める | — |
 
@@ -55,10 +57,14 @@ software-factory の工程 develop（案件ひとつ）
    channels = ["ops"]       # 任意：Slack で話すとき
    ```
 
-5. 回し続けるもの（`cpt loop`）：取り込み（`cpt intake poll`）、工程の tick、窓口の tick。チャンネルで話すなら `cpt channel poll` も。
-6. PR を開くことまで任せるなら、キットの例の規則（`tools = ["publish"]`、`mode = "live"`）を足します。足さなければ、PR を開く前に cpt queue で人を待ちます。
+5. マシンの使い方（任意。接続 `dev` の `env`）：同時に進む案件は、それぞれ自分の木でビルドします。デバッグビルドでディスクが埋まらないよう、コネクタが抑えます。
+   - ディスク：ビルドは軽く（デバッグ情報は行番号だけ、インクリメンタルなし。`DEV_MCP_LEAN=0` で通常）。全部の木のビルド出力を `DEV_MCP_TARGET_BUDGET_GB`（20）に収め、超えたら使っていない木の出力から消します（ビルド中のものは消しません）。空きを `DEV_MCP_MIN_FREE_GB`（10）残し、足りなければ待ち、`DEV_MCP_WAIT_MINUTES`（20）過ぎたらエラーにして、cpt が案件を止めて人に知らせます。`DEV_MCP_SHARED_TARGET` で全部の木が1つの出力を共有できます（依存は1回だけビルド、ビルドは1つずつ）。
+   - CPU：1つのビルドが使うコアは `DEV_MCP_JOBS`（コア数の半分）、優先度は `DEV_MCP_NICE`（10）。
+   - メモリ：使える量が `DEV_MCP_MIN_FREE_MEM_GB`（2）より少ない間は、ビルドを始めずに待ちます。
+   - 同時の案件の数は工程の `slots`（`processes/develop.toml`）、木の数の上限は `DEV_MCP_MAX_TREES`（8）。落とした案件の木は `dev:release` で消します。
+6. 回し続けるもの（`cpt loop`）：取り込み（`cpt intake poll`）、工程の tick、窓口の tick。チャンネルで話すなら `cpt channel poll` も。
+7. PR を開くことまで任せるなら、キットの例の規則（`tools = ["publish"]`、`mode = "live"`）を足します。足さなければ、PR を開く前に cpt queue で人を待ちます。
 
 ## まだ無いもの
 
-- 実装役の作業の前に、チェックアウトを最新の main に揃えること（今は publish の後に main に戻すだけで、`git pull` はしません）。人がマージした後、`git -C cpt-dev/repo pull` を回すループを足してください。
 - PR のレビューの指摘を、案件に戻すこと（今は人が直接直すか、窓口に話して新しい issue にします）。

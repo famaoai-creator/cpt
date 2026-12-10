@@ -1,9 +1,28 @@
 schema = "cpt.process/1"
 name = "develop"
 version = 1
-start = "implement"
+start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
+
+# Matters run at once, each in its own checkout (a git worktree, trees/<matter>): the
+# states that use a tree share the key "tree", and `slots` says how many matters at once.
+# One more waits to open. The connector keeps the disk, cores and memory they use in
+# bounds (bin/dev-mcp.py: lean builds, a budget for build output, a free-space floor).
+
+# prepare: the matter's tree, from the base. Short of room, the connector waits, then
+# answers an error and cpt holds the matter for the person.
+[state.prepare]
+actions = [{ tool = "dev:workspace", args = { matter = "{matter.id}" } }]
+do = "dev:workspace"
+exclusive = "tree"
+slots = 3
+timeout = "1h"
+
+[[edge]]
+from = "prepare"
+to = "implement"
+cause = { act = "dev:workspace", is = { status = "success" } }
 
 # implement: the implementer writes or changes code in the checkout inside the
 # compartment. It has no shell: builds and tests run only through the dev connector,
@@ -12,6 +31,8 @@ open_on = { inbox = "issues" }
 [state.implement]
 work = "fix"
 max_visits = 3
+exclusive = "tree"
+slots = 3
 
 [[edge]]
 from = "implement"
@@ -22,8 +43,10 @@ cause = { work = "accepted" }
 # structuredContent { status = "success" | "failure" }; the act gate decides, and the
 # result becomes the cause. No LLM involved.
 [state.verify]
-actions = ["dev:cargo_test"]
+actions = [{ tool = "dev:cargo_test", args = { matter = "{matter.id}" } }]
 do = "dev:cargo_test"
+exclusive = "tree"
+slots = 3
 timeout = "30m"
 
 [[edge]]
@@ -34,8 +57,10 @@ cause = { act = "dev:cargo_test", is = { status = "success" } }
 # check: the operator's checks (lint, formal models, boundaries: the connector's
 # DEV_MCP_CHECKS, never the checkout's own list). Same as verify: cpt asks, no LLM.
 [state.check]
-actions = ["dev:checks"]
+actions = [{ tool = "dev:checks", args = { matter = "{matter.id}" } }]
 do = "dev:checks"
+exclusive = "tree"
+slots = 3
 timeout = "30m"
 
 [[edge]]
@@ -51,10 +76,14 @@ note = "a check failed: read which and its output in the run's acts (cpt act lis
 
 # publish: the change as a pull request for the person to review. A write outside the
 # machine, so it goes through cpt's act decision: the person in cpt queue, or a rule they
-# wrote (kit.toml shows one). Never merged here.
+# wrote (kit.toml shows one). Never merged here. Once the PR is open, the connector removes
+# the matter's tree (the branch is pushed). A dropped matter's tree stays until released
+# (`dev:release`, the person's act).
 [state.publish]
-actions = ["dev:publish"]
+actions = [{ tool = "dev:publish", args = { matter = "{matter.id}" } }]
 do = "dev:publish"
+exclusive = "tree"
+slots = 3
 timeout = "10m"
 
 [[edge]]

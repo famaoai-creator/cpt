@@ -530,8 +530,11 @@ fn commands_called(dir: &Path, commands: &BTreeSet<String>, out: &mut BTreeMap<S
             let after = &rest[at + 2..];
             let word: String = after.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
             // `["word"` opens a list (an argument list), not an index into a value (`v["word"]`).
-            let indexes = text[..text.len() - rest.len() + at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ']' || c == ')');
-            if !indexes && after[word.len()..].starts_with('"') && commands.contains(&word) {
+            let before = &text[..text.len() - rest.len() + at];
+            let indexes = before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ']' || c == ')');
+            // A JSON schema's `"required": ["name"]` lists fields, not arguments.
+            let schema = before.trim_end().ends_with("\"required\":");
+            if !indexes && !schema && after[word.len()..].starts_with('"') && commands.contains(&word) {
                 out.entry(word).or_insert_with(|| p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(&p).display().to_string());
             }
             rest = &rest[at + 2..];

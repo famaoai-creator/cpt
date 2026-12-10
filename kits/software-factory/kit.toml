@@ -14,7 +14,7 @@ allow = ["claude", "dev"]
 kind = "drop"
 
 [recipe.fix]
-goal = "Read the issue {path}. Work in the checkout at repo/. {why}"
+goal = "Read the issue {path}. Work in this matter's own checkout at trees/{matter}/ (repo/ is the shared base: do not change it). {why}"
 artifact = ["work/changes/{sid}.md"]
 run = "implementer"
 review = "implementer-check"
@@ -22,7 +22,7 @@ rounds = 3
 daily = 5
 
 [role.implementer]
-write = ["repo", "work"]
+write = ["trees", "work"]
 shell = false
 connections = ["dev"]
 skills = ["rust-implementer"]
@@ -41,8 +41,13 @@ connections = """
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible" }
-env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_NOTES = "{compartment}/work/changes" }
+effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible", "workspace" = "reversible", "release" = "irreversible" }
+env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_NOTES = "{compartment}/work/changes" }
+# Matters at once (develop.toml's slots) each build in their own tree; what they may use:
+# DEV_MCP_TARGET_BUDGET_GB (20: build output of all trees), DEV_MCP_MIN_FREE_GB (10),
+# DEV_MCP_MIN_FREE_MEM_GB (2), DEV_MCP_JOBS (cores / 2), DEV_MCP_NICE (10),
+# DEV_MCP_MAX_TREES (8), DEV_MCP_WAIT_MINUTES (20), DEV_MCP_SHARED_TARGET (one output for all),
+# DEV_MCP_LEAN=0 (full debug info). See bin/dev-mcp.py.
 # DEV_MCP_CHECKS (optional): the checks, a JSON list of {"name", "argv"}; default cargo clippy.
 # DEV_MCP_BASE / DEV_MCP_REMOTE (optional): the PR's base branch (main) and the remote (origin).
 # publish pushes and opens the PR with git and gh: give gh a token of the compartment's
@@ -53,7 +58,7 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["cargo_test", "checks"]
+tools = ["workspace", "cargo_test", "checks"]
 mode = "live"
 
 # Opening the pull request waits for the person (cpt queue) unless they let a rule do it.
