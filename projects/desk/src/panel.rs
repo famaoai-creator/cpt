@@ -83,7 +83,7 @@ fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Val
     for (c, folder, settings) in desks {
         let lines = Settings::from(settings).and_then(|s| {
             let store = base.clone().in_dir(folder).store(EXT, &s.compartment);
-            let db: &dyn Db = &store;
+            let db: &Dbs = &store;
             db.migrate(&steps())?;
             let waiting = db.query(sql("SELECT status, at FROM asks WHERE status IN ('new', 'answering') ORDER BY id"), &[])?;
             Ok((db.query(sql("SELECT at, who, text FROM log ORDER BY seq DESC LIMIT 60"), &[])?, waiting))
@@ -154,7 +154,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
     let (c, folder, settings) = desk;
     let s = Settings::from(settings)?;
     let store = base.clone().in_dir(folder).store(EXT, &s.compartment);
-    let db: &dyn Db = &store;
+    let db: &Dbs = &store;
     db.migrate(&steps())?;
     let rows = db.query(sql("SELECT id, title, role, status, turns, report, updated FROM threads WHERE status <> 'closed' ORDER BY updated DESC, id"), &[])?;
     let watches = db.query(
@@ -261,7 +261,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, input: &
     let s = Settings::from(settings)?;
     let client = base.clone().in_dir(folder);
     let store = client.store(EXT, &s.compartment);
-    let db: &dyn Db = &store;
+    let db: &Dbs = &store;
     db.migrate(&steps())?;
     let host = Cpt(client.clone(), s.compartment.clone());
     let text = |key: &str| -> Result<String> {

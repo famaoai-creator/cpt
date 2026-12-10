@@ -476,3 +476,41 @@ connections = [\"dev\"]
     let items = v["items"].as_array().unwrap();
     assert!(items.iter().any(|x| x["compartment"] == "b" && x["label_error"].as_str().is_some()), "{v}");
 }
+
+/// `exclusive` with `slots`: at most that many matters in the key's states at once, a
+/// matter whose start state is full waits to open, and every matter knows its own id
+/// (`{matter.id}`), for a per-matter checkout.
+#[test]
+fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
+    let t = T::new();
+    let p = PROCESS
+        .replace("[state.implement]\nwork = \"fix\"", "[state.implement]\nwork = \"fix\"\nexclusive = \"tree\"\nslots = 2")
+        .replace("[fact.\"gh.checks\"]", "[state.wait_ci]\nexclusive = \"tree\"\nslots = 2\n\n[fact.\"gh.checks\"]");
+    fs::write(t.config.join("processes/fix-issue.toml"), &p).unwrap();
+    t.label(&cpt::audit::sha256_hex(p.as_bytes()));
+    for n in ["1", "2", "3"] {
+        t.issue(n);
+    }
+    t.tick();
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "the third waits: {list}");
+    assert_eq!(t.matter("m1")["vars"]["id"], "m1");
+    // Moving inside the key keeps the slot (implement -> wait_ci): no new matter.
+    t.accept("m1");
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait_ci");
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "{list}");
+    // One leaves: the waiting item opens.
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "done elsewhere"], None);
+    assert!(ok, "{all}");
+    t.tick();
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    assert_eq!(list["items"].as_array().unwrap().len(), 3, "{list}");
+    // A key's states say the same slots; slots needs a key.
+    for bad in [p.replacen("slots = 2", "slots = 3", 1), p.replacen("exclusive = \"tree\"\nslots = 2", "slots = 2", 1), p.replace("slots = 2", "slots = 0")] {
+        fs::write(t.config.join("processes/fix-issue.toml"), &bad).unwrap();
+        let (ok, _, all) = t.cpt(&["process", "check", &t.config.join("processes/fix-issue.toml").to_string_lossy()], None);
+        assert!(!ok && all.contains("slots"), "{all}");
+    }
+}

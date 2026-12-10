@@ -15,6 +15,7 @@ python3 e3_work_states.py
 python3 e4_intake_one_work.py
 python3 e5_agenda_accept.py
 uv run --no-project --with z3-solver python e6_unhold_time_z3.py   # Z3 を使います
+python3 e7_matter_slots.py
 ```
 
 どれも、期待どおりなら終了コード0です。期待どおりとは、直す前のコード（と変異）で反例が見つかり、今のコードで性質が成り立つことです。
@@ -29,6 +30,7 @@ uv run --no-project --with z3-solver python e6_unhold_time_z3.py   # Z3 を使�
 | E3 | `src/work.rs` の `deliver`・`evidence`・`verdict`・`retract`、`src/handoff.rs` の `settle` | 作業は決まった遷移だけをとる（W1）。`out/` に成果がある作業は accepted と読める（W2） | 誤りを見つけたので直しました（下記4）。直した後は 20 状態すべてで成り立ちます |
 | E4 | `src/intake.rs` の `land_with`、`src/work.rs` の `open_record` | 1つの項目の1つの中身から、レシピごとに作業は1つ（O1） | 誤りを見つけたので直しました（下記5）。直した後は 40 状態すべてで成り立ちます |
 | E5 | `src/agenda_in.rs` の `propose`・`accept`・`decline` | カレンダーの候補の受け入れは1回だけ（G1）。受け入れた候補は受け入れたまま、その時刻のまま（G2） | 誤りを見つけたので直しました（下記6）。直した後は 8 状態すべてで成り立ちます |
+| E7 | `src/matter.rs` の `full`・`tick_one`（`exclusive` と `slots`） | 1つの鍵の状態にいる案件は、合わせて `slots` 個まで（開くときも） | 197 状態すべてで成り立ちます。開くときに始まりの状態を数えない版（E7 の前のコード）では3手、入る状態だけを数える版では4手の反例が出ます |
 | E6 | `src/matter.rs` の `unheld_after`、`src/act.rs` の `finish`（Z3） | `unheld_after` が真なら、hold の解除は答えが来た後 | どの時刻でも成り立つことを証明しました。直す前は、頼んだのと同じ秒の解除で真になる反例が出ます |
 
 ロックの中の区間（fates のロック、案件のロック、作業のロック、取り込みのロック）は、モデルでは1つの不可分な手として扱っています。ロックの外の読み書き（ファイルの読み、ログへの追記、ファイルの保存）は、それぞれ別の手です。

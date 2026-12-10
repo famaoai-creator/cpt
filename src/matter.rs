@@ -127,7 +127,9 @@ pub fn fold(lines: &[Value]) -> BTreeMap<String, Matter> {
                         entered_at: s("time"),
                         entered_seq: seq(l),
                         visits: [(state, 1)].into(),
-                        vars: BTreeMap::new(),
+                        // Its own id is always a value: `{matter.id}` (a tool told which
+                        // matter it works for, as a per-matter checkout).
+                        vars: [("id".to_owned(), id.clone())].into(),
                         work: None,
                         works: Vec::new(),
                         facts: Vec::new(),
@@ -831,6 +833,19 @@ fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Proce
     Ok(Some(v))
 }
 
+/// Whether state `to` has no room for matter `id` ("" for one not yet open): the active
+/// matters of the process in the states of its `exclusive` key, besides `id`, fill its
+/// `slots`. Counted under the compartment's matter lock (model E7).
+fn full(p: &Process, name: &str, all: &BTreeMap<String, Matter>, id: &str, to: &str) -> bool {
+    let Some(target) = p.state.get(to) else { return false };
+    let Some(k) = &target.exclusive else { return false };
+    let inside = all
+        .values()
+        .filter(|o| o.id != id && o.status == Status::Active && o.process == name && p.state.get(&o.state).and_then(|s| s.exclusive.as_ref()) == Some(k))
+        .count();
+    inside >= target.slots.unwrap_or(1) as usize
+}
+
 fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> Result<(), String> {
     crate::autonomy::hold(root, state, &format!("matter:{c}/{m}"), reason, "matter").map(|_| ())
 }
@@ -870,6 +885,10 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
     let taken: BTreeSet<String> = ms.values().filter(|m| m.process == name).map(|m| m.item.clone()).collect();
     let mut count = ms.len();
     for item in items(c, &p.open_on.inbox).into_iter().filter(|i| !taken.contains(i)) {
+        // A start state whose key is full: the item waits (opened at a later tick).
+        if full(&p, name, &load(root, &c.id)?, "", &p.start) {
+            break;
+        }
         count += 1;
         let id = format!("m{count}");
         record(root, &c.id, &id, "open", json!({ "process": name, "version": p.version, "process_sha256": sha, "state": p.start,
@@ -978,13 +997,8 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
                     break;
                 }
             }
-            if let Some(k) = &target.exclusive {
-                let busy = all.values().any(|o| {
-                    o.id != id && o.status == Status::Active && o.process == name && p.state.get(&o.state).and_then(|s| s.exclusive.as_ref()) == Some(k)
-                });
-                if busy {
-                    break;
-                }
+            if full(&p, name, &all, &id, &e.to) {
+                break;
             }
             let mut vars = Map::new();
             let mut bad_bind = None;

@@ -11,7 +11,9 @@
 //! args = ["--settings", "{cpt}", "tick"] # {cpt}: this cpt's own path
 //! every = "5m"                         # 1m to 1d
 //! stall_after = "30m"                  # default: three times every
-//! timeout = "20m"                      # one run at most (default: stall_after); then stopped
+//! timeout = "20m"                      # one run at most (default: stall_after); then stopped.
+//!                                      # "none": never stopped for its length; a run still
+//!                                      # going past stall_after is told to the person
 //! sha256 = "..."                       # optional pin of the program
 //! ```
 //!
@@ -117,9 +119,15 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
         if stall_after <= every {
             return Err(bad("stall_after is longer than every"));
         }
-        let timeout = dur("timeout")?.unwrap_or(stall_after);
-        if timeout < 1 {
-            return Err(bad("timeout is 1s at least"));
+        // "none": the run is never stopped for its length (a program that keeps leases of its
+        // own while it works, as cpt-desk's tick); one still going past stall_after is told
+        // to the person instead (stalled), once.
+        let timeout = match s("timeout") {
+            Some("none") => 0,
+            _ => dur("timeout")?.unwrap_or(stall_after),
+        };
+        if timeout < 0 || (timeout == 0 && s("timeout") != Some("none")) {
+            return Err(bad("timeout is 1s at least, or \"none\""));
         }
         let sha256 = s("sha256").map(str::to_owned);
         if sha256.as_ref().is_some_and(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit())) {
@@ -195,6 +203,13 @@ pub fn mark_installed(state: &Path, name: &str, at: Option<i64>) -> Result<(), S
 pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     if r.failures >= 2 {
         return Some(format!("failed {} times in a row (last: {})", r.failures, r.error.as_deref().unwrap_or("?")));
+    }
+    // A run going on (no timeout) for longer than stall_after: the person is told, the run
+    // is left alone.
+    if let (Some(s), None) = (r.started_at, r.finished_at.filter(|f| Some(*f) >= r.started_at)) {
+        if l.timeout == 0 && now - s > l.stall_after {
+            return Some(format!("one run has gone on for {}s (stall_after {}s; timeout none: it is not stopped)", now - s, l.stall_after));
+        }
     }
     let since = r.ok_at.or(r.installed_at)?;
     (now - since > l.stall_after).then(|| match r.ok_at {
@@ -275,12 +290,12 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
         .stdin(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64);
+    let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));
     loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok(s.code().unwrap_or(-1));
         }
-        if std::time::Instant::now() >= deadline {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("stopped after its timeout of {}s", l.timeout));
@@ -413,6 +428,19 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_loop_without_a_timeout_is_never_stopped_and_a_long_run_is_told_not_killed() {
+        let l = &parse(&format!("{}timeout = \"none\"\nstall_after = \"2h\"\n", one())).unwrap()[0];
+        assert_eq!(l.timeout, 0);
+        assert!(parse(&format!("{}timeout = \"0s\"\n", one())).is_err());
+        let r = Record { installed_at: Some(0), ok_at: Some(50), started_at: Some(100), finished_at: Some(50), ..Record::default() };
+        assert_eq!(stalled(l, &r, 50 + 7200), None, "a long run within stall_after");
+        assert!(stalled(l, &r, 100 + 7201).unwrap().contains("not stopped"));
+        // Finished: the usual rule.
+        let done = Record { finished_at: Some(200), ok_at: Some(200), ..r.clone() };
+        assert_eq!(stalled(l, &done, 300), None);
     }
 
     #[test]

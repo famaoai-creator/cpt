@@ -66,9 +66,14 @@ pub struct State {
     /// After this long in the state (`6h`), the matter is held for a person.
     #[serde(default)]
     pub timeout: Option<String>,
-    /// Matters in this state at once, per key (`exclusive = "repo"`: one at a time).
+    /// Matters in the states of this key at once (`exclusive = "repo"`: one at a time,
+    /// counted over every state that names the key; more with `slots`).
     #[serde(default)]
     pub exclusive: Option<String>,
+    /// How many matters the `exclusive` key lets in at once (default 1; 1 to 64). The states
+    /// of one key say the same. A matter whose start state is full waits to open.
+    #[serde(default)]
+    pub slots: Option<u32>,
     /// The writes a matter's work may ask for in this state (`"github:create_pull_request"`,
     /// `<connection>:<tool>`, or `{ tool = "...", args = { pull_number = "{matter.pr}" } }`
     /// to bind arguments to the matter's values); in any other state they are refused.
@@ -395,7 +400,7 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("state {n:?}: do = {d:?}: cpt does not write messages itself; a work's session does"));
             }
         }
-        if p.is_final(n) && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || !s.actions.is_empty()) {
+        if p.is_final(n) && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || s.slots.is_some() || !s.actions.is_empty()) {
             bad(format!("state {n:?} is final: nothing happens in it"));
         }
         if let Some(t) = &s.timeout {
@@ -410,6 +415,15 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
             if !name_ok(k) {
                 bad(format!("state {n:?}: exclusive {k:?} is a key name"));
             }
+            let other = p.state.iter().find(|(_, o)| o.exclusive.as_ref() == Some(k) && o.slots != s.slots);
+            if let Some((o, _)) = other {
+                bad(format!("state {n:?}: exclusive {k:?} has other slots than state {o:?} (the states of one key say the same)"));
+            }
+        }
+        match (s.slots, &s.exclusive) {
+            (Some(0) | Some(65..), _) => bad(format!("state {n:?}: slots is 1 to 64")),
+            (Some(_), None) => bad(format!("state {n:?}: slots is the count of an exclusive key")),
+            _ => {}
         }
         if let (Some(r), Some(known)) = (&s.work, recipes) {
             if !known.contains(r) {
@@ -478,6 +492,9 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
             bad(format!("{at}: binds takes values from a fact or an act only"));
         }
         for (var, key) in &e.binds {
+            if var == "id" {
+                bad(format!("{at}: binds id: the matter's own id is {{matter.id}}, not bound"));
+            }
             if !name_ok(var) || !name_ok(key) {
                 bad(format!("{at}: binds {var:?} = {key:?}: names of letters, digits, '-', '_' and '.'"));
             }

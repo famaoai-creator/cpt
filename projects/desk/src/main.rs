@@ -6,13 +6,16 @@
 //! What stays is the ledger (cpt's store) and the person's label, not a process: `say`
 //! answers one message, `tick` (an OS timer) runs what was queued. Each is bounded:
 //!
-//! * One `say` or `tick` at a time per compartment (a lane in the store, over by itself
-//!   after [`LANE_SECONDS`] when the process was killed).
+//! * One `say` or `tick` at a time per compartment (a lane in the store: a lease the
+//!   running process renews every minute; a killed one's is free after [`LANE_SECONDS`]).
+//!   Nothing limits how long a say or tick, or a turn, runs while its process is alive.
 //! * The coordinator only writes text: one JSON plan, which the desk checks and carries
 //!   out. Its role must not write or use a shell. Threads run as the roles the person lists.
-//! * At most `max_turns` thread turns per `say` or `tick`, `daily_turns` in 24 hours, and
-//!   `max_open` threads open at once. A thread runs one turn at a time (a claim); a turn
-//!   cut off by a killed process is `interrupted`, never rerun by itself.
+//! * At most `max_turns` thread turns per `say` or `tick`, `parallel` of them at once,
+//!   `daily_turns` in 24 hours, and `max_open` threads open at once. A thread runs one turn
+//!   at a time (a claim, renewed by the turn's beat); a turn cut off by a killed process is
+//!   `interrupted`, never rerun by itself. A turn past `max_turn_minutes` (if set) stops
+//!   renewing its claim: it is swept as interrupted and its late report is not kept (F8).
 //! * Holds stop it: `all`, `compartment:<c>`, `ext:desk/<c>` stop the desk;
 //!   `ext:desk/<c>/<thread>` stops one thread.
 //!
@@ -27,12 +30,17 @@ use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// The desk's store, shared by the turns that run at once (`parallel`).
+type Dbs = dyn Db + Sync;
 
 const EXT: &str = "desk";
 /// A lane taken by a process that was killed is free again after this long.
-const LANE_SECONDS: i64 = 3600;
-/// A thread's claim on its turn (a turn of `cpt ask` is at most 10 minutes per task).
-const CLAIM_SECONDS: i64 = 1800;
+const LANE_SECONDS: i64 = 300;
+/// A thread's claim on its turn: a lease of the process running it, renewed by its beat
+/// while it runs (a turn may take hours; a killed process's claim runs out after this).
+const CLAIM_SECONDS: i64 = 300;
+/// How often a running say/tick renews its lane, and a running turn its claim.
+const BEAT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Actions the coordinator may give in one answer.
 const MAX_ACTIONS: usize = 6;
 /// How much of a text the desk keeps (a report, a goal, a reply).
@@ -59,6 +67,10 @@ struct Settings {
     /// The compartment's channels (its label's `[channel.<name>]`) whose words from the
     /// person go to the coordinator; its answers go back to where they were said.
     channels: Vec<String>,
+    /// Thread turns run at once in a say or tick (each its own claim).
+    parallel: usize,
+    /// A turn running longer stops renewing its claim (0: no limit while its process lives).
+    max_turn_minutes: i64,
     /// The compartment's drop source the coordinator files issues in (`issues = "<source>"`):
     /// changes to the system the desk runs on, picked up by the development process that
     /// reads that source (e.g. the software-factory kit). None: the desk files none.
@@ -164,7 +176,13 @@ impl Settings {
                     .to_owned(),
             ),
         };
+        let max_turn_minutes = match v.get("max_turn_minutes") {
+            None => 0,
+            Some(m) => m.as_i64().filter(|m| (0..=7 * 24 * 60).contains(m)).ok_or("desk settings: max_turn_minutes is 0 (no limit) to 10080")?,
+        };
         Ok(Settings {
+            parallel: int("parallel", 2, 16)? as usize,
+            max_turn_minutes,
             issues,
             channels,
             compartment,
@@ -187,7 +205,7 @@ struct Turned {
     error: Option<String>,
 }
 
-trait Agent {
+trait Agent: Sync {
     fn turn(&self, role: &str, resume: Option<&str>, text: &str) -> Result<Turned>;
 }
 
@@ -366,7 +384,7 @@ fn steps() -> Vec<(i64, Sql)> {
     ]
 }
 
-fn one(db: &dyn Db, statement: Statement) -> Result<bool> {
+fn one(db: &Dbs, statement: Statement) -> Result<bool> {
     let t = db.tx(&[statement])?;
     Ok(t.committed)
 }
@@ -376,7 +394,7 @@ const BY_HAND: &str = "person:cli";
 
 /// What the person did by hand since the coordinator's last answer (seen: the coordinator
 /// found a thread gone from the ledger and could only guess why).
-fn by_hand(db: &dyn Db) -> Result<Vec<String>> {
+fn by_hand(db: &Dbs) -> Result<Vec<String>> {
     let rows = db.query(
         sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
         &[json!(BY_HAND)],
@@ -384,7 +402,7 @@ fn by_hand(db: &dyn Db) -> Result<Vec<String>> {
     Ok(rows.iter().filter_map(|r| r["text"].as_str().map(str::to_owned)).collect())
 }
 
-fn log(db: &dyn Db, who: &str, text: &str) -> Result<()> {
+fn log(db: &Dbs, who: &str, text: &str) -> Result<()> {
     db.tx(&[log_statement(who, text)])?;
     Ok(())
 }
@@ -400,12 +418,12 @@ fn log_statement(who: &str, text: &str) -> Statement {
 
 /// The lane of one `say` or `tick` at a time: taken when free or run out.
 struct Lane<'a> {
-    db: &'a dyn Db,
+    db: &'a Dbs,
     owner: String,
 }
 
 impl<'a> Lane<'a> {
-    fn take(db: &'a dyn Db) -> Result<Option<Lane<'a>>> {
+    fn take(db: &'a Dbs) -> Result<Option<Lane<'a>>> {
         let owner = token();
         let t = now();
         let taken = one(
@@ -419,6 +437,32 @@ impl<'a> Lane<'a> {
         )?;
         Ok(taken.then_some(Lane { db, owner }))
     }
+}
+
+impl Lane<'_> {
+    /// Keep the lane while this process works (its beat).
+    fn renew(&self) {
+        let _ = self.db.tx(&[Statement::new(sql("UPDATE lanes SET until = ?2 WHERE name = 'desk' AND owner = ?1"))
+            .param(self.owner.as_str())
+            .param(now() + LANE_SECONDS)]);
+    }
+}
+
+/// Run `work` while `renew` runs every `every` beside it (a lease kept while the process
+/// lives). The beat ends as soon as the work does.
+fn with_beat<T>(every: std::time::Duration, renew: impl Fn() + Sync, work: impl FnOnce() -> T) -> T {
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let renew = &renew;
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
+                renew();
+            }
+        });
+        let out = work();
+        drop(stop);
+        out
+    })
 }
 
 impl Drop for Lane<'_> {
@@ -496,14 +540,14 @@ fn action_of(v: &Value, s: &Settings) -> std::result::Result<Action, String> {
     Err("an action is open, continue, close, watch, unwatch or issue".into())
 }
 
-fn thread(db: &dyn Db, id: &str) -> Result<Option<Value>> {
+fn thread(db: &Dbs, id: &str) -> Result<Option<Value>> {
     Ok(db.query(sql("SELECT * FROM threads WHERE id = ?1"), &[json!(id)])?.into_iter().next())
 }
 
 /// The next thread's id and the statement that opens it (queued with its goal), or why no
 /// thread opens (`max_open`). Two processes opening at once: one statement fails (the id is
 /// taken) and nothing of its transaction is kept.
-fn open_thread(db: &dyn Db, s: &Settings, title: &str, role: &str, goal: &str) -> Result<std::result::Result<(String, Statement), String>> {
+fn open_thread(db: &Dbs, s: &Settings, title: &str, role: &str, goal: &str) -> Result<std::result::Result<(String, Statement), String>> {
     let open = db.query(sql("SELECT count(*) AS n FROM threads WHERE status <> 'closed'"), &[])?;
     if open[0]["n"].as_i64().unwrap_or_default() >= s.max_open {
         return Ok(Err(format!("{} threads are open (max_open)", s.max_open)));
@@ -522,7 +566,7 @@ fn open_thread(db: &dyn Db, s: &Settings, title: &str, role: &str, goal: &str) -
 }
 
 /// Carry out one checked action: what was done, or why not.
-fn apply(db: &dyn Db, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
+fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
     let t = now();
     Ok(match a {
         Action::Issue { title, body } => {
@@ -617,7 +661,7 @@ const FOUND: &str = "desk:found";
 /// line for the coordinator, written in the same transaction as the change, so it is told
 /// once and is not lost when the coordinator's turn fails (it stays until the desk's next
 /// answer). Returns the threads marked.
-fn sweep(db: &dyn Db) -> Result<Vec<String>> {
+fn sweep(db: &Dbs) -> Result<Vec<String>> {
     let at = now();
     let cut = db.query(sql("SELECT id, claim, title FROM threads WHERE status = 'running' AND claim_until < ?1 ORDER BY id"), &[json!(at)])?;
     let mut marked = Vec::new();
@@ -649,7 +693,7 @@ const COORDINATOR_FAILED: &str = "desk:coordinator-failed";
 
 /// Whether the coordinator's turns failed lately: n failures since its last answer wait
 /// 2^(n-1) minutes after the last, at most an hour.
-fn backing_off(db: &dyn Db) -> Result<bool> {
+fn backing_off(db: &Dbs) -> Result<bool> {
     let r = db.query(
         sql("SELECT count(*) AS n, max(at) AS last FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk')"),
         &[json!(COORDINATOR_FAILED)],
@@ -662,7 +706,7 @@ fn backing_off(db: &dyn Db) -> Result<bool> {
     Ok(now() < r[0]["last"].as_i64().unwrap_or(0) + wait)
 }
 
-fn found(db: &dyn Db) -> Result<Vec<String>> {
+fn found(db: &Dbs) -> Result<Vec<String>> {
     let rows = db.query(
         sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
         &[json!(FOUND)],
@@ -680,7 +724,7 @@ fn desk_scopes(s: &Settings) -> Vec<String> {
 }
 
 /// Run the queued thread turns, at most `max_turns` (and what is left of `daily_turns`).
-fn run_threads(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+fn run_threads(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut ran = Vec::new();
     let since = now() - 86_400;
     let today = db.query(sql("SELECT count(*) AS n FROM log WHERE who LIKE 'thread:%' AND at >= ?1"), &[json!(since)])?[0]["n"]
@@ -691,60 +735,97 @@ fn run_threads(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>>
     if budget < queued.len().min(s.max_turns) {
         ran.push(json!({"note": format!("{} thread turns in the last 24 hours (daily_turns {})", today, s.daily_turns)}));
     }
-    for th in queued.into_iter().take(budget) {
-        let id = th["id"].as_str().unwrap_or_default().to_owned();
-        if let Some(h) = held(host, &[desk_scopes(s), vec![format!("ext:desk/{}/{id}", s.compartment)]].concat())? {
-            ran.push(json!({"thread": id, "held": h}));
-            continue;
+    let picks: Vec<Value> = queued.into_iter().take(budget).collect();
+    // `parallel` workers take the picked threads in order; each turn is its own claim.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: std::sync::Mutex<Vec<(usize, Turn)>> = Default::default();
+    std::thread::scope(|scope| {
+        for _ in 0..s.parallel.clamp(1, picks.len().max(1)) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(th) = picks.get(i) else { break };
+                let v = run_turn(db, host, s, th).map_err(|e| e.to_string());
+                done.lock().unwrap_or_else(|e| e.into_inner()).push((i, v));
+            });
         }
-        let claim = token();
-        let t = now();
-        let claimed = one(
-            db,
-            Statement::new(sql("UPDATE threads SET status = 'running', claim = ?2, claim_until = ?3, updated = ?4 WHERE id = ?1 AND status = 'queued'"))
-                .param(id.as_str())
-                .param(claim.as_str())
-                .param(t + CLAIM_SECONDS)
-                .param(t)
-                .changed(1),
-        )?;
-        if !claimed {
-            continue;
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(i, _)| *i);
+    for (_, v) in done {
+        if let Some(v) = v? {
+            ran.push(v);
         }
-        let pending = th["pending"].as_str().unwrap_or_default();
-        let conversation = th["conversation"].as_str();
-        let text = if conversation.is_none() {
-            format!(
-                "You work on thread {id} (\"{}\") for this compartment's desk.\n\nGoal:\n{pending}\n\n\
-                 End your answer with a short report for the desk: what you did, what is left, and what you need.",
-                th["title"].as_str().unwrap_or_default()
-            )
-        } else {
-            format!("{pending}\n\nEnd your answer with a short report for the desk: what you did, what is left, and what you need.")
-        };
-        let role = th["role"].as_str().unwrap_or_default();
-        let (status, report, conv) = match host.turn(role, conversation, &text) {
-            Ok(Turned { answer, conversation, error: None }) => ("idle", answer, conversation),
-            Ok(Turned { answer, conversation, error: Some(e) }) => ("failed", format!("{e}\n{answer}"), conversation),
-            Err(e) => ("failed", e.to_string(), None),
-        };
-        let report = clip(report.trim(), MAX_TEXT);
-        let kept = one(
-            db,
-            Statement::new(sql("UPDATE threads SET status = ?3, report = ?4, conversation = coalesce(?5, conversation), pending = NULL, \
-                 turns = turns + 1, claim = NULL, updated = ?6 WHERE id = ?1 AND status = 'running' AND claim = ?2"))
-            .param(id.as_str())
-            .param(claim.as_str())
-            .param(status)
-            .param(report.as_str())
-            .param(conv.map_or(Value::Null, Value::from))
-            .param(now())
-            .changed(1),
-        )?;
-        log(db, &format!("thread:{id}"), &report)?;
-        ran.push(json!({"thread": id, "status": if kept { status } else { "superseded" }, "report": clip(&report, REPORT_TO_COORDINATOR)}));
     }
     Ok(ran)
+}
+
+/// A turn's outcome from its worker: what it ran (none: another process took it), or why not.
+type Turn = std::result::Result<Option<Value>, String>;
+
+/// One queued thread's turn: claimed (or not, when another process took it), run while its
+/// beat renews the claim, and its report kept only if the claim is still its own (F8).
+fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Option<Value>> {
+    let id = th["id"].as_str().unwrap_or_default().to_owned();
+    if let Some(h) = held(host, &[desk_scopes(s), vec![format!("ext:desk/{}/{id}", s.compartment)]].concat())? {
+        return Ok(Some(json!({"thread": id, "held": h})));
+    }
+    let claim = token();
+    let t = now();
+    let claimed = one(
+        db,
+        Statement::new(sql("UPDATE threads SET status = 'running', claim = ?2, claim_until = ?3, updated = ?4 WHERE id = ?1 AND status = 'queued'"))
+            .param(id.as_str())
+            .param(claim.as_str())
+            .param(t + CLAIM_SECONDS)
+            .param(t)
+            .changed(1),
+    )?;
+    if !claimed {
+        return Ok(None);
+    }
+    let pending = th["pending"].as_str().unwrap_or_default();
+    let conversation = th["conversation"].as_str();
+    let text = if conversation.is_none() {
+        format!(
+            "You work on thread {id} (\"{}\") for this compartment's desk.\n\nGoal:\n{pending}\n\n\
+             End your answer with a short report for the desk: what you did, what is left, and what you need.",
+            th["title"].as_str().unwrap_or_default()
+        )
+    } else {
+        format!("{pending}\n\nEnd your answer with a short report for the desk: what you did, what is left, and what you need.")
+    };
+    let role = th["role"].as_str().unwrap_or_default();
+    // The claim is renewed while the turn runs (until max_turn_minutes, if set): a live
+    // turn, however long, is not swept (F8).
+    let started = now();
+    let renew = || {
+        if s.max_turn_minutes == 0 || now() - started < s.max_turn_minutes * 60 {
+            let _ = db.tx(&[Statement::new(sql("UPDATE threads SET claim_until = ?3 WHERE id = ?1 AND status = 'running' AND claim = ?2"))
+                .param(id.as_str())
+                .param(claim.as_str())
+                .param(now() + CLAIM_SECONDS)]);
+        }
+    };
+    let (status, report, conv) = match with_beat(BEAT, renew, || host.turn(role, conversation, &text)) {
+        Ok(Turned { answer, conversation, error: None }) => ("idle", answer, conversation),
+        Ok(Turned { answer, conversation, error: Some(e) }) => ("failed", format!("{e}\n{answer}"), conversation),
+        Err(e) => ("failed", e.to_string(), None),
+    };
+    let report = clip(report.trim(), MAX_TEXT);
+    let kept = one(
+        db,
+        Statement::new(sql("UPDATE threads SET status = ?3, report = ?4, conversation = coalesce(?5, conversation), pending = NULL, \
+             turns = turns + 1, claim = NULL, updated = ?6 WHERE id = ?1 AND status = 'running' AND claim = ?2"))
+        .param(id.as_str())
+        .param(claim.as_str())
+        .param(status)
+        .param(report.as_str())
+        .param(conv.map_or(Value::Null, Value::from))
+        .param(now())
+        .changed(1),
+    )?;
+    log(db, &format!("thread:{id}"), &report)?;
+    Ok(Some(json!({"thread": id, "status": if kept { status } else { "superseded" }, "report": clip(&report, REPORT_TO_COORDINATOR)})))
 }
 
 /// What an audit event of the compartment brought from an intake source: (source, text for
@@ -768,7 +849,7 @@ fn intake_event(line: i64, e: &Value) -> Option<(String, String)> {
 /// transaction, kept only if the cursor is still where it was read from. A thread that is
 /// idle, failed or interrupted is queued with its wakes (and they are deleted) in one
 /// transaction; a busy one keeps them for a later tick. Returns what it woke.
-fn wake(db: &dyn Db, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
+fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
     let cursor = db.query(sql("SELECT line FROM cursor WHERE name = 'audit'"), &[])?.first().and_then(|r| r["line"].as_i64());
     let Some(from) = cursor else {
         // The first time: from now on (what came before was before any watch).
@@ -825,7 +906,7 @@ fn wake(db: &dyn Db, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>>
     Ok(woke)
 }
 
-fn ledger(db: &dyn Db) -> Result<String> {
+fn ledger(db: &Dbs) -> Result<String> {
     let rows = db.query(
         sql("SELECT id, title, role, status, turns, report FROM threads WHERE status <> 'closed' ORDER BY id"),
         &[],
@@ -884,7 +965,7 @@ enum Heard {
     Reports,
 }
 
-fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message: &str) -> Result<(String, Vec<Value>)> {
+fn coordinate(db: &Dbs, host: &dyn Host, s: &Settings, heard: Heard, message: &str) -> Result<(String, Vec<Value>)> {
     let front = db.query(sql("SELECT conversation FROM front WHERE name = 'coordinator'"), &[])?;
     let resume = front.first().and_then(|r| r["conversation"].as_str().map(str::to_owned));
     let hand = by_hand(db)?;
@@ -970,7 +1051,7 @@ const HEARD_CUT: i64 = 30 * 60;
 /// is answered at most once: claimed before the turn (a process killed mid-way leaves it
 /// answering; given up after HEARD_CUT, told to the person, never answered twice). A turn
 /// that fails is tried again at the next ticks, HEARD_ATTEMPTS times, then told to the person.
-fn hear(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     if s.channels.is_empty() {
         return Ok(out);
@@ -1088,7 +1169,7 @@ fn hear(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
 
 /// The coordinator's word on thread reports, also where the messages that opened those
 /// threads were said (an envelope each, in its thread).
-fn tell_origins(db: &dyn Db, host: &dyn Host, ran: &[Value], text: &str) -> Result<Vec<Value>> {
+fn tell_origins(db: &Dbs, host: &dyn Host, ran: &[Value], text: &str) -> Result<Vec<Value>> {
     let threads: Vec<&str> = ran.iter().filter(|r| r.get("report").is_some()).filter_map(|r| r["thread"].as_str()).collect();
     let mut places = std::collections::BTreeSet::new();
     for t in threads {
@@ -1111,42 +1192,46 @@ fn tell_origins(db: &dyn Db, host: &dyn Host, ran: &[Value], text: &str) -> Resu
     Ok(out)
 }
 
-fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> {
+fn say(db: &Dbs, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> {
     db.migrate(&steps())?;
     if let Some(h) = held(host, &desk_scopes(s))? {
         return Err(format!("the desk is held ({h})").into());
     }
-    let Some(_lane) = Lane::take(db)? else {
+    let Some(lane) = Lane::take(db)? else {
         return Err("the desk is busy with another message or tick".into());
     };
-    let interrupted = sweep(db)?;
-    let woke = wake(db, host, &s.channels)?;
-    log(db, "person", message)?;
-    let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
-    log(db, "desk", &reply)?;
-    let ran = run_threads(db, host, s)?;
-    let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
-    let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
-    if !interrupted.is_empty() {
-        answer["interrupted"] = json!(interrupted);
-    }
-    // The coordinator hears back when a thread reported or an action was refused.
-    if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
-        // The person's reply and the threads' work stand even if this turn fails.
-        match coordinate(db, host, s, Heard::Reports, &reports(&ran, &refused)) {
-            Ok((report, later)) => {
-                log(db, "desk", &report)?;
-                let told = tell_origins(db, host, &ran, &report)?;
-                if !told.is_empty() {
-                    answer["told"] = json!(told);
-                }
-                answer["report"] = json!(report);
-                answer["queued"] = json!(later);
-            }
-            Err(e) => answer["report_error"] = json!(e.to_string()),
+    // The lane is kept while this process works, however long (its beat); a killed
+    // process's lane is free after LANE_SECONDS.
+    with_beat(BEAT, || lane.renew(), || -> Result<Value> {
+        let interrupted = sweep(db)?;
+        let woke = wake(db, host, &s.channels)?;
+        log(db, "person", message)?;
+        let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
+        log(db, "desk", &reply)?;
+        let ran = run_threads(db, host, s)?;
+        let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
+        let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
+        if !interrupted.is_empty() {
+            answer["interrupted"] = json!(interrupted);
         }
-    }
-    Ok(answer)
+        // The coordinator hears back when a thread reported or an action was refused.
+        if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
+            // The person's reply and the threads' work stand even if this turn fails.
+            match coordinate(db, host, s, Heard::Reports, &reports(&ran, &refused)) {
+                Ok((report, later)) => {
+                    log(db, "desk", &report)?;
+                    let told = tell_origins(db, host, &ran, &report)?;
+                    if !told.is_empty() {
+                        answer["told"] = json!(told);
+                    }
+                    answer["report"] = json!(report);
+                    answer["queued"] = json!(later);
+                }
+                Err(e) => answer["report_error"] = json!(e.to_string()),
+            }
+        }
+        Ok(answer)
+    })
 }
 
 /// The improvement loop's step, in a tick (see [`Improve`]). It opens at most one thread per
@@ -1154,7 +1239,7 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
 /// stops for good on a recipe that an undo did not help or that used up its attempts: that
 /// recipe goes to the person (the queue), until they resume it (`cpt-desk improve resume`).
 /// What it found goes to the coordinator as a line (as a cut-off turn does).
-fn improve(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let Some(imp) = &s.improve else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     let decided = |r: &Value| r["accepted"].as_i64().unwrap_or(0) + r["rejected"].as_i64().unwrap_or(0);
@@ -1326,7 +1411,7 @@ fn improve(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
 /// waiting (two ticks at once, as when a lane ran out, ask once), and never a thread without
 /// its record or a record without its thread. `Err`: no thread may open now (max_open).
 #[allow(clippy::too_many_arguments)]
-fn change(db: &dyn Db, host: &dyn Host, s: &Settings, imp: &Improve, recipe: &str, kind: &str, baseline: f64, goal: &str) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
+fn change(db: &Dbs, host: &dyn Host, s: &Settings, imp: &Improve, recipe: &str, kind: &str, baseline: f64, goal: &str) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
     let title = clip(&format!("{kind} procedure of {recipe}"), 80);
     let (id, open) = match open_thread(db, s, &title, &imp.role, goal)? {
         Ok(x) => x,
@@ -1372,69 +1457,73 @@ fn line_statement(text: &str) -> Statement {
 }
 
 /// What an OS timer runs: the queued turns, and the coordinator's word on them.
-fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
+fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
     db.migrate(&steps())?;
     let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "at": now()});
     if let Some(h) = held(host, &desk_scopes(s))? {
         answer["held"] = json!(h);
         return Ok(answer);
     }
-    let Some(_lane) = Lane::take(db)? else {
+    let Some(lane) = Lane::take(db)? else {
         answer["busy"] = json!(true);
         return Ok(answer);
     };
-    let interrupted = sweep(db)?;
-    if !interrupted.is_empty() {
-        answer["interrupted"] = json!(interrupted);
-    }
-    answer["woke"] = json!(wake(db, host, &s.channels)?);
-    let asked = answer_asks(db, host, s)?;
-    // A model that could not answer now is not asked again in the same tick.
-    let model_out = asked.iter().any(|a| a.get("error").is_some());
-    if !asked.is_empty() {
-        answer["asked"] = json!(asked);
-    }
-    let heard = hear(db, host, s)?;
-    if !heard.is_empty() {
-        answer["heard"] = json!(heard);
-    }
-    // The improvement loop is extra: when it cannot read the stats, the threads still run.
-    match improve(db, host, s) {
-        Ok(improved) if !improved.is_empty() => answer["improve"] = json!(improved),
-        Ok(_) => {}
-        Err(e) => answer["improve_error"] = json!(e.to_string()),
-    }
-    let ran = run_threads(db, host, s)?;
-    answer["ran"] = json!(ran);
-    // The coordinator hears of reports, and of turns cut off (told once: also those a
-    // failed answer left untold), even when no thread ran.
-    // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
-    // tick, but after 1, 2, 4 ... minutes, at most an hour.
-    let reported = ran.iter().any(|r| r.get("report").is_some());
-    if reported || (!found(db)?.is_empty() && !backing_off(db)?) {
-        let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
-            Ok(x) => x,
-            Err(e) => {
-                log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
-                return Err(e);
+    // The lane is kept while this process works, however long (its beat); a killed
+    // process's lane is free after LANE_SECONDS.
+    with_beat(BEAT, || lane.renew(), || -> Result<Value> {
+        let interrupted = sweep(db)?;
+        if !interrupted.is_empty() {
+            answer["interrupted"] = json!(interrupted);
+        }
+        answer["woke"] = json!(wake(db, host, &s.channels)?);
+        let asked = answer_asks(db, host, s)?;
+        // A model that could not answer now is not asked again in the same tick.
+        let model_out = asked.iter().any(|a| a.get("error").is_some());
+        if !asked.is_empty() {
+            answer["asked"] = json!(asked);
+        }
+        let heard = hear(db, host, s)?;
+        if !heard.is_empty() {
+            answer["heard"] = json!(heard);
+        }
+        // The improvement loop is extra: when it cannot read the stats, the threads still run.
+        match improve(db, host, s) {
+            Ok(improved) if !improved.is_empty() => answer["improve"] = json!(improved),
+            Ok(_) => {}
+            Err(e) => answer["improve_error"] = json!(e.to_string()),
+        }
+        let ran = run_threads(db, host, s)?;
+        answer["ran"] = json!(ran);
+        // The coordinator hears of reports, and of turns cut off (told once: also those a
+        // failed answer left untold), even when no thread ran.
+        // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
+        // tick, but after 1, 2, 4 ... minutes, at most an hour.
+        let reported = ran.iter().any(|r| r.get("report").is_some());
+        if reported || (!found(db)?.is_empty() && !backing_off(db)?) {
+            let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
+                Ok(x) => x,
+                Err(e) => {
+                    log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                    return Err(e);
+                }
+            };
+            log(db, "desk", &report)?;
+            let told = tell_origins(db, host, &ran, &report)?;
+            if !told.is_empty() {
+                answer["told"] = json!(told);
             }
-        };
-        log(db, "desk", &report)?;
-        let told = tell_origins(db, host, &ran, &report)?;
-        if !told.is_empty() {
-            answer["told"] = json!(told);
+            answer["report"] = json!(report);
+            answer["queued"] = json!(later);
         }
-        answer["report"] = json!(report);
-        answer["queued"] = json!(later);
-    }
-    // What the person said while this tick ran: answered now, not at the next tick.
-    if !model_out {
-        let more = answer_asks(db, host, s)?;
-        if !more.is_empty() {
-            answer["asked_later"] = json!(more);
+        // What the person said while this tick ran: answered now, not at the next tick.
+        if !model_out {
+            let more = answer_asks(db, host, s)?;
+            if !more.is_empty() {
+                answer["asked_later"] = json!(more);
+            }
         }
-    }
-    Ok(answer)
+        Ok(answer)
+    })
 }
 
 /// The person's words from a screen, queued (`ask`, from the console's panel): the screen
@@ -1443,7 +1532,7 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
 /// F12, without an envelope): claimed before the turn, so answered at most once; a turn that
 /// fails is tried at the next ticks, HEARD_ATTEMPTS times, then told to the person; one left
 /// answering by a killed process is given up after HEARD_CUT and told, never answered twice.
-fn answer_asks(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for r in db.query(sql("SELECT id FROM asks WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
         let Some(id) = r["id"].as_i64() else { continue };
@@ -1487,7 +1576,7 @@ fn answer_asks(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>>
 
 /// Queue the person's words for the coordinator (see answer_asks): logged at once, so the
 /// conversation shows them; answered in a tick.
-fn ask(db: &dyn Db, s: &Settings, message: &str) -> Result<i64> {
+fn ask(db: &Dbs, s: &Settings, message: &str) -> Result<i64> {
     db.migrate(&steps())?;
     let t = now();
     let done = db.tx(&[
@@ -1607,7 +1696,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
     let mut s = Settings::from(settings)?;
     let client = base.clone().in_dir(folder);
     let store = client.store(EXT, &s.compartment);
-    let db: &dyn Db = &store;
+    let db: &Dbs = &store;
     let host = Cpt(client.clone(), s.compartment.clone());
     Ok(match (verb, rest) {
         ("say", words) if !words.is_empty() => {
@@ -1739,7 +1828,20 @@ fn main() -> Result<std::process::ExitCode> {
 mod tests {
     use super::*;
     use cpt_client::local::Local;
-    use std::cell::RefCell;
+    /// A RefCell's borrow API over a Mutex: the double is used by turns that run at once.
+    #[derive(Default)]
+    struct RefCell<T>(std::sync::Mutex<T>);
+    impl<T> RefCell<T> {
+        fn new(v: T) -> Self {
+            RefCell(std::sync::Mutex::new(v))
+        }
+        fn borrow(&self) -> std::sync::MutexGuard<'_, T> {
+            self.0.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        fn borrow_mut(&self) -> std::sync::MutexGuard<'_, T> {
+            self.borrow()
+        }
+    }
 
     /// An agent that answers from a script, by role, and remembers what it was told.
     struct Scripted {
@@ -1758,6 +1860,9 @@ mod tests {
         sent: RefCell<Vec<(String, String, String, String)>>,
         /// Items the desk put in drop sources: (source, name, text).
         put: RefCell<Vec<(String, String, String)>>,
+        /// How long a thread's turn takes, and the most turns seen running at once.
+        delay: std::time::Duration,
+        running: RefCell<(usize, usize)>,
     }
 
     impl Scripted {
@@ -1772,6 +1877,8 @@ mod tests {
                 messages: RefCell::new(Default::default()),
                 sent: RefCell::new(Vec::new()),
                 put: RefCell::new(Vec::new()),
+                delay: std::time::Duration::ZERO,
+                running: RefCell::new((0, 0)),
             }
         }
     }
@@ -1779,6 +1886,16 @@ mod tests {
     impl Agent for Scripted {
         fn turn(&self, role: &str, resume: Option<&str>, text: &str) -> Result<Turned> {
             self.told.borrow_mut().push((role.into(), resume.map(str::to_owned), text.into()));
+            if role != "coordinator" && !self.delay.is_zero() {
+                {
+                    let mut r = self.running.borrow_mut();
+                    r.0 += 1;
+                    r.1 = r.1.max(r.0);
+                }
+                std::thread::sleep(self.delay);
+                self.running.borrow_mut().0 -= 1;
+                return Ok(Turned { answer: format!("did: {}", text.lines().nth(3).unwrap_or_default()), conversation: None, error: None });
+            }
             let (r, a) = self.answers.borrow_mut().pop().ok_or("no more answers")?;
             assert_eq!(r, role, "turn for {role}, script has {r}: {text}");
             if a == "!fail" {
@@ -1932,7 +2049,8 @@ mod tests {
     }
 
     fn settings() -> Settings {
-        Settings::from(&json!({"compartment": "tenant", "roles": ["writer"], "max_open": 2, "max_turns": 2, "daily_turns": 3})).unwrap()
+        // One turn at a time: the script's answers are taken in order.
+        Settings::from(&json!({"compartment": "tenant", "roles": ["writer"], "max_open": 2, "max_turns": 2, "daily_turns": 3, "parallel": 1})).unwrap()
     }
 
     fn db() -> Local {
@@ -2344,6 +2462,65 @@ mod tests {
         }
         assert_eq!(host.informed.borrow().iter().filter(|(r, _)| r == "ask:2").count(), 1);
         assert!(tick(&db, &host, &s).unwrap().get("asked").is_none());
+    }
+
+    #[test]
+    fn thread_turns_run_at_once_up_to_parallel_and_each_keeps_its_own_report() {
+        let db = db();
+        let s = Settings::from(&json!({"compartment": "tenant", "roles": ["writer"], "max_open": 8, "max_turns": 4, "daily_turns": 50, "parallel": 3})).unwrap();
+        for (i, goal) in ["a", "b", "c", "d"].iter().enumerate() {
+            apply(&db, &Scripted::new(&[]), &s, &Action::Open { title: format!("T{i}"), role: "writer".into(), goal: (*goal).into() }).unwrap().unwrap();
+        }
+        let mut host = Scripted::new(&[("coordinator", r#"{"reply": "all four reported"}"#)]);
+        host.delay = std::time::Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let a = tick(&db, &host, &s).unwrap();
+        // Three at once, then the fourth: two rounds, not four.
+        assert_eq!(host.running.borrow().1, 3, "{a}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(1100), "{:?}", started.elapsed());
+        let ran = a["ran"].as_array().unwrap();
+        assert_eq!(ran.len(), 4, "{a}");
+        // In the order they were queued, each with its own goal's report.
+        for (r, (id, goal)) in ran.iter().zip([("t1", "a"), ("t2", "b"), ("t3", "c"), ("t4", "d")]) {
+            assert_eq!((r["thread"].as_str(), r["status"].as_str()), (Some(id), Some("idle")), "{a}");
+            assert_eq!(r["report"], format!("did: {goal}"));
+        }
+    }
+
+    #[test]
+    fn a_beat_renews_while_the_work_runs_and_stops_with_it() {
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let out = with_beat(std::time::Duration::from_millis(20), || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }, || {
+            std::thread::sleep(std::time::Duration::from_millis(110));
+            7
+        });
+        assert_eq!(out, 7);
+        let beats = n.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((3..=6).contains(&beats), "{beats}");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), beats, "no beat after the work");
+        // The lane: renewed by its owner only, and given back when done.
+        let db = db();
+        let lane = Lane::take(&db).unwrap().unwrap();
+        db.tx(&[Statement::new(sql("UPDATE lanes SET until = 1"))]).unwrap();
+        lane.renew();
+        let until = db.query(sql("SELECT until FROM lanes"), &[]).unwrap()[0]["until"].as_i64().unwrap();
+        assert!(until > now(), "renewed");
+        assert!(Lane::take(&db).unwrap().is_none(), "kept while renewed");
+        drop(lane);
+        assert!(Lane::take(&db).unwrap().is_some());
+        // Settings.
+        let with = |k: &str, v: Value| {
+            let mut x = json!({"compartment": "c", "roles": ["w"]});
+            x[k] = v;
+            Settings::from(&x)
+        };
+        assert_eq!(with("parallel", json!(4)).unwrap().parallel, 4);
+        assert!(with("parallel", json!(0)).is_err() && with("parallel", json!(17)).is_err());
+        assert_eq!(with("max_turn_minutes", json!(0)).unwrap().max_turn_minutes, 0);
+        assert!(with("max_turn_minutes", json!(-1)).is_err());
     }
 
     #[test]
