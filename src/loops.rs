@@ -204,6 +204,15 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     if r.failures >= 2 {
         return Some(format!("failed {} times in a row (last: {})", r.failures, r.error.as_deref().unwrap_or("?")));
     }
+    // Installed, but the OS has not started it in two of its turns (and a minute): something
+    // keeps the OS job from running (its log may be empty: the OS stopped it before cpt ran).
+    if let (None, Some(i)) = (r.started_at, r.installed_at) {
+        if now - i > 2 * l.every + 60 {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&l.program, &exe]).map(|h| format!("; {h}")).unwrap_or_default();
+            return Some(format!("installed {}s ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", now - i, l.name));
+        }
+    }
     // A run going on (no timeout) for longer than stall_after: the person is told, the run
     // is left alone.
     if let (Some(s), None) = (r.started_at, r.finished_at.filter(|f| Some(*f) >= r.started_at)) {
@@ -401,8 +410,11 @@ pub fn watch_late(state: &Path, loops: &[Loop], now: i64) -> Option<String> {
     let Some(since) = w.last_at.or(w.installed_at) else {
         return Some("a loop is scheduled but the watch is not: a stall is told only when another cpt run comes by (cpt loop watch schedule install)".into());
     };
-    (now - since > WATCH_LATE_AFTER)
-        .then(|| format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show)", now - since))
+    (now - since > WATCH_LATE_AFTER).then(|| {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&exe, state]).map(|h| format!("; {h}")).unwrap_or_default();
+        format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show){hint}", now - since)
+    })
 }
 
 #[cfg(test)]
@@ -438,6 +450,24 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_the_os_never_started_is_told_within_two_turns() {
+        let l = &parse(&one()).unwrap()[0];
+        let r = Record { installed_at: Some(1000), ..Record::default() };
+        assert_eq!(stalled(l, &r, 1000 + 600), None, "two turns not yet past");
+        let s = stalled(l, &r, 1000 + 661).unwrap();
+        assert!(s.contains("never started by the OS") && s.contains("cpt loop schedule desk-acme show"), "{s}");
+        // Once it ran, the usual rules.
+        let ran = Record { started_at: Some(1100), finished_at: Some(1110), ok_at: Some(1110), ..r.clone() };
+        assert_eq!(stalled(l, &ran, 1000 + 661), None);
+        // The hint where the OS has one.
+        use crate::platform::{unstarted_hint, Os};
+        let ext = std::path::Path::new("/Volumes/data/run/bin/cpt");
+        assert!(unstarted_hint(Os::Darwin, &[std::path::Path::new("/usr/bin/x"), ext]).unwrap().contains("Full Disk Access"));
+        assert_eq!(unstarted_hint(Os::Darwin, &[std::path::Path::new("/Users/a/cpt")]), None);
+        assert_eq!(unstarted_hint(Os::Linux, &[ext]), None);
+    }
+
+    #[test]
     fn a_loop_without_a_timeout_is_never_stopped_and_a_long_run_is_told_not_killed() {
         let l = &parse(&format!("{}timeout = \"none\"\nstall_after = \"2h\"\n", one())).unwrap()[0];
         assert_eq!(l.timeout, 0);
@@ -456,7 +486,8 @@ mod tests {
         let mut r = Record::default();
         // Never installed, never run: nothing to wait for yet.
         assert_eq!(stalled(l, &r, 10_000), None);
-        r.installed_at = Some(0);
+        // Installed and started, never succeeded: stalled after stall_after.
+        (r.installed_at, r.started_at, r.finished_at) = (Some(0), Some(1), Some(2));
         assert_eq!(stalled(l, &r, 900), None);
         assert!(stalled(l, &r, 901).unwrap().contains("since it was installed"));
         r.ok_at = Some(1000);
