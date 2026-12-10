@@ -1819,7 +1819,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
             }
             rows.push(json!({
                 "compartment": c.id, "source": name, "kind": s.kind, "from": s.from, "read": read,
-                "every_seconds": timed.then_some(every),
+                "every_seconds": timed.then_some(every), "first": s.first(),
                 "drop_into": (s.kind == Kind::Drop).then(|| format!("{}/{}/{name}/", c.dir.display(), crate::life::INBOX)),
                 "armed": missing.is_empty(), "missing": missing, "notes": notes, "recipes": recipes,
                 "routes": s.route.iter().map(|r| r.to.to_string()).collect::<Vec<_>>(),

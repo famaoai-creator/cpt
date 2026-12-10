@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.document-op/1",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "result"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.document-op/1"
+    },
+    "result": {
+      "type": "object",
+      "required": [
+        "artifact",
+        "op",
+        "inputs",
+        "detail"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

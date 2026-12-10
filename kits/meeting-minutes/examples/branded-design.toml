@@ -1,0 +1,31 @@
+schema = "cpt.design/1"
+name = "aoba-brand"
+description = "例：架空のプロジェクト青葉の議事録と提案書のブランド"
+footer = "Example Co. 社内資料"
+
+[tokens]
+color_text = "#203040"
+color_background = "#f7f9fc"
+color_accent = "#173d58"
+color_muted = "#536678"
+color_rule = "#b6c5d4"
+font_body = "'Hiragino Sans', 'Noto Sans JP', sans-serif"
+font_heading = "'Hiragino Sans', 'Noto Sans JP', sans-serif"
+font_mono = "Menlo, monospace"
+size_base = "15px"
+
+
+[guidance]
+tone = "事実を先に、穏やかな業務文体で記す。"
+principles = ["タイトルに対象と資料種別を入れる。", "本文の決定事項は、合意を確認できたものだけを記す。"]
+avoid = ["未承認の情報や、本文に置く詳細を表紙に載せない。"]
+
+[logo]
+path = "example-brand.png"
+sha256 = "662206524479197c424d7343fff03dcc270e538e6d1624794d468f958c1226dc"
+alt = "架空の Example Co. のロゴ"
+
+[[examples]]
+owner = "example-co"
+note = "approved-brand-example.md"
+sha256 = "56163430423bc69ec1c87efb93442d1555799602ca93b723e8b2aac7d67fb49c"

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.cron-schedule/1",
+  "x-owner": "kits/scheduled-intake",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "cron",
+    "timezone",
+    "source",
+    "downtime"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.cron-schedule/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "cron": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "downtime": {
+      "enum": [
+        "catchup",
+        "skip"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

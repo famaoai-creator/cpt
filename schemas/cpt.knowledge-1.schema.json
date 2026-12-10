@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge/1",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "notes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.knowledge/1"
+    },
+    "notes": {
+      "type": "array"
+    }
+  },
+  "additionalProperties": true
+}

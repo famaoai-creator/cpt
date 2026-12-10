@@ -2,16 +2,16 @@
 """render-minutes: Markdown minutes -> one self-contained HTML file.
 
 Usage:
-  render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>]
+  render-minutes.py <minutes.md> <out.html> [--design <def>] [--assets <dir>] [--edition <def>]
                     [--history <history.json>]
 
 <def> is a file holding a definition as `cpt def show <c> <type> <name>` prints it
 (cpt.def-show/1 JSON; definitions come only through cpt, never as their TOML file). The design (cpt.design/1) gives colors and fonts;
 without it the HTML is plain. The edition (cpt.edition/1) says what an edition leaves out.
 
-The page fetches nothing: no links to stylesheets, scripts, fonts or images; a Content
-Security Policy forbids loading anything; links in the minutes are shown as text. Design
-values that would load something (url(), @import, "://") are ignored.
+The page fetches nothing: links in the minutes are shown as text. A pinned local PNG from
+--assets can be embedded; Content Security Policy blocks external resources. Design values
+that would load something (url(), @import, "://") are ignored.
 
 --history takes the minutes' review history (cpt.artifact-review-history/1, as
 `cpt-console review <c> <work>` prints it) and shows one line above the minutes: the latest
@@ -19,6 +19,7 @@ review round, when, and how many rounds the writer has answered. Text only.
 
 Prints cpt.minutes-render/1 JSON: the output path, its sha256, what was applied.
 Standard library only."""
+import base64
 import hashlib
 import html
 import json
@@ -33,27 +34,7 @@ from cpt_client import fail, run  # noqa: E402
 from kitlib import list_of, load_def, load_record, read_text  # noqa: E402
 
 
-TOKENS = {
-    # token: (CSS variable, default)
-    "color_text": ("--text", "#1a1a1a"),
-    "color_background": ("--bg", "#ffffff"),
-    "color_accent": ("--accent", "#1a1a1a"),
-    "color_muted": ("--muted", "#666666"),
-    "color_rule": ("--rule", "#cccccc"),
-    "font_body": ("--font-body", "sans-serif"),
-    "font_heading": ("--font-heading", "sans-serif"),
-    "font_mono": ("--font-mono", "monospace"),
-    "size_base": ("--size", "15px"),
-}
-SAFE_VALUE = re.compile(r"^[#\w\s,.'\"%()-]{1,120}$")
-
-
-def safe(value):
-    v = str(value)
-    low = v.lower()
-    if "url(" in low or "@import" in low or "://" in low or "expression(" in low or not SAFE_VALUE.match(v):
-        return None
-    return v
+from brand import load_brand  # noqa: E402
 
 
 def redact(fragment, terms, mark):
@@ -212,40 +193,32 @@ def main(argv):
     args, opts = [], {}
     it = iter(argv)
     for a in it:
-        if a in ("--design", "--edition", "--history"):
+        if a in ("--design", "--assets", "--edition", "--history"):
             opts[a[2:]] = next(it, None) or fail(f"{a} needs a file")
         else:
             args.append(a)
     if len(args) != 2:
-        fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--edition <def>] [--history <history.json>]")
+        fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--assets <dir>] [--edition <def>] [--history <history.json>]")
     source, target = args
     lines = read_text(source, 4 * 1024 * 1024, "the minutes").splitlines()
-    design = load_def(opts["design"], "cpt.design/1") if "design" in opts else None
+    brand = load_brand(opts.get("design"), opts.get("assets"))
     edition = load_def(opts["edition"], "cpt.edition/1") if "edition" in opts else None
     if edition:
         lines = apply_edition(lines, edition, opts["edition"])
     terms = [str(t) for t in list_of(edition, "redact_terms", opts["edition"]) if str(t)] if edition else []
     mark = str((edition or {}).get("redact_with", "■■■"))
-    tokens = (design or {}).get("tokens", {})
-    ignored = []
-    css_vars = []
-    for key, (var, default) in TOKENS.items():
-        value = default
-        if key in tokens:
-            v = safe(tokens[key])
-            if v is None:
-                ignored.append(key)
-            else:
-                value = v
-        css_vars.append(f"{var}: {value};")
-    ignored += [k for k in tokens if k not in TOKENS]
     title = next((re.sub(r"^#\s+", "", l) for l in lines if l.startswith("# ")), "Minutes")
     title = html.unescape(re.sub(r"<[^>]*>", "", inline(title, terms, mark)))
     banner = (edition or {}).get("banner") or ""
     review_line = review_meta(opts["history"]) if "history" in opts else ""
-    footer = str((design or {}).get("footer", ""))
+    footer = brand.footer
+    if brand.logo:
+        logo_data = base64.b64encode(brand.logo.data).decode("ascii")
+        logo = f'<img class="brand-logo" alt="{html.escape(brand.logo.alt)}" src="data:image/png;base64,{logo_data}">\n'
+    else:
+        logo = ""
     style = (
-        ":root{" + "".join(css_vars) + "}"
+        ":root{" + brand.css() + "}"
         "body{font-family:var(--font-body);font-size:var(--size);color:var(--text);background:var(--bg);max-width:52em;margin:2em auto;padding:0 1em;line-height:1.7}"
         "h1,h2,h3,h4{font-family:var(--font-heading);color:var(--accent)}"
         "h2{border-bottom:1px solid var(--rule);padding-bottom:.2em}"
@@ -255,12 +228,15 @@ def main(argv):
         ".banner{border:1px solid var(--accent);color:var(--accent);padding:.3em .6em;display:inline-block}"
         ".meta{color:var(--muted);font-size:.85em}"
         "footer{color:var(--muted);border-top:1px solid var(--rule);margin-top:3em;font-size:.85em}"
-        "@media print{body{margin:0;max-width:none}}"
+        + (".brand-logo{display:block;max-width:7em;max-height:4em;margin-bottom:1em;object-fit:contain}" if brand.logo else "")
+        + "@media print{body{margin:0;max-width:none}}"
     )
     page = (
         "<!DOCTYPE html>\n<html lang=\"ja\"><head><meta charset=\"utf-8\">"
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'"
+        + ("; img-src data:" if brand.logo else "") + "\">"
         f"<title>{html.escape(title)}</title><style>{style}</style></head><body>\n"
+        + logo
         + (f"<p class=\"banner\">{html.escape(str(banner))}</p>\n" if banner else "")
         + (f"<p class=\"meta\">{html.escape(review_line)}</p>\n" if review_line else "")
         + markdown(lines, terms, mark)
@@ -274,9 +250,8 @@ def main(argv):
         "schema": "cpt.minutes-render/1",
         "out": target,
         "sha256": hashlib.sha256(data).hexdigest(),
-        "design": (design or {}).get("name"),
         "edition": (edition or {}).get("name"),
-        "ignored_tokens": ignored,
+        **brand.report(),
         "review": review_line or None,
     }, ensure_ascii=False))
 

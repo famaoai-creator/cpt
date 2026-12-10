@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.scheduled-intake-tick/1",
+  "x-owner": "kits/scheduled-intake",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "schedule",
+    "published",
+    "already_present",
+    "more"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.scheduled-intake-tick/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "schedule": {
+      "type": "string"
+    },
+    "published": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "already_present": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "more": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

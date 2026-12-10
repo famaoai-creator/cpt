@@ -1,0 +1,7 @@
+schema = "cpt.cron-schedule/1"
+name = "weekly-review"
+description = "Open a review every Monday at 09:00 Tokyo time."
+source = "scheduled"
+cron = "0 9 * * 1"
+timezone = "Asia/Tokyo"
+downtime = "catchup"

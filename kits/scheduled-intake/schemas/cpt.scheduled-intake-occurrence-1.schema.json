@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.scheduled-intake-occurrence/1",
+  "x-owner": "kits/scheduled-intake",
+  "type": "object",
+  "required": [
+    "schema",
+    "occurrence",
+    "schedule",
+    "compartment",
+    "source",
+    "scheduled_at",
+    "local_time",
+    "timezone"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.scheduled-intake-occurrence/1"
+    },
+    "occurrence": {
+      "type": "string"
+    },
+    "schedule": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "scheduled_at": {
+      "type": "string"
+    },
+    "local_time": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}
