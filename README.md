@@ -1819,7 +1819,7 @@ do = "github:merge_pull_request"          # 入ったら cpt が頼む。戻せ�
 
 ### キット：仕事のやり方をまとめて入れる（`cpt kit`）
 
-cpt 自身を、窓口の会話から PR まで連続で直す組み合わせ（software-factory キットの検証・検査・PR）は [docs/self-improvement.md](docs/self-improvement.md) にあります。
+cpt 自身を、窓口の会話から PR まで連続で直す組み合わせ（software-factory キットの検証・検査・PR、レビューの指摘でもう1回まわすこと）は [docs/self-improvement.md](docs/self-improvement.md) にあります。
 
 software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。
 

@@ -121,13 +121,30 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     git(&repo, &["add", "README.md"]);
     git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "readme"]);
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    fs::write(bin.join("gh"), "#!/bin/sh\necho https://example.invalid/pull/8\n").unwrap();
+    // A gh that answers as GitHub would: a PR opened, its URL and state, its reviews.
+    let ghdir = base.join("gh");
+    fs::create_dir_all(&ghdir).unwrap();
+    fs::write(ghdir.join("state"), "OPEN\n").unwrap();
+    fs::write(
+        bin.join("gh"),
+        format!(
+            "#!/bin/sh\nd={d}\necho \"$*\" >> $d/log\ncase \"$1 $2\" in\n\
+             'pr create') echo https://github.com/o/r/pull/8 ;;\n\
+             'pr view') case \"$*\" in *state*) cat $d/state ;; *) echo https://github.com/o/r/pull/8 ;; esac ;;\n\
+             'api repos/o/r/pulls/8') cat $d/pull.json ;;\n\
+             'api repos/o/r/pulls/8/reviews') cat $d/reviews.json ;;\n\
+             'api repos/o/r/pulls/8/comments') cat $d/comments.json ;;\n\
+             *) exit 1 ;;\nesac\n",
+            d = ghdir.display()
+        ),
+    )
+    .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     // A "build": output in its target, and what it was given.
     let check = r#"[{"name": "build", "argv": ["sh", "-c", "mkdir -p \"$CARGO_TARGET_DIR\" && head -c 200000 /dev/zero > \"$CARGO_TARGET_DIR/blob\" && echo jobs=$CARGO_BUILD_JOBS debug=$CARGO_PROFILE_DEV_DEBUG"]}]"#;
-    let env = |more: &[(&'static str, &str)]| {
+    let env = |more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
         let mut e = vec![
             ("DEV_MCP_ALLOWED_ROOT", repo.to_str().unwrap().to_owned()),
             ("DEV_MCP_DEFAULT_DIR", repo.to_str().unwrap().to_owned()),
@@ -194,22 +211,145 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     held.kill().unwrap();
     let _ = held.wait();
     drop(lock);
+    // Memory comes from the machine adapter (the OS's way is there): short, an error after
+    // the wait; a build runs through the adapter (lower priority, kept awake if asked).
+    let machine = base.join("bin/machine");
+    let ran = base.join("machine-ran");
+    fs::write(
+        &machine,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = probe ]; then echo '{{\"schema\":\"cpt.machine/1\",\"os\":\"x\",\"cores\":4,\"memory_available_bytes\":1000,\"disk_free_bytes\":999999999999}}'; exit 0; fi\n\
+             echo \"$@\" >> {}\nshift; while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&machine, fs::Permissions::from_mode(0o755)).unwrap();
+    let m = machine.to_str().unwrap();
+    let v = call(&env(&[("DEV_MCP_MACHINE", m), ("DEV_MCP_MIN_FREE_MEM_GB", "1"), ("DEV_MCP_WAIT_MINUTES", "0")]), &path, "checks", json!({"matter": "m1"}));
+    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("memory"), "{v}");
+    let v = call(&env(&[("DEV_MCP_MACHINE", m), ("DEV_MCP_AWAKE", "1")]), &path, "checks", json!({"matter": "m1"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert!(fs::read_to_string(&ran).unwrap().starts_with("run --low 10 --awake -- sh -c"), "{}", fs::read_to_string(&ran).unwrap());
+
     // Not enough disk: an error after the wait (cpt holds the matter for the person).
     let v = call(&env(&[("DEV_MCP_MIN_FREE_GB", "1000000"), ("DEV_MCP_WAIT_MINUTES", "0")]), &path, "checks", json!({"matter": "m1"}));
     assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("disk"), "{v}");
 
-    // Publish from m1's tree: pushed, then the tree is gone; main's checkout untouched.
+    // Publish from m1's tree: pushed, a PR opened, its number and repository answered (the
+    // process binds them); the tree stays for the review; main's checkout untouched.
     fs::write(trees.join("m1/README.md"), "v2\n").unwrap();
     fs::write(notes.join("m1.md"), "# From m1\n").unwrap();
     let v = call(&e, &path, "publish", json!({"matter": "m1"}));
-    assert_eq!((v["status"].as_str(), v["tree_removed"].as_bool()), (Some("success"), Some(true)), "{v}");
-    let branch = v["branch"].as_str().unwrap();
-    let files = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "ls-tree", "--name-only", branch]).output().unwrap();
+    assert_eq!(
+        (v["status"].as_str(), v["pr"].as_str(), v["repo"].as_str(), v["updated"].as_bool()),
+        (Some("success"), Some("8"), Some("o/r"), Some(false)),
+        "{v}"
+    );
+    let branch = v["branch"].as_str().unwrap().to_owned();
+    let files = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "ls-tree", "--name-only", &branch]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&files.stdout).trim(), "MERGED.md\nREADME.md", "no build output or lock committed");
-    assert!(!trees.join("m1").exists());
+    assert!(trees.join("m1/README.md").is_file(), "kept for the review");
     assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "v1\n");
+
+    // The reviewer asks for changes on the newest commit: their notes, for the implementer.
+    // An older review (another commit) and another review's comments are left out.
+    let head =
+        String::from_utf8_lossy(&Command::new("git").args(["rev-parse", "HEAD"]).current_dir(trees.join("m1")).output().unwrap().stdout).trim().to_owned();
+    fs::write(ghdir.join("pull.json"), json!({"head": {"sha": head}, "state": "open"}).to_string()).unwrap();
+    fs::write(
+        ghdir.join("reviews.json"),
+        json!([
+            {"id": 1, "commit_id": "old", "state": "CHANGES_REQUESTED", "body": "stale ask", "user": {"login": "p"}},
+            {"id": 2, "commit_id": head, "state": "CHANGES_REQUESTED", "body": "Please say v3.", "user": {"login": "p"}}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        ghdir.join("comments.json"),
+        json!([
+            {"pull_request_review_id": 2, "path": "README.md", "line": 1, "body": "v3 here"},
+            {"pull_request_review_id": 1, "path": "README.md", "line": 1, "body": "old comment"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let reviews = base.join("c/work/reviews");
+    let er = env(&[("DEV_MCP_REVIEWS", reviews.to_str().unwrap())]);
+    let v = call(&er, &path, "review_notes", json!({"matter": "m1", "repo": "o/r", "pr": "8"}));
+    assert_eq!((v["status"].as_str(), v["reviews"].as_u64()), (Some("success"), Some(1)), "{v}");
+    let notes_text = fs::read_to_string(reviews.join("m1.md")).unwrap();
+    assert!(notes_text.contains("Please say v3.") && notes_text.contains("README.md:1") && notes_text.contains("v3 here"), "{notes_text}");
+    assert!(!notes_text.contains("stale ask") && !notes_text.contains("old comment"), "{notes_text}");
+    for bad in [json!({"matter": "m1", "repo": "o/r", "pr": "8; rm"}), json!({"matter": "m1", "repo": "../x", "pr": "8"})] {
+        assert_eq!(call(&er, &path, "review_notes", bad.clone())["status"], "error", "{bad}");
+    }
+
+    // The next round: one more commit on the same branch; the PR it has shows it.
+    fs::write(trees.join("m1/README.md"), "v3\n").unwrap();
+    let v = call(&e, &path, "publish", json!({"matter": "m1"}));
+    assert_eq!(
+        (v["status"].as_str(), v["branch"].as_str(), v["updated"].as_bool(), v["pr"].as_str()),
+        (Some("success"), Some(branch.as_str()), Some(true), Some("8")),
+        "{v}"
+    );
+    let log = fs::read_to_string(ghdir.join("log")).unwrap();
+    assert_eq!(log.matches("pr create").count(), 1, "one PR: {log}");
+    let shown = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "show", &format!("{branch}:README.md")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "v3\n");
+
+    // tidy: not while the PR is open; once merged, the tree goes.
+    let v = call(&e, &path, "tidy", json!({"matter": "m1"}));
+    assert!(v["status"] == "failure" && v["summary"].as_str().unwrap().contains("open"), "{v}");
+    assert!(trees.join("m1").exists());
+    fs::write(ghdir.join("state"), "MERGED\n").unwrap();
+    let v = call(&e, &path, "tidy", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), v["removed"].as_bool()), (Some("success"), Some(true)), "{v}");
+    assert!(!trees.join("m1").exists());
+    // A tree with no PR branch: tidy leaves it to the person (release).
+    let v = call(&e, &path, "tidy", json!({"matter": "m2"}));
+    assert!(v["status"] == "failure" && v["summary"].as_str().unwrap().contains("release"), "{v}");
     // Release: a dropped matter's tree.
     assert_eq!(call(&e, &path, "release", json!({"matter": "m2"}))["removed"], true);
     assert!(!trees.join("m2").exists());
     assert_eq!(call(&e, &path, "workspace", json!({"matter": "m3"}))["status"], "success", "room again");
+}
+
+/// The review source's decision: merged and closed first; then the newest commit's reviews,
+/// each reviewer's latest word, a request for changes winning; nothing while none.
+#[test]
+fn the_review_source_answers_what_the_person_did_on_the_newest_commit() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin/gh-review.py");
+    let t = tempfile::tempdir().unwrap();
+    let decide = |pull: Value, reviews: Value| -> Value {
+        let (p, r) = (t.path().join("p.json"), t.path().join("r.json"));
+        fs::write(&p, pull.to_string()).unwrap();
+        fs::write(&r, reviews.to_string()).unwrap();
+        let o = Command::new("python3").arg(&src).args(["--decide", p.to_str().unwrap(), r.to_str().unwrap()]).output().unwrap();
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()["decision"].clone()
+    };
+    let open = json!({"head": {"sha": "h2"}, "state": "open"});
+    let review = |user: &str, commit: &str, state: &str| json!({"user": {"login": user}, "commit_id": commit, "state": state});
+    assert_eq!(decide(json!({"merged": true, "state": "closed"}), json!([])), "merged");
+    assert_eq!(decide(json!({"state": "closed", "head": {"sha": "h2"}}), json!([])), "closed");
+    assert_eq!(decide(open.clone(), json!([])), Value::Null);
+    assert_eq!(decide(open.clone(), json!([review("a", "h1", "CHANGES_REQUESTED")])), Value::Null, "an older commit's ask");
+    assert_eq!(decide(open.clone(), json!([review("a", "h2", "CHANGES_REQUESTED")])), "changes_requested");
+    assert_eq!(decide(open.clone(), json!([review("a", "h2", "CHANGES_REQUESTED"), review("a", "h2", "APPROVED")])), "approved", "the latest word");
+    assert_eq!(decide(open.clone(), json!([review("a", "h2", "APPROVED"), review("b", "h2", "CHANGES_REQUESTED")])), "changes_requested");
+    // A request without the matter's values: no fact, no network.
+    let req = t.path().join("req.json");
+    fs::write(&req, json!({"schema": "cpt.fact/1", "facts": ["pr.review"], "vars": {"id": "m1"}}).to_string()).unwrap();
+    let o = Command::new("python3").arg(&src).arg(&req).output().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap(), json!({"facts": []}));
+}
+
+/// The kit's own process passes cpt's check (its states, edges, binds and slots).
+#[test]
+fn the_kits_develop_process_passes_the_check() {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/processes/develop.toml");
+    let o = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["process", "check", p.to_str().unwrap()]).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }

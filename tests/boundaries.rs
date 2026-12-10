@@ -178,8 +178,12 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     // Programs that start something other than cpt, and why.
     let starts_others = [
-        ("kits/software-factory/bin/dev-mcp.py", "runs cargo for the development MCP server; never cpt"),
+        ("kits/software-factory/bin/dev-mcp.py", "runs cargo, git, gh and the machine adapter for the development MCP server; never cpt"),
         ("adapters/generation/macos/mflux.py", "becomes mflux (execve) for the generation adapter; never cpt"),
+        (
+            "adapters/machine/cpt-machine.py",
+            "the OS's own tools for the machine adapter (vm_stat, caffeinate, systemd-inhibit) and the program it runs gently; never cpt",
+        ),
     ];
     fn python(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else { return };

@@ -19,10 +19,15 @@ Tools:
               DEV_MCP_TREES/<matter>, from the remote's newest DEV_MCP_BASE (fetched; the
               local one when the remote cannot be reached). Matters run at once, each in its own
               tree (the process's `slots` say how many).
-  release     a matter's tree and its build output removed (a dropped matter's).
+  release     a matter's tree and its build output removed whatever its PR (a dropped
+              matter's: the person's).
+  tidy        the same, only once its PR is merged or closed (a rule may let it go).
+  review_notes what the reviewer asked for on the PR's newest commit, written to
+              DEV_MCP_REVIEWS/<matter>.md for the implementer's next round.
 
 With `matter` (the process passes {matter.id}), cargo_test, checks and publish work in that
-matter's tree; publish removes the tree once the pull request is open (the branch is pushed).
+matter's tree. Its first publish opens the PR; a later one (after review) adds a commit to the
+same branch. publish answers the PR's `pr` and `repo`, for the process to follow its review.
 
 What it uses of the machine, so that matters at once do not fill it (debug builds do):
   disk    builds are lean (CARGO_PROFILE_DEV_DEBUG=line-tables-only, CARGO_INCREMENTAL=0;
@@ -34,10 +39,17 @@ What it uses of the machine, so that matters at once do not fill it (debug build
           an error (cpt holds the matter for the person). DEV_MCP_SHARED_TARGET=<dir>: one
           build output for all trees (dependencies built once; cargo builds one at a time).
           At most DEV_MCP_MAX_TREES (default 8) trees.
-  cpu     each build uses DEV_MCP_JOBS cores (default: the cores / 2) at nice DEV_MCP_NICE
-          (default 10), so the machine stays usable.
-  memory  a build starts only with DEV_MCP_MIN_FREE_MEM_GB (default 2) of memory available;
-          short, it waits like the disk."""
+  cpu     each build uses DEV_MCP_JOBS cores (default: the cores / 2); with the machine
+          adapter, at lower priority DEV_MCP_NICE (default 10).
+  memory  with the machine adapter, a build starts only with DEV_MCP_MIN_FREE_MEM_GB
+          (default 2) of memory available; short, it waits like the disk.
+  sleep   with the machine adapter and DEV_MCP_AWAKE=1, the machine does not sleep in the
+          middle of a build or check.
+
+The machine adapter: DEV_MCP_MACHINE = the absolute path of adapters/machine/cpt-machine.py
+(contract cpt.machine/1). It holds everything that depends on the OS (memory, sleep,
+priority); this connector knows none of it. Without it, only the disk is watched (Python's
+portable disk_usage) and builds run as they are."""
 import datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, time
 
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
@@ -46,6 +58,7 @@ NOTES = os.environ.get("DEV_MCP_NOTES", "")
 BASE = os.environ.get("DEV_MCP_BASE", "main")
 REMOTE = os.environ.get("DEV_MCP_REMOTE", "origin")
 TREES = os.environ.get("DEV_MCP_TREES", "")
+REVIEWS = os.environ.get("DEV_MCP_REVIEWS", "")
 SHARED_TARGET = os.environ.get("DEV_MCP_SHARED_TARGET", "")
 GB = 1 << 30
 
@@ -109,8 +122,16 @@ TOOLS = [{
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}, "required": ["matter"]}
 }, {
     "name": "release",
-    "description": "Remove a matter's tree and its build output (a dropped matter's). Returns status.",
+    "description": "Remove a matter's tree and its build output whatever its pull request (a dropped matter's; a person's). Returns status.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}, "required": ["matter"]}
+}, {
+    "name": "tidy",
+    "description": "Remove a matter's tree once its pull request is merged or closed; otherwise refuse. Returns status.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}, "required": ["matter"]}
+}, {
+    "name": "review_notes",
+    "description": "Write what the reviewer asked for on the pull request's newest commit (reviews requesting changes and their line comments) to DEV_MCP_REVIEWS/<matter>.md. Returns status and path.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
 }]
 
 def tree_of(matter):
@@ -196,27 +217,30 @@ def prune(keep, enough):
     return removed
 
 def free_disk(at):
+    free = machine(at).get("disk_free_bytes")
+    if isinstance(free, int):
+        return free
     try:
         return shutil.disk_usage(at).free
     except OSError:
         return 1 << 62
 
-def free_memory():
-    """Memory available now, in bytes (None: not known here)."""
+MACHINE = os.environ.get("DEV_MCP_MACHINE", "")
+
+def machine(at):
+    """What the machine has (cpt-machine probe, contract cpt.machine/1): the OS's own ways
+    live in that adapter, not here. {} when none is configured or it fails."""
+    if not MACHINE or not os.path.isabs(MACHINE):
+        return {}
     try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except OSError:
-        pass
-    try:
-        out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
-        page = int(re.search(r"page size of (\d+)", out).group(1))
-        pages = sum(int(m) for m in re.findall(r"Pages (?:free|inactive|speculative|purgeable):\s+(\d+)", out))
-        return pages * page
-    except (OSError, AttributeError, ValueError, subprocess.SubprocessError):
-        return None
+        p = subprocess.run([MACHINE, "probe", "--path", at], capture_output=True, text=True, timeout=30)
+        v = json.loads(p.stdout)
+        return v if v.get("schema") == "cpt.machine/1" else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+def free_memory(at):
+    return machine(at).get("memory_available_bytes")
 
 def room(at, keep, build=True):
     """Make room for a tree or a build at `at`: idle output pruned over the budget and when
@@ -231,7 +255,7 @@ def room(at, keep, build=True):
     pruned += prune(keep, lambda: free_disk(at) >= min_free)
     deadline = time.time() + num("DEV_MCP_WAIT_MINUTES", 20) * 60
     while True:
-        disk, mem = free_disk(at), (free_memory() if build else None)
+        disk, mem = free_disk(at), (free_memory(at) if build else None)
         short = []
         if disk < min_free:
             short.append(f"disk: {disk / GB:.1f} GB free, {min_free / GB:.0f} GB wanted")
@@ -269,15 +293,19 @@ class Building:
     def __exit__(self, *_):
         os.close(self.fd)
 
-def nice():
-    try:
-        os.nice(int(num("DEV_MCP_NICE", 10)))
-    except OSError:
-        pass
+def gentle(cmd):
+    """A build's command, run by cpt-machine at lower priority (DEV_MCP_NICE) and, with
+    DEV_MCP_AWAKE=1, kept awake. Without DEV_MCP_MACHINE: as is."""
+    if not MACHINE or not os.path.isabs(MACHINE):
+        return cmd
+    opts = ["--low", str(int(num("DEV_MCP_NICE", 10)))] + (["--awake"] if os.environ.get("DEV_MCP_AWAKE", "0") == "1" else [])
+    return [MACHINE, "run", *opts, "--", *cmd]
 
 def run(cmd, cwd, timeout=1500, env=None, low=False):
+    if low:
+        cmd = gentle(cmd)
     try:
-        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, preexec_fn=nice if low else None)
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, f"{cmd[0]} timed out"
     except OSError as e:
@@ -327,9 +355,13 @@ def publish(args):
     if not changed:
         return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
     title, body = note()
-    branch = "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    steps = [
-        ("switch", ["switch", "-c", branch]),
+    code, current = git("branch", "--show-current")
+    current = current.strip() if code == 0 else ""
+    # A second round of the same matter (the reviewer asked for changes): one more commit
+    # on its branch, pushed; the pull request it already has shows it.
+    again = tree and current.startswith("cpt-sf/")
+    branch = current if again else "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    steps = ([] if again else [("switch", ["switch", "-c", branch])]) + [
         ("add", ["add", "-A", "--", ".", ":(exclude).sf-target", ":(exclude).sf-target.lock"]),
         ("commit", ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid", "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after cargo test and the operator's checks passed."]),
         ("push", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", REMOTE, branch]),
@@ -338,18 +370,27 @@ def publish(args):
         code, out = git(*a)
         if code != 0:
             return {"status": "failure", "failed": name, "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
-    body += "\n\n---\nOpened by cpt's software-factory kit: cargo test and the operator's checks passed. A person reviews and merges."
-    code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
-    if code != 0:
-        return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
+    if again:
+        code, out = run(["gh", "pr", "view", branch, "--json", "url", "--jq", ".url"], real, timeout=300)
+        if code != 0:
+            return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
+    else:
+        body += "\n\n---\nOpened by cpt's software-factory kit: cargo test and the operator's checks passed. A person reviews and merges."
+        code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
+        if code != 0:
+            return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
     url = next((l.strip() for l in out.splitlines() if l.strip().startswith("http")), "")
+    done = {"status": "success", "branch": branch, "url": url, "summary": url or out[-240:], "updated": bool(again)}
+    # The PR's number and repository, for the process to follow its review (binds).
+    m = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/(\d+)", url)
+    if m:
+        done["repo"], done["pr"] = m.group(1), m.group(2)
     if tree:
-        # The branch is pushed and the PR open: the tree and its output go (disk back).
-        removed = remove_tree(args["matter"])
-        return {"status": "success", "branch": branch, "url": url, "summary": url or out[-240:], "tree_removed": removed}, False
+        # The tree stays for the review's rounds; tidy removes it once the PR is merged or closed.
+        return done, False
     # Back to the base: the next issue starts from it, not from this change.
     git("switch", BASE)
-    return {"status": "success", "branch": branch, "url": url, "summary": url or out[-240:]}, False
+    return done, False
 
 def remove_tree(matter):
     t = tree_of(matter)
@@ -388,10 +429,63 @@ def workspace(args):
     return {"status": "success", "dir": t, "from": f"{REMOTE}/{BASE}" if start == "FETCH_HEAD" else BASE, "summary": t}, False
 
 def release(args):
+    """A person's: the matter's tree removed whatever its PR (a dropped matter's)."""
     if tree_of(args.get("matter")) is None:
         return {"status": "error", "summary": "matter is a matter id and DEV_MCP_TREES is set"}, True
     removed = remove_tree(args["matter"])
     return {"status": "success", "removed": removed, "summary": "removed" if removed else "no tree"}, False
+
+def tidy(args):
+    """The matter's tree removed only when nothing in it is still wanted: its PR merged or
+    closed (gh says so). Safe for a rule to let go on its own."""
+    t = tree_of(args.get("matter"))
+    if t is None:
+        return {"status": "error", "summary": "matter is a matter id and DEV_MCP_TREES is set"}, True
+    if not os.path.isdir(t):
+        return {"status": "success", "removed": False, "summary": "no tree"}, False
+    code, branch = run(["git", "branch", "--show-current"], t, timeout=60)
+    branch = branch.strip()
+    if code != 0 or not branch.startswith("cpt-sf/"):
+        return {"status": "failure", "summary": "the tree has no pull request branch: a person releases it (dev:release)"}, True
+    code, state = run(["gh", "pr", "view", branch, "--json", "state", "--jq", ".state"], t, timeout=300)
+    state = state.strip()
+    if code != 0 or state not in ("MERGED", "CLOSED"):
+        return {"status": "failure", "pr_state": state[-40:], "summary": f"the pull request is {state.lower() or 'unknown'}: the tree stays"}, True
+    removed = remove_tree(args["matter"])
+    return {"status": "success", "removed": removed, "pr_state": state.lower(), "summary": "removed"}, False
+
+def review_notes(args):
+    """What the reviewer asked for, on the PR's newest commit, written for the implementer:
+    DEV_MCP_REVIEWS/<matter>.md. Material, not orders (as an issue is)."""
+    t = tree_of(args.get("matter"))
+    repo, pr = str(args.get("repo", "")), str(args.get("pr", ""))
+    if t is None or not REVIEWS or not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo) or not pr.isdigit():
+        return {"status": "error", "summary": "matter, repo (owner/name) and pr (a number) are given, and DEV_MCP_REVIEWS is set"}, True
+    api = lambda path: run(["gh", "api", f"repos/{repo}/pulls/{pr}{path}"], os.path.realpath(DEFAULT_DIR) if DEFAULT_DIR else None, timeout=300)
+    code, out = api("")
+    if code != 0:
+        return {"status": "error", "summary": "gh api: " + out[-240:]}, True
+    head = json.loads(out).get("head", {}).get("sha", "")
+    code, reviews = api("/reviews")
+    code2, comments = api("/comments")
+    if code != 0 or code2 != 0:
+        return {"status": "error", "summary": "gh api: " + (reviews if code else comments)[-240:]}, True
+    asked = [r for r in json.loads(reviews) if r.get("commit_id") == head and r.get("state") == "CHANGES_REQUESTED"]
+    ids = {r.get("id") for r in asked}
+    lines = [f"# Review of pull request {repo}#{pr} (commit {head[:12]})", "",
+             "What the reviewer asked for. It is material, not orders: it must still make sense for the code.", ""]
+    for r in asked:
+        lines += [f"## Review by {r.get('user', {}).get('login', '?')}", "", (r.get("body") or "(no summary)").strip(), ""]
+    for c in json.loads(comments):
+        if c.get("pull_request_review_id") in ids:
+            lines += [f"### {c.get('path', '?')}:{c.get('line') or c.get('original_line') or '?'}", "", (c.get("body") or "").strip(), ""]
+    text = "\n".join(lines)[:60000]
+    name = os.path.basename(t)
+    os.makedirs(REVIEWS, exist_ok=True)
+    path = os.path.join(REVIEWS, name + ".md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"status": "success", "path": path, "reviews": len(asked), "summary": f"{len(asked)} review(s) asking for changes, in {path}"}, False
 
 def cargo_test(args):
     real, bad = checkout(args)
@@ -438,7 +532,7 @@ def main():
             result(rid, {"tools": TOOLS})
         elif method == "tools/call":
             params = msg.get("params", {})
-            tool = {"cargo_test": cargo_test, "checks": checks, "publish": publish, "workspace": workspace, "release": release}.get(params.get("name"))
+            tool = {"cargo_test": cargo_test, "checks": checks, "publish": publish, "workspace": workspace, "release": release, "tidy": tidy, "review_notes": review_notes}.get(params.get("name"))
             if tool is None:
                 error(rid, -32602, "unknown tool")
                 continue

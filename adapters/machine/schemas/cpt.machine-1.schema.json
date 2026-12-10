@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.machine/1",
+  "title": "What the machine has",
+  "description": "The answer of `cpt-machine probe` (adapters/machine): what this machine has, for programs outside the core that do not know the OS themselves (cpt-desk, the software-factory kit's connector). A value the machine cannot tell is null.",
+  "x-owner": "adapters/machine",
+  "type": "object",
+  "required": ["schema", "os", "cores", "memory_available_bytes", "disk_free_bytes"],
+  "properties": {
+    "schema": { "const": "cpt.machine/1" },
+    "os": { "type": "string" },
+    "cores": { "type": ["integer", "null"], "minimum": 1 },
+    "memory_available_bytes": { "type": ["integer", "null"], "minimum": 0 },
+    "disk_free_bytes": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "additionalProperties": false
+}
