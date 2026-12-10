@@ -28,14 +28,6 @@ pub const BUILTIN: &[Builtin] = &[
         filters: &["compartment"],
     },
     Builtin {
-        name: "desk",
-        ja: "窓口とスレッド",
-        en: "Desk and threads",
-        hint_ja: "窓口に話しかけ、スレッドを続け・閉じる（cpt-desk）",
-        hint_en: "Talk to the desk; continue and close threads (cpt-desk)",
-        filters: &["compartment"],
-    },
-    Builtin {
         name: "rules",
         ja: "規則が決めたこと",
         en: "What rules decided",
@@ -226,7 +218,6 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     let made = match b.name {
         "summary" => summary(src, ask),
         "today" => day::today(src, ask),
-        "desk" => day::desk_guide(ask),
         "rules" => day::rules(src, ask),
         "loops" => day::loops(src, ask),
         "budget" => day::budget(src, ask),

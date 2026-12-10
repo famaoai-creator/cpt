@@ -7,7 +7,7 @@
 //! * Only the page's own scripts: CSP `script-src 'self'`, no inline scripts; view scripts
 //!   of extensions are served only as pinned (`[[view]]`, SHA-256).
 //!
-//! API (JSON): `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
+//! API (JSON): `GET /api/events` (server-sent events: what changed, where; crate::live), `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
 //! `POST /api/act`, `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
 //! `PUT|DELETE /api/layouts/<name>`, `GET|POST /api/review` (a Work's artifact, one new
 //! review round), `GET /api/review/history`, `POST /api/review/frame` (a one-use address of
@@ -36,6 +36,8 @@ pub struct Server {
     pub listener: TcpListener,
     pub key: String,
     pub console: Arc<RwLock<Console>>,
+    /// What changed, as it changes (crate::live): pushed to open pages.
+    pub live: Arc<crate::live::Live>,
 }
 
 pub struct Request {
@@ -198,6 +200,7 @@ impl Server {
             listener,
             key: key()?,
             console: Arc::new(RwLock::new(console)),
+            live: Arc::new(crate::live::Live::default()),
         })
     }
 
@@ -213,13 +216,21 @@ impl Server {
     pub fn serve(self) -> Result<(), String> {
         let port = self.port();
         let key = Arc::new(self.key);
+        if let Ok(c) = self.console.read() {
+            self.live.start(c.source.client(None));
+        }
         for s in self.listener.incoming() {
             let Ok(mut s) = s else { continue };
             let console = self.console.clone();
             let key = key.clone();
+            let live = self.live.clone();
             std::thread::spawn(move || {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let r = match read_request(&mut s) {
+                    Ok(req) if req.method == "GET" && req.path == "/api/events" => match allowed(&req, &key, port) {
+                        Ok(()) => return events(&mut s, &live),
+                        Err(e) => err(403, e),
+                    },
                     Ok(req) => handle(&console, &key, port, &req),
                     Err(e) => err(400, e),
                 };
@@ -227,6 +238,40 @@ impl Server {
             });
         }
         Ok(())
+    }
+}
+
+/// The longest a page's event stream stays open: it connects again (and is checked again).
+const EVENTS_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// `GET /api/events`: server-sent events, one `changed` per batch of changes (where they
+/// were: crate::live), and a comment every 20 s so a dead page is noticed (the write fails).
+/// Says nothing of what changed: the page reads its panels through the API as on a refresh.
+fn events(s: &mut TcpStream, live: &crate::live::Live) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {CSP}\r\nConnection: close\r\n\r\n"
+    );
+    let hello = json!({ "following": live.following() });
+    if s.write_all(format!("{head}event: hello\ndata: {hello}\n\n").as_bytes()).is_err() {
+        return;
+    }
+    let _ = s.flush();
+    let until = std::time::Instant::now() + EVENTS_FOR;
+    let mut seen = live.seq();
+    while std::time::Instant::now() < until {
+        let out = match live.wait(seen, Duration::from_secs(20)) {
+            Some(first) => {
+                // Changes come in bursts (a turn writes several lines): one message for them.
+                std::thread::sleep(Duration::from_millis(250));
+                let c = live.wait(seen, Duration::ZERO).unwrap_or(first);
+                seen = c.seq;
+                format!("event: changed\ndata: {}\n\n", c.json())
+            }
+            None => ": still here\n\n".to_owned(),
+        };
+        if s.write_all(out.as_bytes()).and_then(|_| s.flush()).is_err() {
+            return;
+        }
     }
 }
 

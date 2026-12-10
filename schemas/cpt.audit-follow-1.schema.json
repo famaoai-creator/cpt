@@ -26,7 +26,120 @@
         "prev",
         "hash"
       ],
-      "description": "The audit event as logged, with its place in the hash chain."
+      "description": "The audit event as logged, with its place in the hash chain. Most events are the core's own business; the shapes in $defs are the ones programs may read (their fields keep their names and meaning; others may be added)."
+    }
+  },
+  "$defs": {
+    "channel-received": {
+      "description": "cpt took a message from a channel into a compartment's inbox (read it with cpt channel message <compartment> <line>).",
+      "type": "object",
+      "required": [
+        "tool",
+        "event",
+        "compartment",
+        "channel",
+        "path",
+        "content_sha256"
+      ],
+      "properties": {
+        "tool": {
+          "const": "cpt channel"
+        },
+        "event": {
+          "const": "received"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string",
+          "description": "the label's [channel.<name>]"
+        },
+        "path": {
+          "type": "string"
+        },
+        "content_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "intake-landed": {
+      "description": "An intake poll (or a dispatch) put items in a compartment's inbox.",
+      "type": "object",
+      "required": [
+        "tool",
+        "event",
+        "compartment",
+        "source",
+        "landed"
+      ],
+      "properties": {
+        "tool": {
+          "const": "cpt intake"
+        },
+        "event": {
+          "enum": [
+            "poll",
+            "routed"
+          ]
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "landed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "intake-put": {
+      "description": "A program placed an item in a drop source (cpt intake put); the next poll takes it.",
+      "type": "object",
+      "required": [
+        "tool",
+        "event",
+        "compartment",
+        "source",
+        "path",
+        "by",
+        "content_sha256"
+      ],
+      "properties": {
+        "tool": {
+          "const": "cpt intake"
+        },
+        "event": {
+          "const": "put"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "content_sha256": {
+          "type": "string"
+        }
+      }
     }
   }
 }

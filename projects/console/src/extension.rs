@@ -293,7 +293,9 @@ impl Extensions {
             .panels
             .iter()
             .find(|p| p.name == name)
-            .ok_or(format!("no extension panel {name}"))?;
+            .ok_or(format!(
+                "no extension panel {name}: register it in <config>/ext/console.toml ([[panel]] name = \"{name}\", its command or file and sha256), then run cpt ext accept at a terminal (the extension's README says what to write)"
+            ))?;
         let bytes = match &p.file {
             Some(path) => {
                 let (bytes, digest) = read_static_panel(path)?;

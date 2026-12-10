@@ -19,7 +19,7 @@ cpt-console review <c> <work>        # 成果物のレビューの回の履歴�
 |---|---|---|
 | 設定 | 見た目・レイアウト・キー。GUI からも書き換えられる（コメントは残る） | `src/config.rs`, `console.example.toml` |
 | モデル | パネルの形 `cpt.panel/1`（table / tiles / list / timeline / calendar / board / text / error / a2ui と拡張の型）と、できること（action） | `src/model.rs` |
-| 組み込みパネル | cpt の JSON から作る：today, summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions。一日の分（rules, loops, budget, desk）は `src/panels/day.rs` | `src/panels.rs` |
+| 組み込みパネル | cpt の JSON から作る：today, summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions。一日の分（rules, loops, budget）は `src/panels/day.rs` | `src/panels.rs` |
 | 拡張 | パネルを書くプログラム、表示スクリプト、端末の開き方（`ext/console.toml`、承認制） | `src/extension.rs` |
 | 操作 | 顔から来た action をここでもう一度確かめて実行 | `src/actions.rs` |
 | レビュー | Work の成果物のレビュー：回を新しいファイルで1つずつ書く、履歴、描いたページの枠 | `src/review.rs` |
@@ -173,7 +173,7 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 |---|---|---|
 | 今日 | `today` | ほかの枠の数をタイルで。0 でないものから片付ける。押すと、その枠がこの画面にあればそこへ移り、なければそのレイアウトへ |
 | あなたを待つこと | `queue` | 答える・受理する・送る・差し戻す（人の許可があるとき） |
-| 窓口とスレッド | `desk` | 窓口に話す、スレッドを続ける・閉じる（cpt-desk を `desk` として登録したとき。未登録なら登録のしかた）。全幅に置き、狭い画面ではレーンを折り返す。desk が保留中なら見出しにそう出す |
+| 窓口とスレッド・窓口との会話 | `ext:desk`、`ext:desk-chat` | 組み込みではなく、ほかの拡張と同じ登録したパネルです（cpt-desk の `panel` と `panel chat`、[projects/desk/README.md](../desk/README.md)）。コンソールは desk のことを知りません。登録していなければ、パネルが登録のしかたを示します |
 | 判定を待つ作業 | `works`（`status = "delivered"`） | 成果物を開いてレビュー（行を直す・文にコメント、新しい回として保存） |
 | 予定 | `agenda` | 期限・予定・候補。足す・済みにする・変える |
 | 規則が決めたこと | `rules` | `cpt autonomy digest`。抜き取りの確認待ちが先頭。「同意する」「同意しない」（`cpt autonomy check`、人の許可が要る） |
@@ -188,6 +188,17 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 時間のかかる操作（窓口のまとめ役の答えは数十秒かかります）は、終わるまで「実行中：<操作>…」を出します。時刻の欄は、cpt が UNIX 秒で返すもの（`cpt queue` の `created` など）も RFC 3339 に直して出します。
 
 画面を実際に開いて確かめるには、連続運転の評価が残したツリーを使えます（`python3 eval/desk-soak.py --ticks 24 --keep <新しいフォルダ>`、[eval/README.md](../../eval/README.md)）。
+
+
+## 変わったらすぐ（ライブ）
+
+コンソールは cpt の監査ログを追い（`cpt audit follow`）、行が増えると、開いている画面に「どのコンパートメントで何かが変わった」とだけ知らせます（`GET /api/events`、server-sent events。中身は送りません）。画面はそれを受けて、パネルを読み直します。読み直しは、いつもの更新と同じ API と確かめを通ります。
+
+- cpt が変えるもの（作業、判断、送信、保留、拡張の保存先）はすべて監査ログに載るので、組み込みのパネルも拡張のパネルも、コンソールに何を出すかを教えなくても追従します。
+- 続けて来た変化は1回の読み直しにまとめます。読み直し中のパネルは、終わってからもう一度読みます。
+- 見ているコンパートメントと違う変化では読み直しません。止めている間（一時停止、タブが隠れている）は読まず、戻ったときに全部を読み直します。
+- つながっている間は、上部の更新時刻の横に「ライブ」と出ます。切れたら、1秒から30秒まで間をあけてつなぎ直します。定期の更新（`refresh.seconds`）も、つながっていないときの備えとして残ります。
+- 読み直しが自分の行を生んで回り続けないように、何も変えない操作は記録しません（何も適用しない `migrate` は監査ログに書きません）。
 
 ## 表示 `board` と、拡張パネル自身の操作（`program`）
 

@@ -1,7 +1,7 @@
 schema = "cpt.kit/1"
 name = "software-factory"
 version = 1
-description = "Continuous development loop: an issue opens a matter, the implementer (no shell) changes the checkout and builds/tests only through the dev connector's audited acts; after accept, cpt runs one full verification itself and loops failures back."
+description = "Continuous development loop: an issue opens a matter, the implementer (no shell) changes the checkout and builds/tests only through the dev connector's audited acts; after accept, cpt runs the full tests and the operator's checks itself, loops failures back, and opens a pull request for the person to review (a write decided by a rule or the person)."
 processes = ["processes/develop.toml"]
 skills = ["skills/rust-implementer"]
 programs = ["bin/dev-mcp.py"]
@@ -41,14 +41,26 @@ connections = """
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "cargo_test" = "reversible" }
-env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo" }
+effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible" }
+env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_NOTES = "{compartment}/work/changes" }
+# DEV_MCP_CHECKS (optional): the checks, a JSON list of {"name", "argv"}; default cargo clippy.
+# DEV_MCP_BASE / DEV_MCP_REMOTE (optional): the PR's base branch (main) and the remote (origin).
+# publish pushes and opens the PR with git and gh: give gh a token of the compartment's
+# secrets, GH_TOKEN = "{secret:github}" (cpt secret set <compartment> github).
 """
 autonomy = """
 # The verification test run is local, reversible, and bounded by the connector.
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["cargo_test"]
+tools = ["cargo_test", "checks"]
 mode = "live"
+
+# Opening the pull request waits for the person (cpt queue) unless they let a rule do it.
+# The PR is still theirs to review and merge. To let it go on its own, add:
+# [[rule]]
+# decision = "act"
+# compartment = "<compartment>"
+# tools = ["publish"]
+# mode = "live"
 """

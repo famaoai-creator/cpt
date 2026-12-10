@@ -1,7 +1,6 @@
 //! The panels of the person's day (the `today` layout): what rules decided and the samples to
 //! check (`rules`), the loops that run on their own and their watch (`loops`), spending
-//! against the month's budget (`budget`), the desk (`desk`, a program panel when one is
-//! registered), and the day at a glance (`today`). Like the others, each only reads; what
+//! against the month's budget (`budget`), and the day at a glance (`today`). Like the others, each only reads; what
 //! the person does goes through the console's checked actions.
 
 use super::*;
@@ -365,33 +364,6 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
         );
     }
     Ok(p)
-}
-
-/// The desk when no desk panel is registered: how to put it on this screen.
-pub(super) fn desk_guide(a: &Ask) -> Result<Panel, String> {
-    let text = a.t(
-        "窓口（cpt-desk）をこの画面に出すと、話しかける・スレッドを続ける・閉じるがここでできます。\n\n\
-         1. <config>/ext/console.toml に書く：\n\
-            [[panel]]\n\
-            name = \"desk\"\n\
-            title = \"窓口\"\n\
-            command = [\"/abs/path/cpt-desk\", \"--settings\", \"/abs/path/cpt\", \"panel\"]\n\
-            sha256 = \"<shasum -a 256 cpt-desk>\"\n\
-            timeout = 120\n\
-         2. 端末で cpt ext accept\n\
-         3. スレッドを進める tick は cpt loop に登録します（projects/desk/README.md）。",
-        "Put the desk (cpt-desk) on this screen to talk to it, continue and close threads here.\n\n\
-         1. In <config>/ext/console.toml:\n\
-            [[panel]]\n\
-            name = \"desk\"\n\
-            title = \"Desk\"\n\
-            command = [\"/abs/path/cpt-desk\", \"--settings\", \"/abs/path/cpt\", \"panel\"]\n\
-            sha256 = \"<shasum -a 256 cpt-desk>\"\n\
-            timeout = 120\n\
-         2. At a terminal: cpt ext accept\n\
-         3. The tick that runs threads is a cpt loop (projects/desk/README.md).",
-    );
-    Ok(panel(View::Text { text: text.into() }, None))
 }
 
 /// The day at a glance: each tile is another panel's badge, and where to go for it.

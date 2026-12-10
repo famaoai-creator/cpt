@@ -1,6 +1,7 @@
 //! `cpt focus`, `cpt device` and `cpt intake`: what comes in.
 
 use crate::*;
+use std::fs;
 
 /// `cpt focus [<compartment> | --clear]`: the compartment the person works for now; window
 /// captures go there.
@@ -177,6 +178,32 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 print_json("cpt.intake-triage/1", &json!(cpt::triage::list(&root, &state, only.as_ref(), f)?));
             }
         }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let ["put", c, source, args @ ..] = rest {
+        // A program places an item in a compartment's drop source (cpt::intake::put).
+        let (mut name, mut text) = (None, None);
+        let mut i = 0;
+        while i < args.len() {
+            match (args[i], args.get(i + 1)) {
+                ("--name", Some(v)) => name = Some(v.to_string()),
+                ("--text", Some(v)) => text = Some(v.to_string()),
+                ("--file", Some(v)) => {
+                    let p = cwd.join(v);
+                    if fs::metadata(&p).map_err(|e| format!("{v}: {e}"))?.len() > cpt::intake::PUT_BYTES as u64 {
+                        return Err(format!("{v}: at most {} bytes", cpt::intake::PUT_BYTES).into());
+                    }
+                    text = Some(fs::read_to_string(&p).map_err(|e| format!("{v}: {e}"))?);
+                }
+                _ => return Err(usage_of(&["intake", "put"])),
+            }
+            i += 2;
+        }
+        let (Some(name), Some(text)) = (name, text) else { return Err(usage_of(&["intake", "put"])) };
+        let root = root_of(None, cwd)?;
+        let state = state_dir().ok_or("HOME is not set")?;
+        let c = cpt::CompartmentId::new(c)?;
+        print_json("cpt.intake-put/1", &cpt::intake::put(&root, &state, &c, source, &name, &text, &caller())?);
         return Ok(ExitCode::SUCCESS);
     }
     // Options anywhere; at most one folder.

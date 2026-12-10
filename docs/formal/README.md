@@ -74,3 +74,7 @@ M2 の I1〜I6 は次のとおりです。
 - **M2**：autonomy のロックの中での `record` を、1つの不可分な手として扱っています。人の hold も同じロックの中で書かれます。
 - **M4**：予定ごとに live の決定が1つであること（M2 の I1）を前提にしています。
 - **M1**：flock の意味（inode ごと、プロセスが終わると放す）を前提にしています。Windows では、開いているファイルは名前から消えないので、名前の確認はしていません。
+
+## すべてを確かめる
+
+`python3 docs/formal/check_all.py` が、このフォルダのモデルを全部動かします（z3 が要るものは、z3 がなければ飛ばしてそう言います）。CI の「Formal models」は z3 を入れて全部を動かします。software-factory キットで cpt 自身を直すときも、検証の1つとして使います（[docs/self-improvement.md](../self-improvement.md)）。

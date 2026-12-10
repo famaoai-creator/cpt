@@ -418,3 +418,16 @@ fn the_clients_folder_variables_are_the_ones_cpt_reads() {
         .unwrap();
     assert!(t.state.read_dir().unwrap().next().is_some(), "cpt wrote nothing under the state folder it was given");
 }
+
+#[test]
+fn a_migrate_that_applies_nothing_is_not_a_write_on_the_record() {
+    let t = T::new();
+    let s = t.cpt().store("workflow", "company-a");
+    let steps = [(1, Sql::same("CREATE TABLE x (y TEXT)"))];
+    let stored = || cpt::audit::read(&t.root, None, None).unwrap().iter().filter(|r| r["tool"] == "cpt store" && r["op"] == "migrate").count();
+    s.migrate(&steps).unwrap();
+    assert_eq!(stored(), 1, "the first applies a step: on the record");
+    s.migrate(&steps).unwrap();
+    s.migrate(&steps).unwrap();
+    assert_eq!(stored(), 1, "again, nothing applied: nothing written");
+}

@@ -21,13 +21,13 @@
 <!-- core-surface:begin -->
 ```text
 act            agenda         agreement      ask            audit          autonomy
-capture-audio  capture-camera capture-window check          config         connections
-console        context        cost           decisions      def            dialog
-engines        ext            filter         gate           help           hold
-intake         knowledge      label          llms           loop           models
-new            queue          read           release        run            send
-sessions       settings       stop           store          unhold         which
-work
+capture-audio  capture-camera capture-window channel        check          config
+connections    console        context        cost           decisions      def
+dialog         engines        ext            filter         gate           help
+hold           intake         knowledge      label          llms           loop
+models         new            queue          read           release        run
+send           sessions       settings       stop           store          unhold
+which          work
 ```
 <!-- core-surface:end -->
 
@@ -46,7 +46,9 @@ console        --hours --pid
 cost           --by
 def            --type
 hold           --reason
+intake         --name --text
 read           --json --local
+send           --text --thread
 sessions       --ref
 stop           --reason
 work           --artifact --ask --compartment --goal --json --ref --since-line
