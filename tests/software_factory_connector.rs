@@ -137,7 +137,7 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     // The remote's main is newer than the local one: a tree starts from it.
     git(&repo, &["push", "-q", "origin", "main"]);
     let other = base.join("other");
-    git(&base, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    git(&base, &["clone", "-q", "-b", "main", remote.to_str().unwrap(), other.to_str().unwrap()]);
     fs::write(other.join("MERGED.md"), "merged\n").unwrap();
     git(&other, &["add", "MERGED.md"]);
     git(&other, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "merged"]);
