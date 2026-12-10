@@ -71,6 +71,10 @@ struct Settings {
     parallel: usize,
     /// A turn running longer stops renewing its claim (0: no limit while its process lives).
     max_turn_minutes: i64,
+    /// Keep the machine from sleeping while a say or tick works: the machine adapter
+    /// (`stay_awake = "/abs/adapters/machine/cpt-machine.py"`, contract cpt.machine/1),
+    /// which knows the OS's way. None: the machine sleeps as it would.
+    stay_awake: Option<std::path::PathBuf>,
     /// The compartment's drop source the coordinator files issues in (`issues = "<source>"`):
     /// changes to the system the desk runs on, picked up by the development process that
     /// reads that source (e.g. the software-factory kit). None: the desk files none.
@@ -180,7 +184,17 @@ impl Settings {
             None => 0,
             Some(m) => m.as_i64().filter(|m| (0..=7 * 24 * 60).contains(m)).ok_or("desk settings: max_turn_minutes is 0 (no limit) to 10080")?,
         };
+        let stay_awake = match v.get("stay_awake") {
+            None => None,
+            Some(p) => Some(
+                p.as_str()
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .ok_or("desk settings: stay_awake is the absolute path of the machine adapter (adapters/machine/cpt-machine.py)")?,
+            ),
+        };
         Ok(Settings {
+            stay_awake,
             parallel: int("parallel", 2, 16)? as usize,
             max_turn_minutes,
             issues,
@@ -439,6 +453,30 @@ impl Lane<'_> {
         let _ = self.db.tx(&[Statement::new(sql("UPDATE lanes SET until = ?2 WHERE name = 'desk' AND owner = ?1"))
             .param(self.owner.as_str())
             .param(now() + LANE_SECONDS)]);
+    }
+}
+
+/// The machine kept awake while this lives: the machine adapter's `awake --pid <this
+/// process>` (it also ends by itself if this process dies). The desk knows no OS's way.
+struct Awake(std::process::Child);
+
+impl Awake {
+    fn start(adapter: &std::path::Path) -> Option<Awake> {
+        std::process::Command::new(adapter)
+            .args(["awake", "--pid", &std::process::id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+            .map(Awake)
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -1217,6 +1255,7 @@ fn say(db: &Dbs, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> 
     };
     // The lane is kept while this process works, however long (its beat); a killed
     // process's lane is free after LANE_SECONDS.
+    let _awake = s.stay_awake.as_deref().and_then(Awake::start);
     with_beat(
         BEAT,
         || lane.renew(),
@@ -1518,6 +1557,7 @@ fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
     };
     // The lane is kept while this process works, however long (its beat); a killed
     // process's lane is free after LANE_SECONDS.
+    let _awake = s.stay_awake.as_deref().and_then(Awake::start);
     with_beat(
         BEAT,
         || lane.renew(),
@@ -2595,6 +2635,34 @@ mod tests {
         assert!(with("parallel", json!(0)).is_err() && with("parallel", json!(17)).is_err());
         assert_eq!(with("max_turn_minutes", json!(0)).unwrap().max_turn_minutes, 0);
         assert!(with("max_turn_minutes", json!(-1)).is_err());
+        assert!(with("parallel", json!(2)).unwrap().stay_awake.is_none());
+        assert!(with("stay_awake", json!("/abs/cpt-machine.py")).unwrap().stay_awake.is_some());
+        assert!(with("stay_awake", json!(true)).is_err() && with("stay_awake", json!("rel/cpt-machine.py")).is_err());
+        #[cfg(unix)]
+        {
+            // Kept awake while it lives (the adapter is asked with this process's id), let go
+            // when dropped. A stand-in adapter: it records what it was asked and waits.
+            let dir = std::env::temp_dir().join(format!("cpt-desk-awake-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (adapter, asked) = (dir.join("machine"), dir.join("asked"));
+            std::fs::write(&adapter, format!("#!/bin/sh\necho \"$@\" > {}\nexec sleep 30\n", asked.display())).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut a = Awake::start(&adapter).unwrap();
+            assert!(a.0.try_wait().unwrap().is_none(), "running");
+            for _ in 0..100 {
+                if asked.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), format!("awake --pid {}", std::process::id()));
+            let pid = a.0.id();
+            drop(a);
+            let gone = std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| !s.success()).unwrap_or(true);
+            assert!(gone, "the adapter ended");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

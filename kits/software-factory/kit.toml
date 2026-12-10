@@ -1,10 +1,19 @@
 schema = "cpt.kit/1"
 name = "software-factory"
 version = 1
-description = "Continuous development loop: an issue opens a matter, the implementer (no shell) changes the checkout and builds/tests only through the dev connector's audited acts; after accept, cpt runs the full tests and the operator's checks itself, loops failures back, and opens a pull request for the person to review (a write decided by a rule or the person)."
+description = "Continuous development loop: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, and removes the worktree once the PR is merged or closed."
 processes = ["processes/develop.toml"]
 skills = ["skills/rust-implementer"]
 programs = ["bin/dev-mcp.py"]
+
+# The pull request's review, followed while the matter waits on it (the fact pr.review:
+# merged, closed, changes_requested, approved). Reads api.github.com only, through cpt's
+# door, with the compartment's github secret.
+[source.gh-review]
+command = ["bin/gh-review.py"]
+hosts = ["api.github.com"]
+secret = "github"
+every = "10m"
 
 [request]
 label = """
@@ -41,13 +50,17 @@ connections = """
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible", "workspace" = "reversible", "release" = "irreversible" }
-env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_NOTES = "{compartment}/work/changes" }
+effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes" }
 # Matters at once (develop.toml's slots) each build in their own tree; what they may use:
 # DEV_MCP_TARGET_BUDGET_GB (20: build output of all trees), DEV_MCP_MIN_FREE_GB (10),
 # DEV_MCP_MIN_FREE_MEM_GB (2), DEV_MCP_JOBS (cores / 2), DEV_MCP_NICE (10),
 # DEV_MCP_MAX_TREES (8), DEV_MCP_WAIT_MINUTES (20), DEV_MCP_SHARED_TARGET (one output for all),
 # DEV_MCP_LEAN=0 (full debug info). See bin/dev-mcp.py.
+# DEV_MCP_MACHINE = "/abs/cpt/adapters/machine/cpt-machine.py": the machine adapter
+# (cpt.machine/1), which knows the OS: with it, builds wait for memory
+# (DEV_MCP_MIN_FREE_MEM_GB), run at lower priority (DEV_MCP_NICE) and, with DEV_MCP_AWAKE=1,
+# keep the machine awake. Without it, only the disk is watched.
 # DEV_MCP_CHECKS (optional): the checks, a JSON list of {"name", "argv"}; default cargo clippy.
 # DEV_MCP_BASE / DEV_MCP_REMOTE (optional): the PR's base branch (main) and the remote (origin).
 # publish pushes and opens the PR with git and gh: give gh a token of the compartment's
@@ -58,7 +71,17 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "cargo_test", "checks"]
+tools = ["workspace", "cargo_test", "checks", "review_notes"]
+mode = "live"
+
+# Removing a matter's tree once its pull request is merged or closed: the connector checks
+# the PR's state itself and refuses otherwise, so nothing still wanted is lost. (release,
+# which removes a tree whatever its PR, stays the person's.)
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["tidy"]
+irreversible = true
 mode = "live"
 
 # Opening the pull request waits for the person (cpt queue) unless they let a rule do it.

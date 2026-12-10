@@ -30,7 +30,7 @@ cause = { act = "dev:workspace", is = { status = "success" } }
 # CONCERNS do not move the matter; only accept does.
 [state.implement]
 work = "fix"
-max_visits = 3
+max_visits = 5
 exclusive = "tree"
 slots = 3
 
@@ -76,9 +76,9 @@ note = "a check failed: read which and its output in the run's acts (cpt act lis
 
 # publish: the change as a pull request for the person to review. A write outside the
 # machine, so it goes through cpt's act decision: the person in cpt queue, or a rule they
-# wrote (kit.toml shows one). Never merged here. Once the PR is open, the connector removes
-# the matter's tree (the branch is pushed). A dropped matter's tree stays until released
-# (`dev:release`, the person's act).
+# wrote (kit.toml shows one). Never merged here. A later round (after review) adds a commit
+# to the same branch and PR. A dropped matter's tree stays until released (`dev:release`,
+# the person's act).
 [state.publish]
 actions = [{ tool = "dev:publish", args = { matter = "{matter.id}" } }]
 do = "dev:publish"
@@ -88,8 +88,65 @@ timeout = "10m"
 
 [[edge]]
 from = "publish"
-to = "done"
+to = "review"
 cause = { act = "dev:publish", is = { status = "success" } }
+binds = { pr = "pr", repo = "repo" }
+
+# review: the person reviews the pull request. The source gh-review follows it. Waiting on
+# a person takes no slot (the tree stays; its idle build output may be pruned). Asked for
+# changes: their notes are fetched and the implementer goes again on the same branch.
+[state.review]
+
+[fact."pr.review"]
+from = "source:gh-review"
+
+[[edge]]
+from = "review"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "review"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "review"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
+
+# read_review: what the reviewer asked for, written to work/reviews/<matter>.md.
+[state.read_review]
+actions = [{ tool = "dev:review_notes", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}" } }]
+do = "dev:review_notes"
+timeout = "1h"
+
+[[edge]]
+from = "read_review"
+to = "implement"
+cause = { act = "dev:review_notes", is = { status = "success" } }
+note = "the reviewer asked for changes on the pull request: read work/reviews/ (the file named after the id in your tree's path) and change the code in your tree; the next publish adds to the same pull request"
+
+# tidy: the PR is merged (or closed): the tree and its build output go.
+[state.tidy]
+actions = [{ tool = "dev:tidy", args = { matter = "{matter.id}" } }]
+do = "dev:tidy"
+timeout = "1h"
+
+[[edge]]
+from = "tidy"
+to = "done"
+cause = { act = "dev:tidy", is = { status = "success" } }
+
+[state.tidy_closed]
+actions = [{ tool = "dev:tidy", args = { matter = "{matter.id}" } }]
+do = "dev:tidy"
+timeout = "1h"
+
+[[edge]]
+from = "tidy_closed"
+to = "dropped"
+cause = { act = "dev:tidy", is = { status = "success" } }
 
 [[edge]]
 from = "publish"

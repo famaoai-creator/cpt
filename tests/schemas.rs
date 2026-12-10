@@ -1,7 +1,8 @@
 //! Every `cpt.<name>/<N>` document that crosses the core's boundary has a JSON Schema, and
 //! every schema file says who owns it. The core's own (written or read by cpt) are in
 //! `schemas/` with `"x-owner": "core"`; those only programs outside the core use are in their
-//! owner's `projects/<p>/schemas/` or `kits/<k>/schemas/` with `"x-owner": "projects/<p>"`.
+//! owner's `projects/<p>/schemas/`, `kits/<k>/schemas/` or `adapters/<a>/schemas/` with
+//! `"x-owner": "projects/<p>"` (the folder it is in).
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -79,7 +80,7 @@ fn id_of(file: &str) -> Option<(String, Option<&str>)> {
 /// Each schema folder and the owner its files must name.
 fn schema_dirs() -> Vec<(PathBuf, String)> {
     let mut dirs = vec![(root().join("schemas"), "core".to_owned())];
-    for top in ["projects", "kits"] {
+    for top in ["projects", "kits", "adapters"] {
         let mut subs: Vec<_> = fs::read_dir(root().join(top)).unwrap().flatten().map(|e| e.path()).collect();
         subs.sort();
         for p in subs {

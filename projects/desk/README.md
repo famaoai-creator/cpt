@@ -29,6 +29,8 @@ max_turns = 3                   # 1回の say / tick で動かすスレッドの
 daily_turns = 50                # 24時間のスレッドのターン（1〜1000）
 parallel = 2                    # 同時に動かすスレッドのターン（1〜16）
 max_turn_minutes = 0            # 1ターンの上限（分）。0 は上限なし（プロセスが生きている間は続く）
+# stay_awake = "/abs/cpt/adapters/machine/cpt-machine.py"   # 任意：say / tick の間はマシンを眠らせない。
+                                # OS ごとのやり方はマシンのアダプター（cpt.machine/1）が持ち、desk は知らない
 
 [cpt]
 scopes = ["acme"]
