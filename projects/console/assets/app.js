@@ -91,7 +91,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       switchTo: "レイアウト", compartmentFilter: "コンパートメントで絞る", kbd: "キー", cmd: "コマンド",
       operator: "運用者のファイル", acting: "あなたとして操作できます", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から承認・判定・回答ができます",
       accept: "承認する", pick: "ファイルを選ぶ", newFile: "新しいファイル（ext/x.toml など）", changedFiles: "承認後に変わったファイル", allAccepted: "承認どおりです",
-      opHint: "保存すると、承認するまでこのファイルに頼る自動の処理は止まります。", done: "済みました", required: "必須です",
+      opHint: "保存すると、承認するまでこのファイルに頼る自動の処理は止まります。", done: "済みました", working: "実行中", required: "必須です",
       llms: "LLM・モデル", compartments2: "コンパートメント", contracts: "LLM の契約（connections.toml）", builtinLlm: "組み込み（設定は契約を作って）", agent: "エージェント",
       defModel: "既定のモデル", allowedModels: "使ってよいモデル（カンマか改行区切り。空なら制限なし）", effort: "既定のエフォート", newContract: "新しい契約", contractName: "契約の名前（例: b-sonnet）",
       remove: "外す", detected: "この機械で見つかった LLM", addToConn: "契約に足す", inConn: "定義済み", notUsable: "cpt run ではまだ使えません", windows: "コンテクストの窓（models.toml）",
@@ -114,7 +114,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       switchTo: "Layout", compartmentFilter: "Show compartment", kbd: "Key", cmd: "Command",
       operator: "Operator's files", acting: "Acting for you", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to accept, review and answer from here",
       accept: "Accept", pick: "Pick a file", newFile: "New file (ext/x.toml, ...)", changedFiles: "Changed since accepted", allAccepted: "As accepted",
-      opHint: "Once saved, what relies on this file stops until you accept it.", done: "Done", required: "needed",
+      opHint: "Once saved, what relies on this file stops until you accept it.", done: "Done", working: "Working", required: "needed",
       llms: "LLMs & models", compartments2: "Compartments", contracts: "LLM contracts (connections.toml)", builtinLlm: "Built in (make a contract to set it)", agent: "Agent",
       defModel: "Default model", allowedModels: "Models it may use (comma or line separated; empty: any)", effort: "Default effort", newContract: "New contract", contractName: "Contract name (b-sonnet, ...)",
       remove: "Remove", detected: "LLMs found on this machine", addToConn: "Add as a contract", inConn: "defined", notUsable: "not usable by cpt run yet", windows: "Context windows (models.toml)",
@@ -142,7 +142,7 @@ window.CptConsole = Object.freeze({
 });
 
 // ---------------------------------------------------------------- cells
-const fmtTime = (s) => { if (!s) return "—"; const d = new Date(s); if (isNaN(d)) return String(s); return d.toLocaleString(S.desc?.config.locale === "en" ? "en" : "ja", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }); };
+const fmtTime = (s) => { if (!s) return "—"; const d = new Date(typeof s === "number" && s < 1e11 ? s * 1000 : s); /* unix seconds, else ms or RFC 3339 */ if (isNaN(d)) return String(s); return d.toLocaleString(S.desc?.config.locale === "en" ? "en" : "ja", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }); };
 const fmtTokens = (n) => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
 const plain = (v) => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
 cells.set("text", (v) => v == null || v === "" ? "—" : plain(v));
@@ -209,7 +209,11 @@ views.set("table", (el, v, ctx) => {
 views.set("tiles", (el, v) => {
   el.append(h("div", { class: "tiles" }, v.tiles.map((t) => {
     const metric = kb("ui:metric", { label: t.label, value: t.value == null ? "—" : t.value, description: t.hint || undefined, tone: TONE[t.tone] || undefined });
-    return t.go ? h("button", { type: "button", class: "tile", "data-tone": t.tone, onclick: () => doAction(t.go) }, metric) : h("div", { class: "tile", "data-tone": t.tone }, metric);
+    const title = [t.label, t.value].filter((x) => x != null).join(": ");
+    // A tile goes where its action says, or to the panel it counts when that is on this page.
+    const here = t.panel ? S.frames.findIndex((f) => f.spec.use === t.panel) : -1;
+    const go = t.go ? () => doAction(t.go) : here >= 0 ? () => setFocus(here) : null;
+    return go ? h("button", { type: "button", class: "tile", title, "data-tone": t.tone, onclick: go }, metric) : h("div", { class: "tile", title, "data-tone": t.tone }, metric);
   })));
 });
 
@@ -400,7 +404,11 @@ function toast(text, tone) {
   $("toasts").append(t); setTimeout(() => t.remove(), tone === "bad" ? 7000 : 3500);
 }
 async function post(action, input) {
-  try { return await api("POST", "/api/act", { action, input }); } catch (e) { toast(e.message, "bad"); return null; }
+  // An action can take a while (a desk's coordinator answers in tens of seconds): past a
+  // moment, say that it is under way until it is done.
+  let wait = null;
+  const timer = setTimeout(() => { wait = h("div", { class: "toast", "data-tone": "info", role: "status", text: `${T.working}: ${action.label || ""}…` }); $("toasts").append(wait); }, 600);
+  try { return await api("POST", "/api/act", { action, input }); } catch (e) { toast(e.message, "bad"); return null; } finally { clearTimeout(timer); if (wait) wait.remove(); }
 }
 async function doAction(a, ctx) {
   switch (a.kind) {

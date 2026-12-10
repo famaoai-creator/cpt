@@ -293,6 +293,7 @@ python3 eval/voice-moshi-pilot.py --language ja \
 ```sh
 cargo build -p cpt -p cpt-desk
 python3 eval/desk-soak.py --ticks 120 --tick-minutes 5   # 10時間分
+python3 eval/desk-soak.py --ticks 24 --keep /tmp/day-demo   # ツリー・設定・状態を残す（コンソールで開いて見るため。偽のモデルは終わると止まります）
 ```
 
 途中で次のことを起こし、それぞれ合格の線を確かめます。
