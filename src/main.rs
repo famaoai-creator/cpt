@@ -538,6 +538,13 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         println!("{}", usage_text(&words).trim_start_matches("usage: "));
         return Ok(ExitCode::SUCCESS);
     }
+    // What says it is a launch (CPT_RUN) is held to that launch's record. The hook answers
+    // in its agent's own form (cpt::hook); the egress door is cpt's own child and only
+    // records under the name.
+    let launch = match a.as_slice() {
+        ["hook", ..] | ["__egress-proxy"] => None,
+        _ => claimed_launch(&cwd, env_session.as_deref())?,
+    };
     // What starts agents or runs extensions uses the operator's files only as the person
     // accepted them (see cpt::ext).
     let governed = matches!(
@@ -788,7 +795,12 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 config_dir: config_dir(),
                 state_dir: state_dir().ok_or("HOME is not set")?,
                 peer_of: std::env::var(cpt::mail::PEER_OF_ENV).ok(),
-                role: std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty()),
+                // The role is the launch's, as recorded: a session that drops the variable
+                // is still held to it.
+                role: match &launch {
+                    Some(l) => l.start["role"].as_str().map(str::to_owned),
+                    None => std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty()),
+                },
                 talks: Default::default(),
                 terminals: Default::default(),
             };
@@ -1042,6 +1054,28 @@ fn by_console() -> bool {
 /// variable is set, or a running launch's agent is among its parents.
 fn under_a_session() -> bool {
     session_evidence().is_some()
+}
+
+/// The launch this process says it is (`CPT_RUN`), once it has shown that it is: it holds
+/// the launch's key, the launch has not ended, and the compartment and role it names are
+/// the recorded ones (see `cpt::life::Launch::claimed`). The launch is looked for in its
+/// tree (`CPT_ROOT`) and in the tree of the current folder; a name neither knows is no
+/// launch (`None`), and has nothing recorded to act with.
+fn claimed_launch(cwd: &Path, env_session: Option<&str>) -> Result<Option<cpt::life::Launch>, CptError> {
+    let Some(run) = std::env::var("CPT_RUN").ok().filter(|r| !r.is_empty()) else { return Ok(None) };
+    let named = std::env::var_os(cpt::hook::ROOT_ENV).filter(|r| !r.is_empty()).map(PathBuf::from);
+    let key = std::env::var(cpt::life::KEY_ENV).ok();
+    let role = std::env::var(cpt::label::ROLE_ENV).ok();
+    let mut found = None;
+    for root in named.into_iter().chain(find_root(cwd)) {
+        let Some(l) = cpt::life::launch(&root, &run).map_err(|e| CptError::refused(format!("cannot read the launch {run} this says it is ({e}); refused")))?
+        else {
+            continue;
+        };
+        l.claimed(key.as_deref(), env_session, role.as_deref()).map_err(CptError::refused)?;
+        found.get_or_insert(l);
+    }
+    Ok(found)
 }
 
 /// Why this process is taken to run under an agent session, if it is: `variables` (a cpt

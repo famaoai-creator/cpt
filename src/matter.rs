@@ -665,7 +665,10 @@ fn cause_for<'a>(root: &Path, p: &'a Process, m: &'a Matter, works: &BTreeMap<St
                     let id = l["id"].as_str().unwrap_or_default();
                     let reference = format!("{case}/{id}");
                     let key = format!("decision:{reference}");
-                    if !m.used.contains(&key) && matches!(crate::ledger::stands(root, &c, &reference), Ok(Ok(()))) {
+                    // Who decided and how sure, from the same fold that says it stands: a
+                    // correction or a later confirmation counts, a superseded decision's does not.
+                    let taken = |d: crate::ledger::Decision| e.cause.takes_decision(&d.decided_by.to_string(), d.assurance == "confirmed");
+                    if !m.used.contains(&key) && crate::ledger::standing(root, &c, &reference).ok().and_then(Result::ok).is_some_and(taken) {
                         return Some((i, e, key, None));
                     }
                 }
@@ -738,11 +741,24 @@ fn would_pass(root: &Path, p: &Process, m: &Matter, from: &str, to: &str, cause:
             }
             "decision" => {
                 let (case, id) = rest.split_once('/')?;
-                let issue = CompartmentId::new(&m.compartment)
-                    .ok()
-                    .and_then(|c| crate::ledger::lines(root, &c, Some(case)).ok())
-                    .and_then(|ls| ls.into_iter().find(|l| l["id"] == id).and_then(|l| l["issue"].as_str().map(str::to_owned)));
-                e.cause.decision.as_deref().and_then(|d| d.split_once('/')).is_some_and(|(dc, di)| dc == case && subst(m, di) == issue)
+                // The record as it is now: the replay cannot tell how sure it was then.
+                let found =
+                    CompartmentId::new(&m.compartment).ok().and_then(|c| crate::ledger::issues(root, &c, Some(case), Default::default()).ok()).and_then(|is| {
+                        is.into_iter().find_map(|i| {
+                            let h = i.history.iter().find(|h| h["id"] == id && h["type"] == "decided")?;
+                            let who: crate::ledger::Actor = serde_json::from_value(h["decided_by"].clone()).ok()?;
+                            let confirmed = h["assurance"] == "confirmed" || i.history.iter().any(|x| x["type"] == "confirmed" && x["decision"] == id);
+                            Some((i.issue, who.to_string(), confirmed))
+                        })
+                    });
+                found.is_some_and(|(issue, who, confirmed)| {
+                    e.cause
+                        .decision
+                        .as_deref()
+                        .and_then(|d| d.split_once('/'))
+                        .is_some_and(|(dc, di)| dc == case && subst(m, di).as_deref() == Some(issue.as_str()))
+                        && e.cause.takes_decision(&who, confirmed)
+                })
             }
             _ => false,
         };

@@ -219,7 +219,12 @@ pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
     match args {
         ["stats"] | [] => {
             let s = cpt::judgment::refresh(&root, &state)?;
-            let rows: Vec<serde_json::Value> = s.iter().map(|(j, x)| json!({ "judge": j, "record": x, "agreement": x.agreement() })).collect();
+            // A scoped record is the record of what judges there now (its engine).
+            let engines = cpt::judgment::engines_kept(&state);
+            let rows: Vec<serde_json::Value> = s
+                .iter()
+                .map(|(j, x)| json!({ "judge": j, "record": x, "agreement": x.agreement(), "engine": engines.get(j).and_then(|e| e.current.as_ref()) }))
+                .collect();
             print_json("cpt.judgment-stats/1", &json!(rows));
             Ok(ExitCode::SUCCESS)
         }

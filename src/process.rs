@@ -160,6 +160,13 @@ pub struct Cause {
     /// A decision of the compartment's ledger (`<case>/<issue>`) was decided, and stands.
     #[serde(default)]
     pub decision: Option<String>,
+    /// Who must have decided it, as the ledger has it now (`<kind>:<id>`, e.g.
+    /// `member:sales/tanaka`; a `*` at the end takes whatever follows: `customer:acme/*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The decision must be confirmed: it has evidence of a kind the ledger's policy counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -208,11 +215,46 @@ impl Cause {
         if !self.is.is_empty() && !matches!(kind, Kind::Fact | Kind::Act) {
             return Err(format!("is applies to a fact or an act; {CAUSES}"));
         }
+        if (self.by.is_some() || self.confirmed) && kind != Kind::Decision {
+            return Err(format!("by and confirmed apply to a decision; {CAUSES}"));
+        }
         Ok(kind)
+    }
+
+    /// Whether a decision by `who` (`<kind>:<id>`), confirmed or only stated, is one this
+    /// edge waits for: `by` and `confirmed` only take away from what `decision` allows.
+    pub fn takes_decision(&self, who: &str, confirmed: bool) -> bool {
+        (confirmed || !self.confirmed) && self.by.as_deref().is_none_or(|by| by_matches(by, who))
     }
 }
 
-const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\", person = true";
+/// `by` against who decided: the whole of it, or what is before a `*` at the end.
+fn by_matches(by: &str, who: &str) -> bool {
+    match by.strip_suffix('*') {
+        Some(start) => who.starts_with(start),
+        None => who == by,
+    }
+}
+
+/// Whether no one is taken by both: then two edges of one decision do not leave a choice.
+fn by_apart(a: &str, b: &str) -> bool {
+    match (a.strip_suffix('*'), b.strip_suffix('*')) {
+        (Some(x), Some(y)) => !x.starts_with(y) && !y.starts_with(x),
+        (Some(x), None) => !b.starts_with(x),
+        (None, Some(y)) => !a.starts_with(y),
+        (None, None) => a != b,
+    }
+}
+
+/// `by` as written: `<kind>:<id>` as the ledger writes who decided, `*` only at the end.
+fn by_ok(by: &str) -> bool {
+    let Some((kind, id)) = by.split_once(':') else { return false };
+    let kind_ok = !kind.is_empty() && kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    let id_ok = !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control) && !id.strip_suffix('*').unwrap_or(id).contains('*');
+    kind_ok && id_ok
+}
+
+const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\" (with by, confirmed), person = true";
 
 fn a_dup(a: &[Action]) -> bool {
     let set: BTreeSet<&str> = a.iter().map(|x| x.tool.as_str()).collect();
@@ -493,6 +535,9 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("{at}: decision {d:?} is <case>/<issue>"));
             }
         }
+        if let Some(by) = e.cause.by.as_deref().filter(|by| !by_ok(by)) {
+            bad(format!("{at}: by {by:?} is who decided, <kind>:<id> (member:sales/tanaka), or its start and a * (customer:acme/*)"));
+        }
         if (kind == Kind::Fact || kind == Kind::Act) && !e.cause.is.is_empty() {
             for (k, v) in &e.cause.is {
                 if !matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)) || !name_ok(k) {
@@ -590,7 +635,7 @@ fn overlap(a: &Cause, b: &Cause) -> bool {
         (Some(x), Some(y), ..) => x == y,
         (_, _, Some(f), Some(g), ..) => f == g && values(),
         (_, _, _, _, Some(f), Some(g), ..) => f == g && values(),
-        (.., Some(x), Some(y)) => x == y,
+        (.., Some(x), Some(y)) => x == y && !a.by.as_deref().zip(b.by.as_deref()).is_some_and(|(p, q)| by_apart(p, q)),
         _ => false,
     }
 }
@@ -726,6 +771,42 @@ after = ["wait_ci"]
         assert!(check(&asserted, None).unwrap().failed.iter().any(|f| f.contains("asserted")));
         let recipes: BTreeSet<String> = ["other".to_owned()].into();
         assert!(check(GOOD, Some(&recipes)).unwrap().failed.iter().any(|f| f.contains("no recipe")));
+    }
+
+    #[test]
+    fn a_decision_edge_may_name_who_decided_and_ask_that_it_is_confirmed() {
+        let text = |a: &str, b: &str| {
+            format!(
+                "schema = \"cpt.process/1\"\nname = \"m\"\nversion = 1\nstart = \"a\"\nfinal = [\"y\", \"z\"]\nopen_on = {{ inbox = \"i\" }}\n[state.a]\n\
+                 [[edge]]\nfrom = \"a\"\nto = \"y\"\ncause = {{ {a} }}\n[[edge]]\nfrom = \"a\"\nto = \"z\"\ncause = {{ {b} }}\n"
+            )
+        };
+        let failed = |a: &str, b: &str| check(&text(a, b), None).unwrap().failed;
+        let d = "decision = \"req/I-0001\"";
+        // Two edges of one decision leave no choice only when no one is taken by both.
+        assert!(failed(&format!("{d}, by = \"member:sales/tanaka\", confirmed = true"), &format!("{d}, by = \"customer:acme/*\"")).is_empty());
+        assert!(failed(&format!("{d}, by = \"member:sales/*\""), &format!("{d}, by = \"member:sales/tanaka\""))
+            .iter()
+            .any(|f| f.contains("cpt would have to choose")));
+        assert!(failed(&format!("{d}, by = \"member:sales/tanaka\""), &format!("{d}, confirmed = true"))
+            .iter()
+            .any(|f| f.contains("cpt would have to choose")));
+        // by is who decided as the ledger writes it; both belong to a decision only.
+        for bad in ["tanaka", "member:", "member:*/tanaka", "Member:tanaka"] {
+            assert!(failed(&format!("{d}, by = \"{bad}\""), "person = true").iter().any(|f| f.contains("is who decided")), "{bad}");
+        }
+        assert!(failed("person = true, confirmed = true", d).iter().any(|f| f.contains("apply to a decision")));
+        let c = |by: Option<&str>, confirmed| Cause {
+            by: by.map(str::to_owned),
+            confirmed,
+            ..Process::parse(&text(d, "person = true")).unwrap().edge[0].cause.clone()
+        };
+        assert!(c(None, false).takes_decision("customer:acme/suzuki", false));
+        assert!(c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", true));
+        assert!(!c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", false), "stated only");
+        assert!(!c(Some("member:sales/*"), false).takes_decision("member:salesforce", true));
+        assert!(!c(Some("member:sales/tanaka"), false).takes_decision("member:sales/tanaka2", true));
+        assert!(c(Some("member:田中*"), false).takes_decision("member:田中太郎", false));
     }
 
     #[test]

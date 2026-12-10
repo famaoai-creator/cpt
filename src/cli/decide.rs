@@ -253,7 +253,9 @@ pub(crate) fn turn_keys(
                     Some(_) => "none",
                     None => cpt::autonomy::word_of(&h.answer),
                 };
-                cpt::judgment::of_word(role, word, task, h.run.clone(), h.error.clone())
+                let mut j = cpt::judgment::of_word(role, word, task, h.run.clone(), h.error.clone());
+                j.engine = cpt::judgment::engine_of_run(root, h.run.as_deref());
+                j
             }
         };
         cpt::judgment::record(root, compartment, a.decision, a.subject, Some(&r.rule), &j)?;
@@ -275,6 +277,17 @@ pub(crate) fn turn_keys(
             said.insert(about.clone(), format!("{word} ({role})"));
             cpt::channel::write_json(&said_path, &json!(said))?;
             return Err(format!("key '{role}' of rule {} did not say OK ({}): not done; a person decides", r.rule, j.error.as_deref().unwrap_or(word)).into());
+        }
+        // The rule read the record of what judged here before: a key that another model (or
+        // program) now runs has not earned it. The person decides, and the record starts again.
+        if !shadow && r.record_keys {
+            if let Some(why) = cpt::judgment::other_engine(&state, role, compartment.as_str(), a.decision, j.engine.as_deref()) {
+                cpt::judgment::refresh(root, &state)?;
+                return Err(CptError::people_only(format!(
+                    "key '{role}' of rule {}: {why}; not done: a person decides, and the key's record starts again",
+                    r.rule
+                )));
+            }
         }
     }
     Ok(())

@@ -131,6 +131,27 @@ pub struct Judged {
     pub run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What judged: a role's LLM connection, model and effort (`<llm>/<model>@<effort>`, from
+    /// its launch's record), a judge program's pinned SHA-256 (`sha256:<hex>`). A record earned by one
+    /// does not count for another (see [`tally`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+/// What ran the launch `run`: its LLM connection, model and effort, as its record has them
+/// (`<llm>/<model>@<effort>`). A launch with no model or effort named ran its agent's
+/// default for it: only what was named is known.
+pub fn engine_of_run(root: &Path, run: Option<&str>) -> Option<String> {
+    let l = crate::life::launch(root, run?).ok()??;
+    let named = |k: &str| l.start[k].as_str().filter(|x| !x.is_empty());
+    let mut engine = named("llm")?.to_owned();
+    if let Some(m) = named("model") {
+        engine = format!("{engine}/{m}");
+    }
+    if let Some(e) = named("effort") {
+        engine = format!("{engine}@{e}");
+    }
+    Some(engine)
 }
 
 /// Record a judgment about `decision` on `subject`, made for rule `rule` (or for the review).
@@ -160,6 +181,7 @@ pub fn of_word(role: &str, word: &str, input: &str, run: Option<String>, error: 
         input_sha256: audit::sha256_hex(input.as_bytes()),
         run,
         error,
+        engine: None,
     }
 }
 
@@ -178,12 +200,16 @@ pub fn ask(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str
         input_sha256: input_sha256.clone(),
         run: None,
         error: Some(e),
+        engine: None,
     };
     let j = match judges.map(|mut m| m.remove(id)) {
         Ok(Some(j)) => j,
         Ok(None) => return fail(Kind::Bool, format!("no judge '{id}' in {}", config.join(FILE).display())),
         Err(e) => return fail(Kind::Bool, e),
     };
+    // The program that judges is the pinned one: another program is another judge's record.
+    let engine = Some(format!("sha256:{}", j.sha256.to_lowercase()));
+    let fail = |kind: Kind, e: String| Judged { engine: engine.clone(), ..fail(kind, e) };
     match run(root, config, state, c, id, &j, decision, subject, task) {
         Ok(a) => {
             let passed = match (j.kind, &a.0) {
@@ -195,7 +221,18 @@ pub fn ask(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str
             if passed.is_none() {
                 return fail(j.kind, format!("judge '{id}' answered {} for a {:?} judgment", a.0, j.kind).to_lowercase());
             }
-            Judged { judge: format!("judge:{id}"), kind: j.kind, value: a.0, passed, confidence: a.1, reason: a.2, input_sha256, run: None, error: None }
+            Judged {
+                judge: format!("judge:{id}"),
+                kind: j.kind,
+                value: a.0,
+                passed,
+                confidence: a.1,
+                reason: a.2,
+                input_sha256,
+                run: None,
+                error: None,
+                engine,
+            }
         }
         Err(e) => fail(j.kind, crate::intake::error_class(&e).to_string()),
     }
@@ -322,6 +359,38 @@ struct Settled {
     decision: String,
     passed: bool,
     yes: bool,
+    /// What judged it (see [`Judged::engine`]); `None`: recorded before cpt kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<String>,
+}
+
+/// What judges under one name in one compartment for one decision ([`scoped`]): the engine
+/// of its latest judgment, and every engine that judged there. Kept beside the records, so
+/// a pruned log does not forget that the engine changed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Engines {
+    pub current: Option<String>,
+    #[serde(default)]
+    pub seen: std::collections::BTreeSet<String>,
+}
+
+impl Engines {
+    fn saw(&mut self, engine: &str) {
+        self.current = Some(engine.to_owned());
+        self.seen.insert(engine.to_owned());
+    }
+
+    /// Whether a judgment by `engine` counts in the record here: it is the engine that
+    /// judges now. A judgment kept without its engine counts while no other engine than
+    /// the one judging now has judged here (the record goes on over the change that began
+    /// keeping engines, and over no other).
+    fn counts(&self, engine: Option<&str>) -> bool {
+        match (self.current.as_deref(), engine) {
+            (None, _) => true,
+            (Some(now), Some(e)) => now == e,
+            (Some(now), None) => self.seen.iter().all(|e| e == now),
+        }
+    }
 }
 
 /// The name of a judge's record in one compartment, for one decision.
@@ -329,39 +398,67 @@ pub fn scoped(judge: &str, compartment: &str, decision: &str) -> String {
     format!("{judge}@{compartment}/{decision}")
 }
 
+/// A judgment the person has not decided yet: (compartment, decision, passed, engine).
+type Open = (String, String, bool, Option<String>);
+
 /// The records from the audit log `lines` and the judgments settled before (`settled`, by
 /// `judge|subject`; new ones are added to it). A judge asked again about the same subject
 /// counts once: its latest answer before the person decided. Each record comes twice: by
 /// judge, and by judge in one compartment for one decision ([`scoped`]).
-fn tally(lines: &[Value], settled: &mut BTreeMap<String, Settled>) -> BTreeMap<String, Stat> {
-    // subject -> judge -> (compartment, decision, passed)
-    let mut open: BTreeMap<String, BTreeMap<String, (String, String, bool)>> = BTreeMap::new();
-    let mut out: BTreeMap<String, Stat> = BTreeMap::new();
+///
+/// The scoped record is the one rules read, and it is the record of what judges there now
+/// (`engines`, by scoped name; the log's judgments are added to it): when a role's model or
+/// a judge's program changes, the judgments of the one before no longer count there, and
+/// the record starts again. The record by judge alone counts every judgment.
+fn tally(lines: &[Value], settled: &mut BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) -> BTreeMap<String, Stat> {
+    // subject -> judge -> its judgment still open
+    let mut open: BTreeMap<String, BTreeMap<String, Open>> = BTreeMap::new();
+    // (judge, scoped name, engine, answered) of each judgment in the log.
+    let mut judged: Vec<(String, String, Option<String>, bool)> = Vec::new();
     for l in lines {
         if l["access"] == ACCESS && l["event"] == "judged" {
             let (Some(judge), Some(subject)) = (l["judge"].as_str(), l["subject"].as_str()) else { continue };
             let (c, d) = (l["compartment"].as_str().unwrap_or_default().to_owned(), l["decision"].as_str().unwrap_or_default().to_owned());
-            for k in [judge.to_owned(), scoped(judge, &c, &d)] {
-                let s = out.entry(k).or_default();
-                s.judged += 1;
-                if l["passed"].as_bool().is_none() {
-                    s.unanswered += 1;
-                }
+            let engine = l["engine"].as_str().map(str::to_owned);
+            let scope = scoped(judge, &c, &d);
+            if let Some(e) = &engine {
+                engines.entry(scope.clone()).or_default().saw(e);
             }
+            judged.push((judge.to_owned(), scope, engine.clone(), l["passed"].as_bool().is_some()));
             if let Some(p) = l["passed"].as_bool() {
                 if !settled.contains_key(&format!("{judge}|{subject}")) {
-                    open.entry(subject.to_owned()).or_default().insert(judge.to_owned(), (c, d, p));
+                    open.entry(subject.to_owned()).or_default().insert(judge.to_owned(), (c, d, p, engine));
                 }
             }
         } else if let Some((subject, yes)) = person_outcome(l) {
-            for (judge, (compartment, decision, passed)) in open.remove(&subject).unwrap_or_default() {
-                settled.insert(format!("{judge}|{subject}"), Settled { judge, compartment, decision, passed, yes });
+            for (judge, (compartment, decision, passed, engine)) in open.remove(&subject).unwrap_or_default() {
+                settled.insert(format!("{judge}|{subject}"), Settled { judge, compartment, decision, passed, yes, engine });
             }
         }
     }
     for x in settled.values() {
-        for k in [x.judge.clone(), scoped(&x.judge, &x.compartment, &x.decision)] {
-            let s = out.entry(k).or_default();
+        if let Some(e) = &x.engine {
+            let known = engines.entry(scoped(&x.judge, &x.compartment, &x.decision)).or_default();
+            known.seen.insert(e.clone());
+            // A scope the log no longer speaks of, kept before engines were: its last word.
+            known.current.get_or_insert_with(|| e.clone());
+        }
+    }
+    let counts = |scope: &str, engine: Option<&str>| engines.get(scope).is_none_or(|e| e.counts(engine));
+    let mut out: BTreeMap<String, Stat> = BTreeMap::new();
+    for (judge, scope, engine, answered) in &judged {
+        for k in [Some(judge), counts(scope, engine.as_deref()).then_some(scope)].into_iter().flatten() {
+            let s = out.entry(k.clone()).or_default();
+            s.judged += 1;
+            if !answered {
+                s.unanswered += 1;
+            }
+        }
+    }
+    for x in settled.values() {
+        let scope = scoped(&x.judge, &x.compartment, &x.decision);
+        for k in [Some(&x.judge), counts(&scope, x.engine.as_deref()).then_some(&scope)].into_iter().flatten() {
+            let s = out.entry(k.clone()).or_default();
             s.settled += 1;
             match (x.passed, x.yes) {
                 (true, true) | (false, false) => s.agreed += 1,
@@ -376,7 +473,7 @@ fn tally(lines: &[Value], settled: &mut BTreeMap<String, Settled>) -> BTreeMap<S
 /// Every judge's record, from the audit log alone (what `refresh` keeps adds what a pruned
 /// log no longer has).
 pub fn stats(root: &Path) -> Result<BTreeMap<String, Stat>, String> {
-    Ok(tally(&audit::read(root, None, None)?, &mut BTreeMap::new()))
+    Ok(tally(&audit::read(root, None, None)?, &mut BTreeMap::new(), &mut BTreeMap::new()))
 }
 
 fn stats_path(state: &Path) -> PathBuf {
@@ -385,6 +482,24 @@ fn stats_path(state: &Path) -> PathBuf {
 
 fn settled_path(state: &Path) -> PathBuf {
     state.join("judgment").join("settled.json")
+}
+
+fn engines_path(state: &Path) -> PathBuf {
+    state.join("judgment").join("engines.json")
+}
+
+/// What judges under each scoped name, as last kept ([`refresh`]).
+pub fn engines_kept(state: &Path) -> BTreeMap<String, Engines> {
+    fs::read(engines_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Why key `key`, judging now as `engine`, is not the one whose record a rule read here: the
+/// record kept is another engine's. `None`: it is the same, or no engine was kept yet (the
+/// record from before cpt kept engines goes on with the first one seen).
+pub fn other_engine(state: &Path, key: &str, compartment: &str, decision: &str, engine: Option<&str>) -> Option<String> {
+    let kept = engines_kept(state).remove(&scoped(&judge_of_key(key), compartment, decision))?.current?;
+    (engine != Some(kept.as_str()))
+        .then(|| format!("it is now run by {}, and its record here was earned by {kept}", engine.unwrap_or("something cpt cannot name")))
 }
 
 /// Compute the records and keep them where decisions read them. One refresh at a time:
@@ -401,12 +516,14 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
         .map_err(|e| format!("cannot lock the judges' records: {e}"))?;
     lock.lock().map_err(|e| format!("cannot lock the judges' records: {e}"))?;
     let mut settled: BTreeMap<String, Settled> = fs::read(settled_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let s = tally(&audit::read(root, None, None)?, &mut settled);
+    let mut engines = engines_kept(state);
+    let s = tally(&audit::read(root, None, None)?, &mut settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     crate::channel::write_json(&settled_path(state), &json!(settled))?;
+    crate::channel::write_json(&engines_path(state), &json!(engines))?;
     crate::channel::write_json(&p, &json!(s))?;
     Ok(s)
 }
@@ -481,6 +598,97 @@ mod tests {
         assert_eq!((checker.judged, checker.settled, checker.agreed, checker.false_ok, checker.unanswered), (5, 2, 1, 1, 1));
         assert_eq!((s["judge:risk"].settled, s["judge:risk"].false_no), (1, 1));
         assert_eq!((s["role:reviewer"].agreed, s["role:reviewer"].settled), (1, 1));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_record_earned_by_one_model_does_not_count_for_another() {
+        let j = |subject: &str, engine: Option<&str>| json!({ "access": ACCESS, "event": "judged", "judge": "role:checker", "compartment": "b", "decision": "act", "subject": subject, "passed": true, "engine": engine });
+        let yes = |act: &str| json!({ "access": "act", "event": "executing", "compartment": "b", "act": act, "by": "person:p" });
+        let scope = scoped("role:checker", "b", "act");
+        let run = |lines: &[Value], settled: &mut BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>| {
+            let s = tally(lines, settled, engines);
+            (s.get(&scope).map_or(0, |x| x.settled), s["role:checker"].settled)
+        };
+        // Kept before cpt kept engines, then the same role with its engine: one record.
+        let mut lines = vec![j("b:a-1", None), yes("a-1"), j("b:a-2", Some("claude/opus")), yes("a-2")];
+        let (mut settled, mut engines) = (BTreeMap::new(), BTreeMap::new());
+        assert_eq!(run(&lines, &mut settled, &mut engines), (2, 2));
+        // Another model judges: here its record starts again, at its first judgment.
+        lines.push(j("b:a-3", Some("claude/haiku")));
+        assert_eq!(run(&lines, &mut settled, &mut engines), (0, 2));
+        assert_eq!(engines[&scope].current.as_deref(), Some("claude/haiku"));
+        lines.push(yes("a-3"));
+        assert_eq!(run(&lines, &mut settled, &mut engines), (1, 3), "the record by judge alone counts every judgment");
+        // The log is pruned: what was kept still says which engine earned what.
+        assert_eq!(run(&[], &mut settled, &mut engines), (1, 3));
+        // The first model again: what it earned before counts again, the undated one does not.
+        assert_eq!(run(&[j("b:a-4", Some("claude/opus"))], &mut settled, &mut engines), (1, 3));
+        // No engine kept for a scope: every judgment there counts, as before.
+        assert!(Engines::default().counts(Some("x")) && Engines::default().counts(None));
+    }
+
+    #[test]
+    fn a_keys_engine_is_the_connection_model_and_effort_of_its_launch() {
+        let d = std::env::temp_dir().join(format!("cpt-judgment-launch-{}", std::process::id()));
+        let root = d.join("tree");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let b = CompartmentId::new("b").unwrap();
+        let start = |run: &str, more: Value| crate::life::start_with(&root, &b, run, "b-claude", 1, more.as_object().cloned().unwrap()).unwrap();
+        start("r1", json!({ "model": "opus", "effort": "high" }));
+        start("r2", json!({ "model": "opus", "effort": "low" }));
+        start("r3", json!({ "model": "opus" }));
+        start("r4", json!({ "effort": "high" }));
+        start("r5", json!({}));
+        let of = |run: &str| engine_of_run(&root, Some(run));
+        assert_eq!(of("r1").as_deref(), Some("b-claude/opus@high"));
+        assert_eq!(of("r2").as_deref(), Some("b-claude/opus@low"), "another effort is another engine");
+        assert_eq!(of("r3").as_deref(), Some("b-claude/opus"));
+        assert_eq!(of("r4").as_deref(), Some("b-claude@high"));
+        assert_eq!(of("r5").as_deref(), Some("b-claude"));
+        assert_eq!((of("r-none"), engine_of_run(&root, None)), (None, None));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_key_run_by_another_model_is_not_the_one_whose_record_was_kept() {
+        let d = std::env::temp_dir().join(format!("cpt-judgment-engine-{}", std::process::id()));
+        let (root, state) = (d.join("tree"), d.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let b = CompartmentId::new("b").unwrap();
+        let judged = |subject: &str, engine: &str| {
+            let mut j = of_word("checker", "ok", "task", None, None);
+            j.engine = Some(engine.to_owned());
+            record(&root, &b, "act", subject, Some("r-1"), &j).unwrap();
+        };
+        let person = |act: &str| {
+            audit::append(&root, &json!({ "access": "act", "event": "executing", "compartment": "b", "act": act, "by": "person:p" })).map(|_| ()).unwrap()
+        };
+        let keys = ["checker".to_owned()];
+        // Nothing kept yet: whatever judges first is the one the record will be of.
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")), None);
+        judged("b:a-1", "claude/opus");
+        person("a-1");
+        refresh(&root, &state).unwrap();
+        assert_eq!(records(&state, &keys, "b", "act")[0].1.settled, 1);
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")), None);
+        // The role's model is changed: the record a rule read is not this one's.
+        let why = other_engine(&state, "checker", "b", "act", Some("claude/haiku")).expect("another model");
+        assert!(why.contains("now run by claude/haiku") && why.contains("earned by claude/opus"), "{why}");
+        assert!(other_engine(&state, "checker", "b", "act", None).is_some(), "a key cpt cannot name has earned nothing");
+        // In another compartment, or for another decision, the key has no record to compare.
+        assert_eq!(other_engine(&state, "checker", "c", "act", Some("claude/haiku")), None);
+        assert_eq!(other_engine(&state, "checker", "b", "send", Some("claude/haiku")), None);
+        // Its first judgment starts its own record here: none settled, so a rule that asks
+        // for a record is back in the shadow.
+        judged("b:a-2", "claude/haiku");
+        refresh(&root, &state).unwrap();
+        assert_eq!(records(&state, &keys, "b", "act")[0].1.settled, 0);
+        assert_eq!(weakest(&state, &keys, "b", "act").unwrap().settled, 0);
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/haiku")), None);
+        assert_eq!(kept(&state)["role:checker"].settled, 1, "the record by judge alone keeps every judgment");
         let _ = fs::remove_dir_all(&d);
     }
 }
