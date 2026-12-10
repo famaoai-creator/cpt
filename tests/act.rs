@@ -460,6 +460,59 @@ fn a_matters_message_is_its_send_action_and_its_delivery_moves_the_matter() {
     assert_eq!(m["acts"][0]["action"], "send:hook");
 }
 
+#[test]
+fn a_cedar_pack_reads_the_matter_of_a_message_as_it_is_when_the_sending_is_decided() {
+    let t = T::new();
+    t.use_process(
+        &(ANNOUNCE
+            .replace("to = \"done\"\ncause = { act = \"send:hook\" }", "to = \"approved\"\ncause = { person = true }")
+            .replace("[[edge]]", "[state.approved]\nactions = [{ tool = \"send:hook\", args = { to = \"room\" } }]\n\n[[edge]]")
+            + "\n[[edge]]\nfrom = \"approved\"\nto = \"done\"\ncause = { act = \"send:hook\" }\n"),
+    );
+    let prog = t.base.join("chan.py");
+    fs::write(&prog, "import json, sys\nreq = json.load(sys.stdin)\nprint(json.dumps({\"id\": \"m-1\"} if req[\"op\"] == \"send\" else {\"messages\": []}))\n")
+        .unwrap();
+    let py = cpt::platform::Facts::host().find("python3").unwrap();
+    fs::write(t.config.join("channels.toml"), format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()))
+        .unwrap();
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    fs::write(t.root.join("b/.label.toml"), format!("{label}[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n")).unwrap();
+    fs::create_dir_all(t.config.join("controls")).unwrap();
+    fs::write(
+        t.config.join("controls/sends.cedar"),
+        "@id(\"no-sending-before-approval\")\n\
+         forbid (principal, action == Cpt::Action::\"send\", resource) when { context has matter && !context.matter.visited.contains(\"approved\") };\n",
+    )
+    .unwrap();
+    t.policy("packs = [\"sends\"]\n[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"hook\"]\nmode = \"live\"\n");
+    t.opened();
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let sent = |id: &str| cpt::channel::pending(&t.root, &t.state).unwrap().iter().all(|(e, _)| e.id != id);
+    // Written by the matter's work before the approval: the rule may not send it.
+    let early = cpt::channel::compose_for(&t.root, &t.state, &c, "hook", "room", None, "filed", Default::default(), "run:r1", 1, Some("m1")).unwrap();
+    // A message of no matter: the pack does not speak of it.
+    let plain = cpt::channel::compose_for(&t.root, &t.state, &c, "hook", "room", None, "hello", Default::default(), "run:r1", 1, None).unwrap();
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert!(!sent(&early.id), "{all}");
+    assert!(sent(&plain.id), "{all}");
+    // Approved: the same envelope is judged by the matter as it is now, and goes. It was
+    // written in draft, so it is not the approved state's send.
+    let b = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|x| x.id == c).unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &b, "m1", "approved", "", "person:t").unwrap();
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert!(sent(&early.id), "{all}");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["state"], "approved", "{m}");
+    // An envelope that names a matter cpt cannot read is not judged.
+    let mut lost = early.clone();
+    lost.matter = Some("m9".into());
+    assert!(lost.matter_now(&t.root).unwrap_err().contains("not there"));
+    let now = early.matter_now(&t.root).unwrap().unwrap();
+    assert_eq!((now.1.as_str(), now.2.len()), ("approved", 2));
+}
+
 // ---- filters and judgments ----------------------------------------------------------------
 
 fn script(t: &T, name: &str, body: &str) -> (PathBuf, String) {

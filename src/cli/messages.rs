@@ -11,15 +11,8 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
     let now = cpt::clock::now_unix();
     let deliver_as = |e: &cpt::channel::Envelope, who: &str| -> Result<ExitCode, CptError> {
         let subject = format!("{}:{}", e.compartment, e.id);
-        let a = cpt::autonomy::Ask {
-            decision: "send",
-            compartment: e.compartment.as_str(),
-            subject: &subject,
-            what: "send",
-            to: Some(&e.channel),
-            flags: e.flags(&state),
-            ..Default::default()
-        };
+        let matter = e.matter_now(&root).map_err(CptError::refused)?;
+        let a = e.ask(&subject, matter.as_ref(), e.flags(&state));
         if let Some(why) = cpt::channel::refusal(&root, e)? {
             return Err(CptError::refused(why));
         }

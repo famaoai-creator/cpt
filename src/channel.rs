@@ -505,6 +505,33 @@ impl Envelope {
         crate::filter::strongest(&crate::filter::now(state, &self.compartment, &self.filtered)).1
     }
 
+    /// The matter whose work wrote it, as it is when the sending is decided (not when it was
+    /// written). An envelope that names a matter cpt cannot read is not judged: without the
+    /// matter, a control that looks at its state would not see it.
+    pub fn matter_now(&self, root: &Path) -> Result<Option<(String, String, Vec<String>)>, String> {
+        match &self.matter {
+            None => Ok(None),
+            Some(m) => match crate::matter::context(root, &self.compartment, m)? {
+                Some(x) => Ok(Some(x)),
+                None => Err(format!("envelope {} was written for matter {m}, which is not there: not judged", self.id)),
+            },
+        }
+    }
+
+    /// The decision's question, as the person's policy reads it.
+    pub fn ask<'a>(&'a self, subject: &'a str, matter: Option<&'a (String, String, Vec<String>)>, flags: Vec<String>) -> crate::autonomy::Ask<'a> {
+        crate::autonomy::Ask {
+            decision: "send",
+            compartment: self.compartment.as_str(),
+            subject,
+            what: "send",
+            to: Some(&self.channel),
+            matter: matter.map(|(p, s, v)| (p.as_str(), s.as_str(), v.clone())),
+            flags,
+            ..Default::default()
+        }
+    }
+
     /// Why a filter keeps it until the person lets it through, if one does.
     pub fn held(&self, state: &Path) -> Option<String> {
         crate::filter::person_only_any(&crate::filter::now(state, &self.compartment, &self.filtered))

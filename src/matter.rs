@@ -235,6 +235,12 @@ pub fn state_of(root: &Path, c: &CompartmentId, matter: &str) -> Option<String> 
     load(root, c).ok()?.remove(matter).map(|m| m.state)
 }
 
+/// Matter `matter` of `c` as a decision's context reads it: its process, the state it is
+/// in now, and the states it has visited.
+pub fn context(root: &Path, c: &CompartmentId, matter: &str) -> Result<Option<(String, String, Vec<String>)>, String> {
+    Ok(load(root, c)?.remove(matter).map(|m| (m.process, m.state, m.visits.into_keys().collect())))
+}
+
 /// The plain values at the top of `v` (text of one line up to 256 characters, numbers,
 /// true/false), at most 32: what an edge may look at of a connector's answer.
 pub fn plain_values(v: &Value) -> Map<String, Value> {
@@ -667,7 +673,15 @@ fn cause_for<'a>(root: &Path, p: &'a Process, m: &'a Matter, works: &BTreeMap<St
                     let key = format!("decision:{reference}");
                     // Who decided and how sure, from the same fold that says it stands: a
                     // correction or a later confirmation counts, a superseded decision's does not.
-                    let taken = |d: crate::ledger::Decision| e.cause.takes_decision(&d.decided_by.to_string(), d.assurance == "confirmed");
+                    let taken = |d: crate::ledger::Decision| {
+                        // What cpt read itself among its evidence: looked up only when asked for.
+                        let hashes: Vec<&str> = d.evidence.iter().map(|x| x.sha256.as_str()).collect();
+                        let pulled = match e.cause.evidence_from {
+                            Some(_) => crate::intake::pulled_as(root, &c, &hashes).unwrap_or_default(),
+                            None => Default::default(),
+                        };
+                        e.cause.takes_decision(&d.decided_by.to_string(), d.assurance == "confirmed", &pulled)
+                    };
                     if !m.used.contains(&key) && crate::ledger::standing(root, &c, &reference).ok().and_then(Result::ok).is_some_and(taken) {
                         return Some((i, e, key, None));
                     }
@@ -748,16 +762,29 @@ fn would_pass(root: &Path, p: &Process, m: &Matter, from: &str, to: &str, cause:
                             let h = i.history.iter().find(|h| h["id"] == id && h["type"] == "decided")?;
                             let who: crate::ledger::Actor = serde_json::from_value(h["decided_by"].clone()).ok()?;
                             let confirmed = h["assurance"] == "confirmed" || i.history.iter().any(|x| x["type"] == "confirmed" && x["decision"] == id);
-                            Some((i.issue, who.to_string(), confirmed))
+                            // Its evidence: the decision's own, and what confirmed it.
+                            let of_it = |x: &&Value| x["id"] == id || (x["type"] == "confirmed" && x["decision"] == id);
+                            let hashes: Vec<String> = i
+                                .history
+                                .iter()
+                                .filter(of_it)
+                                .flat_map(|x| x["evidence"].as_array().cloned().unwrap_or_default())
+                                .filter_map(|x| x["sha256"].as_str().map(str::to_owned))
+                                .collect();
+                            Some((i.issue, who.to_string(), confirmed, hashes))
                         })
                     });
-                found.is_some_and(|(issue, who, confirmed)| {
+                found.is_some_and(|(issue, who, confirmed, hashes)| {
+                    let pulled = match (&e.cause.evidence_from, CompartmentId::new(&m.compartment)) {
+                        (Some(_), Ok(c)) => crate::intake::pulled_as(root, &c, &hashes.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default(),
+                        _ => Default::default(),
+                    };
                     e.cause
                         .decision
                         .as_deref()
                         .and_then(|d| d.split_once('/'))
                         .is_some_and(|(dc, di)| dc == case && subst(m, di).as_deref() == Some(issue.as_str()))
-                        && e.cause.takes_decision(&who, confirmed)
+                        && e.cause.takes_decision(&who, confirmed, &pulled)
                 })
             }
             _ => false,

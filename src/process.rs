@@ -167,6 +167,10 @@ pub struct Cause {
     /// The decision must be confirmed: it has evidence of a kind the ledger's policy counts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirmed: bool,
+    /// The decision must have evidence cpt itself read through this pull source of the
+    /// compartment (`*`: any of its pull sources), not only a file someone put there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -215,16 +219,22 @@ impl Cause {
         if !self.is.is_empty() && !matches!(kind, Kind::Fact | Kind::Act) {
             return Err(format!("is applies to a fact or an act; {CAUSES}"));
         }
-        if (self.by.is_some() || self.confirmed) && kind != Kind::Decision {
-            return Err(format!("by and confirmed apply to a decision; {CAUSES}"));
+        if (self.by.is_some() || self.confirmed || self.evidence_from.is_some()) && kind != Kind::Decision {
+            return Err(format!("by, confirmed and evidence_from apply to a decision; {CAUSES}"));
         }
         Ok(kind)
     }
 
-    /// Whether a decision by `who` (`<kind>:<id>`), confirmed or only stated, is one this
-    /// edge waits for: `by` and `confirmed` only take away from what `decision` allows.
-    pub fn takes_decision(&self, who: &str, confirmed: bool) -> bool {
-        (confirmed || !self.confirmed) && self.by.as_deref().is_none_or(|by| by_matches(by, who))
+    /// Whether a decision by `who` (`<kind>:<id>`), confirmed or only stated, with evidence
+    /// cpt read through the pull sources `pulled`, is one this edge waits for: `by`,
+    /// `confirmed` and `evidence_from` only take away from what `decision` allows.
+    pub fn takes_decision(&self, who: &str, confirmed: bool, pulled: &BTreeSet<String>) -> bool {
+        let from = match self.evidence_from.as_deref() {
+            None => true,
+            Some("*") => !pulled.is_empty(),
+            Some(source) => pulled.contains(source),
+        };
+        from && (confirmed || !self.confirmed) && self.by.as_deref().is_none_or(|by| by_matches(by, who))
     }
 }
 
@@ -254,7 +264,7 @@ fn by_ok(by: &str) -> bool {
     kind_ok && id_ok
 }
 
-const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\" (with by, confirmed), person = true";
+const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\" (with by, confirmed, evidence_from), person = true";
 
 fn a_dup(a: &[Action]) -> bool {
     let set: BTreeSet<&str> = a.iter().map(|x| x.tool.as_str()).collect();
@@ -537,6 +547,9 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("{at}: decision {d:?} is <case>/<issue>"));
             }
         }
+        if let Some(f) = e.cause.evidence_from.as_deref().filter(|f| *f != "*" && !name_ok(f)) {
+            bad(format!("{at}: evidence_from {f:?} is a pull source of the compartment (its name in the label), or \"*\" for any"));
+        }
         if let Some(by) = e.cause.by.as_deref().filter(|by| !by_ok(by)) {
             bad(format!("{at}: by {by:?} is who decided, <kind>:<id> (member:sales/tanaka), or its start and a * (customer:acme/*)"));
         }
@@ -803,12 +816,22 @@ after = ["wait_ci"]
             confirmed,
             ..Process::parse(&text(d, "person = true")).unwrap().edge[0].cause.clone()
         };
-        assert!(c(None, false).takes_decision("customer:acme/suzuki", false));
-        assert!(c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", true));
-        assert!(!c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", false), "stated only");
-        assert!(!c(Some("member:sales/*"), false).takes_decision("member:salesforce", true));
-        assert!(!c(Some("member:sales/tanaka"), false).takes_decision("member:sales/tanaka2", true));
-        assert!(c(Some("member:田中*"), false).takes_decision("member:田中太郎", false));
+        let none = BTreeSet::new();
+        assert!(c(None, false).takes_decision("customer:acme/suzuki", false, &none));
+        assert!(c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", true, &none));
+        assert!(!c(Some("member:sales/*"), true).takes_decision("member:sales/tanaka", false, &none), "stated only");
+        assert!(!c(Some("member:sales/*"), false).takes_decision("member:salesforce", true, &none));
+        assert!(!c(Some("member:sales/tanaka"), false).takes_decision("member:sales/tanaka2", true, &none));
+        assert!(c(Some("member:田中*"), false).takes_decision("member:田中太郎", false, &none));
+        // Evidence cpt read itself: through the source named, or through any.
+        let from = |f: &str| Cause { evidence_from: Some(f.to_owned()), ..c(None, false) };
+        let mail: BTreeSet<String> = ["mail".to_owned()].into();
+        assert!(from("mail").takes_decision("member:a", false, &mail) && from("*").takes_decision("member:a", false, &mail));
+        assert!(!from("chat").takes_decision("member:a", true, &mail), "read through another source");
+        assert!(!from("*").takes_decision("member:a", true, &none) && !from("mail").takes_decision("member:a", true, &none), "only a file someone put there");
+        assert!(failed(&format!("{d}, evidence_from = \"In Box\""), "person = true").iter().any(|f| f.contains("is a pull source")));
+        assert!(failed(&format!("{d}, evidence_from = \"*\""), "person = true").is_empty());
+        assert!(failed("person = true, evidence_from = \"mail\"", d).iter().any(|f| f.contains("apply to a decision")));
     }
 
     #[test]

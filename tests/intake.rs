@@ -231,6 +231,40 @@ fn a_failing_source_backs_off_and_shows_as_stalled() {
 }
 
 #[test]
+fn cpt_tells_what_it_read_itself_from_what_someone_put_in_a_folder() {
+    let t = tree(&[("company-b", &format!("{MAIL}\n[intake.docs]\nkind = \"drop\"\n"))]);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let sha = |p: &Path| cpt::audit::sha256_hex(&fs::read(p).unwrap());
+    // A mail cpt read through the connector.
+    let r = Fake::new(json!({ "messages": [] }));
+    t.poll(1000, false, &r);
+    r.set(Ok(json!({ "messages": [msg("m2", "tanaka@b.example", "approved")] })));
+    assert_eq!(t.poll(1700, false, &r).iter().find(|o| o.source == "mail").unwrap().landed, 1);
+    let mail = sha(&t.root.join(format!("company-b/inbox/mail/{}.json", intake::sid("m2"))));
+    // A file someone put in a drop folder, taken by the same poll.
+    let dropped = t.root.join("company-b/inbox/docs/approval.eml");
+    fs::create_dir_all(dropped.parent().unwrap()).unwrap();
+    fs::write(&dropped, "approved. tanaka").unwrap();
+    t.poll(1701, false, &r);
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let kinds: Vec<&str> = log.iter().filter(|l| l["event"] == "poll" && l["landed"][0].is_object()).filter_map(|l| l["kind"].as_str()).collect();
+    assert_eq!(kinds, ["pull", "drop"], "a poll says how its items came");
+    let from = |c: &cpt::CompartmentId, hashes: &[&str]| intake::pulled_as(&t.root, c, hashes).unwrap().into_iter().collect::<Vec<_>>();
+    assert_eq!(from(&b, &[&mail]), ["mail"]);
+    assert!(from(&b, &[&sha(&dropped)]).is_empty(), "put there by someone: not read by cpt");
+    assert_eq!(from(&b, &[&sha(&dropped), &mail]), ["mail"], "one of them is enough");
+    // Read for this compartment only: another has not received it.
+    let c = cpt::CompartmentId::new("company-c").unwrap();
+    assert!(from(&c, &[&mail]).is_empty());
+    // Sent on by the dispatcher: it counts where it was sent, as long as a pull read it.
+    let sent = |sha256: &str| json!({ "tool": "cpt intake", "access": "intake", "event": "classified", "compartment": "company-b", "source": "mail", "sha256": sha256, "sent": "company-c", "to_source": "in" });
+    cpt::audit::append(&t.root, &sent(&mail)).unwrap();
+    cpt::audit::append(&t.root, &sent(&sha(&dropped))).unwrap();
+    assert_eq!(from(&c, &[&mail]), ["in"]);
+    assert!(from(&c, &[&sha(&dropped)]).is_empty(), "sent on, but never read by a pull");
+}
+
+#[test]
 fn files_a_person_drops_open_works_and_a_changed_one_again() {
     let t =
         tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
