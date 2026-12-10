@@ -482,25 +482,11 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
     });
     let req_path = scratch_dir.join("request.json");
     fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| e.to_string())?;
-    let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> =
-        [Some(root.to_path_buf()), Some(config.to_path_buf()), Some(state.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    hide.sort();
-    hide.dedup();
-    let mut read: Vec<PathBuf> = [program.parent().map(Path::to_path_buf), Some(item.clone())].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
-    read.extend(events.iter().filter_map(|p| real(p)));
-    let mut confine = crate::platform::Confine {
-        hide,
-        read,
-        write: vec![scratch_dir.clone()],
-        private: Vec::new(),
-        network: false,
-        egress_proxy: None,
-        workdir: Some(scratch_dir.clone()),
-        writes_only: true,
-    };
+    let readable: Vec<&Path> = program.parent().into_iter().chain([item.as_path()]).collect();
+    let mut confine = crate::platform::confine_for_request(&[root, config, state], &readable, &scratch_dir);
+    let hide = confine.hide.clone();
+    confine.read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
+    confine.read.extend(events.iter().filter_map(|p| p.canonicalize().ok()));
     let mut vars: Vec<(String, std::ffi::OsString)> = vec![
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("HOME".into(), scratch_dir.clone().into()),

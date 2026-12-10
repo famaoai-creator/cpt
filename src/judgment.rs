@@ -262,22 +262,8 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
                       "options": j.options, "question": question });
     let req_path = scratch.join("request.json");
     fs::write(&req_path, req.to_string()).map_err(|e| e.to_string())?;
-    let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> = [Some(root.to_path_buf()), Some(config.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    hide.sort();
-    hide.dedup();
-    let read: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().filter_map(|p| real(&p)).collect();
-    let confine = crate::platform::Confine {
-        hide,
-        read,
-        write: vec![scratch.clone()],
-        private: Vec::new(),
-        network: false,
-        egress_proxy: None,
-        workdir: Some(scratch.clone()),
-        writes_only: true,
-    };
+    let folder: Vec<&Path> = program.parent().into_iter().collect();
+    let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = j.command.clone();
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);

@@ -553,6 +553,27 @@ pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::i
     Ok(v)
 }
 
+/// The box of a program cpt runs for one request (a filter, a judge, a source): it sees
+/// none of `hidden` nor the person's home, reads `readable` (its own folder), writes only
+/// `scratch`, where it starts, and has no network.
+pub fn confine_for_request(hidden: &[&Path], readable: &[&Path], scratch: &Path) -> Confine {
+    let real = |p: &Path| p.canonicalize().ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut hide: Vec<PathBuf> = hidden.iter().filter_map(|p| real(p)).chain(home.as_deref().and_then(real)).collect();
+    hide.sort();
+    hide.dedup();
+    Confine {
+        hide,
+        read: readable.iter().filter_map(|p| real(p)).collect(),
+        write: vec![scratch.to_path_buf()],
+        private: Vec::new(),
+        network: false,
+        egress_proxy: None,
+        workdir: Some(scratch.to_path_buf()),
+        writes_only: true,
+    }
+}
+
 /// Confine a job using the host's native sandbox.
 pub fn confine_native(c: &Confine, inner: &[String], net_client: Option<&[String]>) -> Result<std::process::Command, String> {
     confine(&BoxKind::Native, c, inner, net_client)
