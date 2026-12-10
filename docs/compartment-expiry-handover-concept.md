@@ -182,8 +182,23 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 | `src/intake.rs` | `drop` の源の `handover = true` |
 | `schemas/` | `cpt.handover-1`、`cpt.handover-plan-1` |
 | README | 「ライフサイクル」に期限と引き渡しを足す |
+| `docs/formal` | 下の「形式モデル」の表のとおり |
 
 引き渡しを `projects/` 側に置くことも考えました。しかし、印の確かめ・フィルタ・監査ログへの記録・任せる判断はどれも中核の仕組みです。外に置くと、中核の内部を読むか、同じ判定をもう1つ作ることになるので、中核に置きます。その代わり、宛先の種類（フォルダ以外、たとえばクラウドストレージ）を増やすときは中核に書かず、コマンド・ワーカー契約（`cpt.handover-put/1` のような形）の拡張として足します。
+
+## 形式モデル（`docs/formal`）
+
+期限・猶予・引き渡しは、時刻・状態の遷移・権限に関わります。実装と同じ変更で、次のモデルを直すか足し、`docs/formal/check_all.py` を通します。各モデルには、今までと同じく「直す前の形」も入れ、検査器が誤りを見つけられることを確かめます。
+
+| モデル | 直す・足すこと | 確かめる性質 |
+|---|---|---|
+| boundaries/C4（`access.rs` の `decide`） | 期限と猶予をアクセスの判定に足す | 期限の翌日以降、どのセッションも書けず、外へ出せない。猶予のあいだは読むだけ。契約は持ち主・読む側のどちらの期限でも止まる |
+| boundaries/C3（`cpt label set`） | `until`・`grace`・`end` を狭める向きの判定に足す | 規則は `until` を早める・`grace` を縮めることしかできない。人が同時に変えても、規則の書き込みで広がらない |
+| 新しく：boundaries/C8（期限の時刻） | Z3 で、`clock::today` と `until`・`grace` の境目 | どの時刻・どのログの最後の日付でも、時計を戻して期限切れ・猶予から戻ることはない。`end` の処理は猶予の終わりより前に動かない |
+| autonomy/A2（パックは締めるだけ） | `until_max`、`grace_max`、`keys_min.handover`、`close_requires_handover` | パックを足しても、規則に許すことは増えない |
+| autonomy/A3（人だけの操作） | `until`・`grace` を延ばすこと、`[handover.*]` を書くこと | 規則・エージェント・プログラムからは、提案にしかならない |
+| 新しく：autonomy/A10（期限から閉じるまで） | 明示状態の検査で、tick・`handover pack`・`ack`・`close`・人の延長が並行に動く | 引き渡しの記録が無いまま、規則による `--delete-data` は起きない（`close_requires_handover`）。`end = "handover"` では、`out/` をすべて含む束より前に close しない。2つの tick が重なっても `compartment-expired` は1回だけ |
+| sessions（起動と終了） | 動いているセッションが日付をまたぐ | 日付が変わったあとのツール呼び出しは、猶予なら読むだけ、猶予が無ければ断る |
 
 ## テスト（文で表すもの）
 
