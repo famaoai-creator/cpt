@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use cpt_client::{env, Db, Sql, Statement, Tx};
+use cpt_client::{Db, Sql, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +57,7 @@ struct KnowledgeRef {
     note: String,
     sha256: String,
     folder: PathBuf,
+    root: PathBuf,
     derived_from: Vec<Value>,
 }
 
@@ -72,23 +73,23 @@ fn valid_knowledge_ref(note: &str, hash: &str) -> bool {
         && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn read_note(owner: &str, note: &str, hash: &str, folder: &Path) -> Result<()> {
-    let scope = std::env::var(env::SESSION)?;
-    let root = PathBuf::from(std::env::var_os(env::ROOT).ok_or("missing CPT session root")?);
+fn read_note(cpt: &Path, scope: &Path, root: &Path, owner: &str, note: &str, hash: &str, folder: &Path) -> Result<()> {
     let here = std::env::current_dir()?.canonicalize()?;
-    if scope.is_empty()
-        || std::env::var(env::RUN)?.is_empty()
-        || std::env::var(env::ROLE)?.is_empty()
+    if !cpt.is_absolute()
+        || here != scope
         || !valid_knowledge_ref(note, hash)
-        || (owner != scope && owner != "common")
         || !root.is_absolute()
-        || !here.starts_with(&root)
+        || !here.starts_with(root)
         || folder == root
-        || !folder.starts_with(&root)
+        || !folder.starts_with(root)
         || folder.canonicalize().ok().as_deref() != Some(folder)
-        || (owner == scope && here != folder)
+        || (owner != "common" && here != folder)
     {
         return Err("knowledge reference is unavailable in this CPT session".into());
+    }
+    let caller = cpt_client::Cpt::new(cpt).in_dir(scope).caller()?;
+    if caller["session"] != true {
+        return Err("read-note requires a CPT session".into());
     }
     // The operator checked the path and label through CPT before launch. The governed
     // shell sees only its own and common folders, with their origins already recorded.
@@ -216,15 +217,15 @@ impl Cpt {
         let exact_path = path.to_str().ok_or("knowledge note path must be UTF-8")?;
         let location = self.output(&["which", exact_path], "cpt.which/1")?;
         let scope_location = self.output(&["which", "."], "cpt.which/1")?;
+        let root = location["root"].as_str().map(Path::new).filter(|path| path.is_absolute()).ok_or("missing CPT knowledge root")?;
         if location["root"] != scope_location["root"]
-            || !location["root"].is_string()
             || location["compartment"] != *owner
             || location["label_dir"] != json!(folder)
             || location["path"] != json!(path)
         {
             return Err("CPT reported a different knowledge note or scope".into());
         }
-        Ok(Some(KnowledgeRef { owner: owner.clone(), note: note.clone(), sha256: hash.clone(), folder, derived_from }))
+        Ok(Some(KnowledgeRef { owner: owner.clone(), note: note.clone(), sha256: hash.clone(), folder, root: root.to_path_buf(), derived_from }))
     }
 
     fn require_knowledge_shell(&self, role: &str, llm: Option<&str>) -> Result<()> {
@@ -319,6 +320,9 @@ impl Cpt {
             let words = [
                 helper.to_str().ok_or("Workflow executable path must be UTF-8")?,
                 "read-note",
+                self.executable.to_str().ok_or("CPT executable path must be UTF-8")?,
+                self.compartment.to_str().ok_or("compartment path must be UTF-8")?,
+                knowledge.root.to_str().ok_or("knowledge root must be UTF-8")?,
                 &knowledge.owner,
                 &knowledge.note,
                 &knowledge.sha256,
@@ -781,9 +785,9 @@ fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    if let [action, owner, note, hash, folder] = args.as_slice() {
+    if let [action, cpt, scope, root, owner, note, hash, folder] = args.as_slice() {
         if action == "read-note" {
-            return read_note(owner, note, hash, Path::new(folder));
+            return read_note(Path::new(cpt), Path::new(scope), Path::new(root), owner, note, hash, Path::new(folder));
         }
     }
     let mut workflow_settings = None;
@@ -1042,7 +1046,14 @@ mod tests {
     fn knowledge_selection_is_bound_to_its_store_plan() {
         let db = local();
         let work = work("w1", "team", vec![]);
-        let note = KnowledgeRef { owner: "team".into(), note: "DESIGN.md".into(), sha256: "b".repeat(64), folder: "/scope".into(), derived_from: Vec::new() };
+        let note = KnowledgeRef {
+            owner: "team".into(),
+            note: "DESIGN.md".into(),
+            sha256: "b".repeat(64),
+            folder: "/scope".into(),
+            root: "/".into(),
+            derived_from: Vec::new(),
+        };
         plan(&db, "/scope", &work, "writer", "pinned", Some("project"), (0, Some(&note))).unwrap();
         let first = attempt(&db, "/scope", &work).unwrap().unwrap().reference;
         assert_eq!(planned_knowledge(&db, &first).unwrap(), Some(note));
