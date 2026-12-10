@@ -148,10 +148,9 @@ impl std::fmt::Display for Actor {
 impl Actor {
     pub fn parse(s: &str, role: Option<&str>) -> Result<Actor, String> {
         let (kind, id) = s.split_once(':').ok_or(format!("{s:?}: who decided is <kind>:<id>, e.g. customer:acme/suzuki or member:taro"))?;
-        let kind_ok = !kind.is_empty() && kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
-        let id_ok = !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control);
-        if !kind_ok || !id_ok {
-            return Err(format!("{s:?}: who decided is <kind>:<id> (kind in a-z and -)"));
+        // The id is the owner's own (a customer's person, `acme/suzuki`): one line, as written.
+        if !crate::name::ok(kind) || !crate::name::line_ok(id, 128) {
+            return Err(format!("{s:?}: who decided is <kind>:<id> (the kind: {})", crate::name::RULE));
         }
         Ok(Actor { kind: kind.into(), id: id.into(), role: role.map(|r| text(r, "role")).transpose()? })
     }
@@ -209,9 +208,9 @@ fn text(s: &str, what: &str) -> Result<String, String> {
 }
 
 fn case_ok(case: &str) -> Result<(), String> {
-    let b = case.as_bytes();
-    if b.is_empty() || b.len() > 80 || !b[0].is_ascii_alphanumeric() || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') {
-        return Err(format!("{case:?}: a case id is letters, digits, _ and - (up to 80)"));
+    // The case's id is its owner's (a customer's ticket): an id as written, never a path.
+    if !crate::name::id_ok(case) || !case.as_bytes()[0].is_ascii_alphanumeric() {
+        return Err(format!("{case:?}: a case id is letters, digits, _ and -, a letter or digit first (up to 128)"));
     }
     Ok(())
 }

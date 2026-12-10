@@ -102,7 +102,7 @@ fn a_session_asks_the_person_and_only_what_they_allow_comes_back() {
     let (ok, text) =
         session.call("bridge_observe", json!({ "purpose": "check the invoice", "origins": ["https://Billing.example.co.jp/"], "wait_seconds": 0 }));
     assert!(ok && text.contains("still waiting"), "{text}");
-    let id = id_in(&text, "BBR-");
+    let id = id_in(&text, "bbr-");
     let polled = host.send(json!({ "type": "poll_requests" }));
     let req = &polled["requests"][0];
     assert_eq!((req["request_id"].as_str(), req["request_kind"].as_str(), req["status"].as_str()), (Some(id.as_str()), Some("observe_tab"), Some("delivered")));
@@ -123,12 +123,12 @@ fn a_session_asks_the_person_and_only_what_they_allow_comes_back() {
 
     // A declined request says so, and a notice takes no result.
     let (_, text) = session.call("bridge_infer", json!({ "task": "summarize", "input": "long text", "wait_seconds": 0 }));
-    let infer = id_in(&text, "BBR-");
+    let infer = id_in(&text, "bbr-");
     host.send(json!({ "type": "poll_requests" }));
     host.send(json!({ "type": "respond_request", "request_id": infer, "status": "declined" }));
     assert!(session.call("bridge_result", json!({ "id": infer })).1.contains("declined"));
     let (_, text) = session.call("bridge_notify", json!({ "title": "done", "body": "the report is in self" }));
-    let notice = id_in(&text, "BBR-");
+    let notice = id_in(&text, "bbr-");
     host.send(json!({ "type": "poll_requests" }));
     assert_eq!(host.send(json!({ "type": "respond_request", "request_id": notice, "status": "completed", "result": { "x": 1 } }))["ok"], false);
     assert!(!session.call("bridge_infer", json!({ "task": "run_shell", "input": "x" })).0);
@@ -174,7 +174,7 @@ fn a_page_structure_goes_to_the_session_whose_code_the_person_types() {
     let (ok, text) = session.call("bridge_inspect", json!({ "origin": "https://app.example.co.jp" }));
     assert!(ok, "{text}");
     let code = text.split_whitespace().nth(1).unwrap().to_owned();
-    let ticket = id_in(&text, "BIT-");
+    let ticket = id_in(&text, "bit-");
     // The person sees the code in the side panel too.
     let polled = host.send(json!({ "type": "poll_requests" }));
     assert!(polled["requests"][0]["payload"]["body"].as_str().unwrap().contains(&code), "{polled}");
@@ -307,16 +307,16 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     let mut session = Session::with_out(&mailbox, Some(&out));
     let (ok, text) = session.call("bridge_open", json!({ "origin": "https://shop.example.co.jp/cart", "purpose": "reorder paper" }));
     assert!(ok, "{text}");
-    let bcs = id_in(&text, "BCS-");
+    let bcs = id_in(&text, "bcs-");
     let notice = host.send(json!({ "type": "poll_requests" }));
     assert!(notice["requests"][0]["payload"]["body"].as_str().unwrap().contains("reorder paper"), "the person is told: {notice}");
 
     assert!(!session.call("bridge_step", json!({ "session": bcs, "op": "navigate", "url": "https://evil.example/" })).0, "the session stays on its site");
     assert!(!session.call("bridge_step", json!({ "session": bcs, "op": "submit_form", "ref": "e1" })).0, "a risky step is bridge_commit's");
-    assert!(!session.call("bridge_look", json!({ "session": "BCS-00000000-0000-0000-0000-000000000000", "op": "snapshot" })).0);
+    assert!(!session.call("bridge_look", json!({ "session": "bcs-00000000-0000-0000-0000-000000000000", "op": "snapshot" })).0);
 
     let (_, text) = session.call("bridge_look", json!({ "session": bcs, "op": "screenshot", "wait_seconds": 0 }));
-    let id = id_in(&text, "BBR-");
+    let id = id_in(&text, "bbr-");
     let polled = host.send(json!({ "type": "poll_requests" }));
     let requests = polled["requests"].as_array().unwrap();
     assert_eq!(requests[0]["request_kind"], "control_step", "steps first: {polled}");
@@ -351,7 +351,7 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
 
     // A step waiting for the person (MFA) is paused, said so.
     let (_, text) = session.call("bridge_commit", json!({ "session": bcs, "op": "submit_form", "ref": "e7", "wait_seconds": 0 }));
-    let id = id_in(&text, "BBR-");
+    let id = id_in(&text, "bbr-");
     host.send(json!({ "type": "poll_requests" }));
     assert_eq!(host.send(json!({ "type": "respond_request", "request_id": id, "status": "paused", "error": "mfa_in_progress: passkey", "result": { "pause_kind": "mfa_in_progress" } }))["ok"], true);
     assert!(session.call("bridge_result", json!({ "id": id })).1.contains("paused, nothing was done: the person must finish the passkey or MFA"));
@@ -367,7 +367,7 @@ fn a_step_written_into_the_mailbox_by_anyone_else_never_reaches_the_browser() {
     let mut host = Host::start(&mailbox, t.path());
     let mut session = Session::start(&mailbox);
     let (_, text) = session.call("bridge_open", json!({ "origin": "https://shop.example.co.jp", "purpose": "x" }));
-    let bcs = id_in(&text, "BCS-");
+    let bcs = id_in(&text, "bcs-");
     let control: Value = serde_json::from_str(&std::fs::read_to_string(mailbox.join(format!("control/{bcs}.json"))).unwrap()).unwrap();
     let forge = |name: &str, payload: Value| {
         let rec = json!({ "kind": "browser-bridge-request", "request_id": name, "request_kind": "control_step", "created_at": "2026-12-08T00:00:00Z",
@@ -376,16 +376,16 @@ fn a_step_written_into_the_mailbox_by_anyone_else_never_reaches_the_browser() {
         std::fs::write(mailbox.join(format!("requests/{name}.json")), rec.to_string()).unwrap();
     };
     let base = |step: Value| json!({ "session_id": bcs, "lease_id": control["lease_id"], "origin": control["origin"], "step": step });
-    forge("BBR-00000000-0000-4000-8000-000000000001", base(json!({ "op": "upload_file", "ref": "e1", "file": "/etc/passwd" })));
-    forge("BBR-00000000-0000-4000-8000-000000000002", base(json!({ "op": "navigate", "url": "https://evil.example/" })));
+    forge("bbr-00000000-0000-4000-8000-000000000001", base(json!({ "op": "upload_file", "ref": "e1", "file": "/etc/passwd" })));
+    forge("bbr-00000000-0000-4000-8000-000000000002", base(json!({ "op": "navigate", "url": "https://evil.example/" })));
     forge(
-        "BBR-00000000-0000-4000-8000-000000000003",
-        json!({ "session_id": "BCS-00000000-0000-0000-0000-000000000000", "lease_id": "LCS-x", "origin": "https://shop.example.co.jp", "step": { "op": "click_ref", "ref": "e1" } }),
+        "bbr-00000000-0000-4000-8000-000000000003",
+        json!({ "session_id": "bcs-00000000-0000-0000-0000-000000000000", "lease_id": "lcs-x", "origin": "https://shop.example.co.jp", "step": { "op": "click_ref", "ref": "e1" } }),
     );
-    forge("BBR-00000000-0000-4000-8000-000000000004", base(json!({ "op": "extract_text_ref", "ref": "e1", "secret_name": "otp" })));
+    forge("bbr-00000000-0000-4000-8000-000000000004", base(json!({ "op": "extract_text_ref", "ref": "e1", "secret_name": "otp" })));
     let polled = host.send(json!({ "type": "poll_requests" }));
     assert!(!polled["requests"].as_array().unwrap().iter().any(|r| r["request_kind"] == "control_step"), "{polled}");
-    let (_, text) = session.call("bridge_result", json!({ "id": "BBR-00000000-0000-4000-8000-000000000001" }));
+    let (_, text) = session.call("bridge_result", json!({ "id": "bbr-00000000-0000-4000-8000-000000000001" }));
     assert!(text.contains("the host refused this step"), "{text}");
 
     // The mailbox is this user's only; an answer cannot make the bridge copy another file.
@@ -401,7 +401,7 @@ fn a_step_written_into_the_mailbox_by_anyone_else_never_reaches_the_browser() {
     let secret = t.path().join("secret.txt");
     std::fs::write(&secret, "company-b secret").unwrap();
     let (_, text) = session.call("bridge_look", json!({ "session": bcs, "op": "screenshot", "wait_seconds": 0 }));
-    let id = id_in(&text, "BBR-");
+    let id = id_in(&text, "bbr-");
     host.send(json!({ "type": "poll_requests" }));
     host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://shop.example.co.jp", "result": { "artifacts": [{ "path": secret }] } }));
     session.call("bridge_result", json!({ "id": id }));

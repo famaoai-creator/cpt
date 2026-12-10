@@ -202,7 +202,7 @@ impl Mailbox {
             return Err(("invalid_input", "a lease is for mode execute".into()));
         }
         let hashes: Vec<String> = approved(rec).into_iter().filter(|a| a["op"].as_str().is_some_and(|o| HIGH_RISK_OPS.contains(&o))).map(action_hash).collect();
-        let id = uuid("LEASE-").map_err(|e| ("internal", e))?;
+        let id = uuid("lease-").map_err(|e| ("internal", e))?;
         let lease = json!({ "lease_id": id, "issued_at": iso(at), "expires_at": iso(at + LEASE_SECS), "origin": origin, "approved_step_hashes": hashes });
         let run = json!({ "lease": lease, "recording_id": rec["recording_id"], "origin": origin, "steps": approved(rec).len(), "expires_unix": at + LEASE_SECS, "extended": false });
         Mailbox::write(&self.sub("runs")?.join(format!("{id}.json")), &run).map_err(|e| ("internal", e))?;
@@ -210,7 +210,7 @@ impl Mailbox {
     }
 
     fn run(&self, lease_id: &str) -> Result<(PathBuf, Value), (&'static str, String)> {
-        if !plain_id(lease_id, "LEASE-") {
+        if !plain_id(lease_id, "lease-") {
             return Err(("invalid_input", "no lease id".into()));
         }
         let p = self.sub("runs")?.join(format!("{lease_id}.json"));
@@ -304,9 +304,9 @@ impl Mailbox {
     // --- control sessions ---
 
     fn control_path(&self, id: &str) -> Result<PathBuf, String> {
-        let ok = id.strip_prefix("BCS-").is_some_and(|u| u.len() == 36 && u.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+        let ok = id.strip_prefix("bcs-").is_some_and(|u| u.len() == 36 && u.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
         if !ok {
-            return Err(format!("{id:?} is no control session (BCS-...)"));
+            return Err(format!("{id:?} is no control session (bcs-...)"));
         }
         let d = self.dir.join("control");
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -314,7 +314,7 @@ impl Mailbox {
     }
 
     pub fn control_open(&self, origin: &str, purpose: &str, minutes: i64, at: i64) -> Result<Value, String> {
-        let s = json!({ "session_id": uuid("BCS-")?, "lease_id": uuid("LCS-")?, "origin": origin, "purpose": clip(purpose, 500),
+        let s = json!({ "session_id": uuid("bcs-")?, "lease_id": uuid("lcs-")?, "origin": origin, "purpose": clip(purpose, 500),
                         "opened_at": iso(at), "expires_unix": at + minutes.clamp(1, 60) * 60 });
         Mailbox::write(&self.control_path(s["session_id"].as_str().unwrap_or_default())?, &s)?;
         Ok(s)

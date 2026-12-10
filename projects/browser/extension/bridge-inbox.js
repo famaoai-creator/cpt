@@ -12,7 +12,7 @@
 // - Page inspections reach the CLI only through the native host
 //   (submit_inspection) — never a loopback HTTP port — without input values.
 (function (global) {
-  const REQUEST_ID_PATTERN = /^BBR-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const REQUEST_ID_PATTERN = /^bbr-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const MAX_WEBMCP_TOOLS = 50;
   const MAX_WEBMCP_INPUT_KEYS = 32;
   const SEND_MAX_TEXT = 30_000;

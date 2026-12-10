@@ -2537,7 +2537,7 @@ async function buildObserveResponse(item) {
     observation_id: `OBS-${crypto.randomUUID()}`,
     procedure_id: OBSERVE_PROCEDURE_ID,
     recording_id: item.request_id,
-    lease_id: `LEASE-${item.request_id}`,
+    lease_id: `lease-${item.request_id}`,
     origin,
     captured_at: new Date().toISOString(),
     source: 'chrome-extension',
@@ -2552,7 +2552,7 @@ async function buildObserveResponse(item) {
 }
 
 // ---------------------------------------------------------------------------
-// control_step — interactive CLI control under a minted session lease (BCS-*).
+// control_step — interactive CLI control under a minted session lease (bcs-*).
 // The session is the consent object: the host already approved it and admits
 // each step; here we re-validate the same binding (origin + op vocabulary)
 // and execute against the session-bound tab. Steps auto-execute on arrival —
@@ -2685,7 +2685,7 @@ async function executeControlStep(item) {
     if (!origin || origin !== payload.origin) {
       throw new Error('control_step の origin が正規 http(s) origin ではありません。');
     }
-    if (!/^BCS-[0-9a-f-]{36}$/.test(sessionId) || !/^LCS-[0-9a-f-]{36}$/.test(leaseId)) {
+    if (!/^bcs-[0-9a-f-]{36}$/.test(sessionId) || !/^lcs-[0-9a-f-]{36}$/.test(leaseId)) {
       throw new Error('control_step の session/lease 形式が不正です。');
     }
     if (step.url && controlCanonicalOrigin(step.url) !== origin) {

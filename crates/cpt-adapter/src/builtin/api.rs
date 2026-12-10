@@ -108,8 +108,10 @@ impl Adapter for Api {
         };
         let key_secret = match s.get("key_secret") {
             None => None,
-            Some(Value::String(n)) if !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => Some(n.clone()),
-            Some(_) => return Err("key_secret is the name of a secret: letters, digits, - and _".into()),
+            // cpt checks the name as it checks every secret's (`cpt_client::name`) before the
+            // session starts; here it is only told from a value that is no name at all.
+            Some(Value::String(n)) if !n.is_empty() && !n.chars().any(|c| c.is_control() || c.is_whitespace()) => Some(n.clone()),
+            Some(_) => return Err("key_secret is the name of a secret".into()),
         };
         if key_secret.is_some() && !key_command.is_empty() {
             return Err("give key_secret or key_command, not both".into());
