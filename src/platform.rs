@@ -771,15 +771,15 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
         // Probes side by side in one process (the clock's resolution is coarser than they are).
         PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::create_dir(&base).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let result = (|| -> Result<(), String> {
         for d in [base.join("closed/open/work"), base.join("private")] {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        let base = base.canonicalize().map_err(|e| e.to_string())?;
+        let base = base.canonicalize().map_err(|e| format!("{}: {e}", base.display()))?;
         let (hide, private, open, work) = (base.join("closed"), base.join("private"), base.join("closed/open"), base.join("closed/open/work"));
         for (f, t) in [(hide.join("secret"), "s"), (private.join("secret"), "p"), (open.join("seen"), "o")] {
-            std::fs::write(f, t).map_err(|e| e.to_string())?;
+            std::fs::write(&f, t).map_err(|e| format!("{}: {e}", f.display()))?;
         }
         let q = |p: &Path| sh_quote(&p.display().to_string());
         let listen = || std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string());

@@ -603,13 +603,13 @@ fn run_inner(
         return Err(format!("filter '{id}': {} is not the pinned program", program.display()));
     }
     let scratch = state.join("filter").join("scratch").join(format!("{id}-{}-{}", std::process::id(), crate::clock::now_unix()));
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let _clean = Cleanup(scratch.clone());
     let content_path = scratch.join("content");
-    fs::write(&content_path, content).map_err(|e| e.to_string())?;
+    fs::write(&content_path, content).map_err(|e| format!("{}: {e}", content_path.display()))?;
     let req = json!({ "schema": SCHEMA, "stage": stage, "compartment": c, "content": content_path, "meta": meta });
     let req_path = scratch.join("request.json");
-    fs::write(&req_path, req.to_string()).map_err(|e| e.to_string())?;
+    fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
     let folder: Vec<&Path> = program.parent().into_iter().collect();
     let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = f.command.clone();

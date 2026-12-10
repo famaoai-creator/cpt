@@ -309,7 +309,7 @@ impl Mailbox {
             return Err(format!("{id:?} is no control session (bcs-...)"));
         }
         let d = self.dir.join("control");
-        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         Ok(d.join(format!("{id}.json")))
     }
 

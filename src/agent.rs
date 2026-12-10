@@ -424,7 +424,7 @@ impl Agent {
     fn save(&self) -> Result<(), String> {
         let p = self.conv_path("json");
         if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let v = json!({ "protocol": self.config.protocol, "model": self.config.model, "messages": self.messages });
         let tmp = p.with_extension("json.tmp");
@@ -851,7 +851,7 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
     if !path.ends_with(CONFIG_FILE) {
         return Err(no());
     }
-    let text = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let sha = crate::audit::sha256_hex(&text);
     let root = crate::find_root(Path::new(&c.dir)).ok_or_else(no)?;
     let index = crate::index::load(&root)?;

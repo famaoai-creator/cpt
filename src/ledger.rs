@@ -507,7 +507,7 @@ fn record(
         )));
     }
     let lock_path = p.root.join(audit::AUDIT_DIR).join("ledger.lock");
-    std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", lock_path.parent().expect("in a folder").display()))?;
     let _lock = crate::platform::lock_file(&lock_path)?;
     let all = lines(&p.root, &p.compartment, Some(case))?;
     let folded = fold(&all, View::default())?;

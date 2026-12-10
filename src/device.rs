@@ -150,7 +150,7 @@ pub fn deliver(config: &crate::seam::Config, device: &str, text: &str, timeout: 
     let dir = crate::platform::fresh_private_dir("cpt-output").map_err(|e| e.to_string())?;
     let result = (|| {
         let file = dir.join("text.txt");
-        fs::write(&file, text).map_err(|e| e.to_string())?;
+        fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
         let argv = backend.plan(&crate::seam::Req::Speak { file: &file }, &file)?;
         let mut command = std::process::Command::new(&argv[0]);
         command.args(&argv[1..]);

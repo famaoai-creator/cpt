@@ -82,8 +82,8 @@ pub fn install(config: &Path, name: &str, owner: &str, tz: &str, replace: bool, 
     let tmp = std::env::temp_dir().join(format!("cpt-template-{}-{now}-{n}", std::process::id()));
     for (rel, text) in &files {
         let p = tmp.join(rel);
-        std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| e.to_string())?;
-        std::fs::write(&p, text).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| format!("{}: {e}", p.parent().expect("has a folder").display()))?;
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let loaded = crate::autonomy::load(&tmp);
     let _ = std::fs::remove_dir_all(&tmp);

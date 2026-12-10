@@ -232,7 +232,7 @@ fn policy_with(config: &Path, rules: &str) -> Result<(String, String), String> {
             let _ = if f.path().is_dir() { copy_dir(&f.path(), &tmp.join(&n)) } else { fs::copy(f.path(), tmp.join(&n)).map(|_| ()) };
         }
     }
-    fs::write(tmp.join(crate::autonomy::POLICY_FILE), &after).map_err(|e| e.to_string())?;
+    fs::write(tmp.join(crate::autonomy::POLICY_FILE), &after).map_err(|e| format!("{}: {e}", tmp.join(crate::autonomy::POLICY_FILE).display()))?;
     let loaded = crate::autonomy::load(&tmp);
     let _ = fs::remove_dir_all(&tmp);
     loaded.map_err(|e| format!("the policy with these rules does not load: {e}"))?;

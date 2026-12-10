@@ -67,7 +67,7 @@ pub fn adopt(p: &Place, recipe: &str, definition: &str, evaluation: &str, cutoff
         return Err("recipe definition and evaluation need lowercase SHA-256 digests".into());
     }
     let lock_dir = p.root.join(crate::audit::AUDIT_DIR);
-    crate::platform::create_private_dir(&lock_dir).map_err(|err| err.to_string())?;
+    crate::platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
     let _lock = crate::platform::lock_file(&lock_dir.join("recipe-adoption.lock"))?;
     let (_, label) = match crate::locate::locate(&p.dir, &p.dir)?.location {
         crate::locate::Location::Compartment { label, label_dir, .. } if label.compartment == p.compartment && crate::expiry::open_now(&p.root, &label)? => {

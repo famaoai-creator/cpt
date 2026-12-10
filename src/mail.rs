@@ -53,7 +53,7 @@ pub fn rules(root: &Path, compartment: &CompartmentId) -> Result<TalkRules, crat
         .into_iter()
         .find(|(id, _)| id == compartment)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{compartment}'")))?;
-    let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?;
     Ok(crate::Label::parse(&text)?
         .talk
         .ok_or_else(|| format!("compartment '{compartment}' does not let its sessions talk with each other (no [talk] in its label)"))?)
@@ -152,7 +152,7 @@ pub fn send(root: &Path, compartment: &CompartmentId, from: &str, from_name: &st
     let d = dir(root, to).join("new");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let tmp = d.join(format!(".{id}.tmp"));
-    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
     // Recorded before it can be read, so a received message always has its send.
     audit::append(
         root,
@@ -197,8 +197,8 @@ fn take_where(root: &Path, compartment: &CompartmentId, run: &str, outside_only:
     let mut out = Vec::new();
     let read = dir(root, run).join("read");
     let taking = dir(root, run).join("taking");
-    fs::create_dir_all(&read).map_err(|e| e.to_string())?;
-    fs::create_dir_all(&taking).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&read).map_err(|e| format!("{}: {e}", read.display()))?;
+    fs::create_dir_all(&taking).map_err(|e| format!("{}: {e}", taking.display()))?;
     // A reader that died between claiming a message and taking it in left it here: after
     // a minute it is nobody's, and goes back to be taken.
     for e in fs::read_dir(&taking).into_iter().flatten().flatten() {
@@ -331,7 +331,7 @@ pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Re
     let d = dir(root, to).join("new");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let tmp = d.join(format!(".{id}.tmp"));
-    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
     audit::append(
         root,
         &json!({ "tool": "cpt tell", "access": "talk", "event": "sent", "run": OUTSIDE, "to": to, "message": id, "by": by,
@@ -359,7 +359,7 @@ pub fn announce(root: &Path, run: &str) -> Result<usize, String> {
     if !fresh.is_empty() {
         let mut all: Vec<String> = seen.into_iter().collect();
         all.extend(fresh.iter().cloned());
-        fs::write(&marker, all.join("\n")).map_err(|e| e.to_string())?;
+        fs::write(&marker, all.join("\n")).map_err(|e| format!("{}: {e}", marker.display()))?;
     }
     Ok(fresh.len())
 }

@@ -492,7 +492,7 @@ pub fn seal(root: &Path, min_bytes: u64, then: &mut dyn FnMut(&Seal) -> Result<(
     if next == seq {
         return Ok(None);
     }
-    let sha = sha256_hex(&fs::read(&open).map_err(|e| e.to_string())?);
+    let sha = sha256_hex(&fs::read(&open).map_err(|e| format!("{}: {e}", open.display()))?);
     let s = Seal { first: seq, last: next - 1, prev, head, bytes, sha256: sha, from, to };
     let dir = segments_dir(root);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;

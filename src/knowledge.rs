@@ -135,7 +135,8 @@ pub fn flag(
     now: i64,
 ) -> Result<String, String> {
     let dir = compartment_dir(root, c)?;
-    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    let label =
+        crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?)?;
     if !label.intake.get(FLAGS).is_some_and(|s| s.kind == crate::intake::Kind::Drop) {
         return Err(format!(
             "compartment '{c}' takes no knowledge flags: its label has no [intake.{FLAGS}] drop source (a person adds one, with the recipe that reads them). Say what you found in your answer instead"

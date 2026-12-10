@@ -78,7 +78,8 @@ fn save(state: &Path, c: &CompartmentId, source: &str, b: &Book) -> Result<(), S
 /// The book of one source, locked while it is changed.
 fn with_book<T>(state: &Path, c: &CompartmentId, source: &str, f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
     let lock_path = state.join("intake").join(c.as_str()).join(format!("{source}.classify.lock"));
-    crate::platform::create_private_dir(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+    crate::platform::create_private_dir(lock_path.parent().expect("in a folder"))
+        .map_err(|e| format!("{}: {e}", lock_path.parent().expect("in a folder").display()))?;
     let _lock = crate::platform::lock_file(&lock_path)?;
     let mut b = load(state, c, source)?;
     let out = f(&mut b)?;

@@ -1262,7 +1262,7 @@ fn land(root: &Path, dir: &Path, c: &CompartmentId, channel: &str, place: &str, 
     // Written beside the inbox and moved in whole: a poll of the inbox never sees half of it.
     let tmp = dir.join(crate::life::INBOX).join(format!(".{inbox}.landing.json"));
     write_json(&tmp, &serde_json::from_slice(&bytes).map_err(|e| e.to_string())?)?;
-    let bytes = fs::read(&tmp).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }

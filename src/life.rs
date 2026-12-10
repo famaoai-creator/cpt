@@ -235,7 +235,7 @@ fn close_with(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path,
     }
     if delete_data {
         let nested: Vec<PathBuf> = crate::run::compartments(root)?.into_iter().filter(|(c, d)| c != id && d.starts_with(&dir)).map(|(_, d)| d).collect();
-        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
             let p = entry.path();
             if p.file_name().is_some_and(|n| n == LABEL_FILE) || nested.iter().any(|n| n.starts_with(&p)) {
                 continue;

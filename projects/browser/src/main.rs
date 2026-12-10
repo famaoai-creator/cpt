@@ -309,7 +309,7 @@ impl Server {
                 };
                 let r = b.page("Page.captureScreenshot", json!({ "format": "png" }))?;
                 let png = cdp::base64(r["data"].as_str().unwrap_or_default())?;
-                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
                 let path = out.join(format!("{name}.png"));
                 if path.exists() {
                     return Err(format!("{} exists: give another name", path.display()));

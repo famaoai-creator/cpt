@@ -375,8 +375,8 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
                              "removed": removed, "files_sha256": d, "by": "cpt" }),
                 )?;
             }
-            crate::platform::create_private_dir(&state.join("ext")).map_err(|e| e.to_string())?;
-            std::fs::write(&noticed, &d).map_err(|e| e.to_string())?;
+            crate::platform::create_private_dir(&state.join("ext")).map_err(|e| format!("{}: {e}", state.join("ext").display()))?;
+            std::fs::write(&noticed, &d).map_err(|e| format!("{}: {e}", noticed.display()))?;
         }
     }
     Ok(Standing { accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })

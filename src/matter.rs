@@ -449,7 +449,7 @@ impl Scratch {
         let d = state.join("matter").join("scratch").join(name);
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-        Ok(Scratch(d.canonicalize().map_err(|e| e.to_string())?))
+        Ok(Scratch(d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))?))
     }
 }
 
@@ -480,7 +480,7 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
         "state": m.state, "vars": m.vars, "facts": wanted, "item": item, "events": events,
     });
     let req_path = scratch_dir.join("request.json");
-    fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| e.to_string())?;
+    fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| format!("{}: {e}", req_path.display()))?;
     let readable: Vec<&Path> = program.parent().into_iter().chain([item.as_path()]).collect();
     let mut confine = crate::platform::confine_for_request(&[root, config, state], &readable, &scratch_dir);
     let hide = confine.hide.clone();
@@ -558,7 +558,7 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
 pub fn declaration(config: &Path, c: &Compartment, name: &str) -> Result<(Process, String), String> {
     let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
     let (p, sha) = u.load(config, name)?;
-    let text = fs::read_to_string(u.path(config)).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(u.path(config)).map_err(|e| format!("{}: {e}", u.path(config).display()))?;
     let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
     let r = crate::process::check(&text, Some(&recipes))?;
     if !r.ok {
@@ -763,7 +763,7 @@ fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
 fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str) -> Result<Value, String> {
     let Some(pin) = c.label.process.get(name).and_then(|u| u.shadow.clone()) else { return Ok(Value::Null) };
     let (cand, sha) = pin.as_use().load(config, name)?;
-    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| format!("{}: {e}", pin.as_use().path(config).display()))?;
     let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
     let r = crate::process::check(&text, Some(&recipes))?;
     if !r.ok {

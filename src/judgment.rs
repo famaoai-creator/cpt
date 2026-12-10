@@ -248,7 +248,7 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
         return Err(format!("judge '{id}': {} is not the pinned program", program.display()));
     }
     let scratch = state.join("judgment").join("scratch").join(format!("{id}-{}-{}", std::process::id(), crate::clock::now_unix()));
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -257,11 +257,11 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
     }
     let _clean = Cleanup(scratch.clone());
     let question = scratch.join("question.txt");
-    fs::write(&question, task).map_err(|e| e.to_string())?;
+    fs::write(&question, task).map_err(|e| format!("{}: {e}", question.display()))?;
     let req = json!({ "schema": SCHEMA, "decision": decision, "subject": subject, "compartment": c, "kind": j.kind,
                       "options": j.options, "question": question });
     let req_path = scratch.join("request.json");
-    fs::write(&req_path, req.to_string()).map_err(|e| e.to_string())?;
+    fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
     let folder: Vec<&Path> = program.parent().into_iter().collect();
     let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = j.command.clone();
@@ -506,7 +506,7 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
     let s = tally(&audit::read(root, None, None)?, &mut settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
-        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     crate::channel::write_json(&settled_path(state), &json!(settled))?;
     crate::channel::write_json(&engines_path(state), &json!(engines))?;

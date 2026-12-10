@@ -59,9 +59,9 @@ impl CaptureDevices {
             if definition.driver.as_os_str().is_empty() || !definition.driver.components().all(|part| matches!(part, Component::Normal(_))) {
                 return Err("device driver must be a relative path beneath the CPT config directory".into());
             }
-            let directory = config.canonicalize().map_err(|e| e.to_string())?;
+            let directory = config.canonicalize().map_err(|e| format!("{}: {e}", config.display()))?;
             let requested = directory.join(&definition.driver);
-            if requested.canonicalize().map_err(|e| e.to_string())? != requested {
+            if requested.canonicalize().map_err(|e| format!("{}: {e}", requested.display()))? != requested {
                 return Err(crate::CptError::refused("device driver may not traverse links"));
             }
             Box::new(WasmDriver::load(&requested, &definition.sha256)?)

@@ -263,7 +263,7 @@ pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
     let record = |event: &str, r: &cpt::runtime::Record, detail: serde_json::Value| -> Result<(), String> {
         let line = json!({ "time": cpt::clock::now_unix(), "event": event, "tool_id": r.tool_id, "by": caller(), "detail": detail });
         let journal = reg.root.join("journal.jsonl");
-        std::fs::create_dir_all(&reg.root).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&reg.root).map_err(|e| format!("{}: {e}", reg.root.display()))?;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&journal).map_err(|e| e.to_string())?;
         writeln!(f, "{line}").map_err(|e| e.to_string())?;
         if let Some(root) = find_root(cwd) {

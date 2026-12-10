@@ -363,10 +363,10 @@ pub fn propose(
         Some(b) => b,
         None => {
             let p = dir.join(rel);
-            if std::fs::metadata(&p).map_err(|e| e.to_string())?.len() > MAX_BYTES {
+            if std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?.len() > MAX_BYTES {
                 return Err("too large to read as a calendar".into());
             }
-            owned = std::fs::read(&p).map_err(|e| e.to_string())?;
+            owned = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             &owned
         }
     };
