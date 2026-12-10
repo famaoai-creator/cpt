@@ -978,7 +978,7 @@ fn valid_sha256(text: &str) -> bool {
 
 /// An id of the caller's own (`--ref`): a Kyberion task, a ticket.
 fn valid_ref(r: &str) -> bool {
-    !r.is_empty() && r.len() <= 128 && r.chars().all(|c| c.is_ascii_alphanumeric() || "._:/-".contains(c))
+    cpt::name::reference_ok(r)
 }
 
 /// The operator's files as the person accepted them; the person at a terminal goes on, told.

@@ -291,7 +291,7 @@ struct LlmDef {
 }
 
 fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::name::ok(n)
 }
 
 impl Connections {
@@ -333,7 +333,10 @@ impl Connections {
         }
         for (name, v) in table {
             if !valid_name(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
-                return Err(format!("'{name}' cannot be defined: use letters, digits, '-' and '_', and not a built-in name").into());
+                return Err(format!(
+                    "'{name}' cannot be defined: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63, and not a built-in name"
+                )
+                .into());
             }
             let toml::Value::Table(mut t) = v else { return Err(format!("'{name}' must be a table").into()) };
             let kind = t.remove("kind").and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();

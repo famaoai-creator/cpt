@@ -77,7 +77,7 @@ pub struct Talk {
 }
 
 fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::name::ok(n)
 }
 
 impl Talk {
@@ -89,7 +89,7 @@ impl Talk {
         }
         for (i, m) in members.iter().enumerate() {
             if !valid_name(&m.name) {
-                return Err(format!("member name {:?}: use letters, digits, '-' and '_'", m.name));
+                return Err(format!("member name {:?}: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", m.name));
             }
             if members[..i].iter().any(|o| o.name == m.name) {
                 return Err(format!("two members are called '{}'", m.name));

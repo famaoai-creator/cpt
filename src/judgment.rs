@@ -89,7 +89,7 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Judge>, String> {
     for (id, j) in &f.judge {
         let bad = |why: &str| Err(format!("{}: judge '{id}': {why}", p.display()));
         if !crate::process::name_ok(id) {
-            return bad("a name of lowercase letters, digits, '-', '_' and '.'");
+            return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
         }
         if j.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with an absolute path");

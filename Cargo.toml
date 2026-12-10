@@ -10,6 +10,8 @@ members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document"
 
 [dependencies]
 cpt-adapter = { path = "crates/cpt-adapter" }
+# The rules for names (cpt_client::name): one implementation for cpt and the programs built on it.
+cpt-client = { path = "crates/cpt-client" }
 cpt-document = { path = "crates/cpt-document" }
 wasmi = { version = "0.40", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }

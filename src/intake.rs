@@ -288,7 +288,7 @@ impl Source {
 }
 
 fn name_ok(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    crate::name::ok(n)
 }
 
 /// A JSON pointer as written (`id` is `/id`).
@@ -387,7 +387,7 @@ pub fn check(l: &Label) -> Result<(), String> {
             m.check().or_else(bad)?;
         }
         if !name_ok(name) {
-            return bad("use lowercase letters, digits, '-' and '_' in its name (at most 40)".into());
+            return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
         }
         if let Some(e) = &s.every {
             let secs = duration(e)?;
@@ -501,7 +501,7 @@ pub fn check(l: &Label) -> Result<(), String> {
     for (name, r) in &l.recipe {
         let bad = |why: String| Err(format!("recipe '{name}': {why}"));
         if !name_ok(name) {
-            return bad("use lowercase letters, digits, '-' and '_' in its name".into());
+            return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
         }
         // No `on`: the recipe opens works only for a process's matters (state.work).
         if r.on.iter().any(|s| !l.intake.contains_key(s)) {
@@ -1558,7 +1558,7 @@ pub const DROP_NAME_CHARS: usize = 150;
 /// Whether a dropped file's name may go into a goal: no control characters (a new line
 /// would start an instruction of its own), not too long.
 pub fn drop_name_ok(rel: &str) -> bool {
-    !rel.is_empty() && rel.chars().count() <= DROP_NAME_CHARS && !rel.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    !rel.is_empty() && rel.chars().count() <= DROP_NAME_CHARS && !rel.chars().any(crate::name::control)
 }
 
 fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {

@@ -196,8 +196,8 @@ fn stopped(state: &Path, place: &work::Place, event: &str) -> Result<bool, Strin
 /// what waits for the event to end (a memo) need not wait for its scheduled end. Only
 /// once the event has begun.
 pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &str, done: bool) -> Result<Value, String> {
-    if event.is_empty() || event.len() > 64 || !event.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
-        return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})"));
+    if !crate::name::id_ok(event) {
+        return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})"));
     }
     let now = crate::clock::now_unix();
     let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event).ok();
@@ -526,8 +526,8 @@ pub fn run(
         ["select", event, options @ ..] => (*event, Some(options), false, None),
         _ => return Err("expected devices | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
-    if event.is_empty() || event.len() > 64 || !event.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
-        return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})").into());
+    if !crate::name::id_ok(event) {
+        return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
     }
     let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
     // An event without a grant of its own: a calendar event the person or a `record`

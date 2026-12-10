@@ -40,7 +40,7 @@ pub struct Message {
 
 /// A launch id as cpt makes them (`run-<time>-<pid>`): safe in a path.
 pub fn valid_run(r: &str) -> bool {
-    !r.is_empty() && r.len() <= 64 && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    crate::name::id_ok(r)
 }
 
 fn dir(root: &Path, run: &str) -> PathBuf {

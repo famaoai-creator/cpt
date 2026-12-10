@@ -334,7 +334,7 @@ pub fn sources(config: &Path) -> Result<BTreeMap<String, Source>, String> {
     for (id, s) in &f.source {
         let bad = |why: &str| Err(format!("source '{id}': {why}"));
         if !crate::process::name_ok(id) {
-            return bad("lowercase letters, digits, '-', '_' and '.' in its name");
+            return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
         }
         if s.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with the program's absolute path");
@@ -360,7 +360,7 @@ pub fn check_value(v: &Value) -> Result<Map<String, Value>, String> {
     }
     for (k, x) in o {
         if !crate::process::name_ok(k) {
-            return Err(format!("value name {k:?}: lowercase letters, digits, '-', '_' and '.'"));
+            return Err(format!("value name {k:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63"));
         }
         let ok = match x {
             Value::String(s) => s.chars().count() <= 256 && !s.chars().any(char::is_control),

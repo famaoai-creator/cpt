@@ -60,10 +60,7 @@ fn prompt_extensions() -> Vec<String> {
 }
 
 fn identifier(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 64
-        && text.as_bytes()[0].is_ascii_alphanumeric()
-        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    crate::name::ok(text)
 }
 
 fn sha256(text: &str) -> bool {
@@ -140,7 +137,7 @@ impl Entry {
                     || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
                     || !sha256(&pin)
                     || tools.is_empty()
-                    || tools.iter().any(|id| id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                    || tools.iter().any(|id| !crate::name::id_ok(id))
                 {
                     return Err("WASM transport requires a relative module path, SHA-256, and declared tools".into());
                 }

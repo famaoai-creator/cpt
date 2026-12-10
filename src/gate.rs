@@ -109,7 +109,9 @@ impl Gate {
                 return Err("store is for the gate's program: name it in command".into());
             }
             if !crate::store::valid_name(s) {
-                return Err(format!("store {s:?}: a registered extension's name (lowercase letters, digits and '-')"));
+                return Err(format!(
+                    "store {s:?}: a registered extension's name (lowercase letters, digits, '-' and '_', a letter or digit first, at most 63)"
+                ));
             }
         }
         Ok(())

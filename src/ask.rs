@@ -382,8 +382,7 @@ fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: In
 /// A hook command cpt writes for Codex: its built-in adapter's, or a loaded one's
 /// (`cpt hook llm <name>`).
 fn is_cpt_hook(c: &str) -> bool {
-    c.ends_with(" hook codex")
-        || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-'))
+    c.ends_with(" hook codex") || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| crate::name::ok(n))
 }
 
 /// The launch's records, from the audit log of the tree.

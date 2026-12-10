@@ -32,7 +32,7 @@ pub struct Snapshot {
 }
 
 fn file_of(state_dir: &Path, run: &str) -> Result<PathBuf, String> {
-    let safe = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let safe = crate::name::id_ok(run);
     if !safe {
         return Err(format!("unexpected run id {run:?}"));
     }

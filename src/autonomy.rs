@@ -586,8 +586,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
     let mut cedar = Vec::new();
     let mut cedar_policies = BTreeMap::new();
     for name in &f.packs {
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
-            return Err(format!("{}: pack name {name:?}: letters, digits, - and _", path.display()));
+        if !crate::name::ok(name) {
+            return Err(format!("{}: pack name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", path.display()));
         }
         let p = config_dir.join(CONTROLS_DIR).join(format!("{name}.toml"));
         let cp = config_dir.join(CONTROLS_DIR).join(format!("{name}.cedar"));
@@ -1044,11 +1044,7 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
         Some(("ext", x)) => {
             let mut parts = x.splitn(3, '/');
             let (name, c, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next());
-            !name.is_empty()
-                && name.len() <= 32
-                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && crate::label::CompartmentId::new(c).is_ok()
-                && id.is_none_or(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+            crate::name::ok(name) && crate::label::CompartmentId::new(c).is_ok() && id.is_none_or(crate::name::id_ok)
         }
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
         // A loop of <config>/loops.toml (cpt loop run checks it).

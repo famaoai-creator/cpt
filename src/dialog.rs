@@ -104,7 +104,7 @@ pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -
     let tree = store::tree_identity(root)?;
     let (subject, reuse) = match r.reference.as_deref() {
         Some(reference) => {
-            if reference.is_empty() || reference.len() > 128 || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b)) {
+            if !crate::name::reference_ok(reference) {
                 return Err("dialog reference must contain 1 to 128 identifier characters".to_owned().into());
             }
             (format!("dialog:{tree}:{reference}"), true)

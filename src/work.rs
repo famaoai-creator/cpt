@@ -350,12 +350,7 @@ pub fn open_from(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from
 
 pub fn open_referenced(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, source: SourceReference) -> Result<String, String> {
     let reference = &source.reference;
-    if reference.is_empty()
-        || reference.len() > 128
-        || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-        || source.sha256.len() != 64
-        || !source.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !crate::name::reference_ok(reference) || source.sha256.len() != 64 || !source.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err("expected a stable source reference and lowercase SHA-256".into());
     }
     open_record(p, goal, criteria, by, None, Some(source))
