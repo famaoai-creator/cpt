@@ -1472,11 +1472,13 @@ mod tests {
         assert_eq!(addressed("@beta draft the memo"), (Some("beta"), "draft the memo"));
         assert_eq!(addressed("draft @beta"), (None, "draft @beta"));
         // Settings: one desk, or a table of them.
-        let one = desks_of(&json!({"folder": "/t/acme", "compartment": "acme", "roles": ["w"]})).unwrap();
+        // (an absolute folder: with a drive on Windows)
+        let abs = |x: &str| if cfg!(windows) { format!("C:{x}") } else { x.to_owned() };
+        let one = desks_of(&json!({"folder": abs("/t/acme"), "compartment": "acme", "roles": ["w"]})).unwrap();
         assert_eq!(one.len(), 1);
-        let many = desks_of(&json!({"desks": {"acme": {"folder": "/t/acme", "roles": ["w"]}, "beta": {"folder": "/t/beta", "roles": ["w"]}}})).unwrap();
+        let many = desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "roles": ["w"]}, "beta": {"folder": abs("/t/beta"), "roles": ["w"]}}})).unwrap();
         assert_eq!(many.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["acme", "beta"]);
-        assert!(desks_of(&json!({"desks": {"acme": {"folder": "/t/acme", "compartment": "beta"}}})).is_err());
+        assert!(desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "compartment": "beta"}}})).is_err());
         assert!(desks_of(&json!({"desks": {"acme": {"folder": "rel"}}})).is_err());
     }
 

@@ -52,7 +52,7 @@ jobs:
 
       - name: Test libraries and binaries (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable test --locked --workspace --lib --bins
+        run: cargo +stable test --locked --workspace --lib --bins --no-fail-fast
 
       - name: Test managed tool runtimes (Windows)
         if: runner.os == 'Windows'
