@@ -169,6 +169,24 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
    履歴（回・いつ・レビューした版の sha256・コメント数・修正数・対応済みか）は、コンソールの「これまでのレビュー」と `cpt-console review <c> <work>` で見られます。
 
+## Workflow から議事録を点検する
+
+運用者は `cpt def show` の出力を管理ツリーの外にある運用者管理のファイルへ保存します。以下の例では、コンパートメント `example-co` の定義 `default` を使います。
+
+```sh
+cpt def show example-co cpt.minutes-format/1 default > /path/to/operator/minutes-format.json
+```
+
+[設定例](examples/workflow-check.toml) の `program` と `dependencies` をインストール済みキットのパスに、`definition` を上で保存したファイルに合わせて `<config>/ext/workflow.toml` に追記します。議事録が Work の最初の条件であれば `criterion = 0` を使います。設定を受け入れた後、Workflow で点検を実行します。
+
+```sh
+cpt ext accept
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" check w1 minutes
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" review-check w1 minutes
+```
+
+`minutes-lint.py` が必須の見出しや時刻の記載などを点検します。指摘を直したら `check` を再実行します。人は `review-check` の問いに沿って録音や文字起こしを読み合わせ、`cpt work review` で判定します。[Workflow の成果物点検](../../projects/workflow/README.md#成果物の自動点検と人によるレビュー)
+
 ## 議事録の決まり（skill に書いたこと）
 
 - **時刻を引用する**：決定・宿題・未決事項には、それが言われた時刻を `[HH:MM]` で付けます。引用できないものは書きません。

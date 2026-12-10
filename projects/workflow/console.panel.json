@@ -30,6 +30,17 @@
               "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" plan \"$WORK_ID\" writer"
             }
           ]
+        },
+        {
+          "title": "成果物の検査結果と人が確認する問い",
+          "subtitle": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" review-check \"$WORK_ID\" \"$CHECK_NAME\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-workflow \"$CPT\" \"$COMPARTMENT_DIR\" review-check \"$WORK_ID\" \"$CHECK_NAME\""
+            }
+          ]
         }
       ]
     }
