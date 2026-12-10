@@ -17,6 +17,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 getrandom = "0.2"
 toml = "0.8"
+# Time zones by name (Asia/Tokyo) for the autonomy policy, from a database built into cpt
+# (the same on every machine, whatever the OS has).
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 ureq = { version = "3", features = ["json"] }
 # The OS's credential stores: the macOS keychain and the Windows Credential Manager,
