@@ -278,13 +278,7 @@ pub fn tasklist_has(out: &str, pid: u32) -> bool {
 
 fn quiet(argv: &[String]) -> Option<std::process::Output> {
     let (program, args) = argv.split_first()?;
-    std::process::Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
+    std::process::Command::new(program).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
 }
 
 fn proc_stat(pid: u32) -> Option<String> {
@@ -582,8 +576,7 @@ pub fn job_env_moved(os: Os) -> &'static [(&'static str, &'static str)] {
 /// variables, the moved ones, and `path` as PATH (or this process's). Nothing else of
 /// cpt's environment (no credentials, no `DYLD_*`, no `CPT_*`).
 pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::io::Result<Vec<(String, std::ffi::OsString)>> {
-    let mut v: Vec<(String, std::ffi::OsString)> =
-        job_env_kept(os).iter().filter_map(|k| std::env::var_os(k).map(|x| ((*k).to_owned(), x))).collect();
+    let mut v: Vec<(String, std::ffi::OsString)> = job_env_kept(os).iter().filter_map(|k| std::env::var_os(k).map(|x| ((*k).to_owned(), x))).collect();
     for (k, d) in job_env_moved(os) {
         let dir = scratch.join(d);
         std::fs::create_dir_all(&dir)?;
@@ -735,7 +728,10 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             }
             for h in &c.hide {
                 // The closed folder itself: its metadata, not its listing (which names what is in it).
-                prof.push_str(&format!("(deny file-read* (subpath {h}))\n(allow file-read-metadata (literal {h}))\n(deny file-write* (subpath {h}))\n", h = q(h)));
+                prof.push_str(&format!(
+                    "(deny file-read* (subpath {h}))\n(allow file-read-metadata (literal {h}))\n(deny file-write* (subpath {h}))\n",
+                    h = q(h)
+                ));
             }
             for r in c.read.iter().chain(&c.write) {
                 prof.push_str(&format!("(allow file-read* (subpath {}))\n", q(r)));
@@ -746,7 +742,13 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             // The folders above a reopened place, inside a closed one: their own metadata
             // only (not their contents, not their listing), so that a program can resolve
             // the path it works in (swift will not start in a folder it cannot).
-            let mut above: Vec<&Path> = c.read.iter().chain(&c.write).flat_map(|r| r.ancestors().skip(1)).filter(|a| c.hide.iter().any(|h| a.starts_with(h) && *a != h.as_path())).collect();
+            let mut above: Vec<&Path> = c
+                .read
+                .iter()
+                .chain(&c.write)
+                .flat_map(|r| r.ancestors().skip(1))
+                .filter(|a| c.hide.iter().any(|h| a.starts_with(h) && *a != h.as_path()))
+                .collect();
             above.sort();
             above.dedup();
             for a in above {
@@ -764,7 +766,17 @@ pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>)
             // emptied, then the reopened ones put back, then the private ones emptied.
             let s = |p: &Path| p.display().to_string();
             let whole = if c.writes_only { "--ro-bind" } else { "--bind" };
-            let mut v: Vec<String> = vec![s(bwrap?), "--die-with-parent".into(), whole.into(), "/".into(), "/".into(), "--dev".into(), "/dev".into(), "--proc".into(), "/proc".into()];
+            let mut v: Vec<String> = vec![
+                s(bwrap?),
+                "--die-with-parent".into(),
+                whole.into(),
+                "/".into(),
+                "/".into(),
+                "--dev".into(),
+                "/dev".into(),
+                "--proc".into(),
+                "/proc".into(),
+            ];
             if c.writes_only {
                 v.extend(["--tmpfs".into(), "/tmp".into()]);
             }
@@ -819,12 +831,16 @@ fn box_argv(kind: &BoxKind, c: &Confine, inner: &[String]) -> Result<Vec<String>
             })
         }
         BoxKind::Container { image } => {
-            let bin = Facts::host().find("container").ok_or("Apple's container is not installed (a person installs it with cpt tools install apple_container)")?;
+            let bin =
+                Facts::host().find("container").ok_or("Apple's container is not installed (a person installs it with cpt tools install apple_container)")?;
             let answer = quiet(&[bin.display().to_string(), "--version".into()]).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
             match container_version(&answer) {
                 Some((a, b, _)) if (a, b) >= CONTAINER_MIN => {}
                 Some((a, b, c)) => {
-                    return Err(format!("container {a}.{b}.{c} is older than {}.{}; a person updates it with cpt tools install apple_container", CONTAINER_MIN.0, CONTAINER_MIN.1))
+                    return Err(format!(
+                        "container {a}.{b}.{c} is older than {}.{}; a person updates it with cpt tools install apple_container",
+                        CONTAINER_MIN.0, CONTAINER_MIN.1
+                    ))
                 }
                 None => return Err(format!("cannot tell the version of {} ({:?})", bin.display(), answer.trim())),
             }
@@ -875,11 +891,7 @@ pub type Wrap<'a> = dyn Fn(&Confine, &[String]) -> Result<Vec<String>, String> +
 
 /// [`probe`] with the box given as the function that wraps a command in it; `vm`: the box
 /// is another machine (its network is read from its links, not tried from here).
-pub fn probe_with(
-    wrap: &Wrap<'_>,
-    vm: bool,
-    net_client: Option<&[String]>,
-) -> Result<(), String> {
+pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> Result<(), String> {
     let base = std::env::temp_dir().join(format!(
         "cpt-box-probe-{}-{}-{}",
         std::process::id(),
@@ -907,9 +919,8 @@ pub fn probe_with(
                 ),
                 None => String::new(),
             },
-            true => {
-                "for n in /sys/class/net/*; do i=${n##*/}; [ \"$i\" = lo ] && continue; [ $(( $(cat $n/flags) & 1 )) -eq 0 ] || r=\"$r network\"; done\n".to_owned()
-            }
+            true => "for n in /sys/class/net/*; do i=${n##*/}; [ \"$i\" = lo ] && continue; [ $(( $(cat $n/flags) & 1 )) -eq 0 ] || r=\"$r network\"; done\n"
+                .to_owned(),
         };
         let script = format!(
             "r=\ncat {hs} >/dev/null 2>&1 && r=\"$r read-closed\"\ncat {ps} >/dev/null 2>&1 && r=\"$r read-private\"\n\
@@ -922,9 +933,22 @@ pub fn probe_with(
             os = q(&open.join("seen")),
             wo = q(&work.join("ok")),
         );
-        let c = Confine { hide: vec![hide.clone()], read: vec![open.clone()], write: vec![work.clone()], private: vec![private.clone()], network: false, egress_proxy: None, workdir: Some(open.clone()), writes_only: false };
+        let c = Confine {
+            hide: vec![hide.clone()],
+            read: vec![open.clone()],
+            write: vec![work.clone()],
+            private: vec![private.clone()],
+            network: false,
+            egress_proxy: None,
+            workdir: Some(open.clone()),
+            writes_only: false,
+        };
         let argv = wrap(&c, &["/bin/sh".into(), "-c".into(), script])?;
-        let o = std::process::Command::new(&argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+        let o = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
         drop(listener);
         let out = String::from_utf8_lossy(&o.stdout);
         let Some(line) = out.lines().find_map(|l| l.strip_prefix("cpt-box:")) else {
@@ -1212,7 +1236,8 @@ pub fn parse_front_window(_os: Os, out: &str) -> Result<FrontWindow, String> {
     let mut w = FrontWindow { app: app.trim().into(), title: title.trim().into(), bounds: None, id: None };
     match place.contains(',') {
         true => {
-            let n: Vec<i64> = place.split(',').map(|v| v.trim().parse::<i64>()).collect::<Result<_, _>>().map_err(|_| format!("not a window's place: {place:?}"))?;
+            let n: Vec<i64> =
+                place.split(',').map(|v| v.trim().parse::<i64>()).collect::<Result<_, _>>().map_err(|_| format!("not a window's place: {place:?}"))?;
             match n[..] {
                 [x, y, ww, hh] if ww > 0 && hh > 0 => w.bounds = Some((x, y, ww, hh)),
                 _ => return Err(format!("not a window's place: {place:?}")),
@@ -1320,8 +1345,7 @@ pub(crate) fn publish_new_work_file(root: &Path, target: &Path, bytes: &[u8]) ->
     };
     let directory = descend()?;
     let temp = format!(".document-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
-    let fd = openat(&staging, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR)?;
+    let fd = openat(&staging, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
     let mut file = std::fs::File::from(fd);
     let result = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;

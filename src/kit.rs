@@ -104,7 +104,9 @@ pub fn parse(text: &str) -> Result<Kit, String> {
             }
             for (kind, r) in k.requires.iter().flatten() {
                 if !crate::defs::type_ok(kind) {
-                    return Err(format!("kit.toml: requires {kind:?}: a definition type cpt.<type>/<version>, the type lowercase letters, digits and '-' (e.g. cpt.glossary/1)"));
+                    return Err(format!(
+                        "kit.toml: requires {kind:?}: a definition type cpt.<type>/<version>, the type lowercase letters, digits and '-' (e.g. cpt.glossary/1)"
+                    ));
                 }
                 if r.why.as_ref().is_some_and(|w| w.len() > MAX_WHY || w.contains(['\n', '\r'])) {
                     return Err(format!("kit.toml: requires {kind:?}: why is one line of at most {MAX_WHY} bytes"));
@@ -168,7 +170,12 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         if !crate::process::name_ok(id) {
             return Err(format!("kit.toml: source {id:?}: a name of lowercase letters, digits, '-', '_' and '.'"));
         }
-        let prog = s.get("command").and_then(|c| c.as_array()).and_then(|c| c.first()).and_then(|p| p.as_str()).ok_or_else(|| format!("source '{id}': command = [\"<program in the kit>\", ...]"))?;
+        let prog = s
+            .get("command")
+            .and_then(|c| c.as_array())
+            .and_then(|c| c.first())
+            .and_then(|p| p.as_str())
+            .ok_or_else(|| format!("source '{id}': command = [\"<program in the kit>\", ...]"))?;
         if !rel_ok(prog) {
             return Err(format!("source '{id}': its program {prog:?} is a path in the kit's folder"));
         }
@@ -194,13 +201,16 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
                 if let Some((_, sha, _)) = declarations.iter().find(|(f, _, _)| Path::new(f).file_name().is_some_and(|b| b == Path::new(file))) {
                     let bad_pin = u.get("sha256").and_then(toml::Value::as_str).is_none_or(|x| x.len() != 64 || !x.chars().all(|c| c.is_ascii_hexdigit()));
                     if bad_pin {
-                        u.as_table_mut().ok_or_else(|| format!("kit.toml: request.label process '{name}' is not a table"))?.insert("sha256".into(), toml::Value::String(sha.clone()));
+                        u.as_table_mut()
+                            .ok_or_else(|| format!("kit.toml: request.label process '{name}' is not a table"))?
+                            .insert("sha256".into(), toml::Value::String(sha.clone()));
                     }
                 }
             }
         }
         let filled = toml::to_string(&v).map_err(|e| e.to_string())?;
-        crate::label::Label::parse(&format!("compartment = \"kit-check\"\n{filled}")).map_err(|e| format!("kit.toml: request.label, with its process pins filled: {e}"))?;
+        crate::label::Label::parse(&format!("compartment = \"kit-check\"\n{filled}"))
+            .map_err(|e| format!("kit.toml: request.label, with its process pins filled: {e}"))?;
     }
     // A connector program inside the kit must be one of its installed programs, and every
     // write a process may ask of a connector the kit declares must have an effect entry.
@@ -218,7 +228,9 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
                     for a in args.iter().filter_map(toml::Value::as_str) {
                         if let Some(rel) = a.strip_prefix(&prefix) {
                             if !k.programs.iter().any(|p| p == rel) {
-                                return Err(format!("kit.toml: connector '{cname}' uses {a:?}, but {rel:?} is not in programs = [...], so install would not place it"));
+                                return Err(format!(
+                                    "kit.toml: connector '{cname}' uses {a:?}, but {rel:?} is not in programs = [...], so install would not place it"
+                                ));
                             }
                         }
                     }
@@ -231,9 +243,13 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
                                 continue;
                             }
                             let effects = c.get("effects").and_then(toml::Value::as_table);
-                            let covered = effects.is_some_and(|es| es.keys().any(|p| p == tool || (p.ends_with('*') && tool.starts_with(p.trim_end_matches('*')))));
+                            let covered =
+                                effects.is_some_and(|es| es.keys().any(|p| p == tool || (p.ends_with('*') && tool.starts_with(p.trim_end_matches('*')))));
                             if !covered {
-                                return Err(format!("kit.toml: process '{}' may ask for {}, but connector '{cname}' declares no effect covering '{tool}'", p.name, a.tool));
+                                return Err(format!(
+                                    "kit.toml: process '{}' may ask for {}, but connector '{cname}' declares no effect covering '{tool}'",
+                                    p.name, a.tool
+                                ));
                             }
                         }
                     }
@@ -388,8 +404,11 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     let manifest = fs::read_to_string(dir.join("kit.toml")).map_err(|e| e.to_string())?;
     fs::write(home.join("kit.toml"), &manifest).map_err(|e| e.to_string())?;
     if let Some(root) = root {
-        audit::append(root, &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "install", "kit": k.name, "version": k.version,
-                                     "kit_sha256": audit::sha256_hex(manifest.as_bytes()), "wrote": wrote, "by": by }))?;
+        audit::append(
+            root,
+            &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "install", "kit": k.name, "version": k.version,
+                                     "kit_sha256": audit::sha256_hex(manifest.as_bytes()), "wrote": wrote, "by": by }),
+        )?;
     }
     // Definitions are each compartment's own: the kit installs none, and its requirements are
     // kept with its manifest; status says per compartment which are there.
@@ -468,7 +487,9 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
         out.push(json!({ "file": compartment.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<compartment>/.label.toml (give --compartment)".into()),
                          "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
     }
-    for (what, path, text) in [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)] {
+    for (what, path, text) in
+        [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)]
+    {
         if let Some(raw) = text {
             let t = fill(raw);
             let want: toml::Value = toml::Value::Table(toml::from_str(&t).map_err(|e| e.to_string())?);

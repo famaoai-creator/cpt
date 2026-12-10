@@ -76,7 +76,6 @@ pub fn built_in_names() -> Vec<&'static str> {
     built_in_llms().into_iter().chain([WEB, "cpt"]).collect()
 }
 
-
 /// The agent program `cpt run` starts for an LLM: a built-in adapter's, by the adapter's
 /// name (`agent = "codex"` in `connections.toml`; the set is the adapters'), or the
 /// agent of a WebAssembly adapter the connection pins.
@@ -140,7 +139,14 @@ impl std::fmt::Display for Agent {
 pub enum Kind {
     /// An LLM contract: the agent that runs it, its environment, and its settings (Claude
     /// Code's settings, or Codex's `config.toml` keys).
-    Llm { agent: Agent, env: BTreeMap<String, String>, settings: Map<String, Value>, wasm: Option<WasmRef>, choice: Choice, contract: Contract },
+    Llm {
+        agent: Agent,
+        env: BTreeMap<String, String>,
+        settings: Map<String, Value>,
+        wasm: Option<WasmRef>,
+        choice: Choice,
+        contract: Contract,
+    },
     /// An MCP server definition, as in Claude Code's `mcpServers`.
     Connector(Map<String, Value>),
     /// A perception engine (see [`crate::perceive`]).
@@ -302,9 +308,7 @@ impl Connections {
             let builtins = crate::perceive::builtin();
             for entry in registered {
                 let name = entry.engine.name.clone();
-                if connections.kind(&name).is_some()
-                    || builtins.iter().any(|engine| engine.name == name)
-                {
+                if connections.kind(&name).is_some() || builtins.iter().any(|engine| engine.name == name) {
                     return Err(format!("generation extension '{name}' conflicts with an existing connection or engine"));
                 }
                 connections.defs.insert(name, Kind::Engine(entry.engine));
@@ -379,8 +383,9 @@ impl Connections {
                         reads.insert(name.clone(), list);
                     }
                     if let Some(e) = t.remove("effects") {
-                        let table: BTreeMap<String, crate::act::Effect> =
-                            e.try_into().map_err(|_| format!("'{name}': effects is a table of tool names (or patterns) and \"reversible\" or \"irreversible\""))?;
+                        let table: BTreeMap<String, crate::act::Effect> = e
+                            .try_into()
+                            .map_err(|_| format!("'{name}': effects is a table of tool names (or patterns) and \"reversible\" or \"irreversible\""))?;
                         if let Some(bad) = table.keys().find(|k| k.is_empty() || k.contains(':')) {
                             return Err(format!("'{name}': effects names {bad:?}: a tool name, or a pattern with * at its start or end").into());
                         }

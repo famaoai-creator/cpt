@@ -75,7 +75,11 @@ fn a_boxed_command_reaches_allowed_hosts_through_the_proxy_and_nothing_else() {
     let t2 = tree("127.0.0.1");
     let prepared = cpt::boxed::prepare(&t2.root, &t2.root.join("b"), "curl -sS --max-time 10 http://example.com/", &t2.config, &t2.state, "").unwrap();
     let o = prepared.output().unwrap();
-    assert!(!o.status.success() || !String::from_utf8_lossy(&o.stdout).contains("Example"), "example.com must not answer: {}", String::from_utf8_lossy(&o.stdout));
+    assert!(
+        !o.status.success() || !String::from_utf8_lossy(&o.stdout).contains("Example"),
+        "example.com must not answer: {}",
+        String::from_utf8_lossy(&o.stdout)
+    );
     let text = std::fs::read_to_string(cpt::audit::log_path(&t2.root)).unwrap();
     assert!(text.lines().any(|l| l.contains("\"egress\"") && l.contains("example.com") && l.contains("false")), "refusal recorded: {text}");
 }

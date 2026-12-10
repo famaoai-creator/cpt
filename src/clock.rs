@@ -44,10 +44,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
 /// True for a well-formed `YYYY-MM-DD`, which then compares correctly as a string.
 pub fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 /// Days since 1970-01-01 of a civil date. Howard Hinnant's `days_from_civil`.
@@ -66,21 +63,9 @@ fn days(y: i64, m: u32, d: u32) -> i64 {
 /// fact to keep, and "09:00" means nothing without where.
 pub fn parse(s: &str) -> Option<i64> {
     let s = s.trim();
-    let num = |a: &str| -> Option<i64> {
-        (!a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()))
-            .then(|| a.parse().ok())
-            .flatten()
-    };
-    let (y, m, d) = (
-        num(s.get(0..4)?)?,
-        num(s.get(5..7)?)? as u32,
-        num(s.get(8..10)?)? as u32,
-    );
-    if s.as_bytes().get(4) != Some(&b'-')
-        || s.as_bytes().get(7) != Some(&b'-')
-        || !(1..=12).contains(&m)
-        || d == 0
-    {
+    let num = |a: &str| -> Option<i64> { (!a.is_empty() && a.bytes().all(|c| c.is_ascii_digit())).then(|| a.parse().ok()).flatten() };
+    let (y, m, d) = (num(s.get(0..4)?)?, num(s.get(5..7)?)? as u32, num(s.get(8..10)?)? as u32);
+    if s.as_bytes().get(4) != Some(&b'-') || s.as_bytes().get(7) != Some(&b'-') || !(1..=12).contains(&m) || d == 0 {
         return None;
     }
     let day = days(y, m, d);
@@ -122,10 +107,7 @@ mod tests {
     #[test]
     fn parses_times() {
         assert_eq!(super::parse("2026-12-04T06:34:56Z"), Some(1_796_366_096));
-        assert_eq!(
-            super::parse("2026-12-04T15:34:56+09:00"),
-            Some(1_796_366_096)
-        );
+        assert_eq!(super::parse("2026-12-04T15:34:56+09:00"), Some(1_796_366_096));
         assert_eq!(super::parse("2026-12-04"), Some(1_796_342_400));
         assert_eq!(super::parse("2000-02-29"), Some(951_782_400));
         assert_eq!(super::parse("2026-02-30"), None);

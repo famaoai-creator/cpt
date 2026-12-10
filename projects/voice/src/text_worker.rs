@@ -12,28 +12,11 @@ pub(super) struct PersistentTextWorker {
 
 impl PersistentTextWorker {
     pub(super) async fn start(command: &str, args: &[&str], env: &[String]) -> Result<Self> {
-        let mut process = super::worker(command, env)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        let stdin = process
-            .stdin
-            .take()
-            .ok_or("text worker stdin unavailable")?;
-        let stdout = BufReader::new(
-            process
-                .stdout
-                .take()
-                .ok_or("text worker stdout unavailable")?,
-        );
-        let mut worker = Self {
-            process,
-            stdin,
-            stdout,
-        };
+        let mut process =
+            super::worker(command, env).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+        let stdin = process.stdin.take().ok_or("text worker stdin unavailable")?;
+        let stdout = BufReader::new(process.stdout.take().ok_or("text worker stdout unavailable")?);
+        let mut worker = Self { process, stdin, stdout };
         let ready = worker.line().await?;
         if serde_json::from_slice::<Value>(&ready)?["type"] != "ready" {
             return Err("text worker did not confirm readiness".into());
@@ -43,10 +26,7 @@ impl PersistentTextWorker {
 
     async fn line(&mut self) -> Result<Vec<u8>> {
         let mut line = Vec::new();
-        let length = (&mut self.stdout)
-            .take(32 * 1024 + 1)
-            .read_until(b'\n', &mut line)
-            .await?;
+        let length = (&mut self.stdout).take(32 * 1024 + 1).read_until(b'\n', &mut line).await?;
         if length == 0 || length > 32 * 1024 || line.last() != Some(&b'\n') {
             return Err("invalid persistent text worker response size or terminator".into());
         }
@@ -64,11 +44,7 @@ impl PersistentTextWorker {
     }
 
     pub(super) async fn finish(self) -> Result<()> {
-        let Self {
-            mut process,
-            stdin,
-            mut stdout,
-        } = self;
+        let Self { mut process, stdin, mut stdout } = self;
         drop(stdin);
         let mut extra = [0];
         let status = tokio::time::timeout(Duration::from_secs(3), async {
@@ -93,10 +69,7 @@ mod tests {
 
     #[test]
     fn reuses_one_worker_and_requires_clean_eof() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let script = r#"
                 printf '%s\n' '{"type":"ready"}'
@@ -106,22 +79,15 @@ mod tests {
                     printf '{"turn":%s}\n' "$i"
                 done
             "#;
-            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[])
-                .await
-                .unwrap();
+            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
             for turn in [1, 2] {
                 let reply = worker.exchange(&json!({"text": "hi"}), 1024).await.unwrap();
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&reply).unwrap(),
-                    json!({"turn": turn})
-                );
+                assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap(), json!({"turn": turn}));
             }
             worker.finish().await.unwrap();
 
             let script = format!("{script}\nprintf 'unexpected\\n'");
-            let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[])
-                .await
-                .unwrap();
+            let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[]).await.unwrap();
             assert!(worker.finish().await.is_err());
         });
     }

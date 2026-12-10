@@ -20,11 +20,7 @@ fn format_name(ext: &str) -> &'static str {
 
 fn read_delimited(source: &str, format: &str, result: &mut DocumentRead) -> String {
     let delimiter = if format == "tsv" { b'\t' } else { b',' };
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .has_headers(false)
-        .flexible(true)
-        .from_reader(source.as_bytes());
+    let mut reader = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).flexible(true).from_reader(source.as_bytes());
     let mut rows = Vec::new();
     for row in reader.records() {
         match row {
@@ -46,10 +42,7 @@ fn read_delimited(source: &str, format: &str, result: &mut DocumentRead) -> Stri
     }
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     if rows.len() > DELIMITED_TABLE_MAX_ROWS || width > DELIMITED_TABLE_MAX_COLS {
-        result.warnings.push(format!(
-            "{format} left as-is ({} rows, {width} columns) — use data tools for queries",
-            rows.len()
-        ));
+        result.warnings.push(format!("{format} left as-is ({} rows, {width} columns) — use data tools for queries", rows.len()));
         return source.to_string();
     }
     let markdown = markdown_table(&rows);

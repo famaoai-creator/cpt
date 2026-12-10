@@ -103,14 +103,7 @@ fn style_default() -> String {
     "standard".into()
 }
 /// The styles the GUI knows.
-pub const STYLES: &[&str] = &[
-    "standard",
-    "editorial",
-    "midnight-signal",
-    "graphite-executive",
-    "aurora",
-    "paper-minimal",
-];
+pub const STYLES: &[&str] = &["standard", "editorial", "midnight-signal", "graphite-executive", "aurora", "paper-minimal"];
 fn accent_default() -> String {
     "#2f6fed".into()
 }
@@ -119,13 +112,7 @@ fn scale_default() -> f64 {
 }
 impl Default for Look {
     fn default() -> Self {
-        Look {
-            theme: theme_default(),
-            style: style_default(),
-            density: density_default(),
-            accent: accent_default(),
-            font_scale: 1.0,
-        }
+        Look { theme: theme_default(), style: style_default(), density: density_default(), accent: accent_default(), font_scale: 1.0 }
     }
 }
 
@@ -142,10 +129,7 @@ fn seconds_default() -> u32 {
 }
 impl Default for Refresh {
     fn default() -> Self {
-        Refresh {
-            seconds: 15,
-            paused: false,
-        }
+        Refresh { seconds: 15, paused: false }
     }
 }
 
@@ -169,11 +153,7 @@ fn yes() -> bool {
 }
 impl Default for Gui {
     fn default() -> Self {
-        Gui {
-            port: 0,
-            open_browser: true,
-            grant_hours: 12,
-        }
+        Gui { port: 0, open_browser: true, grant_hours: 12 }
     }
 }
 
@@ -190,11 +170,7 @@ pub struct Tui {
 }
 impl Default for Tui {
     fn default() -> Self {
-        Tui {
-            mouse: true,
-            unicode: true,
-            width: 0,
-        }
+        Tui { mouse: true, unicode: true, width: 0 }
     }
 }
 
@@ -213,9 +189,7 @@ fn base_default() -> String {
 }
 
 /// The color names a theme may set.
-pub const COLORS: &[&str] = &[
-    "bg", "surface", "raised", "fg", "muted", "line", "accent", "ok", "warn", "bad", "info",
-];
+pub const COLORS: &[&str] = &["bg", "surface", "raised", "fg", "muted", "line", "accent", "ok", "warn", "bad", "info"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -265,21 +239,8 @@ pub const TODAY: &str = "today";
 const DAY_KEYS: &[&str] = &["g t", "a"];
 
 /// Commands a key may run, in every face.
-pub const COMMANDS: &[&str] = &[
-    "act",
-    "layout",
-    "refresh",
-    "pause",
-    "search",
-    "palette",
-    "help",
-    "settings",
-    "theme",
-    "compartment",
-    "focus-next",
-    "focus-prev",
-    "drawer-close",
-];
+pub const COMMANDS: &[&str] =
+    &["act", "layout", "refresh", "pause", "search", "palette", "help", "settings", "theme", "compartment", "focus-next", "focus-prev", "drawer-close"];
 
 impl Config {
     /// The file, or the defaults when there is none.
@@ -329,19 +290,8 @@ impl Config {
 
     /// The layouts in their tabs' order.
     pub fn tab_order(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .tabs
-            .iter()
-            .filter(|t| self.layout.contains_key(*t))
-            .cloned()
-            .collect();
-        out.extend(
-            self.layout
-                .keys()
-                .filter(|k| !out.contains(k))
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
+        let mut out: Vec<String> = self.tabs.iter().filter(|t| self.layout.contains_key(*t)).cloned().collect();
+        out.extend(self.layout.keys().filter(|k| !out.contains(k)).cloned().collect::<Vec<_>>());
         out
     }
 
@@ -358,45 +308,25 @@ impl Config {
             }
         }
         if !self.layout.contains_key(&self.start) {
-            p.push(format!(
-                "start {:?}: no [layout.{}]",
-                self.start, self.start
-            ));
+            p.push(format!("start {:?}: no [layout.{}]", self.start, self.start));
         }
         if let Some(s) = &self.surface {
             if !valid_name(s) {
                 p.push(format!("surface {s:?}: an extension's name (a-z, 0-9, -)"));
             }
         }
-        let themes: Vec<&str> = ["auto", "light", "dark"]
-            .into_iter()
-            .chain(self.theme.keys().map(String::as_str))
-            .collect();
+        let themes: Vec<&str> = ["auto", "light", "dark"].into_iter().chain(self.theme.keys().map(String::as_str)).collect();
         if !themes.contains(&self.look.theme.as_str()) {
-            p.push(format!(
-                "look.theme {:?}: one of {}",
-                self.look.theme,
-                themes.join(", ")
-            ));
+            p.push(format!("look.theme {:?}: one of {}", self.look.theme, themes.join(", ")));
         }
         if !STYLES.contains(&self.look.style.as_str()) {
-            p.push(format!(
-                "look.style {:?}: one of {}",
-                self.look.style,
-                STYLES.join(", ")
-            ));
+            p.push(format!("look.style {:?}: one of {}", self.look.style, STYLES.join(", ")));
         }
         if !["comfortable", "compact"].contains(&self.look.density.as_str()) {
-            p.push(format!(
-                "look.density {:?}: comfortable or compact",
-                self.look.density
-            ));
+            p.push(format!("look.density {:?}: comfortable or compact", self.look.density));
         }
         if !is_color(&self.look.accent) {
-            p.push(format!(
-                "look.accent {:?}: a color #rrggbb",
-                self.look.accent
-            ));
+            p.push(format!("look.accent {:?}: a color #rrggbb", self.look.accent));
         }
         if !(0.75..=1.5).contains(&self.look.font_scale) {
             p.push("look.font_scale: 0.75 to 1.5".into());
@@ -409,42 +339,28 @@ impl Config {
         }
         for (name, t) in &self.theme {
             if !valid_name(name) || ["auto", "light", "dark"].contains(&name.as_str()) {
-                p.push(format!(
-                    "[theme.{name}]: a name of a-z, 0-9, - (not auto, light, dark)"
-                ));
+                p.push(format!("[theme.{name}]: a name of a-z, 0-9, - (not auto, light, dark)"));
             }
             if !["light", "dark"].contains(&t.base.as_str()) {
                 p.push(format!("[theme.{name}] base: light or dark"));
             }
             for (k, v) in &t.colors {
                 if !COLORS.contains(&k.as_str()) {
-                    p.push(format!(
-                        "[theme.{name}.colors] {k}: one of {}",
-                        COLORS.join(", ")
-                    ));
+                    p.push(format!("[theme.{name}.colors] {k}: one of {}", COLORS.join(", ")));
                 } else if !is_color(v) {
-                    p.push(format!(
-                        "[theme.{name}.colors] {k} = {v:?}: a color #rrggbb"
-                    ));
+                    p.push(format!("[theme.{name}.colors] {k} = {v:?}: a color #rrggbb"));
                 }
             }
         }
         for (key, cmd) in &self.keys {
             if key.trim().is_empty() || key.split(' ').count() > 3 {
-                p.push(format!(
-                    "keys {key:?}: one key, or up to three in a row (\"g o\")"
-                ));
+                p.push(format!("keys {key:?}: one key, or up to three in a row (\"g o\")"));
             }
             let mut w = cmd.split_whitespace();
             match (w.next(), w.next()) {
-                (Some("layout"), Some(l)) if !self.layout.contains_key(l) => {
-                    p.push(format!("keys {key:?}: no layout {l:?}"))
-                }
+                (Some("layout"), Some(l)) if !self.layout.contains_key(l) => p.push(format!("keys {key:?}: no layout {l:?}")),
                 (Some("layout"), None) => p.push(format!("keys {key:?}: layout needs its name")),
-                (Some(c), _) if !COMMANDS.contains(&c) => p.push(format!(
-                    "keys {key:?}: {c:?} is not a command ({})",
-                    COMMANDS.join(", ")
-                )),
+                (Some(c), _) if !COMMANDS.contains(&c) => p.push(format!("keys {key:?}: {c:?} is not a command ({})", COMMANDS.join(", "))),
                 (None, _) => p.push(format!("keys {key:?}: no command")),
                 _ => {}
             }
@@ -465,12 +381,7 @@ impl Config {
                     p.push(format!(
                         "{at}: no panel {:?} (built in: {}; extensions: ext:<name>)",
                         s.kind,
-                        panels
-                            .iter()
-                            .filter(|x| !x.starts_with("ext:"))
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        panels.iter().filter(|x| !x.starts_with("ext:")).cloned().collect::<Vec<_>>().join(", ")
                     ));
                 }
                 if s.span == 0 || s.span > l.columns {
@@ -489,10 +400,7 @@ impl Config {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty()
-        && n.len() <= 63
-        && n.chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    !n.is_empty() && n.len() <= 63 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 pub fn is_color(s: &str) -> bool {
@@ -506,16 +414,12 @@ pub const DEFAULT: &str = include_str!("../console.example.toml");
 
 /// Change one value (`look.theme`, `refresh.seconds`, `start`, ...) in the file's text.
 pub fn set_value(text: &str, dotted: &str, value: &serde_json::Value) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let parts: Vec<&str> = dotted.split('.').collect();
     let (last, path) = parts.split_last().ok_or("no key")?;
     let mut table = doc.as_table_mut();
     for p in path {
-        let entry = table
-            .entry(p)
-            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let entry = table.entry(p).or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
         table = entry.as_table_mut().ok_or(format!("{p} is not a table"))?;
     }
     let v: toml_edit::Value = match value {
@@ -534,17 +438,9 @@ pub fn set_layout(text: &str, name: &str, layout: &Layout) -> Result<String, Str
     if !valid_name(name) {
         return Err(format!("{name:?}: a layout's name is a-z, 0-9, -"));
     }
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let new: toml_edit::DocumentMut = toml::to_string(layout)
-        .map_err(|e| e.to_string())?
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let layouts = doc
-        .as_table_mut()
-        .entry("layout")
-        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let new: toml_edit::DocumentMut = toml::to_string(layout).map_err(|e| e.to_string())?.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let layouts = doc.as_table_mut().entry("layout").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
     let layouts = layouts.as_table_mut().ok_or("layout is not a table")?;
     layouts.set_implicit(true);
     let mut t = new.as_table().clone();
@@ -555,9 +451,7 @@ pub fn set_layout(text: &str, name: &str, layout: &Layout) -> Result<String, Str
 
 /// Remove layout `name`.
 pub fn remove_layout(text: &str, name: &str) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     if let Some(l) = doc.get_mut("layout").and_then(|l| l.as_table_mut()) {
         l.remove(name);
     }
@@ -572,20 +466,13 @@ mod tests {
     use super::*;
 
     fn builtin() -> Vec<String> {
-        crate::panels::BUILTIN
-            .iter()
-            .map(|p| p.name.to_string())
-            .collect()
+        crate::panels::BUILTIN.iter().map(|p| p.name.to_string()).collect()
     }
 
     #[test]
     fn the_defaults_hold() {
         let c = Config::defaults();
-        assert!(
-            c.problems(&builtin()).is_empty(),
-            "{:?}",
-            c.problems(&builtin())
-        );
+        assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
         assert!(c.layout.contains_key(&c.start));
     }
 
@@ -608,29 +495,17 @@ mod tests {
     fn problems_are_named() {
         let c = Config::parse("start = \"x\"\n[look]\ntheme = \"neon\"\naccent = \"red\"\n[keys]\n\"q\" = \"explode\"\n[layout.x]\ncolumns = 4\n[[layout.x.panel]]\nuse = \"nope\"\nspan = 9\n").unwrap();
         let p = c.problems(&builtin()).join("\n");
-        for want in [
-            "look.theme",
-            "look.accent",
-            "explode",
-            "no panel \"nope\"",
-            "span 1 to 4",
-        ] {
+        for want in ["look.theme", "look.accent", "explode", "no panel \"nope\"", "span 1 to 4"] {
             assert!(p.contains(want), "{want} in {p}");
         }
-        assert!(
-            Config::parse("bogus = 1").is_err(),
-            "unknown keys are refused"
-        );
+        assert!(Config::parse("bogus = 1").is_err(), "unknown keys are refused");
     }
 
     #[test]
     fn writing_keeps_comments() {
         let text = "# mine\nstart = \"overview\"\n[look]\ntheme = \"auto\" # keep\n";
         let t = set_value(text, "look.theme", &serde_json::json!("dark")).unwrap();
-        assert!(
-            t.contains("# mine") && t.contains("theme = \"dark\""),
-            "{t}"
-        );
+        assert!(t.contains("# mine") && t.contains("theme = \"dark\""), "{t}");
         let t = set_value(&t, "refresh.seconds", &serde_json::json!(30)).unwrap();
         assert_eq!(Config::parse(&t).unwrap().refresh.seconds, 30);
         let l = Layout {
@@ -652,11 +527,7 @@ mod tests {
         assert_eq!(c.layout["mine"], l);
         assert!(t.contains("# mine"));
         let t = format!("tabs = [\"mine\", \"work\"]\n{t}");
-        assert_eq!(
-            Config::parse(&t).unwrap().tab_order(),
-            ["today", "mine"],
-            "a tab with no layout is not shown (the day's layout is always there)"
-        );
+        assert_eq!(Config::parse(&t).unwrap().tab_order(), ["today", "mine"], "a tab with no layout is not shown (the day's layout is always there)");
         let t = remove_layout(&t, "mine").unwrap();
         let c = Config::parse(&t).unwrap();
         assert!(!c.layout.contains_key("mine") && c.tabs == ["work"], "{t}");

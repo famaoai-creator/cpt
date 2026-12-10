@@ -61,7 +61,11 @@ fn an_operator_adds_backends_and_chooses_among_them() {
     assert_eq!(sox.plan(&Req::Record { input: None, seconds: 99 }, Path::new("/r.wav")).unwrap().join(" "), "rec -q /r.wav trim 0 60");
     let cam = c.choose(Os::Darwin, "camera", &|_| true, &|_| true).unwrap();
     assert!(cam.plan(&Req::Record { input: None, seconds: 0 }, Path::new("/p.jpg")).unwrap_err().contains("{input}"));
-    assert_eq!(cam.plan(&Req::Record { input: Some("FaceTime HD; rm -rf ~"), seconds: 0 }, Path::new("/p.jpg")).unwrap()[3], "FaceTime HD; rm -rf ~", "one argument: no shell");
+    assert_eq!(
+        cam.plan(&Req::Record { input: Some("FaceTime HD; rm -rf ~"), seconds: 0 }, Path::new("/p.jpg")).unwrap()[3],
+        "FaceTime HD; rm -rf ~",
+        "one argument: no shell"
+    );
     let wl = c.choose(Os::Linux, "window", &|_| true, &|_| true).unwrap();
     let w = FrontWindow { app: "a".into(), title: "t".into(), bounds: Some((5, 6, 70, 80)), id: None };
     assert_eq!(wl.plan(&Req::Shot(&Shot::Window(w)), Path::new("/w.png")).unwrap()[2], "5,6 70x80");
@@ -114,7 +118,10 @@ fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
     let said = base.join("said.txt");
     fs::write(
         cfg.join("devices.toml"),
-        format!("[use]\nspeaker = \"copy\"\n[backend.copy]\ndevice = \"speaker\"\nos = [\"darwin\", \"linux\"]\ncommand = [\"cp\", \"{{file}}\", \"{}\"]\n", said.display()),
+        format!(
+            "[use]\nspeaker = \"copy\"\n[backend.copy]\ndevice = \"speaker\"\nos = [\"darwin\", \"linux\"]\ncommand = [\"cp\", \"{{file}}\", \"{}\"]\n",
+            said.display()
+        ),
     )
     .unwrap();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
@@ -130,7 +137,8 @@ fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
     assert_ne!(r["result"]["isError"], true, "{r}");
     assert_eq!(fs::read_to_string(&said).unwrap(), "via the operator's backend");
     // cpt device list shows the choice.
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["device", "list"]).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_SESSION").output().unwrap();
+    let o =
+        std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["device", "list"]).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_SESSION").output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     let speaker = v["items"].as_array().unwrap().iter().find(|d| d["device"] == "speaker").unwrap().clone();
     assert_eq!(speaker["backend"], "copy");

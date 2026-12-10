@@ -253,7 +253,12 @@ fn file_tools(web: bool) -> Vec<ToolDef> {
             json!({ "file_path": path("the file"), "offset": { "type": "integer", "description": "first line (1-based)" }, "limit": { "type": "integer", "description": "number of lines" } }),
             &["file_path"],
         ),
-        def("Write", "Write a text file whole (made if missing, replaced if not).", json!({ "file_path": path("the file"), "content": { "type": "string" } }), &["file_path", "content"]),
+        def(
+            "Write",
+            "Write a text file whole (made if missing, replaced if not).",
+            json!({ "file_path": path("the file"), "content": { "type": "string" } }),
+            &["file_path", "content"],
+        ),
         def(
             "Edit",
             "Replace text in a file: old_string must occur exactly once, unless replace_all.",
@@ -302,7 +307,8 @@ impl Agent {
             }
             None => None,
             Some((prog, args)) => {
-                let out = Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("key_command {prog}: {e}"))?;
+                let out =
+                    Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("key_command {prog}: {e}"))?;
                 if !out.status.success() {
                     return Err(format!("key_command {prog} failed ({})", out.status));
                 }
@@ -331,7 +337,10 @@ impl Agent {
         let mut instructions = Vec::new();
         for (name, def) in agent.config.servers.clone() {
             let started = Server::start(&name, &def).and_then(|mut s| {
-                let init = s.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "cpt-agent", "version": env!("CARGO_PKG_VERSION") } }))?;
+                let init = s.call(
+                    "initialize",
+                    json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "cpt-agent", "version": env!("CARGO_PKG_VERSION") } }),
+                )?;
                 s.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
                 let list = s.call("tools/list", json!({}))?;
                 Ok((s, init, list))
@@ -346,7 +355,11 @@ impl Agent {
                         let Some(tn) = t["name"].as_str() else { continue };
                         let Some(n) = tool_name(&name, tn) else { continue };
                         let schema = if t["inputSchema"].is_object() { t["inputSchema"].clone() } else { json!({ "type": "object" }) };
-                        agent.tools.push(ToolDef { name: n.clone(), description: t["description"].as_str().unwrap_or_default().chars().take(1024).collect(), schema });
+                        agent.tools.push(ToolDef {
+                            name: n.clone(),
+                            description: t["description"].as_str().unwrap_or_default().chars().take(1024).collect(),
+                            schema,
+                        });
                         agent.mcp_tools.push((n, idx, tn.to_owned()));
                     }
                     agent.servers.push(s);
@@ -518,12 +531,8 @@ impl Agent {
             Some((_, i, tool)) => {
                 let (i, tool) = (*i, tool.clone());
                 self.servers[i].call("tools/call", json!({ "name": tool, "arguments": c.input })).map(|r| {
-                    let text: Vec<String> = r["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|b| b["text"].as_str().map(str::to_owned).unwrap_or_else(|| b.to_string()))
-                        .collect();
+                    let text: Vec<String> =
+                        r["content"].as_array().into_iter().flatten().map(|b| b["text"].as_str().map(str::to_owned).unwrap_or_else(|| b.to_string())).collect();
                     (text.join("\n"), r["isError"] == true)
                 })
             }
@@ -546,11 +555,21 @@ pub fn private_address(ip: std::net::IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let o = a.octets();
-            a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1]))
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_broadcast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))
         }
         IpAddr::V6(a) => {
             let s = a.segments();
-            a.is_loopback() || a.is_unspecified() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || a.to_ipv4_mapped().is_some_and(|v| private_address(IpAddr::V4(v)))
+            a.is_loopback()
+                || a.is_unspecified()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || a.to_ipv4_mapped().is_some_and(|v| private_address(IpAddr::V4(v)))
         }
     }
 }
@@ -599,11 +618,7 @@ fn web_fetch(a: &Value) -> Result<(String, bool), String> {
     if addrs.is_empty() || addrs.iter().any(|s| private_address(s.ip())) {
         return Err(format!("{host} is on this machine or a private network; WebFetch reaches public addresses only"));
     }
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build();
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false).build();
     // Connect to the addresses just checked, not to what a second lookup returns (a host
     // that answers with a public address, then a private one).
     let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), Pinned(addrs));
@@ -634,7 +649,13 @@ fn html_text(html: &str) -> String {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
         let lower: String = rest.chars().take(8).collect::<String>().to_ascii_lowercase();
-        let skip_to = if lower.starts_with("<script") { Some("</script") } else if lower.starts_with("<style") { Some("</style") } else { None };
+        let skip_to = if lower.starts_with("<script") {
+            Some("</script")
+        } else if lower.starts_with("<style") {
+            Some("</style")
+        } else {
+            None
+        };
         if let Some(end) = skip_to {
             let pos = rest.to_ascii_lowercase().find(end).unwrap_or(rest.len());
             rest = &rest[pos..];
@@ -746,7 +767,11 @@ pub fn file_tool(name: &str, a: &Value, dir: &Path) -> Result<String, String> {
                 .flatten()
                 .map(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();
-                    if e.file_type().is_ok_and(|t| t.is_dir()) { format!("{n}/") } else { n }
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        format!("{n}/")
+                    } else {
+                        n
+                    }
                 })
                 .collect();
             names.sort();
@@ -872,7 +897,9 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
     let launch = index.launch(&run)?.filter(|e| e.start["tool"] == "cpt run").ok_or_else(no)?;
     let start = &launch.start;
     let ended = launch.finished.is_some();
-    let named = start["files_sha256"].as_object().is_some_and(|m| m.iter().any(|(f, h)| Path::new(f).ends_with(CONFIG_FILE) && f.as_str() == path && h == sha.as_str()));
+    let named = start["files_sha256"]
+        .as_object()
+        .is_some_and(|m| m.iter().any(|(f, h)| Path::new(f).ends_with(CONFIG_FILE) && f.as_str() == path && h == sha.as_str()));
     if ended || !named || start["agent_home"].as_str() != Some(c.home.as_str()) {
         return Err(no());
     }

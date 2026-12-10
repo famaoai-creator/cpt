@@ -46,12 +46,7 @@ impl Context<'_> {
 }
 
 /// Resolve `path`, load the agreements of its managed tree, and decide as of today.
-pub fn judge(
-    session: Option<&CompartmentId>,
-    access: Access,
-    path: &std::path::Path,
-    cwd: &std::path::Path,
-) -> Result<(Resolved, Decision), String> {
+pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::Path, cwd: &std::path::Path) -> Result<(Resolved, Decision), String> {
     let target = crate::locate::locate(path, cwd)?;
     let (agreements, origin, today) = match target.location.root() {
         Some(root) => (crate::agreement::load(root)?, crate::origin::of_path(root, &target.path)?, crate::clock::today(root)?),
@@ -87,10 +82,7 @@ pub fn decide(session: Option<&CompartmentId>, access: Access, target: &Resolved
 fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx: &Context) -> Decision {
     let name = target.path.file_name().and_then(|n| n.to_str());
     if access == Access::Write && name.is_some_and(crate::label::is_marker) {
-        return Decision::deny(format!(
-            "{} is a compartment marker; only a person edits it. Tell the person what change you need",
-            target.path.display()
-        ));
+        return Decision::deny(format!("{} is a compartment marker; only a person edits it. Tell the person what change you need", target.path.display()));
     }
     let who = session.map_or_else(|| "a session with no compartment".to_owned(), |s| format!("compartment '{s}'"));
 
@@ -119,21 +111,14 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
             }
             if access == Access::Write && own {
                 if let Some(area) = crate::life::fixed_area(label_dir, &target.path) {
-                    return Decision::deny(format!(
-                        "{}/ holds {}; sessions do not write there. Work in work/; a person moves results on",
-                        area.0,
-                        area.1
-                    ));
+                    return Decision::deny(format!("{}/ holds {}; sessions do not write there. Work in work/; a person moves results on", area.0, area.1));
                 }
             }
             let grant = (access == Access::Read && !own)
                 .then(|| {
-                    ctx.agreements.iter().find(|a| {
-                        Some(&a.reader) == session
-                            && &a.owner == owner
-                            && a.in_force(ctx.today)
-                            && a.covers(label_dir, &target.path)
-                    })
+                    ctx.agreements
+                        .iter()
+                        .find(|a| Some(&a.reader) == session && &a.owner == owner && a.in_force(ctx.today) && a.covers(label_dir, &target.path))
                 })
                 .flatten();
             match access {
@@ -171,26 +156,19 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
                         origin: Origin::new(),
                     }
                 }
-                Access::Write if owner.is_common() => Decision::deny(format!(
-                    "{who} may not write to common; move knowledge there by hand after review"
-                )),
+                Access::Write if owner.is_common() => Decision::deny(format!("{who} may not write to common; move knowledge there by hand after review")),
                 _ => {
                     // Which compartment it is stays unsaid unless the session has a tie to it (an
                     // agreement naming both): the folder's name is all the session sees.
                     let tied = ctx.agreements.iter().any(|a| Some(&a.reader) == session && &a.owner == owner);
                     let whose = if tied { format!("compartment '{owner}'") } else { "another compartment".to_owned() };
-                    let mut reason = format!(
-                        "{} belongs to {whose}; {who} may not {} it",
-                        target.path.display(),
-                        if access == Access::Read { "read" } else { "write" }
-                    );
+                    let mut reason =
+                        format!("{} belongs to {whose}; {who} may not {} it", target.path.display(), if access == Access::Read { "read" } else { "write" });
                     // Say why an agreement that would cover the read does not.
-                    let lapsed = ctx.agreements.iter().find(|a| {
-                        access == Access::Read
-                            && Some(&a.reader) == session
-                            && &a.owner == owner
-                            && a.covers(label_dir, &target.path)
-                    });
+                    let lapsed = ctx
+                        .agreements
+                        .iter()
+                        .find(|a| access == Access::Read && Some(&a.reader) == session && &a.owner == owner && a.covers(label_dir, &target.path));
                     if let Some(a) = lapsed {
                         match &a.until {
                             Some(until) => reason.push_str(&format!(" (agreement '{}' ended on {until})", a.id)),

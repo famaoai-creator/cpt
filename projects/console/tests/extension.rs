@@ -16,20 +16,13 @@ fn program(dir: &Path, name: &str, body: &str) -> String {
 }
 
 fn ext(panels: serde_json::Value) -> Extensions {
-    Extensions::from_settings(
-        &json!({ "schema": "cpt.settings/1", "surface": false, "settings": { "panel": panels } }),
-    )
+    Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "surface": false, "settings": { "panel": panels } }))
 }
 
 #[test]
 fn a_pinned_program_draws_a_panel() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: d.path().to_path_buf(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
     // It reads the request and answers with what it was asked for.
     let crm = program(
         d.path(),
@@ -38,30 +31,15 @@ fn a_pinned_program_draws_a_panel() {
 case "$req" in *'"compartment":"company-a"'*) who=a ;; *) who=all ;; esac
 printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"key":"n","label":"N"}],"rows":[{"key":"1","compartment":"company-a","cells":{"n":"%s"}},{"key":"2","compartment":"company-b","cells":{"n":"b"}}]}}' "$who""#,
     );
-    let x = ext(
-        json!([{ "name": "crm", "title": "CRM", "command": [crm], "sha256": sha256_file(Path::new(&crm)).unwrap() }]),
-    );
+    let x = ext(json!([{ "name": "crm", "title": "CRM", "command": [crm], "sha256": sha256_file(Path::new(&crm)).unwrap() }]));
     assert!(x.problems.is_empty(), "{:?}", x.problems);
-    let p = x
-        .run_panel(&src, "crm", &json!({ "compartment": "company-a" }))
-        .unwrap();
-    assert_eq!(
-        p.title, "CRM",
-        "the declared title when the program gives none"
-    );
-    let View::Table { rows, .. } = &p.view else {
-        panic!("{p:?}")
-    };
+    let p = x.run_panel(&src, "crm", &json!({ "compartment": "company-a" })).unwrap();
+    assert_eq!(p.title, "CRM", "the declared title when the program gives none");
+    let View::Table { rows, .. } = &p.view else { panic!("{p:?}") };
     assert_eq!(rows[0].cells["n"], "a", "the request reached the program");
     let only = p.clone().only("company-a");
-    let View::Table { rows, .. } = &only.view else {
-        panic!()
-    };
-    assert_eq!(
-        rows.len(),
-        1,
-        "rows of another compartment are not shown when one is chosen"
-    );
+    let View::Table { rows, .. } = &only.view else { panic!() };
+    assert_eq!(rows.len(), 1, "rows of another compartment are not shown when one is chosen");
 
     // Changed after it was pinned: it does not run.
     std::fs::write(&crm, "#!/bin/sh\necho '{}'\n").unwrap();
@@ -72,12 +50,7 @@ printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"k
 #[test]
 fn what_a_program_writes_is_checked() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: d.path().to_path_buf(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
     let bad = program(
         d.path(),
         "bad",
@@ -96,41 +69,19 @@ fn what_a_program_writes_is_checked() {
         { "name": "relative", "command": ["crm"], "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
     ]));
     assert_eq!(x.panels.len(), 3);
-    assert!(
-        x.problems.iter().any(|p| p.contains("relative")),
-        "{:?}",
-        x.problems
-    );
-    assert!(x
-        .run_panel(&src, "bad", &json!({}))
-        .unwrap_err()
-        .contains("tone"));
+    assert!(x.problems.iter().any(|p| p.contains("relative")), "{:?}", x.problems);
+    assert!(x.run_panel(&src, "bad", &json!({})).unwrap_err().contains("tone"));
     let e = x.run_panel(&src, "shell", &json!({})).unwrap_err();
-    assert!(
-        e.contains("does not hold") && e.contains("shell"),
-        "no kind of action but the console's: {e}"
-    );
-    assert!(x
-        .run_panel(&src, "slow", &json!({}))
-        .unwrap_err()
-        .contains("longer than"));
+    assert!(e.contains("does not hold") && e.contains("shell"), "no kind of action but the console's: {e}");
+    assert!(x.run_panel(&src, "slow", &json!({})).unwrap_err().contains("longer than"));
 }
 
 #[test]
 fn a_static_panel_loads_through_the_pinned_file_extension() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: dir.path().into(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
     let file = dir.path().join("panel.json");
-    std::fs::write(
-        &file,
-        r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#,
-    )
-    .unwrap();
+    std::fs::write(&file, r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#).unwrap();
     let x = ext(json!([{
         "name": "project-documents",
         "file": file,
@@ -141,10 +92,7 @@ fn a_static_panel_loads_through_the_pinned_file_extension() {
     assert!(matches!(panel.view, View::List { items, .. } if !items.is_empty()));
 
     std::fs::write(&file, "{}").unwrap();
-    assert!(x
-        .run_panel(&src, "project-documents", &json!({}))
-        .unwrap_err()
-        .contains("changed since it was pinned"));
+    assert!(x.run_panel(&src, "project-documents", &json!({})).unwrap_err().contains("changed since it was pinned"));
 }
 
 #[test]
@@ -153,11 +101,7 @@ fn a_relative_static_panel_is_resolved_beside_the_registration() {
     let base = dir.path().join("ext");
     std::fs::create_dir_all(base.join("console/panels")).unwrap();
     let file = base.join("console/panels/documents.json");
-    std::fs::write(
-        &file,
-        r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#,
-    )
-    .unwrap();
+    std::fs::write(&file, r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#).unwrap();
     let x = Extensions::from_settings_at(
         &json!({ "settings": { "panel": [{
             "name": "project-documents",
@@ -178,11 +122,7 @@ fn a_relative_static_panel_is_resolved_beside_the_registration() {
         Some(&base),
     );
     assert!(bad.panels.is_empty());
-    assert!(
-        bad.problems.iter().any(|p| p.contains("inside")),
-        "{:?}",
-        bad.problems
-    );
+    assert!(bad.problems.iter().any(|p| p.contains("inside")), "{:?}", bad.problems);
 
     let no_base = Extensions::from_settings(&json!({ "settings": { "panel": [{
             "name": "relative",
@@ -190,10 +130,7 @@ fn a_relative_static_panel_is_resolved_beside_the_registration() {
             "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
         }] } }));
     assert!(no_base.panels.is_empty());
-    assert!(no_base
-        .problems
-        .iter()
-        .any(|p| p.contains("registration file's location")));
+    assert!(no_base.problems.iter().any(|p| p.contains("registration file's location")));
 
     let wrong_shape = Extensions::from_settings_at(
         &json!({ "settings": { "panel": [
@@ -203,25 +140,14 @@ fn a_relative_static_panel_is_resolved_beside_the_registration() {
         Some(&base),
     );
     assert!(wrong_shape.panels.is_empty());
-    assert!(wrong_shape
-        .problems
-        .iter()
-        .any(|p| p.contains("file or command")));
-    assert!(wrong_shape
-        .problems
-        .iter()
-        .any(|p| p.contains("alternatives")));
+    assert!(wrong_shape.problems.iter().any(|p| p.contains("file or command")));
+    assert!(wrong_shape.problems.iter().any(|p| p.contains("alternatives")));
 }
 
 #[test]
 fn a_static_panel_pin_is_of_the_whole_file_and_the_size_limit_still_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: dir.path().into(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
     let file = dir.path().join("too-large.json");
     std::fs::write(&file, vec![b'0'; (1 << 20) + 1]).unwrap();
     let x = ext(json!([{
@@ -237,21 +163,13 @@ fn a_static_panel_pin_is_of_the_whole_file_and_the_size_limit_still_holds() {
 fn a_malformed_pin_is_a_settings_problem_before_anything_runs() {
     let x = ext(json!([{ "name": "bad-pin", "command": ["/bin/x"], "sha256": "00" }]));
     assert!(x.panels.is_empty());
-    assert!(x
-        .problems
-        .iter()
-        .any(|p| p.contains("64 hexadecimal digits")));
+    assert!(x.problems.iter().any(|p| p.contains("64 hexadecimal digits")));
 }
 
 #[test]
 fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: dir.path().into(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
     let large = program(dir.path(), "large-output", "yes x | head -c 1048577");
     let pin = sha256_file(Path::new(&large)).unwrap();
     let x = ext(json!([{
@@ -259,22 +177,14 @@ fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
         "command": [large],
         "sha256": pin,
     }]));
-    assert!(x
-        .run_panel(&src, "large-output", &json!({}))
-        .unwrap_err()
-        .contains("exceeds 1 MiB"));
+    assert!(x.run_panel(&src, "large-output", &json!({})).unwrap_err().contains("exceeds 1 MiB"));
 }
 
 #[test]
 fn a_program_panel_s_own_action_runs_only_as_the_panel_offers_it_now() {
     use cpt_console::model::Action;
     let d = tempfile::tempdir().unwrap();
-    let src = Source {
-        exe: "/nonexistent/cpt".into(),
-        root: d.path().to_path_buf(),
-        compartments: vec![],
-        person: None,
-    };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
     let log = d.path().join("asked.log");
     // It offers "say" (one required text field) and writes down every request it reads.
     let desk = program(
@@ -290,14 +200,7 @@ printf '{{"schema":"cpt.panel/1","title":"Desk","hint":"%s","view":{{"type":"tex
     );
     let x = ext(json!([{ "name": "desk", "command": [desk], "sha256": sha256_file(Path::new(&desk)).unwrap() }]));
     assert!(x.problems.is_empty(), "{:?}", x.problems);
-    let say = |name: &str| Action::Program {
-        label: "Say".into(),
-        panel: "desk".into(),
-        name: name.into(),
-        fields: vec![],
-        confirm: None,
-        tone: None,
-    };
+    let say = |name: &str| Action::Program { label: "Say".into(), panel: "desk".into(), name: name.into(), fields: vec![], confirm: None, tone: None };
     let act = |a: &Action, input: serde_json::Value| cpt_console::actions::act(&src, &x, None, a, &input, "en");
     // What the page sends is not trusted: the panel's offer now decides the name and the fields.
     let e = act(&say("close:d:t1"), json!({})).unwrap_err();

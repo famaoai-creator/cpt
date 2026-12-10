@@ -113,7 +113,8 @@ impl T {
         assert_eq!(self.files(), before);
     }
     fn files(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.root.join("company-a/work/meetings")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut names: Vec<String> =
+            fs::read_dir(self.root.join("company-a/work/meetings")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
     }
@@ -287,4 +288,3 @@ fn the_machine_is_kept_awake_only_while_a_segment_is_captured() {
     let (ok, _, err) = t.capture();
     assert!(!ok && err.contains("keep_awake"), "{err}");
 }
-

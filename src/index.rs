@@ -141,19 +141,7 @@ WHERE json_extract(line, '$.event') = 'open' AND json_extract(line, '$.source.re
 CREATE INDEX IF NOT EXISTS works_acceptance ON works(compartment, json_extract(line, '$.work'), seq)
 WHERE json_extract(line, '$.event') IN ('verdict', 'retract');
 ";
-const TABLES: &[&str] = &[
-    "meta",
-    "files",
-    "sessions",
-    "launches",
-    "links",
-    "works",
-    "recipe_adoptions",
-    "ledger",
-    "agenda",
-    "matter",
-    "capture",
-];
+const TABLES: &[&str] = &["meta", "files", "sessions", "launches", "links", "works", "recipe_adoptions", "ledger", "agenda", "matter", "capture"];
 
 fn open(p: &Path) -> Result<Connection, String> {
     let c = Connection::open(p).map_err(sql)?;
@@ -369,8 +357,11 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
         .map_err(sql)?;
     }
     if access == "process-evidence" && l["event"] == "recipe-adoption" {
-        c.execute("INSERT OR REPLACE INTO recipe_adoptions VALUES (?1,?2,?3,?4)",
-            params![l["seq"].as_u64(), l["compartment"].as_str(), l["recipe"].as_str(), l.to_string()]).map_err(sql)?;
+        c.execute(
+            "INSERT OR REPLACE INTO recipe_adoptions VALUES (?1,?2,?3,?4)",
+            params![l["seq"].as_u64(), l["compartment"].as_str(), l["recipe"].as_str(), l.to_string()],
+        )
+        .map_err(sql)?;
     }
     let Some(run) = l["run"].as_str() else { return Ok(()) };
     if let (true, Some(conv)) = (l["event"] == "conversation", l["claude_session"].as_str()) {
@@ -521,12 +512,7 @@ fn current(root: &Path, pos: &Pos) -> Result<bool, String> {
 fn hold(root: &Path) -> Result<fs::File, String> {
     let dir = root.join(audit::AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(LOCK))
-        .map_err(|e| format!("cannot lock the index: {e}"))?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).map_err(|e| format!("cannot lock the index: {e}"))?;
     f.lock().map_err(|e| format!("cannot lock the index: {e}"))?;
     Ok(f)
 }
@@ -570,10 +556,11 @@ fn replace_with(c: &mut Connection, from: Option<&Path>) -> Result<(), String> {
                 let tx = c.transaction().map_err(sql)?;
                 clear(&tx, "main")?;
                 for t in TABLES {
-                    if *t == "recipe_adoptions" && !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM copy.sqlite_schema WHERE type='table' AND name=?1)",
-                        [t], |row| row.get::<_,bool>(0),
-                    ).map_err(sql)? {
+                    if *t == "recipe_adoptions"
+                        && !tx
+                            .query_row("SELECT EXISTS(SELECT 1 FROM copy.sqlite_schema WHERE type='table' AND name=?1)", [t], |row| row.get::<_, bool>(0))
+                            .map_err(sql)?
+                    {
                         continue;
                     }
                     tx.execute(&format!("INSERT INTO main.{t} SELECT * FROM copy.{t}"), []).map_err(sql)?;
@@ -716,9 +703,8 @@ impl Index {
         let upper = format!("{path}\u{10FFFF}");
         self.with(|c| {
             let mut s = c.prepare_cached("SELECT path, origin, released FROM files WHERE path >= ?1 AND path < ?2").map_err(sql)?;
-            let rows = s
-                .query_map([path, upper.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
-                .map_err(sql)?;
+            let rows =
+                s.query_map([path, upper.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(sql)?;
             rows.map(|r| r.map(|(p, o, rel)| (p, origin_of(&o), rel)).map_err(sql)).collect()
         })
     }
@@ -737,22 +723,26 @@ impl Index {
     pub fn launches_by_ref(&self, compartment: &CompartmentId, reference: &str) -> Result<Vec<Value>, String> {
         const LIMIT: usize = 256;
         self.with(|c| {
-            let mut statement = c.prepare_cached(
-                "SELECT run,ord,json_extract(entry, '$.finished[0]'),json_extract(entry, '$.stopped') IS NOT NULL
+            let mut statement = c
+                .prepare_cached(
+                    "SELECT run,ord,json_extract(entry, '$.finished[0]'),json_extract(entry, '$.stopped') IS NOT NULL
                  FROM launches WHERE compartment=?1 AND json_extract(entry, '$.start.ref') IS NOT NULL
-                   AND json_extract(entry, '$.start.ref')=?2 ORDER BY ord LIMIT ?3"
-            ).map_err(sql)?;
-            let rows = statement.query_map(params![compartment.as_str(), reference, LIMIT + 1], |r| {
-                Ok(serde_json::json!({
-                    "run": r.get::<_,String>(0)?, "start_seq": r.get::<_,u64>(1)?,
-                    "status": match r.get::<_,Option<String>>(2)?.as_deref() {
-                        Some("end") => "ended",
-                        Some(_) => "aborted",
-                        None => "running",
-                    },
-                    "stop_recorded": r.get::<_,bool>(3)?,
-                }))
-            }).map_err(sql)?;
+                   AND json_extract(entry, '$.start.ref')=?2 ORDER BY ord LIMIT ?3",
+                )
+                .map_err(sql)?;
+            let rows = statement
+                .query_map(params![compartment.as_str(), reference, LIMIT + 1], |r| {
+                    Ok(serde_json::json!({
+                        "run": r.get::<_,String>(0)?, "start_seq": r.get::<_,u64>(1)?,
+                        "status": match r.get::<_,Option<String>>(2)?.as_deref() {
+                            Some("end") => "ended",
+                            Some(_) => "aborted",
+                            None => "running",
+                        },
+                        "stop_recorded": r.get::<_,bool>(3)?,
+                    }))
+                })
+                .map_err(sql)?;
             let rows = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
             if rows.len() > LIMIT {
                 return Err("reference has more than 256 recorded starts".into());
@@ -810,9 +800,7 @@ impl Index {
     /// The ledger lines of `compartment` (of one case, when given), in order.
     pub fn ledger(&self, compartment: &str, case: Option<&str>) -> Result<Vec<Value>, String> {
         self.with(|c| {
-            let mut s = c
-                .prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq")
-                .map_err(sql)?;
+            let mut s = c.prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, case], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
         })
@@ -831,9 +819,7 @@ impl Index {
     /// all), in order.
     pub fn captures(&self, compartment: &str, event_id: Option<&str>) -> Result<Vec<Value>, String> {
         self.with(|c| {
-            let mut s = c
-                .prepare_cached("SELECT line FROM capture WHERE compartment = ?1 AND (?2 IS NULL OR event_id = ?2) ORDER BY seq")
-                .map_err(sql)?;
+            let mut s = c.prepare_cached("SELECT line FROM capture WHERE compartment = ?1 AND (?2 IS NULL OR event_id = ?2) ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, event_id], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
         })
@@ -848,11 +834,7 @@ impl Index {
         })
     }
 
-    pub(crate) fn works_before(
-        &self,
-        compartment: &str,
-        cutoff: u64,
-    ) -> Result<Vec<Value>, String> {
+    pub(crate) fn works_before(&self, compartment: &str, cutoff: u64) -> Result<Vec<Value>, String> {
         self.with(|c| {
             let mut s = c.prepare_cached("SELECT line FROM works WHERE compartment = ?1 AND seq < ?2 ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, cutoff], |r| r.get::<_, String>(0)).map_err(sql)?;
@@ -862,31 +844,45 @@ impl Index {
 
     pub(crate) fn recipe_adoption(&self, compartment: &str, recipe: &str) -> Result<Option<Value>, String> {
         self.with(|c| {
-            let row: Option<String> = c.query_row(
-                "SELECT line FROM recipe_adoptions WHERE compartment=?1 AND recipe=?2 ORDER BY seq DESC LIMIT 1",
-                params![compartment, recipe], |r| r.get(0),
-            ).optional().map_err(sql)?;
+            let row: Option<String> = c
+                .query_row(
+                    "SELECT line FROM recipe_adoptions WHERE compartment=?1 AND recipe=?2 ORDER BY seq DESC LIMIT 1",
+                    params![compartment, recipe],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
             row.map(|line| serde_json::from_str(&line).map_err(|e| e.to_string())).transpose()
         })
     }
 
     pub(crate) fn work_source_exists_elsewhere(&self, compartment: &str, reference: &str) -> Result<bool, String> {
-        self.with(|c| c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM works WHERE json_extract(line, '$.event') = 'open'
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM works WHERE json_extract(line, '$.event') = 'open'
                  AND json_extract(line, '$.source.reference') IS NOT NULL
                  AND json_extract(line, '$.source.reference') = ?1 AND compartment != ?2)",
-            rusqlite::params![reference, compartment], |r| r.get(0),
-        ).map_err(sql))
+                rusqlite::params![reference, compartment],
+                |r| r.get(0),
+            )
+            .map_err(sql)
+        })
     }
 
     pub(crate) fn work_acceptance_seq(&self, compartment: &str, id: &str) -> Result<Option<u64>, String> {
-        self.with(|c| c.query_row(
-            "SELECT CASE WHEN json_extract(line, '$.verdict') = 'accept' THEN seq END
+        self.with(|c| {
+            c.query_row(
+                "SELECT CASE WHEN json_extract(line, '$.verdict') = 'accept' THEN seq END
              FROM works WHERE compartment = ?1 AND json_extract(line, '$.work') = ?2
                AND json_extract(line, '$.event') IN ('verdict', 'retract')
              ORDER BY seq DESC LIMIT 1",
-            rusqlite::params![compartment, id], |row| row.get::<_, Option<u64>>(0),
-        ).optional().map(|seq| seq.flatten()).map_err(sql))
+                rusqlite::params![compartment, id],
+                |row| row.get::<_, Option<u64>>(0),
+            )
+            .optional()
+            .map(|seq| seq.flatten())
+            .map_err(sql)
+        })
     }
 
     fn count(&self, q: &str) -> Result<u64, String> {

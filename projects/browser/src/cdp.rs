@@ -14,9 +14,9 @@
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Write};
 use std::net::TcpStream;
-use std::sync::mpsc;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
@@ -27,7 +27,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn candidates() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "macos") {
-        for app in ["Google Chrome.app/Contents/MacOS/Google Chrome", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Chromium.app/Contents/MacOS/Chromium"] {
+        for app in
+            ["Google Chrome.app/Contents/MacOS/Google Chrome", "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Chromium.app/Contents/MacOS/Chromium"]
+        {
             v.push(Path::new("/Applications").join(app));
             if let Some(h) = std::env::var_os("HOME") {
                 v.push(PathBuf::from(h).join("Applications").join(app));
@@ -99,7 +101,10 @@ impl Launch {
 enum Wire {
     /// Our end of the pipes; a thread reads the browser's messages into the channel.
     #[cfg_attr(not(unix), allow(dead_code))]
-    Pipe { to: std::io::PipeWriter, from: mpsc::Receiver<Value> },
+    Pipe {
+        to: std::io::PipeWriter,
+        from: mpsc::Receiver<Value>,
+    },
     Port(Box<WebSocket<TcpStream>>),
 }
 

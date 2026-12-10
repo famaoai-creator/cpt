@@ -20,9 +20,7 @@ pub const TONES: &[&str] = &["ok", "warn", "bad", "info", "muted"];
 /// How a column's cells are shown.
 pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "code", "tokens"];
 /// View types the console draws itself.
-pub const VIEWS: &[&str] = &[
-    "table", "tiles", "list", "timeline", "calendar", "board", "text", "error", "a2ui",
-];
+pub const VIEWS: &[&str] = &["table", "tiles", "list", "timeline", "calendar", "board", "text", "error", "a2ui"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Panel {
@@ -107,34 +105,15 @@ pub enum View {
 #[serde(tag = "type", rename_all = "lowercase")]
 #[allow(dead_code)]
 enum Strict {
-    Table {
-        columns: Vec<Column>,
-        rows: Vec<Row>,
-    },
-    Tiles {
-        tiles: Vec<Tile>,
-    },
-    List {
-        items: Vec<Item>,
-    },
-    Timeline {
-        events: Vec<Event>,
-    },
-    Calendar {
-        entries: Vec<Entry>,
-    },
-    Board {
-        lanes: Vec<Lane>,
-    },
-    Text {
-        text: String,
-    },
-    Error {
-        message: String,
-    },
-    A2ui {
-        components: Vec<Value>,
-    },
+    Table { columns: Vec<Column>, rows: Vec<Row> },
+    Tiles { tiles: Vec<Tile> },
+    List { items: Vec<Item> },
+    Timeline { events: Vec<Event> },
+    Calendar { entries: Vec<Entry> },
+    Board { lanes: Vec<Lane> },
+    Text { text: String },
+    Error { message: String },
+    A2ui { components: Vec<Value> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,11 +276,7 @@ pub enum Action {
     Copy { label: String, text: String },
     /// Open the review of a Work's artifact (the face's own page; saving a round is checked
     /// again by the console, `crate::review`).
-    Review {
-        label: String,
-        compartment: String,
-        work: String,
-    },
+    Review { label: String, compartment: String, work: String },
     /// One of a program panel's own actions (`[[panel]]` with a `command`): the console asks
     /// the panel again, runs it only if the panel offers this action now, and sends the
     /// program `{"action": {"name", "input"}}` with the fields the action declared. What it
@@ -367,17 +342,7 @@ pub struct Field {
 
 impl Field {
     pub fn new(name: &str, label: &str, kind: &str) -> Field {
-        Field {
-            name: name.into(),
-            label: label.into(),
-            kind: kind.into(),
-            options: vec![],
-            required: false,
-            flag: None,
-            multi: false,
-            value: None,
-            hint: None,
-        }
+        Field { name: name.into(), label: label.into(), kind: kind.into(), options: vec![], required: false, flag: None, multi: false, value: None, hint: None }
     }
     pub fn flag(mut self, f: &str) -> Field {
         self.flag = Some(f.into());
@@ -407,17 +372,7 @@ impl Field {
 
 impl Panel {
     pub fn error(title: &str, message: impl Into<String>, hint: Option<String>) -> Panel {
-        Panel {
-            schema: schema(),
-            title: title.into(),
-            badge: None,
-            hint: None,
-            view: View::Error {
-                message: message.into(),
-                hint,
-            },
-            actions: vec![],
-        }
+        Panel { schema: schema(), title: title.into(), badge: None, hint: None, view: View::Error { message: message.into(), hint }, actions: vec![] }
     }
 
     /// Whether what a program wrote holds: known tones and kinds, sizes kept, and a custom
@@ -427,9 +382,7 @@ impl Panel {
             return Err(format!("schema {:?}: {SCHEMA}", self.schema));
         }
         let tone = |t: &Option<String>| match t {
-            Some(t) if !TONES.contains(&t.as_str()) => {
-                Err(format!("tone {t:?}: one of {}", TONES.join(", ")))
-            }
+            Some(t) if !TONES.contains(&t.as_str()) => Err(format!("tone {t:?}: one of {}", TONES.join(", "))),
             _ => Ok(()),
         };
         match &self.view {
@@ -439,12 +392,7 @@ impl Panel {
                 }
                 for c in columns {
                     if !KINDS.contains(&c.kind.as_str()) {
-                        return Err(format!(
-                            "column {:?} kind {:?}: one of {}",
-                            c.key,
-                            c.kind,
-                            KINDS.join(", ")
-                        ));
+                        return Err(format!("column {:?} kind {:?}: one of {}", c.key, c.kind, KINDS.join(", ")));
                     }
                 }
                 for r in rows {
@@ -460,18 +408,12 @@ impl Panel {
                 }
                 let ok = |t: &str| {
                     let b = t.as_bytes();
-                    b.len() >= 10
-                        && b[4] == b'-'
-                        && b[7] == b'-'
-                        && b[..4].iter().all(u8::is_ascii_digit)
+                    b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && b[..4].iter().all(u8::is_ascii_digit)
                 };
                 for e in entries {
                     tone(&e.tone)?;
                     if !ok(&e.start) || e.end.as_deref().is_some_and(|t| !ok(t)) {
-                        return Err(format!(
-                            "calendar entry {:?}: start and end are YYYY-MM-DD or RFC 3339",
-                            e.key
-                        ));
+                        return Err(format!("calendar entry {:?}: start and end are YYYY-MM-DD or RFC 3339", e.key));
                     }
                 }
             }
@@ -501,17 +443,11 @@ impl Panel {
                 let t = m.get("type").and_then(Value::as_str).unwrap_or_default();
                 if VIEWS.contains(&t) {
                     // A built-in type that did not read as one: say why.
-                    let why = serde_json::from_value::<Strict>(Value::Object(m.clone()))
-                        .err()
-                        .map(|e| e.to_string())
-                        .unwrap_or_default();
+                    let why = serde_json::from_value::<Strict>(Value::Object(m.clone())).err().map(|e| e.to_string()).unwrap_or_default();
                     return Err(format!("view {t} does not hold: {why}"));
                 }
                 if !custom.iter().any(|c| c == t) {
-                    return Err(format!(
-                        "view type {t:?}: one of {} or a registered view script",
-                        VIEWS.join(", ")
-                    ));
+                    return Err(format!("view type {t:?}: one of {} or a registered view script", VIEWS.join(", ")));
                 }
             }
         }
@@ -553,25 +489,15 @@ mod tests {
 
     #[test]
     fn an_a2ui_view_is_checked() {
-        let p = |v: serde_json::Value| -> Panel {
-            serde_json::from_value(serde_json::json!({ "schema": SCHEMA, "title": "x", "view": v }))
-                .unwrap()
-        };
-        let ok = p(
-            serde_json::json!({ "type": "a2ui", "components": [{ "id": "m", "type": "ui:metric", "props": { "label": "a", "value": 1 } }], "text": "a 1" }),
-        );
+        let p = |v: serde_json::Value| -> Panel { serde_json::from_value(serde_json::json!({ "schema": SCHEMA, "title": "x", "view": v })).unwrap() };
+        let ok =
+            p(serde_json::json!({ "type": "a2ui", "components": [{ "id": "m", "type": "ui:metric", "props": { "label": "a", "value": 1 } }], "text": "a 1" }));
         assert!(matches!(ok.view, View::A2ui { .. }));
         assert!(ok.check(&[]).is_ok());
-        let bad = p(
-            serde_json::json!({ "type": "a2ui", "components": [{ "id": "m", "type": "script" }] }),
-        );
+        let bad = p(serde_json::json!({ "type": "a2ui", "components": [{ "id": "m", "type": "script" }] }));
         assert!(bad.check(&[]).unwrap_err().contains("ui:*"));
-        let many: Vec<_> = (0..501)
-            .map(|i| serde_json::json!({ "id": format!("c{i}"), "type": "ui:text" }))
-            .collect();
-        assert!(p(serde_json::json!({ "type": "a2ui", "components": many }))
-            .check(&[])
-            .is_err());
+        let many: Vec<_> = (0..501).map(|i| serde_json::json!({ "id": format!("c{i}"), "type": "ui:text" })).collect();
+        assert!(p(serde_json::json!({ "type": "a2ui", "components": many })).check(&[]).is_err());
     }
 
     #[test]
@@ -595,12 +521,10 @@ mod tests {
         let View::Board { lanes, .. } = &b.clone().only("b").view else { panic!("a board") };
         assert_eq!(lanes[0].items.len(), 1);
         let bad: Panel = serde_json::from_value(json!({ "schema": "cpt.panel/1", "title": "x",
-            "view": { "type": "board", "lanes": [{ "key": "q", "title": "Q", "tone": "pink", "items": [] }] } })).unwrap();
+            "view": { "type": "board", "lanes": [{ "key": "q", "title": "Q", "tone": "pink", "items": [] }] } }))
+        .unwrap();
         assert!(bad.check(&[]).is_err());
         // Only the kinds of action there are.
-        assert!(serde_json::from_value::<Action>(
-            json!({ "kind": "shell", "label": "x", "argv": ["rm"] })
-        )
-        .is_err());
+        assert!(serde_json::from_value::<Action>(json!({ "kind": "shell", "label": "x", "argv": ["rm"] })).is_err());
     }
 }

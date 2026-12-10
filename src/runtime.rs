@@ -125,10 +125,7 @@ impl Record {
 
     /// How this platform installs it: its override, the `any` override, or the default.
     pub fn install_backend_for(&self, os: Os) -> Option<&Backend> {
-        self.install_backend_platform_overrides
-            .get(os.name())
-            .or_else(|| self.install_backend_platform_overrides.get("any"))
-            .or(self.install_backend.as_ref())
+        self.install_backend_platform_overrides.get(os.name()).or_else(|| self.install_backend_platform_overrides.get("any")).or(self.install_backend.as_ref())
     }
 
     /// The managed binary for this OS and processor, if the record has one.
@@ -151,9 +148,9 @@ impl Record {
     /// Whether a probe's answer is of the version the record pins (any version when it pins
     /// none): an older copy on the machine is no reason to skip installing.
     pub fn is_this_version(&self, probe_answer: &str) -> bool {
-        self.managed_binary.as_ref().is_none_or(|m| {
-            probe_answer.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',').any(|w| w.trim_start_matches('v') == m.version)
-        })
+        self.managed_binary
+            .as_ref()
+            .is_none_or(|m| probe_answer.split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',').any(|w| w.trim_start_matches('v') == m.version))
     }
 
     fn subpath(&self) -> String {
@@ -307,9 +304,7 @@ impl Registry {
     }
 
     pub fn get(&self, id: &str) -> Result<&Record, String> {
-        self.records.get(id).ok_or_else(|| {
-            format!("no tool runtime '{id}' (cpt tools lists them; add a record to <config>/{DIR}/{id}.json)")
-        })
+        self.records.get(id).ok_or_else(|| format!("no tool runtime '{id}' (cpt tools lists them; add a record to <config>/{DIR}/{id}.json)"))
     }
 
     pub fn env_dir(&self, r: &Record) -> PathBuf {
@@ -413,11 +408,7 @@ impl Registry {
                 // lib/python3.11/site-packages (POSIX) or Lib/site-packages (Windows).
                 let site = if py.file_name() == "site-packages" { py.path() } else { py.path().join("site-packages") };
                 if let Ok(rd) = std::fs::read_dir(site) {
-                    names.extend(
-                        rd.flatten()
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
-                            .filter(|n| n.ends_with(".dist-info")),
-                    );
+                    names.extend(rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".dist-info")));
                 }
             }
         }
@@ -480,7 +471,11 @@ impl Registry {
     fn pin_differs(&self, r: &Record, st: &State, p: &Path) -> Option<String> {
         let p = &p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         if st.program.as_deref() != Some(p) {
-            return Some(format!("the program is now {} (pinned: {})", p.display(), st.program.as_deref().map(|x| x.display().to_string()).unwrap_or_default()));
+            return Some(format!(
+                "the program is now {} (pinned: {})",
+                p.display(),
+                st.program.as_deref().map(|x| x.display().to_string()).unwrap_or_default()
+            ));
         }
         if st.sha256.as_deref() != sha256_file(p).ok().as_deref() {
             return Some(format!("{} has changed", p.display()));
@@ -559,7 +554,11 @@ impl Registry {
             if mb.archive.as_deref() == Some("pkg") {
                 let mut steps: Vec<Vec<String>> = r.before_install.iter().map(argv).collect();
                 steps.push(vec!["download".into(), a.url.clone(), format!("sha256={}", a.sha256)]);
-                steps.push(vec!["check-signature".into(), target.display().to_string(), format!("signer contains {:?}, notarized", mb.signer.as_deref().unwrap_or_default())]);
+                steps.push(vec![
+                    "check-signature".into(),
+                    target.display().to_string(),
+                    format!("signer contains {:?}, notarized", mb.signer.as_deref().unwrap_or_default()),
+                ]);
                 steps.push(crate::platform::package_install_argv(self.facts.os, &target).ok_or("this OS installs no pkg")?);
                 steps.extend(r.after_install.iter().map(argv));
                 return Ok(Plan {
@@ -578,9 +577,9 @@ impl Registry {
                 note: Some(format!("{} {} for {}-{}", r.display_name, mb.version, self.facts.os.name(), self.arch)),
             });
         }
-        let b = r.install_backend_for(self.facts.os).ok_or_else(|| {
-            format!("{}'s record says nothing about installing it on {}", r.tool_id, self.facts.os.name())
-        })?;
+        let b = r
+            .install_backend_for(self.facts.os)
+            .ok_or_else(|| format!("{}'s record says nothing about installing it on {}", r.tool_id, self.facts.os.name()))?;
         let mut cmd = vec![b.command.clone()];
         cmd.extend(b.args.iter().cloned());
         let mut env_vars = BTreeMap::new();

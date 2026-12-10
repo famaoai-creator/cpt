@@ -40,24 +40,12 @@ impl ControlTarget {
     /// `cpt-control --settings <cpt> <action> <args>`: Control keeps its tables in cpt's
     /// store, reached through the same cpt the mapping names.
     fn call(&self, cpt: &Path, action: &str, args: &[&str]) -> Result<Value> {
-        Ok(serde_json::from_slice(&scoped_out(
-            Command::new(&self.executable)
-                .arg("--settings")
-                .arg(cpt)
-                .arg(action)
-                .args(args),
-        )?)?)
+        Ok(serde_json::from_slice(&scoped_out(Command::new(&self.executable).arg("--settings").arg(cpt).arg(action).args(args))?)?)
     }
 
     fn verify(&self, mapping: &Mapping) -> Result<Value> {
-        if !self.executable.is_absolute()
-            || !token(&self.project)
-            || !token(&self.actor)
-        {
-            return Err(
-                "control mapping requires absolute paths and valid project and actor identifiers"
-                    .into(),
-            );
+        if !self.executable.is_absolute() || !token(&self.project) || !token(&self.actor) {
+            return Err("control mapping requires absolute paths and valid project and actor identifiers".into());
         }
         let data = self.call(&mapping.cpt, "project-info", &[&self.project])?;
         if data["schema"] != "cpt.control-project/1"
@@ -101,11 +89,7 @@ struct Row<'a> {
 }
 
 fn token(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 128
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    !text.is_empty() && text.len() <= 128 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -119,11 +103,7 @@ fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {
 /// Run a CPT command, with `input` on its standard input (or none), and return its output.
 fn scoped_io(command: &mut Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
     const MAX_RESPONSE: u64 = 32 * 1024 * 1024;
-    let mut child = command
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Written apart, so a child that answers before reading all of it never blocks us.
     let writer = match (input, child.stdin.take()) {
         (Some(bytes), Some(mut stdin)) => Some(std::thread::spawn(move || {
@@ -141,12 +121,7 @@ fn scoped_io(command: &mut Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
         e
     });
     let mut out = Vec::new();
-    let result = child
-        .stdout
-        .take()
-        .ok_or("missing command output")?
-        .take(MAX_RESPONSE + 1)
-        .read_to_end(&mut out);
+    let result = child.stdout.take().ok_or("missing command output")?.take(MAX_RESPONSE + 1).read_to_end(&mut out);
     if result.is_err() || out.len() as u64 > MAX_RESPONSE {
         let _ = child.kill();
     }
@@ -160,12 +135,7 @@ fn scoped_io(command: &mut Command, input: Option<Vec<u8>>) -> Result<Vec<u8>> {
     }
     let errors = errors.join().unwrap_or_default();
     if !status.success() {
-        return Err(format!(
-            "{} failed while reading or registering scoped data: {}",
-            command.get_program().to_string_lossy(),
-            why_failed(&errors)
-        )
-        .into());
+        return Err(format!("{} failed while reading or registering scoped data: {}", command.get_program().to_string_lossy(), why_failed(&errors)).into());
     }
     Ok(out)
 }
@@ -200,17 +170,14 @@ fn why_failed(stderr: &[u8]) -> String {
         let v: Value = serde_json::from_str(l).ok()?;
         (v["schema"] == "cpt.error/1").then(|| format!("{} ({})", v["error"].as_str().unwrap_or("error"), v["kind"].as_str().unwrap_or("error")))
     });
-    from_cpt
-        .or_else(|| lines.last().map(|l| l.chars().take(500).collect()))
-        .unwrap_or_else(|| "no reason given".into())
+    from_cpt.or_else(|| lines.last().map(|l| l.chars().take(500).collect())).unwrap_or_else(|| "no reason given".into())
 }
 
 /// The mapping file. A `control.database` (Control's own SQLite before it moved to cpt's
 /// store) is refused by name, with what to do instead.
 fn read_mapping(bytes: &[u8]) -> Result<Mapping> {
     serde_json::from_slice(bytes).map_err(|err| {
-        let old = serde_json::from_slice::<Value>(bytes)
-            .is_ok_and(|value| value["control"].get("database").is_some());
+        let old = serde_json::from_slice::<Value>(bytes).is_ok_and(|value| value["control"].get("database").is_some());
         if old {
             "control.database is no longer used: Control keeps its tables in cpt's store, reached through the mapping's cpt; remove the field".into()
         } else {
@@ -220,32 +187,15 @@ fn read_mapping(bytes: &[u8]) -> Result<Mapping> {
 }
 
 fn validate(mapping: &Mapping) -> Result<PathBuf> {
-    if ![
-        &mapping.source_instance,
-        &mapping.compartment,
-        &mapping.scope.tenant_slug,
-        &mapping.scope.organization_id,
-        &mapping.scope.project_id,
-    ]
-    .into_iter()
-    .all(|text| token(text))
+    if ![&mapping.source_instance, &mapping.compartment, &mapping.scope.tenant_slug, &mapping.scope.organization_id, &mapping.scope.project_id]
+        .into_iter()
+        .all(|text| token(text))
         || mapping.items.is_empty()
         || mapping.items.len() > 200
     {
-        return Err(
-            "mapping requires valid scope identifiers and 1–200 explicitly selected items".into(),
-        );
+        return Err("mapping requires valid scope identifiers and 1–200 explicitly selected items".into());
     }
-    if [
-        &mapping.cpt,
-        &mapping.pnpm,
-        &mapping.kyberion_root,
-        &mapping.managed_root,
-        &mapping.compartment_folder,
-    ]
-    .into_iter()
-    .any(|path| !path.is_absolute())
-    {
+    if [&mapping.cpt, &mapping.pnpm, &mapping.kyberion_root, &mapping.managed_root, &mapping.compartment_folder].into_iter().any(|path| !path.is_absolute()) {
         return Err("mapping paths must be absolute".into());
     }
     let folder = mapping.compartment_folder.canonicalize()?;
@@ -254,22 +204,24 @@ fn validate(mapping: &Mapping) -> Result<PathBuf> {
         return Err("destination is outside the selected CPT managed tree".into());
     }
     let scope = cpt_json(&mapping.cpt, &folder, &["which", "."], "cpt.which/1")?;
-    if scope["compartment"] != mapping.compartment
-        || scope["label_dir"].as_str() != folder.to_str()
-    {
+    if scope["compartment"] != mapping.compartment || scope["label_dir"].as_str() != folder.to_str() {
         return Err("destination must be the selected compartment folder".into());
     }
     let mut ids = BTreeSet::new();
     let mut artifacts = BTreeSet::new();
     for selection in &mapping.items {
-        if !token(&selection.item_id) || !ids.insert(&selection.item_id)
+        if !token(&selection.item_id)
+            || !ids.insert(&selection.item_id)
             || !artifacts.insert(&selection.artifact)
             || selection.artifact.components().count() < 2
             || !selection.artifact.starts_with("work")
             || selection.artifact.to_str().is_none_or(|path| path.contains('\\'))
-            || !selection.artifact.components().all(|part| matches!(part, Component::Normal(name)
-                if name.to_str().is_some_and(|text| !text.starts_with('.') && !text.chars().any(char::is_control))))
-            || selection.acceptance.is_empty() || selection.acceptance.len() > 30
+            || !selection.artifact.components().all(|part| {
+                matches!(part, Component::Normal(name)
+                if name.to_str().is_some_and(|text| !text.starts_with('.') && !text.chars().any(char::is_control)))
+            })
+            || selection.acceptance.is_empty()
+            || selection.acceptance.len() > 30
             || selection.acceptance.iter().any(|question| question.trim().is_empty() || question.len() > 2048)
         {
             return Err(format!("invalid or duplicate item, artifact, or acceptance for {:?}", selection.item_id).into());
@@ -278,20 +230,13 @@ fn validate(mapping: &Mapping) -> Result<PathBuf> {
     Ok(folder)
 }
 
-fn live_source(
-    mapping: &Mapping,
-    checkout: &Path,
-    data_root: &Path,
-) -> Result<(Value, BTreeSet<String>)> {
+fn live_source(mapping: &Mapping, checkout: &Path, data_root: &Path) -> Result<(Value, BTreeSet<String>)> {
     let source_command = || {
         let mut command = Command::new(&mapping.pnpm);
         command
             .current_dir(checkout)
             .env("KYBERION_ROOT", data_root)
-            .env(
-                "KYBERION_WORK_COORDINATION_NAMESPACE",
-                mapping.source_namespace.as_deref().unwrap_or_default(),
-            );
+            .env("KYBERION_WORK_COORDINATION_NAMESPACE", mapping.source_namespace.as_deref().unwrap_or_default());
         command
     };
     let bytes = scoped_out(source_command().args([
@@ -306,40 +251,22 @@ fn live_source(
         &mapping.scope.project_id,
         "--json",
     ]))?;
-    let leases: Value = serde_json::from_slice(&scoped_out(source_command().args([
-        "--silent",
-        "work",
-        "list-leases",
-        "--json",
-    ]))?)?;
+    let leases: Value = serde_json::from_slice(&scoped_out(source_command().args(["--silent", "work", "list-leases", "--json"]))?)?;
     let active: BTreeSet<_> = leases["leases"]
         .as_array()
         .ok_or("expected Kyberion active lease data")?
         .iter()
-        .map(|lease| {
-            lease["item_id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or("active lease has no WorkItem ID")
-        })
+        .map(|lease| lease["item_id"].as_str().map(str::to_owned).ok_or("active lease has no WorkItem ID"))
         .collect::<std::result::Result<_, _>>()?;
     Ok((serde_json::from_slice(&bytes)?, active))
 }
 
-fn plan<'a>(
-    mapping: &'a Mapping,
-    source: &'a Value,
-    active: &BTreeSet<String>,
-) -> Result<Vec<Row<'a>>> {
-    let records = source["items"]
-        .as_array()
-        .ok_or("expected Kyberion work list-items data")?;
+fn plan<'a>(mapping: &'a Mapping, source: &'a Value, active: &BTreeSet<String>) -> Result<Vec<Row<'a>>> {
+    let records = source["items"].as_array().ok_or("expected Kyberion work list-items data")?;
     let mut by_id = BTreeMap::new();
     let mut parents = BTreeSet::new();
     for record in records {
-        let id = record["item_id"]
-            .as_str()
-            .ok_or("source WorkItem has no ID")?;
+        let id = record["item_id"].as_str().ok_or("source WorkItem has no ID")?;
         if by_id.insert(id, record).is_some() {
             return Err("source has duplicate WorkItem IDs".into());
         }
@@ -371,8 +298,7 @@ fn plan<'a>(
                 row.blocked_by.push("missing-from-scoped-source");
                 return Ok(row);
             };
-            let scoped = serde_json::from_value::<Scope>(record["context"].clone())
-                .is_ok_and(|scope| scope == mapping.scope)
+            let scoped = serde_json::from_value::<Scope>(record["context"].clone()).is_ok_and(|scope| scope == mapping.scope)
                 && record["project_id"].as_str() == Some(&mapping.scope.project_id);
             if !scoped {
                 row.blocked_by.push("unverified-scope");
@@ -385,24 +311,15 @@ fn plan<'a>(
                 row.blocked_by.push("legacy-owner-still-active");
             }
             if row.version.is_none()
-                || record["title"]
-                    .as_str()
-                    .is_none_or(|text| text.trim().is_empty() || text.len() > 4096)
-                || !record["description"]
-                    .as_str()
-                    .is_some_and(|text| text.len() <= 16 * 1024)
+                || record["title"].as_str().is_none_or(|text| text.trim().is_empty() || text.len() > 4096)
+                || !record["description"].as_str().is_some_and(|text| text.len() <= 16 * 1024)
             {
                 row.blocked_by.push("invalid-source-revision");
             }
             if active.contains(id)
                 || !record["lease_id"].is_null()
-                || (!record["effect_ownership"].is_null()
-                    && record["effect_ownership"]["state"] != "settled")
-                || record["attempts"].as_array().is_some_and(|attempts| {
-                    attempts
-                        .iter()
-                        .any(|attempt| attempt["status"] == "running")
-                })
+                || (!record["effect_ownership"].is_null() && record["effect_ownership"]["state"] != "settled")
+                || record["attempts"].as_array().is_some_and(|attempts| attempts.iter().any(|attempt| attempt["status"] == "running"))
             {
                 row.blocked_by.push("legacy-execution-ownership");
             }
@@ -410,9 +327,7 @@ fn plan<'a>(
                 || !record["parent_item_id"].is_null()
                 || !record["context"]["mission_id"].is_null()
                 || !record["context"]["task_id"].is_null()
-                || ["dependencies", "depends_on"].into_iter().any(|field| {
-                    !record[field].is_null() && !record[field].as_array().is_some_and(Vec::is_empty)
-                })
+                || ["dependencies", "depends_on"].into_iter().any(|field| !record[field].is_null() && !record[field].as_array().is_some_and(Vec::is_empty))
             {
                 row.blocked_by.push("linked-legacy-work");
             }
@@ -471,11 +386,7 @@ fn tenants(args: &[String]) -> Result<()> {
         let mut row = TenantRow {
             tenant: slug.clone(),
             display_name: t["display_name"].as_str().unwrap_or(&slug).to_owned(),
-            allow: LLM_NAMES
-                .iter()
-                .filter(|(p, _)| t["provider_attestations"][*p]["training_use"] == "none")
-                .map(|(_, a)| a.to_string())
-                .collect(),
+            allow: LLM_NAMES.iter().filter(|(p, _)| t["provider_attestations"][*p]["training_use"] == "none").map(|(_, a)| a.to_string()).collect(),
             basis: t["provider_attestations"]["claude"]["basis"].as_str().map(str::to_owned),
             state: "new",
             why: None,
@@ -510,8 +421,7 @@ fn tenants(args: &[String]) -> Result<()> {
                 .ok_or_else(|| format!("cpt label does not show {} after cpt new", row.tenant))?
                 .to_owned();
             // Only a label exactly as `cpt new` left it: allow = [] and nothing else set.
-            let untouched = made.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).count() == 2
-                && made.contains("allow = []");
+            let untouched = made.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).count() == 2 && made.contains("allow = []");
             let wrote = if !untouched {
                 json!("kept (the label was already edited)")
             } else if row.allow.is_empty() {
@@ -570,23 +480,11 @@ fn main() -> Result<()> {
     };
     let mapping = read_mapping(&std::fs::read(file)?)?;
     let folder = validate(&mapping)?;
-    let control = mapping
-        .control
-        .as_ref()
-        .map(|target| target.verify(&mapping))
-        .transpose()?;
+    let control = mapping.control.as_ref().map(|target| target.verify(&mapping)).transpose()?;
     let checkout = mapping.kyberion_root.canonicalize()?;
     let configured_root = mapping.source_data_root.as_deref().unwrap_or(&checkout);
-    if !configured_root.is_absolute()
-        || mapping
-            .source_namespace
-            .as_deref()
-            .is_some_and(|name| !token(name))
-    {
-        return Err(
-            "source data root must be absolute and source namespace must be a valid identifier"
-                .into(),
-        );
+    if !configured_root.is_absolute() || mapping.source_namespace.as_deref().is_some_and(|name| !token(name)) {
+        return Err("source data root must be absolute and source namespace must be a valid identifier".into());
     }
     let data_root = configured_root.canonicalize()?;
     if !data_root.is_dir() {
@@ -622,12 +520,7 @@ fn main() -> Result<()> {
         if rows.iter().any(|row| !row.blocked_by.is_empty()) {
             return Err("one or more selected WorkItems are not eligible for transfer".into());
         }
-        let records: BTreeMap<_, _> = source["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|record| (record["item_id"].as_str().unwrap(), record))
-            .collect();
+        let records: BTreeMap<_, _> = source["items"].as_array().unwrap().iter().map(|record| (record["item_id"].as_str().unwrap(), record)).collect();
         let mut imported = Vec::new();
         for row in &rows {
             let record = records[row.item_id];
@@ -651,25 +544,15 @@ fn main() -> Result<()> {
             for question in row.acceptance {
                 args.extend(["--ask", question.as_str()]);
             }
-            let receipt = cpt_json(&mapping.cpt, &folder, &args, "cpt.work-open/1").map_err(|err| {
-                format!(
-                    "{}: {err}; reapplying the same verified plan reuses completed registrations",
-                    row.item_id
-                )
-            })?;
-            let id = receipt["work"]
-                .as_str()
-                .ok_or("CPT Work receipt has no ID")?;
-            let opening = receipt["opened_sha256"]
-                .as_str()
-                .ok_or("CPT Work receipt has no opening hash")?;
+            let receipt = cpt_json(&mapping.cpt, &folder, &args, "cpt.work-open/1")
+                .map_err(|err| format!("{}: {err}; reapplying the same verified plan reuses completed registrations", row.item_id))?;
+            let id = receipt["work"].as_str().ok_or("CPT Work receipt has no ID")?;
+            let opening = receipt["opened_sha256"].as_str().ok_or("CPT Work receipt has no opening hash")?;
             if receipt["compartment"] != mapping.compartment
                 || receipt["managed_root"].as_str() != mapping.managed_root.canonicalize()?.to_str()
                 || receipt["source"]["reference"] != row.source_ref
                 || receipt["source"]["sha256"].as_str() != row.source_sha256.as_deref()
-                || !id.strip_prefix('w').is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-                })
+                || !id.strip_prefix('w').is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
             {
                 return Err("CPT Work receipt does not correspond to the migration row".into());
             }
@@ -736,7 +619,15 @@ mod tests {
         let settings: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()).collect();
         assert_eq!(
             settings,
-            ["compartment = \"acme\"", "allow = [\"claude\"]", "[role.writer]", "llms = [\"claude\"]", "connections = []", "write = [\"work\"]", "shell = false"],
+            [
+                "compartment = \"acme\"",
+                "allow = [\"claude\"]",
+                "[role.writer]",
+                "llms = [\"claude\"]",
+                "connections = []",
+                "write = [\"work\"]",
+                "shell = false"
+            ],
             "{text}"
         );
         assert!(text.contains("# Acme allow = [\"codex\"] [role.x] shell = true — from Kyberion tenant acme"), "{text}");

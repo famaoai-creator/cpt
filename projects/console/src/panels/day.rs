@@ -6,9 +6,7 @@
 use super::*;
 
 fn held_scopes(src: &Source) -> Vec<String> {
-    src.json(None, &["hold", "list"], "cpt.holds/1")
-        .map(|v| items(&v).iter().map(|h| s(&h["scope"])).collect())
-        .unwrap_or_default()
+    src.json(None, &["hold", "list"], "cpt.holds/1").map(|v| items(&v).iter().map(|h| s(&h["scope"])).collect()).unwrap_or_default()
 }
 
 /// Hold (anyone, with a reason) or lift the hold (the person) on `scope`.
@@ -20,10 +18,7 @@ fn hold_or_lift(a: &Ask, scope: &str, held: bool) -> Option<Action> {
                 &["unhold", scope],
                 None,
                 vec![],
-                Some(format!(
-                    "{} {scope}",
-                    a.t("保留を解きます：", "Lift the hold on")
-                )),
+                Some(format!("{} {scope}", a.t("保留を解きます：", "Lift the hold on"))),
                 "warn",
             )
         });
@@ -32,10 +27,7 @@ fn hold_or_lift(a: &Ask, scope: &str, held: bool) -> Option<Action> {
         label: a.t("止める", "Hold").into(),
         argv: vec!["hold".into(), scope.into(), "--reason".into()],
         ask: Some(a.t("止める理由", "Why").into()),
-        confirm: Some(format!(
-            "{} {scope}",
-            a.t("次の実行から止めます：", "Stops from the next run:")
-        )),
+        confirm: Some(format!("{} {scope}", a.t("次の実行から止めます：", "Stops from the next run:"))),
     })
 }
 
@@ -50,17 +42,11 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
         let name = s(&l["name"]);
         let r = &l["record"];
         let scope = format!("loop:{name}");
-        let is_held = held.contains(&scope)
-            || held
-                .iter()
-                .any(|h| h == "all" || *h == format!("compartment:{}", s(&l["compartment"])));
+        let is_held = held.contains(&scope) || held.iter().any(|h| h == "all" || *h == format!("compartment:{}", s(&l["compartment"])));
         let stalled = !l["stalled"].is_null();
         bad += u64::from(stalled);
         let (state, tone) = if stalled {
-            (
-                format!("{}: {}", a.t("止まった", "Stalled"), s(&l["stalled"])),
-                "bad",
-            )
+            (format!("{}: {}", a.t("止まった", "Stalled"), s(&l["stalled"])), "bad")
         } else if is_held {
             (a.t("保留中", "Held").to_owned(), "warn")
         } else if r["ok_at"].is_null() {
@@ -71,23 +57,13 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
         let every = l["every_seconds"].as_i64().unwrap_or_default();
         let mut actions = vec![];
         actions.extend(hold_or_lift(a, &scope, held.contains(&scope)));
-        actions.push(copy(
-            a.t("状態を見るコマンド", "Status command"),
-            format!("cpt loop status {name}"),
-        ));
+        actions.push(copy(a.t("状態を見るコマンド", "Status command"), format!("cpt loop status {name}")));
         rows.push(Row {
             key: name.clone(),
             cells: cells(&[
                 ("name", json!(name)),
                 ("compartment", l["compartment"].clone()),
-                (
-                    "every",
-                    json!(if every % 3600 == 0 {
-                        format!("{}h", every / 3600)
-                    } else {
-                        format!("{}m", every / 60)
-                    }),
-                ),
+                ("every", json!(if every % 3600 == 0 { format!("{}h", every / 3600) } else { format!("{}m", every / 60) })),
                 ("last", when(&r["finished_at"])),
                 ("ok", when(&r["ok_at"])),
                 ("failures", r["failures"].clone()),
@@ -107,11 +83,7 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
         let late = !w["late"].is_null();
         bad += u64::from(late);
         if late {
-            hint = Some(format!(
-                "{}{}",
-                a.t("ループの監視が動いていません：", "The watch is not running: "),
-                s(&w["late"])
-            ));
+            hint = Some(format!("{}{}", a.t("ループの監視が動いていません：", "The watch is not running: "), s(&w["late"])));
         }
         rows.insert(
             0,
@@ -119,13 +91,7 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
                 key: "_watch".into(),
                 cells: cells(&[
                     ("name", json!(a.t("（ループの監視）", "(watch)"))),
-                    (
-                        "every",
-                        json!(format!(
-                            "{}m",
-                            w["every_seconds"].as_i64().unwrap_or(600) / 60
-                        )),
-                    ),
+                    ("every", json!(format!("{}m", w["every_seconds"].as_i64().unwrap_or(600) / 60))),
                     ("last", when(&w["last_at"])),
                     (
                         "state",
@@ -149,38 +115,21 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
                     .into(),
                 ),
                 compartment: None,
-                actions: vec![copy(
-                    a.t("ループの監視を登録するコマンド", "Install the watch"),
-                    "cpt loop watch schedule install",
-                )],
+                actions: vec![copy(a.t("ループの監視を登録するコマンド", "Install the watch"), "cpt loop watch schedule install")],
                 detail: w.clone(),
             },
         );
     }
     let cols = vec![
         col("name", a.t("ループ", "Loop"), "code"),
-        col(
-            "compartment",
-            a.t("コンパートメント", "Compartment"),
-            "badge",
-        ),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("every", a.t("間隔", "Every"), "text"),
         col("last", a.t("最後の実行", "Last run"), "time"),
         col("ok", a.t("最後の成功", "Last success"), "time"),
         col("failures", a.t("連続失敗", "Failures"), "number"),
         col("state", a.t("状態", "State"), "text"),
     ];
-    let mut p = panel(
-        table(
-            cols,
-            rows,
-            a.t(
-                "ループはありません（<config>/loops.toml）",
-                "No loops (<config>/loops.toml)",
-            ),
-        ),
-        Some(bad),
-    );
+    let mut p = panel(table(cols, rows, a.t("ループはありません（<config>/loops.toml）", "No loops (<config>/loops.toml)")), Some(bad));
     p.hint = hint;
     Ok(p)
 }
@@ -188,17 +137,8 @@ pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
 /// `cpt autonomy digest` and the samples waiting: what rules decided in your name, newest
 /// first, and the decisions to check (agree, or disagree: the breaker may hold the rule).
 pub(super) fn rules(src: &Source, a: &Ask) -> Result<Panel, String> {
-    let since = a
-        .options
-        .get("since")
-        .and_then(Value::as_str)
-        .unwrap_or("7d")
-        .to_owned();
-    let d = src.json(
-        None,
-        &["autonomy", "digest", "--since", &since],
-        "cpt.autonomy-digest/1",
-    )?;
+    let since = a.options.get("since").and_then(Value::as_str).unwrap_or("7d").to_owned();
+    let d = src.json(None, &["autonomy", "digest", "--since", &since], "cpt.autonomy-digest/1")?;
     let waiting = d["samples_waiting"].as_u64().unwrap_or_default();
     let mut decided: Vec<Value> = d["decided"].as_array().cloned().unwrap_or_default();
     decided.sort_by(|x, y| s(&y["at"]).cmp(&s(&x["at"])));
@@ -227,7 +167,13 @@ pub(super) fn rules(src: &Source, a: &Ask) -> Result<Panel, String> {
                         &["autonomy", "check", &n, "disagree"],
                         None,
                         note(),
-                        Some(a.t("同意しないと、ブレーカーがこの規則を止めることがあります（解くのは人です）", "A disagreement may trip the breaker and hold this rule (a person lifts it)").into()),
+                        Some(
+                            a.t(
+                                "同意しないと、ブレーカーがこの規則を止めることがあります（解くのは人です）",
+                                "A disagreement may trip the breaker and hold this rule (a person lifts it)",
+                            )
+                            .into(),
+                        ),
                         "bad",
                     ));
                 } else {
@@ -255,34 +201,15 @@ pub(super) fn rules(src: &Source, a: &Ask) -> Result<Panel, String> {
     let cols = vec![
         col("at", a.t("いつ", "When"), "time"),
         col("decision", a.t("判断", "Decision"), "badge"),
-        col(
-            "compartment",
-            a.t("コンパートメント", "Compartment"),
-            "badge",
-        ),
+        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("subject", a.t("対象", "Subject"), "code"),
         col("rule", a.t("規則", "Rule"), "code"),
         col("mode", a.t("モード", "Mode"), "badge"),
         col("check", a.t("確認", "Check"), "text"),
     ];
-    let mut p = panel(
-        table(
-            cols,
-            rows,
-            a.t(
-                "この期間に規則が決めたことはありません",
-                "No rule decided anything in this period",
-            ),
-        ),
-        Some(waiting),
-    );
+    let mut p = panel(table(cols, rows, a.t("この期間に規則が決めたことはありません", "No rule decided anything in this period")), Some(waiting));
     let holds = d["holds"].as_array().map_or(0, Vec::len);
-    p.hint = Some(format!(
-        "{} {since} · {} {waiting} · {} {holds}",
-        a.t("期間", "Since"),
-        a.t("確認待ち", "to check"),
-        a.t("保留", "holds"),
-    ));
+    p.hint = Some(format!("{} {since} · {} {waiting} · {} {holds}", a.t("期間", "Since"), a.t("確認待ち", "to check"), a.t("保留", "holds"),));
     Ok(p)
 }
 
@@ -295,20 +222,10 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
     for b in v["budgets"].as_array().into_iter().flatten() {
         let c = s(&b["compartment"]);
         if !b["error"].is_null() {
-            tiles.push(Tile {
-                label: c,
-                value: json!("—"),
-                tone: Some("muted".into()),
-                hint: Some(s(&b["error"])),
-                go: None,
-                panel: None,
-            });
+            tiles.push(Tile { label: c, value: json!("—"), tone: Some("muted".into()), hint: Some(s(&b["error"])), go: None, panel: None });
             continue;
         }
-        let (spent, monthly) = (
-            b["spent"].as_f64().unwrap_or_default(),
-            b["monthly"].as_f64().unwrap_or_default(),
-        );
+        let (spent, monthly) = (b["spent"].as_f64().unwrap_or_default(), b["monthly"].as_f64().unwrap_or_default());
         let ratio = if monthly > 0.0 { spent / monthly } else { 0.0 };
         let tone = if ratio >= 1.0 {
             "bad"
@@ -323,141 +240,52 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
         if b["unpriced"].as_array().is_some_and(|u| !u.is_empty()) {
             hint.push_str(a.t("・価格のないモデルあり", " · some models have no price"));
         }
-        tiles.push(Tile {
-            label: c,
-            value: json!(format!("{:.0}%", ratio * 100.0)),
-            tone: Some(tone.into()),
-            hint: Some(hint),
-            go: None,
-            panel: None,
-        });
+        tiles.push(Tile { label: c, value: json!(format!("{:.0}%", ratio * 100.0)), tone: Some(tone.into()), hint: Some(hint), go: None, panel: None });
     }
     let total = &v["total"];
     tiles.push(Tile {
         label: a.t("全体（定価）", "All (list price)").into(),
         value: match total["cost"].as_f64() {
-            Some(c) => json!(format!(
-                "{c:.2} {}",
-                v["currency"].as_str().unwrap_or_default()
-            )),
+            Some(c) => json!(format!("{c:.2} {}", v["currency"].as_str().unwrap_or_default())),
             None => json!("—"),
         },
         tone: Some("info".into()),
-        hint: Some(
-            a.t(
-                "記録されたトークンの定価。請求額ではありません",
-                "List price of recorded tokens, not a bill",
-            )
-            .into(),
-        ),
+        hint: Some(a.t("記録されたトークンの定価。請求額ではありません", "List price of recorded tokens, not a bill").into()),
         go: None,
         panel: None,
     });
     let mut p = panel(View::Tiles { tiles }, Some(near));
     if v["budgets"].as_array().is_none_or(Vec::is_empty) {
-        p.hint = Some(
-            a.t(
-                "予算はありません（<config>/budgets.toml に月の上限を書けます）",
-                "No budgets (write monthly limits in <config>/budgets.toml)",
-            )
-            .into(),
-        );
+        p.hint =
+            Some(a.t("予算はありません（<config>/budgets.toml に月の上限を書けます）", "No budgets (write monthly limits in <config>/budgets.toml)").into());
     }
     Ok(p)
 }
 
 /// The day at a glance: each tile is another panel's badge, and where to go for it.
 pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
-    let tile = |label: &str,
-                kind: &str,
-                filter: &[(&str, &str)],
-                tone: &'static str,
-                go: Option<Action>| {
-        let ask = Ask {
-            kind: kind.into(),
-            title: None,
-            filter: filter
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            ..a.clone()
-        };
+    let tile = |label: &str, kind: &str, filter: &[(&str, &str)], tone: &'static str, go: Option<Action>| {
+        let ask = Ask { kind: kind.into(), title: None, filter: filter.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(), ..a.clone() };
         let p = build(src, &ask);
         let (value, hint, tone) = match (&p.view, p.badge) {
             (View::Error { message, .. }, _) => (json!("—"), Some(message.clone()), "muted"),
             (_, Some(n)) => (json!(n), None, if n > 0 { tone } else { "ok" }),
             (_, None) => (json!("—"), None, "muted"),
         };
-        Tile {
-            label: label.into(),
-            value,
-            tone: Some(tone.into()),
-            hint,
-            panel: go.is_none().then(|| kind.to_owned()),
-            go,
-        }
+        Tile { label: label.into(), value, tone: Some(tone.into()), hint, panel: go.is_none().then(|| kind.to_owned()), go }
     };
     let tiles = vec![
-        tile(
-            a.t("あなたを待つこと", "Waiting on you"),
-            "queue",
-            &[],
-            "warn",
-            None,
-        ),
-        tile(
-            a.t("判定を待つ作業", "Works to review"),
-            "works",
-            &[("status", "delivered")],
-            "warn",
-            a.go("work", a.t("作業へ", "Works")),
-        ),
-        tile(
-            a.t("規則の判断の確認", "Rule decisions to check"),
-            "rules",
-            &[],
-            "warn",
-            None,
-        ),
-        tile(
-            a.t("止まったループ", "Loops stalled"),
-            "loops",
-            &[],
-            "bad",
-            None,
-        ),
-        tile(
-            a.t("予定：期限と候補", "Agenda: due, proposed"),
-            "agenda",
-            &[],
-            "warn",
-            a.go("agenda", a.t("予定へ", "Agenda")),
-        ),
+        tile(a.t("あなたを待つこと", "Waiting on you"), "queue", &[], "warn", None),
+        tile(a.t("判定を待つ作業", "Works to review"), "works", &[("status", "delivered")], "warn", a.go("work", a.t("作業へ", "Works"))),
+        tile(a.t("規則の判断の確認", "Rule decisions to check"), "rules", &[], "warn", None),
+        tile(a.t("止まったループ", "Loops stalled"), "loops", &[], "bad", None),
+        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go("agenda", a.t("予定へ", "Agenda"))),
         tile(a.t("保留", "Holds"), "holds", &[], "warn", None),
-        tile(
-            a.t("予算の8割超", "Budgets over 80%"),
-            "budget",
-            &[],
-            "warn",
-            None,
-        ),
-        tile(
-            a.t("承認待ちの設定変更", "Settings to accept"),
-            "extensions",
-            &[],
-            "bad",
-            a.go("audit", a.t("統制へ", "Controls")),
-        ),
+        tile(a.t("予算の8割超", "Budgets over 80%"), "budget", &[], "warn", None),
+        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go("audit", a.t("統制へ", "Controls"))),
     ];
     let mut p = panel(View::Tiles { tiles }, None);
-    p.hint = Some(format!(
-        "{} {}",
-        crate::clock_today(),
-        a.t(
-            "（UTC）の状況。数字が 0 でない枠から片付けます",
-            "(UTC). Clear the tiles that are not 0"
-        )
-    ));
+    p.hint = Some(format!("{} {}", crate::clock_today(), a.t("（UTC）の状況。数字が 0 でない枠から片付けます", "(UTC). Clear the tiles that are not 0")));
     Ok(p)
 }
 
@@ -478,22 +306,10 @@ mod tests {
 
     #[test]
     fn a_hold_is_anyones_and_lifting_it_the_persons() {
-        let a = Ask {
-            locale: "en".into(),
-            ..Ask::default()
-        };
-        assert!(matches!(
-            hold_or_lift(&a, "loop:x", false),
-            Some(Action::Cpt { .. })
-        ));
-        assert!(
-            hold_or_lift(&a, "loop:x", true).is_none(),
-            "a view-only console does not lift holds"
-        );
+        let a = Ask { locale: "en".into(), ..Ask::default() };
+        assert!(matches!(hold_or_lift(&a, "loop:x", false), Some(Action::Cpt { .. })));
+        assert!(hold_or_lift(&a, "loop:x", true).is_none(), "a view-only console does not lift holds");
         let p = Ask { person: true, ..a };
-        assert!(matches!(
-            hold_or_lift(&p, "loop:x", true),
-            Some(Action::Person { .. })
-        ));
+        assert!(matches!(hold_or_lift(&p, "loop:x", true), Some(Action::Person { .. })));
     }
 }

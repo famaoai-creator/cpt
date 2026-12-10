@@ -82,9 +82,7 @@ fn clean(what: &str, s: &str, max: usize) -> Result<String, String> {
 
 /// Unix seconds of a time as given, and whether it is a whole day.
 fn when(what: &str, s: &str) -> Result<(i64, bool), String> {
-    let t = clock::parse(s).ok_or_else(|| {
-        format!("{what} {s:?}: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone (Z or +09:00)")
-    })?;
+    let t = clock::parse(s).ok_or_else(|| format!("{what} {s:?}: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone (Z or +09:00)"))?;
     Ok((t, s.trim().len() == 10))
 }
 
@@ -107,9 +105,7 @@ fn random_hex(n: usize) -> Result<String, String> {
 fn check_ref(root: &Path, c: &CompartmentId, r: &str) -> Result<String, String> {
     let r = clean("a reference", r, 200)?;
     if r.is_empty() || r.contains(char::is_whitespace) {
-        return Err(format!(
-            "reference {r:?}: one word (work:<id>, case:<case>, ...)"
-        ));
+        return Err(format!("reference {r:?}: one word (work:<id>, case:<case>, ...)"));
     }
     if let Some(w) = r.strip_prefix("work:") {
         if !crate::work::load(root, c)?.contains_key(w) {
@@ -134,11 +130,7 @@ pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String,
     if !KINDS.contains(&kind) {
         return Err(format!("kind {kind:?}: one of {}", KINDS.join(", ")).into());
     }
-    let title = clean(
-        "the title",
-        s.title.as_deref().unwrap_or_default(),
-        MAX_TITLE,
-    )?;
+    let title = clean("the title", s.title.as_deref().unwrap_or_default(), MAX_TITLE)?;
     if title.is_empty() {
         return Err("a title is needed".into());
     }
@@ -153,16 +145,8 @@ pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String,
     if refs.len() > MAX_REFS {
         return Err(format!("at most {MAX_REFS} references").into());
     }
-    let refs = refs
-        .iter()
-        .map(|r| check_ref(root, &c, r))
-        .collect::<Result<Vec<_>, _>>()?;
-    let note = s
-        .note
-        .as_deref()
-        .map(|n| clean("the note", n, MAX_NOTE))
-        .transpose()?
-        .filter(|n| !n.is_empty());
+    let refs = refs.iter().map(|r| check_ref(root, &c, r)).collect::<Result<Vec<_>, _>>()?;
+    let note = s.note.as_deref().map(|n| clean("the note", n, MAX_NOTE)).transpose()?.filter(|n| !n.is_empty());
     let id = format!("a-{}", random_hex(6)?);
     audit::append(
         root,
@@ -175,24 +159,16 @@ pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String,
 /// The entry `id` as it stands, wherever it is.
 /// The person's (or a rule's) entry `id`, open or closed.
 pub fn find(root: &Path, id: &str) -> Result<Item, String> {
-    let all = list(
-        root,
-        None,
-        &Window {
-            closed: true,
-            ..Window::default()
-        },
-    )?;
-    all.into_iter()
-        .find(|i| i.id == id && i.source == "person")
-        .ok_or_else(|| format!("no agenda entry {id}"))
+    let all = list(root, None, &Window { closed: true, ..Window::default() })?;
+    all.into_iter().find(|i| i.id == id && i.source == "person").ok_or_else(|| format!("no agenda entry {id}"))
 }
 
 /// Change what an entry says (its title, time, end, references, note).
 pub fn change(root: &Path, id: &str, s: &Spec, by: &str) -> Result<Item, String> {
     let i = find(root, id)?;
     let c = CompartmentId::new(&i.compartment)?;
-    let mut line = json!({ "tool": "cpt agenda", "access": ACCESS, "allowed": true, "event": "agenda-change", "compartment": c.as_str(), "entry": id, "by": by });
+    let mut line =
+        json!({ "tool": "cpt agenda", "access": ACCESS, "allowed": true, "event": "agenda-change", "compartment": c.as_str(), "entry": id, "by": by });
     if let Some(k) = &s.kind {
         if !KINDS.contains(&k.as_str()) {
             return Err(format!("kind {k:?}: one of {}", KINDS.join(", ")));
@@ -230,10 +206,7 @@ pub fn change(root: &Path, id: &str, s: &Spec, by: &str) -> Result<Item, String>
         if r.len() > MAX_REFS {
             return Err(format!("at most {MAX_REFS} references"));
         }
-        line["refs"] = json!(r
-            .iter()
-            .map(|x| check_ref(root, &c, x))
-            .collect::<Result<Vec<_>, _>>()?);
+        line["refs"] = json!(r.iter().map(|x| check_ref(root, &c, x)).collect::<Result<Vec<_>, _>>()?);
     }
     if let Some(n) = &s.note {
         line["note"] = json!(clean("the note", n, MAX_NOTE)?);
@@ -246,13 +219,7 @@ pub fn change(root: &Path, id: &str, s: &Spec, by: &str) -> Result<Item, String>
 }
 
 /// Mark an entry done, cancelled, or open again.
-pub fn mark(
-    root: &Path,
-    id: &str,
-    state: &str,
-    reason: Option<&str>,
-    by: &str,
-) -> Result<Item, String> {
+pub fn mark(root: &Path, id: &str, state: &str, reason: Option<&str>, by: &str) -> Result<Item, String> {
     let i = find(root, id)?;
     let event = match state {
         "done" => "agenda-done",
@@ -266,9 +233,7 @@ pub fn mark(
     if state == "cancelled" && reason.is_none_or(|r| r.trim().is_empty()) {
         return Err("cancelling says why: --reason".into());
     }
-    let reason = reason
-        .map(|r| clean("the reason", r, MAX_NOTE))
-        .transpose()?;
+    let reason = reason.map(|r| clean("the reason", r, MAX_NOTE)).transpose()?;
     audit::append(
         root,
         &json!({ "tool": "cpt agenda", "access": ACCESS, "allowed": true, "event": event, "compartment": i.compartment,
@@ -291,20 +256,13 @@ pub struct Window {
 }
 
 /// The agenda as it stands, earliest first.
-pub fn list(
-    root: &Path,
-    compartments: Option<&[CompartmentId]>,
-    w: &Window,
-) -> Result<Vec<Item>, String> {
+pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> Result<Vec<Item>, String> {
     let now = clock::now_unix();
     let index = crate::index::load(root)?;
     let mut out = Vec::new();
     let wanted: Vec<CompartmentId> = match compartments.or(w.compartments.as_deref()) {
         Some(cs) => cs.to_vec(),
-        None => crate::run::compartments(root)?
-            .into_iter()
-            .map(|(c, _)| c)
-            .collect(),
+        None => crate::run::compartments(root)?.into_iter().map(|(c, _)| c).collect(),
     };
     for c in &wanted {
         let mut items: BTreeMap<String, Item> = BTreeMap::new();
@@ -330,12 +288,7 @@ pub fn list(
                             all_day,
                             end_unix: end.as_deref().and_then(clock::parse),
                             end,
-                            refs: l["refs"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|r| r.as_str().map(str::to_owned))
-                                .collect(),
+                            refs: l["refs"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect(),
                             state: "open".into(),
                             overdue: false,
                             source: "person".into(),
@@ -374,10 +327,7 @@ pub fn list(
                                 i.end_unix = clock::parse(e);
                             }
                             if let Some(r) = l["refs"].as_array() {
-                                i.refs = r
-                                    .iter()
-                                    .filter_map(|x| x.as_str().map(str::to_owned))
-                                    .collect();
+                                i.refs = r.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
                             }
                             if let Some(n) = l["note"].as_str() {
                                 i.note = Some(n.to_owned()).filter(|n| !n.is_empty());
@@ -393,26 +343,14 @@ pub fn list(
                 None => {}
             }
         }
-        let works = if items
-            .values()
-            .any(|i| i.refs.iter().any(|r| r.starts_with("work:")))
-        {
-            crate::work::load(root, c)?
-        } else {
-            BTreeMap::new()
-        };
+        let works = if items.values().any(|i| i.refs.iter().any(|r| r.starts_with("work:"))) { crate::work::load(root, c)? } else { BTreeMap::new() };
         for i in items.values_mut() {
             i.work = i
                 .refs
                 .iter()
                 .find_map(|r| r.strip_prefix("work:"))
                 .and_then(|w| works.get(w))
-                .map(|w| {
-                    serde_json::to_value(w.status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default()
-                });
+                .map(|w| serde_json::to_value(w.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default());
         }
         out.extend(items.into_values());
     }
@@ -452,14 +390,9 @@ pub fn list(
         i.overdue = i.kind == "due" && i.state == "open" && !met && ends(i) <= now;
     }
     out.retain(|i| {
-        (w.closed || i.state == "open" || i.source != "person")
-            && (i.overdue
-                || (w.from.is_none_or(|f| ends(i) >= f)
-                    && w.to.is_none_or(|t| i.start_unix < t)))
+        (w.closed || i.state == "open" || i.source != "person") && (i.overdue || (w.from.is_none_or(|f| ends(i) >= f) && w.to.is_none_or(|t| i.start_unix < t)))
     });
-    out.sort_by(|a, b| {
-        (a.start_unix, &a.compartment, &a.id).cmp(&(b.start_unix, &b.compartment, &b.id))
-    });
+    out.sort_by(|a, b| (a.start_unix, &a.compartment, &a.id).cmp(&(b.start_unix, &b.compartment, &b.id)));
     Ok(out)
 }
 
@@ -491,10 +424,7 @@ mod tests {
             history: vec![],
         };
         assert_eq!(ends(&i), t + 86_400);
-        assert!(
-            when("x", "2026-12-24T09:00").is_err(),
-            "a time without its zone means nothing"
-        );
+        assert!(when("x", "2026-12-24T09:00").is_err(), "a time without its zone means nothing");
         assert_eq!(when("x", "2026-12-24T09:00+09:00").unwrap(), (t, false));
     }
 }

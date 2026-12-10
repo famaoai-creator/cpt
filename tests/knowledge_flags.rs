@@ -12,7 +12,8 @@ struct T {
     state: PathBuf,
 }
 
-const TAKES_FLAGS: &str = "[intake.flags]\nkind = \"drop\"\n[recipe.curate]\non = [\"flags\"]\ngoal = \"Curate knowledge from {path}\"\nartifact = [\"work/curate/{sid}.md\"]\n";
+const TAKES_FLAGS: &str =
+    "[intake.flags]\nkind = \"drop\"\n[recipe.curate]\non = [\"flags\"]\ngoal = \"Curate knowledge from {path}\"\nartifact = [\"work/curate/{sid}.md\"]\n";
 
 fn tree(b_label: &str) -> T {
     std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-test-no-config"));
@@ -115,7 +116,13 @@ fn accepted_work_with_skill(t: &T, run: &str, goal: &str) {
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     fs::write(&out, "done").unwrap();
     let id = work::open(&place, goal, vec![work::Criterion::Artifact(out)], "person:test").unwrap();
-    work::handoff(&place, &id, &work::Handed { role: "worker".into(), llm: "claude".into(), conversation: None, run: Some(run.into()), error: None, answer: String::new() }, "cpt").unwrap();
+    work::handoff(
+        &place,
+        &id,
+        &work::Handed { role: "worker".into(), llm: "claude".into(), conversation: None, run: Some(run.into()), error: None, answer: String::new() },
+        "cpt",
+    )
+    .unwrap();
     work::evidence(&place, &id, 0, "", "person:test").unwrap();
     work::deliver(&place, &id, "", "person:test").unwrap();
     work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap();
@@ -129,7 +136,8 @@ fn health_says_whether_knowledge_reached_a_session_was_used_and_was_flagged() {
     fs::write(t.root.join("common/knowledge/skills/fix-ci/SKILL.md"), "Fix CI (common).").unwrap();
     fs::write(t.root.join("common/knowledge/arr.md"), "ARR is ...").unwrap();
     fs::remove_dir_all(t.root.join("b/knowledge/skills/fix-ci")).unwrap();
-    let item = |v: &serde_json::Value, c: &str, i: &str| v["items"].as_array().unwrap().iter().find(|x| x["compartment"] == c && x["item"] == i).cloned().unwrap();
+    let item =
+        |v: &serde_json::Value, c: &str, i: &str| v["items"].as_array().unwrap().iter().find(|x| x["compartment"] == c && x["item"] == i).cloned().unwrap();
 
     let v = knowledge::health(&t.root, &[b()]).unwrap();
     assert_eq!(item(&v, "common", "skills/fix-ci")["state"], "unverified");

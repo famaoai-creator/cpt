@@ -98,7 +98,9 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Judge>, String> {
             return bad("sha256 pins its program (64 hex digits)");
         }
         match j.kind {
-            Kind::Bool if j.pass_at.is_some() || !j.options.is_empty() || !j.pass.is_empty() => return bad("a bool judge passes on true: no pass_at, options or pass"),
+            Kind::Bool if j.pass_at.is_some() || !j.options.is_empty() || !j.pass.is_empty() => {
+                return bad("a bool judge passes on true: no pass_at, options or pass")
+            }
             Kind::Score if j.pass_at.is_none_or(|x| !(0.0..=1.0).contains(&x)) => return bad("a score judge needs pass_at between 0 and 1"),
             Kind::Choice if j.options.is_empty() || j.pass.is_empty() || j.pass.iter().any(|x| !j.options.contains(x)) => {
                 return bad("a choice judge needs options, and pass among them")
@@ -166,7 +168,17 @@ pub fn of_word(role: &str, word: &str, input: &str, run: Option<String>, error: 
 pub fn ask(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, decision: &str, subject: &str, task: &str) -> Judged {
     let judges = load(config);
     let input_sha256 = audit::sha256_hex(task.as_bytes());
-    let fail = |kind: Kind, e: String| Judged { judge: format!("judge:{id}"), kind, value: Value::Null, passed: None, confidence: None, reason: None, input_sha256: input_sha256.clone(), run: None, error: Some(e) };
+    let fail = |kind: Kind, e: String| Judged {
+        judge: format!("judge:{id}"),
+        kind,
+        value: Value::Null,
+        passed: None,
+        confidence: None,
+        reason: None,
+        input_sha256: input_sha256.clone(),
+        run: None,
+        error: Some(e),
+    };
     let j = match judges.map(|mut m| m.remove(id)) {
         Ok(Some(j)) => j,
         Ok(None) => return fail(Kind::Bool, format!("no judge '{id}' in {}", config.join(FILE).display())),
@@ -219,7 +231,16 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
     hide.sort();
     hide.dedup();
     let read: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().filter_map(|p| real(&p)).collect();
-    let confine = crate::platform::Confine { hide, read, write: vec![scratch.clone()], private: Vec::new(), network: false, egress_proxy: None, workdir: Some(scratch.clone()), writes_only: true };
+    let confine = crate::platform::Confine {
+        hide,
+        read,
+        write: vec![scratch.clone()],
+        private: Vec::new(),
+        network: false,
+        egress_proxy: None,
+        workdir: Some(scratch.clone()),
+        writes_only: true,
+    };
     let mut inner = j.command.clone();
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);
@@ -238,7 +259,13 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
         v => Some(v.as_f64().filter(|x| (0.0..=1.0).contains(x)).ok_or_else(|| format!("judge '{id}': confidence is between 0 and 1"))?),
     };
     // Kept in the record: a reason shaped like a secret is not.
-    let reason = a["reason"].as_str().map(|r| r.chars().filter(|c| !c.is_control()).take(500).collect::<String>()).map(|r| if crate::filter::secret_shaped(&r) { "(withheld: it looked like a secret)".to_owned() } else { r });
+    let reason = a["reason"].as_str().map(|r| r.chars().filter(|c| !c.is_control()).take(500).collect::<String>()).map(|r| {
+        if crate::filter::secret_shaped(&r) {
+            "(withheld: it looked like a secret)".to_owned()
+        } else {
+            r
+        }
+    });
     Ok((a["value"].clone(), confidence, reason))
 }
 
@@ -416,10 +443,7 @@ pub fn records(state: &Path, keys: &[String], compartment: &str, decision: &str)
 /// then the most false OKs); a key with no record counts as none settled.
 pub fn weakest(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<Stat> {
     records(state, keys, compartment, decision).into_iter().map(|(_, s)| s).min_by(|a, b| {
-        a.settled
-            .cmp(&b.settled)
-            .then(a.agreement().partial_cmp(&b.agreement()).unwrap_or(std::cmp::Ordering::Equal))
-            .then(b.false_ok.cmp(&a.false_ok))
+        a.settled.cmp(&b.settled).then(a.agreement().partial_cmp(&b.agreement()).unwrap_or(std::cmp::Ordering::Equal)).then(b.false_ok.cmp(&a.false_ok))
     })
 }
 

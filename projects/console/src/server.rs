@@ -29,7 +29,8 @@ const JS: &str = include_str!("../assets/app.js");
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// A review's rendered page: no scripts at all (sandbox), its own inline styles, nothing
 /// loaded, framed only by the console's page.
-pub const FRAME_CSP: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+pub const FRAME_CSP: &str =
+    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const MAX_BODY: usize = 1 << 20;
 
 pub struct Server {
@@ -50,17 +51,10 @@ pub struct Request {
 
 impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
     fn q(&self, name: &str) -> Option<&str> {
-        self.query
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-            .filter(|v| !v.is_empty())
+        self.query.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
     }
 }
 
@@ -73,20 +67,10 @@ pub struct Response {
 }
 
 fn ok_json(v: Value) -> Response {
-    Response {
-        status: 200,
-        kind: "application/json; charset=utf-8",
-        body: v.to_string().into_bytes(),
-        csp: CSP,
-    }
+    Response { status: 200, kind: "application/json; charset=utf-8", body: v.to_string().into_bytes(), csp: CSP }
 }
 fn err(status: u16, msg: impl Into<String>) -> Response {
-    Response {
-        status,
-        kind: "application/json; charset=utf-8",
-        body: json!({ "error": msg.into() }).to_string().into_bytes(),
-        csp: CSP,
-    }
+    Response { status, kind: "application/json; charset=utf-8", body: json!({ "error": msg.into() }).to_string().into_bytes(), csp: CSP }
 }
 
 fn key() -> Result<String, String> {
@@ -102,19 +86,13 @@ fn decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match std::str::from_utf8(&b[i + 1..i + 3])
-                    .ok()
-                    .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    .ok_or(())
-                {
-                    Ok(x) => {
-                        out.push(x);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
+            b'%' if i + 2 < b.len() => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or(()) {
+                Ok(x) => {
+                    out.push(x);
+                    i += 2;
                 }
-            }
+                Err(_) => out.push(b'%'),
+            },
             c => out.push(c),
         }
         i += 1;
@@ -142,11 +120,7 @@ fn read_request(s: &mut TcpStream) -> Result<Request, String> {
             headers.push((k.trim().to_owned(), v.trim().to_owned()));
         }
     }
-    let len: usize = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.parse().ok())
-        .unwrap_or(0);
+    let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
     if len > MAX_BODY {
         return Err("body too large".into());
     }
@@ -156,19 +130,9 @@ fn read_request(s: &mut TcpStream) -> Result<Request, String> {
     let query = qs
         .split('&')
         .filter(|x| !x.is_empty())
-        .map(|kv| {
-            kv.split_once('=')
-                .map(|(k, v)| (decode(k), decode(v)))
-                .unwrap_or_else(|| (decode(kv), String::new()))
-        })
+        .map(|kv| kv.split_once('=').map(|(k, v)| (decode(k), decode(v))).unwrap_or_else(|| (decode(kv), String::new())))
         .collect();
-    Ok(Request {
-        method,
-        path: decode(path),
-        query,
-        headers,
-        body,
-    })
+    Ok(Request { method, path: decode(path), query, headers, body })
 }
 
 fn write_response(s: &mut TcpStream, r: &Response) {
@@ -194,14 +158,8 @@ fn write_response(s: &mut TcpStream, r: &Response) {
 
 impl Server {
     pub fn bind(console: Console, port: u16) -> Result<Server, String> {
-        let listener =
-            TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
-        Ok(Server {
-            listener,
-            key: key()?,
-            console: Arc::new(RwLock::new(console)),
-            live: Arc::new(crate::live::Live::default()),
-        })
+        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+        Ok(Server { listener, key: key()?, console: Arc::new(RwLock::new(console)), live: Arc::new(crate::live::Live::default()) })
     }
 
     pub fn port(&self) -> u16 {
@@ -286,26 +244,14 @@ pub fn allowed(req: &Request, key: &str, port: u16) -> Result<(), String> {
             return Err(format!("requests from {o} are refused"));
         }
     }
-    if req
-        .header("sec-fetch-site")
-        .is_some_and(|s| s == "cross-site")
-    {
+    if req.header("sec-fetch-site").is_some_and(|s| s == "cross-site") {
         return Err("cross-site requests are refused".into());
     }
     if req.path.starts_with("/api/") {
         let given = req.header("x-cpt-console").unwrap_or_default();
         // Same length, compared in full.
-        if given.len() != key.len()
-            || given
-                .bytes()
-                .zip(key.bytes())
-                .fold(0u8, |a, (x, y)| a | (x ^ y))
-                != 0
-        {
-            return Err(
-                "the console's key is missing or wrong: open the address cpt-console printed"
-                    .into(),
-            );
+        if given.len() != key.len() || given.bytes().zip(key.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
+            return Err("the console's key is missing or wrong: open the address cpt-console printed".into());
         }
     }
     Ok(())
@@ -349,10 +295,7 @@ fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
 /// Only a console that acts for the person reads or changes the operator's files.
 fn for_the_person(c: &Console) -> Result<(), String> {
     if c.source.person.is_none() {
-        return Err(
-            "this console acts for no one: start it at a terminal to change the operator's files"
-                .into(),
-        );
+        return Err("this console acts for no one: start it at a terminal to change the operator's files".into());
     }
     Ok(())
 }
@@ -361,28 +304,16 @@ fn for_the_person(c: &Console) -> Result<(), String> {
 /// these are and where they are.
 pub(crate) fn read_operator(c: &Console, file: &str) -> Result<Value, String> {
     for_the_person(c)?;
-    c.source
-        .client(None)
-        .config_get(file)
-        .map_err(|e| e.to_string())
+    c.source.client(None).config_get(file).map_err(|e| e.to_string())
 }
 
 /// Write one of the operator's files through cpt (`cpt config put`): cpt checks the text as
 /// it reads that file and writes it whole; it then waits for the person's `cpt ext accept`.
 /// `if_sha256`: the sha256 it was read with (`""`: none), so a change made meanwhile stays.
 /// Where it wrote and the new sha256; an answer that does not say where is an error.
-pub(crate) fn write_operator(
-    c: &Console,
-    file: &str,
-    text: &str,
-    if_sha256: Option<&str>,
-) -> Result<(std::path::PathBuf, String), String> {
+pub(crate) fn write_operator(c: &Console, file: &str, text: &str, if_sha256: Option<&str>) -> Result<(std::path::PathBuf, String), String> {
     for_the_person(c)?;
-    let v = c
-        .source
-        .client(None)
-        .config_put(file, text, if_sha256)
-        .map_err(|e| e.message)?;
+    let v = c.source.client(None).config_put(file, text, if_sha256).map_err(|e| e.message)?;
     match v["path"].as_str().filter(|p| !p.is_empty()) {
         Some(p) => Ok((std::path::PathBuf::from(p), v["sha256"].as_str().unwrap_or_default().to_owned())),
         None => Err(format!("cpt config put did not say where it wrote {file}: look at it with cpt config get {file} before saving again")),
@@ -412,58 +343,23 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
     if let Err(e) = allowed(req, key, port) {
         return err(403, e);
     }
-    let read = || {
-        console
-            .read()
-            .map_err(|_| err(500, "the console is not usable"))
-    };
+    let read = || console.read().map_err(|_| err(500, "the console is not usable"));
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/") => Response {
-            status: 200,
-            kind: "text/html; charset=utf-8",
-            body: INDEX.as_bytes().to_vec(),
-            csp: CSP,
-        },
-        ("GET", "/app.css") => Response {
-            status: 200,
-            kind: "text/css; charset=utf-8",
-            body: CSS.as_bytes().to_vec(),
-            csp: CSP,
-        },
-        ("GET", "/app.js") => Response {
-            status: 200,
-            kind: "text/javascript; charset=utf-8",
-            body: JS.as_bytes().to_vec(),
-            csp: CSP,
-        },
-        ("GET", p) if p.starts_with("/ui/") => match crate::ui_assets::FILES
-            .iter()
-            .find(|(f, _, _)| p["/ui/".len()..] == **f)
-        {
-            Some((_, kind, body)) => Response {
-                status: 200,
-                kind,
-                body: body.to_vec(),
-                csp: CSP,
-            },
+        ("GET", "/") => Response { status: 200, kind: "text/html; charset=utf-8", body: INDEX.as_bytes().to_vec(), csp: CSP },
+        ("GET", "/app.css") => Response { status: 200, kind: "text/css; charset=utf-8", body: CSS.as_bytes().to_vec(), csp: CSP },
+        ("GET", "/app.js") => Response { status: 200, kind: "text/javascript; charset=utf-8", body: JS.as_bytes().to_vec(), csp: CSP },
+        ("GET", p) if p.starts_with("/ui/") => match crate::ui_assets::FILES.iter().find(|(f, _, _)| p["/ui/".len()..] == **f) {
+            Some((_, kind, body)) => Response { status: 200, kind, body: body.to_vec(), csp: CSP },
             None => err(404, "no such file"),
         },
         ("GET", p) if p.starts_with("/views/") && p.ends_with(".js") => {
             let name = &p["/views/".len()..p.len() - 3];
             match read() {
                 Ok(c) => match c.ext.view_script(name) {
-                    Ok(b) => Response {
-                        status: 200,
-                        kind: "text/javascript; charset=utf-8",
-                        body: b,
-                        csp: CSP,
-                    },
-                    Err(e) => Response {
-                        status: 404,
-                        kind: "text/javascript; charset=utf-8",
-                        body: format!("console.error({})", json!(e)).into_bytes(),
-                        csp: CSP,
-                    },
+                    Ok(b) => Response { status: 200, kind: "text/javascript; charset=utf-8", body: b, csp: CSP },
+                    Err(e) => {
+                        Response { status: 404, kind: "text/javascript; charset=utf-8", body: format!("console.error({})", json!(e)).into_bytes(), csp: CSP }
+                    }
                 },
                 Err(r) => r,
             }
@@ -476,26 +372,19 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let name = &p["/api/layout/".len()..];
             match read() {
                 Ok(c) => match c.layout(name, req.q("compartment")) {
-                    Ok(ps) => ok_json(
-                        json!({ "layout": name, "panels": ps.iter().map(|(s, p)| json!({ "spec": s, "panel": p })).collect::<Vec<_>>() }),
-                    ),
+                    Ok(ps) => ok_json(json!({ "layout": name, "panels": ps.iter().map(|(s, p)| json!({ "spec": s, "panel": p })).collect::<Vec<_>>() })),
                     Err(e) => err(404, e),
                 },
                 Err(r) => r,
             }
         }
         ("GET", "/api/panel") => {
-            let (Some(layout), Some(i)) = (
-                req.q("layout"),
-                req.q("index").and_then(|i| i.parse::<usize>().ok()),
-            ) else {
+            let (Some(layout), Some(i)) = (req.q("layout"), req.q("index").and_then(|i| i.parse::<usize>().ok())) else {
                 return err(400, "layout and index");
             };
             match read() {
                 Ok(c) => match c.config.layout.get(layout).and_then(|l| l.panel.get(i)) {
-                    Some(spec) => {
-                        ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("compartment")) }))
-                    }
+                    Some(spec) => ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("compartment")) })),
                     None => err(404, format!("no panel {i} in layout {layout}")),
                 },
                 Err(r) => r,
@@ -511,14 +400,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(e) => return err(400, format!("not an action: {e}")),
             };
             match read() {
-                Ok(c) => match crate::actions::act(
-                    &c.source,
-                    &c.ext,
-                    c.config.surface.as_deref(),
-                    &action,
-                    &b["input"],
-                    &c.config.locale,
-                ) {
+                Ok(c) => match crate::actions::act(&c.source, &c.ext, c.config.surface.as_deref(), &action, &b["input"], &c.config.locale) {
                     Ok(v) => ok_json(v),
                     Err(e) => err(409, e),
                 },
@@ -526,12 +408,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             }
         }
         ("GET", p) if p.starts_with("/frame/") => match crate::review::frame_page(&p["/frame/".len()..]) {
-            Ok(body) => Response {
-                status: 200,
-                kind: "text/html; charset=utf-8",
-                body,
-                csp: FRAME_CSP,
-            },
+            Ok(body) => Response { status: 200, kind: "text/html; charset=utf-8", body, csp: FRAME_CSP },
             Err(e) => err(404, e),
         },
         ("GET", "/api/review" | "/api/review/history") => {
@@ -656,10 +533,8 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         }
         ("GET", "/api/labels") => match read() {
             Ok(c) => match c.source.json(None, &["label", "show"], "cpt.labels/1") {
-                Ok(v) => ok_json(
-                    json!({ "items": v["items"], "person": c.source.person.is_some(),
-                    "names": c.source.json(None, &["connections"], "cpt.connections/1").ok().map(|v| v["items"].clone()) }),
-                ),
+                Ok(v) => ok_json(json!({ "items": v["items"], "person": c.source.person.is_some(),
+                    "names": c.source.json(None, &["connections"], "cpt.connections/1").ok().map(|v| v["items"].clone()) })),
                 Err(e) => err(409, e),
             },
             Err(r) => r,
@@ -679,9 +554,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             }
         }
         ("GET", "/api/settings") => match read() {
-            Ok(c) => ok_json(
-                json!({ "text": settings_text(&c), "path": c.path, "exists": c.path.is_file() }),
-            ),
+            Ok(c) => ok_json(json!({ "text": settings_text(&c), "path": c.path, "exists": c.path.is_file() })),
             Err(r) => r,
         },
         ("PUT", "/api/settings") => match body_json(req) {
@@ -699,25 +572,10 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let Some(k) = b["key"].as_str() else {
                 return err(400, "key");
             };
-            const SETTABLE: &[&str] = &[
-                "start",
-                "locale",
-                "surface",
-                "look.theme",
-                "look.density",
-                "look.accent",
-                "look.font_scale",
-                "refresh.seconds",
-                "refresh.paused",
-            ];
+            const SETTABLE: &[&str] =
+                &["start", "locale", "surface", "look.theme", "look.density", "look.accent", "look.font_scale", "refresh.seconds", "refresh.paused"];
             if !SETTABLE.contains(&k) && !k.starts_with("keys.") {
-                return err(
-                    400,
-                    format!(
-                        "{k} is changed in the file (settings: {})",
-                        SETTABLE.join(", ")
-                    ),
-                );
+                return err(400, format!("{k} is changed in the file (settings: {})", SETTABLE.join(", ")));
             }
             let text = match read() {
                 Ok(c) => settings_text(&c),
@@ -737,10 +595,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let new = if m == "DELETE" {
                 config::remove_layout(&text, name)
             } else {
-                match body_json(req).and_then(|b| {
-                    serde_json::from_value::<Layout>(b["layout"].clone())
-                        .map_err(|e| err(400, format!("not a layout: {e}")))
-                }) {
+                match body_json(req).and_then(|b| serde_json::from_value::<Layout>(b["layout"].clone()).map_err(|e| err(400, format!("not a layout: {e}")))) {
                     Ok(l) => config::set_layout(&text, name, &l),
                     Err(r) => return r,
                 }
@@ -750,9 +605,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(e) => err(400, e),
             }
         }
-        ("GET" | "POST" | "PUT" | "DELETE", _) => {
-            err(404, format!("no {} {}", req.method, req.path))
-        }
+        ("GET" | "POST" | "PUT" | "DELETE", _) => err(404, format!("no {} {}", req.method, req.path)),
         _ => err(405, "method"),
     }
 }

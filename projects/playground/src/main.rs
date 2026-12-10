@@ -34,24 +34,15 @@ impl Operation {
 
     fn describe(self) -> Value {
         let (description, argument) = match self {
-            Self::ReadLocal => (
-                "Extract text with CPT's local document reader",
-                Some("relative document path"),
-            ),
-            Self::ShowWork => (
-                "Inspect an existing Work in this compartment",
-                Some("Work ID"),
-            ),
+            Self::ReadLocal => ("Extract text with CPT's local document reader", Some("relative document path")),
+            Self::ShowWork => ("Inspect an existing Work in this compartment", Some("Work ID")),
             Self::Engines => ("List CPT perception engines and scope availability", None),
         };
         json!({"operation":self.id(),"description":description,"argument":argument,"effect":"read"})
     }
 
     fn parse(id: &str) -> Result<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|op| op.id() == id)
-            .ok_or_else(|| format!("unknown Playground operation {id:?}").into())
+        Self::ALL.into_iter().find(|op| op.id() == id).ok_or_else(|| format!("unknown Playground operation {id:?}").into())
     }
 }
 
@@ -69,14 +60,11 @@ fn relative(path: &str) -> bool {
         && !path.contains(['\\', ':'])
         && !path.chars().any(char::is_control)
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
-        && Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+        && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 fn work_id(id: &str) -> bool {
-    id.strip_prefix('w')
-        .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|c| c.is_ascii_digit()))
+    id.strip_prefix('w').is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 impl Step {
@@ -89,10 +77,7 @@ impl Step {
             [value] => Some(value.clone()),
             _ => return Err("expected at most one operation argument".into()),
         };
-        let step = Self {
-            operation: Operation::parse(operation)?,
-            input,
-        };
+        let step = Self { operation: Operation::parse(operation)?, input };
         step.validate()?;
         Ok(step)
     }
@@ -109,9 +94,7 @@ impl Step {
     fn run(&self, cpt: &Cpt, scope: &Scope) -> Result<Value> {
         self.validate()?;
         let (args, schema) = match (self.operation, self.input.as_deref()) {
-            (Operation::ReadLocal, Some(path)) => {
-                (vec!["read", "--local", "--json", path], "cpt.act/1")
-            }
+            (Operation::ReadLocal, Some(path)) => (vec!["read", "--local", "--json", path], "cpt.act/1"),
             (Operation::ShowWork, Some(id)) => (vec!["work", "show", id], "cpt.work/1"),
             (Operation::Engines, None) => (vec!["engines", "."], "cpt.engines/1"),
             _ => return Err("invalid Playground step".into()),
@@ -122,16 +105,9 @@ impl Step {
             Operation::ReadLocal => {
                 value["verb"] == "read"
                     && value["compartment"] == scope.compartment
-                    && value["results"].as_array().is_some_and(|items| {
-                        items.len() == 1
-                            && items[0]["builtin"] == true
-                            && items[0]["text"].is_string()
-                    })
+                    && value["results"].as_array().is_some_and(|items| items.len() == 1 && items[0]["builtin"] == true && items[0]["text"].is_string())
             }
-            Operation::ShowWork => {
-                value["compartment"] == scope.compartment
-                    && value["id"].as_str() == self.input.as_deref()
-            }
+            Operation::ShowWork => value["compartment"] == scope.compartment && value["id"].as_str() == self.input.as_deref(),
             Operation::Engines => value["items"].is_array(),
         };
         if !answer.held || !matches {
@@ -172,15 +148,8 @@ struct Recorded {
 }
 
 fn session_key(name: &str) -> Result<String> {
-    if name.is_empty()
-        || name.len() > 64
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-    {
-        return Err(
-            "use a session name of 1–64 ASCII letters, digits, underscores or hyphens".into(),
-        );
+    if name.is_empty() || name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)) {
+        return Err("use a session name of 1–64 ASCII letters, digits, underscores or hyphens".into());
     }
     Ok(format!("session:{name}"))
 }
@@ -200,52 +169,29 @@ fn receipt(scope: &Scope, name: &str, records: &[Recorded]) -> Result<Value> {
     Ok(json!({"schema":"cpt.playground-draft-receipt/1","sha256":digest(&draft)?,"draft":draft}))
 }
 
-fn append(
-    store: &cpt_client::Store,
-    key: &str,
-    record: Recorded,
-    prior: cpt_client::Kv,
-) -> Result<usize> {
-    let mut records: Vec<Recorded> = prior
-        .value
-        .map(serde_json::from_value)
-        .transpose()?
-        .unwrap_or_default();
+fn append(store: &cpt_client::Store, key: &str, record: Recorded, prior: cpt_client::Kv) -> Result<usize> {
+    let mut records: Vec<Recorded> = prior.value.map(serde_json::from_value).transpose()?.unwrap_or_default();
     if records.len() >= MAX_STEPS {
         return Err("Playground session is full; use a new session name".into());
     }
     records.push(record);
-    if store
-        .cas(key, &serde_json::to_value(&records)?, prior.version)?
-        .is_none()
-    {
+    if store.cas(key, &serde_json::to_value(&records)?, prior.version)?.is_none() {
         return Err("Playground session changed concurrently; inspect it before retrying".into());
     }
     Ok(records.len())
 }
 
-fn handoff(
-    cpt: &Cpt,
-    scope: &Scope,
-    draft: &Value,
-    expected: &str,
-    artifact: &str,
-) -> Result<Value> {
+fn handoff(cpt: &Cpt, scope: &Scope, draft: &Value, expected: &str, artifact: &str) -> Result<Value> {
     if !relative(artifact) || !artifact.starts_with("work/") {
         return Err("a handoff needs a relative output path under work/".into());
     }
     if digest(draft)? != expected {
         return Err("Playground draft changed; review a fresh emit result".into());
     }
-    let name = draft["session"]
-        .as_str()
-        .ok_or("draft is missing its session")?;
-    let goal = format!("Reproduce the local trials in Playground session {name} and record the observations.\n\n{}",
-        serde_json::to_string(draft)?);
+    let name = draft["session"].as_str().ok_or("draft is missing its session")?;
+    let goal = format!("Reproduce the local trials in Playground session {name} and record the observations.\n\n{}", serde_json::to_string(draft)?);
     if goal.len() > 16 * 1024 {
-        return Err(
-            "the draft is too large for one Work; split the trial into smaller sessions".into(),
-        );
+        return Err("the draft is too large for one Work; split the trial into smaller sessions".into());
     }
     let reference = format!("playground:{expected}");
     let answer = cpt.call_bounded(
@@ -286,25 +232,15 @@ fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
     };
     match (verb.as_str(), rest) {
         ("list", [] | [_]) => {
-            let query = rest
-                .first()
-                .map_or(String::new(), |word| word.to_lowercase());
-            let items: Vec<_> = Operation::ALL
-                .into_iter()
-                .map(Operation::describe)
-                .filter(|op| op.to_string().to_lowercase().contains(&query))
-                .collect();
+            let query = rest.first().map_or(String::new(), |word| word.to_lowercase());
+            let items: Vec<_> = Operation::ALL.into_iter().map(Operation::describe).filter(|op| op.to_string().to_lowercase().contains(&query)).collect();
             return Ok(json!({"schema":"cpt.playground-operations/1","items":items}));
         }
         ("describe", [operation]) => {
             return Ok(json!({"schema":"cpt.playground-operation/1",
             "item":Operation::parse(operation)?.describe()}))
         }
-        ("check", _) => {
-            return Ok(
-                json!({"schema":"cpt.playground-check/1","step":Step::parse(rest)?,"executed":false}),
-            )
-        }
+        ("check", _) => return Ok(json!({"schema":"cpt.playground-check/1","step":Step::parse(rest)?,"executed":false})),
         _ => {}
     }
 
@@ -320,46 +256,28 @@ fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
             let key = session_key(name)?;
             let step = Step::parse(action)?;
             let prior = store.get(&key)?;
-            if prior
-                .value
-                .as_ref()
-                .and_then(Value::as_array)
-                .is_some_and(|arr| arr.len() >= MAX_STEPS)
-            {
+            if prior.value.as_ref().and_then(Value::as_array).is_some_and(|arr| arr.len() >= MAX_STEPS) {
                 return Err("Playground session is full; use a new session name".into());
             }
-            let result_sha256 = if verb == "record" {
-                Some(digest(&step.run(cpt, &scope)?)?)
-            } else {
-                None
-            };
-            let at = append(
-                &store,
-                &key,
-                Recorded {
-                    step,
-                    result_sha256: result_sha256.clone(),
-                },
-                prior,
-            )?;
-            Ok(
-                json!({"schema":"cpt.playground-record/1","session":name,"step":at,"result_sha256":result_sha256}),
-            )
+            let result_sha256 = if verb == "record" { Some(digest(&step.run(cpt, &scope)?)?) } else { None };
+            let at = append(&store, &key, Recorded { step, result_sha256: result_sha256.clone() }, prior)?;
+            Ok(json!({"schema":"cpt.playground-record/1","session":name,"step":at,"result_sha256":result_sha256}))
         }
         ("sessions", []) => {
-            let items: Vec<_> = store.list("session:")?.into_iter().map(|(key, value, version)| json!({
-                "session":key.strip_prefix("session:"),"steps":value.as_array().map(Vec::len),"revision":version
-            })).collect();
+            let items: Vec<_> = store
+                .list("session:")?
+                .into_iter()
+                .map(|(key, value, version)| {
+                    json!({
+                        "session":key.strip_prefix("session:"),"steps":value.as_array().map(Vec::len),"revision":version
+                    })
+                })
+                .collect();
             Ok(json!({"schema":"cpt.playground-sessions/1","items":items}))
         }
         ("emit", [name]) | ("replay", [name, _]) | ("handoff", [name, _, _]) => {
             let key = session_key(name)?;
-            let records: Vec<Recorded> = serde_json::from_value(
-                store
-                    .get(&key)?
-                    .value
-                    .ok_or("no such Playground session in this scope")?,
-            )?;
+            let records: Vec<Recorded> = serde_json::from_value(store.get(&key)?.value.ok_or("no such Playground session in this scope")?)?;
             let report = receipt(&scope, name, &records)?;
             let draft = &report["draft"];
             match (verb.as_str(), rest) {
@@ -371,20 +289,13 @@ fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
                         outcomes.push(json!({"step":record.step,"result_sha256":actual,
                             "matches_recording":record.result_sha256.as_deref().map(|prior| prior == actual)}));
                     }
-                    Ok(
-                        json!({"schema":"cpt.playground-replay/1","draft_sha256":expected,"results":outcomes}),
-                    )
+                    Ok(json!({"schema":"cpt.playground-replay/1","draft_sha256":expected,"results":outcomes}))
                 }
-                ("handoff", [_, expected, artifact]) => {
-                    handoff(cpt, &scope, draft, expected, artifact)
-                }
+                ("handoff", [_, expected, artifact]) => handoff(cpt, &scope, draft, expected, artifact),
                 _ => Err("Playground draft changed; review a fresh emit result".into()),
             }
         }
-        _ => Err(
-            "use list, describe, check, dry-run, record, stage, sessions, emit, replay or handoff"
-                .into(),
-        ),
+        _ => Err("use list, describe, check, dry-run, record, stage, sessions, emit, replay or handoff".into()),
     }
 }
 
@@ -406,12 +317,7 @@ fn main() -> Result<()> {
         println!("{}", meeting_tick::run(exe, &client, live)?);
         return Ok(());
     }
-    if let [device @ ("capture-audio" | "capture-camera" | "capture-window"), rest @ ..] = command
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    if let [device @ ("capture-audio" | "capture-camera" | "capture-window"), rest @ ..] = command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         let settings = client.extension_settings("media")?;
         let folder = Cpt::path_setting(&settings, "folder")?;
         let mut args = vec![*device];
@@ -424,11 +330,7 @@ fn main() -> Result<()> {
         };
         args.extend_from_slice(rest);
         let client = client.in_dir(folder);
-        let answer = if rest.first() == Some(&"select") {
-            client.call_terminal(&args, schema)?
-        } else {
-            client.call_bounded(&args, schema, 1024 * 1024)?
-        };
+        let answer = if rest.first() == Some(&"select") { client.call_terminal(&args, schema)? } else { client.call_bounded(&args, schema, 1024 * 1024)? };
         if !answer.held {
             return Err("CPT did not complete the audio operation".into());
         }
@@ -436,10 +338,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     // The discovery/check path needs no settings, filesystem scope, or child process.
-    let result = if command
-        .first()
-        .is_some_and(|verb| matches!(verb.as_str(), "list" | "describe" | "check"))
-    {
+    let result = if command.first().is_some_and(|verb| matches!(verb.as_str(), "list" | "describe" | "check")) {
         dispatch(&client, command)?
     } else {
         let settings = client.extension_settings(EXT)?;

@@ -323,7 +323,14 @@ impl Server {
                 pages
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| format!("{}{i}: {} ({})", if p["targetId"] == current.as_str() { "* " } else { "  " }, p["title"].as_str().unwrap_or_default(), p["url"].as_str().unwrap_or_default()))
+                    .map(|(i, p)| {
+                        format!(
+                            "{}{i}: {} ({})",
+                            if p["targetId"] == current.as_str() { "* " } else { "  " },
+                            p["title"].as_str().unwrap_or_default(),
+                            p["url"].as_str().unwrap_or_default()
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n")
             }
@@ -493,6 +500,9 @@ mod tests {
         assert!(parse(&a(&["--out", "/o", "--browser", "/b"])).unwrap_err().contains("--profile"));
         assert!(parse(&a(&["--profile", "/p", "--browser", "/b"])).unwrap_err().contains("--out"));
         let (l, out) = parse(&a(&["--profile", "/p", "--out", "/o", "--browser", "/b", "--headless", "--proxy", "http://127.0.0.1:1"])).unwrap();
-        assert_eq!((l.program, l.profile, out, l.downloads, l.headless, l.proxy.as_deref()), ("/b".into(), "/p".into(), "/o".into(), Some("/o/downloads".into()), true, Some("http://127.0.0.1:1")));
+        assert_eq!(
+            (l.program, l.profile, out, l.downloads, l.headless, l.proxy.as_deref()),
+            ("/b".into(), "/p".into(), "/o".into(), Some("/o/downloads".into()), true, Some("http://127.0.0.1:1"))
+        );
     }
 }

@@ -107,7 +107,11 @@ fn no_links(dir: &Path, kind: &str) -> Result<(), String> {
 
 fn folder(root: &Path, c: &CompartmentId, active: bool) -> Result<PathBuf, crate::CptError> {
     if active {
-        return crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).map(|x| x.dir).ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not an active compartment")));
+        return crate::intake::compartments(root)?
+            .into_iter()
+            .find(|x| &x.id == c)
+            .map(|x| x.dir)
+            .ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not an active compartment")));
     }
     crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))
 }
@@ -193,10 +197,16 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
             return Err(format!(
                 "{} is a file of compartment '{owner}': a definition of '{c}' is not taken from another compartment's folder (share it to '{c}' first)",
                 r.path.display()
-            ).into());
+            )
+            .into());
         }
         if let Some(s) = crate::origin::of_path(root, &r.path)?.into_iter().find(|s| &s.owner != c) {
-            return Err(crate::CptError::refused(format!("{} carries information from '{}' (agreement {}): it does not become a definition of '{c}'", r.path.display(), s.owner, s.agreement)));
+            return Err(crate::CptError::refused(format!(
+                "{} carries information from '{}' (agreement {}): it does not become a definition of '{c}'",
+                r.path.display(),
+                s.owner,
+                s.agreement
+            )));
         }
     }
     let m = fs::metadata(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
@@ -256,8 +266,12 @@ pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Re
     let before_sha = before.as_deref().map(crate::audit::sha256_hex);
     match (how, &before_sha) {
         (Put::Add, Some(_)) => return Err(format!("'{c}' already has {} '{}': change it with cpt def change", h.kind, h.name).into()),
-        (Put::Change { .. }, None) => return Err(crate::CptError::not_found(format!("no definition {} '{}' in '{c}'; add it with cpt def add", h.kind, h.name))),
-        (Put::Change { was: Some(w) }, Some(b)) if w != b.as_str() => return Err(format!("{} '{}' of '{c}' changed since it was read: read it again", h.kind, h.name).into()),
+        (Put::Change { .. }, None) => {
+            return Err(crate::CptError::not_found(format!("no definition {} '{}' in '{c}'; add it with cpt def add", h.kind, h.name)))
+        }
+        (Put::Change { was: Some(w) }, Some(b)) if w != b.as_str() => {
+            return Err(format!("{} '{}' of '{c}' changed since it was read: read it again", h.kind, h.name).into())
+        }
         _ => {}
     }
     let sha = crate::audit::sha256_hex(text.as_bytes());
@@ -313,7 +327,18 @@ mod shape {
         for ok in ["cpt.glossary/1", "cpt.minutes-format/1", "cpt.source-ledger/12", "cpt.a1/3"] {
             assert!(type_ok(ok), "{ok}");
         }
-        for bad in ["glossary/1", "cpt.glossary", "cpt.glossary/0", "cpt.glossary/01", "cpt.Glossary/1", "cpt./1", "cpt.1x/1", "cpt.a/b/1", "cpt.a/1/x", "x.glossary/1"] {
+        for bad in [
+            "glossary/1",
+            "cpt.glossary",
+            "cpt.glossary/0",
+            "cpt.glossary/01",
+            "cpt.Glossary/1",
+            "cpt./1",
+            "cpt.1x/1",
+            "cpt.a/b/1",
+            "cpt.a/1/x",
+            "x.glossary/1",
+        ] {
             assert!(!type_ok(bad), "{bad}");
         }
         assert!(name_ok("staff") && name_ok("2026_terms") && !name_ok("../x") && !name_ok("A") && !name_ok("-x") && !name_ok(""));

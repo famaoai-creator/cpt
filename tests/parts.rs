@@ -23,15 +23,9 @@ impl Tree {
         t.w("a/.label.toml", "compartment = \"company-a\"\nallow = [\"a-llm\"]\n");
         t.w("a/to-b/price.md", "A price 42");
         t.w("a/secret.md", "A secret");
-        t.w(
-            "b/.label.toml",
-            "compartment = \"company-b\"\nallow = [\"b-api\", \"cloud-md\", \"gmail\", \"github.com\"]\n",
-        );
+        t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"b-api\", \"cloud-md\", \"gmail\", \"github.com\"]\n");
         t.w("b/notes.txt", "B notes");
-        t.w(
-            AGREEMENTS_FILE,
-            "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n",
-        );
+        t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
         t
     }
     fn w(&self, rel: &str, text: &str) {
@@ -83,7 +77,17 @@ fn connections_are_defined_once_and_checked() {
     assert!(matches!(c.kind("b-api"), Some(connect::Kind::Llm { .. })));
     assert!(matches!(c.kind("gmail"), Some(connect::Kind::Connector(_))));
     assert_eq!(c.engines().len(), 1);
-    assert_eq!(c.kind("claude"), Some(connect::Kind::Llm { agent: connect::Agent::Builtin("claude"), wasm: None, env: Default::default(), settings: Default::default(), choice: Default::default(), contract: Default::default() }));
+    assert_eq!(
+        c.kind("claude"),
+        Some(connect::Kind::Llm {
+            agent: connect::Agent::Builtin("claude"),
+            wasm: None,
+            env: Default::default(),
+            settings: Default::default(),
+            choice: Default::default(),
+            contract: Default::default()
+        })
+    );
     assert_eq!(c.kind("web"), Some(connect::Kind::Web));
     assert_eq!(c.kind("*.example.co.jp"), Some(connect::Kind::Host));
     assert_eq!(c.kind("nobody"), None);
@@ -218,15 +222,7 @@ fn the_permission_includes_where_the_data_came_from() {
     let p = perceive::perceive(Verb::Read, &t.p("b/own.md"), None, &t.p("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.builtin), ("cloud-md", false));
     // A's shared file: A does not allow cloud-md, so the built-in reader is used.
-    let p = perceive::perceive(
-        Verb::Read,
-        &t.p("a/to-b/price.md"),
-        None,
-        &t.p("b"),
-        &who,
-        &env,
-    )
-    .unwrap();
+    let p = perceive::perceive(Verb::Read, &t.p("a/to-b/price.md"), None, &t.p("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.builtin), ("document", true));
     assert_eq!(p.text, "A price 42");
 }
@@ -267,10 +263,7 @@ fn office_files_are_read_without_extra_tools() {
     let b = Tree::b();
     let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
-    assert_eq!(
-        p.text,
-        "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n"
-    );
+    assert_eq!(p.text, "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n");
     let document = p.document.expect("document metadata");
     assert_eq!(document.schema, "cpt.document-read/1");
     assert_eq!(document.format, "pptx");
@@ -281,20 +274,12 @@ fn office_files_are_read_without_extra_tools() {
 #[test]
 fn pdfs_are_read_by_the_builtin_document_engine() {
     let t = Tree::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
     let out = t.p("b/probe.pdf");
     fs::copy(fixture, &out).unwrap();
-    let env = perceive::Env {
-        config_dir: None,
-        state_dir: &t.state,
-    };
+    let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who {
-        claude_session: None,
-        run: None,
-        session: Some(&b),
-    };
+    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.builtin), ("document", true));
     assert!(p.text.contains("これは PDF の本文です。"));
@@ -308,51 +293,30 @@ fn pdfs_are_read_by_the_builtin_document_engine() {
 #[test]
 fn embedded_image_extraction_is_a_judged_and_audited_write() {
     let t = Tree::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/cpt-document/tests/fixtures/deck-image.pptx");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/deck-image.pptx");
     let deck = t.p("b/deck-image.pptx");
     fs::copy(fixture, &deck).unwrap();
     let b = Tree::b();
-    let who = hook::Who {
-        claude_session: None,
-        run: Some("r1"),
-        session: Some(&b),
-    };
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
 
-    let written =
-        perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who).unwrap();
+    let written = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who).unwrap();
     assert_eq!(written.len(), 1);
     assert_eq!(written[0].format, "png");
-    assert!(
-        written[0].path.ends_with("extracted/office-image-001.png"),
-        "{}",
-        written[0].path.display()
-    );
-    assert!(
-        written[0].path.starts_with(t.p("b")),
-        "the write stays in the session's compartment"
-    );
+    assert!(written[0].path.ends_with("extracted/office-image-001.png"), "{}", written[0].path.display());
+    assert!(written[0].path.starts_with(t.p("b")), "the write stays in the session's compartment");
     assert!(fs::metadata(&written[0].path).is_ok());
     assert!(written[0].bytes > 1000);
 
     // A second run does not overwrite what is already there.
-    let err = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who)
-        .unwrap_err();
+    let err = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who).unwrap_err();
     assert!(err.message.contains("already exists"), "{err}");
 
     // Another compartment's compartment is not this session's to write.
-    let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who)
-        .unwrap_err();
-    assert!(
-        err.message.contains("may not write") || err.message.contains("denied") || !err.message.is_empty(),
-        "{err}"
-    );
+    let err = perceive::write_extracted_images(&deck, Path::new("../a/extracted"), &t.p("b"), &who).unwrap_err();
+    assert!(err.message.contains("may not write") || err.message.contains("denied") || !err.message.is_empty(), "{err}");
 
     let log = audit::read(&t.root, None, None).unwrap();
-    let image_events: Vec<_> = log
-        .iter()
-        .filter(|e| e["event"] == "document-image")
-        .collect();
+    let image_events: Vec<_> = log.iter().filter(|e| e["event"] == "document-image").collect();
     assert!(!image_events.is_empty(), "every extracted image is audited");
     assert!(image_events[0]["content_sha256"].as_str().is_some());
     assert_eq!(image_events[0]["format"].as_str(), Some("png"));
@@ -361,25 +325,14 @@ fn embedded_image_extraction_is_a_judged_and_audited_write() {
 #[test]
 fn url_read_is_refused_without_the_web_connection_before_any_network() {
     let t = Tree::new();
-    let env = perceive::Env {
-        config_dir: None,
-        state_dir: &t.state,
-    };
+    let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who {
-        claude_session: None,
-        run: Some("r1"),
-        session: Some(&b),
-    };
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
     // company-b's label does not allow 'web': the fetch must be refused before connecting.
-    let err =
-        perceive::read_url("https://example.com/document.pdf", &t.p("b"), &who, &env).unwrap_err();
+    let err = perceive::read_url("https://example.com/document.pdf", &t.p("b"), &who, &env).unwrap_err();
     assert!(err.message.contains("'web'"), "{err}");
     let log = audit::read(&t.root, None, None).unwrap();
-    let connect: Vec<_> = log
-        .iter()
-        .filter(|e| e["access"] == "connect" && e["connection"] == "web")
-        .collect();
+    let connect: Vec<_> = log.iter().filter(|e| e["access"] == "connect" && e["connection"] == "web").collect();
     assert!(!connect.is_empty(), "the refusal itself is audited");
     assert_eq!(connect[0]["allowed"], false);
 }
@@ -593,13 +546,7 @@ fn speak_writes_only_into_the_own_compartment() {
 fn work_needs_evidence_to_be_delivered_and_a_person_to_be_done() {
     let t = Tree::new();
     let p = t.place();
-    let id = work::open(
-        &p,
-        "cost proposal",
-        vec![Criterion::Artifact("proposal.md".into()), Criterion::Ask("tone ok?".into())],
-        "agent:r1",
-    )
-    .unwrap();
+    let id = work::open(&p, "cost proposal", vec![Criterion::Artifact("proposal.md".into()), Criterion::Ask("tone ok?".into())], "agent:r1").unwrap();
     assert_eq!(id, "w1");
     assert!(work::deliver(&p, &id, "", "agent:r1").unwrap_err().contains("no evidence"));
 
@@ -881,7 +828,10 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai:Gmail\"]\n[role.wide]\nconnections = [\"claude-ai\"]\n");
     assert!(cpt::label::Label::parse(&std::fs::read_to_string(t.root.join("b/.label.toml")).unwrap()).is_err(), "a role cannot widen one connector to all");
     // The role keeps the label's `claude-ai` for the launch (connectors on); the hook narrows.
-    let l = cpt::label::Label::parse("compartment = \"company-b\"\nallow = [\"claude-ai\", \"chatgpt\"]\n[role.mail]\nconnections = [\"claude-ai:Gmail\", \"chatgpt:gmail\"]\n").unwrap();
+    let l = cpt::label::Label::parse(
+        "compartment = \"company-b\"\nallow = [\"claude-ai\", \"chatgpt\"]\n[role.mail]\nconnections = [\"claude-ai:Gmail\", \"chatgpt:gmail\"]\n",
+    )
+    .unwrap();
     let r = l.role("mail").unwrap();
     assert!(r.allows("claude-ai", false) && r.allows("chatgpt", false) && r.allows("claude-ai:Gmail", false));
     assert!(!r.allows("claude-ai:Slack", false) && !r.allows("chatgpt:google_drive", false));

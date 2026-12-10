@@ -149,7 +149,10 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
     let p = classify::proposals(&t.root, &t.state).unwrap();
     assert_eq!((p.len(), p[0]["proposed"].clone()), (1, json!("company-c")));
     let item = p[0]["item"].as_str().unwrap().to_owned();
-    assert!(classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-x").unwrap()), "p").unwrap_err().message.contains("does not accept"));
+    assert!(classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-x").unwrap()), "p")
+        .unwrap_err()
+        .message
+        .contains("does not accept"));
     classify::decide(&t.root, &t.state, &item, classify::Decide::To(CompartmentId::new("company-c").unwrap()), "person:test").unwrap();
     assert_eq!(t.inbox("company-c", "from-me"), 1);
     assert!(classify::proposals(&t.root, &t.state).unwrap().is_empty());
@@ -161,7 +164,8 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
 
 #[test]
 fn a_classifier_that_names_another_compartment_is_not_followed() {
-    let t = tree(&[("self", &SELF.replace("first = \"emit\"", "first = \"emit\"\nclassify_daily = 2")), ("company-b", &accepts("classified = \"auto\"\n", "B"))]);
+    let t =
+        tree(&[("self", &SELF.replace("first = \"emit\"", "first = \"emit\"\nclassify_daily = 2")), ("company-b", &accepts("classified = \"auto\"\n", "B"))]);
     let r = Mail(Mutex::new(json!({ "messages": [msg("9", "x@y.test", "odd one"), msg("8", "x@y.test", "odd two"), msg("7", "x@y.test", "odd three")] })));
     t.poll(&r);
     // It names a compartment that does not accept (an email asking to be sent there).
@@ -229,7 +233,13 @@ struct Team {
 
 impl Team {
     fn new(state: &Path, writer_fails: u32) -> Self {
-        Team { seen: Mutex::new(Vec::new()), plans: Mutex::new(Vec::new()), writer_fails: Mutex::new(writer_fails), state: state.to_owned(), grant_seen: Mutex::new(None) }
+        Team {
+            seen: Mutex::new(Vec::new()),
+            plans: Mutex::new(Vec::new()),
+            writer_fails: Mutex::new(writer_fails),
+            state: state.to_owned(),
+            grant_seen: Mutex::new(None),
+        }
     }
     fn roles(&self) -> Vec<String> {
         self.seen.lock().unwrap().iter().map(|s| s.0.clone()).collect()
@@ -253,16 +263,17 @@ impl Agent for Team {
                     let mut p = self.plans.lock().unwrap();
                     p.iter().position(|(only_again, _)| *only_again == again).map(|i| p.remove(i).1)
                 };
-                h.answer = custom.unwrap_or_else(|| {
-                    format!(
-                        "Here is the plan.\n```json\n{}\n```",
-                        json!({ "steps": [
+                h.answer = custom
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Here is the plan.\n```json\n{}\n```",
+                            json!({ "steps": [
                             { "id": "notes", "role": "researcher", "task": "Collect the facts", "writes": [notes] },
                             { "id": "report", "role": "writer", "task": "Write the report from the notes", "writes": [report], "after": ["notes"] }
                         ] })
-                    )
-                })
-                .replace("{report}", &report);
+                        )
+                    })
+                    .replace("{report}", &report);
             }
             _ => {
                 if role == "writer" {
@@ -416,12 +427,15 @@ fn labels_check_orchestrators_and_their_teams() {
     assert!(bad("[role.planner]\nllms = [\"claude\"]\nwrite = []", "[role.planner]\nllms = [\"claude\"]\nwrite = [\"work\"]").contains("writes nothing"));
     assert!(bad("team = [\"researcher\", \"writer\"]", "team = [\"researcher\"]").contains("no role of team writes"));
     assert!(bad("team = [\"researcher\", \"writer\"]", "team = []").contains("team names"));
-    assert!(bad("[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = false", "[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = true").contains("no shell"));
+    assert!(bad(
+        "[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = false",
+        "[role.writer]\nllms = [\"claude\"]\nwrite = [\"work/reports\"]\nshell = true"
+    )
+    .contains("no shell"));
     let reviewed = TEAM.replace("team = [", "review = \"writer\"\nteam = [");
     assert!(cpt::label::Label::parse(&format!("compartment = \"company-b\"\n{reviewed}")).unwrap_err().contains("another role"));
     let _ = Place { compartment: CompartmentId::new("company-b").unwrap(), dir: PathBuf::new(), root: PathBuf::new() };
 }
-
 
 #[test]
 fn no_launch_is_started_as_a_member_without_a_live_grant() {

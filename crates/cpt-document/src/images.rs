@@ -1,5 +1,5 @@
-use pdf_oxide::extractors::ImageData;
 use pdf_oxide::editor::DocumentEditor;
+use pdf_oxide::extractors::ImageData;
 use std::io::Read;
 use std::path::Path;
 
@@ -111,13 +111,7 @@ fn office_images(path: &Path, ext: &str) -> Result<ExtractedImages, String> {
         let number = out.images.len() + 1;
         push_limited(
             &mut out,
-            ExtractedImage {
-                location: name.clone(),
-                source: name,
-                format: format.into(),
-                suggested_name: format!("office-image-{number:03}.{format}"),
-                bytes,
-            },
+            ExtractedImage { location: name.clone(), source: name, format: format.into(), suggested_name: format!("office-image-{number:03}.{format}"), bytes },
             "more than 100 embedded images; remaining images were not extracted",
         );
     }

@@ -59,7 +59,8 @@ impl Reader for Screen {
     }
     fn capture(&self, s: &Source) -> Result<Capture, String> {
         let device = s.device.as_deref().unwrap();
-        let window = (device == "window").then(|| FrontWindow { app: self.0.into(), title: "Q3 plan — secret".into(), bounds: Some((0, 0, 10, 10)), id: None });
+        let window =
+            (device == "window").then(|| FrontWindow { app: self.0.into(), title: "Q3 plan — secret".into(), bounds: Some((0, 0, 10, 10)), id: None });
         let (bytes, ext) = match device {
             "microphone" => (b"RIFF\0\0\0\0WAVEfmt ".to_vec(), "wav"),
             "camera" => (vec![0xFF, 0xD8, 0xFF, 0xE0], "jpg"),
@@ -155,7 +156,9 @@ fn focus_and_labels_keep_devices_with_one_person() {
     let parse = |l: &str| cpt::label::Label::parse(&format!("compartment = \"x\"\n{l}"));
     assert!(parse(&SELF.replace("personal = true", "")).unwrap_err().contains("personal compartment"));
     assert!(parse(&SELF.replace("device = \"window\"", "device = \"camera\"")).is_err());
-    assert!(parse(&SELF.replace("[intake.win]\nkind = \"device\"\ndevice = \"window\"", "[intake.win]\nkind = \"device\"\ndevice = \"screen\"")).unwrap_err().contains("whole screen"));
+    assert!(parse(&SELF.replace("[intake.win]\nkind = \"device\"\ndevice = \"window\"", "[intake.win]\nkind = \"device\"\ndevice = \"screen\""))
+        .unwrap_err()
+        .contains("whole screen"));
     assert!(parse("[intake.d]\nkind = \"drop\"\ndevice = \"screen\"\n").is_err());
     // Two personal compartments: captures fail rather than pick one.
     fs::write(t.root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\npersonal = true\n{ACCEPTS}")).unwrap();
@@ -292,8 +295,14 @@ fn the_speaker_is_lent_by_the_person_and_taken_by_the_compartment_one_at_a_time(
 fn each_os_records_and_speaks_its_own_way() {
     use cpt::platform::{record_argv, speak_argv};
     let out = Path::new("/tmp/r.wav");
-    assert_eq!(record_argv(Os::Darwin, "microphone", None, 5, out).unwrap().join(" "), "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -i :0 -t 5 -y /tmp/r.wav");
-    assert_eq!(record_argv(Os::Darwin, "camera", Some("1"), 0, Path::new("/tmp/p.jpg")).unwrap().join(" "), "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -framerate 30 -i 1 -frames:v 1 -y /tmp/p.jpg");
+    assert_eq!(
+        record_argv(Os::Darwin, "microphone", None, 5, out).unwrap().join(" "),
+        "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -i :0 -t 5 -y /tmp/r.wav"
+    );
+    assert_eq!(
+        record_argv(Os::Darwin, "camera", Some("1"), 0, Path::new("/tmp/p.jpg")).unwrap().join(" "),
+        "ffmpeg -hide_banner -loglevel error -nostdin -f avfoundation -framerate 30 -i 1 -frames:v 1 -y /tmp/p.jpg"
+    );
     assert!(record_argv(Os::Linux, "microphone", None, 600, out).unwrap().join(" ").contains("-f alsa -i default -t 60"));
     assert!(record_argv(Os::Linux, "camera", None, 0, out).unwrap().join(" ").contains("-f v4l2 -i /dev/video0"));
     assert!(record_argv(Os::Win32, "microphone", None, 5, out).is_err(), "Windows needs the device's name");
@@ -377,7 +386,11 @@ fn a_focus_ends_by_itself_and_alone_routes_only_what_a_person_captures() {
 #[test]
 fn the_recorders_and_their_arguments_are_the_drivers() {
     use cpt::adapter::driver::{devices, media};
-    let rows: Vec<(String, String, Vec<String>)> = cpt::seam::builtins().into_iter().filter(|b| ["microphone", "camera", "speaker"].contains(&b.device.as_str())).map(|b| (b.id, b.device, b.needs)).collect();
+    let rows: Vec<(String, String, Vec<String>)> = cpt::seam::builtins()
+        .into_iter()
+        .filter(|b| ["microphone", "camera", "speaker"].contains(&b.device.as_str()))
+        .map(|b| (b.id, b.device, b.needs))
+        .collect();
     let declared: Vec<(String, String, Vec<String>)> = devices::recorders().into_iter().chain(devices::speakers()).map(|r| (r.id, r.device, r.needs)).collect();
     assert_eq!(rows, declared);
     assert_eq!(cpt::platform::speak_argv(Os::Linux, Path::new("/tmp/t.txt")).unwrap(), devices::speak_argv("linux", "/tmp/t.txt").unwrap());
@@ -397,11 +410,18 @@ fn the_recorders_and_their_arguments_are_the_drivers() {
 fn the_capturers_and_their_arguments_are_the_drivers() {
     use cpt::adapter::driver::devices;
     type Row = (String, String, Vec<String>, Option<String>, i32);
-    let rows: Vec<Row> = cpt::seam::builtins().into_iter().filter(|b| ["screen", "window"].contains(&b.device.as_str())).map(|b| (b.id, b.device, b.needs, b.when_env, b.priority)).collect();
+    let rows: Vec<Row> = cpt::seam::builtins()
+        .into_iter()
+        .filter(|b| ["screen", "window"].contains(&b.device.as_str()))
+        .map(|b| (b.id, b.device, b.needs, b.when_env, b.priority))
+        .collect();
     let declared: Vec<Row> = devices::capturers().into_iter().map(|r| (r.id, r.device, r.needs, r.when_env, r.priority)).collect();
     assert_eq!(rows, declared);
     let screen = cpt::seam::builtins().into_iter().find(|b| b.id == "x11-import").unwrap();
-    assert_eq!(screen.plan(&cpt::seam::Req::Shot(&Shot::Screen), Path::new("/tmp/c.png")).unwrap(), devices::capture_argv("x11-import", &devices::Shot::Screen, "/tmp/c.png").unwrap());
+    assert_eq!(
+        screen.plan(&cpt::seam::Req::Shot(&Shot::Screen), Path::new("/tmp/c.png")).unwrap(),
+        devices::capture_argv("x11-import", &devices::Shot::Screen, "/tmp/c.png").unwrap()
+    );
 }
 
 /// The capture-audio settings give each program the approved device driver runs under its

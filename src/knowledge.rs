@@ -214,14 +214,18 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
             continue;
         }
         if let Some(m) = e.start["skills"].as_object() {
-            let skills = m.iter().map(|(n, v)| (n.clone(), (v["from"].as_str().unwrap_or_default().to_owned(), v["sha256"].as_str().unwrap_or_default().to_owned()))).collect();
+            let skills = m
+                .iter()
+                .map(|(n, v)| (n.clone(), (v["from"].as_str().unwrap_or_default().to_owned(), v["sha256"].as_str().unwrap_or_default().to_owned())))
+                .collect();
             given.push((run, skills));
         }
     }
     let mut accepted_runs: BTreeSet<String> = BTreeSet::new();
     let mut receipts: Vec<(String, String, String)> = Vec::new();
     for c in scope {
-        let accepted: BTreeSet<String> = crate::work::load(root, c)?.into_iter().filter(|(_, w)| w.status == crate::work::Status::Accepted).map(|(id, _)| id).collect();
+        let accepted: BTreeSet<String> =
+            crate::work::load(root, c)?.into_iter().filter(|(_, w)| w.status == crate::work::Status::Accepted).map(|(id, _)| id).collect();
         for row in index.works(c.as_str())? {
             let work = row["work"].as_str().unwrap_or_default();
             match row["event"].as_str() {
@@ -232,7 +236,11 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
                 }
                 Some("knowledge-used") => {
                     let s = &row["receipt"]["source"];
-                    receipts.push((s["compartment"].as_str().unwrap_or_default().to_owned(), s["note"].as_str().unwrap_or_default().to_owned(), s["sha256"].as_str().unwrap_or_default().to_owned()));
+                    receipts.push((
+                        s["compartment"].as_str().unwrap_or_default().to_owned(),
+                        s["note"].as_str().unwrap_or_default().to_owned(),
+                        s["sha256"].as_str().unwrap_or_default().to_owned(),
+                    ));
                 }
                 _ => {}
             }
@@ -282,7 +290,14 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
                 fs::read(&path).map(|b| crate::audit::sha256_hex(&b)).map_err(|e| e.to_string())?
             };
             // A skill changes when any file of it does.
-            let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+            let mtime = |p: &Path| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+            };
             let changed_at = if kind == "skill" {
                 let mut fs_ = Vec::new();
                 walk(&path, &path, &mut fs_);
@@ -309,8 +324,16 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
                 .filter(|(t, h, at)| {
                     let (fc, target) = t.split_once('\u{0}').unwrap_or_default();
                     let mine = target == key || (kind == "note" && target == rel);
-                    let whose = if fc == owner.as_str() { true } else { owner.is_common() && !all.iter().any(|(id, d)| id.as_str() == fc && d.join(DIR).join(target).exists()) };
-                    mine && whose && match h { Some(h) => h == &sha, None => *at >= changed_at }
+                    let whose = if fc == owner.as_str() {
+                        true
+                    } else {
+                        owner.is_common() && !all.iter().any(|(id, d)| id.as_str() == fc && d.join(DIR).join(target).exists())
+                    };
+                    mine && whose
+                        && match h {
+                            Some(h) => h == &sha,
+                            None => *at >= changed_at,
+                        }
                 })
                 .collect();
             let state = if !open.is_empty() {
@@ -407,7 +430,11 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
     // land, so tags looked up after the read cover what was read (a release counts only if
     // it was of these bytes).
     let bytes = crate::work::read_artifact(&src).map_err(|e| format!("{c}/knowledge/{note}: {e}"))?;
-    let carries: Vec<String> = crate::origin::of_content(root, &src, &crate::audit::sha256_hex(&bytes))?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
+    let carries: Vec<String> = crate::origin::of_content(root, &src, &crate::audit::sha256_hex(&bytes))?
+        .into_iter()
+        .filter(|s| &s.owner != c)
+        .map(|s| format!("{} ({})", s.owner, s.agreement))
+        .collect();
     if !carries.is_empty() {
         return Err(crate::CptError::refused(format!("{c}/knowledge/{note} carries information from {}: it never becomes common", carries.join(", "))));
     }
@@ -451,7 +478,16 @@ fn is_skill(p: &Path) -> bool {
 /// Promote a skill whole: every file of it is checked, and it is copied to the same place in
 /// common's knowledge (`skills/<name>` or `skills-<agent>/<name>`, or `--as`).
 #[allow(clippy::too_many_arguments)]
-fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note: &str, src: &Path, name: Option<&str>, by: &str) -> Result<Value, crate::CptError> {
+fn promote_skill(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    c: &CompartmentId,
+    note: &str,
+    src: &Path,
+    name: Option<&str>,
+    by: &str,
+) -> Result<Value, crate::CptError> {
     let mut files = Vec::new();
     walk(src, src, &mut files);
     files.sort();
@@ -466,7 +502,12 @@ fn promote_skill(root: &Path, state: &Path, config: &Path, c: &CompartmentId, no
         }
         // Read first, then the tags of those bytes (as for a note).
         let bytes = crate::work::read_artifact(&p)?;
-        carries.extend(crate::origin::of_content(root, &p, &crate::audit::sha256_hex(&bytes))?.into_iter().filter(|s| &s.owner != c).map(|s| format!("{} ({})", s.owner, s.agreement)));
+        carries.extend(
+            crate::origin::of_content(root, &p, &crate::audit::sha256_hex(&bytes))?
+                .into_iter()
+                .filter(|s| &s.owner != c)
+                .map(|s| format!("{} ({})", s.owner, s.agreement)),
+        );
         hashed.push_str(&format!("{rel}\0{}\n", crate::audit::sha256_hex(&bytes)));
         contents.push((format!("{note}/{rel}"), bytes));
     }
@@ -518,7 +559,9 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
         if owner != viewer.as_str() && owner != "common" {
             return Err("the requested note is unavailable in this scope".into());
         }
-        if note.is_empty() || note.contains('\\') || note.split('/').any(|part| part.is_empty() || part.starts_with('.'))
+        if note.is_empty()
+            || note.contains('\\')
+            || note.split('/').any(|part| part.is_empty() || part.starts_with('.'))
             || Path::new(note).components().any(|part| !matches!(part, std::path::Component::Normal(_)))
         {
             return Err("expected a relative knowledge note name".into());
@@ -527,10 +570,13 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
     let index = crate::index::load(&root)?;
     let today = crate::clock::today(&root)?;
     let dirs = crate::run::compartments(&root)?;
-    crate::audit::append(&root, &json!({
-        "tool": "cpt knowledge snapshot", "access": "read", "event": "snapshot",
-        "compartment": viewer, "allowed": true
-    }))?;
+    crate::audit::append(
+        &root,
+        &json!({
+            "tool": "cpt knowledge snapshot", "access": "read", "event": "snapshot",
+            "compartment": viewer, "allowed": true
+        }),
+    )?;
     emit(json!({ "schema": "cpt.knowledge-snapshot/1", "kind": "scope", "compartment": viewer }))?;
 
     for (owner, dir) in dirs.into_iter().filter(|(id, _)| *id == viewer || id.is_common()) {
@@ -555,15 +601,11 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
         }
         for note in files {
             let path = folder.join(&note);
-            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt")
-            }) {
+            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt")) {
                 continue;
             }
             let Ok(target) = locate(&path, cwd) else { continue };
-            if target.path != path || target.location.root() != Some(root.as_path())
-                || target.location.compartment() != Some(&owner)
-            {
+            if target.path != path || target.location.root() != Some(root.as_path()) || target.location.compartment() != Some(&owner) {
                 continue;
             }
             let origin = crate::origin::of_path_in(&index, &target.path)?;
@@ -590,15 +632,7 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
 
 /// Record the terminal operator's attestation that an accepted artifact used this exact note.
 /// A receipt names an acceptance event and two verified content hashes.
-pub fn record_use(
-    place: &crate::work::Place,
-    work_id: &str,
-    criterion: usize,
-    owner: &str,
-    note: &str,
-    note_hash: &str,
-    by: &str,
-) -> Result<Value, String> {
+pub fn record_use(place: &crate::work::Place, work_id: &str, criterion: usize, owner: &str, note: &str, note_hash: &str, by: &str) -> Result<Value, String> {
     use crate::work;
     let _acceptance = work::lock_acceptance(place, work_id)?;
     let artifact = work::accepted_artifact(place, work_id, criterion)?;

@@ -35,9 +35,17 @@ pub enum Req<'a> {
     /// A window of the app `app` (its identifier, a bundle id on macOS) whose title holds
     /// `title` (any, when empty), whether in front or not. The backend writes its picture and
     /// prints the window it took: `app<TAB>title<TAB>window-id`.
-    ShotOf { app: &'a str, title: &'a str },
-    Record { input: Option<&'a str>, seconds: u32 },
-    Speak { file: &'a Path },
+    ShotOf {
+        app: &'a str,
+        title: &'a str,
+    },
+    Record {
+        input: Option<&'a str>,
+        seconds: u32,
+    },
+    Speak {
+        file: &'a Path,
+    },
 }
 
 #[derive(Clone)]
@@ -259,16 +267,15 @@ impl Config {
             if builtins().iter().any(|x| x.id == id && x.device == d.device) {
                 return bad("a built-in backend has this name: choose another".into());
             }
-            let os: Vec<Os> = d
-                .os
-                .iter()
-                .map(|o| match o.as_str() {
-                    "darwin" | "macos" => Ok(Os::Darwin),
-                    "linux" => Ok(Os::Linux),
-                    "win32" | "windows" => Ok(Os::Win32),
-                    _ => Err(format!("backend '{id}': os '{o}': darwin, linux or win32")),
-                })
-                .collect::<Result<_, _>>()?;
+            let os: Vec<Os> =
+                d.os.iter()
+                    .map(|o| match o.as_str() {
+                        "darwin" | "macos" => Ok(Os::Darwin),
+                        "linux" => Ok(Os::Linux),
+                        "win32" | "windows" => Ok(Os::Win32),
+                        _ => Err(format!("backend '{id}': os '{o}': darwin, linux or win32")),
+                    })
+                    .collect::<Result<_, _>>()?;
             if os.is_empty() {
                 return bad("os names the systems it runs on".into());
             }
@@ -287,7 +294,11 @@ impl Config {
                     while let Some(i) = rest.find('{') {
                         let tail = &rest[i..];
                         let Some(p) = PLACEHOLDERS.iter().find(|p| tail.starts_with(**p)).filter(|p| what == "command" && allowed.contains(*p)) else {
-                            return bad(format!("{what} {w:?}: a {} backend's placeholders are {}", d.device, if what == "probe" { "none".to_owned() } else { allowed.join(", ") }));
+                            return bad(format!(
+                                "{what} {w:?}: a {} backend's placeholders are {}",
+                                d.device,
+                                if what == "probe" { "none".to_owned() } else { allowed.join(", ") }
+                            ));
                         };
                         rest = &tail[p.len()..];
                     }
@@ -325,11 +336,7 @@ impl Config {
                 return Err(format!("use {dev} = '{id}': no {dev} backend has that name"));
             }
         }
-        Ok(Config {
-            use_: f.use_,
-            backends,
-            media: f.media,
-        })
+        Ok(Config { use_: f.use_, backends, media: f.media })
     }
 
     /// Every backend of `device` for `os`: the operator's first, then by priority.
@@ -343,7 +350,8 @@ impl Config {
     pub fn choose(&self, os: Os, device: &str, have: &dyn Fn(&str) -> bool, env: &dyn Fn(&str) -> bool) -> Result<Backend, String> {
         let all = self.candidates(os, device);
         if let Some(id) = self.use_.get(device) {
-            let x = all.into_iter().find(|x| &x.id == id).ok_or_else(|| format!("devices.toml uses '{id}' for the {device}, which does not run on this system"))?;
+            let x =
+                all.into_iter().find(|x| &x.id == id).ok_or_else(|| format!("devices.toml uses '{id}' for the {device}, which does not run on this system"))?;
             let m = x.missing(have, env);
             return if m.is_empty() { Ok(x) } else { Err(format!("the {device} backend '{id}' needs {}", m.join(", "))) };
         }

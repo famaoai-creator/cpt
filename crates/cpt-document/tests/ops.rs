@@ -154,10 +154,7 @@ fn xlsx_set_cell_roundtrips_with_typed_values() {
     wb.save(&path).unwrap();
     let input = std::fs::read(&path).unwrap();
 
-    let sets = vec![
-        ops::CellSet { sheet: 1, cell: "A2".into(), value: "売上".into() },
-        ops::CellSet { sheet: 1, cell: "B2".into(), value: "42.5".into() },
-    ];
+    let sets = vec![ops::CellSet { sheet: 1, cell: "A2".into(), value: "売上".into() }, ops::CellSet { sheet: 1, cell: "B2".into(), value: "42.5".into() }];
     let (out, report) = ops::xlsx_set_cells(&input, &sets).unwrap();
     assert_eq!(report.changed["cells"].as_u64(), Some(2));
     std::fs::write(&path, &out).unwrap();
@@ -259,10 +256,8 @@ fn pdf_stamp_png_is_registered_and_renders_with_alpha() {
     let page = object_doc.get_dictionary(page_id).unwrap();
     let resources = page.get(b"Resources").unwrap().as_dict().unwrap();
     let xobjects = resources.get(b"XObject").unwrap().as_dict().unwrap();
-    let (name, image_ref) = xobjects
-        .iter()
-        .find_map(|(name, obj)| obj.as_reference().ok().map(|r| (name.clone(), r)))
-        .expect("the stamp XObject is registered");
+    let (name, image_ref) =
+        xobjects.iter().find_map(|(name, obj)| obj.as_reference().ok().map(|r| (name.clone(), r))).expect("the stamp XObject is registered");
     assert!(String::from_utf8_lossy(&name).starts_with("CptIm"));
     let image_stream = object_doc.get_object(image_ref).unwrap().as_stream().unwrap();
     assert_eq!(image_stream.dict.get(b"Subtype").unwrap().as_name().unwrap(), b"Image");
@@ -517,8 +512,13 @@ fn pdf_watermark_text_adds_vector_artwork() {
     assert_eq!(read.document.images.len(), 0, "the watermark is vector artwork, not an image");
     let lossy = String::from_utf8_lossy(&out);
     assert!(lossy.contains("/Subtype /Watermark"), "the artifact is tagged as a watermark");
-    assert!(lossy.contains(" cm
-"), "the vector text carries its rotation transform");
+    assert!(
+        lossy.contains(
+            " cm
+"
+        ),
+        "the vector text carries its rotation transform"
+    );
     assert!(report.warnings.iter().any(|w| w.contains("vector artwork")));
 }
 

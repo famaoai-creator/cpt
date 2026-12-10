@@ -93,7 +93,15 @@ pub fn origin(url: &str) -> Option<(String, String, u16)> {
         },
         _ => (hostport, 0),
     };
-    let port = if port != 0 { port } else if scheme == "https" { 443 } else if scheme == "http" { 80 } else { return None };
+    let port = if port != 0 {
+        port
+    } else if scheme == "https" {
+        443
+    } else if scheme == "http" {
+        80
+    } else {
+        return None;
+    };
     Some((scheme, host.to_ascii_lowercase(), port))
 }
 
@@ -161,7 +169,9 @@ impl Out {
     fn answer(&self, msg: &serde_json::Value, text: &str) {
         if let Some(id) = msg.get("id") {
             let text = redact(text, &self.1);
-            self.line(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": false } }).to_string());
+            self.line(
+                &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": false } }).to_string(),
+            );
         }
     }
 
@@ -177,10 +187,7 @@ impl Out {
 /// An HTTP client that follows no redirect. `stream`: for a long-lived event stream (no
 /// overall time limit); otherwise each exchange ends within 10 minutes.
 fn agent(stream: bool) -> ureq::Agent {
-    let b = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_connect(Some(std::time::Duration::from_secs(30)));
+    let b = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_connect(Some(std::time::Duration::from_secs(30)));
     let b = if stream { b } else { b.timeout_global(Some(std::time::Duration::from_secs(600))) };
     b.build().into()
 }
@@ -189,10 +196,7 @@ fn agent(stream: bool) -> ureq::Agent {
 /// error text.
 pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String], policy: Arc<Policy>) -> Result<(), String> {
     if !may_carry_secret(url) {
-        return Err(format!(
-            "the connector's URL is not https (or http to this machine): its secrets are not sent there ({})",
-            redact(url, secrets)
-        ));
+        return Err(format!("the connector's URL is not https (or http to this machine): its secrets are not sent there ({})", redact(url, secrets)));
     }
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     let r = match transport {
@@ -404,8 +408,26 @@ pub struct Policy {
 /// URL schemes that never go through cpt's door: a local file, the browser's own pages,
 /// code. A connector given `hosts` (a browser) is never told to open one.
 const LOCAL_SCHEMES: &[&str] = &[
-    "file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "edge", "brave", "opera", "vivaldi",
-    "about", "view-source", "devtools", "javascript", "data", "blob", "filesystem", "ftp", "smb", "resource", "moz-extension",
+    "file",
+    "chrome",
+    "chrome-extension",
+    "chrome-untrusted",
+    "chrome-search",
+    "edge",
+    "brave",
+    "opera",
+    "vivaldi",
+    "about",
+    "view-source",
+    "devtools",
+    "javascript",
+    "data",
+    "blob",
+    "filesystem",
+    "ftp",
+    "smb",
+    "resource",
+    "moz-extension",
 ];
 
 /// Why a call of a connector that may reach only `hosts` is refused, by its arguments:
@@ -446,7 +468,11 @@ fn string_refusal(hosts: &[String], s: &str) -> Option<String> {
         if !t.contains(char::is_whitespace) {
             let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
             let hostport = authority.rsplit('@').next().unwrap_or_default();
-            let host = if let Some(v6) = hostport.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { hostport.split(':').next().unwrap_or_default() };
+            let host = if let Some(v6) = hostport.strip_prefix('[') {
+                v6.split(']').next().unwrap_or_default()
+            } else {
+                hostport.split(':').next().unwrap_or_default()
+            };
             if !crate::egress::allowed(hosts, host) {
                 return Some(format!("{host:?} is not among this connector's hosts ({})", hosts.join(", ")));
             }
@@ -693,10 +719,13 @@ impl Policy {
     /// Record a call refused before the gate (it names a place the connector may not reach).
     fn record_refusal(&self, tool: &str, why: &str) {
         if let Mode::Enforce(e) = &self.mode {
-            let _ = crate::audit::append(&e.root, &json!({
-                "tool": "mcp-bridge", "access": "bridge", "connection": self.connection, "ctool": tool,
-                "allowed": false, "run": e.run, "session": e.compartment, "compartment": e.compartment, "reason": why,
-            }));
+            let _ = crate::audit::append(
+                &e.root,
+                &json!({
+                    "tool": "mcp-bridge", "access": "bridge", "connection": self.connection, "ctool": tool,
+                    "allowed": false, "run": e.run, "session": e.compartment, "compartment": e.compartment, "reason": why,
+                }),
+            );
         }
     }
 
@@ -808,7 +837,22 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
         .stderr(std::process::Stdio::inherit());
     // The child inherits nothing but its own environment: not the bridge's CPT_* variables.
     // On Windows programs find themselves and their data through these (Chrome, Edge).
-    for k in ["PATH", "HOME", "USER", "LANG", "TERM", "SYSTEMROOT", "COMSPEC", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP"] {
+    for k in [
+        "PATH",
+        "HOME",
+        "USER",
+        "LANG",
+        "TERM",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+    ] {
         if let Ok(v) = std::env::var(k) {
             cmd.env(k, v);
         }

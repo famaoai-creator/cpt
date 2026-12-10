@@ -32,7 +32,7 @@
 //! * `headers`, `body`: more headers and request fields, as given (cpt's fields win).
 //! * `max_tokens`: the reply's limit (Anthropic's requests need one; default 16000).
 
-use crate::{strings, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Rules, Usage, UsageSource};
+use crate::{strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Rules, Usage, UsageSource};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -208,18 +208,24 @@ impl Adapter for Api {
     /// Keys of the APIs this agent speaks, found in the environment: cpt does not take
     /// them from there, so they are listed for information.
     fn detect(&self) -> Vec<crate::detect::Sign> {
-        [("OPENAI_API_KEY", "OpenAI"), ("GEMINI_API_KEY", "Gemini"), ("GOOGLE_API_KEY", "Google AI"), ("XAI_API_KEY", "xAI Grok"), ("OPENROUTER_API_KEY", "OpenRouter")]
-            .into_iter()
-            .map(|(key, what)| crate::detect::Sign::Env {
-                name: crate::detect::slug(what),
-                any: vec![key.into()],
-                detail: format!(
-                    "{key} is set (value not shown); cpt does not take keys from the environment: give cpt's API agent \
+        [
+            ("OPENAI_API_KEY", "OpenAI"),
+            ("GEMINI_API_KEY", "Gemini"),
+            ("GOOGLE_API_KEY", "Google AI"),
+            ("XAI_API_KEY", "xAI Grok"),
+            ("OPENROUTER_API_KEY", "OpenRouter"),
+        ]
+        .into_iter()
+        .map(|(key, what)| crate::detect::Sign::Env {
+            name: crate::detect::slug(what),
+            any: vec![key.into()],
+            detail: format!(
+                "{key} is set (value not shown); cpt does not take keys from the environment: give cpt's API agent \
                      an llm connection (agent = \"api\") with a key_command for {what}"
-                ),
-                connection: None,
-            })
-            .collect()
+            ),
+            connection: None,
+        })
+        .collect()
     }
 
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {

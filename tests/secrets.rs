@@ -112,7 +112,12 @@ fn only_its_own_sessions_connector_gets_a_compartments_secret() {
     let t = tree();
     Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
     let run = |session: &str| {
-        cpt(&t.config, &t.root, &["__with-secrets", "company-b", "--", "/bin/sh", "-c", "echo \"$MAIL_TOKEN\""], &[("MAIL_TOKEN", "Bearer {secret:mail}"), ("CPT_SESSION", session)])
+        cpt(
+            &t.config,
+            &t.root,
+            &["__with-secrets", "company-b", "--", "/bin/sh", "-c", "echo \"$MAIL_TOKEN\""],
+            &[("MAIL_TOKEN", "Bearer {secret:mail}"), ("CPT_SESSION", session)],
+        )
     };
     let o = run("company-b");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -138,11 +143,18 @@ fn a_person_stores_and_removes_and_a_program_lists_names_only() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("\"mail\"") && out.contains("cpt:company-b") && !out.contains("tok-B"), "{out}");
     // What the connections a label allows still need is named, with the command to store it.
-    fs::write(t.config.join("connections.toml"), "[linear]\nkind = \"connector\"\nurl = \"https://mcp.linear.app/mcp\"\nheaders = { Authorization = \"Bearer {secret:linear-token}\" }\n").unwrap();
+    fs::write(
+        t.config.join("connections.toml"),
+        "[linear]\nkind = \"connector\"\nurl = \"https://mcp.linear.app/mcp\"\nheaders = { Authorization = \"Bearer {secret:linear-token}\" }\n",
+    )
+    .unwrap();
     fs::write(t.root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = [\"linear\"]\n").unwrap();
     let o = cpt(&t.config, &t.root, &["secret", "list"], &[]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["missing"], serde_json::json!([{ "compartment": "company-b", "name": "linear-token", "used_by": ["linear"], "set_with": "cpt secret set company-b linear-token" }]));
+    assert_eq!(
+        v["missing"],
+        serde_json::json!([{ "compartment": "company-b", "name": "linear-token", "used_by": ["linear"], "set_with": "cpt secret set company-b linear-token" }])
+    );
     assert_eq!(v["items"][0]["used_by"], serde_json::json!([]), "mail is used by nothing");
     // A typo is no compartment; a session sees only its own compartment's names.
     assert!(!cpt(&t.config, &t.root, &["secret", "list", "company-x"], &[]).status.success());
@@ -166,7 +178,14 @@ fn closing_a_compartment_removes_its_secrets() {
 #[test]
 fn an_api_connection_takes_its_key_from_the_compartments_secret() {
     use cpt::adapter::{builtin::api::Api, Adapter, Rules};
-    let mut r = Rules { compartment: "company-b".into(), agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
+    let mut r = Rules {
+        compartment: "company-b".into(),
+        agent_home: "/s/b.api".into(),
+        dir: "/t/b".into(),
+        hook_command: "'/bin/cpt' hook api".into(),
+        model: Some("m".into()),
+        ..Rules::default()
+    };
     r.llm_settings.insert("protocol".into(), json!("anthropic"));
     r.llm_settings.insert("key_secret".into(), json!("anthropic-api"));
     let l = Api.launch(&r).unwrap();

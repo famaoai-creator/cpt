@@ -15,7 +15,8 @@ pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
     let set = |c: &str, secs: i64| -> Result<(), String> {
         let id = cpt::CompartmentId::new(c)?;
         cpt::intake::set_focus(&root, &state, Some(&id), now, secs, &caller()).map_err(|e| {
-            let names: Vec<String> = cpt::intake::compartments(&root).unwrap_or_default().into_iter().filter(|x| !x.label.personal).map(|x| x.id.to_string()).collect();
+            let names: Vec<String> =
+                cpt::intake::compartments(&root).unwrap_or_default().into_iter().filter(|x| !x.label.personal).map(|x| x.id.to_string()).collect();
             format!("{e} (compartments: {})", names.join(", "))
         })
     };
@@ -72,17 +73,28 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let personal: Vec<String> = all.iter().filter(|c| c.label.personal).map(|c| c.id.to_string()).collect();
             let sources: Vec<serde_json::Value> = cpt::intake::status(&root, &state, cpt::clock::now_unix())?
                 .into_iter()
-                .filter(|r| r["kind"] == "device" || (r["kind"] == "routed" && personal.iter().any(|p| r["from"].as_str().is_some_and(|f| f.starts_with(&format!("{p}/"))))))
+                .filter(|r| {
+                    r["kind"] == "device"
+                        || (r["kind"] == "routed" && personal.iter().any(|p| r["from"].as_str().is_some_and(|f| f.starts_with(&format!("{p}/")))))
+                })
                 .collect();
             let lent: Vec<serde_json::Value> = cpt::platform::LENT
                 .iter()
                 .map(|d| {
-                    let to: Vec<String> = all.iter().filter(|c| c.label.personal).flat_map(|c| c.label.lend.get(*d).cloned().unwrap_or_default()).map(|c| c.to_string()).collect();
+                    let to: Vec<String> = all
+                        .iter()
+                        .filter(|c| c.label.personal)
+                        .flat_map(|c| c.label.lend.get(*d).cloned().unwrap_or_default())
+                        .map(|c| c.to_string())
+                        .collect();
                     let takes: Vec<String> = all.iter().filter(|c| c.label.devices.iter().any(|x| x == d)).map(|c| c.id.to_string()).collect();
                     json!({ "device": d, "lent_to": to, "taken_by": takes, "in_use_by": cpt::device::holder(&state, d) })
                 })
                 .collect();
-            print_json("cpt.device-status/1", &json!({ "personal": personal, "focus": cpt::intake::focus(&state, &root, cpt::clock::now_unix()), "sources": sources, "lent": lent, "devices": devices() }));
+            print_json(
+                "cpt.device-status/1",
+                &json!({ "personal": personal, "focus": cpt::intake::focus(&state, &root, cpt::clock::now_unix()), "sources": sources, "lent": lent, "devices": devices() }),
+            );
         }
         ["doctor", which @ ..] => {
             // Each device once, into a private temporary place removed at once: whether the
@@ -103,19 +115,31 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                             cpt::runtime::output_within(c, std::time::Duration::from_secs(30))
                         });
                         let _ = std::fs::remove_dir_all(&dir);
-                        r.and_then(|o| if o.status.success() { Ok(json!({ "device": d, "ok": true })) } else { Err(String::from_utf8_lossy(&o.stderr).trim().to_owned()) })
+                        r.and_then(|o| {
+                            if o.status.success() {
+                                Ok(json!({ "device": d, "ok": true }))
+                            } else {
+                                Err(String::from_utf8_lossy(&o.stderr).trim().to_owned())
+                            }
+                        })
                     }
                     _ if DEVICES.contains(&d) => cpt::intake::capture_here(d, None, 1)
                         .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) })),
                     _ => return Err(format!("devices: {}, speaker", DEVICES.join(", ")).into()),
                 };
                 let grant = seams.here(d).ok().and_then(|b| b.grant);
-                out.push(r.map(|mut v| {
-                    v["backend"] = json!(seams.here(d).ok().map(|b| b.id));
-                    v
-                }).unwrap_or_else(|e| json!({ "device": d, "ok": false, "error": e, "a_person_grants": grant })));
+                out.push(
+                    r.map(|mut v| {
+                        v["backend"] = json!(seams.here(d).ok().map(|b| b.id));
+                        v
+                    })
+                    .unwrap_or_else(|e| json!({ "device": d, "ok": false, "error": e, "a_person_grants": grant })),
+                );
             }
-            print_json("cpt.device-doctor/1", &json!({ "devices": out, "note": "on macOS a capture without permission can show only the desktop or be silent: open one to see" }));
+            print_json(
+                "cpt.device-doctor/1",
+                &json!({ "devices": out, "note": "on macOS a capture without permission can show only the desktop or be silent: open one to see" }),
+            );
         }
         ["capture", source, dir @ ..] if dir.len() <= 1 => {
             let root = root_of(dir.first().copied(), cwd)?;
@@ -245,7 +269,15 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         } else {
             match cpt::classify::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix()) {
                 Ok(c) => c,
-                Err(e) => vec![cpt::classify::Classified { compartment: String::new(), source: String::new(), id: String::new(), outcome: "error", to: None, run: None, error: Some(e) }],
+                Err(e) => vec![cpt::classify::Classified {
+                    compartment: String::new(),
+                    source: String::new(),
+                    id: String::new(),
+                    outcome: "error",
+                    to: None,
+                    run: None,
+                    error: Some(e),
+                }],
             }
         };
         let ran = if no_run {
@@ -283,7 +315,14 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 let line = match poll_once(false) {
                     Ok((out, classified, ran)) => {
                         for c in &classified {
-                            eprintln!("cpt: {}/{} item {}: {}{}", c.compartment, c.source, c.id, c.outcome, c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default());
+                            eprintln!(
+                                "cpt: {}/{} item {}: {}{}",
+                                c.compartment,
+                                c.source,
+                                c.id,
+                                c.outcome,
+                                c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                            );
                         }
                         for r in &ran {
                             eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
@@ -343,7 +382,16 @@ pub(crate) struct OsJob<'a> {
 /// Show (`Some`: what it would write and run), install or remove `job` in the OS's
 /// scheduler. Installing and removing are the person's, or a rule's (decision `schedule`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn os_schedule(action: &str, job: &OsJob, root: &Path, state: &Path, env_session: Option<&str>, tool: &str, access: &str, runs: &str) -> Result<Option<serde_json::Value>, CptError> {
+pub(crate) fn os_schedule(
+    action: &str,
+    job: &OsJob,
+    root: &Path,
+    state: &Path,
+    env_session: Option<&str>,
+    tool: &str,
+    access: &str,
+    runs: &str,
+) -> Result<Option<serde_json::Value>, CptError> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
     // The scheduler starts it with almost nothing: PATH (to find codex and claude)
     // and where cpt keeps its state, config and secrets.
@@ -417,8 +465,11 @@ pub(crate) fn os_schedule(action: &str, job: &OsJob, root: &Path, state: &Path, 
                 std::fs::write(p, t).map_err(|e| format!("{}: {e}", p.display()))?;
             }
             run_all(&sched.install, true)?;
-            audit::append(root, &json!({ "tool": tool, "access": access, "event": "schedule", "action": "install",
-                "name": sched.name, "every_seconds": every, "by": caller() }))?;
+            audit::append(
+                root,
+                &json!({ "tool": tool, "access": access, "event": "schedule", "action": "install",
+                "name": sched.name, "every_seconds": every, "by": caller() }),
+            )?;
             eprintln!("cpt: {} runs {runs} every {every}s; its output goes to {}", sched.name, log.display());
             Ok(None)
         }
@@ -433,8 +484,11 @@ pub(crate) fn os_schedule(action: &str, job: &OsJob, root: &Path, state: &Path, 
                 let _ = std::fs::remove_file(p);
             }
             run_all(&sched.after_remove, false)?;
-            audit::append(root, &json!({ "tool": tool, "access": access, "event": "schedule", "action": "remove",
-                "name": sched.name, "by": caller() }))?;
+            audit::append(
+                root,
+                &json!({ "tool": tool, "access": access, "event": "schedule", "action": "remove",
+                "name": sched.name, "by": caller() }),
+            )?;
             eprintln!("cpt: removed {}", sched.name);
             Ok(None)
         }

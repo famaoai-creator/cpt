@@ -69,7 +69,8 @@ fn assert_kind(t: &T, args: &[&str], kind: &str, code: i32) {
 
 #[test]
 fn the_kinds_cpt_names_are_the_schemas() {
-    let schema: Value = serde_json::from_str(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.error-1.schema.json")).unwrap()).unwrap();
+    let schema: Value =
+        serde_json::from_str(&fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.error-1.schema.json")).unwrap()).unwrap();
     let words: Vec<&str> = cpt::ErrorKind::ALL.iter().map(|k| k.word()).collect();
     let listed: Vec<&str> = schema["properties"]["kind"]["enum"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
     assert_eq!(words, listed);

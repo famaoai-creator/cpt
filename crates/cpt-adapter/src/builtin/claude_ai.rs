@@ -48,26 +48,137 @@ pub fn hosted() -> Hosted {
 /// Built-ins that write, execute, schedule, message or reach the network: refused on top
 /// of `dontAsk`.
 const DISALLOWED: &[&str] = &[
-    "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Task", "Agent", "Skill",
-    "Workflow", "SendMessage", "PushNotification", "RemoteTrigger", "CronCreate", "CronDelete", "ScheduleWakeup", "Monitor",
-    "EnterWorktree", "TodoWrite",
+    "Bash",
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Read",
+    "Glob",
+    "Grep",
+    "WebFetch",
+    "WebSearch",
+    "Task",
+    "Agent",
+    "Skill",
+    "Workflow",
+    "SendMessage",
+    "PushNotification",
+    "RemoteTrigger",
+    "CronCreate",
+    "CronDelete",
+    "ScheduleWakeup",
+    "Monitor",
+    "EnterWorktree",
+    "TodoWrite",
 ];
 
 /// Verbs of tools that change something: they win over a reading verb.
 const WRITES: &[&str] = &[
-    "create", "update", "delete", "remove", "send", "post", "write", "edit", "modify", "set", "add", "move", "rename", "upload",
-    "share", "unshare", "publish", "archive", "trash", "reply", "comment", "invite", "schedule", "cancel", "approve", "reject",
-    "merge", "close", "open", "assign", "label", "mark", "batch", "import", "insert", "replace", "patch", "put", "submit",
-    "execute", "run", "start", "stop", "transfer", "pay", "forward", "draft", "save", "apply", "accept", "decline", "book",
-    "subscribe", "unsubscribe", "enable", "disable", "grant", "revoke", "react", "pin", "unpin", "copy", "duplicate", "restore",
-    "resolve", "watch", "unwatch", "export", "sync", "trigger", "notify", "deploy", "install", "uninstall", "fill", "sign",
+    "create",
+    "update",
+    "delete",
+    "remove",
+    "send",
+    "post",
+    "write",
+    "edit",
+    "modify",
+    "set",
+    "add",
+    "move",
+    "rename",
+    "upload",
+    "share",
+    "unshare",
+    "publish",
+    "archive",
+    "trash",
+    "reply",
+    "comment",
+    "invite",
+    "schedule",
+    "cancel",
+    "approve",
+    "reject",
+    "merge",
+    "close",
+    "open",
+    "assign",
+    "label",
+    "mark",
+    "batch",
+    "import",
+    "insert",
+    "replace",
+    "patch",
+    "put",
+    "submit",
+    "execute",
+    "run",
+    "start",
+    "stop",
+    "transfer",
+    "pay",
+    "forward",
+    "draft",
+    "save",
+    "apply",
+    "accept",
+    "decline",
+    "book",
+    "subscribe",
+    "unsubscribe",
+    "enable",
+    "disable",
+    "grant",
+    "revoke",
+    "react",
+    "pin",
+    "unpin",
+    "copy",
+    "duplicate",
+    "restore",
+    "resolve",
+    "watch",
+    "unwatch",
+    "export",
+    "sync",
+    "trigger",
+    "notify",
+    "deploy",
+    "install",
+    "uninstall",
+    "fill",
+    "sign",
 ];
 
 /// Verbs of tools that only read.
 const READS: &[&str] = &[
     // Not "query" or "check": a database's query runs any statement, a "check" may act.
-    "get", "list", "search", "read", "fetch", "find", "view", "describe", "show", "lookup", "guide", "count",
-    "download", "preview", "inspect", "browse", "retrieve", "summarize", "profile", "whoami", "status", "info", "details",
+    "get",
+    "list",
+    "search",
+    "read",
+    "fetch",
+    "find",
+    "view",
+    "describe",
+    "show",
+    "lookup",
+    "guide",
+    "count",
+    "download",
+    "preview",
+    "inspect",
+    "browse",
+    "retrieve",
+    "summarize",
+    "profile",
+    "whoami",
+    "status",
+    "info",
+    "details",
 ];
 
 /// The words of a tool name: snake_case and camelCase split, lower case.
@@ -157,10 +268,11 @@ pub fn tool_of(server: &str, tool: &str) -> Result<String, String> {
 }
 
 fn hardening(allowed: &[&str], turns: u32) -> Vec<String> {
-    let mut a: Vec<String> = ["--model", MODEL, "--max-turns", &turns.to_string(), "--setting-sources", "project", "--permission-mode", "dontAsk", "--allowedTools"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut a: Vec<String> =
+        ["--model", MODEL, "--max-turns", &turns.to_string(), "--setting-sources", "project", "--permission-mode", "dontAsk", "--allowedTools"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
     a.extend(allowed.iter().map(|s| s.to_string()));
     a.push("--disallowedTools".into());
     a.extend(DISALLOWED.iter().map(|s| s.to_string()));
@@ -315,10 +427,8 @@ pub fn step(adapter: &dyn Adapter, op: &Op, so_far: &[Value]) -> Result<Step, St
             let server = server_name(&c.name);
             let (names, status) = parse_tools(&stdout_of(run, "claude")?, &server)?;
             let prefix = format!("mcp__{server}__");
-            let tools = names
-                .into_iter()
-                .map(|n| Tool { shown: n[prefix.len()..].to_owned(), read_only: reads(&n), name: n, description: String::new() })
-                .collect();
+            let tools =
+                names.into_iter().map(|n| Tool { shown: n[prefix.len()..].to_owned(), read_only: reads(&n), name: n, description: String::new() }).collect();
             done(Answer::Tools { connector: c, tools, status })
         }
         (Op::Find { connector, tool }, [listed]) => {

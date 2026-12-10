@@ -88,7 +88,8 @@ fn allowed_hosts_tunnel_and_refused_hosts_get_403_and_everything_is_recorded() {
     assert!(head.starts_with("HTTP/1.1 403"), "{head}");
     // And the log says what passed and what did not.
     let text = std::fs::read_to_string(cpt::audit::log_path(&p.root)).unwrap();
-    let rows: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|l| l["access"] == "egress").collect();
+    let rows: Vec<serde_json::Value> =
+        text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|l| l["access"] == "egress").collect();
     assert!(rows.len() >= 3, "{text}");
     assert!(rows.iter().any(|r| r["host"] == "127.0.0.1" && r["allowed"] == true));
     assert!(rows.iter().any(|r| r["host"] == "example.com" && r["allowed"] == false));
@@ -167,16 +168,27 @@ fn an_engine_with_hosts_reaches_them_through_the_door_only() {
     assert!(!far.status.success(), "the door refuses a host not listed: {}", String::from_utf8_lossy(&far.stdout));
     let log = cpt::audit::read(&root, None, None).unwrap();
     let passages: Vec<_> = log.iter().filter(|l| l["access"] == "egress").collect();
-    assert!(passages.iter().any(|l| l["host"] == "127.0.0.1" && l["allowed"] == true && l["run"].as_str().unwrap().starts_with("engine:near:")), "{passages:?}");
-    assert!(passages.iter().any(|l| l["host"] == "far.invalid" && l["allowed"] == false && l["run"].as_str().unwrap().starts_with("engine:far:")), "{passages:?}");
+    assert!(
+        passages.iter().any(|l| l["host"] == "127.0.0.1" && l["allowed"] == true && l["run"].as_str().unwrap().starts_with("engine:near:")),
+        "{passages:?}"
+    );
+    assert!(
+        passages.iter().any(|l| l["host"] == "far.invalid" && l["allowed"] == false && l["run"].as_str().unwrap().starts_with("engine:far:")),
+        "{passages:?}"
+    );
     let engine = log.iter().find(|l| l["event"] == "engine" && l["engine"] == "near").unwrap();
     assert_eq!(engine["hosts"], serde_json::json!(["127.0.0.1"]));
 }
 
 #[test]
 fn an_engine_may_not_have_both_hosts_and_an_open_network() {
-    let bad = cpt::connect::Connections::parse("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nnetwork = true\nhosts = [\"github.com\"]\n").unwrap_err();
+    let bad = cpt::connect::Connections::parse(
+        "[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nnetwork = true\nhosts = [\"github.com\"]\n",
+    )
+    .unwrap_err();
     assert!(bad.message.contains("drop network"), "{bad}");
-    let bad = cpt::connect::Connections::parse("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nhosts = [\"https://github.com\"]\n").unwrap_err();
+    let bad =
+        cpt::connect::Connections::parse("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"x\"]\ncommand = [\"x\"]\nhosts = [\"https://github.com\"]\n")
+            .unwrap_err();
     assert!(bad.message.contains("no host name"), "{bad}");
 }

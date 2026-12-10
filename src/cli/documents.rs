@@ -141,7 +141,10 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                 } else {
                     cpt_document::render_markdown(&markdown, target, &fonts)?
                 };
-                Ok(cpt::document::OpResult { bytes: out, detail: serde_json::json!({ "target": target.extension(), "input": if is_design { "design" } else { "markdown" }, "notes": report.notes }) })
+                Ok(cpt::document::OpResult {
+                    bytes: out,
+                    detail: serde_json::json!({ "target": target.extension(), "input": if is_design { "design" } else { "markdown" }, "notes": report.notes }),
+                })
             })?;
             print_json("", &cpt::document::receipt(receipt));
         }
@@ -297,7 +300,8 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                             Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
                             None => None,
                         };
-                        let (out_bytes, report) = cpt_document::ops::pdf_watermark_text(bytes[0], &text, bytes[1], size, opacity, degrees, spec_pages.as_deref())?;
+                        let (out_bytes, report) =
+                            cpt_document::ops::pdf_watermark_text(bytes[0], &text, bytes[1], size, opacity, degrees, spec_pages.as_deref())?;
                         let mut detail = report.changed;
                         detail["warnings"] = json!(report.warnings);
                         Ok(cpt::document::OpResult { bytes: out_bytes, detail })
@@ -310,7 +314,9 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                     let output = need_out(&[])?;
                     // The stamp image is an input of the operation: it is read and logged too.
                     let inputs = [Path::new(&input), Path::new(&image)];
-                    let num = |v: Option<&str>, default: f32| -> Result<f32, String> { v.map(|s| s.parse::<f32>().map_err(|_| "coordinates are numbers".to_string())).transpose().map(|x| x.unwrap_or(default)) };
+                    let num = |v: Option<&str>, default: f32| -> Result<f32, String> {
+                        v.map(|s| s.parse::<f32>().map_err(|_| "coordinates are numbers".to_string())).transpose().map(|x| x.unwrap_or(default))
+                    };
                     let (x, y, width, height) = (num(x, 36.0)?, num(y, 36.0)?, num(width, 144.0)?, num(height, 0.0)?);
                     let request = cpt::document::OpRequest { op: "stamp", inputs: &inputs, output: &output, force };
                     let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
@@ -387,18 +393,8 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
         return Ok(ExitCode::SUCCESS);
     }
     let is_url = file.starts_with("https://") || file.starts_with("http://");
-    if is_url
-        && (verb != cpt::perceive::Verb::Read
-            || out.is_some()
-            || images_dir.is_some()
-            || ocr
-            || into.is_some()
-            || local_only)
-    {
-        return Err(
-            "cpt read of a URL takes no -o/--images/--ocr/--into/--local (yet); fetch is read-only"
-                .into(),
-        );
+    if is_url && (verb != cpt::perceive::Verb::Read || out.is_some() || images_dir.is_some() || ocr || into.is_some() || local_only) {
+        return Err("cpt read of a URL takes no -o/--images/--ocr/--into/--local (yet); fetch is read-only".into());
     }
     let mut a = if is_url {
         cpt::perceive::read_url(file, cwd, &who, &env)?
@@ -414,8 +410,7 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
         cpt::perceive::apply_read_ocr(&mut a, Path::new(file), &who, &env)?;
     }
     if let Some(dir) = images_dir {
-        let written =
-            cpt::perceive::write_extracted_images(Path::new(file), Path::new(dir), cwd, &who)?;
+        let written = cpt::perceive::write_extracted_images(Path::new(file), Path::new(dir), cwd, &who)?;
         if let Some(first) = a.results.first_mut() {
             first.extracted_images = written;
         }

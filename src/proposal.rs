@@ -106,7 +106,10 @@ fn sha(t: &str) -> String {
 }
 
 fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptError> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
+    let (_, dir) = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c.as_str() == id)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     Ok(dir.join(LABEL_FILE))
 }
 
@@ -151,12 +154,24 @@ fn shown_in_full(lines: usize) -> Result<(), String> {
 
 /// Add a proposal; the same one waiting already is that one (`false`: not new).
 #[allow(clippy::too_many_arguments)]
-fn add(state: &Path, what: What, compartment: &str, ext: Option<&str>, text: &str, base: String, why: &str, by: &str, now: i64) -> Result<(Proposal, bool), String> {
+fn add(
+    state: &Path,
+    what: What,
+    compartment: &str,
+    ext: Option<&str>,
+    text: &str,
+    base: String,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<(Proposal, bool), String> {
     if why.trim().is_empty() {
         return Err("say why: the person reads it before deciding".into());
     }
     locked(state, |s| {
-        if let Some(p) = s.items.iter().find(|p| p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text) {
+        if let Some(p) =
+            s.items.iter().find(|p| p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text)
+        {
             return Ok((p.clone(), false));
         }
         if what == What::Ext {
@@ -294,7 +309,17 @@ fn ext_now(config: &Path, name: &str, c: &str) -> Result<Option<String>, String>
 /// Propose `text` as the whole registration of extension `name` (`<config>/ext/<name>.toml`),
 /// granting for compartment `c` alone. Nothing is active until the person applies it.
 #[allow(clippy::too_many_arguments)]
-pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, name: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, crate::CptError> {
+pub fn propose_ext(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    name: &str,
+    text: &str,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<Proposal, crate::CptError> {
     if !root.join(crate::ROOT_FILE).is_file() {
         return Err(format!("{} is not a managed tree: a proposed grant is audited there", root.display()).into());
     }
@@ -321,7 +346,11 @@ pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, 
     for path in named.absolute.iter().chain(&on_path) {
         let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
         if [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d)) {
-            return Err(format!("the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them", path.display()).into());
+            return Err(format!(
+                "the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them",
+                path.display()
+            )
+            .into());
         }
     }
     let before = ext_now(config, name, c.as_str())?;
@@ -332,8 +361,11 @@ pub fn propose_ext(root: &Path, config: &Path, state: &Path, c: &CompartmentId, 
     let base = before.as_deref().map(sha).unwrap_or_default();
     let (p, new) = add(state, What::Ext, c.as_str(), Some(name), text, base.clone(), why, by, now)?;
     if new {
-        crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "ext-proposed", "proposal": p.id, "compartment": c,
-            "extension": name, "file": ext_relative(name), "sha256": sha(text), "before_sha256": base, "by": by }))?;
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "ext-proposed", "proposal": p.id, "compartment": c,
+            "extension": name, "file": ext_relative(name), "sha256": sha(text), "before_sha256": base, "by": by }),
+        )?;
     }
     Ok(p)
 }
@@ -395,7 +427,11 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
     // Words that are also programs on PATH, and relative paths: where they lead is the
     // extension's to decide, so the person is told.
     let loose: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w} ({})", p.display())).chain(named.relative.iter().cloned()).collect();
-    let head = if loose.is_empty() { head } else { format!("{head} — it NAMES PROGRAMS OR PATHS NOT ABSOLUTE (cpt does not check where they lead): {}", loose.join(", ")) };
+    let head = if loose.is_empty() {
+        head
+    } else {
+        format!("{head} — it NAMES PROGRAMS OR PATHS NOT ABSOLUTE (cpt does not check where they lead): {}", loose.join(", "))
+    };
     format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
 }
 
@@ -497,8 +533,11 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         }
         let result = match word {
             "reject" if p.what == What::Ext => {
-                crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": false, "event": "ext-proposal-rejected", "proposal": id,
-                    "compartment": p.compartment, "extension": p.ext, "sha256": sha(&p.text), "by": by }))?;
+                crate::audit::append(
+                    root,
+                    &json!({ "tool": "cpt ext", "access": "ext", "allowed": false, "event": "ext-proposal-rejected", "proposal": id,
+                    "compartment": p.compartment, "extension": p.ext, "sha256": sha(&p.text), "by": by }),
+                )?;
                 json!({ "proposal": id, "rejected": true })
             }
             "reject" => json!({ "proposal": id, "rejected": true }),
@@ -516,8 +555,11 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     let tmp = config.join(".autonomy.toml.cpt-tmp");
                     fs::write(&tmp, &after).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
                     if root.join(crate::ROOT_FILE).is_file() {
-                        crate::audit::append(root, &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true,
-                            "before_sha256": sha(&before), "sha256": sha(&after), "proposal": id, "proposed_by": p.by, "by": by }))?;
+                        crate::audit::append(
+                            root,
+                            &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true,
+                            "before_sha256": sha(&before), "sha256": sha(&after), "proposal": id, "proposed_by": p.by, "by": by }),
+                        )?;
                     }
                     json!({ "proposal": id, "policy": path, "sha256": sha(&after) })
                 }

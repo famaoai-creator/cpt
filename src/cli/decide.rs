@@ -8,7 +8,13 @@ use crate::*;
 /// whether it is a rule (then nothing asks for confirmation).
 ///
 /// `keys`: the compartment whose read-only roles turn a rule's keys, and their task.
-pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Option<&str>, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), CptError> {
+pub(crate) fn person_or_rule(
+    what: &str,
+    a: &cpt::autonomy::Ask,
+    env_session: Option<&str>,
+    root: &Path,
+    keys: Option<(&cpt::CompartmentId, String)>,
+) -> Result<(String, bool), CptError> {
     if person(env_session) {
         let by = cpt::work::actor(true, None);
         if let Some(state) = state_dir() {
@@ -28,12 +34,26 @@ pub(crate) fn person_or_rule(what: &str, a: &cpt::autonomy::Ask, env_session: Op
 /// with no grant for the event): the person, or a live `record` rule of that compartment
 /// and calendar, only in its start window. Once a rule started it, the later segments go on
 /// while the rule stays live and nothing holds it (no new decision: `daily` counts events).
-pub(crate) fn record_start(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<cpt::capture::RuleStart, CptError> {
+pub(crate) fn record_start(
+    place: &cpt::work::Place,
+    event: &str,
+    c: &cpt::agenda_in::Calendared,
+    env_session: Option<&str>,
+) -> Result<cpt::capture::RuleStart, CptError> {
     use cpt::capture::RuleStart;
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
     let subject = format!("{compartment}:capture:{event}@{}", c.start_unix);
-    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), ..Default::default() };
+    let a = cpt::autonomy::Ask {
+        decision: "record",
+        compartment: &compartment,
+        source: Some(&source),
+        subject: &subject,
+        what: "record",
+        scheduled: Some((c.start_unix, c.end_unix)),
+        rule_accepted: !c.accepted_by.starts_with("person:"),
+        ..Default::default()
+    };
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let rule_of = |p: &cpt::autonomy::Policy, id: &str, by: String, fresh: bool| -> Result<RuleStart, CptError> {
@@ -93,7 +113,17 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
     let state = state_dir().ok_or("HOME is not set")?;
     let d = cpt::autonomy::live_on(&state, "record", &subject)?.ok_or_else(|| format!("no live record rule's decision stands for {event}"))?;
     let p = cpt::autonomy::load(&config)?;
-    let a = cpt::autonomy::Ask { decision: "record", compartment: &compartment, source: Some(&source), subject: &subject, what: "record", scheduled: Some((c.start_unix, c.end_unix)), rule_accepted: !c.accepted_by.starts_with("person:"), actor: Some("program"), ..Default::default() };
+    let a = cpt::autonomy::Ask {
+        decision: "record",
+        compartment: &compartment,
+        source: Some(&source),
+        subject: &subject,
+        what: "record",
+        scheduled: Some((c.start_unix, c.end_unix)),
+        rule_accepted: !c.accepted_by.starts_with("person:"),
+        actor: Some("program"),
+        ..Default::default()
+    };
     match cpt::autonomy::goes_on(&state, &p, &a, &d.rule)? {
         Some(why) => Err(format!("recording {event} that rule {} started stops: {why}", d.rule).into()),
         None => Ok(()),
@@ -151,7 +181,12 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
     let policy = cpt::autonomy::load(&config)?;
     let now = cpt::clock::now_unix();
     let ready = match cpt::autonomy::consider(&state, &policy, a, now)? {
-        Considered::Person(why) => return Err(CptError::people_only(format!("{what} is for a person at a terminal, or for a rule of {} ({why})", config.join(cpt::autonomy::POLICY_FILE).display()))),
+        Considered::Person(why) => {
+            return Err(CptError::people_only(format!(
+                "{what} is for a person at a terminal, or for a rule of {} ({why})",
+                config.join(cpt::autonomy::POLICY_FILE).display()
+            )))
+        }
         Considered::Rule(r) => r,
     };
     if ready.mode == Mode::Live && !ready.keys.is_empty() {
@@ -173,9 +208,19 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
 
 /// The keys of a rule: each role, read-only in `compartment`'s label, reads in a conversation of
 /// its own and must start its answer with OK. Every answer is in the log (its word, not its text).
-pub(crate) fn turn_keys(root: &Path, compartment: &cpt::CompartmentId, r: &cpt::autonomy::Ready, task: &str, a: &cpt::autonomy::Ask, shadow: bool) -> Result<(), CptError> {
+pub(crate) fn turn_keys(
+    root: &Path,
+    compartment: &cpt::CompartmentId,
+    r: &cpt::autonomy::Ready,
+    task: &str,
+    a: &cpt::autonomy::Ask,
+    shadow: bool,
+) -> Result<(), CptError> {
     use cpt::handoff::Agent;
-    let c = cpt::intake::compartments(root)?.into_iter().find(|c| &c.id == compartment).ok_or_else(|| CptError::not_found(format!("'{compartment}' is not an active compartment")))?;
+    let c = cpt::intake::compartments(root)?
+        .into_iter()
+        .find(|c| &c.id == compartment)
+        .ok_or_else(|| CptError::not_found(format!("'{compartment}' is not an active compartment")))?;
     for role in r.keys.iter().filter(|k| !k.starts_with("judge:")) {
         let rl = c.label.role(role)?;
         if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
@@ -284,7 +329,9 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) ->
         for role in &ready.keys {
             let rl = c.label.role(role)?;
             if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
-                return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {}'s label", ready.rule, q.compartment).into());
+                return Err(
+                    format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {}'s label", ready.rule, q.compartment).into()
+                );
             }
         }
         let task = answer_task(&q);
@@ -312,7 +359,12 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) ->
                          "rule": ready.rule, "role": role, "word": word, "run": h.run, "error": h.error, "by": format!("policy:{}", ready.rule) }),
             )?;
             if word == "answer" {
-                let body = text.trim_start_matches(|c: char| !c.is_alphabetic()).get("ANSWER".len()..).unwrap_or_default().trim_start_matches([':', ' ', '\n', '*']).to_owned();
+                let body = text
+                    .trim_start_matches(|c: char| !c.is_alphabetic())
+                    .get("ANSWER".len()..)
+                    .unwrap_or_default()
+                    .trim_start_matches([':', ' ', '\n', '*'])
+                    .to_owned();
                 answered = Some((role.clone(), body));
                 break;
             }

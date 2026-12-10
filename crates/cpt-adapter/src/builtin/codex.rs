@@ -6,8 +6,7 @@
 
 use super::claude;
 use crate::{
-    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules,
-    Usage, UsageSource,
+    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
 };
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -16,8 +15,21 @@ use std::path::{Path, PathBuf};
 pub struct Codex;
 
 const RESERVED: &[&str] = &[
-    "hooks", "permissions", "default_permissions", "sandbox_mode", "sandbox_workspace_write", "mcp_servers", "web_search",
-    "apps", "features", "projects", "profile", "profiles", "notify", "allow_managed_hooks_only", "model",
+    "hooks",
+    "permissions",
+    "default_permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "mcp_servers",
+    "web_search",
+    "apps",
+    "features",
+    "projects",
+    "profile",
+    "profiles",
+    "notify",
+    "allow_managed_hooks_only",
+    "model",
     "model_reasoning_effort",
 ];
 
@@ -26,7 +38,12 @@ const RESERVED: &[&str] = &[
 const SHELL: &[&str] = &["exec_command", "write_stdin"];
 
 const INSIDE: &[&str] = &[
-    "update_plan", "spawn_agent", "send_input", "resume_agent", "wait_agent", "close_agent",
+    "update_plan",
+    "spawn_agent",
+    "send_input",
+    "resume_agent",
+    "wait_agent",
+    "close_agent",
     "request_user_input",
     // Searches the tool list (Codex's deferred tools, its apps among them); calls nothing.
     "tool_search",
@@ -50,10 +67,28 @@ impl Adapter for Codex {
                 ask_only: strings(&["app-server"]),
                 subcommands: strings(&["sandbox", "cloud", "remote-control", "exec-server", "app", "apply", "update", "debug"]),
                 flags: strings(&[
-                    "-c", "--config", "--enable", "--disable", "-p", "--profile", "-s", "--sandbox",
-                    "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "-C", "--cd", "--add-dir", "--worktree",
-                    "--search", "--remote", "--remote-auth-token-env", "--oss", "--local-provider", "--ignore-user-config",
-                    "-m", "--model",
+                    "-c",
+                    "--config",
+                    "--enable",
+                    "--disable",
+                    "-p",
+                    "--profile",
+                    "-s",
+                    "--sandbox",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "--full-auto",
+                    "-C",
+                    "--cd",
+                    "--add-dir",
+                    "--worktree",
+                    "--search",
+                    "--remote",
+                    "--remote-auth-token-env",
+                    "--oss",
+                    "--local-provider",
+                    "--ignore-user-config",
+                    "-m",
+                    "--model",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would leave them (another config, sandbox or \
                       profile, features off, more folders, web search, a remote or local model, cloud tasks; the \
@@ -102,12 +137,7 @@ impl Adapter for Codex {
         let prefix: String = r.hook_env.iter().map(|(k, v)| format!("{k}='{v}' ")).collect();
         let hook = format!("{prefix}{}", r.hook_command);
         // Codex's own folder holds its sign-in: Codex reads it, its commands do not.
-        let readable: Vec<String> = r
-            .reopened
-            .iter()
-            .filter(|p| !r.agent_home_forms.iter().any(|h| Path::new(p.as_str()).starts_with(h)))
-            .cloned()
-            .collect();
+        let readable: Vec<String> = r.reopened.iter().filter(|p| !r.agent_home_forms.iter().any(|h| Path::new(p.as_str()).starts_with(h))).cloned().collect();
         let mut config = config(&hook, r, &readable)?;
         // The model and effort the person chose.
         let mut chosen = toml::Table::new();
@@ -177,7 +207,8 @@ impl Adapter for Codex {
     /// Cached input and cache writes are counted within the input; reasoning within the
     /// output.
     fn usage(&self, _source: usize, file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
-        let mut conversation = file.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.get(n.len().saturating_sub(36)..)).map(str::to_owned);
+        let mut conversation =
+            file.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.get(n.len().saturating_sub(36)..)).map(str::to_owned);
         let (mut model, mut out, mut seen) = (None, Vec::new(), Value::Null);
         for l in records {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
@@ -235,12 +266,7 @@ impl Adapter for Codex {
 /// or absolute).
 pub fn patch_files(patch: &str) -> Vec<PathBuf> {
     const MARKS: &[&str] = &["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "];
-    patch
-        .lines()
-        .filter_map(|l| MARKS.iter().find_map(|m| l.strip_prefix(m)))
-        .map(|p| PathBuf::from(p.trim()))
-        .filter(|p| !p.as_os_str().is_empty())
-        .collect()
+    patch.lines().filter_map(|l| MARKS.iter().find_map(|m| l.strip_prefix(m))).map(|p| PathBuf::from(p.trim())).filter(|p| !p.as_os_str().is_empty()).collect()
 }
 
 fn toml_of(v: &Value) -> Result<toml::Value, String> {

@@ -298,7 +298,9 @@ impl Programs {
             Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
         };
         for (id, b) in &me.backend {
-            if let Some(k) = b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')) {
+            if let Some(k) =
+                b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            {
                 return Err(format!(
                     "{}: [backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")",
                     p.display()
@@ -350,7 +352,11 @@ pub fn bundled(id: &str) -> Result<String, String> {
 }
 
 fn redact(s: &str, secret: &str) -> String {
-    if secret.is_empty() { s.to_owned() } else { s.replace(secret, "<token>") }
+    if secret.is_empty() {
+        s.to_owned()
+    } else {
+        s.replace(secret, "<token>")
+    }
 }
 
 /// One HTTP agent for the process (its connections are kept); statuses are read, not errors.
@@ -427,8 +433,7 @@ impl Prog {
 impl Backend for Prog {
     fn send(&self, to: &str, thread: Option<&str>, text: &str) -> Result<String, String> {
         let v = self.run(json!({ "schema": "cpt.channel/1", "op": "send", "to": to, "thread": thread, "text": text }))?;
-        v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-            .ok_or_else(|| "channel backend did not return a posted message id".into())
+        v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(|| "channel backend did not return a posted message id".into())
     }
 
     fn send_envelope(&self, e: &Envelope) -> Result<String, String> {
@@ -436,8 +441,7 @@ impl Backend for Prog {
             "schema": "cpt.channel/1", "op": "send", "to": e.to, "thread": e.thread,
             "text": e.text, "delivery_id": e.id,
         }))?;
-        v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
-            .ok_or_else(|| "channel backend did not return a posted message id".into())
+        v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(|| "channel backend did not return a posted message id".into())
     }
 
     fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Page, String> {
@@ -605,50 +609,100 @@ pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
 
 /// Write an envelope: what `by` wants said on `channel` to `to`. Nothing is sent yet.
 #[allow(clippy::too_many_arguments)]
-pub fn compose(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64) -> Result<Envelope, crate::CptError> {
+pub fn compose(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    channel: &str,
+    to: &str,
+    thread: Option<&str>,
+    text: &str,
+    derived_from: Origin,
+    by: &str,
+    now: i64,
+) -> Result<Envelope, crate::CptError> {
     compose_for(root, state, c, channel, to, thread, text, derived_from, by, now, None)
 }
 
 /// [`compose`] for a matter's work: the matter learns when it was delivered.
 #[allow(clippy::too_many_arguments)]
-pub fn compose_for(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, matter: Option<&str>) -> Result<Envelope, crate::CptError> {
-    compose_inner(root, state, c, ComposeRequest {
-        channel, to, thread, text, derived_from, by, now, reference: None, artifact: None, matter,
-    })
+pub fn compose_for(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    channel: &str,
+    to: &str,
+    thread: Option<&str>,
+    text: &str,
+    derived_from: Origin,
+    by: &str,
+    now: i64,
+    matter: Option<&str>,
+) -> Result<Envelope, crate::CptError> {
+    compose_inner(root, state, c, ComposeRequest { channel, to, thread, text, derived_from, by, now, reference: None, artifact: None, matter })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compose_draft(root: &Path, state: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, derived_from: Origin, by: &str, now: i64, reference: &str) -> Result<Envelope, crate::CptError> {
-    if reference.is_empty() || reference.len() > 128
-        || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
-    {
+pub fn compose_draft(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    channel: &str,
+    to: &str,
+    thread: Option<&str>,
+    text: &str,
+    derived_from: Origin,
+    by: &str,
+    now: i64,
+    reference: &str,
+) -> Result<Envelope, crate::CptError> {
+    if reference.is_empty() || reference.len() > 128 || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b)) {
         return Err("draft requires a stable reference of up to 128 identifier characters".into());
     }
-    compose_inner(root, state, c, ComposeRequest {
-        channel, to, thread, text, derived_from, by, now, reference: Some(reference), artifact: None, matter: None,
-    })
+    compose_inner(root, state, c, ComposeRequest { channel, to, thread, text, derived_from, by, now, reference: Some(reference), artifact: None, matter: None })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draft_work(place: &crate::work::Place, state: &Path, channel: &str, to: &str, work_id: &str, criterion: usize, by: &str, now: i64) -> Result<Envelope, crate::CptError> {
+pub fn draft_work(
+    place: &crate::work::Place,
+    state: &Path,
+    channel: &str,
+    to: &str,
+    work_id: &str,
+    criterion: usize,
+    by: &str,
+    now: i64,
+) -> Result<Envelope, crate::CptError> {
     use std::io::Read;
     let _acceptance = crate::work::lock_acceptance(place, work_id)?;
     let binding = crate::work::accepted_artifact(place, work_id, criterion)?;
     let path = place.dir.join(crate::life::OUT).join(&binding.path);
     let origin = crate::origin::of_path(&place.root, &path)?;
     let mut bytes = Vec::new();
-    crate::work::open_artifact(&path)?.take((MAX_TEXT * 4 + 1) as u64)
-        .read_to_end(&mut bytes).map_err(|err| err.to_string())?;
+    crate::work::open_artifact(&path)?.take((MAX_TEXT * 4 + 1) as u64).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
     if bytes.len() > MAX_TEXT * 4 || audit::sha256_hex(&bytes) != binding.sha256 {
         return Err("accepted artifact is too large or changed while drafting".into());
     }
     let text = String::from_utf8(bytes).map_err(|_| "only UTF-8 text artifacts can be drafted")?;
     let route = audit::sha256_hex(&serde_json::to_vec(&(channel, to)).map_err(|err| err.to_string())?);
     let reference = format!("{work_id}:{criterion}:{}:{}", binding.acceptance_seq, &route[..24]);
-    compose_inner(&place.root, state, &place.compartment, ComposeRequest {
-        channel, to, thread: None, text: &text, derived_from: origin, by, now,
-        reference: Some(&reference), artifact: Some(binding), matter: None,
-    })
+    compose_inner(
+        &place.root,
+        state,
+        &place.compartment,
+        ComposeRequest {
+            channel,
+            to,
+            thread: None,
+            text: &text,
+            derived_from: origin,
+            by,
+            now,
+            reference: Some(&reference),
+            artifact: Some(binding),
+            matter: None,
+        },
+    )
 }
 
 struct ComposeRequest<'a> {
@@ -668,7 +722,10 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
     let ComposeRequest { channel, to, thread, text, derived_from, by, now, reference, artifact, matter } = request;
     let (dir, ch) = channel_of(root, c, channel)?;
     if !ch.sends_to(to) {
-        return Err(crate::CptError::refused(format!("channel '{channel}' of '{c}' does not send to {to:?} (it sends to: {})", ch.to.iter().chain(&ch.listen).collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect::<Vec<_>>().join(", "))));
+        return Err(crate::CptError::refused(format!(
+            "channel '{channel}' of '{c}' does not send to {to:?} (it sends to: {})",
+            ch.to.iter().chain(&ch.listen).collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect::<Vec<_>>().join(", ")
+        )));
     }
     if text.trim().is_empty() || text.chars().count() > MAX_TEXT {
         return Err(format!("the text is empty or longer than {MAX_TEXT} characters").into());
@@ -697,7 +754,22 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
         let seed = format!("{c}\n{channel}\n{to}\n{text}\n{now}\n{by}\n{}", std::process::id());
         format!("s-{}", &audit::sha256_hex(seed.as_bytes())[..10])
     };
-    let mut e = Envelope { id: id.clone(), compartment: c.clone(), channel: channel.into(), to: to.into(), thread: thread.map(str::to_owned), text: text.into(), created: now, exact_review: ch.exact_review, artifact, by: by.into(), derived_from, matter: matter.map(str::to_owned), matter_state: matter.and_then(|m| crate::matter::state_of(root, c, m)), filtered };
+    let mut e = Envelope {
+        id: id.clone(),
+        compartment: c.clone(),
+        channel: channel.into(),
+        to: to.into(),
+        thread: thread.map(str::to_owned),
+        text: text.into(),
+        created: now,
+        exact_review: ch.exact_review,
+        artifact,
+        by: by.into(),
+        derived_from,
+        matter: matter.map(str::to_owned),
+        matter_state: matter.and_then(|m| crate::matter::state_of(root, c, m)),
+        filtered,
+    };
     let path = envelope_path(&dir, &id);
     with_fates(state, c, |f| {
         if f.contains_key(&id) || path.symlink_metadata().is_ok() {
@@ -705,8 +777,12 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
                 return Err("envelope ID already exists".into());
             }
             let (_, existing) = load_envelope(root, c, &id)?;
-            if existing.channel != e.channel || existing.to != e.to || existing.thread != e.thread
-                || existing.text != e.text || existing.derived_from != e.derived_from || existing.artifact != e.artifact
+            if existing.channel != e.channel
+                || existing.to != e.to
+                || existing.thread != e.thread
+                || existing.text != e.text
+                || existing.derived_from != e.derived_from
+                || existing.artifact != e.artifact
             {
                 return Err("draft reference already binds a different envelope".into());
             }
@@ -780,7 +856,12 @@ pub fn refusal(root: &Path, e: &Envelope) -> Result<Option<String>, String> {
     let tags = crate::origin::of_path(root, &envelope_path(&dir, &e.id))?;
     let foreign: Vec<String> = tags.iter().filter(|s| s.owner != e.compartment).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     Ok((!foreign.is_empty()).then(|| {
-        format!("envelope {} carries information from {}; a person reviews it and runs cpt release on {} first", e.id, foreign.join(", "), envelope_path(&dir, &e.id).display())
+        format!(
+            "envelope {} carries information from {}; a person reviews it and runs cpt release on {} first",
+            e.id,
+            foreign.join(", "),
+            envelope_path(&dir, &e.id).display()
+        )
     }))
 }
 
@@ -789,10 +870,8 @@ fn reviewed_route(config: &Path, e: &Envelope, ch: &Channel, expires_at: i64) ->
     if !ch.exact_review || ch.kind != Kind::Program {
         return Err("exact review requires a channel configured for a pinned program".into());
     }
-    let program = Programs::get(config, ch.backend.as_deref().unwrap_or_default(), true)
-        .map_err(|e| format!("channel has no backend definition: {e}"))?;
-    let executable = program.command.first().filter(|path| Path::new(path).is_absolute())
-        .ok_or("exact review requires an absolute program path")?;
+    let program = Programs::get(config, ch.backend.as_deref().unwrap_or_default(), true).map_err(|e| format!("channel has no backend definition: {e}"))?;
+    let executable = program.command.first().filter(|path| Path::new(path).is_absolute()).ok_or("exact review requires an absolute program path")?;
     let pin = program.sha256.as_deref().ok_or("exact review requires a program SHA-256 pin")?;
     crate::ext::pin_holds(executable, pin)?;
     let digest = audit::sha256_hex(&serde_json::to_vec(&(e, ch, &program, expires_at)).map_err(|err| err.to_string())?);
@@ -842,7 +921,16 @@ pub fn deliver(root: &Path, state: &Path, config: &Path, e: &Envelope, by: &str,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn deliver_reviewed(root: &Path, state: &Path, config: &Path, e: &Envelope, digest: &str, expires_at: i64, by: &str, now: i64) -> Result<String, crate::CptError> {
+pub fn deliver_reviewed(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    e: &Envelope,
+    digest: &str,
+    expires_at: i64,
+    by: &str,
+    now: i64,
+) -> Result<String, crate::CptError> {
     deliver_checked(root, state, config, e, Some((digest, expires_at)), by, now)
 }
 
@@ -859,7 +947,10 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
     // As written by cpt send: out/ is the session's to write, the state folder is not.
     let written = fates(state, &e.compartment)?.get(&e.id).and_then(|f| f.sha256.clone());
     if written.as_deref() != Some(written_sha(e)?.as_str()) {
-        return Err(crate::CptError::refused(format!("envelope {} changed since cpt send wrote it (or was written before cpt kept its sha256): not sent; withdraw it and send it again", e.id)));
+        return Err(crate::CptError::refused(format!(
+            "envelope {} changed since cpt send wrote it (or was written before cpt kept its sha256): not sent; withdraw it and send it again",
+            e.id
+        )));
     }
     if let Some(why) = refusal(root, e)? {
         return Err(crate::CptError::refused(why));
@@ -869,7 +960,10 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
         (true, Some((expected, expires_at))) => {
             let scopes = [format!("compartment:{}", e.compartment), "decision:send".into()];
             if let Some(hold) = crate::autonomy::held(state, &scopes)? {
-                return Err(crate::CptError::refused(format!("exact delivery is held by scope {}: {} (cpt unhold {} at the terminal)", hold.scope, hold.reason, hold.scope)));
+                return Err(crate::CptError::refused(format!(
+                    "exact delivery is held by scope {}: {} (cpt unhold {} at the terminal)",
+                    hold.scope, hold.reason, hold.scope
+                )));
             }
             if !(now < expires_at && expires_at <= now.saturating_add(300)) {
                 return Err("envelope review expired or has an invalid expiry".into());
@@ -878,9 +972,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
             if expected != actual {
                 return Err("envelope or route changed since review".into());
             }
-            let token = ch.token.as_deref().map(|name| {
-                crate::secrets::Store::host(config)?.get(&e.compartment, name)
-            }).transpose()?;
+            let token = ch.token.as_deref().map(|name| crate::secrets::Store::host(config)?.get(&e.compartment, name)).transpose()?;
             Box::new(Prog { program, token }) as Box<dyn Backend>
         }
         (true, None) => return Err("this channel requires terminal confirmation of the exact envelope and route".into()),
@@ -906,11 +998,7 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
                  "chars": e.text.chars().count(), "by": by, "review_sha256": review.map(|r| r.0), "review_expires_at": review.map(|r| r.1), "artifact": e.artifact }),
     )?;
     drop(acceptance);
-    let posted = if review.is_some() {
-        transport.send_envelope(e)
-    } else {
-        transport.send(&e.to, e.thread.as_deref(), &e.text)
-    };
+    let posted = if review.is_some() { transport.send_envelope(e) } else { transport.send(&e.to, e.thread.as_deref(), &e.text) };
     audit::append(
         root,
         &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "sent", "compartment": e.compartment, "envelope": e.id,
@@ -947,13 +1035,23 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
         if fate.status != Status::Sending {
             return Err("only an in-flight envelope can be reconciled".into());
         }
-        audit::append(root, &json!({
-            "tool": "cpt send", "access": "send", "event": "reconciled",
-            "compartment": c, "envelope": id, "posted": receipt, "by": by,
-            "channel": envelope.channel, "to": envelope.to,
-            "text_sha256": audit::sha256_hex(envelope.text.as_bytes()),
-        }))?;
-        *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(receipt.into()), shadowed: fate.shadowed, sha256: fate.sha256.clone() };
+        audit::append(
+            root,
+            &json!({
+                "tool": "cpt send", "access": "send", "event": "reconciled",
+                "compartment": c, "envelope": id, "posted": receipt, "by": by,
+                "channel": envelope.channel, "to": envelope.to,
+                "text_sha256": audit::sha256_hex(envelope.text.as_bytes()),
+            }),
+        )?;
+        *fate = Fate {
+            status: Status::Sent,
+            at: Some(now),
+            by: Some(by.into()),
+            posted: Some(receipt.into()),
+            shadowed: fate.shadowed,
+            sha256: fate.sha256.clone(),
+        };
         Ok(true)
     })?;
     if changed {
@@ -965,7 +1063,16 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
 /// A delivered envelope of a matter's work is the matter's `send:<channel>` act.
 fn tell_matter(root: &Path, e: &Envelope, posted: &str) -> Result<(), String> {
     match &e.matter {
-        Some(m) => crate::matter::record_act(root, &e.compartment, m, &e.id, &format!("send:{}", e.channel), "ok", &json!({ "posted": posted, "to": e.to }), e.matter_state.as_deref()),
+        Some(m) => crate::matter::record_act(
+            root,
+            &e.compartment,
+            m,
+            &e.id,
+            &format!("send:{}", e.channel),
+            "ok",
+            &json!({ "posted": posted, "to": e.to }),
+            e.matter_state.as_deref(),
+        ),
         None => Ok(()),
     }
 }
@@ -983,7 +1090,8 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
         None => Err(format!("compartment '{c}' has no envelope {id}").into()),
     })?;
     audit::append(root, &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "withdrawn", "compartment": c, "envelope": id, "by": by }))
-        .map(|_| ()).map_err(Into::into)
+        .map(|_| ())
+        .map_err(Into::into)
 }
 
 pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), crate::CptError> {
@@ -1002,8 +1110,11 @@ pub fn expire(state: &Path, c: &CompartmentId, before: i64) -> Result<Vec<String
         return Ok(Vec::new());
     }
     with_fates(state, c, |f| {
-        let old: Vec<String> =
-            f.iter().filter(|(_, x)| matches!(x.status, Status::Sent | Status::Withdrawn) && x.at.is_some_and(|t| t < before)).map(|(k, _)| k.clone()).collect();
+        let old: Vec<String> = f
+            .iter()
+            .filter(|(_, x)| matches!(x.status, Status::Sent | Status::Withdrawn) && x.at.is_some_and(|t| t < before))
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in &old {
             f.remove(k);
         }
@@ -1134,7 +1245,10 @@ pub fn message(root: &Path, line: u64, compartment: &CompartmentId) -> Result<Va
     }
     let m: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     // A read of the person's words, by a program: on the record, as other reads are.
-    audit::append(root, &json!({ "tool": "cpt channel", "access": "read", "allowed": true, "event": "message", "line": line, "compartment": c, "path": path }))?;
+    audit::append(
+        root,
+        &json!({ "tool": "cpt channel", "access": "read", "allowed": true, "event": "message", "line": line, "compartment": c, "path": path }),
+    )?;
     Ok(json!({ "line": line, "compartment": c, "path": path, "channel": m["channel"], "place": m["place"], "from": m["from"],
                "id": m["id"], "thread": m["thread"], "text": m["text"] }))
 }
@@ -1144,7 +1258,8 @@ fn land(root: &Path, dir: &Path, c: &CompartmentId, channel: &str, place: &str, 
     // A message id is unique within its place only.
     let name = format!("{channel}-{}-{}.json", &audit::sha256_hex(place.as_bytes())[..6], m.id.replace(|ch: char| !ch.is_ascii_alphanumeric(), "-"));
     let p = dir.join(crate::life::INBOX).join(inbox).join(name);
-    let bytes = cpt_adapter::pretty(&json!({ "channel": channel, "place": place, "from": m.user, "id": m.id, "thread": m.thread, "text": m.text })).into_bytes();
+    let bytes =
+        cpt_adapter::pretty(&json!({ "channel": channel, "place": place, "from": m.user, "id": m.id, "thread": m.thread, "text": m.text })).into_bytes();
     // Written beside the inbox and moved in whole: a poll of the inbox never sees half of it.
     let tmp = dir.join(crate::life::INBOX).join(format!(".{inbox}.landing.json"));
     write_json(&tmp, &serde_json::from_slice(&bytes).map_err(|e| e.to_string())?)?;
@@ -1205,14 +1320,7 @@ fn converse_task(channel: &str, user: &str, text: &str) -> String {
 
 /// Read every channel that listens or takes answers, once: answers go to `answer`, words for
 /// a converse role to `agent` (its answer becomes an envelope), the rest to the inbox.
-pub fn poll(
-    root: &Path,
-    state: &Path,
-    config: &Path,
-    now: i64,
-    answer: &AnswerFn,
-    agent: &dyn crate::handoff::Agent,
-) -> Result<Read, String> {
+pub fn poll(root: &Path, state: &Path, config: &Path, now: i64, answer: &AnswerFn, agent: &dyn crate::handoff::Agent) -> Result<Read, String> {
     let mut r = Read::default();
     let compartments = crate::intake::compartments(root)?;
     let shared = contested(&compartments);

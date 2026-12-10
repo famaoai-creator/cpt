@@ -29,26 +29,60 @@ pub const ABI_VERSION: u32 = 1;
 #[serde(tag = "call", rename_all = "snake_case")]
 pub enum Request {
     Describe,
-    Launch { rules: Box<Rules> },
-    Classify { tool: String, input: Value, cwd: String },
-    Render { deny: Option<String> },
-    Ask { resume: Option<String> },
-    Usage { source: usize, file: String, records: Vec<String> },
+    Launch {
+        rules: Box<Rules>,
+    },
+    Classify {
+        tool: String,
+        input: Value,
+        cwd: String,
+    },
+    Render {
+        deny: Option<String>,
+    },
+    Ask {
+        resume: Option<String>,
+    },
+    Usage {
+        source: usize,
+        file: String,
+        records: Vec<String>,
+    },
     /// A module built before this request answers it as a bad request: the host reads that
     /// as nothing to explain.
-    ExplainFailure { error: String },
-    SpilledResult { text: String },
-    TranslateHook { payload: Value },
+    ExplainFailure {
+        error: String,
+    },
+    SpilledResult {
+        text: String,
+    },
+    TranslateHook {
+        payload: Value,
+    },
     /// Like `ExplainFailure`, a module built before these answers them as bad requests:
     /// the host reads that as no hosted connectors.
     Hosted,
     InstallPaths,
-    HostedStep { op: Box<crate::hosted::Op>, so_far: Vec<Value>, run_dir: String },
-    HostedAllow { wanted: String },
-    HostedGuard { name: String, path: String, home: String, text: String },
+    HostedStep {
+        op: Box<crate::hosted::Op>,
+        so_far: Vec<Value>,
+        run_dir: String,
+    },
+    HostedAllow {
+        wanted: String,
+    },
+    HostedGuard {
+        name: String,
+        path: String,
+        home: String,
+        text: String,
+    },
     /// A module built before this answers it as a bad request: the host keeps the answer as
     /// it was.
-    TranslateAnswer { event: String, out: crate::HookOut },
+    TranslateAnswer {
+        event: String,
+        out: crate::HookOut,
+    },
 }
 
 /// Answer one request: the guest side of the protocol.

@@ -100,11 +100,7 @@ fn a_python_tool_runs_only_in_its_managed_environment_and_its_packages_are_pinne
     let env = reg.env_dir(r);
     let py = Facts::host().venv_pythons(&env)[0].clone();
     tool_fixture::install(&py, "test Python");
-    let site = if Facts::host().os == Os::Win32 {
-        env.join("Lib/site-packages")
-    } else {
-        env.join("lib/python3.11/site-packages")
-    };
+    let site = if Facts::host().os == Os::Win32 { env.join("Lib/site-packages") } else { env.join("lib/python3.11/site-packages") };
     fs::create_dir_all(site.join("pytool-1.0.dist-info")).unwrap();
     let s = reg.status(r);
     assert_eq!((s.stage.as_str(), s.path.as_deref()), ("trial", Some(py.as_path())));
@@ -166,7 +162,11 @@ fn an_engine_runs_its_tool_from_the_managed_folder_and_the_log_says_which_progra
     let reg = m.registry();
     let prog = reg.env_dir(reg.get("upper").unwrap()).join("bin/upper-tool");
     tool_fixture::install(&prog, "upper 1");
-    fs::write(m.config.join("connections.toml"), "[upper-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"upp\"]\ncommand = [\"upper-tool\", \"{in}\"]\ntools = [\"upper\"]\n").unwrap();
+    fs::write(
+        m.config.join("connections.toml"),
+        "[upper-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"upp\"]\ncommand = [\"upper-tool\", \"{in}\"]\ntools = [\"upper\"]\n",
+    )
+    .unwrap();
     let root = m.base.join("tree");
     fs::create_dir_all(root.join("b")).unwrap();
     fs::write(root.join(ROOT_FILE), "").unwrap();
@@ -218,7 +218,9 @@ fn a_package_must_be_notarized_and_signed_by_whom_its_record_names() {
     cpt::platform::package_signed_by(good, "(UPBK2H6LZM)").unwrap();
     let e = cpt::platform::package_signed_by(&good.replace("UPBK2H6LZM", "EVIL000000"), "(UPBK2H6LZM)").unwrap_err();
     assert!(e.contains("not \"(UPBK2H6LZM)\""), "{e}");
-    assert!(cpt::platform::package_signed_by(&good.replace("   Notarization: trusted by the Apple notary service\n", ""), "(UPBK2H6LZM)").unwrap_err().contains("not notarized"));
+    assert!(cpt::platform::package_signed_by(&good.replace("   Notarization: trusted by the Apple notary service\n", ""), "(UPBK2H6LZM)")
+        .unwrap_err()
+        .contains("not notarized"));
     assert!(cpt::platform::package_signed_by("Status: no signature", "(UPBK2H6LZM)").is_err());
     // A pkg record without a signer is refused.
     let mut rec: serde_json::Value = serde_json::from_str(&record("p", "system", "p", &[], &["darwin"])).unwrap();
@@ -241,7 +243,14 @@ fn the_bundled_records_are_the_distributions_list() {
     let m = Machine::new();
     let shipped: std::collections::BTreeSet<String> = cpt::adapter::driver::runtimes::BUNDLED
         .iter()
-        .flat_map(|(_, text)| serde_json::from_str::<serde_json::Value>(text).unwrap()["tools"].as_array().unwrap().iter().map(|t| t["tool_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        .flat_map(|(_, text)| {
+            serde_json::from_str::<serde_json::Value>(text).unwrap()["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["tool_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
         .collect();
     let reg = m.registry();
     assert_eq!(reg.records.keys().cloned().collect::<std::collections::BTreeSet<_>>(), shipped);

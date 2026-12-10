@@ -53,7 +53,8 @@ impl M {
         let b = CompartmentId::new("company-b").unwrap();
         let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
         let env = perceive::Env { config_dir: Some(&self.config), state_dir: &self.state };
-        perceive::act(Verb::Image, &self.root.join("b/work/prompt.txt"), Some(&self.root.join(out)), &self.root.join("b"), &who, &env, &pick).map_err(String::from)
+        perceive::act(Verb::Image, &self.root.join("b/work/prompt.txt"), Some(&self.root.join(out)), &self.root.join("b"), &who, &env, &pick)
+            .map_err(String::from)
     }
     fn engine_rows(&self) -> Vec<Value> {
         audit::read(&self.root, None, None).unwrap().into_iter().filter(|l| l["event"] == "engine").collect()
@@ -122,7 +123,8 @@ fn nothing_runs_when_a_file_may_not_be_written() {
     let b = CompartmentId::new("company-b").unwrap();
     let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
-    let e = perceive::act(Verb::Video, &m.root.join("b/work/prompt.txt"), Some(&m.root.join("b/work/v.mp4")), &m.root.join("b"), &who, &env, &Pick::default()).unwrap_err();
+    let e = perceive::act(Verb::Video, &m.root.join("b/work/prompt.txt"), Some(&m.root.join("b/work/v.mp4")), &m.root.join("b"), &who, &env, &Pick::default())
+        .unwrap_err();
     assert!(e.message.contains("connections.toml") && e.message.contains("verb = \"video\""), "{e}");
     assert_eq!("generate_movie".parse::<Verb>().unwrap(), Verb::Video);
     assert!(Pick::parse(Some("a, b"), Some("fallback")).is_ok_and(|p| p.engines == ["a", "b"] && p.strategy == Strategy::Chain));

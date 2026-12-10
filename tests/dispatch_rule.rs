@@ -1,10 +1,10 @@
 //! A proposal of the classifier that waits on the person is taken by a live dispatch rule
 //! written later; one in the shadow leaves it to the person. (A file of its own: the rule
 //! is read from CPT_CONFIG_DIR, which this process sets.)
+use cpt::classify;
 use cpt::handoff::Agent;
 use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::work::Handed;
-use cpt::classify;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -39,7 +39,13 @@ fn a_waiting_proposal_is_sent_on_once_a_live_dispatch_rule_is_written() {
     label("company-c", "[intake.from-me]\nkind = \"routed\"\nfrom = \"self/mail\"\nabout = \"C: project plans\"\n");
     std::env::set_var("CPT_CONFIG_DIR", &config);
     intake::poll(&Ctx { root: &root, state: &state, now: 1000, force: true }, None, &Mail).unwrap();
-    let rule = |mode: &str| fs::write(config.join("autonomy.toml"), format!("owner = \"P\"\n[[rule]]\ndecision = \"dispatch\"\ncompartment = \"self\"\nsource = \"self/mail\"\nmode = \"{mode}\"\n")).unwrap();
+    let rule = |mode: &str| {
+        fs::write(
+            config.join("autonomy.toml"),
+            format!("owner = \"P\"\n[[rule]]\ndecision = \"dispatch\"\ncompartment = \"self\"\nsource = \"self/mail\"\nmode = \"{mode}\"\n"),
+        )
+        .unwrap()
+    };
     // No rule yet: proposed, and it waits.
     let out = classify::run(&root, &state, &Sorter, "program", 1000).unwrap();
     assert_eq!(out[0].outcome, "proposed");

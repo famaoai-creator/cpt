@@ -12,16 +12,22 @@ fn home() -> tempfile::TempDir {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, t).unwrap();
     };
-    w(".claude.json", r#"{ "mcpServers": {
+    w(
+        ".claude.json",
+        r#"{ "mcpServers": {
           "slack": { "command": "npx", "args": ["-y", "slack-mcp", "--token", "xoxb-111-SECRETSLACK"], "env": { "SLACK_TEAM": "T01", "LOG_LEVEL": "info" } },
           "remote": { "type": "http", "url": "https://user:s3cr3tPASS@mcp.example.com/v1?key=SECRETQUERY", "headers": { "Authorization": "Bearer SECRETHEADER" } } },
-        "projects": { "/w/p": { "mcpServers": { "GitHub Tools": { "command": "gh-mcp", "env": { "GITHUB_TOKEN": "ghp_SECRETGITHUB0123456789", "OPAQUE": "AbCdEf0123456789XyZaBcD" } } } } } }"#);
+        "projects": { "/w/p": { "mcpServers": { "GitHub Tools": { "command": "gh-mcp", "env": { "GITHUB_TOKEN": "ghp_SECRETGITHUB0123456789", "OPAQUE": "AbCdEf0123456789XyZaBcD" } } } } } }"#,
+    );
     w(".codex/config.toml", "[mcp_servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \"/srv/docs\"]\n");
-    w(".cursor/mcp.json", r#"{ "mcpServers": { "linear": { "url": "https://mcp.linear.app/sse", "type": "sse" },
+    w(
+        ".cursor/mcp.json",
+        r#"{ "mcpServers": { "linear": { "url": "https://mcp.linear.app/sse", "type": "sse" },
           "query": { "url": "https://mcp.q.example/v1?key=SECRETQUERY&region=us" },
           "hook": { "url": "https://hooks.example.com/services/T0AB12/B0CD34/AbCdEfGhIjKlMnOpQrStUvWx" },
           "curl": { "command": "remote-mcp", "args": ["https://mcp.example.com", "--header", "X-Key:plainword"] },
-          "claude": { "command": "x-mcp" } } }"#);
+          "claude": { "command": "x-mcp" } } }"#,
+    );
     h
 }
 
@@ -156,7 +162,9 @@ fn remote() -> (u16, Seen) {
                 let msg: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let answer = |result: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": msg["id"], "result": result }).to_string();
                 match (method.as_str(), path.split('?').next().unwrap(), msg["method"].as_str().unwrap_or("")) {
-                    ("POST", "/mcp", "initialize") => reply(&mut c, "200 OK", "application/json", "Mcp-Session-Id: S1\r\n", &answer(serde_json::json!({ "protocolVersion": "2025-06-18" }))),
+                    ("POST", "/mcp", "initialize") => {
+                        reply(&mut c, "200 OK", "application/json", "Mcp-Session-Id: S1\r\n", &answer(serde_json::json!({ "protocolVersion": "2025-06-18" })))
+                    }
                     ("POST", "/mcp", "tools/list") => {
                         let b = format!("event: message\ndata: {}\n\n", answer(serde_json::json!({ "tools": [{ "name": "search" }] })));
                         reply(&mut c, "200 OK", "text/event-stream", "", &b)
@@ -164,7 +172,10 @@ fn remote() -> (u16, Seen) {
                     ("POST", "/mcp", _) => reply(&mut c, "202 Accepted", "text/plain", "", ""),
                     ("DELETE", "/mcp", _) => reply(&mut c, "200 OK", "text/plain", "", ""),
                     ("GET", "/sse", _) => {
-                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\nevent: endpoint\ndata: /messages?sid=7\n\n");
+                        let _ = write!(
+                            c,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\nevent: endpoint\ndata: /messages?sid=7\n\n"
+                        );
                         let _ = c.flush();
                         *sse_out.lock().unwrap() = Some(c);
                     }
@@ -221,7 +232,17 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
     let def = def.as_object().unwrap();
     assert_eq!(cpt::connect::secret_names(def), ["remote-token", "remote-key"]);
     let pass = [("CPT_CONFIG_DIR".to_owned(), cfg.path().to_string_lossy().into_owned())];
-    let v = cpt::connect::for_session("remote", def, std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass, "r1", std::path::Path::new("/t")).unwrap();
+    let v = cpt::connect::for_session(
+        "remote",
+        def,
+        std::path::Path::new("/s"),
+        &b,
+        std::path::Path::new(env!("CARGO_BIN_EXE_cpt")),
+        &pass,
+        "r1",
+        std::path::Path::new("/t"),
+    )
+    .unwrap();
     assert_eq!(v["args"], serde_json::json!(["__mcp-bridge", "company-b"]));
     assert!(v.get("url").is_none() && !v.to_string().contains("tok-B") && !v.to_string().contains("QK-123"), "only references: {v}");
 
@@ -244,17 +265,48 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
     assert!(!o.status.success() && !out.contains("search"));
 
     // The older SSE transport.
-    let def = serde_json::json!({ "url": format!("http://127.0.0.1:{port}/sse"), "type": "sse", "headers": { "Authorization": "Bearer {secret:remote-token}" } });
-    let v = cpt::connect::for_session("remote", def.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass, "r1", std::path::Path::new("/t")).unwrap();
+    let def =
+        serde_json::json!({ "url": format!("http://127.0.0.1:{port}/sse"), "type": "sse", "headers": { "Authorization": "Bearer {secret:remote-token}" } });
+    let v = cpt::connect::for_session(
+        "remote",
+        def.as_object().unwrap(),
+        std::path::Path::new("/s"),
+        &b,
+        std::path::Path::new(env!("CARGO_BIN_EXE_cpt")),
+        &pass,
+        "r1",
+        std::path::Path::new("/t"),
+    )
+    .unwrap();
     let (o, out) = bridge(cfg.path(), "company-b", &v, &input);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(out.contains(r#""ok":"initialize""#) && out.contains(r#""ok":"tools/list""#), "{out}");
 
     // A secret elsewhere than url, headers or env is refused; a remote one without secrets stays as it is.
     let bad = serde_json::json!({ "url": "http://x/mcp", "headers": { "A": "{secret:k}" }, "note": "{secret:k}" });
-    assert!(cpt::connect::for_session("r", bad.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass, "r1", std::path::Path::new("/t")).is_err());
+    assert!(cpt::connect::for_session(
+        "r",
+        bad.as_object().unwrap(),
+        std::path::Path::new("/s"),
+        &b,
+        std::path::Path::new("/bin/cpt"),
+        &pass,
+        "r1",
+        std::path::Path::new("/t")
+    )
+    .is_err());
     let plain = serde_json::json!({ "url": "http://x/mcp", "headers": { "X-Team": "t1" } });
-    let v = cpt::connect::for_session("r", plain.as_object().unwrap(), std::path::Path::new("/s"), &b, std::path::Path::new("/bin/cpt"), &pass, "r1", std::path::Path::new("/t")).unwrap();
+    let v = cpt::connect::for_session(
+        "r",
+        plain.as_object().unwrap(),
+        std::path::Path::new("/s"),
+        &b,
+        std::path::Path::new("/bin/cpt"),
+        &pass,
+        "r1",
+        std::path::Path::new("/t"),
+    )
+    .unwrap();
     assert_eq!(v["args"], serde_json::json!(["__mcp-bridge", "company-b"]), "secrets or not, a connector runs behind the bridge: {v}");
     assert_eq!(v["env"]["CPT_MCP_URL"], "http://x/mcp");
 }
@@ -269,7 +321,10 @@ fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
     assert!(origin("ftp://x/").is_none() && origin("/messages").is_none());
     assert!(may_carry_secret("https://mcp.example.com/x") && may_carry_secret("http://localhost:3000/x") && may_carry_secret("http://127.0.0.1/x"));
     assert!(!may_carry_secret("http://mcp.example.com/x") && !may_carry_secret("http://localhost.evil.example/x"));
-    assert_eq!(redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY".into(), "SECRETHEADER".into()]), "401 for https://h/?key=***: bad Bearer ***");
+    assert_eq!(
+        redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY".into(), "SECRETHEADER".into()]),
+        "401 for https://h/?key=***: bad Bearer ***"
+    );
 }
 
 #[test]
@@ -314,7 +369,8 @@ fn a_remote_connector_without_a_type_is_streamable_http_and_codex_gets_http_head
     let v = def.clone();
     let mut servers = serde_json::Map::new();
     servers.insert("r".into(), v);
-    let r = Rules { compartment: "company-b".into(), agent_home: "/s/b.codex".into(), dir: "/t/b".into(), hook_command: "x".into(), servers, ..Rules::default() };
+    let r =
+        Rules { compartment: "company-b".into(), agent_home: "/s/b.codex".into(), dir: "/t/b".into(), hook_command: "x".into(), servers, ..Rules::default() };
     let launch = Codex.launch(&r).unwrap();
     let config: toml::Table = toml::from_str(&launch.files.iter().find(|f| f.0.ends_with("config.toml")).unwrap().1).unwrap();
     let s = &config["mcp_servers"]["r"];
@@ -325,9 +381,13 @@ fn a_remote_connector_without_a_type_is_streamable_http_and_codex_gets_http_head
 #[test]
 fn long_names_never_share_one_secret() {
     let h = tempfile::tempdir().unwrap();
-    fs::write(h.path().join(".claude.json"), r#"{ "mcpServers": { "node-repl": { "command": "n", "env": {
+    fs::write(
+        h.path().join(".claude.json"),
+        r#"{ "mcpServers": { "node-repl": { "command": "n", "env": {
         "NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER": "Use it for the browser, as described at length in the guide",
-        "NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME": "Use it for Chrome, as described at length in the guide" } } } }"#).unwrap();
+        "NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME": "Use it for Chrome, as described at length in the guide" } } } }"#,
+    )
+    .unwrap();
     let f = &mcp_find::local(h.path(), None)[0];
     assert_eq!(f.secrets.len(), 2);
     assert_ne!(f.secrets[0], f.secrets[1]);
@@ -341,7 +401,17 @@ fn a_connectors_hosts_are_checked_and_reach_its_bridge() {
     let ok = Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"npx\"\nargs = [\"@playwright/mcp\", \"--proxy-server\", \"{proxy}\", \"--output-dir\", \"{work}\", \"--user-data-dir\", \"{secrets}/browser-profile\"]\nhosts = [\"example.co.jp\"]\nreads = [\"browser_snapshot\"]\n").unwrap();
     let Some(Kind::Connector(def)) = ok.kind("browser") else { panic!() };
     let me = cpt::CompartmentId::new("company-b").unwrap();
-    let spec = cpt::connect::for_session("browser", &def, std::path::Path::new("/cfg/secrets/company-b"), &me, std::path::Path::new("/bin/cpt"), &[], "r1", std::path::Path::new("/tree")).unwrap();
+    let spec = cpt::connect::for_session(
+        "browser",
+        &def,
+        std::path::Path::new("/cfg/secrets/company-b"),
+        &me,
+        std::path::Path::new("/bin/cpt"),
+        &[],
+        "r1",
+        std::path::Path::new("/tree"),
+    )
+    .unwrap();
     assert_eq!(spec["env"]["CPT_MCP_HOSTS"], "[\"example.co.jp\"]");
     let args = spec["env"]["CPT_MCP_ARGS"].as_str().unwrap();
     assert!(args.contains("{proxy}") && args.contains("{work}") && args.contains("/cfg/secrets/company-b/browser-profile"), "{args}");

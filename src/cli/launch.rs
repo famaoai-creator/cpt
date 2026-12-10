@@ -12,7 +12,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if env_session.is_some() {
                 return Err(CptError::people_only("cpt run starts an agent; a session (CPT_SESSION is set) does not start others"));
             }
-            let (mut print_only, mut llm, mut rest, mut from_ask, mut model, mut effort, mut peer_of, mut role) = (false, None, rest, false, None, None, None, None);
+            let (mut print_only, mut llm, mut rest, mut from_ask, mut model, mut effort, mut peer_of, mut role) =
+                (false, None, rest, false, None, None, None, None);
             let (mut ext_ref, mut carries): (Option<&str>, Vec<String>) = (None, Vec::new());
             let mut delegated_by: Option<&str> = None;
             let mut ask_task_sha256: Option<&str> = None;
@@ -22,16 +23,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     ["--print", tail @ ..] => (print_only, rest) = (true, tail),
                     // Internal: `cpt ask` is the client (see below).
                     ["--client-cpt-ask", tail @ ..] => (from_ask, rest) = (true, tail),
-                    ["--require-gate-sha256", hash, tail @ ..]
-                        if from_ask && valid_sha256(hash) =>
-                    {
-                        (required_gate, rest) = (Some(*hash), tail)
-                    }
-                    ["--ask-task-sha256", hash, tail @ ..]
-                        if from_ask
-                            && hash.len() == 64
-                            && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
-                    {
+                    ["--require-gate-sha256", hash, tail @ ..] if from_ask && valid_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
+                    ["--ask-task-sha256", hash, tail @ ..] if from_ask && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
                         (ask_task_sha256, rest) = (Some(*hash), tail)
                     }
                     // Internal: a session's cpt server starts this one to talk with (see cpt::mail).
@@ -116,9 +109,12 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
                 let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
-                print_json("cpt.run-plan/1", &json!({ "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
+                print_json(
+                    "cpt.run-plan/1",
+                    &json!({ "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
                                     "notes": plan.notes, "settings": plan.settings, "mcp": plan.mcp,
-                                    "env": plan.env, "args": plan.args, "files": files, "skills": skills }));
+                                    "env": plan.env, "args": plan.args, "files": files, "skills": skills }),
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             cpt::platform::create_private_dir(&plan.agent_home).map_err(|e| format!("cannot create {}: {e}", plan.agent_home.display()))?;
@@ -134,12 +130,24 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 .find(|(_, e)| e.start["agent_home"] == json!(plan.agent_home) && e.start["protected_sha256"].is_object());
             if let Some((last_run, e)) = last {
                 let then: std::collections::BTreeMap<String, String> = serde_json::from_value(e.start["protected_sha256"].clone()).unwrap_or_default();
-                let changed: Vec<&String> = then.keys().chain(before.keys()).filter(|k| then.get(*k) != before.get(*k)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                let changed: Vec<&String> = then
+                    .keys()
+                    .chain(before.keys())
+                    .filter(|k| then.get(*k) != before.get(*k))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
                 if !changed.is_empty() {
-                    eprintln!("cpt: the agent's settings changed since launch {last_run}: {}", changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+                    eprintln!(
+                        "cpt: the agent's settings changed since launch {last_run}: {}",
+                        changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                    );
                     eprintln!("cpt:   cpt writes its own again; check the others (the agent itself may have changed them)");
-                    audit::append(&plan.root, &json!({ "tool": "cpt run", "access": "note", "compartment": plan.compartment,
-                        "note": "the agent's settings changed between launches", "since": last_run, "changed": changed }))?;
+                    audit::append(
+                        &plan.root,
+                        &json!({ "tool": "cpt run", "access": "note", "compartment": plan.compartment,
+                        "note": "the agent's settings changed between launches", "since": last_run, "changed": changed }),
+                    )?;
                 }
             }
             for (f, text) in &plan.files {
@@ -224,9 +232,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 if ask_task_sha256.is_none() || ext_ref.is_none() {
                     return Err("a required gate needs a referenced single-task launch".into());
                 }
-                if cpt::autonomy::held(&state, &[format!("compartment:{}", plan.compartment)])?
-                    .is_some()
-                {
+                if cpt::autonomy::held(&state, &[format!("compartment:{}", plan.compartment)])?.is_some() {
                     return Err("the compartment is held".into());
                 }
             }
@@ -251,7 +257,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             more.insert("files_sha256".into(), json!(written));
             more.insert("protected".into(), json!(plan.protected));
             if !plan.skills.is_empty() {
-                let skills: serde_json::Map<String, serde_json::Value> = plan.skills.iter().map(|s| (s.name.clone(), json!({ "from": s.from, "sha256": s.sha256 }))).collect();
+                let skills: serde_json::Map<String, serde_json::Value> =
+                    plan.skills.iter().map(|s| (s.name.clone(), json!({ "from": s.from, "sha256": s.sha256 }))).collect();
                 more.insert("skills".into(), json!(skills));
             }
             // The connector tools that only read: the only ones the session calls itself.
@@ -270,7 +277,11 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             }
             // `cpt`: cpt's own agent, this very binary.
             let program = std::env::var(&described.program_var).unwrap_or_else(|_| {
-                if described.program == "cpt" { exe.to_string_lossy().into_owned() } else { described.program.clone() }
+                if described.program == "cpt" {
+                    exe.to_string_lossy().into_owned()
+                } else {
+                    described.program.clone()
+                }
             });
             let mut cmd = std::process::Command::new(&program);
             cmd.args(&plan.args).args(&extra);
@@ -302,17 +313,12 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if env_session.is_some() {
                 return Err(CptError::people_only("cpt ask starts an agent; a session (CPT_SESSION is set) does not start others"));
             }
-            let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) =
-                (None, None, rest, None, None, None);
+            let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) = (None, None, rest, None, None, None);
             let (mut ext_ref, mut carries, mut required_gate) = (None, Vec::new(), None);
             loop {
                 match rest {
-                    ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => {
-                        (required_gate, rest) = (Some(*hash), tail)
-                    }
-                    ["--require-gate-sha256", ..] => {
-                        return Err("expected a lowercase gate SHA-256".into())
-                    }
+                    ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
+                    ["--require-gate-sha256", ..] => return Err("expected a lowercase gate SHA-256".into()),
                     ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
                     ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),
                     ["--llm", name, tail @ ..] => (llm, rest) = (Some(*name), tail),
@@ -356,8 +362,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 let _ = join.join();
             }
-            let failed =
-                asked.turns.iter().any(|t| t.error.is_some()) || asked.turns.len() < tasks.len();
+            let failed = asked.turns.iter().any(|t| t.error.is_some()) || asked.turns.len() < tasks.len();
             let mut report = json!(asked);
             report["schema"] = json!("cpt.ask/1");
             if let Some(r) = ext_ref {
@@ -409,12 +414,8 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     let agent_home = std::env::var_os(cpt::run::AGENT_HOME_ENV).map(PathBuf::from);
                     let role = std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty());
                     let tree_root = std::env::var_os(hook::ROOT_ENV).filter(|r| !r.is_empty()).map(PathBuf::from);
-                    let private: Vec<PathBuf> = std::env::var(cpt::run::PRIVATE_ENV)
-                        .unwrap_or_default()
-                        .lines()
-                        .filter(|l| !l.is_empty())
-                        .map(PathBuf::from)
-                        .collect();
+                    let private: Vec<PathBuf> =
+                        std::env::var(cpt::run::PRIVATE_ENV).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
                     let env = hook::HookEnv {
                         session: env_session.as_deref(),
                         state_dir: state_dir.as_deref(),
@@ -506,10 +507,15 @@ pub(crate) fn sessions_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) ->
             let Location::Compartment { label, root, .. } = located.location else {
                 return Err("run cpt sessions --ref inside the intended compartment".into());
             };
-            let items = cpt::index::load(&root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted: {e}")))?.launches_by_ref(&label.compartment, reference)?;
-            print_json("cpt.sessions-ref/1", &json!({
-                "compartment": label.compartment, "ref": reference, "items": items,
-            }));
+            let items = cpt::index::load(&root)
+                .map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted: {e}")))?
+                .launches_by_ref(&label.compartment, reference)?;
+            print_json(
+                "cpt.sessions-ref/1",
+                &json!({
+                    "compartment": label.compartment, "ref": reference, "items": items,
+                }),
+            );
             Ok(ExitCode::SUCCESS)
         }
         ["sessions", rest @ ..] => {
@@ -552,12 +558,15 @@ pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             }
             if rest.is_empty() || (carries.is_empty() != nothing) {
                 return Err(CptError::usage(
-                            "usage: cpt tell <run> (--carries <owner>:<agreement>... | --carries-nothing) <text>...: \
+                    "usage: cpt tell <run> (--carries <owner>:<agreement>... | --carries-nothing) <text>...: \
                              say what the words carry of other compartments, or that they carry nothing",
                 ));
             }
             let root = root_of(None, &cwd)?;
-            let r = cpt::life::runs(&root)?.into_iter().find(|r| r.run == *run).ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
+            let r = cpt::life::runs(&root)?
+                .into_iter()
+                .find(|r| r.run == *run)
+                .ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
             let today = cpt::clock::today(&root)?;
             let carried = cpt::mail::declared(&root, &r.compartment, &carries, &today)?;
             let id = cpt::mail::tell(&root, run, &rest.join(" "), &carried, &caller())?;

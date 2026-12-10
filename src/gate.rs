@@ -121,9 +121,7 @@ impl Gate {
 
     /// Check that both launch and tool authorization use the required command.
     pub fn require_command(gate: Option<&Self>, expected: &str) -> Result<(), String> {
-        let selected = gate
-            .filter(|g| !g.command.is_empty() && g.at("launch") && g.at("tool"))
-            .ok_or("the required launch and tool gate is not configured")?;
+        let selected = gate.filter(|g| !g.command.is_empty() && g.at("launch") && g.at("tool")).ok_or("the required launch and tool gate is not configured")?;
         let command = serde_json::to_vec(&selected.command).map_err(|e| e.to_string())?;
         if crate::audit::sha256_hex(&command) != expected {
             return Err("the configured gate command does not match the required SHA-256".into());
@@ -353,11 +351,14 @@ mod cedar_tests {
                forbid (principal, action == Cpt::Action::"launch", resource == Cpt::Compartment::"company-b")
                when { context has model && context.model like "*opus*" };"#,
         );
-        let tool = |access: &str| json!({ "point": "tool", "run": "r1", "compartment": "company-b", "llm": "claude", "tool": "Write",
-                                          "reach": { "files": [{ "access": access, "path": "/t/company-b/work/final.md" }] } });
+        let tool = |access: &str| {
+            json!({ "point": "tool", "run": "r1", "compartment": "company-b", "llm": "claude", "tool": "Write",
+                                          "reach": { "files": [{ "access": access, "path": "/t/company-b/work/final.md" }] } })
+        };
         assert!(g.ask(&tool("write")).unwrap().contains("no writes under drafts/final"));
         assert_eq!(g.ask(&tool("read")), None);
-        let launch = |model: Option<&str>| json!({ "point": "launch", "run": "r1", "compartment": "company-b", "llm": "claude", "agent": "claude", "model": model });
+        let launch =
+            |model: Option<&str>| json!({ "point": "launch", "run": "r1", "compartment": "company-b", "llm": "claude", "agent": "claude", "model": model });
         assert!(g.ask(&launch(Some("claude-opus-5-5"))).unwrap().contains("no opus"));
         assert_eq!(g.ask(&launch(None)), None);
         // A broken request refuses rather than passes.
@@ -477,20 +478,24 @@ pub fn replay(root: &Path, cedar: &str, since_days: Option<i64>) -> Result<Value
         if line["access"] == "session" && line["event"] == "start" {
             if let Some(run) = line["run"].as_str() {
                 let reads = line["reads"].as_object().cloned().unwrap_or_default();
-                runs.insert(run.into(), RunState {
-                    llm: line["llm"].as_str().unwrap_or_default().into(),
-                    compartment: line["compartment"].as_str().unwrap_or_default().into(),
-                    started: crate::clock::parse(time),
-                    reads,
-                    ..Default::default()
-                });
+                runs.insert(
+                    run.into(),
+                    RunState {
+                        llm: line["llm"].as_str().unwrap_or_default().into(),
+                        compartment: line["compartment"].as_str().unwrap_or_default().into(),
+                        started: crate::clock::parse(time),
+                        reads,
+                        ..Default::default()
+                    },
+                );
             }
             continue;
         }
         if line["access"] != "bridge" {
             continue;
         }
-        let (run, connection, tool) = (line["run"].as_str().unwrap_or_default(), line["connection"].as_str().unwrap_or_default(), line["ctool"].as_str().unwrap_or_default());
+        let (run, connection, tool) =
+            (line["run"].as_str().unwrap_or_default(), line["connection"].as_str().unwrap_or_default(), line["ctool"].as_str().unwrap_or_default());
         let was = line["allowed"] == true;
         let Some(state) = runs.get_mut(run) else {
             // A call whose launch is not in the kept log: no context to replay it with.

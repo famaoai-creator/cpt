@@ -4,9 +4,7 @@ use crate::*;
 
 /// Every secret `connections.toml` names, with the definitions that name it.
 pub(crate) fn secret_uses(config: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
-    std::fs::read_to_string(config.join(cpt::connect::CONNECTIONS_FILE))
-        .map(|t| cpt::connect::Connections::secret_uses(&t))
-        .unwrap_or_default()
+    std::fs::read_to_string(config.join(cpt::connect::CONNECTIONS_FILE)).map(|t| cpt::connect::Connections::secret_uses(&t)).unwrap_or_default()
 }
 
 /// The allow list of compartment `id`'s label in the tree around `cwd` (empty if none is found).
@@ -37,8 +35,11 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     };
     let record = |action: &str, id: &cpt::CompartmentId, name: &str| -> Result<(), String> {
         if let Some(root) = find_root(cwd) {
-            audit::append(&root, &json!({ "tool": "cpt secret", "access": "secret", "event": "secret", "action": action, "compartment": id,
-                                          "name": name, "store": store.backend().describe(), "by": caller() }))?;
+            audit::append(
+                &root,
+                &json!({ "tool": "cpt secret", "access": "secret", "event": "secret", "action": action, "compartment": id,
+                                          "name": name, "store": store.backend().describe(), "by": caller() }),
+            )?;
         }
         Ok(())
     };
@@ -140,7 +141,8 @@ pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, CptError> {
     let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
     let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &env));
     if let Ok(command) = std::env::var("CPT_MCP_COMMAND") {
-        let mut args: Vec<String> = serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
+        let mut args: Vec<String> =
+            serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
         // A connector with hosts reaches them through cpt's door only: the door is opened
         // here, its passages recorded under the launch, and it closes with the bridge.
         let root = env("CPT_ROOT").filter(|r| !r.is_empty()).map(PathBuf::from);
@@ -156,7 +158,13 @@ pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, CptError> {
         let uses = |p: &str| args.iter().any(|a| a.contains(p)) || std::env::var("CPT_MCP_ENV").is_ok_and(|e| e.contains(p));
         let compartment_dir = if uses("{work}") || uses("{compartment}") {
             let root = root.as_deref().ok_or("{compartment} and {work} are the compartment's folders: the connector runs in a managed tree")?;
-            Some(cpt::run::compartments(root)?.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d).ok_or_else(|| CptError::not_found(format!("no compartment '{id}' in the tree")))?)
+            Some(
+                cpt::run::compartments(root)?
+                    .into_iter()
+                    .find(|(c, _)| c == &id)
+                    .map(|(_, d)| d)
+                    .ok_or_else(|| CptError::not_found(format!("no compartment '{id}' in the tree")))?,
+            )
         } else {
             None
         };
@@ -259,8 +267,11 @@ pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&journal).map_err(|e| e.to_string())?;
         writeln!(f, "{line}").map_err(|e| e.to_string())?;
         if let Some(root) = find_root(cwd) {
-            audit::append(&root, &json!({ "tool": "cpt tools", "access": "tools", "event": event, "tool_id": r.tool_id,
-                                          "by": caller(), "detail": detail }))?;
+            audit::append(
+                &root,
+                &json!({ "tool": "cpt tools", "access": "tools", "event": event, "tool_id": r.tool_id,
+                                          "by": caller(), "detail": detail }),
+            )?;
         }
         Ok(())
     };
@@ -295,12 +306,17 @@ pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
             let mut rows = Vec::new();
             for r in ids(names)? {
                 // A rule installs only what a hash pins and no administrator runs.
-                let pinned = r.managed_binary.as_ref().is_some_and(|mb| mb.archive.as_deref() != Some("pkg")) && r.before_install.is_empty() && r.after_install.is_empty();
-                let a = cpt::autonomy::Ask { decision: "tools", compartment: "*", subject: &r.tool_id, what: verb, tool: Some(&r.tool_id), ..Default::default() };
+                let pinned = r.managed_binary.as_ref().is_some_and(|mb| mb.archive.as_deref() != Some("pkg"))
+                    && r.before_install.is_empty()
+                    && r.after_install.is_empty();
+                let a =
+                    cpt::autonomy::Ask { decision: "tools", compartment: "*", subject: &r.tool_id, what: verb, tool: Some(&r.tool_id), ..Default::default() };
                 let what = format!("cpt tools {verb} {}", r.tool_id);
                 let (_, by_rule) = person_or_rule(&what, &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
                 if by_rule && *verb == "install" && !pinned {
-                    return Err(CptError::people_only(format!("{what} is for a person at a terminal: its install is not a hash-pinned download (or needs the administrator)")));
+                    return Err(CptError::people_only(format!(
+                        "{what} is for a person at a terminal: its install is not a hash-pinned download (or needs the administrator)"
+                    )));
                 }
                 let row = match *verb {
                     "install" => {

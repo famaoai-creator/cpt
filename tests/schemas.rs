@@ -127,8 +127,7 @@ fn schemas() -> BTreeMap<String, String> {
             } else {
                 ["oneOf", "anyOf"].iter().filter_map(|k| doc[*k].as_array()).flatten().collect()
             };
-            let consts: Vec<&Value> =
-                branches.iter().filter_map(|b| b["properties"].get("schema")).map(|s| &s["const"]).collect();
+            let consts: Vec<&Value> = branches.iter().filter_map(|b| b["properties"].get("schema")).map(|s| &s["const"]).collect();
             if consts.iter().any(|c| *c != id.as_str()) {
                 bad.push(format!("{shown}: properties.schema.const is not {id}"));
             }

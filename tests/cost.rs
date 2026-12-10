@@ -53,7 +53,8 @@ impl T {
     }
 }
 
-const CONTRACTS: &str = "[b-sonnet]\nkind = \"llm\"\nmodel = \"claude-sonnet-5-5\"\nmodels = [\"claude-sonnet-5-5\", \"claude-haiku-5-5\"]\neffort = \"medium\"\n\
+const CONTRACTS: &str =
+    "[b-sonnet]\nkind = \"llm\"\nmodel = \"claude-sonnet-5-5\"\nmodels = [\"claude-sonnet-5-5\", \"claude-haiku-5-5\"]\neffort = \"medium\"\n\
                          [b-gpt]\nkind = \"llm\"\nagent = \"codex\"\nmodel = \"gpt-6-sol\"\n";
 
 #[test]
@@ -75,7 +76,8 @@ fn a_model_and_an_effort_reach_each_agent_in_its_own_terms() {
     assert!(!ok && err.contains("low, medium, high, xhigh, max"), "{err}");
     // Codex: in its config.toml.
     let p = t.plan(&["--llm", "b-gpt", "--effort", "xhigh"]);
-    let config = p["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("config.toml")).unwrap()["text"].as_str().unwrap().to_owned();
+    let config =
+        p["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("config.toml")).unwrap()["text"].as_str().unwrap().to_owned();
     let c: toml::Table = toml::from_str(&config).unwrap();
     assert_eq!((c["model"].as_str(), c["model_reasoning_effort"].as_str()), (Some("gpt-6-sol"), Some("xhigh")));
     assert_eq!(c["default_permissions"].as_str(), Some("cpt"), "cpt's rules stay");
@@ -229,16 +231,19 @@ fn claude_line(session: &str, msg: &str, time: &str, input: u64, out: u64, read:
 fn claude_transcripts_give_each_call_once() {
     let home = tempfile::tempdir().unwrap();
     let f = home.path().join("projects/-w-b/s1.jsonl");
-    write(&f, &[
-        json!({ "type": "user", "sessionId": "s1", "timestamp": "2026-12-05T10:00:00Z", "message": { "role": "user", "content": "hi" } }),
-        // One message in two parts: the same usage twice.
-        claude_line("s1", "m1", "2026-12-05T10:00:01Z", 2, 100, 1000, 0, 5000, "standard"),
-        claude_line("s1", "m1", "2026-12-05T10:00:02Z", 2, 150, 1000, 0, 5000, "standard"),
-        claude_line("s1", "m2", "2026-12-05T10:00:03Z", 3, 50, 6000, 10, 0, "fast"),
-        // Another conversation, and a call before the launch.
-        claude_line("s2", "m3", "2026-12-05T10:00:04Z", 9, 9, 9, 0, 0, "standard"),
-        claude_line("s1", "m0", "2026-12-05T09:00:00Z", 7, 7, 7, 0, 0, "standard"),
-    ]);
+    write(
+        &f,
+        &[
+            json!({ "type": "user", "sessionId": "s1", "timestamp": "2026-12-05T10:00:00Z", "message": { "role": "user", "content": "hi" } }),
+            // One message in two parts: the same usage twice.
+            claude_line("s1", "m1", "2026-12-05T10:00:01Z", 2, 100, 1000, 0, 5000, "standard"),
+            claude_line("s1", "m1", "2026-12-05T10:00:02Z", 2, 150, 1000, 0, 5000, "standard"),
+            claude_line("s1", "m2", "2026-12-05T10:00:03Z", 3, 50, 6000, 10, 0, "fast"),
+            // Another conversation, and a call before the launch.
+            claude_line("s2", "m3", "2026-12-05T10:00:04Z", 9, 9, 9, 0, 0, "standard"),
+            claude_line("s1", "m0", "2026-12-05T09:00:00Z", 7, 7, 7, 0, 0, "standard"),
+        ],
+    );
     let a = adapter::for_agent(cpt::connect::Agent::Builtin("claude")).unwrap();
     let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
     let convs: BTreeSet<String> = ["s1".to_owned()].into();
@@ -268,13 +273,16 @@ fn codex_rollouts_give_each_call_once() {
             "total_token_usage": { "input_tokens": total, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": total },
             "last_token_usage": { "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": out, "total_tokens": input + out } } } })
     };
-    write(&home.path().join(format!("sessions/2026/12/05/rollout-2026-12-05T10-00-00-{id}.jsonl")), &[
-        json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "session_meta", "payload": { "id": id } }),
-        json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "turn_context", "payload": { "model": "gpt-6-sol" } }),
-        tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
-        tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
-        tc("2026-12-05T10:00:02Z", 2500, 1500, 1200, 30),
-    ]);
+    write(
+        &home.path().join(format!("sessions/2026/12/05/rollout-2026-12-05T10-00-00-{id}.jsonl")),
+        &[
+            json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "session_meta", "payload": { "id": id } }),
+            json!({ "timestamp": "2026-12-05T10:00:00Z", "type": "turn_context", "payload": { "model": "gpt-6-sol" } }),
+            tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
+            tc("2026-12-05T10:00:01Z", 1000, 1000, 800, 20),
+            tc("2026-12-05T10:00:02Z", 2500, 1500, 1200, 30),
+        ],
+    );
     let a = adapter::for_agent(cpt::connect::Agent::Builtin("codex")).unwrap();
     let start = cpt_adapter::unix_of_rfc3339("2026-12-05T10:00:00Z").unwrap();
     let u = cpt::usage::collect(a, home.path(), start, start + 60, &BTreeSet::new()).unwrap();
@@ -329,7 +337,8 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.024), "{v}");
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["cost"]).current_dir(t.root.join("b")).env("CPT_SESSION", "company-b").output().unwrap();
+    let out =
+        std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["cost"]).current_dir(t.root.join("b")).env("CPT_SESSION", "company-b").output().unwrap();
     assert!(!out.status.success());
 }
 
@@ -398,8 +407,12 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     let b = cpt::CompartmentId::new("company-b").unwrap();
     cpt::life::start(&t.root, &b, "r1", "claude", 1).unwrap();
     cpt::life::end(&t.root, "r1", "other").unwrap();
-    cpt::audit::append(&t.root, &json!({ "tool": "cpt run", "access": "usage", "event": "usage", "compartment": "company-b", "run": "r1", "llm": "claude",
-        "models": [{ "model": "claude-opus-5-5", "tokens": { "input": 1000, "output": 1000 }, "cost": 30.0 }] })).unwrap();
+    cpt::audit::append(
+        &t.root,
+        &json!({ "tool": "cpt run", "access": "usage", "event": "usage", "compartment": "company-b", "run": "r1", "llm": "claude",
+        "models": [{ "model": "claude-opus-5-5", "tokens": { "input": 1000, "output": 1000 }, "cost": 30.0 }] }),
+    )
+    .unwrap();
     let today = cpt::clock::date(cpt::clock::now_unix());
 
     // No budget: nothing to say.
@@ -408,7 +421,11 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     let s = cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap().unwrap();
     assert!(close(s.spent, 30.0) && close(s.left, 20.0), "{s:?}");
     // Last month's spending is last month's.
-    let next_month = if &today[5..7] == "12" { format!("{}-01-15", today[..4].parse::<u32>().unwrap() + 1) } else { format!("{}-{:02}-15", &today[..4], today[5..7].parse::<u32>().unwrap() + 1) };
+    let next_month = if &today[5..7] == "12" {
+        format!("{}-01-15", today[..4].parse::<u32>().unwrap() + 1)
+    } else {
+        format!("{}-{:02}-15", &today[..4], today[5..7].parse::<u32>().unwrap() + 1)
+    };
     assert!(close(cpt::budget::standing(&t.root, &t.config, "company-b", &next_month).unwrap().unwrap().spent, 0.0));
 
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 25.0\n").unwrap();

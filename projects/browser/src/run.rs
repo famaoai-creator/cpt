@@ -15,7 +15,22 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// What a recording may hold (the extension's operation policy, and its navigation marks).
-pub const SAFE_OPS: [&str; 14] = ["snapshot", "screenshot", "extract_text_ref", "list_tabs", "open_tab", "select_tab", "click_ref", "click_if_present", "fill_ref", "select_ref", "press_ref", "wait_for_ref", "submit_form", "sensitive_input_omitted"];
+pub const SAFE_OPS: [&str; 14] = [
+    "snapshot",
+    "screenshot",
+    "extract_text_ref",
+    "list_tabs",
+    "open_tab",
+    "select_tab",
+    "click_ref",
+    "click_if_present",
+    "fill_ref",
+    "select_ref",
+    "press_ref",
+    "wait_for_ref",
+    "submit_form",
+    "sensitive_input_omitted",
+];
 pub const HIGH_RISK_OPS: [&str; 7] = ["submit_form", "upload_file", "download_file", "delete", "purchase", "credential_submit", "settings_change"];
 const LEASE_SECS: i64 = 10 * 60;
 const MAX_ACTIONS: usize = 500;
@@ -23,7 +38,8 @@ const MAX_ARTIFACT: usize = 8 * 1024 * 1024;
 
 /// What a session may ask for, by tool.
 pub const LOOK_OPS: [&str; 3] = ["snapshot", "screenshot", "list_tabs"];
-pub const STEP_OPS: [&str; 10] = ["open_tab", "navigate", "select_tab", "click_ref", "click_if_present", "fill_ref", "select_ref", "press_ref", "wait_for_ref", "extract_text_ref"];
+pub const STEP_OPS: [&str; 10] =
+    ["open_tab", "navigate", "select_tab", "click_ref", "click_if_present", "fill_ref", "select_ref", "press_ref", "wait_for_ref", "extract_text_ref"];
 /// Risky steps a session may ask for (no file uploads and no credentials from a session).
 pub const COMMIT_OPS: [&str; 5] = ["submit_form", "delete", "purchase", "settings_change", "download_file"];
 
@@ -66,7 +82,12 @@ fn approved(rec: &Value) -> Vec<&Value> {
         }
     }
     let ok: Vec<&str> = last.into_iter().filter(|(_, s)| *s == "approved").map(|(id, _)| id).collect();
-    rec["actions"].as_array().into_iter().flatten().filter(|a| a["op"] != "sensitive_input_omitted" && a["action_id"].as_str().is_some_and(|id| ok.contains(&id))).collect()
+    rec["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["op"] != "sensitive_input_omitted" && a["action_id"].as_str().is_some_and(|id| ok.contains(&id)))
+        .collect()
 }
 
 /// A reviewed recording and the session asking for it, checked. Answers the origin.
@@ -154,9 +175,8 @@ impl Mailbox {
     /// Clear what has had its time: files of control steps after a week, leases after a
     /// week, receipts after 90 days, ended control sessions, unused pairing tickets.
     pub fn prune(&self, at: i64) {
-        let old = |p: &Path, days: u64| {
-            p.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > days * 86_400)
-        };
+        let old =
+            |p: &Path, days: u64| p.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > days * 86_400);
         for (d, days) in [("artifacts", 7), ("runs", 7), ("receipts", 90)] {
             for e in std::fs::read_dir(self.dir.join(d)).into_iter().flatten().flatten() {
                 if old(&e.path(), days) {
@@ -302,7 +322,8 @@ impl Mailbox {
 
     pub fn control(&self, id: &str, at: i64) -> Result<Value, String> {
         let p = self.control_path(id)?;
-        let s: Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| format!("no control session {id} (closed?)"))?;
+        let s: Value =
+            std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| format!("no control session {id} (closed?)"))?;
         if s["expires_unix"].as_i64().unwrap_or(0) <= at {
             let _ = std::fs::remove_file(&p);
             return Err(format!("control session {id} has ended: open another"));
@@ -319,7 +340,13 @@ impl Mailbox {
 pub fn step(ops: &[&str], origin: &str, a: &Value) -> Result<Value, String> {
     let op = a["op"].as_str().unwrap_or_default();
     if !ops.contains(&op) {
-        let hint = if COMMIT_OPS.contains(&op) { " (steps hard to take back go through bridge_commit)" } else if LOOK_OPS.contains(&op) { " (looking goes through bridge_look)" } else { "" };
+        let hint = if COMMIT_OPS.contains(&op) {
+            " (steps hard to take back go through bridge_commit)"
+        } else if LOOK_OPS.contains(&op) {
+            " (looking goes through bridge_look)"
+        } else {
+            ""
+        };
         return Err(format!("op {op:?}: one of {}{hint}", ops.join(", ")));
     }
     let mut s = json!({ "step_id": format!("s-{}", hex(&random(6)?)), "op": op });
@@ -362,7 +389,13 @@ pub fn step(ops: &[&str], origin: &str, a: &Value) -> Result<Value, String> {
 /// Saved recordings and the last receipts, newest first.
 pub fn history(mb: &Mailbox) -> Value {
     let read = |d: &str| -> Vec<Value> {
-        let mut v: Vec<Value> = std::fs::read_dir(mb.dir.join(d)).into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect();
+        let mut v: Vec<Value> = std::fs::read_dir(mb.dir.join(d))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .filter_map(|t| serde_json::from_str(&t).ok())
+            .collect();
         v.sort_by(|a: &Value, b: &Value| b["saved_at"].as_str().or(b["received_at"].as_str()).cmp(&a["saved_at"].as_str().or(a["received_at"].as_str())));
         v.truncate(50);
         v
@@ -387,7 +420,11 @@ pub fn bring(mb: &Mailbox, result: &mut Value, out: Option<&Path>, request: &str
     for a in result["artifacts"].as_array_mut().into_iter().flatten() {
         let named = a["path"].as_str().map(PathBuf::from);
         a["path"] = Value::Null;
-        let Some(src) = named.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| p.canonicalize().ok()).filter(|p| p.starts_with(&home)) else { continue };
+        let Some(src) =
+            named.filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())).and_then(|p| p.canonicalize().ok()).filter(|p| p.starts_with(&home))
+        else {
+            continue;
+        };
         let Some(name) = src.file_name() else { continue };
         let dst = out.join(format!("{request}-{}", name.to_string_lossy()));
         if std::fs::create_dir_all(out).and_then(|_| std::fs::copy(&src, &dst)).is_ok() {
@@ -403,7 +440,10 @@ mod tests {
     #[test]
     fn the_hash_is_the_extensions_whatever_the_key_order() {
         // The value canonicalJson + SHA-256 gives in background.js (node) for this action.
-        let a: Value = serde_json::from_str(r#"{"summary":"Pay","target":{"role":"button","name":"お支払い","dom_path":["form",2]},"op":"submit_form","action_id":"step-9f","variable":null}"#).unwrap();
+        let a: Value = serde_json::from_str(
+            r#"{"summary":"Pay","target":{"role":"button","name":"お支払い","dom_path":["form",2]},"op":"submit_form","action_id":"step-9f","variable":null}"#,
+        )
+        .unwrap();
         assert_eq!(action_hash(&a), "04bba5324634569fc6102b9d22400b064e739db2f4811a451c27e205455fa92d");
     }
 

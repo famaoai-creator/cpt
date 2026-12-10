@@ -155,8 +155,10 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
     let s = sets(p);
 
     // The properties: (name, the requests that must never be delegated live).
-    let mut props: Vec<(String, PolicySet)> =
-        vec![("release-has-keys".into(), set("permit (principal, action == Cpt::Action::\"release\", resource) when { context.keys_named < 1 };", "built-in")?)];
+    let mut props: Vec<(String, PolicySet)> = vec![(
+        "release-has-keys".into(),
+        set("permit (principal, action == Cpt::Action::\"release\", resource) when { context.keys_named < 1 };", "built-in")?,
+    )];
     if let Some(text) = properties {
         let all = set(text, PROPERTIES_FILE)?;
         for pol in all.policies() {
@@ -170,7 +172,10 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
         }
         let v = cedar_policy::Validator::new(schema.clone()).validate(&all, cedar_policy::ValidationMode::Strict);
         if !v.validation_passed() {
-            return Err(format!("{PROPERTIES_FILE}: does not fit cpt's schema: {}", v.validation_errors().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")));
+            return Err(format!(
+                "{PROPERTIES_FILE}: does not fit cpt's schema: {}",
+                v.validation_errors().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")
+            ));
         }
     }
     let mut names = vec!["packs-only-take-away".to_owned(), "never-errors".to_owned()];
@@ -208,9 +213,21 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
         macro_rules! verdict {
             ($call:expr, $property:expr) => {
                 match $call.await {
-                    Ok(Some(cex)) => failed.push(Finding { property: $property, decision: decision.clone(), holds: false, counterexample: Some(cex.request.to_string()), note: None }),
+                    Ok(Some(cex)) => failed.push(Finding {
+                        property: $property,
+                        decision: decision.clone(),
+                        holds: false,
+                        counterexample: Some(cex.request.to_string()),
+                        note: None,
+                    }),
                     Ok(None) => {}
-                    Err(e) => inconclusive.push(Finding { property: $property, decision: decision.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
+                    Err(e) => inconclusive.push(Finding {
+                        property: $property,
+                        decision: decision.clone(),
+                        holds: false,
+                        counterexample: None,
+                        note: Some(e.to_string()),
+                    }),
                 }
             };
         }
@@ -223,7 +240,13 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
         match compiler.check_always_denies_opt(&l).await {
             Ok(false) => can_go_live.push(decision.clone()),
             Ok(true) => {}
-            Err(e) => inconclusive.push(Finding { property: "can-go-live".into(), decision: decision.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
+            Err(e) => inconclusive.push(Finding {
+                property: "can-go-live".into(),
+                decision: decision.clone(),
+                holds: false,
+                counterexample: None,
+                note: Some(e.to_string()),
+            }),
         }
         for pol in with_packs.policies().filter(|p| !assumed(p)) {
             let cp = CompiledPolicy::compile(pol, env, &cschema).map_err(|e| format!("{decision}: {e}"))?;
@@ -244,7 +267,9 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
                 let name = pol.annotation("id").map(str::to_owned).unwrap_or_else(|| pol.id().to_string());
                 let property = format!("never-errors: gate {name}");
                 match compiler.check_never_errors_with_counterexample_opt(&cp).await {
-                    Ok(Some(cex)) => failed.push(Finding { property, decision: point.clone(), holds: false, counterexample: Some(cex.request.to_string()), note: None }),
+                    Ok(Some(cex)) => {
+                        failed.push(Finding { property, decision: point.clone(), holds: false, counterexample: Some(cex.request.to_string()), note: None })
+                    }
                     Ok(None) => {}
                     Err(e) => inconclusive.push(Finding { property, decision: point.clone(), holds: false, counterexample: None, note: Some(e.to_string()) }),
                 }
@@ -255,7 +280,8 @@ async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, w
     failed.sort_by(|a: &Finding, b: &Finding| (&a.decision, &a.property).cmp(&(&b.decision, &b.property)));
     inconclusive.sort_by(|a: &Finding, b: &Finding| (&a.decision, &a.property).cmp(&(&b.decision, &b.property)));
     let assuming = vec![
-        "every request is one cpt itself builds: minute within the day, weekday 0-6, non-negative counters, sample permille within 0-1000, mode live or shadow".to_owned(),
+        "every request is one cpt itself builds: minute within the day, weekday 0-6, non-negative counters, sample permille within 0-1000, mode live or shadow"
+            .to_owned(),
         "holds, breakers and keys answering are run-time state: outside the proof".to_owned(),
     ];
     let complete = inconclusive.is_empty();

@@ -34,10 +34,7 @@ use std::path::{Path, PathBuf};
 
 /// Now (UTC): days since 1970 and seconds into the day.
 fn clock_parts() -> (i64, i64) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     (secs.div_euclid(86_400), secs.rem_euclid(86_400))
 }
 
@@ -81,12 +78,7 @@ impl Console {
         let root = source::find_root(config.root.as_deref(), from)?;
         let source = Source::new(exe, root);
         let ext = Extensions::load(&source, config::EXT_NAME);
-        Ok(Console {
-            path: path.to_path_buf(),
-            config,
-            source,
-            ext,
-        })
+        Ok(Console { path: path.to_path_buf(), config, source, ext })
     }
 
     /// Read the settings file again (after the person changed it).
@@ -99,11 +91,7 @@ impl Console {
 
     /// Every panel a layout may use: the built-in ones, then `ext:<name>`.
     pub fn panel_names(&self) -> Vec<String> {
-        panels::BUILTIN
-            .iter()
-            .map(|b| b.name.to_string())
-            .chain(self.ext.panels.iter().map(|p| format!("ext:{}", p.name)))
-            .collect()
+        panels::BUILTIN.iter().map(|b| b.name.to_string()).chain(self.ext.panels.iter().map(|p| format!("ext:{}", p.name))).collect()
     }
 
     pub fn problems(&self) -> Vec<String> {
@@ -124,7 +112,9 @@ impl Console {
         let panels: Vec<Value> = panels::BUILTIN
             .iter()
             .map(|b| json!({ "name": b.name, "title": if self.config.locale == "en" { b.en } else { b.ja }, "filters": b.filters, "builtin": true }))
-            .chain(self.ext.panels.iter().map(|p| json!({ "name": format!("ext:{}", p.name), "title": p.title.clone().unwrap_or_else(|| p.name.clone()), "filters": [], "builtin": false })))
+            .chain(self.ext.panels.iter().map(
+                |p| json!({ "name": format!("ext:{}", p.name), "title": p.title.clone().unwrap_or_else(|| p.name.clone()), "filters": [], "builtin": false }),
+            ))
             .collect();
         json!({
             "schema": "cpt.console/1",
@@ -149,15 +139,9 @@ impl Console {
         let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
         if let Some(name) = spec.kind.strip_prefix("ext:") {
             let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
-            let p = self
-                .ext
-                .run_panel(&self.source, name, &req)
-                .unwrap_or_else(|e| Panel::error(spec.title.as_deref().unwrap_or(name), e, None));
+            let p = self.ext.run_panel(&self.source, name, &req).unwrap_or_else(|e| Panel::error(spec.title.as_deref().unwrap_or(name), e, None));
             let p = match &spec.title {
-                Some(t) => Panel {
-                    title: t.clone(),
-                    ..p
-                },
+                Some(t) => Panel { title: t.clone(), ..p },
                 None => p,
             };
             return match compartment {
@@ -165,11 +149,7 @@ impl Console {
                 None => p,
             };
         }
-        let options: Map<String, Value> = spec
-            .options
-            .iter()
-            .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k.clone(), v)))
-            .collect();
+        let options: Map<String, Value> = spec.options.iter().filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k.clone(), v))).collect();
         panels::build(
             &self.source,
             &panels::Ask {
@@ -187,23 +167,12 @@ impl Console {
     }
 
     /// The panels of layout `name`, built.
-    pub fn layout(
-        &self,
-        name: &str,
-        compartment: Option<&str>,
-    ) -> Result<Vec<(PanelSpec, Panel)>, String> {
-        let l = self.config.layout.get(name).ok_or(format!(
-            "no layout {name:?} (there are {})",
-            self.config
-                .layout
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))?;
-        Ok(l.panel
-            .iter()
-            .map(|s| (s.clone(), self.panel(s, compartment)))
-            .collect())
+    pub fn layout(&self, name: &str, compartment: Option<&str>) -> Result<Vec<(PanelSpec, Panel)>, String> {
+        let l = self
+            .config
+            .layout
+            .get(name)
+            .ok_or(format!("no layout {name:?} (there are {})", self.config.layout.keys().cloned().collect::<Vec<_>>().join(", ")))?;
+        Ok(l.panel.iter().map(|s| (s.clone(), self.panel(s, compartment))).collect())
     }
 }

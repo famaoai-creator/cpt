@@ -184,7 +184,12 @@ artifact = ["work/{sid}.md"]
     r.set(Ok(json!({ "messages": [msg("6", "a@a.example", "b@b.example")] })));
     fs::write(
         t.root.join("self/.label.toml"),
-        format!("compartment = \"self\"\n{}", personal.replace("field = \"/subject\"", "field = \"/subject\"\n").replace("any = [\"@b.example\"]", "any = [\"@b.example\"]\n[[intake.mail.route]]\nto = \"company-b\"\nfield = \"/subject\"\nany = [\"b@b\"]")),
+        format!(
+            "compartment = \"self\"\n{}",
+            personal
+                .replace("field = \"/subject\"", "field = \"/subject\"\n")
+                .replace("any = [\"@b.example\"]", "any = [\"@b.example\"]\n[[intake.mail.route]]\nto = \"company-b\"\nfield = \"/subject\"\nany = [\"b@b\"]")
+        ),
     )
     .unwrap();
     let mut answer = json!({ "messages": [msg("6", "a@a.example", "b@b.example")] });
@@ -227,7 +232,8 @@ fn a_failing_source_backs_off_and_shows_as_stalled() {
 
 #[test]
 fn files_a_person_drops_open_works_and_a_changed_one_again() {
-    let t = tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
+    let t =
+        tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
     let r = Fake::new(json!({}));
     let dir = t.root.join("company-b/inbox/docs");
     fs::create_dir_all(dir.join("2026")).unwrap();
@@ -248,7 +254,9 @@ fn files_a_person_drops_open_works_and_a_changed_one_again() {
 #[test]
 fn labels_with_unsafe_intake_are_errors() {
     let parse = |rest: &str| Label::parse(&format!("compartment = \"company-b\"\n{rest}"));
-    let pull = |extra: &str| format!("allow = [\"codex\", \"chatgpt:gmail\", \"claude\", \"claude-ai:Gmail\"]\n[intake.m]\nkind = \"pull\"\ntool = \"t\"\nitems = \"/i\"\nid = \"id\"\n{extra}");
+    let pull = |extra: &str| {
+        format!("allow = [\"codex\", \"chatgpt:gmail\", \"claude\", \"claude-ai:Gmail\"]\n[intake.m]\nkind = \"pull\"\ntool = \"t\"\nitems = \"/i\"\nid = \"id\"\n{extra}")
+    };
     assert!(parse(&pull("from = \"chatgpt:gmail\"\n")).is_ok());
     let e = parse(&pull("from = \"chatgpt:drive\"\n")).unwrap_err();
     assert!(e.contains("not in allow"), "{e}");
@@ -280,14 +288,24 @@ fn each_os_schedules_the_poll_its_own_way() {
     use cpt::platform::{schedule, Job, Os};
     let args = vec!["intake".to_owned(), "poll".to_owned(), "/Users/me/work".to_owned()];
     let env = vec![("PATH".to_owned(), "/usr/bin:/opt/homebrew/bin".to_owned()), ("CPT_STATE_DIR".to_owned(), "/s & t".to_owned())];
-    let job = Job { key: "intake-1234abcd", program: Path::new("/usr/local/bin/cpt"), args: &args, env: &env, every: 300, log: Path::new("/s/intake/poll.log"), workdir: Path::new("/Users/me/work") };
+    let job = Job {
+        key: "intake-1234abcd",
+        program: Path::new("/usr/local/bin/cpt"),
+        args: &args,
+        env: &env,
+        every: 300,
+        log: Path::new("/s/intake/poll.log"),
+        workdir: Path::new("/Users/me/work"),
+    };
     let home = Path::new("/Users/me");
 
     let mac = schedule(Os::Darwin, &job, home, 501, Path::new("/s/intake")).unwrap();
     assert_eq!(mac.name, "com.cpt.intake-1234abcd");
     let (p, plist) = &mac.files[0];
     assert_eq!(p, &home.join("Library/LaunchAgents/com.cpt.intake-1234abcd.plist"));
-    for want in ["<string>/usr/local/bin/cpt</string>", "<string>poll</string>", "<key>StartInterval</key><integer>300</integer>", "<string>/s &amp; t</string>"] {
+    for want in
+        ["<string>/usr/local/bin/cpt</string>", "<string>poll</string>", "<key>StartInterval</key><integer>300</integer>", "<string>/s &amp; t</string>"]
+    {
         assert!(plist.contains(want), "{want} in {plist}");
     }
     assert_eq!(mac.install, vec![vec!["launchctl", "bootstrap", "gui/501", &p.to_string_lossy()]]);
@@ -342,7 +360,12 @@ fn the_command_reads_through_the_compartments_codex_sign_in_and_refuses_inside_a
     fs::write(t.state.join("agents/company-b.codex/auth.json"), "{}").unwrap();
     let cpt = |args: &[&str], session: Option<&str>| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args).current_dir(&t.root).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("CPT_STATE_DIR", &t.state).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        c.args(args)
+            .current_dir(&t.root)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CPT_STATE_DIR", &t.state)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN");
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
@@ -407,7 +430,8 @@ domains = ["a.example"]
 
 #[test]
 fn a_drop_folder_takes_plain_names_remembers_what_is_there_and_is_made_for_the_person() {
-    let t = tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
+    let t =
+        tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
     let r = Fake::new(json!({}));
     let dir = t.root.join("company-b/inbox/docs");
     // The first poll makes the folder, and status says where it is.
@@ -429,7 +453,10 @@ fn a_drop_folder_takes_plain_names_remembers_what_is_there_and_is_made_for_the_p
     assert_eq!(t.poll(1003, false, &r)[0].landed, 1);
     assert_eq!(t.poll(1004, false, &r)[0].landed, 0);
     // A drop source routes nothing: the label says so.
-    let e = Label::parse("compartment = \"self\"\npersonal = true\n[intake.d]\nkind = \"drop\"\n[[intake.d.route]]\nto = \"company-a\"\nfield = \"/x\"\nany = [\"1\"]\n").unwrap_err();
+    let e = Label::parse(
+        "compartment = \"self\"\npersonal = true\n[intake.d]\nkind = \"drop\"\n[[intake.d.route]]\nto = \"company-a\"\nfield = \"/x\"\nany = [\"1\"]\n",
+    )
+    .unwrap_err();
     assert!(e.contains("not routed"), "{e}");
 }
 
@@ -475,17 +502,23 @@ fn a_calendar_proposes_what_it_changes_on_the_agenda_and_a_person_decides() {
     let c = cpt::CompartmentId::new("company-c").unwrap();
     let waiting = |c: &cpt::CompartmentId| agenda_in::waiting(&t.state, std::slice::from_ref(c)).unwrap();
     let entries = |c: &cpt::CompartmentId| agenda::list(&t.root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() }).unwrap();
-    let ics = |start: &str, status: &str| format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART;TZID=Asia/Tokyo:{start}\nDTEND;TZID=Asia/Tokyo:20991208T110000\nSTATUS:{status}\nEND:VEVENT\nBEGIN:VEVENT\nUID:party@b\nSUMMARY:Party\nDTSTART;VALUE=DATE:20991224\nEND:VEVENT\nEND:VCALENDAR\n");
+    let ics = |start: &str, status: &str| {
+        format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART;TZID=Asia/Tokyo:{start}\nDTEND;TZID=Asia/Tokyo:20991208T110000\nSTATUS:{status}\nEND:VEVENT\nBEGIN:VEVENT\nUID:party@b\nSUMMARY:Party\nDTSTART;VALUE=DATE:20991224\nEND:VEVENT\nEND:VCALENDAR\n")
+    };
     let dir = t.root.join("company-b/inbox/cal");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("work.ics"), ics("20991208T100000", "CONFIRMED")).unwrap();
-    let r = Fake::new(json!({ "events": [{ "id": "g1", "summary": "Board", "start": { "dateTime": "2099-12-09T15:00:00+09:00" }, "end": { "dateTime": "2099-12-09T16:00:00+09:00" } }] }));
+    let r = Fake::new(
+        json!({ "events": [{ "id": "g1", "summary": "Board", "start": { "dateTime": "2099-12-09T15:00:00+09:00" }, "end": { "dateTime": "2099-12-09T16:00:00+09:00" } }] }),
+    );
     t.poll(1000, true, &r);
     // Nothing on the agenda yet: proposals for the person.
     assert!(entries(&b).is_empty() && entries(&c).is_empty());
     let pb = waiting(&b);
-    assert_eq!(pb.iter().map(|p| (p.action, p.title.as_str(), p.start.as_str())).collect::<Vec<_>>(),
-        [(Action::Add, "Kickoff", "2099-12-08T10:00:00+09:00"), (Action::Add, "Party", "2099-12-24")]);
+    assert_eq!(
+        pb.iter().map(|p| (p.action, p.title.as_str(), p.start.as_str())).collect::<Vec<_>>(),
+        [(Action::Add, "Kickoff", "2099-12-08T10:00:00+09:00"), (Action::Add, "Party", "2099-12-24")]
+    );
     let pc = waiting(&c);
     assert_eq!((pc.len(), pc[0].title.as_str(), pc[0].r#ref.as_str()), (1, "Board", agenda_in::reference("gcal", "g1").as_str()));
     // The person accepts one as it is, another with a better title, and declines a third.
@@ -500,7 +533,10 @@ fn a_calendar_proposes_what_it_changes_on_the_agenda_and_a_person_decides() {
     fs::write(dir.join("work.ics"), ics("20991208T093000", "CONFIRMED")).unwrap();
     t.poll(2000, true, &r);
     let moved = waiting(&b);
-    assert_eq!(moved.iter().map(|p| (p.action, p.entry.clone(), p.start.as_str())).collect::<Vec<_>>(), [(Action::Change, Some(kick.id.clone()), "2099-12-08T09:30:00+09:00")]);
+    assert_eq!(
+        moved.iter().map(|p| (p.action, p.entry.clone(), p.start.as_str())).collect::<Vec<_>>(),
+        [(Action::Change, Some(kick.id.clone()), "2099-12-08T09:30:00+09:00")]
+    );
     assert_eq!(moved[0].was["start"], "2099-12-08T10:00:00+09:00");
     agenda_in::accept(&t.root, &t.state, &moved[0].id, &Spec::default(), "person:t").unwrap();
     assert_eq!(entries(&b)[0].start, "2099-12-08T09:30:00+09:00");
@@ -517,7 +553,12 @@ fn a_calendar_proposes_what_it_changes_on_the_agenda_and_a_person_decides() {
     t.poll(4000, true, &r);
     assert_eq!(waiting(&b).iter().map(|p| p.start.as_str()).collect::<Vec<_>>(), ["2099-12-10T10:00:00+09:00"]);
     let log = fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
-    assert!(log.contains("agenda-proposed") && log.contains("agenda-proposal-accepted") && log.contains("agenda-proposal-declined") && log.contains("agenda-unreadable"));
+    assert!(
+        log.contains("agenda-proposed")
+            && log.contains("agenda-proposal-accepted")
+            && log.contains("agenda-proposal-declined")
+            && log.contains("agenda-unreadable")
+    );
     assert!(!log.contains("私用"), "a reason is kept as its hash");
     // A device brings no calendar, and a bad mapping is an error of the label.
     assert!(Label::parse("compartment = \"x\"\n[intake.d]\nkind = \"drop\"\n[intake.d.agenda]\nkind = \"party\"\n").is_err());
@@ -534,7 +575,8 @@ fn an_empty_answer_is_no_items_and_any_other_without_the_list_is_an_error() {
 
 #[test]
 fn an_item_whose_work_was_opened_but_not_noted_opens_no_second_work_and_a_changed_one_does() {
-    let t = tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
+    let t =
+        tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n[recipe.read]\non = [\"docs\"]\ngoal = \"Summarize {path}\"\nartifact = [\"work/{sid}.md\"]\n")]);
     let r = Fake::new(json!({}));
     let dir = t.root.join("company-b/inbox/docs");
     fs::create_dir_all(&dir).unwrap();
@@ -560,7 +602,11 @@ fn two_accepts_of_one_calendar_proposal_make_one_entry() {
     let b = cpt::CompartmentId::new("company-b").unwrap();
     let dir = t.root.join("company-b/inbox/cal");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("work.ics"), "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART:20991208T010000Z\nDTEND:20991208T020000Z\nEND:VEVENT\nEND:VCALENDAR\n").unwrap();
+    fs::write(
+        dir.join("work.ics"),
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:kickoff@b\nSUMMARY:Kickoff\nDTSTART:20991208T010000Z\nDTEND:20991208T020000Z\nEND:VEVENT\nEND:VCALENDAR\n",
+    )
+    .unwrap();
     t.poll(1000, true, &Fake::new(json!({})));
     let pid = agenda_in::waiting(&t.state, std::slice::from_ref(&b)).unwrap()[0].id.clone();
     // Something else is deciding this compartment's proposals: both accepts wait for it.
@@ -611,7 +657,8 @@ fn a_program_puts_an_item_in_a_drop_source_once_checked_and_audited_and_the_poll
     let row = log.iter().find(|r| r["tool"] == "cpt intake" && r["event"] == "put").unwrap();
     assert_eq!((row["by"].as_str(), row["source"].as_str()), (Some("program"), Some("issues")));
     assert_eq!(row["content_sha256"].as_str(), Some(cpt::audit::sha256_hex(b"# The console is slow\n").as_str()));
-    let names: Vec<String> = fs::read_dir(t.root.join("company-b/inbox/issues")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> =
+        fs::read_dir(t.root.join("company-b/inbox/issues")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["desk-1-slow-console.md"]);
     // The poll takes it as any dropped file.
     let o = &t.poll(1000, false, &Fake::new(json!({})))[0];

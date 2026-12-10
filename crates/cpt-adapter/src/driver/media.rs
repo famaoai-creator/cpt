@@ -60,22 +60,10 @@ impl Driver for AvFoundation {
             return Err("AVFoundation requires macOS".into());
         }
         let args = match job.verb.as_str() {
-            INVENTORY | CAMERAS => strings(&[
-                "-hide_banner",
-                "-f",
-                "avfoundation",
-                "-list_devices",
-                "true",
-                "-i",
-                "",
-            ]),
+            INVENTORY | CAMERAS => strings(&["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""]),
             CAPTURE => {
-                let number = |field: &str| {
-                    job.options
-                        .get(field)
-                        .and_then(|value| value.parse::<u32>().ok())
-                        .ok_or_else(|| format!("audio planning requires {field}"))
-                };
+                let number =
+                    |field: &str| job.options.get(field).and_then(|value| value.parse::<u32>().ok()).ok_or_else(|| format!("audio planning requires {field}"));
                 let microphone = number("microphone")?;
                 let loopback = number("loopback")?;
                 let seconds = number("seconds")?;
@@ -110,11 +98,7 @@ impl Driver for AvFoundation {
                 ])
             }
             CAPTURE_MONO => {
-                let input = job
-                    .options
-                    .get("input")
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .ok_or("mono capture requires an input device")?;
+                let input = job.options.get("input").and_then(|value| value.parse::<u32>().ok()).ok_or("mono capture requires an input device")?;
                 let seconds = job
                     .options
                     .get("seconds")
@@ -163,21 +147,8 @@ impl Driver for AvFoundation {
                 "pipe:0",
             ]),
             FRAME => {
-                let index = job
-                    .options
-                    .get("camera")
-                    .and_then(|value| value.parse::<u32>().ok())
-                    .ok_or("camera planning requires a device index")?;
-                let fps = job
-                    .options
-                    .get("camera_fps")
-                    .map(|value| {
-                        value
-                            .parse::<u32>()
-                            .map_err(|_| "invalid camera frame rate")
-                    })
-                    .transpose()?
-                    .unwrap_or(30);
+                let index = job.options.get("camera").and_then(|value| value.parse::<u32>().ok()).ok_or("camera planning requires a device index")?;
+                let fps = job.options.get("camera_fps").map(|value| value.parse::<u32>().map_err(|_| "invalid camera frame rate")).transpose()?.unwrap_or(30);
                 if !(1..=120).contains(&fps) {
                     return Err("camera frame rate must be between 1 and 120".into());
                 }
@@ -225,15 +196,7 @@ impl Driver for AvFoundation {
             _ => return Err("unsupported meeting audio verb".into()),
         };
         let tool = if job.verb == PLAY { "ffplay" } else { "ffmpeg" };
-        Ok(Plan {
-            steps: vec![Step {
-                tool: tool.into(),
-                program: tool.into(),
-                args,
-                env: Default::default(),
-            }],
-            result: STDOUT.into(),
-        })
+        Ok(Plan { steps: vec![Step { tool: tool.into(), program: tool.into(), args, env: Default::default() }], result: STDOUT.into() })
     }
 
     fn read(&self, job: &Job, raw: &str) -> Result<String, String> {
@@ -264,24 +227,13 @@ impl Driver for AvFoundation {
             };
             let Ok(index) = index.parse() else { continue };
             let (label, uid) = match text.split_once(" [uid:") {
-                Some((name, tail)) => (
-                    name.trim(),
-                    tail.split_once(']').map(|(id, _)| id.to_owned()),
-                ),
+                Some((name, tail)) => (name.trim(), tail.split_once(']').map(|(id, _)| id.to_owned())),
                 None => (text.trim(), None),
             };
-            if camera
-                && label
-                    .strip_prefix("Capture screen ")
-                    .is_some_and(|index| index.parse::<u32>().is_ok())
-            {
+            if camera && label.strip_prefix("Capture screen ").is_some_and(|index| index.parse::<u32>().is_ok()) {
                 continue;
             }
-            inputs.push(Input {
-                index,
-                label: label.to_owned(),
-                uid,
-            });
+            inputs.push(Input { index, label: label.to_owned(), uid });
         }
         serde_json::to_string(&inputs).map_err(|e| e.to_string())
     }
@@ -305,9 +257,7 @@ mod tests {
     #[test]
     fn a_capture_plans_up_to_300_seconds_and_refuses_301() {
         for verb in [CAPTURE, CAPTURE_MONO] {
-            let plan = |seconds: &str| {
-                AvFoundation.plan(&job(verb, &[("microphone", "0"), ("loopback", "1"), ("input", "0"), ("seconds", seconds)]))
-            };
+            let plan = |seconds: &str| AvFoundation.plan(&job(verb, &[("microphone", "0"), ("loopback", "1"), ("input", "0"), ("seconds", seconds)]));
             let args = plan("300").unwrap().steps[0].args.clone();
             assert!(args.windows(2).any(|w| w == ["-t", "300"]), "{verb}: {args:?}");
             assert!(plan("301").is_err() && plan("0").is_err(), "{verb}");

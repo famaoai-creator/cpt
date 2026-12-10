@@ -189,9 +189,7 @@ pub mod builtin {
     /// (`model`; `language`, default auto).
     pub struct WhisperCpp;
 
-    pub const AUDIO_VIDEO: &[&str] = &[
-        "wav", "aiff", "aif", "caf", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "m4v", "mkv", "webm",
-    ];
+    pub const AUDIO_VIDEO: &[&str] = &["wav", "aiff", "aif", "caf", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "mov", "m4v", "mkv", "webm"];
 
     impl Driver for WhisperCpp {
         fn describe(&self) -> DriverDescribe {

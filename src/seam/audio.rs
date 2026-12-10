@@ -1,15 +1,12 @@
 //! Host boundary for device capture. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::media::Input;
-use cpt_adapter::driver::media::{
-    approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY,
-    SEGMENT_SECONDS_MAX,
-};
-use std::collections::BTreeMap;
+use cpt_adapter::driver::media::{approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY, SEGMENT_SECONDS_MAX};
 #[cfg(unix)]
 use cpt_adapter::driver::media::{CAPTURE_MONO, PLAY};
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -53,26 +50,14 @@ pub fn program_settings() -> Vec<String> {
 }
 
 impl CaptureDevices {
-    pub fn here(
-        config: &Path,
-        definition: Option<&Definition>,
-        programs: &BTreeMap<String, PathBuf>,
-        camera: bool,
-    ) -> Result<Self, crate::CptError> {
+    pub fn here(config: &Path, definition: Option<&Definition>, programs: &BTreeMap<String, PathBuf>, camera: bool) -> Result<Self, crate::CptError> {
         let os = crate::platform::Os::host().name();
         let Some(reference) = approved(os) else {
             return Err("no approved capture device command profile for this OS".into());
         };
         let driver: Box<dyn Driver> = if let Some(definition) = definition {
-            if definition.driver.as_os_str().is_empty()
-                || !definition
-                    .driver
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
-            {
-                return Err(
-                    "device driver must be a relative path beneath the CPT config directory".into(),
-                );
+            if definition.driver.as_os_str().is_empty() || !definition.driver.components().all(|part| matches!(part, Component::Normal(_))) {
+                return Err("device driver must be a relative path beneath the CPT config directory".into());
             }
             let directory = config.canonicalize().map_err(|e| e.to_string())?;
             let requested = directory.join(&definition.driver);
@@ -86,38 +71,18 @@ impl CaptureDevices {
         let describe = driver.describe();
         let tools = reference.describe().tools;
         if !describe.platforms.iter().any(|platform| platform == os)
-            || !(if camera {
-                [CAMERAS, FRAME]
-            } else {
-                [INVENTORY, CAPTURE]
-            })
-            .into_iter()
-            .all(|verb| describe.verbs.iter().any(|v| v == verb))
+            || !(if camera { [CAMERAS, FRAME] } else { [INVENTORY, CAPTURE] }).into_iter().all(|verb| describe.verbs.iter().any(|v| v == verb))
             || describe.tools.is_empty()
             || !tools.starts_with(&describe.tools)
         {
-            return Err(
-                "device driver does not implement the requested capture media profile".into(),
-            );
+            return Err("device driver does not implement the requested capture media profile".into());
         }
-        let host = Host {
-            os: os.into(),
-            ..Host::default()
-        };
-        Ok(Self {
-            driver,
-            reference,
-            host,
-            programs: programs.clone(),
-        })
+        let host = Host { os: os.into(), ..Host::default() };
+        Ok(Self { driver, reference, host, programs: programs.clone() })
     }
 
     fn job(&self, verb: &str) -> Job {
-        Job {
-            verb: verb.into(),
-            host: self.host.clone(),
-            ..Job::default()
-        }
+        Job { verb: verb.into(), host: self.host.clone(), ..Job::default() }
     }
 
     /// The command of `job`'s plan, run with the program the settings give for its tool.
@@ -148,13 +113,7 @@ impl CaptureDevices {
 
     pub fn devices(&self, camera: bool) -> Result<Vec<Input>, String> {
         let job = self.job(if camera { CAMERAS } else { INVENTORY });
-        let bytes = collect(
-            self.command(&job)?,
-            true,
-            128 * 1024,
-            Duration::from_secs(5),
-            || Ok(()),
-        )?;
+        let bytes = collect(self.command(&job)?, true, 128 * 1024, Duration::from_secs(5), || Ok(()))?;
         let raw = String::from_utf8_lossy(&bytes);
         let decoded = self.driver.read(&job, &raw)?;
         let inputs: Vec<Input> = serde_json::from_str(&decoded).map_err(|e| e.to_string())?;
@@ -169,11 +128,7 @@ impl CaptureDevices {
         if inputs.len() != verified.len()
             || inputs.iter().any(|input| {
                 !used.insert(input.index)
-                    || !verified.iter().any(|actual| {
-                        input.index == actual.index
-                            && input.uid == actual.uid
-                            && input.label == actual.label
-                    })
+                    || !verified.iter().any(|actual| input.index == actual.index && input.uid == actual.uid && input.label == actual.label)
             })
         {
             return Err("device driver returned an unverified native input".into());
@@ -232,31 +187,15 @@ impl CaptureDevices {
         }
         #[cfg(unix)]
         if self.can_stream_mono() {
-            let inputs = self
-                .split_commands(microphone, loopback, seconds)?
-                .into_iter()
-                .map(CapturePipe::start)
-                .collect::<Result<Vec<_>, _>>()?;
+            let inputs = self.split_commands(microphone, loopback, seconds)?.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
             let mut pcm = Vec::new();
             forward_pcm(inputs, &mut pcm, timeout, max, 4, authorize, finish)?;
             return Ok(pcm);
         }
-        collect_until(
-            self.capture_command(microphone, loopback, seconds)?,
-            false,
-            max,
-            timeout,
-            authorize,
-            finish,
-        )
+        collect_until(self.capture_command(microphone, loopback, seconds)?, false, max, timeout, authorize, finish)
     }
 
-    fn capture_command(
-        &self,
-        microphone: &Input,
-        loopback: &Input,
-        seconds: u32,
-    ) -> Result<Command, String> {
+    fn capture_command(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Command, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
@@ -269,26 +208,13 @@ impl CaptureDevices {
         self.command(&job)
     }
 
-    pub fn frame(
-        &self,
-        camera: &Input,
-        fps: Option<u32>,
-        timeout: Duration,
-        authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<Vec<u8>, String> {
+    pub fn frame(&self, camera: &Input, fps: Option<u32>, timeout: Duration, authorize: impl FnMut() -> Result<(), String>) -> Result<Vec<u8>, String> {
         let mut job = self.job(FRAME);
-        job.options
-            .insert("camera".into(), camera.index.to_string());
+        job.options.insert("camera".into(), camera.index.to_string());
         if let Some(fps) = fps {
             job.options.insert("camera_fps".into(), fps.to_string());
         }
-        let bytes = collect(
-            self.command(&job)?,
-            false,
-            16 * 1024 * 1024,
-            timeout,
-            authorize,
-        )?;
+        let bytes = collect(self.command(&job)?, false, 16 * 1024 * 1024, timeout, authorize)?;
         if !bytes.starts_with(&[0xff, 0xd8, 0xff]) || !bytes.ends_with(&[0xff, 0xd9]) {
             return Err("camera backend returned an incomplete JPEG".into());
         }
@@ -323,13 +249,7 @@ impl Drop for Awake {
     }
 }
 
-fn collect(
-    command: Command,
-    listing: bool,
-    max: usize,
-    timeout: Duration,
-    authorize: impl FnMut() -> Result<(), String>,
-) -> Result<Vec<u8>, String> {
+fn collect(command: Command, listing: bool, max: usize, timeout: Duration, authorize: impl FnMut() -> Result<(), String>) -> Result<Vec<u8>, String> {
     collect_until(command, listing, max, timeout, authorize, || Ok(false))
 }
 
@@ -343,11 +263,7 @@ fn collect_until(
 ) -> Result<Vec<u8>, String> {
     authorize()?;
     let mut child = command
-        .stdout(if listing {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
+        .stdout(if listing { Stdio::null() } else { Stdio::piped() })
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("could not start audio backend: {e}"))?;
@@ -366,10 +282,7 @@ fn collect_until(
     });
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stream
-            .take((max + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        stream.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
     });
     let deadline = Instant::now() + timeout;
     let mut recheck = Instant::now();
@@ -400,19 +313,13 @@ fn collect_until(
         let _ = child.wait();
     }
     let status = status?;
-    let bytes = reader
-        .join()
-        .map_err(|_| "audio reader stopped")?
-        .map_err(|e| e.to_string())?;
+    let bytes = reader.join().map_err(|_| "audio reader stopped")?.map_err(|e| e.to_string())?;
     let diagnostics = diagnostics.and_then(|reader| reader.join().ok().and_then(Result::ok));
     if bytes.len() > max {
         return Err("device backend exceeded the allowed sample size".into());
     }
     if !listing && status.is_some_and(|status| !status.success()) {
-        let message = diagnostics
-            .as_deref()
-            .map(String::from_utf8_lossy)
-            .unwrap_or_default();
+        let message = diagnostics.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
         return Err(device_failure(&message).into());
     }
     Ok(bytes)
@@ -422,15 +329,7 @@ fn device_failure(diagnostics: &str) -> &'static str {
     let message = diagnostics.to_ascii_lowercase();
     if message.contains("selected framerate") && message.contains("not supported") {
         "camera does not support the configured frame rate"
-    } else if [
-        "permission denied",
-        "not authorized",
-        "access denied",
-        "operation not permitted",
-    ]
-    .iter()
-    .any(|reason| message.contains(reason))
-    {
+    } else if ["permission denied", "not authorized", "access denied", "operation not permitted"].iter().any(|reason| message.contains(reason)) {
         "the operating system refused device access"
     } else if message.contains("device or resource busy") || message.contains("in use") {
         "the selected device is busy"
@@ -441,36 +340,15 @@ fn device_failure(diagnostics: &str) -> &'static str {
 
 impl CaptureDevices {
     #[cfg(unix)]
-    pub fn stream(
-        &self,
-        microphone: &Input,
-        loopback: &Input,
-        seconds: u32,
-        authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<usize, String> {
+    pub fn stream(&self, microphone: &Input, loopback: &Input, seconds: u32, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         if self.can_stream_mono() {
-            return Self::stream_commands(
-                self.split_commands(microphone, loopback, seconds)?,
-                seconds,
-                4,
-                authorize,
-            );
+            return Self::stream_commands(self.split_commands(microphone, loopback, seconds)?, seconds, 4, authorize);
         }
-        Self::stream_command(
-            self.capture_command(microphone, loopback, seconds)?,
-            seconds,
-            4,
-            authorize,
-        )
+        Self::stream_command(self.capture_command(microphone, loopback, seconds)?, seconds, 4, authorize)
     }
 
     #[cfg(unix)]
-    pub fn stream_mono(
-        &self,
-        input: &Input,
-        seconds: u32,
-        authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<usize, String> {
+    pub fn stream_mono(&self, input: &Input, seconds: u32, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         if !self.can_stream_mono() {
             return Err("the device driver does not declare mono capture".into());
         }
@@ -479,79 +357,44 @@ impl CaptureDevices {
 
     #[cfg(unix)]
     fn can_stream_mono(&self) -> bool {
-        self.driver
-            .describe()
-            .verbs
-            .iter()
-            .any(|verb| verb == CAPTURE_MONO)
+        self.driver.describe().verbs.iter().any(|verb| verb == CAPTURE_MONO)
     }
 
     #[cfg(unix)]
     fn mono_command(&self, input: &Input, seconds: u32) -> Result<Command, String> {
         let mut job = self.job(CAPTURE_MONO);
-        job.options.extend([
-            ("input".into(), input.index.to_string()),
-            ("seconds".into(), seconds.to_string()),
-        ]);
+        job.options.extend([("input".into(), input.index.to_string()), ("seconds".into(), seconds.to_string())]);
         self.command(&job)
     }
 
     #[cfg(unix)]
-    fn split_commands(
-        &self,
-        microphone: &Input,
-        loopback: &Input,
-        seconds: u32,
-    ) -> Result<Vec<Command>, String> {
+    fn split_commands(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Vec<Command>, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
-        Ok(vec![
-            self.mono_command(microphone, seconds)?,
-            self.mono_command(loopback, seconds)?,
-        ])
+        Ok(vec![self.mono_command(microphone, seconds)?, self.mono_command(loopback, seconds)?])
     }
 
     #[cfg(unix)]
-    fn stream_command(
-        command: Command,
-        seconds: u32,
-        sample_bytes: usize,
-        authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<usize, String> {
+    fn stream_command(command: Command, seconds: u32, sample_bytes: usize, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         Self::stream_commands(vec![command], seconds, sample_bytes, authorize)
     }
 
     #[cfg(unix)]
-    fn stream_commands(
-        commands: Vec<Command>,
-        seconds: u32,
-        sample_bytes: usize,
-        authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<usize, String> {
+    fn stream_commands(commands: Vec<Command>, seconds: u32, sample_bytes: usize, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
         use std::io::IsTerminal;
         let output = std::io::stdout().lock();
         if output.is_terminal() {
             return Err("PCM stream requires redirected stdout".into());
         }
-        let inputs = commands
-            .into_iter()
-            .map(CapturePipe::start)
-            .collect::<Result<Vec<_>, _>>()?;
+        let inputs = commands.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
         let flags = fcntl_getfl(&output).map_err(|e| e.to_string())?;
         let pipe = std::fs::File::from(rustix::io::dup(&output).map_err(|e| e.to_string())?);
         fcntl_setfl(&output, flags | OFlags::NONBLOCK).map_err(|e| e.to_string())?;
         let expected_frames = seconds as usize * 16_000;
-        let result = forward_pcm(
-            inputs,
-            pipe,
-            Duration::from_secs(u64::from(seconds) + 1),
-            expected_frames * sample_bytes,
-            sample_bytes,
-            authorize,
-            || Ok(false),
-        );
+        let result =
+            forward_pcm(inputs, pipe, Duration::from_secs(u64::from(seconds) + 1), expected_frames * sample_bytes, sample_bytes, authorize, || Ok(false));
         let restored = fcntl_setfl(&output, flags).map_err(|e| e.to_string());
         result.and_then(|frames| {
             restored?;
@@ -576,12 +419,7 @@ impl Drop for MediaChild {
 
 #[cfg(unix)]
 impl CaptureDevices {
-    pub fn play(
-        &self,
-        seconds: u32,
-        controlled: bool,
-        mut authorize: impl FnMut() -> Result<(), String>,
-    ) -> Result<usize, String> {
+    pub fn play(&self, seconds: u32, controlled: bool, mut authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
         use std::io::IsTerminal;
         let input = std::io::stdin().lock();
@@ -592,12 +430,9 @@ impl CaptureDevices {
             return Err("the device driver does not declare playback".into());
         }
         let flags = fcntl_getfl(&input).map_err(|error| error.to_string())?;
-        let source =
-            std::fs::File::from(rustix::io::dup(&input).map_err(|error| error.to_string())?);
+        let source = std::fs::File::from(rustix::io::dup(&input).map_err(|error| error.to_string())?);
         fcntl_setfl(&input, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
-        let result = run_playback(source, controlled, seconds, &mut authorize, || {
-            self.command(&self.job(PLAY))
-        });
+        let result = run_playback(source, controlled, seconds, &mut authorize, || self.command(&self.job(PLAY)));
         let restored = fcntl_setfl(&input, flags).map_err(|error| error.to_string());
         result.and_then(|samples| restored.map(|()| samples))
     }
@@ -626,12 +461,7 @@ fn run_playback(
         }
         Ok::<(), String>(())
     };
-    let retry = |error: &io::Error| {
-        matches!(
-            error.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
-    };
+    let retry = |error: &io::Error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted);
     let pause = || std::thread::sleep(Duration::from_millis(5));
     let mut read = |bytes: &mut [u8],
                     full: bool,
@@ -642,12 +472,7 @@ fn run_playback(
         while offset < bytes.len() {
             check()?;
             if let Some((child, _)) = player {
-                if child
-                    .0
-                    .try_wait()
-                    .map_err(|error| error.to_string())?
-                    .is_some()
-                {
+                if child.0.try_wait().map_err(|error| error.to_string())?.is_some() {
                     return Err("audio playback backend exited before input finished".into());
                 }
             }
@@ -685,10 +510,7 @@ fn run_playback(
                 drop(player.take());
                 continue;
             }
-            if size > pcm.len()
-                || !size.is_multiple_of(2)
-                || read(&mut pcm[..size], true, &mut player, &mut check)? != size
-            {
+            if size > pcm.len() || !size.is_multiple_of(2) || read(&mut pcm[..size], true, &mut player, &mut check)? != size {
                 return Err("invalid playback PCM packet".into());
             }
             size
@@ -766,23 +588,12 @@ struct CapturePipe {
 impl CapturePipe {
     fn start(mut command: Command) -> Result<Self, String> {
         use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
-        let mut child = MediaChild(
-            command
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| format!("could not start audio stream: {error}"))?,
-        );
+        let mut child =
+            MediaChild(command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|error| format!("could not start audio stream: {error}"))?);
         let stdout = child.0.stdout.take().ok_or("missing capture pipe")?;
         let flags = fcntl_getfl(&stdout).map_err(|error| error.to_string())?;
         fcntl_setfl(&stdout, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
-        Ok(Self {
-            child,
-            stdout,
-            frame: [0; 640],
-            filled: 0,
-            eof: false,
-        })
+        Ok(Self { child, stdout, frame: [0; 640], filled: 0, eof: false })
     }
 
     fn fill(&mut self) -> std::io::Result<()> {
@@ -807,25 +618,14 @@ fn read_capture(inputs: &mut [CapturePipe], output: &mut [u8]) -> std::io::Resul
     };
     left.fill()?;
     right.fill()?;
-    if [(&*left), (&*right)]
-        .iter()
-        .any(|input| !input.eof && input.filled < input.frame.len())
-    {
+    if [(&*left), (&*right)].iter().any(|input| !input.eof && input.filled < input.frame.len()) {
         return Err(ErrorKind::WouldBlock.into());
     }
     if left.filled != right.filled || !left.filled.is_multiple_of(2) {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            "audio devices returned different PCM frame counts",
-        ));
+        return Err(Error::new(ErrorKind::InvalidData, "audio devices returned different PCM frame counts"));
     }
     let length = left.filled * 2;
-    for (index, stereo) in output[..length]
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
+    for (index, stereo) in output[..length].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let offset = index * 2;
         stereo[..2].copy_from_slice(&left.frame[offset..offset + 2]);
         stereo[2..].copy_from_slice(&right.frame[offset..offset + 2]);
@@ -866,12 +666,7 @@ fn forward_pcm(
                     match output.write(&frame[sent..filled]) {
                         Ok(0) => break,
                         Ok(written) => sent += written,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                            ) && Instant::now() < deadline =>
-                        {
+                        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) && Instant::now() < deadline => {
                             std::thread::sleep(Duration::from_millis(5))
                         }
                         Err(error) => return Err(format!("audio consumer disconnected: {error}")),
@@ -894,11 +689,7 @@ fn forward_pcm(
                     }
                     continue;
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(format!("audio consumer disconnected: {error}")),
             }
         } else if !eof {
@@ -917,22 +708,13 @@ fn forward_pcm(
                     }
                     continue;
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(error.to_string()),
             }
         } else {
             let mut done = true;
             for input in &mut inputs {
-                match input
-                    .child
-                    .0
-                    .try_wait()
-                    .map_err(|error| error.to_string())?
-                {
+                match input.child.0.try_wait().map_err(|error| error.to_string())? {
                     Some(status) if status.success() => {}
                     Some(_) => return Err("device stream failed or returned no PCM".into()),
                     None => done = false,
@@ -972,14 +754,8 @@ mod tests {
 
     #[test]
     fn device_diagnostics_are_mapped_without_exposing_backend_output() {
-        assert_eq!(
-            device_failure("Selected framerate (30.000000) is not supported by the device."),
-            "camera does not support the configured frame rate"
-        );
-        assert_eq!(
-            device_failure("Error opening input: Permission denied"),
-            "the operating system refused device access"
-        );
+        assert_eq!(device_failure("Selected framerate (30.000000) is not supported by the device."), "camera does not support the configured frame rate");
+        assert_eq!(device_failure("Error opening input: Permission denied"), "the operating system refused device access");
     }
 
     #[cfg(unix)]
@@ -996,8 +772,7 @@ mod tests {
         };
         let mut command = Command::new("/bin/sleep");
         command.arg("10");
-        let error =
-            collect(command, false, 4096, Duration::from_secs(3), &mut authorize).unwrap_err();
+        let error = collect(command, false, 4096, Duration::from_secs(3), &mut authorize).unwrap_err();
         assert_eq!(error, "capture authorization revoked");
 
         checks = 0;
@@ -1013,16 +788,7 @@ mod tests {
         command.arg("10");
         let input = CapturePipe::start(command).unwrap();
         let mut pcm = Vec::new();
-        let error = forward_pcm(
-            vec![input],
-            &mut pcm,
-            Duration::from_secs(3),
-            4096,
-            4,
-            authorize,
-            || Ok(false),
-        )
-        .unwrap_err();
+        let error = forward_pcm(vec![input], &mut pcm, Duration::from_secs(3), 4096, 4, authorize, || Ok(false)).unwrap_err();
         assert_eq!(error, "capture authorization revoked");
         assert!(pcm.is_empty());
     }
@@ -1069,7 +835,12 @@ mod tests {
         let note = t.path().join("on");
         std::fs::write(&stub, format!("#!/bin/sh\necho \"$$ $*\" > {}\nexec sleep 30\n", note.display())).unwrap();
         Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
-        let backend = CaptureDevices { driver: Box::new(AvFoundation), reference: Box::new(AvFoundation), host: Host { os: "darwin".into(), ..Host::default() }, programs: BTreeMap::new() };
+        let backend = CaptureDevices {
+            driver: Box::new(AvFoundation),
+            reference: Box::new(AvFoundation),
+            host: Host { os: "darwin".into(), ..Host::default() },
+            programs: BTreeMap::new(),
+        };
         let guard = backend.keep_awake(&stub).unwrap().expect("the built-in driver keeps awake");
         let pid = guard.id();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1109,16 +880,10 @@ mod tests {
         let backend = CaptureDevices {
             driver: Box::new(ChangedPlan),
             reference: Box::new(AvFoundation),
-            host: Host {
-                os: "darwin".into(),
-                ..Host::default()
-            },
+            host: Host { os: "darwin".into(), ..Host::default() },
             programs: BTreeMap::from([("ffmpeg".to_owned(), PathBuf::from("/never/run"))]),
         };
         let job = backend.job(INVENTORY);
-        assert!(backend
-            .command(&job)
-            .unwrap_err()
-            .contains("unauthorized command plan"));
+        assert!(backend.command(&job).unwrap_err().contains("unauthorized command plan"));
     }
 }

@@ -187,8 +187,7 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                         goal: l["goal"].as_str().unwrap_or_default().into(),
                         criteria,
                         opened_by: by,
-                        source: l.get("source").map(|value| serde_json::from_value(value.clone()))
-                            .transpose().map_err(|err| err.to_string())?,
+                        source: l.get("source").map(|value| serde_json::from_value(value.clone())).transpose().map_err(|err| err.to_string())?,
                         status: Status::Open,
                         evidence: BTreeMap::new(),
                         notes: Vec::new(),
@@ -216,12 +215,7 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                 }
                 match ev {
                     "basis" => {
-                        for d in l["decisions"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                        {
+                        for d in l["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                             if !w.decisions.iter().any(|x| x == d) {
                                 w.decisions.push(d.to_owned());
                             }
@@ -251,7 +245,8 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                         // A handoff that ended in error delivered nothing, so the work is due
                         // for a bounded retry (rounds and the recipe's daily limit still apply).
                         // A completed turn that simply wrote nothing stays stuck for a person.
-                        w.due = l["error"].is_string() && w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
+                        w.due =
+                            l["error"].is_string() && w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
                         if let Some(c) = l["conversation"].as_str() {
                             w.conversation = Some(c.to_owned());
                         }
@@ -308,19 +303,10 @@ pub fn basis(p: &Place, id: &str, decisions: &[String], by: &str) -> Result<(), 
     }
     for d in decisions {
         if let Err(why) = crate::ledger::stands(&p.root, &p.compartment, d)? {
-            return Err(format!(
-                "{d} does not stand ({why}): rest the work on the decision that does"
-            ).into());
+            return Err(format!("{d} does not stand ({why}): rest the work on the decision that does").into());
         }
     }
-    Ok(append(
-        &p.root,
-        &p.compartment,
-        id,
-        "basis",
-        by,
-        json!({ "decisions": decisions }),
-    )?)
+    Ok(append(&p.root, &p.compartment, id, "basis", by, json!({ "decisions": decisions }))?)
 }
 
 /// Record one more event of a work (an orchestrator's plan, a step, a directing session).
@@ -364,7 +350,8 @@ pub fn open_from(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from
 
 pub fn open_referenced(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, source: SourceReference) -> Result<String, String> {
     let reference = &source.reference;
-    if reference.is_empty() || reference.len() > 128
+    if reference.is_empty()
+        || reference.len() > 128
         || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
         || source.sha256.len() != 64
         || !source.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -374,7 +361,14 @@ pub fn open_referenced(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str
     open_record(p, goal, criteria, by, None, Some(source))
 }
 
-fn open_record(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from: Option<&FromRecipe>, source: Option<SourceReference>) -> Result<String, String> {
+fn open_record(
+    p: &Place,
+    goal: &str,
+    criteria: Vec<Criterion>,
+    by: &str,
+    from: Option<&FromRecipe>,
+    source: Option<SourceReference>,
+) -> Result<String, String> {
     if goal.trim().is_empty() || criteria.is_empty() {
         return Err("a work needs a goal and at least one criterion".into());
     }
@@ -403,9 +397,7 @@ fn open_record(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from: 
         if crate::index::load(&p.root)?.work_source_exists_elsewhere(p.compartment.as_str(), &source.reference)? {
             return Err("source reference already belongs to another Work in this tree".into());
         }
-        if let Some(existing) = works.values().find(|work| {
-            work.source.as_ref().is_some_and(|other| other.reference == source.reference)
-        }) {
+        if let Some(existing) = works.values().find(|work| work.source.as_ref().is_some_and(|other| other.reference == source.reference)) {
             if existing.source.as_ref() != Some(source) || existing.goal != goal || existing.criteria != checked {
                 return Err("source reference already binds a different Work revision".into());
             }
@@ -421,12 +413,14 @@ fn open_record(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str, from: 
     }
     // One artifact, one Work under way: an agent asked to do Work w1 does not open w2 for
     // the same files, which would leave the person two reviews of one thing.
-    if let Some((w, path)) = works.values().filter(|_| by.starts_with("agent:")).filter(|w| matches!(w.status, Status::Open | Status::Delivered)).find_map(|w| {
-        checked.iter().find_map(|c| match c {
-            Criterion::Artifact(path) if w.criteria.contains(c) => Some((w.id.clone(), path.clone())),
-            _ => None,
+    if let Some((w, path)) =
+        works.values().filter(|_| by.starts_with("agent:")).filter(|w| matches!(w.status, Status::Open | Status::Delivered)).find_map(|w| {
+            checked.iter().find_map(|c| match c {
+                Criterion::Artifact(path) if w.criteria.contains(c) => Some((w.id.clone(), path.clone())),
+                _ => None,
+            })
         })
-    }) {
+    {
         return Err(format!("{} is already an artifact of Work {w}, which is under way: work on {w}, not a new Work", path.display()));
     }
     let id = format!("w{}", works.len() + 1);
@@ -513,9 +507,7 @@ pub fn handoff(p: &Place, id: &str, h: &Handed, by: &str) -> Result<(), String> 
 }
 
 fn get(p: &Place, id: &str) -> Result<Work, crate::CptError> {
-    load(&p.root, &p.compartment)?
-        .remove(id)
-        .ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))
+    load(&p.root, &p.compartment)?.remove(id).ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))
 }
 
 /// The bytes of an artifact, read only where it was named: a link, or a folder on the way
@@ -533,9 +525,7 @@ pub(crate) fn open_artifact(path: &Path) -> Result<std::fs::File, String> {
     // the way turned into a link to another compartment between them and back).
     let file = crate::platform::open_in_place(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let opened = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
-    if !opened.is_file() || crate::platform::file_id(&meta) != crate::platform::file_id(&opened)
-        || path.canonicalize().ok().as_deref() != Some(path)
-    {
+    if !opened.is_file() || crate::platform::file_id(&meta) != crate::platform::file_id(&opened) || path.canonicalize().ok().as_deref() != Some(path) {
         return Err(format!("{} changed while opening it", path.display()));
     }
     Ok(file)
@@ -624,8 +614,12 @@ pub(crate) fn lock_acceptance(p: &Place, id: &str) -> Result<std::fs::File, Stri
     }
     let dir = p.root.join(crate::audit::AUDIT_DIR).join("acceptance");
     crate::platform::create_private_dir(&dir).map_err(|err| err.to_string())?;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
-        .open(dir.join(format!("{}-{id}.lock", p.compartment))).map_err(|err| err.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("{}-{id}.lock", p.compartment)))
+        .map_err(|err| err.to_string())?;
     file.lock().map_err(|err| err.to_string())?;
     Ok(file)
 }
@@ -652,9 +646,7 @@ pub(crate) fn accepted_artifact(p: &Place, id: &str, criterion: usize) -> Result
     if !work.evidence.get(&criterion).is_some_and(|e| e.ok && e.sha256.as_deref() == Some(hash.as_str())) {
         return Err("accepted artifact differs from its evidence".into());
     }
-    let acceptance_seq = crate::index::load(&p.root)?
-        .work_acceptance_seq(p.compartment.as_str(), id)?
-        .ok_or("current Work acceptance event is unavailable")?;
+    let acceptance_seq = crate::index::load(&p.root)?.work_acceptance_seq(p.compartment.as_str(), id)?.ok_or("current Work acceptance event is unavailable")?;
     Ok(AcceptedArtifact { work: id.into(), criterion, acceptance_seq, path: path.to_path_buf(), sha256: hash })
 }
 

@@ -8,7 +8,15 @@ use std::path::Path;
 fn every_agent_has_one_adapter_under_its_own_name() {
     let names: Vec<String> = adapter::all().iter().map(|a| a.describe().name).collect();
     assert_eq!(names, ["claude", "codex", "devin", "grok", "cursor", "agy", "api"]);
-    for (a, agent) in adapter::all().iter().zip([Agent::Builtin("claude"), Agent::Builtin("codex"), Agent::Builtin("devin"), Agent::Builtin("grok"), Agent::Builtin("cursor"), Agent::Builtin("agy"), Agent::Builtin("api")]) {
+    for (a, agent) in adapter::all().iter().zip([
+        Agent::Builtin("claude"),
+        Agent::Builtin("codex"),
+        Agent::Builtin("devin"),
+        Agent::Builtin("grok"),
+        Agent::Builtin("cursor"),
+        Agent::Builtin("agy"),
+        Agent::Builtin("api"),
+    ]) {
         let d = a.describe();
         assert_eq!(adapter::for_agent(agent).unwrap().describe(), d);
         adapter::check_describe(&d, true).unwrap();
@@ -54,7 +62,12 @@ fn a_spilled_answer_is_read_back_once_and_only_from_the_agents_own_folder() {
     let saved = home.join("projects/x/tool-results/mcp-list_events-1.txt");
     std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
     std::fs::write(&saved, "{\"events\":[{\"id\":\"e1\"}]}").unwrap();
-    let note = |p: &std::path::Path| format!("Error: result (266,927 characters) exceeds maximum allowed tokens. Output has been saved to {}. Format: JSON with schema: {{events: array}}", p.display());
+    let note = |p: &std::path::Path| {
+        format!(
+            "Error: result (266,927 characters) exceeds maximum allowed tokens. Output has been saved to {}. Format: JSON with schema: {{events: array}}",
+            p.display()
+        )
+    };
     assert_eq!(claude.spilled_result(&note(&saved)).as_deref(), Some(saved.to_str().unwrap()));
     assert_eq!(claude.spilled_result("{\"events\":[]}"), None, "an answer is not a note");
     let body = adapter::read_spilled(claude, &note(&saved), &home).unwrap().unwrap();
@@ -129,7 +142,15 @@ fn the_wire_protocols_are_the_adapter_crates() {
     e.auth = "bearer".into();
     let h = protocol("anthropic").unwrap().headers(&e, Some("k"));
     assert_eq!(h, [("Anthropic-Version".to_owned(), "2099-01-01".to_owned()), ("authorization".to_owned(), "Bearer k".to_owned())]);
-    let r = protocol("openai").unwrap().reply(&json!({ "choices": [{ "message": { "content": "done" } }], "usage": { "prompt_tokens": 5, "completion_tokens": 2 } }), "conv", 1, Some("run-1".into())).unwrap();
+    let r = protocol("openai")
+        .unwrap()
+        .reply(
+            &json!({ "choices": [{ "message": { "content": "done" } }], "usage": { "prompt_tokens": 5, "completion_tokens": 2 } }),
+            "conv",
+            1,
+            Some("run-1".into()),
+        )
+        .unwrap();
     assert_eq!((r.text.as_str(), r.usage.input, r.usage.run.as_deref()), ("done", 5, Some("run-1")));
 }
 
@@ -144,7 +165,21 @@ fn each_adapter_declares_the_instruction_files_its_agent_was_seen_to_load() {
         ("codex", &["AGENTS.md", "AGENTS.override.md", ".agents/skills"]),
         ("cursor", &[".cursorrules", ".cursor/rules", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]),
         ("devin", &["AGENTS.md", "AGENT.md", "CLAUDE.md", ".windsurfrules", ".cursor/rules"]),
-        ("grok", &["AGENTS.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/CLAUDE.local.md", ".claude/rules", ".cursorrules", ".cursor/rules", ".grok/rules"]),
+        (
+            "grok",
+            &[
+                "AGENTS.md",
+                "AGENT.md",
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                ".claude/CLAUDE.md",
+                ".claude/CLAUDE.local.md",
+                ".claude/rules",
+                ".cursorrules",
+                ".cursor/rules",
+                ".grok/rules",
+            ],
+        ),
         ("agy", &["GEMINI.md", "AGENTS.md"]),
         ("api", &[]),
     ];

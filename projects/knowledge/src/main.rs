@@ -21,35 +21,19 @@ struct Envelope {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Row {
-    Scope {
-        compartment: String,
-    },
-    Note {
-        compartment: String,
-        note: String,
-        sha256: String,
-        derived_from: Vec<Value>,
-        text: String,
-    },
+    Scope { compartment: String },
+    Note { compartment: String, note: String, sha256: String, derived_from: Vec<Value>, text: String },
 }
 
 enum Request<'a> {
     Search(&'a str),
-    Resolve {
-        owner: &'a str,
-        note: &'a str,
-        hash: &'a str,
-        reference: &'a str,
-    },
+    Resolve { owner: &'a str, note: &'a str, hash: &'a str, reference: &'a str },
 }
 
 /// A snapshot line is at most this long (one note's text and its provenance).
 const MAX_SNAPSHOT_LINE: usize = 16 * 1024 * 1024;
 
-fn query(
-    snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::Error>>,
-    request: Request<'_>,
-) -> Result<Value> {
+fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::Error>>, request: Request<'_>) -> Result<Value> {
     const LIMIT: usize = 20;
     let mut scope = None;
     let mut hits = Vec::new();
@@ -67,13 +51,7 @@ fn query(
         match entry.row {
             Row::Scope { compartment } if scope.is_none() => scope = Some(compartment),
             Row::Scope { .. } => return Err("duplicate CPT snapshot scope".into()),
-            Row::Note {
-                compartment,
-                note,
-                sha256,
-                derived_from,
-                text,
-            } => {
+            Row::Note { compartment, note, sha256, derived_from, text } => {
                 let viewer = scope.as_deref().ok_or("snapshot is missing its scope")?;
                 if compartment != viewer && compartment != "common" {
                     return Err("CPT snapshot contains a note outside its scope".into());
@@ -81,8 +59,7 @@ fn query(
                 scanned += 1;
                 match request {
                     Request::Search(_) => {
-                        let score = text.to_lowercase().matches(&needle).count()
-                            + 4 * note.to_lowercase().matches(&needle).count();
+                        let score = text.to_lowercase().matches(&needle).count() + 4 * note.to_lowercase().matches(&needle).count();
                         if score == 0 {
                             continue;
                         }
@@ -91,30 +68,25 @@ fn query(
                         let position = hits.partition_point(|(rank, value): &(usize, Value)| {
                             *rank > score
                                 || (*rank == score
-                                    && (value["compartment"].as_str(), value["note"].as_str())
-                                        < (Some(compartment.as_str()), Some(note.as_str())))
+                                    && (value["compartment"].as_str(), value["note"].as_str()) < (Some(compartment.as_str()), Some(note.as_str())))
                         });
                         if position < LIMIT {
                             hits.insert(position, (score, hit));
                             hits.truncate(LIMIT);
                         }
                     }
-                    Request::Resolve {
-                        owner,
-                        note: expected,
-                        hash,
-                        reference,
-                    } if compartment == owner && note == expected && sha256 == hash => {
-                        if format!("{:x}", Sha256::digest(text.as_bytes())) != sha256
-                            || !hits.is_empty()
-                        {
+                    Request::Resolve { owner, note: expected, hash, reference } if compartment == owner && note == expected && sha256 == hash => {
+                        if format!("{:x}", Sha256::digest(text.as_bytes())) != sha256 || !hits.is_empty() {
                             return Err("invalid or ambiguous document revision".into());
                         }
-                        hits.push((0, json!({
-                            "schema": "cpt.knowledge-retrieval/1", "compartment": viewer,
-                            "ref": reference, "source": { "compartment": compartment, "note": note,
-                                "sha256": sha256, "derived_from": derived_from }, "text": text
-                        })));
+                        hits.push((
+                            0,
+                            json!({
+                                "schema": "cpt.knowledge-retrieval/1", "compartment": viewer,
+                                "ref": reference, "source": { "compartment": compartment, "note": note,
+                                    "sha256": sha256, "derived_from": derived_from }, "text": text
+                            }),
+                        ));
                     }
                     Request::Resolve { .. } => {}
                 }
@@ -127,10 +99,7 @@ fn query(
             "schema": "cpt.knowledge-search/1", "compartment": scope,
             "scanned": scanned, "matches": hits.into_iter().map(|(_, item)| item).collect::<Vec<_>>()
         })),
-        Request::Resolve { .. } => hits
-            .pop()
-            .map(|(_, item)| item)
-            .ok_or_else(|| "the requested revision is unavailable in this scope".into()),
+        Request::Resolve { .. } => hits.pop().map(|(_, item)| item).ok_or_else(|| "the requested revision is unavailable in this scope".into()),
     }
 }
 
@@ -139,10 +108,7 @@ fn main() -> Result<()> {
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
             let settings = cpt_client::Cpt::new(cpt).extension_settings("knowledge")?;
-            let mut configured = vec![
-                cpt.clone(),
-                cpt_client::Cpt::path_setting(&settings, "folder")?.into(),
-            ];
+            let mut configured = vec![cpt.clone(), cpt_client::Cpt::path_setting(&settings, "folder")?.into()];
             configured.extend_from_slice(rest);
             configured
         }
@@ -154,17 +120,11 @@ fn main() -> Result<()> {
     if !Path::new(cpt).is_absolute() {
         return Err("CPT executable must be an absolute path".into());
     }
-    if matches!(
-        action.as_str(),
-        "compare" | "compare-save" | "comparison" | "adopt" | "adopt-saved" | "measure"
-    ) {
+    if matches!(action.as_str(), "compare" | "compare-save" | "comparison" | "adopt" | "adopt-saved" | "measure") {
         return process_cli::run(cpt, folder, action, rest);
     }
     if let ("used", [work, criterion, owner, note, hash]) = (action.as_str(), rest) {
-        let receipt = cpt_client::Cpt::new(cpt).in_dir(folder).call(
-            &["knowledge", "used", work, criterion, owner, note, hash],
-            "cpt.knowledge-use/1",
-        )?;
+        let receipt = cpt_client::Cpt::new(cpt).in_dir(folder).call(&["knowledge", "used", work, criterion, owner, note, hash], "cpt.knowledge-use/1")?;
         if !receipt.held {
             return Err("CPT did not record the knowledge-use attestation".into());
         }
@@ -172,18 +132,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let request = match (action.as_str(), rest) {
-        ("search", [query]) if !query.trim().is_empty() && query.len() <= 256 => {
-            Request::Search(query.trim())
-        }
-        ("resolve", [owner, note, hash, reference])
-            if hash.len() == 64 && !reference.is_empty() && reference.len() <= 128 =>
-        {
-            Request::Resolve {
-                owner,
-                note,
-                hash,
-                reference,
-            }
+        ("search", [query]) if !query.trim().is_empty() && query.len() <= 256 => Request::Search(query.trim()),
+        ("resolve", [owner, note, hash, reference]) if hash.len() == 64 && !reference.is_empty() && reference.len() <= 128 => {
+            Request::Resolve { owner, note, hash, reference }
         }
         _ => return Err("invalid knowledge command or arguments".into()),
     };
@@ -193,11 +144,7 @@ fn main() -> Result<()> {
         args.extend(["--note", owner, note]);
     }
     // Each line is checked as it comes; leaving early (an error) stops CPT.
-    let snapshot = cpt_client::Cpt::new(cpt).in_dir(folder).lines(
-        &args,
-        "cpt.knowledge-snapshot/1",
-        MAX_SNAPSHOT_LINE,
-    )?;
+    let snapshot = cpt_client::Cpt::new(cpt).in_dir(folder).lines(&args, "cpt.knowledge-snapshot/1", MAX_SNAPSHOT_LINE)?;
     let mut output = query(snapshot, request)?;
     output["elapsed_ms"] = json!(start.elapsed().as_millis());
     println!("{output}");

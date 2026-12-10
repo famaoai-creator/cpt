@@ -15,7 +15,9 @@
 //!
 //! Its hooks refuse with exit code 2 and the reason on stderr.
 
-use crate::{strings, unix_of_rfc3339, tokens, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules, Usage, UsageSource};
+use crate::{
+    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -24,15 +26,35 @@ pub struct Grok;
 
 /// Keys of `config.toml` cpt writes: a contract may not set them.
 const RESERVED: &[&str] = &[
-    "hooks", "mcp_servers", "mcp", "permission", "sandbox", "compat", "features", "memory", "memory_v2", "subagents", "plugins", "skills",
-    "relay", "telemetry", "cli", "ui", "models", "toolset", "shell_environment_policy", "worker", "cursor_worker",
+    "hooks",
+    "mcp_servers",
+    "mcp",
+    "permission",
+    "sandbox",
+    "compat",
+    "features",
+    "memory",
+    "memory_v2",
+    "subagents",
+    "plugins",
+    "skills",
+    "relay",
+    "telemetry",
+    "cli",
+    "ui",
+    "models",
+    "toolset",
+    "shell_environment_policy",
+    "worker",
+    "cursor_worker",
 ];
 
 /// The shell, by every name Grok gives it.
 const SHELL: &[&str] = &["run_terminal_command", "run_terminal_cmd", "Bash", "Shell", "monitor"];
 
 /// Plans, questions, to-do lists, listing MCP tools.
-const INSIDE: &[&str] = &["todo_write", "TodoWrite", "ask_user_question", "AskUserQuestion", "enter_plan_mode", "exit_plan_mode", "ExitPlanMode", "search_tool"];
+const INSIDE: &[&str] =
+    &["todo_write", "TodoWrite", "ask_user_question", "AskUserQuestion", "enter_plan_mode", "exit_plan_mode", "ExitPlanMode", "search_tool"];
 
 fn home(r: &Rules) -> String {
     format!("{}/.grok", r.agent_home)
@@ -49,13 +71,49 @@ impl Adapter for Grok {
             reserved_settings: strings(RESERVED),
             refusals: Refusals {
                 subcommands: strings(&[
-                    "agent-host", "ah", "automations", "bedrock", "clone", "cloud", "dashboard", "env", "leader", "mcp", "persist", "plugin",
-                    "setup", "trace", "update", "worker", "worktree", "wrap",
+                    "agent-host",
+                    "ah",
+                    "automations",
+                    "bedrock",
+                    "clone",
+                    "cloud",
+                    "dashboard",
+                    "env",
+                    "leader",
+                    "mcp",
+                    "persist",
+                    "plugin",
+                    "setup",
+                    "trace",
+                    "update",
+                    "worker",
+                    "worktree",
+                    "wrap",
                 ]),
                 flags: strings(&[
-                    "--add-dir", "--agent", "--agents", "--allow", "--allowedTools", "--allowed-tools", "--always-approve", "--yolo", "--cwd",
-                    "--leader-socket", "--permission-mode", "-m", "--model", "--reasoning-effort", "--effort", "--plugin-dir", "--sandbox",
-                    "--trust", "--agent-profile", "--leader", "--no-leader", "-w", "--worktree",
+                    "--add-dir",
+                    "--agent",
+                    "--agents",
+                    "--allow",
+                    "--allowedTools",
+                    "--allowed-tools",
+                    "--always-approve",
+                    "--yolo",
+                    "--cwd",
+                    "--leader-socket",
+                    "--permission-mode",
+                    "-m",
+                    "--model",
+                    "--reasoning-effort",
+                    "--effort",
+                    "--plugin-dir",
+                    "--sandbox",
+                    "--trust",
+                    "--agent-profile",
+                    "--leader",
+                    "--no-leader",
+                    "-w",
+                    "--worktree",
                 ]),
                 // `grok agent stdio`, for cpt ask.
                 ask_only: strings(&["agent"]),
@@ -63,7 +121,13 @@ impl Adapter for Grok {
                 // servers, permissions, hooks, sandbox profiles and agents would sit beside
                 // or above cpt's.
                 project_files: strings(&[
-                    ".grok/config.toml", ".grok/hooks", ".grok/sandbox.toml", ".grok/agents", ".grok/plugins", ".grok/workflows", ".grok/personas",
+                    ".grok/config.toml",
+                    ".grok/hooks",
+                    ".grok/sandbox.toml",
+                    ".grok/agents",
+                    ".grok/plugins",
+                    ".grok/workflows",
+                    ".grok/personas",
                     ".mcp.json",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (other folders, permission modes, \
@@ -90,7 +154,16 @@ impl Adapter for Grok {
             // codeword in each candidate file, the agent asked for the codewords it was given).
             // Its project rules guide adds .claude/CLAUDE.local.md and the .md files of .cursor/rules.
             instructions: strings(&[
-                "AGENTS.md", "AGENT.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/CLAUDE.local.md", ".claude/rules", ".cursorrules", ".cursor/rules", ".grok/rules",
+                "AGENTS.md",
+                "AGENT.md",
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                ".claude/CLAUDE.md",
+                ".claude/CLAUDE.local.md",
+                ".claude/rules",
+                ".cursorrules",
+                ".cursor/rules",
+                ".grok/rules",
             ]),
             model_limits: Vec::new(),
             // cpt's servers are in the config cpt writes; a project's .mcp.json stops the
@@ -106,7 +179,10 @@ impl Adapter for Grok {
             notes.push("claude.ai:  not used by Grok Build".to_owned());
         }
         notes.push(format!("web:        {}", if r.web { "Grok web fetch and search" } else { "closed" }));
-        notes.push("tools:      file tools, cpt, allowed connectors; the shell is refused (Grok's sandbox cannot hold it here); subagents, memory and plugins off".to_owned());
+        notes.push(
+            "tools:      file tools, cpt, allowed connectors; the shell is refused (Grok's sandbox cannot hold it here); subagents, memory and plugins off"
+                .to_owned(),
+        );
         if let Some((k, _)) = r.hook_env.iter().find(|(_, v)| v.contains('\'')) {
             return Err(format!("{k} contains a single quote"));
         }
@@ -150,7 +226,9 @@ impl Adapter for Grok {
             t if SHELL.contains(&t) => Reach::Refuse(
                 "the compartment does not run Grok Build's shell: its sandbox cannot hold shell commands here; use the file tools and the cpt tools".into(),
             ),
-            "read_file" | "Read" => Reach::Files(vec![(Access::Read, path(&["target_file", "file_path", "path"]).ok_or_else(|| format!("{tool} without a path"))?)]),
+            "read_file" | "Read" => {
+                Reach::Files(vec![(Access::Read, path(&["target_file", "file_path", "path"]).ok_or_else(|| format!("{tool} without a path"))?)])
+            }
             "write" | "Write" | "search_replace" | "Edit" | "MultiEdit" | "StrReplace" => {
                 Reach::Files(vec![(Access::Write, path(&["file_path", "target_file", "path"]).ok_or_else(|| format!("{tool} without a path"))?)])
             }
@@ -268,7 +346,9 @@ fn config(r: &Rules, hook: &str) -> Result<String, String> {
     t.insert(
         "compat".into(),
         toml::Value::Table(
-            [("claude".to_owned(), compat(&all)), ("cursor".to_owned(), compat(&all)), ("codex".to_owned(), compat(&["hooks", "skills"]))].into_iter().collect(),
+            [("claude".to_owned(), compat(&all)), ("cursor".to_owned(), compat(&all)), ("codex".to_owned(), compat(&["hooks", "skills"]))]
+                .into_iter()
+                .collect(),
         ),
     );
     let mut permission = toml::Table::new();

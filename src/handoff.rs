@@ -84,7 +84,10 @@ pub fn task_of(w: &Work, continuing: bool) -> String {
 
 /// The task for the reviewing agent: judge the delivery against the goal; advise only.
 pub fn review_task_of(w: &Work) -> String {
-    let mut t = format!("Work {} was delivered for a person's review. You advise that person; you decide nothing and change nothing.\nGoal: {}\nIt is done when:\n", w.id, w.goal);
+    let mut t = format!(
+        "Work {} was delivered for a person's review. You advise that person; you decide nothing and change nothing.\nGoal: {}\nIt is done when:\n",
+        w.id, w.goal
+    );
     for (i, c) in w.criteria.iter().enumerate() {
         match c {
             Criterion::Artifact(p) => t.push_str(&format!("  [{i}] the file {} is written (read it)\n", p.display())),
@@ -121,7 +124,15 @@ pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, 
 }
 
 /// [`run`] under the policy given.
-pub fn run_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str, policy: &crate::autonomy::Policy) -> Result<Vec<Ran>, crate::CptError> {
+pub fn run_with(
+    root: &Path,
+    state: &Path,
+    only: Option<&CompartmentId>,
+    pick: Pick,
+    agent: &dyn Agent,
+    by: &str,
+    policy: &crate::autonomy::Policy,
+) -> Result<Vec<Ran>, crate::CptError> {
     let all = compartments(root)?;
     let targets: Vec<&Compartment> = all.iter().filter(|c| only.is_none_or(|o| o == &c.id)).collect();
     if let (Some(o), true) = (only, targets.is_empty()) {
@@ -250,7 +261,16 @@ fn artifact_hashes(w: &Work) -> Vec<Option<String>> {
 
 /// Hand one work on: read again under the lock, so what another runner did is seen.
 #[allow(clippy::too_many_arguments)]
-fn hand_one(place: &Place, c: &Compartment, state: &Path, policy: &crate::autonomy::Policy, id: &str, role: &str, agent: &dyn Agent, by: &str) -> Result<Ran, String> {
+fn hand_one(
+    place: &Place,
+    c: &Compartment,
+    state: &Path,
+    policy: &crate::autonomy::Policy,
+    id: &str,
+    role: &str,
+    agent: &dyn Agent,
+    by: &str,
+) -> Result<Ran, String> {
     let w = work::show(place, id)?;
     if w.status != Status::Open {
         return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()));
@@ -271,7 +291,17 @@ fn hand_one(place: &Place, c: &Compartment, state: &Path, policy: &crate::autono
     if let Err(e) = c.label.role(role) {
         let h = Handed { role: role.to_owned(), error: Some(e), ..Default::default() };
         work::handoff(place, id, &h, by)?;
-        return Ok(Ran { compartment: c.id.to_string(), work: id.to_owned(), recipe: w.from.as_ref().map(|f| f.recipe.clone()), round: w.handoffs + 1, handed: h, outcome: "error", status: w.status, advice: None, decided: None });
+        return Ok(Ran {
+            compartment: c.id.to_string(),
+            work: id.to_owned(),
+            recipe: w.from.as_ref().map(|f| f.recipe.clone()),
+            round: w.handoffs + 1,
+            handed: h,
+            outcome: "error",
+            status: w.status,
+            advice: None,
+            decided: None,
+        });
     }
     // Rework continues the conversation, with the same role only.
     let continuing = w.conversation.is_some() && w.reworks > 0 && w.last_role.as_deref() == Some(role);
@@ -324,7 +354,17 @@ fn hand_one(place: &Place, c: &Compartment, state: &Path, policy: &crate::autono
         }
     }
     let now = work::show(place, id)?;
-    Ok(Ran { compartment: c.id.to_string(), work: id.to_owned(), recipe: w.from.as_ref().map(|f| f.recipe.clone()), round: now.handoffs, handed: h, outcome, status: now.status, advice, decided })
+    Ok(Ran {
+        compartment: c.id.to_string(),
+        work: id.to_owned(),
+        recipe: w.from.as_ref().map(|f| f.recipe.clone()),
+        round: now.handoffs,
+        handed: h,
+        outcome,
+        status: now.status,
+        advice,
+        decided,
+    })
 }
 
 /// The verdict on a delivered work, when the person's policy delegates it: accept when the
@@ -339,12 +379,27 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
     let subject = format!("{}:{id}", place.compartment);
     let rework = advice.as_deref() == Some("concerns");
     // A check to run or a question to answer is the person's, so no rule accepts it.
-    let open: Vec<usize> = w.criteria.iter().enumerate().filter(|(i, c)| !matches!(c, Criterion::Artifact(_)) && !w.evidence.get(i).is_some_and(|e| e.ok)).map(|(i, _)| i).collect();
+    let open: Vec<usize> = w
+        .criteria
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| !matches!(c, Criterion::Artifact(_)) && !w.evidence.get(i).is_some_and(|e| e.ok))
+        .map(|(i, _)| i)
+        .collect();
     if !rework && !open.is_empty() {
         return Ok(json!({ "as": "person", "why": "a check or a question waits for the person" }));
     }
     let what = if rework { "rework" } else { "accept" };
-    let ask = Ask { decision: what, compartment: place.compartment.as_str(), recipe: Some(recipe), source: None, subject: &subject, what, advice: advice.as_deref(), ..Default::default() };
+    let ask = Ask {
+        decision: what,
+        compartment: place.compartment.as_str(),
+        recipe: Some(recipe),
+        source: None,
+        subject: &subject,
+        what,
+        advice: advice.as_deref(),
+        ..Default::default()
+    };
     let o = decide(&place.root, state, policy, &ask, crate::clock::now_unix())?;
     if let Outcome::Live { by, rule, .. } = &o {
         if rework {

@@ -27,7 +27,8 @@ fn a_property_holds_or_comes_back_with_a_counterexample() {
         "owner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"share\"\nto = [\"company-c\"]\nkeys = [\"k\"]\nmode = \"live\"\n",
         Some("@id(\"two-keys\") forbid (principal, action == Cpt::Action::\"share\", resource) unless { context.keys_named >= 2 };"),
     );
-    let never_to_a = "@id(\"never-to-a\") permit (principal, action == Cpt::Action::\"share\", resource) when { context has to && context.to == \"company-a\" };";
+    let never_to_a =
+        "@id(\"never-to-a\") permit (principal, action == Cpt::Action::\"share\", resource) when { context has to && context.to == \"company-a\" };";
     let r = cpt::analyze::prove(&p, Some(never_to_a), None, "cvc5").unwrap();
     assert!(r.ok, "{r:?}");
     // One key under a pack that asks for two: the rule can never go live, and the proof says so.

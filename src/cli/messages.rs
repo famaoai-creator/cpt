@@ -11,7 +11,15 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
     let now = cpt::clock::now_unix();
     let deliver_as = |e: &cpt::channel::Envelope, who: &str| -> Result<ExitCode, CptError> {
         let subject = format!("{}:{}", e.compartment, e.id);
-        let a = cpt::autonomy::Ask { decision: "send", compartment: e.compartment.as_str(), subject: &subject, what: "send", to: Some(&e.channel), flags: e.flags(&state), ..Default::default() };
+        let a = cpt::autonomy::Ask {
+            decision: "send",
+            compartment: e.compartment.as_str(),
+            subject: &subject,
+            what: "send",
+            to: Some(&e.channel),
+            flags: e.flags(&state),
+            ..Default::default()
+        };
         if let Some(why) = cpt::channel::refusal(&root, e)? {
             return Err(CptError::refused(why));
         }
@@ -25,9 +33,8 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
         print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": true, "posted": posted, "by": by }));
         Ok(ExitCode::SUCCESS)
     };
-    let scoped_compartment = || -> Result<cpt::CompartmentId, String> {
-        locate(cwd, cwd)?.location.compartment().cloned().ok_or("run this inside the intended compartment".into())
-    };
+    let scoped_compartment =
+        || -> Result<cpt::CompartmentId, String> { locate(cwd, cwd)?.location.compartment().cloned().ok_or("run this inside the intended compartment".into()) };
     match args {
         [] | ["list"] => {
             // A session sees its own compartment's envelopes only.
@@ -35,7 +42,10 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             for (e, _) in cpt::channel::pending(&root, &state)?.into_iter().filter(|(e, _)| env_session.is_none_or(|s| s == e.compartment.as_str())) {
                 let dir = cpt::channel::channel_of(&root, &e.compartment, &e.channel).map(|x| x.0).ok();
                 let carries = match &dir {
-                    Some(d) => cpt::origin::of_path(&root, &cpt::channel::envelope_path(d, &e.id))?.into_iter().filter(|x| x.owner != e.compartment).collect::<Vec<_>>(),
+                    Some(d) => cpt::origin::of_path(&root, &cpt::channel::envelope_path(d, &e.id))?
+                        .into_iter()
+                        .filter(|x| x.owner != e.compartment)
+                        .collect::<Vec<_>>(),
                     None => Vec::new(),
                 };
                 rows.push(json!({ "envelope": e.id, "compartment": e.compartment, "channel": e.channel, "to": e.to, "thread": e.thread,
@@ -62,10 +72,13 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let c = scoped_compartment()?;
             let (_, e) = cpt::channel::load_envelope(&root, &c, id)?;
             let fate = cpt::channel::fates(&state, &c)?.remove(*id).ok_or("envelope has no recorded status")?;
-            print_json("cpt.send-status/1", &json!({
-                "id": id, "compartment": c, "channel": e.channel,
-                "to": e.to, "thread": e.thread, "text_sha256": audit::sha256_hex(e.text.as_bytes()), "artifact": e.artifact, "fate": fate,
-            }));
+            print_json(
+                "cpt.send-status/1",
+                &json!({
+                    "id": id, "compartment": c, "channel": e.channel,
+                    "to": e.to, "thread": e.thread, "text_sha256": audit::sha256_hex(e.text.as_bytes()), "artifact": e.artifact, "fate": fate,
+                }),
+            );
             Ok(ExitCode::SUCCESS)
         }
         ["inspect", id] => {
@@ -274,7 +287,9 @@ pub(crate) fn request_of(args: &[&str]) -> Result<(serde_json::Value, bool), Cpt
 
 pub(crate) fn operator_program(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     if env_session.is_some() || under_a_session() {
-        return Err(CptError::people_only(format!("{what} is the operator's: for programs built on cpt, not for a session (a session keeps its work in its compartment and asks with ask_person)")));
+        return Err(CptError::people_only(format!(
+            "{what} is the operator's: for programs built on cpt, not for a session (a session keeps its work in its compartment and asks with ask_person)"
+        )));
     }
     Ok(())
 }
@@ -381,8 +396,11 @@ pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path
         [name] => {
             let r = cpt::store::registered(&config, name)?;
             cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &r, person(env_session))?;
-            print_json("cpt.settings/1", &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
-                                                   "backend": cpt::store::dialect(&config)?.word() }));
+            print_json(
+                "cpt.settings/1",
+                &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
+                                                   "backend": cpt::store::dialect(&config)?.word() }),
+            );
         }
         _ => return Err(usage_of(&["settings"])),
     }
@@ -440,7 +458,11 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
                     let rules: Vec<&str> = policy
                         .rules
                         .iter()
-                        .filter(|e| e.covers("send") && (e.rule.compartment.is_empty() || e.rule.compartment == c.id.as_str()) && (e.rule.to.is_empty() || e.rule.to.contains(name)))
+                        .filter(|e| {
+                            e.covers("send")
+                                && (e.rule.compartment.is_empty() || e.rule.compartment == c.id.as_str())
+                                && (e.rule.to.is_empty() || e.rule.to.contains(name))
+                        })
                         .map(|e| e.id.as_str())
                         .collect();
                     let answers: Vec<&String> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.decisions).collect();

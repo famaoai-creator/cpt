@@ -79,10 +79,7 @@ pub fn pdf_replace_text(input: &[u8], pairs: &[(String, String)], pages: Option<
                 continue;
             }
             if element.content.rotation_degrees.is_some_and(|r| r.abs() > 0.1) || element.content.matrix.is_some() {
-                return Err(format!(
-                    "page {}: the match is in a rotated/transformed text span; pdf replace-text does not rewrite those yet",
-                    page_index + 1
-                ));
+                return Err(format!("page {}: the match is in a rotated/transformed text span; pdf replace-text does not rewrite those yet", page_index + 1));
             }
             if !updated.chars().all(pdf_oxide::fonts::encoding::is_winansi_char) {
                 return Err(format!(
@@ -131,15 +128,11 @@ pub fn pdf_replace_text(input: &[u8], pairs: &[(String, String)], pages: Option<
         let mut options = pdf_oxide::redaction::RedactionOptions::default();
         options.draw_overlay_when_no_ic = false;
         options.optional_content = pdf_oxide::redaction::OcgPolicy::Keep;
-        editor
-            .apply_redactions_destructive(options)
-            .map_err(|e| format!("destructively removing the original text failed: {e}"))?;
+        editor.apply_redactions_destructive(options).map_err(|e| format!("destructively removing the original text failed: {e}"))?;
     }
 
     if replacements == 0 {
-        return Err(
-            "the find text did not occur in a single extracted PDF text span — PDF text is often split into spans; nothing written".into(),
-        );
+        return Err("the find text did not occur in a single extracted PDF text span — PDF text is often split into spans; nothing written".into());
     }
     let bytes = editor.save_to_bytes().map_err(|e| format!("saving the edited PDF failed: {e}"))?;
     Ok((
@@ -153,7 +146,6 @@ pub fn pdf_replace_text(input: &[u8], pairs: &[(String, String)], pages: Option<
         },
     ))
 }
-
 
 struct GlyphOutline {
     x_offset: f32,
@@ -332,8 +324,7 @@ fn watermark_path(text: &str, font_bytes: &[u8], size_points: f32, opacity: f32)
     // pdf_oxide's path element. A 0.2 watermark is therefore light gray rather
     // than transparent black; it stays crisp vector artwork either way.
     let shade = 1.0 - opacity;
-    let mut path = PathContent::from_operations(operations)
-        .with_fill(pdf_oxide::layout::Color::new(shade, shade, shade));
+    let mut path = PathContent::from_operations(operations).with_fill(pdf_oxide::layout::Color::new(shade, shade, shade));
     path.stroke_color = None;
     path.stroke_width = 0.0;
     path.artifact_type = Some(ArtifactType::Pagination(PaginationSubtype::Watermark));

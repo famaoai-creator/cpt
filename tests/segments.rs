@@ -102,8 +102,12 @@ fn removing_old_segments_keeps_what_the_index_knows() {
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\n").unwrap();
     let file = root.join("b/x.md");
     // A tagged write in the first segment.
-    audit::append(&root, &json!({ "tool": "Write", "access": "write", "allowed": true, "path": file, "run": "r1",
-        "derived_from": [{ "agreement": "nda-ab", "owner": "company-a" }] })).unwrap();
+    audit::append(
+        &root,
+        &json!({ "tool": "Write", "access": "write", "allowed": true, "path": file, "run": "r1",
+        "derived_from": [{ "agreement": "nda-ab", "owner": "company-a" }] }),
+    )
+    .unwrap();
     let first = index::seal(&root, true).unwrap().unwrap();
     note(&root, 1);
     let second = index::seal(&root, true).unwrap().unwrap();
@@ -273,8 +277,10 @@ fn an_index_from_the_start_refuses_a_sealed_segment_that_does_not_begin_at_its_s
 fn a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes() {
     let (t, root) = tree();
     let state = t.path().join("state");
-    let judged = |subject: &str| json!({ "tool": "cpt judgment", "access": "judgment", "event": "judged", "compartment": "b",
-        "decision": "act", "subject": subject, "judge": "role:checker", "passed": true });
+    let judged = |subject: &str| {
+        json!({ "tool": "cpt judgment", "access": "judgment", "event": "judged", "compartment": "b",
+        "decision": "act", "subject": subject, "judge": "role:checker", "passed": true })
+    };
     let decided = |act: &str| json!({ "tool": "cpt act", "access": "act", "event": "executing", "compartment": "b", "act": act, "by": "person:p" });
     // Asked and decided in the segment that goes: settled.
     audit::append(&root, &judged("b:a-1")).unwrap();

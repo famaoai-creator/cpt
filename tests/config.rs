@@ -20,7 +20,8 @@ impl T {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
-        for (p, text) in [(root.join(cpt::ROOT_FILE), ""), (root.join("b/.label.toml"), "compartment = \"company-b\"\n"), (config.join("connections.toml"), "")] {
+        for (p, text) in [(root.join(cpt::ROOT_FILE), ""), (root.join("b/.label.toml"), "compartment = \"company-b\"\n"), (config.join("connections.toml"), "")]
+        {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }

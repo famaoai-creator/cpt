@@ -53,7 +53,16 @@ pub fn recorders() -> Vec<Recorder> {
 
 /// The built-in speakers, in the order the seam lists them.
 pub fn speakers() -> Vec<Recorder> {
-    let r = |id: &str, os: &str, program: &str| Recorder { id: id.into(), device: "speaker".into(), os: os.into(), needs: vec![program.into()], ext: String::new(), grant: None, when_env: None, priority: 10 };
+    let r = |id: &str, os: &str, program: &str| Recorder {
+        id: id.into(),
+        device: "speaker".into(),
+        os: os.into(),
+        needs: vec![program.into()],
+        ext: String::new(),
+        grant: None,
+        when_env: None,
+        priority: 10,
+    };
     vec![r("macos-say", "darwin", "say"), r("espeak-ng", "linux", "espeak-ng"), r("windows-sapi", "win32", "powershell")]
 }
 
@@ -207,8 +216,8 @@ pub fn record_argv(os: &str, device: &str, input: Option<&str>, seconds: u32, ou
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_argv, capturers, window_probe, Shot};
     use super::speak_argv;
+    use super::{capture_argv, capturers, window_probe, Shot};
 
     #[test]
     fn each_capturer_builds_its_own_command_for_the_screen_and_the_front_window() {

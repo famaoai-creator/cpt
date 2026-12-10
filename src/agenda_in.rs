@@ -82,13 +82,7 @@ fn or<'a>(v: &'a [String], default: &'a [&'a str]) -> Vec<&'a str> {
 
 impl Map {
     pub fn check(&self) -> Result<(), String> {
-        for p in self
-            .title
-            .iter()
-            .chain(&self.start)
-            .chain(&self.end)
-            .chain(self.cancelled.as_ref().map(|c| &c.field))
-        {
+        for p in self.title.iter().chain(&self.start).chain(&self.end).chain(self.cancelled.as_ref().map(|c| &c.field)) {
             if !(p.is_empty() || p.starts_with('/')) || p.len() > 200 {
                 return Err(format!("agenda: {p:?} is a JSON pointer (/start/dateTime)"));
             }
@@ -124,20 +118,12 @@ pub struct Event {
 
 fn offset(z: &str) -> Option<&str> {
     let b = z.as_bytes();
-    (z == "Z"
-        || (b.len() == 6
-            && matches!(b[0], b'+' | b'-')
-            && b[3] == b':'
-            && b[1..3].iter().chain(&b[4..]).all(u8::is_ascii_digit)))
-    .then_some(z)
+    (z == "Z" || (b.len() == 6 && matches!(b[0], b'+' | b'-') && b[3] == b':' && b[1..3].iter().chain(&b[4..]).all(u8::is_ascii_digit))).then_some(z)
 }
 
 /// A title as the agenda keeps it: one line, at most 200 characters.
 fn title_of(t: &str) -> String {
-    let t: String = t
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
+    let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     if t.is_empty() {
         "(no title)".into()
@@ -154,15 +140,10 @@ fn time_of(t: &str, zone: Option<&str>) -> Result<String, String> {
     }
     // A time with no zone: the label's, if it gives one.
     let b = t.as_bytes();
-    let local = b.len() >= 16
-        && clock::is_date(&t[..10])
-        && b[10] == b'T'
-        && t[11..].bytes().all(|c| c.is_ascii_digit() || c == b':');
+    let local = b.len() >= 16 && clock::is_date(&t[..10]) && b[10] == b'T' && t[11..].bytes().all(|c| c.is_ascii_digit() || c == b':');
     match (local, zone) {
         (true, Some(z)) if clock::parse(&format!("{t}{z}")).is_some() => Ok(format!("{t}{z}")),
-        (true, _) => Err(format!(
-            "{t:?} has no zone: give the source's agenda a zone (\"+09:00\")"
-        )),
+        (true, _) => Err(format!("{t:?} has no zone: give the source's agenda a zone (\"+09:00\")")),
         _ => Err(format!("{t:?} is not a date or a time")),
     }
 }
@@ -174,50 +155,27 @@ fn last_day(start: &str, end: &str) -> Option<String> {
     (last.as_str() > start).then_some(last)
 }
 
-fn event(
-    key: &str,
-    title: &str,
-    start: &str,
-    end: Option<&str>,
-    cancelled: bool,
-    zone: Option<&str>,
-) -> Result<Event, String> {
+fn event(key: &str, title: &str, start: &str, end: Option<&str>, cancelled: bool, zone: Option<&str>) -> Result<Event, String> {
     let start = time_of(start, zone)?;
     let end = match end.map(str::trim).filter(|e| !e.is_empty()) {
         Some(e) if clock::is_date(e) && clock::is_date(&start) => last_day(&start, e),
         Some(e) => Some(time_of(e, zone)?),
         None => None,
     };
-    Ok(Event {
-        key: key.to_owned(),
-        title: title_of(title),
-        start,
-        end,
-        cancelled,
-    })
+    Ok(Event { key: key.to_owned(), title: title_of(title), start, end, cancelled })
 }
 
 /// The event of one JSON item.
 pub fn from_json(key: &str, item: &Value, m: &Map) -> Result<Event, String> {
-    let first = |ps: Vec<&str>| {
-        ps.into_iter().find_map(|p| {
-            item.pointer(p)
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-        })
-    };
+    let first = |ps: Vec<&str>| ps.into_iter().find_map(|p| item.pointer(p).and_then(Value::as_str).filter(|s| !s.trim().is_empty()));
     let title = first(or(&m.title, &["/summary", "/title", "/subject"])).unwrap_or_default();
-    let start =
-        first(or(&m.start, &["/start/dateTime", "/start/date", "/start"])).ok_or("no start")?;
+    let start = first(or(&m.start, &["/start/dateTime", "/start/date", "/start"])).ok_or("no start")?;
     let end = first(or(&m.end, &["/end/dateTime", "/end/date", "/end"]));
     let (field, words) = match &m.cancelled {
         Some(c) => (c.field.as_str(), c.is.clone()),
         None => ("/status", vec!["cancelled".to_owned()]),
     };
-    let cancelled = item
-        .pointer(field)
-        .and_then(Value::as_str)
-        .is_some_and(|s| words.iter().any(|w| w.eq_ignore_ascii_case(s.trim())));
+    let cancelled = item.pointer(field).and_then(Value::as_str).is_some_and(|s| words.iter().any(|w| w.eq_ignore_ascii_case(s.trim())));
     event(key, title, start, end, cancelled, m.zone.as_deref())
 }
 
@@ -227,21 +185,12 @@ pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
     // Lines folded with a leading space or tab are one.
     let mut lines: Vec<String> = Vec::new();
     for l in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
-        match (
-            l.strip_prefix(' ').or_else(|| l.strip_prefix('\t')),
-            lines.last_mut(),
-        ) {
+        match (l.strip_prefix(' ').or_else(|| l.strip_prefix('\t')), lines.last_mut()) {
             (Some(rest), Some(last)) => last.push_str(rest),
             _ => lines.push(l.to_owned()),
         }
     }
-    let unescape = |v: &str| {
-        v.replace("\\n", " ")
-            .replace("\\N", " ")
-            .replace("\\,", ",")
-            .replace("\\;", ";")
-            .replace("\\\\", "\\")
-    };
+    let unescape = |v: &str| v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
     let mut out = Vec::new();
     let mut cur: Option<Vec<(String, Vec<String>, String)>> = None;
     for l in lines {
@@ -269,10 +218,7 @@ pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
                 if b.len() == 8 && b.iter().all(u8::is_ascii_digit) {
                     return Ok(Some(date(v)));
                 }
-                if b.len() >= 15
-                    && b[8] == b'T'
-                    && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit)
-                {
+                if b.len() >= 15 && b[8] == b'T' && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
                     let t = format!("{}T{}:{}:{}", date(v), &v[9..11], &v[11..13], &v[13..15]);
                     if v.ends_with('Z') {
                         return Ok(Some(format!("{t}Z")));
@@ -280,29 +226,16 @@ pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
                     let tz = params.iter().find_map(|p| p.strip_prefix("TZID="));
                     return match m.zone.as_deref() {
                         Some(z) => Ok(Some(format!("{t}{z}"))),
-                        None => Err(format!(
-                            "{n} {v} is in {}: give the source's agenda a zone (\"+09:00\")",
-                            tz.unwrap_or("local time")
-                        )),
+                        None => Err(format!("{n} {v} is in {}: give the source's agenda a zone (\"+09:00\")", tz.unwrap_or("local time"))),
                     };
                 }
                 Err(format!("{n} {v:?} is not an iCalendar date or time"))
             };
             let start = time("DTSTART")?.ok_or_else(|| format!("event {key}: no DTSTART"))?;
             let end = time("DTEND")?;
-            let title = get("SUMMARY")
-                .map(|(_, _, v)| unescape(v))
-                .unwrap_or_default();
-            let cancelled =
-                get("STATUS").is_some_and(|(_, _, v)| v.trim().eq_ignore_ascii_case("CANCELLED"));
-            out.push(event(
-                &key,
-                &title,
-                &start,
-                end.as_deref(),
-                cancelled,
-                None,
-            )?);
+            let title = get("SUMMARY").map(|(_, _, v)| unescape(v)).unwrap_or_default();
+            let cancelled = get("STATUS").is_some_and(|(_, _, v)| v.trim().eq_ignore_ascii_case("CANCELLED"));
+            out.push(event(&key, &title, &start, end.as_deref(), cancelled, None)?);
             if out.len() > MAX_EVENTS {
                 return Err(format!("more than {MAX_EVENTS} events in one file"));
             }
@@ -385,9 +318,7 @@ fn lock(state: &Path, c: &str) -> Result<std::fs::File, String> {
 
 fn load(state: &Path, c: &str) -> Result<Vec<Proposal>, String> {
     match std::fs::read(path(state, c)) {
-        Ok(b) => {
-            serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path(state, c).display()))
-        }
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path(state, c).display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{}: {e}", path(state, c).display())),
     }
@@ -395,17 +326,10 @@ fn load(state: &Path, c: &str) -> Result<Vec<Proposal>, String> {
 
 fn save(state: &Path, c: &str, mut p: Vec<Proposal>) -> Result<(), String> {
     if p.len() > KEEP {
-        let mut decided: Vec<usize> = (0..p.len())
-            .filter(|&i| p[i].state != State::Proposed)
-            .collect();
+        let mut decided: Vec<usize> = (0..p.len()).filter(|&i| p[i].state != State::Proposed).collect();
         decided.truncate(p.len() - KEEP);
         let drop: std::collections::HashSet<usize> = decided.into_iter().collect();
-        p = p
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !drop.contains(i))
-            .map(|(_, x)| x)
-            .collect();
+        p = p.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, x)| x).collect();
     }
     crate::channel::write_json(&path(state, c), &json!(p))
 }
@@ -417,10 +341,7 @@ pub fn reference(source: &str, key: &str) -> String {
 
 /// What the calendar says, to compare with an entry.
 fn same(e: &Event, kind: &str, i: &Item) -> bool {
-    i.kind == kind
-        && i.title == e.title
-        && i.start == e.start
-        && i.end.as_deref() == e.end.as_deref()
+    i.kind == kind && i.title == e.title && i.start == e.start && i.end.as_deref() == e.end.as_deref()
 }
 
 /// Read what landed at `rel` in compartment `c` (its bytes, when given) and propose what its
@@ -459,14 +380,7 @@ pub fn propose(
     // The agenda and the proposals are read under the lock: an accept in between (its
     // entry, its decision) is not undone by this save.
     let _lock = lock(state, c.as_str())?;
-    let entries = agenda::list(
-        root,
-        Some(std::slice::from_ref(c)),
-        &Window {
-            closed: true,
-            ..Window::default()
-        },
-    )?;
+    let entries = agenda::list(root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() })?;
     let mut all = load(state, c.as_str())?;
     let mut made = 0;
     for e in events {
@@ -474,11 +388,7 @@ pub fn propose(
         let kind = m.kind().to_owned();
         // The entry this event made: one that is not cancelled, else the latest.
         let mine: Vec<&Item> = entries.iter().filter(|i| i.refs.contains(&r)).collect();
-        let entry = mine
-            .iter()
-            .find(|i| i.state != "cancelled")
-            .or(mine.last())
-            .copied();
+        let entry = mine.iter().find(|i| i.state != "cancelled").or(mine.last()).copied();
         let action = match entry {
             Some(i) if i.state != "cancelled" => match (e.cancelled, same(&e, &kind, i)) {
                 (true, _) => Some(Action::Cancel),
@@ -487,29 +397,17 @@ pub fn propose(
             },
             _ => (!e.cancelled).then_some(Action::Add),
         };
-        let sha = sha256_hex(
-            json!([action, entry.map(|i| &i.id), kind, e.title, e.start, e.end])
-                .to_string()
-                .as_bytes(),
-        );
+        let sha = sha256_hex(json!([action, entry.map(|i| &i.id), kind, e.title, e.start, e.end]).to_string().as_bytes());
         // What waited on this event is out of date now (or the same as this).
-        if all.iter().any(|p| {
-            p.r#ref == r && p.sha256 == sha && matches!(p.state, State::Proposed | State::Declined)
-        }) {
+        if all.iter().any(|p| p.r#ref == r && p.sha256 == sha && matches!(p.state, State::Proposed | State::Declined)) {
             continue;
         }
-        for p in all
-            .iter_mut()
-            .filter(|p| p.r#ref == r && p.state == State::Proposed)
-        {
+        for p in all.iter_mut().filter(|p| p.r#ref == r && p.state == State::Proposed) {
             p.state = State::Superseded;
             p.decided_at = Some(now);
         }
         let Some(action) = action else { continue };
-        let pid = format!(
-            "ap-{}",
-            &sha256_hex(format!("{c}|{r}|{sha}|{now}").as_bytes())[..12]
-        );
+        let pid = format!("ap-{}", &sha256_hex(format!("{c}|{r}|{sha}|{now}").as_bytes())[..12]);
         let p = Proposal {
             id: pid.clone(),
             compartment: c.to_string(),
@@ -568,7 +466,9 @@ pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> 
     let mine: Vec<(&Item, &str)> = entries
         .iter()
         .filter(|i| i.state == "open")
-        .filter_map(|i| i.refs.iter().find_map(|r| r.strip_prefix("intake:")?.strip_suffix(tail.as_str()).filter(|s| !s.is_empty() && !s.contains('/'))).map(|s| (i, s)))
+        .filter_map(|i| {
+            i.refs.iter().find_map(|r| r.strip_prefix("intake:")?.strip_suffix(tail.as_str()).filter(|s| !s.is_empty() && !s.contains('/'))).map(|s| (i, s))
+        })
         .collect();
     let [(item, source)] = mine.as_slice() else {
         return Err(if mine.is_empty() {
@@ -585,7 +485,10 @@ pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> 
     match accepted {
         Some(p) if p.action != Action::Cancel && p.start == item.start && p.end == item.end => {
             let others = || {
-                entries.iter().filter(|i| i.id != item.id && i.state != "cancelled" && i.kind == "event" && !i.all_day).filter_map(|i| Some((i.start_unix, i.end_unix?)))
+                entries
+                    .iter()
+                    .filter(|i| i.id != item.id && i.state != "cancelled" && i.kind == "event" && !i.all_day)
+                    .filter_map(|i| Some((i.start_unix, i.end_unix?)))
             };
             Ok(Calendared {
                 entry: item.id.clone(),
@@ -606,11 +509,7 @@ pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> 
 pub fn waiting(state: &Path, compartments: &[CompartmentId]) -> Result<Vec<Proposal>, String> {
     let mut out = Vec::new();
     for c in compartments {
-        out.extend(
-            load(state, c.as_str())?
-                .into_iter()
-                .filter(|p| p.state == State::Proposed),
-        );
+        out.extend(load(state, c.as_str())?.into_iter().filter(|p| p.state == State::Proposed));
     }
     out.sort_by(|a, b| a.start.cmp(&b.start));
     Ok(out)
@@ -665,33 +564,14 @@ pub fn accept(root: &Path, state: &Path, pid: &str, edit: &Spec, by: &str) -> Re
             let s = Spec {
                 end: spec.end.filter(|e| !e.is_empty()),
                 refs: Some(refs),
-                note: edit
-                    .note
-                    .clone()
-                    .or(Some(format!("{} から取り込み", p.source))),
+                note: edit.note.clone().or(Some(format!("{} から取り込み", p.source))),
                 ..spec
             };
             let id = agenda::add(root, &p.compartment, &s, by)?;
-            agenda::list(
-                root,
-                None,
-                &Window {
-                    closed: true,
-                    ..Window::default()
-                },
-            )?
-            .into_iter()
-            .find(|i| i.id == id)
-            .ok_or("added, but not found")?
+            agenda::list(root, None, &Window { closed: true, ..Window::default() })?.into_iter().find(|i| i.id == id).ok_or("added, but not found")?
         }
         (Action::Change, Some(e)) => agenda::change(root, e, &spec, by)?,
-        (Action::Cancel, Some(e)) => agenda::mark(
-            root,
-            e,
-            "cancelled",
-            Some(&format!("{} で取りやめ", p.source)),
-            by,
-        )?,
+        (Action::Cancel, Some(e)) => agenda::mark(root, e, "cancelled", Some(&format!("{} で取りやめ", p.source)), by)?,
         _ => return Err(format!("{pid} names no entry")),
     };
     decided(state, &p, State::Accepted, by, clock::now_unix())?;
@@ -704,13 +584,7 @@ pub fn accept(root: &Path, state: &Path, pid: &str, edit: &Spec, by: &str) -> Re
 }
 
 /// Decline a proposal: the agenda stays as it is; the same proposal is not made again.
-pub fn decline(
-    root: &Path,
-    state: &Path,
-    pid: &str,
-    reason: Option<&str>,
-    by: &str,
-) -> Result<Proposal, String> {
+pub fn decline(root: &Path, state: &Path, pid: &str, reason: Option<&str>, by: &str) -> Result<Proposal, String> {
     let p = find(state, root, pid)?;
     let _lock = lock(state, &p.compartment)?;
     decided(state, &p, State::Declined, by, clock::now_unix())?;
@@ -733,41 +607,19 @@ mod tests {
             "start": {"dateTime": "2026-12-08T10:00:00+09:00"}, "end": {"dateTime": "2026-12-08T11:00:00+09:00"}});
         let e = from_json("e1", &timed, &m).unwrap();
         assert_eq!(
-            (
-                e.title.as_str(),
-                e.start.as_str(),
-                e.end.as_deref(),
-                e.cancelled
-            ),
-            (
-                "定例 会議",
-                "2026-12-08T10:00:00+09:00",
-                Some("2026-12-08T11:00:00+09:00"),
-                false
-            )
+            (e.title.as_str(), e.start.as_str(), e.end.as_deref(), e.cancelled),
+            ("定例 会議", "2026-12-08T10:00:00+09:00", Some("2026-12-08T11:00:00+09:00"), false)
         );
         // A whole day ends the next day in Google's words: the agenda keeps no end.
         let day = json!({"summary": "休み", "start": {"date": "2026-12-24"}, "end": {"date": "2026-12-25"}, "status": "cancelled"});
         let e = from_json("e2", &day, &m).unwrap();
-        assert_eq!(
-            (e.start.as_str(), e.end, e.cancelled),
-            ("2026-12-24", None, true)
-        );
+        assert_eq!((e.start.as_str(), e.end, e.cancelled), ("2026-12-24", None, true));
         let days = json!({"summary": "出張", "start": {"date": "2026-12-24"}, "end": {"date": "2026-12-27"}});
-        assert_eq!(
-            from_json("e3", &days, &m).unwrap().end.as_deref(),
-            Some("2026-12-26")
-        );
+        assert_eq!(from_json("e3", &days, &m).unwrap().end.as_deref(), Some("2026-12-26"));
         let local = json!({"summary": "x", "start": "2026-12-08T10:00"});
         assert!(from_json("e4", &local, &m).is_err(), "no zone");
-        let zoned = Map {
-            zone: Some("+09:00".into()),
-            ..Map::default()
-        };
-        assert_eq!(
-            from_json("e4", &local, &zoned).unwrap().start,
-            "2026-12-08T10:00+09:00"
-        );
+        let zoned = Map { zone: Some("+09:00".into()), ..Map::default() };
+        assert_eq!(from_json("e4", &local, &zoned).unwrap().start, "2026-12-08T10:00+09:00");
     }
 
     #[test]
@@ -775,36 +627,11 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@x\r\nSUMMARY:Review\\, with\r\n  the team\r\nDTSTART:20261208T010000Z\r\nDTEND:20261208T020000Z\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:b@x\r\nSUMMARY:Holiday\r\nDTSTART;VALUE=DATE:20261224\r\nDTEND;VALUE=DATE:20261225\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:c@x\r\nDTSTART;TZID=Asia/Tokyo:20261209T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        assert!(
-            from_ics(ics, &Map::default())
-                .unwrap_err()
-                .contains("Asia/Tokyo"),
-            "a TZID time needs the label's zone"
-        );
-        let ev = from_ics(
-            ics,
-            &Map {
-                zone: Some("+09:00".into()),
-                ..Map::default()
-            },
-        )
-        .unwrap();
+        assert!(from_ics(ics, &Map::default()).unwrap_err().contains("Asia/Tokyo"), "a TZID time needs the label's zone");
+        let ev = from_ics(ics, &Map { zone: Some("+09:00".into()), ..Map::default() }).unwrap();
         assert_eq!(ev.len(), 3);
-        assert_eq!(
-            (
-                ev[0].key.as_str(),
-                ev[0].title.as_str(),
-                ev[0].start.as_str()
-            ),
-            ("a@x", "Review, with the team", "2026-12-08T01:00:00Z")
-        );
-        assert_eq!(
-            (ev[1].start.as_str(), ev[1].end.as_deref(), ev[1].cancelled),
-            ("2026-12-24", None, true)
-        );
-        assert_eq!(
-            (ev[2].start.as_str(), ev[2].title.as_str()),
-            ("2026-12-09T10:00:00+09:00", "(no title)")
-        );
+        assert_eq!((ev[0].key.as_str(), ev[0].title.as_str(), ev[0].start.as_str()), ("a@x", "Review, with the team", "2026-12-08T01:00:00Z"));
+        assert_eq!((ev[1].start.as_str(), ev[1].end.as_deref(), ev[1].cancelled), ("2026-12-24", None, true));
+        assert_eq!((ev[2].start.as_str(), ev[2].title.as_str()), ("2026-12-09T10:00:00+09:00", "(no title)"));
     }
 }

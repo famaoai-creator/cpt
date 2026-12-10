@@ -10,18 +10,18 @@ mod images;
 mod model;
 mod office;
 pub mod ops;
-mod pptx_filter;
 mod pdf;
 mod pdf_edit;
 mod pdf_lowlevel;
+mod pptx_filter;
 mod render;
 mod text;
 
-pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
 pub use check::{check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
-pub use render::{render_markdown, RenderReport, RenderTarget};
+pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
 pub use model::{DocumentImage, DocumentOcr, DocumentRead, DocumentSection, DocumentTable, ReadOutput};
+pub use render::{render_markdown, RenderReport, RenderTarget};
 
 use std::path::Path;
 
@@ -101,15 +101,20 @@ fn office_ocr_pass(read: &mut ReadOutput, path: &Path, callback: OcrCallback) {
         }
         return;
     }
-    read.markdown.push_str("
+    read.markdown.push_str(
+        "
 ## Image text (OCR)
-");
+",
+    );
     for (image, text) in recognized {
-        read.markdown.push_str(&format!("
+        read.markdown.push_str(&format!(
+            "
 ### {}
 
 {}
-", image.location, text));
+",
+            image.location, text
+        ));
         read.document.ocr.push(DocumentOcr { location: image.location.clone(), source: image.source.clone(), text });
     }
 }
@@ -118,6 +123,25 @@ fn office_ocr_pass(read: &mut ReadOutput, path: &Path, callback: OcrCallback) {
 pub fn supported_extension(ext: &str) -> bool {
     matches!(
         ext,
-        "pptx" | "docx" | "xlsx" | "xlsm" | "doc" | "xls" | "ppt" | "pdf" | "html" | "htm" | "txt" | "md" | "markdown" | "log" | "toml" | "csv" | "tsv" | "json" | "yaml" | "yml"
+        "pptx"
+            | "docx"
+            | "xlsx"
+            | "xlsm"
+            | "doc"
+            | "xls"
+            | "ppt"
+            | "pdf"
+            | "html"
+            | "htm"
+            | "txt"
+            | "md"
+            | "markdown"
+            | "log"
+            | "toml"
+            | "csv"
+            | "tsv"
+            | "json"
+            | "yaml"
+            | "yml"
     )
 }

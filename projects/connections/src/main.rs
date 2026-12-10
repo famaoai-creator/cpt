@@ -22,9 +22,7 @@ fn endpoint(raw: &str) -> Result<ureq::http::Uri> {
     match uri.scheme_str() {
         Some("https") => Ok(uri),
         Some("http") if literal_loopback => Ok(uri),
-        _ => Err(
-            "channel endpoint requires HTTPS, or HTTP on a loopback IP for local transport".into(),
-        ),
+        _ => Err("channel endpoint requires HTTPS, or HTTP on a loopback IP for local transport".into()),
     }
 }
 
@@ -33,10 +31,7 @@ fn backend(url: &str) -> Result<()> {
     const MAX_REQUEST: u64 = 64 * 1024;
     const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
     let mut request = Vec::new();
-    io::stdin()
-        .lock()
-        .take(MAX_REQUEST + 1)
-        .read_to_end(&mut request)?;
+    io::stdin().lock().take(MAX_REQUEST + 1).read_to_end(&mut request)?;
     if request.len() as u64 > MAX_REQUEST {
         return Err("channel request exceeded size limit".into());
     }
@@ -50,49 +45,29 @@ fn backend(url: &str) -> Result<()> {
         Some("read") => ["from"].as_slice(),
         _ => return Err("unsupported channel operation".into()),
     };
-    if required
-        .iter()
-        .any(|field| !input[field].as_str().is_some_and(|text| !text.is_empty()))
-    {
+    if required.iter().any(|field| !input[field].as_str().is_some_and(|text| !text.is_empty())) {
         return Err("channel request is missing a required field".into());
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(15)))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        ureq::Agent::config_builder().proxy(None).max_redirects(0).timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).build().into();
     let mut post = agent.post(uri);
     if let Ok(token) = std::env::var(cpt_client::env::CHANNEL_TOKEN) {
         post = post.header("Authorization", format!("Bearer {token}"));
     }
-    let mut response = post
-        .send_json(&input)
-        .map_err(|_| "channel transport failed")?;
+    let mut response = post.send_json(&input).map_err(|_| "channel transport failed")?;
     if !response.status().is_success() {
         return Err(format!("channel endpoint responded with HTTP {}", response.status()).into());
     }
-    let answer: Value = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_RESPONSE)
-        .read_json()
-        .map_err(|_| "channel endpoint returned an invalid or oversized response")?;
+    let answer: Value =
+        response.body_mut().with_config().limit(MAX_RESPONSE).read_json().map_err(|_| "channel endpoint returned an invalid or oversized response")?;
     let reduced = if op == Some("send") {
         let receipt = answer["id"]
             .as_str()
-            .filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 200
-                    && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-            })
+            .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace()))
             .ok_or("channel endpoint did not return a valid receipt")?;
         json!({"id": receipt})
     } else {
-        let messages = answer["messages"]
-            .as_array()
-            .ok_or("channel endpoint has no message list")?;
+        let messages = answer["messages"].as_array().ok_or("channel endpoint has no message list")?;
         if messages.len() > 1000 {
             return Err("channel endpoint returned too many messages".into());
         }
@@ -109,10 +84,7 @@ fn run() -> Result<ExitCode> {
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
             let settings = cpt_client::Cpt::new(cpt).extension_settings("connections")?;
-            let mut configured = vec![
-                cpt.clone(),
-                cpt_client::Cpt::path_setting(&settings, "folder")?.into(),
-            ];
+            let mut configured = vec![cpt.clone(), cpt_client::Cpt::path_setting(&settings, "folder")?.into()];
             configured.extend_from_slice(rest);
             configured
         }
@@ -134,15 +106,7 @@ fn run() -> Result<ExitCode> {
     let mut args = vec!["send"];
     match (verb.as_str(), rest) {
         ("draft", [reference, channel, destination, path]) => {
-            args.extend([
-                "--prepare",
-                channel.as_str(),
-                destination.as_str(),
-                "--ref",
-                reference.as_str(),
-                "--file",
-                path.as_str(),
-            ]);
+            args.extend(["--prepare", channel.as_str(), destination.as_str(), "--ref", reference.as_str(), "--file", path.as_str()]);
         }
         ("draft-work", [channel, destination, work, criterion]) => {
             args.extend([verb, channel, destination, work, criterion].map(String::as_str));
@@ -161,11 +125,7 @@ fn run() -> Result<ExitCode> {
     // CPT answers (and may ask the person) at this terminal, as the client runs it.
     let mut command = cpt_client::Cpt::new(cpt).in_dir(folder).command(&args);
     let status = command.status()?;
-    Ok(if status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(if status.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn main() -> Result<ExitCode> {

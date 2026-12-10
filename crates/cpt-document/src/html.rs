@@ -172,25 +172,14 @@ fn block_html(element: &scraper::ElementRef<'_>, out: &mut String) {
 pub fn html_to_markdown(source: &str) -> HtmlMarkdown {
     let scripts = source.matches("<script").count() + source.matches("<SCRIPT").count();
     let html = Html::parse_document(source);
-    let title = html
-        .select(&scraper::Selector::parse("title").unwrap())
-        .next()
-        .map(|t| element_text(&t))
-        .filter(|t| !t.is_empty());
+    let title = html.select(&scraper::Selector::parse("title").unwrap()).next().map(|t| element_text(&t)).filter(|t| !t.is_empty());
     let mut body = String::new();
     if let Some(root) = html.select(&scraper::Selector::parse("body").unwrap()).next() {
         block_html(&root, &mut body);
     } else {
         block_html(&html.root_element(), &mut body);
     }
-    body = body
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace("\n\n\n", "\n\n")
-        .trim()
-        .to_string();
+    body = body.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").replace("\n\n\n", "\n\n").trim().to_string();
     let heading_title = body.lines().find_map(|line| line.strip_prefix("# ").map(str::trim).filter(|x| !x.is_empty()).map(str::to_string));
     let markdown = match (&title, &heading_title) {
         (Some(title), Some(heading)) if title != heading => format!("# {title}\n\n{body}"),

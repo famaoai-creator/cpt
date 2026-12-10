@@ -1,14 +1,14 @@
 //! The adapters cpt has built in: Claude Code, Codex, Devin, Grok Build, Cursor Agent, the Antigravity CLI, and an API through cpt's own agent.
 
-pub mod claude;
-pub mod claude_ai;
-pub mod chatgpt;
-pub mod codex;
-pub mod devin;
-pub mod grok;
 pub mod agy;
 pub mod api;
+pub mod chatgpt;
+pub mod claude;
+pub mod claude_ai;
+pub mod codex;
 pub mod cursor;
+pub mod devin;
+pub mod grok;
 
 use crate::Adapter;
 use std::sync::Arc;

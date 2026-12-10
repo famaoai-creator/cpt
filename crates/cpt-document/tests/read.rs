@@ -61,12 +61,7 @@ fn xlsx_formats_cells_and_skips_hidden_sheets_with_warning() {
 fn docx_reads_headings_lists_and_tables_as_markdown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("report.docx");
-    office_oxide::create::create_from_markdown(
-        "# 報告書\n\nこれは本文です。\n\n- 項目一\n- 項目二\n",
-        office_oxide::DocumentFormat::Docx,
-        &path,
-    )
-    .unwrap();
+    office_oxide::create::create_from_markdown("# 報告書\n\nこれは本文です。\n\n- 項目一\n- 項目二\n", office_oxide::DocumentFormat::Docx, &path).unwrap();
     let read = read_path(&path).unwrap();
     assert_eq!(read.document.format, "docx");
     assert!(read.markdown.contains("# 報告書"));

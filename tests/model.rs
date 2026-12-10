@@ -107,10 +107,7 @@ fn a_session_with_no_compartment_sees_only_common() {
 fn markers_cannot_be_written_from_a_session() {
     let t = Tree::new();
     assert!(!t.allowed(Some("company-a"), Write, "a/.label.toml"), "relabel own folder");
-    assert!(
-        !t.allowed(Some("company-a"), Write, "a/sub/.label.toml"),
-        "plant a label claiming another compartment"
-    );
+    assert!(!t.allowed(Some("company-a"), Write, "a/sub/.label.toml"), "plant a label claiming another compartment");
     assert!(!t.allowed(Some("company-a"), Write, "a/.cpt-root.toml"));
 }
 

@@ -203,7 +203,16 @@ pub fn answer(root: &Path, state: &Path, config: &Path, reg: &Registered, id: &s
 /// Ask question `q` of the person at this terminal (`input`, `out`): their answer, or
 /// `None` when they gave none (the question stays queued).
 #[allow(clippy::too_many_arguments)]
-pub fn at_terminal(root: &Path, state: &Path, config: &Path, q: &Question, by: &str, input: &mut dyn BufRead, out: &mut dyn Write, now: i64) -> Result<Option<Value>, String> {
+pub fn at_terminal(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    q: &Question,
+    by: &str,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    now: i64,
+) -> Result<Option<Value>, String> {
     if q.state != State::Open {
         return Ok(Some(view(q)));
     }

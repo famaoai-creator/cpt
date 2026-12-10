@@ -430,7 +430,9 @@ pub fn check(l: &Label) -> Result<(), String> {
                     }
                 }
             }
-            Kind::Pull if s.device.is_some() || s.focus.is_some() || s.input.is_some() || s.seconds.is_some() => return bad("device and focus belong to device sources".into()),
+            Kind::Pull if s.device.is_some() || s.focus.is_some() || s.input.is_some() || s.seconds.is_some() => {
+                return bad("device and focus belong to device sources".into())
+            }
             Kind::Pull => {
                 let Some(from) = &s.from else { return bad("a pull source needs from (a connection the label allows)".into()) };
                 if s.sign_in().is_none() {
@@ -478,9 +480,7 @@ pub fn check(l: &Label) -> Result<(), String> {
             }
             match l.role.get(role) {
                 None => return bad(format!("classify names a role of this label ([role.{role}] is missing)")),
-                Some(r) if !reads_only(r) => {
-                    return bad(format!("the classifier [role.{role}] only reads: write = [], shell = false, connections = []"))
-                }
+                Some(r) if !reads_only(r) => return bad(format!("the classifier [role.{role}] only reads: write = [], shell = false, connections = []")),
                 Some(_) => {}
             }
             if !(1..=500).contains(&s.classify_daily) {
@@ -661,7 +661,6 @@ impl Ledger {
         let over = self.seen.len().saturating_sub(MEMORY);
         self.seen.drain(..over);
     }
-
 
     /// When the source is read next: `every`, longer after failures (2×, up to 8×).
     pub fn next_due(&self, every: i64) -> i64 {
@@ -897,7 +896,8 @@ pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Dur
         if took.app != app || !took.title.contains(title) {
             return Ok(None);
         }
-        let m = fs::symlink_metadata(&out).map_err(|_| format!("the app-window backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
+        let m = fs::symlink_metadata(&out)
+            .map_err(|_| format!("the app-window backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
         if !m.is_file() || m.len() > CAPTURE_BYTES {
             return Err("the capture is not a plain file of at most 64 MiB".into());
         }
@@ -911,8 +911,13 @@ pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Dur
     r
 }
 
-fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
-                   expected: Option<(&str, &str, std::time::Duration)>, probe_only: bool) -> Result<Option<Capture>, String> {
+fn capture_checked(
+    device: &str,
+    input: Option<&str>,
+    seconds: u32,
+    expected: Option<(&str, &str, std::time::Duration)>,
+    probe_only: bool,
+) -> Result<Option<Capture>, String> {
     use crate::platform::{parse_front_window, Os, Shot};
     use crate::seam::{Config, Req};
     use std::process::Command;
@@ -968,7 +973,8 @@ fn capture_checked(device: &str, input: Option<&str>, seconds: u32,
                 return Err("the window in front changed during the capture: nothing kept (capture again)".into());
             }
         }
-        let m = fs::symlink_metadata(&out).map_err(|_| format!("the {device} backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
+        let m = fs::symlink_metadata(&out)
+            .map_err(|_| format!("the {device} backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
         if !m.is_file() || m.len() > CAPTURE_BYTES {
             return Err("the capture is not a plain file of at most 64 MiB".into());
         }
@@ -1037,9 +1043,12 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
             let _ = fs::remove_file(&p);
         }
     }
-    Ok(audit::append(root, &json!({ "tool": "cpt focus", "access": "intake", "event": "focus", "allowed": true, "compartment": to, "by": by,
-                                 "until": to.map(|_| now + for_secs) }))
-        .map(|_| ())?)
+    Ok(audit::append(
+        root,
+        &json!({ "tool": "cpt focus", "access": "intake", "event": "focus", "allowed": true, "compartment": to, "by": by,
+                                 "until": to.map(|_| now + for_secs) }),
+    )
+    .map(|_| ())?)
 }
 
 /// Reads through the compartment's own sign-ins: the connectors their vendors host, as each
@@ -1094,9 +1103,7 @@ fn answer_data(structured: &Value, content: &Value) -> Result<Value, String> {
 
 /// cpt's state folder as this process finds it.
 pub fn state_of_env() -> Option<PathBuf> {
-    std::env::var_os("CPT_STATE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/cpt")))
+    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/cpt")))
 }
 
 /// Hold the intake lock for one poll: two polls (a watcher and a schedule) never work on
@@ -1137,7 +1144,17 @@ fn land(ctx: &Ctx, to: &Compartment, source: &str, id: &str, hash: &str, bytes: 
 /// [`land`]; `open`: open the recipes' works too (not while a classifier decides whose
 /// the item is).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn land_with(ctx: &Ctx, to: &Compartment, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str, open: bool) -> Result<Landed, String> {
+pub(crate) fn land_with(
+    ctx: &Ctx,
+    to: &Compartment,
+    source: &str,
+    id: &str,
+    hash: &str,
+    bytes: Option<&[u8]>,
+    rel: &str,
+    by: &str,
+    open: bool,
+) -> Result<Landed, String> {
     let path = to.dir.join(rel);
     if let Some(b) = bytes {
         let folder = path.parent().expect("in a folder");
@@ -1200,7 +1217,15 @@ pub(crate) fn land_with(ctx: &Ctx, to: &Compartment, source: &str, id: &str, has
 /// Open the work of `to`'s recipe `recipe` for the item at `rel` (of `source`), filling
 /// `{path}`, `{source}`, `{sid}` and the pairs of `extra` in its goal and asks. Used by
 /// matters entering a state that opens a work.
-pub(crate) fn open_recipe_work(root: &Path, to: &Compartment, recipe: &str, source: &str, rel: &str, extra: &[(String, String)], by: &str) -> Result<String, String> {
+pub(crate) fn open_recipe_work(
+    root: &Path,
+    to: &Compartment,
+    recipe: &str,
+    source: &str,
+    rel: &str,
+    extra: &[(String, String)],
+    by: &str,
+) -> Result<String, String> {
     let r = to.label.recipe.get(recipe).ok_or_else(|| format!("{} has no recipe '{recipe}'", to.id))?;
     let s = Path::new(rel).file_stem().and_then(|s| s.to_str()).map(sid).unwrap_or_default();
     let fill = |t: &str| {
@@ -1381,7 +1406,13 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
 
 /// Where an item goes, given what its routes say: the receiver must accept it (a routed
 /// source of its label names this one), else it stays with its source.
-fn destination<'a>(all: &'a [Compartment], c: &'a Compartment, name: &str, routed: Result<Option<CompartmentId>, Vec<CompartmentId>>, o: &mut Outcome) -> (&'a Compartment, String) {
+fn destination<'a>(
+    all: &'a [Compartment],
+    c: &'a Compartment,
+    name: &str,
+    routed: Result<Option<CompartmentId>, Vec<CompartmentId>>,
+    o: &mut Outcome,
+) -> (&'a Compartment, String) {
     match routed {
         Ok(None) => (c, name.to_owned()),
         Err(_) => {
@@ -1390,7 +1421,11 @@ fn destination<'a>(all: &'a [Compartment], c: &'a Compartment, name: &str, route
         }
         Ok(Some(t)) => {
             let accepting = all.iter().find(|x| x.id == t).and_then(|x| {
-                x.label.intake.iter().find(|(_, xs)| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.to_owned()))).map(|(n, _)| (x, n.clone()))
+                x.label
+                    .intake
+                    .iter()
+                    .find(|(_, xs)| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.to_owned())))
+                    .map(|(n, _)| (x, n.clone()))
             });
             match accepting {
                 Some((x, n)) => {
@@ -1820,7 +1855,10 @@ pub fn broken_labels(root: &Path) -> Vec<(String, String)> {
         }
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) && e.file_name() != crate::audit::AUDIT_DIR && !e.file_name().to_string_lossy().starts_with('.') {
+                if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
+                    && e.file_name() != crate::audit::AUDIT_DIR
+                    && !e.file_name().to_string_lossy().starts_with('.')
+                {
                     stack.push((e.path(), depth + 1));
                 }
             }
@@ -1837,7 +1875,12 @@ pub fn tick(root: &Path) -> i64 {
         .unwrap_or_default()
         .iter()
         .flat_map(|c| {
-            c.label.intake.values().filter(|s| s.kind == Kind::Pull || (s.kind == Kind::Device && s.every.is_some())).map(Source::every_secs).collect::<Vec<_>>()
+            c.label
+                .intake
+                .values()
+                .filter(|s| s.kind == Kind::Pull || (s.kind == Kind::Device && s.every.is_some()))
+                .map(Source::every_secs)
+                .collect::<Vec<_>>()
         })
         .min()
         .unwrap_or(300)
@@ -1908,7 +1951,13 @@ pub fn put(root: &Path, state: &Path, c: &CompartmentId, source: &str, name: &st
     fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let linked = fs::hard_link(&tmp, &path);
     let _ = fs::remove_file(&tmp);
-    linked.map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{source}/{name} is already there: an item is never replaced") } else { format!("{}: {e}", path.display()) })?;
+    linked.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{source}/{name} is already there: an item is never replaced")
+        } else {
+            format!("{}: {e}", path.display())
+        }
+    })?;
     // Unaudited, it is not there: a poll would take an item no one can trace.
     if let Err(e) = audit::append(
         root,

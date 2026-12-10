@@ -9,8 +9,7 @@
 //! records it. Devin's hooks see no `cwd`, and refuse with exit code 2.
 
 use crate::{
-    glob_reach, mcp_server_of, path_in, strings, tokens, Access, Adapter, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules, Usage,
-    UsageSource,
+    glob_reach, mcp_server_of, path_in, strings, tokens, Access, Adapter, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -19,18 +18,23 @@ use std::path::Path;
 pub struct Devin;
 
 const RESERVED: &[&str] = &[
-    "hooks", "permissions", "sandbox", "mcpServers", "read_config_from", "permission_mode", "subagents_enabled",
-    "local_tools_bypass_permissions", "proxy", "auto_update",
+    "hooks",
+    "permissions",
+    "sandbox",
+    "mcpServers",
+    "read_config_from",
+    "permission_mode",
+    "subagents_enabled",
+    "local_tools_bypass_permissions",
+    "proxy",
+    "auto_update",
 ];
 
 /// Commands (in the sandbox), plans, questions, skills, and listing MCP servers.
 /// The shell: its sandbox holds it (see Reach::Shell).
 const SHELL: &[&str] = &["exec", "get_output", "write_to_process", "kill_shell"];
 
-const INSIDE: &[&str] = &[
-    "todo_write", "exit_plan_mode", "ask_user_question", "skill",
-    "mcp_list_servers", "mcp_list_tools",
-];
+const INSIDE: &[&str] = &["todo_write", "exit_plan_mode", "ask_user_question", "skill", "mcp_list_servers", "mcp_list_tools"];
 
 /// Where Devin's file tools put the path.
 /// Devin keeps its conversations in SQLite: each model answer with its metrics (input not
@@ -59,7 +63,10 @@ impl Adapter for Devin {
                 // Devin reads these from the working directory up; their permissions, hooks
                 // and MCP servers would sit above cpt's.
                 project_files: strings(&[
-                    ".devin/config.json", ".devin/config.local.json", ".devin/hooks.v1.json", ".devin/mcp_config.json",
+                    ".devin/config.json",
+                    ".devin/config.local.json",
+                    ".devin/hooks.v1.json",
+                    ".devin/mcp_config.json",
                     ".devin/mcp_config.local.json",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (cloud sessions, a client \
@@ -119,9 +126,8 @@ impl Adapter for Devin {
         }
         // cpt decides what the folder may do (project settings that could widen it stop the
         // launch: see `refusals`), so Devin's own trust question is not asked.
-        let mut args = ["--sandbox", "--permission-mode", "autonomous", "--process-model", "in-process", "--respect-workspace-trust", "false"]
-            .map(str::to_owned)
-            .to_vec();
+        let mut args =
+            ["--sandbox", "--permission-mode", "autonomous", "--process-model", "in-process", "--respect-workspace-trust", "false"].map(str::to_owned).to_vec();
         if let Some(m) = &r.model {
             args.extend(["--model".to_owned(), m.clone()]);
         }
@@ -135,9 +141,7 @@ impl Adapter for Devin {
         let path = || path_in(ti, PATH_KEYS);
         Ok(match tool {
             "read" | "notebook_read" => Reach::Files(vec![(Access::Read, path().ok_or_else(|| format!("{tool} without a path"))?)]),
-            "write" | "edit" | "notebook_edit" => {
-                Reach::Files(vec![(Access::Write, path().ok_or_else(|| format!("{tool} without a path"))?)])
-            }
+            "write" | "edit" | "notebook_edit" => Reach::Files(vec![(Access::Write, path().ok_or_else(|| format!("{tool} without a path"))?)]),
             "apply_patch" => super::codex::Codex.classify(tool, ti, cwd)?,
             "grep" => Reach::Files(vec![(Access::Read, path().unwrap_or_else(|| cwd.to_path_buf()))]),
             "glob" => glob_reach(path().unwrap_or_else(|| cwd.to_path_buf()), ti["pattern"].as_str()),
@@ -161,11 +165,7 @@ impl Adapter for Devin {
     fn render(&self, deny: Option<&str>) -> HookOut {
         match deny {
             // Devin blocks on exit code 2, with the reason on stderr and in the JSON.
-            Some(reason) => HookOut {
-                stdout: Some(json!({ "decision": "block", "reason": reason }).to_string()),
-                stderr: Some(reason.to_owned()),
-                exit: 2,
-            },
+            Some(reason) => HookOut { stdout: Some(json!({ "decision": "block", "reason": reason }).to_string()), stderr: Some(reason.to_owned()), exit: 2 },
             None => HookOut::default(),
         }
     }

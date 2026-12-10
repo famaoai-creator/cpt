@@ -39,7 +39,10 @@ impl T {
         let t = T { root: base.join("work"), state: base.join("state"), config: base.join("config"), ffmpeg: base.join("bin/ffmpeg"), _tmp: tmp };
         t.w(&t.root.join(cpt::ROOT_FILE), "");
         for c in ["company-a", "company-b"] {
-            t.w(&t.root.join(c).join(".label.toml"), &format!("compartment = \"{c}\"\nallow = []\n[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+00:00\"\n"));
+            t.w(
+                &t.root.join(c).join(".label.toml"),
+                &format!("compartment = \"{c}\"\nallow = []\n[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+00:00\"\n"),
+            );
         }
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
         t.w(&t.ffmpeg, FFMPEG);
@@ -72,7 +75,11 @@ impl T {
     fn meeting_by(&self, c: &str, uid: &str, start: i64, end: i64, by: &str) -> String {
         let now = cpt::clock::now_unix();
         let ics_time = |t: i64| cpt::clock::rfc3339(now + t).replace(['-', ':'], "");
-        let ics = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{uid}\nSUMMARY:Weekly\nDTSTART:{}\nDTEND:{}\nEND:VEVENT\nEND:VCALENDAR\n", ics_time(start), ics_time(end));
+        let ics = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{uid}\nSUMMARY:Weekly\nDTSTART:{}\nDTEND:{}\nEND:VEVENT\nEND:VCALENDAR\n",
+            ics_time(start),
+            ics_time(end)
+        );
         let id = cpt::CompartmentId::new(c).unwrap();
         let map = cpt::agenda_in::Map { zone: Some("+00:00".into()), ..Default::default() };
         let dir = self.root.join(c);
@@ -200,7 +207,8 @@ fn a_meeting_not_from_the_calendar_or_moved_by_hand_is_not_a_rules_to_start() {
     assert!(!ok && err.contains("was not accepted from its calendar"), "{err}");
     // A calendar meeting moved by hand on the agenda.
     let m = t.meeting("company-a", "weekly@a", 3600, 7200);
-    let entry = cpt::agenda::list(&t.root, None, &cpt::agenda::Window::default()).unwrap().into_iter().find(|i| i.refs.iter().any(|r| r.ends_with(&m))).unwrap();
+    let entry =
+        cpt::agenda::list(&t.root, None, &cpt::agenda::Window::default()).unwrap().into_iter().find(|i| i.refs.iter().any(|r| r.ends_with(&m))).unwrap();
     let moved = cpt::agenda::Spec { at: Some(cpt::clock::rfc3339(now)), end: Some(cpt::clock::rfc3339(now + 600)), ..Default::default() };
     cpt::agenda::change(&t.root, &entry.id, &moved, "program").unwrap();
     let (ok, _, err) = t.capture(&m);
@@ -234,7 +242,10 @@ fn a_shadow_record_rule_records_what_it_would_start_and_starts_nothing() {
 fn a_hold_or_a_cedar_forbid_stops_a_rule_from_starting_it() {
     let t = T::new(true);
     // The operator's files, as the person accepted them (before cpt first runs).
-    t.w(&t.config.join("controls/no-rec.cedar"), "@id(\"no-recording-a\")\nforbid (principal, action == Cpt::Action::\"record\", resource == Cpt::Compartment::\"company-a\");\n");
+    t.w(
+        &t.config.join("controls/no-rec.cedar"),
+        "@id(\"no-recording-a\")\nforbid (principal, action == Cpt::Action::\"record\", resource == Cpt::Compartment::\"company-a\");\n",
+    );
     t.policy(RULE);
     let m = t.meeting("company-a", "weekly@a", -1, 1800);
     cpt::autonomy::hold(&t.root, &t.state, "all", "away", "person:t").unwrap();
@@ -314,8 +325,11 @@ fn a_rules_recording_stops_at_the_scheduled_end_and_its_overrun() {
     assert_eq!(started_span(&t, &m).unwrap().1, end);
     // With a minute's overrun: past the scheduled end, and stopped a minute after it.
     let t = T::new(true);
-    t.policy(&RULE.replace("mode = ", "overrun_minutes = 1
-mode = "));
+    t.policy(&RULE.replace(
+        "mode = ",
+        "overrun_minutes = 1
+mode = ",
+    ));
     let m = t.meeting("company-a", "short@a", -1, 20);
     let (ok, v, err) = t.capture(&m);
     assert!(ok, "{err}");
@@ -362,7 +376,10 @@ fn a_record_rule_starts_a_meeting_a_rule_accepted_only_when_it_says_rule_accepte
     assert_eq!((t.wavs(), t.rows("capture-record-start")), (0, 0));
     assert!(cpt::autonomy::ledger(&t.state).unwrap().iter().all(|d| d.decision != "record"), "nothing was decided");
     // The person writes that the record rule follows the agenda rule's accepts too.
-    t.policy(&format!("{}[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-a\"\nmode = \"live\"\n", RULE.replace("mode = ", "rule_accepted = true\nmode = ")));
+    t.policy(&format!(
+        "{}[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-a\"\nmode = \"live\"\n",
+        RULE.replace("mode = ", "rule_accepted = true\nmode = ")
+    ));
     let (ok, v, err) = t.capture(&m);
     assert!(ok, "{err}");
     assert_eq!(v["status"], "recorded", "{v}");
@@ -528,14 +545,18 @@ fn a_rule_does_not_bring_back_or_move_a_calendar_meeting_the_person_cancelled() 
     let t = T::new(true);
     t.policy("[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-a\"\nmode = \"live\"\n");
     let m = t.meeting("company-a", "weekly@a", 3600, 7200);
-    let entry = cpt::agenda::list(&t.root, None, &cpt::agenda::Window::default()).unwrap().into_iter().find(|i| i.refs.iter().any(|r| r.ends_with(&m))).unwrap();
+    let entry =
+        cpt::agenda::list(&t.root, None, &cpt::agenda::Window::default()).unwrap().into_iter().find(|i| i.refs.iter().any(|r| r.ends_with(&m))).unwrap();
     cpt::agenda::mark(&t.root, &entry.id, "cancelled", Some("not this week"), "person:t").unwrap();
     let (ok, _, err) = t.cpt(&["agenda", "reopen", &entry.id], false);
     assert!(!ok && err.contains("its calendar made"), "{err}");
     let (ok, _, err) = t.cpt(&["agenda", "change", &entry.id, "--title", "x"], false);
     assert!(!ok && err.contains("its calendar made"), "{err}");
     // Nor does it make an entry look calendared.
-    let (ok, _, err) = t.cpt(&["agenda", "add", "--compartment", "company-a", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00", "--ref", "intake:cal/x-0000"], false);
+    let (ok, _, err) = t.cpt(
+        &["agenda", "add", "--compartment", "company-a", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00", "--ref", "intake:cal/x-0000"],
+        false,
+    );
     assert!(!ok && err.contains("calendar reference"), "{err}");
 }
 
@@ -551,8 +572,12 @@ fn expire_removes_only_what_cpt_recorded_longer_ago_than_keep_days() {
     let recorded = |name: &str, slot: i64| {
         let path = dir.join(name);
         t.w(&path, "pcm");
-        cpt::audit::append(&t.root, &serde_json::json!({"tool":"cpt capture-audio","access":"write","event":"capture-audio-recorded","event_id":"m","compartment":"company-a",
-            "slot":slot,"path":path,"sha256":"x"})).unwrap();
+        cpt::audit::append(
+            &t.root,
+            &serde_json::json!({"tool":"cpt capture-audio","access":"write","event":"capture-audio-recorded","event_id":"m","compartment":"company-a",
+            "slot":slot,"path":path,"sha256":"x"}),
+        )
+        .unwrap();
         path
     };
     let old = recorded("m-1-old.wav", now - 8 * 86_400);

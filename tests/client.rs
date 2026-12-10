@@ -71,10 +71,13 @@ fn a_programs_state_is_kept_per_compartment_and_its_sql_stays_in_its_own_tables(
 
     // A one-time approval: consumed once.
     let launch = || {
-        a.tx(&[Statement::new(Sql::per("UPDATE attempts SET phase = 'launching' WHERE ref = ?1 AND phase = 'planned'", "UPDATE attempts SET phase = 'launching' WHERE ref = $1 AND phase = 'planned'"))
-            .param("w1:1")
-            .changed(1)])
-        .unwrap()
+        a.tx(&[Statement::new(Sql::per(
+            "UPDATE attempts SET phase = 'launching' WHERE ref = ?1 AND phase = 'planned'",
+            "UPDATE attempts SET phase = 'launching' WHERE ref = $1 AND phase = 'planned'",
+        ))
+        .param("w1:1")
+        .changed(1)])
+            .unwrap()
     };
     assert!(launch().committed);
     let again = launch();

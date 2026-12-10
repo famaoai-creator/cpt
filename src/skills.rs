@@ -137,7 +137,10 @@ pub fn knowledge_path_ok(rel: &str) -> bool {
     let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     let named = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     parts.len() == 2
-        && (parts[0] == DIR || parts[0].strip_prefix(&format!("{DIR}-")).is_some_and(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')))
+        && (parts[0] == DIR
+            || parts[0]
+                .strip_prefix(&format!("{DIR}-"))
+                .is_some_and(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')))
         && named(parts[1])
 }
 
@@ -177,11 +180,8 @@ pub fn place(skills: &[Skill], agent_home: &Path, dirs: &[String], own: &Path) -
         let manifest = root.join(MANIFEST);
         let before: Vec<String> = fs::read_to_string(&manifest).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         if let Ok(rd) = fs::read_dir(&root) {
-            let strange: Vec<String> = rd
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n != MANIFEST && !before.contains(n))
-                .collect();
+            let strange: Vec<String> =
+                rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != MANIFEST && !before.contains(n)).collect();
             if !strange.is_empty() {
                 return Err(format!(
                     "{} holds {} that cpt did not put there; a person moves each skill to {} (or removes it), then starts again",

@@ -100,10 +100,9 @@ fn codex_gets_the_same_rules_in_its_own_config() {
     let (_t, root) = tree();
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"codex\", \"inbox\", \"github.com\"]\ninner = [\"inner-a\"]\n").unwrap();
     let home = root.parent().unwrap().join("home");
-    let c = connect::Connections::parse(
-        "[inbox]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"inbox.py\"]\nenv = { INBOX = \"{secrets}/inbox.txt\" }\n",
-    )
-    .unwrap();
+    let c =
+        connect::Connections::parse("[inbox]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"inbox.py\"]\nenv = { INBOX = \"{secrets}/inbox.txt\" }\n")
+            .unwrap();
     let cwd = root.join("b");
     let p = run::plan(&input(&cwd, &home, &c)).unwrap();
     assert_eq!(p.agent, connect::Agent::Builtin("codex"));
@@ -178,8 +177,11 @@ fn devin_gets_the_same_rules_in_its_own_config() {
     assert_eq!(p.agent, connect::Agent::Builtin("devin"));
     assert_eq!(p.agent_home, PathBuf::from("/state/agents/company-b.devin"));
     // Its own home and folders: its sign-in, and nothing read from the person's ~/.claude.
-    for (k, v) in [("HOME", "/state/agents/company-b.devin"), ("XDG_CONFIG_HOME", "/state/agents/company-b.devin/config"),
-                   ("XDG_DATA_HOME", "/state/agents/company-b.devin/data")] {
+    for (k, v) in [
+        ("HOME", "/state/agents/company-b.devin"),
+        ("XDG_CONFIG_HOME", "/state/agents/company-b.devin/config"),
+        ("XDG_DATA_HOME", "/state/agents/company-b.devin/data"),
+    ] {
         assert!(p.env.contains(&(k.into(), v.into())), "{k}");
     }
     assert_eq!(p.args, ["--sandbox", "--permission-mode", "autonomous", "--process-model", "in-process", "--respect-workspace-trust", "false"]);

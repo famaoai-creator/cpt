@@ -62,7 +62,13 @@ echo '{{"decision":"allow"}}'
         ),
     );
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let gate = cpt::gate::Gate { command: vec![script.display().to_string()], timeout_ms: 10_000, points: vec!["launch".into(), "tool".into()], cedar: None, store: Some("control".into()) };
+    let gate = cpt::gate::Gate {
+        command: vec![script.display().to_string()],
+        timeout_ms: 10_000,
+        points: vec!["launch".into(), "tool".into()],
+        cedar: None,
+        store: Some("control".into()),
+    };
     gate.check().unwrap();
     let read = |f: &str| fs::read_to_string(out.join(f)).unwrap().trim().to_owned();
 
@@ -85,11 +91,23 @@ echo '{{"decision":"allow"}}'
 
     // Once the gate answered, its grant is void, even to a process that read it.
     let stale = read("grant");
-    let e = cpt.send(&["store"], &json!({ "schema": "cpt.store/1", "op": "query", "ext": "control", "scope": OPERATOR, "grant": stale, "sql": "SELECT 1" }), "cpt.store/1").unwrap_err();
+    let e = cpt
+        .send(
+            &["store"],
+            &json!({ "schema": "cpt.store/1", "op": "query", "ext": "control", "scope": OPERATOR, "grant": stale, "sql": "SELECT 1" }),
+            "cpt.store/1",
+        )
+        .unwrap_err();
     assert_eq!(e.kind, "refused", "{e}");
     assert_eq!(fs::read_dir(state.join(cpt::store::GRANTS_DIR)).unwrap().count(), 0, "no grant is left behind");
     // A made-up grant is no grant.
-    let e = cpt.send(&["store"], &json!({ "schema": "cpt.store/1", "op": "query", "ext": "control", "scope": OPERATOR, "grant": "0".repeat(64), "sql": "SELECT 1" }), "cpt.store/1").unwrap_err();
+    let e = cpt
+        .send(
+            &["store"],
+            &json!({ "schema": "cpt.store/1", "op": "query", "ext": "control", "scope": OPERATOR, "grant": "0".repeat(64), "sql": "SELECT 1" }),
+            "cpt.store/1",
+        )
+        .unwrap_err();
     assert_eq!(e.kind, "refused", "{e}");
 
     // The audit log says which writes were the gate's.
@@ -100,7 +118,9 @@ echo '{{"decision":"allow"}}'
 
 #[test]
 fn a_store_needs_a_program_to_use_it() {
-    let e = cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["tool".into()], cedar: Some(String::new()), store: Some("control".into()) }.check().unwrap_err();
+    let e = cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["tool".into()], cedar: Some(String::new()), store: Some("control".into()) }
+        .check()
+        .unwrap_err();
     assert!(e.contains("store is for the gate's program"), "{e}");
     let e = cpt::gate::Gate::parse("command = [\"g\"]\nstore = \"Bad Name\"\n").unwrap_err();
     assert!(e.contains("registered extension's name"), "{e}");

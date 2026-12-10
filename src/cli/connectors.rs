@@ -10,7 +10,9 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
     let labels: Vec<(cpt::CompartmentId, cpt::label::Label)> = match find_root(cwd) {
         Some(root) => cpt::run::compartments(&root)?
             .into_iter()
-            .filter_map(|(id, dir)| std::fs::read_to_string(dir.join(cpt::label::LABEL_FILE)).ok().and_then(|t| cpt::label::Label::parse(&t).ok()).map(|l| (id, l)))
+            .filter_map(|(id, dir)| {
+                std::fs::read_to_string(dir.join(cpt::label::LABEL_FILE)).ok().and_then(|t| cpt::label::Label::parse(&t).ok()).map(|l| (id, l))
+            })
             .collect(),
         None => Vec::new(),
     };

@@ -78,11 +78,8 @@ fn inline_markdown(spans: &[InlineContent]) -> String {
 }
 
 fn table_element_markdown(table: &Table) -> String {
-    let rows: Vec<Vec<String>> = table
-        .rows
-        .iter()
-        .map(|row| row.cells.iter().map(|cell| elements_markdown(&cell.content).trim().replace('\n', " ")).collect())
-        .collect();
+    let rows: Vec<Vec<String>> =
+        table.rows.iter().map(|row| row.cells.iter().map(|cell| elements_markdown(&cell.content).trim().replace('\n', " ")).collect()).collect();
     markdown_table(&rows)
 }
 
@@ -207,11 +204,7 @@ pub struct RenderReport {
 /// Render canonical Markdown to the target format. `fonts` are `(name, bytes)`
 /// TrueType/OpenType pairs used only for the PDF target, for Unicode coverage
 /// (CJK) beyond the bundled fallback; they are ignored for Office targets.
-pub fn render_markdown(
-    markdown: &str,
-    target: RenderTarget,
-    fonts: &[(String, Vec<u8>)],
-) -> Result<(Vec<u8>, RenderReport), String> {
+pub fn render_markdown(markdown: &str, target: RenderTarget, fonts: &[(String, Vec<u8>)]) -> Result<(Vec<u8>, RenderReport), String> {
     if markdown.len() as u64 > MAX_MARKDOWN_BYTES {
         return Err(format!("markdown source is larger than {} MiB", MAX_MARKDOWN_BYTES / 1024 / 1024));
     }
@@ -236,12 +229,9 @@ pub fn render_markdown(
             Ok((bytes, report))
         }
         RenderTarget::Pdf => {
-            let mut pdf = if fonts.is_empty() {
-                pdf_oxide::api::Pdf::from_markdown(markdown)
-            } else {
-                pdf_oxide::api::Pdf::from_markdown_with_fonts(markdown, fonts)
-            }
-            .map_err(|e| format!("render to pdf failed: {e}"))?;
+            let mut pdf =
+                if fonts.is_empty() { pdf_oxide::api::Pdf::from_markdown(markdown) } else { pdf_oxide::api::Pdf::from_markdown_with_fonts(markdown, fonts) }
+                    .map_err(|e| format!("render to pdf failed: {e}"))?;
             let bytes = pdf.save_to_bytes().map_err(|e| format!("serializing the pdf failed: {e}"))?;
             let notes = if fonts.is_empty() {
                 vec!["no font supplied — text outside the bundled fallback coverage (CJK) may not render; pass --font".to_string()]

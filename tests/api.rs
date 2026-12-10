@@ -252,7 +252,8 @@ fn an_openai_style_api_works_the_same_way() {
 #[test]
 fn an_api_connection_is_checked_before_it_starts() {
     use cpt::adapter::{builtin::api::Api, Adapter, Rules};
-    let mut r = Rules { agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
+    let mut r =
+        Rules { agent_home: "/s/b.api".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook api".into(), model: Some("m".into()), ..Rules::default() };
     let launch = |r: &Rules| Api.launch(r);
     assert!(launch(&r).unwrap_err().contains("protocol"));
     r.llm_settings.insert("protocol".into(), json!("anthropic"));
@@ -260,7 +261,9 @@ fn an_api_connection_is_checked_before_it_starts() {
     assert_eq!(l.args, ["agent", "--config", "/s/b.api/agent.json"]);
     let c: Value = serde_json::from_str(&l.files[0].1).unwrap();
     assert_eq!((c["url"].as_str(), c["auth"].as_str()), (Some("https://api.anthropic.com"), Some("x-api-key")));
-    for (k, v) in [("url", json!("http://example.com")), ("headers", json!({ "Authorization": "Bearer x" })), ("auth", json!("basic")), ("key_command", json!("cat key"))] {
+    for (k, v) in
+        [("url", json!("http://example.com")), ("headers", json!({ "Authorization": "Bearer x" })), ("auth", json!("basic")), ("key_command", json!("cat key"))]
+    {
         let mut bad = r.clone();
         bad.llm_settings.insert(k.into(), v);
         assert!(launch(&bad).is_err(), "{k}");
@@ -277,13 +280,18 @@ fn an_api_connection_is_checked_before_it_starts() {
 #[test]
 fn the_agent_will_not_run_with_settings_cpt_run_did_not_write() {
     let (port, _) = serve(openai);
-    let t = T::new(&format!("[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"m\"\nsettings = {{ protocol = \"openai\", url = \"http://localhost:{port}/v1\" }}\n"));
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"m\"\nsettings = {{ protocol = \"openai\", url = \"http://localhost:{port}/v1\" }}\n"
+    ));
     let (ok, _, err) = t.cpt(&["ask", "--llm", "b-api", "write a note"]);
     assert!(ok, "{err}");
     let home = t.state.join("agents/company-b.api");
     let real = fs::read_to_string(home.join("agent.json")).unwrap();
     let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
-    let run = audit.lines().find(|l| l.contains("\"event\":\"start\"")).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap()["run"].as_str().unwrap().to_owned();
+    let run = audit.lines().find(|l| l.contains("\"event\":\"start\"")).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap()["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     // A copy with no hook in it, written elsewhere; and the launch, which has ended.
     let fake = t.root.join("company-b/work/x/agent.json");
     fs::create_dir_all(fake.parent().unwrap()).unwrap();

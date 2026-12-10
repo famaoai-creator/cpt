@@ -9,9 +9,9 @@
 //! no value is ever printed. The suggested definition copies what is plainly not a secret
 //! and turns the rest into `{secret:<name>}`, for `cpt secret set`.
 
+use crate::adapter::mcp_configs::{Format, McpConfig};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use crate::adapter::mcp_configs::{Format, McpConfig};
 use std::path::{Path, PathBuf};
 
 /// One server found in an LLM's configuration.
@@ -200,7 +200,8 @@ fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name
     let (transport, target) = match (def.get("command").and_then(Value::as_str), url) {
         (Some(cmd), _) => {
             lines.push(format!("command = {}", toml_str(cmd)));
-            let args: Vec<String> = def.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+            let args: Vec<String> =
+                def.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
             let mut shown: Vec<String> = Vec::new();
             let mut i = 0;
             while i < args.len() {
@@ -217,7 +218,10 @@ fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name
                     continue;
                 }
                 if secret_here {
-                    review.push(format!("left out: argument {} looks like a secret; give it to the server through env as {{secret:<name>}} if it reads one", i + 1));
+                    review.push(format!(
+                        "left out: argument {} looks like a secret; give it to the server through env as {{secret:<name>}} if it reads one",
+                        i + 1
+                    ));
                 } else {
                     shown.push(a.clone());
                 }
@@ -250,11 +254,19 @@ fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name
                         params.push(kv.to_owned());
                     }
                 }
-                if params.is_empty() { base.to_owned() } else { format!("{base}?{}", params.join("&")) }
+                if params.is_empty() {
+                    base.to_owned()
+                } else {
+                    format!("{base}?{}", params.join("&"))
+                }
             };
             lines.push(format!("url = {}", toml_str(&full)));
             let t = def.get("type").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| {
-                if url_key == "url" { url_type.to_owned() } else { "http".to_owned() }
+                if url_key == "url" {
+                    url_type.to_owned()
+                } else {
+                    "http".to_owned()
+                }
             });
             lines.push(format!("type = {}", toml_str(&t)));
             (t, shown)
@@ -329,7 +341,8 @@ fn tell_apart(found: &mut [FoundServer]) {
         if clash {
             let old = found[i].allow_name.clone();
             let new = format!("{old}-{}", found[i].source);
-            found[i].connection = found[i].connection.replacen(&format!("[{old}]"), &format!("[{new}]"), 1).replace(&format!("{{secret:{old}-"), &format!("{{secret:{new}-"));
+            found[i].connection =
+                found[i].connection.replacen(&format!("[{old}]"), &format!("[{new}]"), 1).replace(&format!("{{secret:{old}-"), &format!("{{secret:{new}-"));
             for s in &mut found[i].secrets {
                 *s = s.replacen(&old, &new, 1);
             }
@@ -386,4 +399,3 @@ pub fn local(home: &Path, project: Option<&Path>) -> Vec<FoundServer> {
     tell_apart(&mut out);
     out
 }
-

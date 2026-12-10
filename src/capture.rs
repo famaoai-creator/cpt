@@ -86,8 +86,7 @@ enum Tracks {
 }
 
 /// The length of a recording segment (`segment_seconds`).
-pub const SEGMENT_SECONDS: std::ops::RangeInclusive<u32> =
-    3..=cpt_adapter::driver::media::SEGMENT_SECONDS_MAX;
+pub const SEGMENT_SECONDS: std::ops::RangeInclusive<u32> = 3..=cpt_adapter::driver::media::SEGMENT_SECONDS_MAX;
 
 /// `[screen]` in media.toml: which apps' windows may be taken during this
 /// compartment's granted or started events, how often, and what counts as the same picture.
@@ -220,7 +219,10 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
             .min()
             .ok_or("no calendar event or recording grant of this event: there is no event to mark done (cpt capture-audio stop stops a recording)")?;
         if now < begun {
-            return Err(format!("the event begins at {}: done closes an event under way or over; to not record it, use cpt capture-audio stop", crate::clock::rfc3339(begun)));
+            return Err(format!(
+                "the event begins at {}: done closes an event under way or over; to not record it, use cpt capture-audio stop",
+                crate::clock::rfc3339(begun)
+            ));
         }
     }
     let until = [scheduled_end.map(|e| e + i64::from(crate::autonomy::RECORD_OVERRUN_MAX) * 60), granted_end]
@@ -274,28 +276,17 @@ struct Selection {
 }
 
 fn selector_text(input: &Input) -> String {
-    input.uid.as_ref().map_or_else(
-        || format!("label:{}", input.label),
-        |uid| format!("uid:{uid}"),
-    )
+    input.uid.as_ref().map_or_else(|| format!("label:{}", input.label), |uid| format!("uid:{uid}"))
 }
 
 fn selector_from_text(value: &str) -> Result<Selector, String> {
-    let (kind, text) = value
-        .split_once(':')
-        .ok_or("use uid:… or label:… from the device list")?;
+    let (kind, text) = value.split_once(':').ok_or("use uid:… or label:… from the device list")?;
     if text.is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
         return Err("invalid audio device selector".into());
     }
     match kind {
-        "uid" => Ok(Selector {
-            uid: Some(text.into()),
-            label: None,
-        }),
-        "label" => Ok(Selector {
-            uid: None,
-            label: Some(text.into()),
-        }),
+        "uid" => Ok(Selector { uid: Some(text.into()), label: None }),
+        "label" => Ok(Selector { uid: None, label: Some(text.into()) }),
         _ => Err("use uid:… or label:… from the device list".into()),
     }
 }
@@ -310,16 +301,8 @@ fn prompt_choice(inputs: &[Input], prompt: &str) -> Result<Selector, String> {
     eprint!("{prompt}");
     io::stderr().flush().map_err(|e| e.to_string())?;
     let mut response = String::new();
-    io::stdin()
-        .read_line(&mut response)
-        .map_err(|e| e.to_string())?;
-    let input = response
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|n| inputs.get(n))
-        .ok_or("choose a listed device number")?;
+    io::stdin().read_line(&mut response).map_err(|e| e.to_string())?;
+    let input = response.trim().parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| inputs.get(n)).ok_or("choose a listed device number")?;
     selector_from_text(&selector_text(input))
 }
 
@@ -328,16 +311,9 @@ fn choose(inputs: &[Input], options: &[&str]) -> Result<(Selector, Selector), St
         [mic, monitor] => (selector_from_text(mic)?, selector_from_text(monitor)?),
         [] => {
             list_choices(inputs);
-            (
-                prompt_choice(inputs, "Microphone number: ")?,
-                prompt_choice(inputs, "Speaker/loopback input number: ")?,
-            )
+            (prompt_choice(inputs, "Microphone number: ")?, prompt_choice(inputs, "Speaker/loopback input number: ")?)
         }
-        _ => {
-            return Err(
-                "expected select <event-id> [<microphone-selector> <loopback-selector>]".into(),
-            )
-        }
+        _ => return Err("expected select <event-id> [<microphone-selector> <loopback-selector>]".into()),
     };
     if select(inputs, &microphone)?.index == select(inputs, &loopback)?.index {
         return Err("microphone and speaker/loopback must be different inputs".into());
@@ -350,14 +326,7 @@ fn select<'a>(inputs: &'a [Input], selector: &Selector) -> Result<&'a Input, Str
         return Err("select each audio input by UID or exact label".into());
     }
     let mut matches = inputs.iter().filter(|input| {
-        selector
-            .uid
-            .as_ref()
-            .is_none_or(|uid| input.uid.as_ref() == Some(uid))
-            && selector
-                .label
-                .as_ref()
-                .is_none_or(|label| &input.label == label)
+        selector.uid.as_ref().is_none_or(|uid| input.uid.as_ref() == Some(uid)) && selector.label.as_ref().is_none_or(|label| &input.label == label)
     });
     let input = matches.next().ok_or("configured audio input is absent")?;
     if matches.next().is_some() {
@@ -414,9 +383,7 @@ fn valid_destination(host: &str) -> bool {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
 }
 
@@ -424,12 +391,8 @@ fn limit(grant: &Grant, seconds: u32, now: i64) -> Result<(i64, i64), String> {
     if !(grant.start_unix..grant.end_unix).contains(&now) {
         return Err("the recording grant is outside its approved time window".into());
     }
-    let slot =
-        grant.start_unix + (now - grant.start_unix) / i64::from(seconds) * i64::from(seconds);
-    Ok((
-        slot,
-        grant.end_unix.min(slot.saturating_add(i64::from(seconds))),
-    ))
+    let slot = grant.start_unix + (now - grant.start_unix) / i64::from(seconds) * i64::from(seconds);
+    Ok((slot, grant.end_unix.min(slot.saturating_add(i64::from(seconds)))))
 }
 
 pub fn run(
@@ -443,22 +406,13 @@ pub fn run(
 ) -> Result<Value, crate::CptError> {
     let (args, expected_authorization) = match args {
         [command @ .., "--authorization", slot, expires, revision]
-            if !camera
-                && !window
-                && matches!(
-                    command,
-                    ["stream", _, "--to", _]
-                        | ["stream-mono", _, _, "--to", _]
-                        | ["play-controlled", _]
-                ) =>
+            if !camera && !window && matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled", _]) =>
         {
             (
                 command,
                 Some((
                     slot.parse::<i64>().map_err(|_| "invalid authorized slot")?,
-                    expires
-                        .parse::<i64>()
-                        .map_err(|_| "invalid authorization expiry")?,
+                    expires.parse::<i64>().map_err(|_| "invalid authorization expiry")?,
                     *revision,
                 )),
             )
@@ -470,30 +424,20 @@ pub fn run(
         (hook.accepted)(&reg)?;
     }
     store::scope_ok(&reg, place.compartment.as_str(), &place.root)?;
-    let crate::locate::Location::Compartment { label, .. } =
-        crate::locate::locate(&place.dir, &place.dir)?.location
-    else {
+    let crate::locate::Location::Compartment { label, .. } = crate::locate::locate(&place.dir, &place.dir)?.location else {
         return Err("capture requires a compartment".into());
     };
     if label.status != crate::label::Status::Active {
         return Err("capture requires an active compartment".into());
     }
-    let backend: Backend =
-        serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
+    let backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| e.to_string())? != place.dir {
         return Err("capture settings need the current compartment folder".into());
     }
     // The programs the device driver's plans run, each under its tool's name.
     let programs = crate::seam::audio::programs(&reg.settings)?;
     let seams = crate::seam::Config::load(Some(config))?;
-    let devices = || {
-        crate::seam::audio::CaptureDevices::here(
-            config,
-            seams.media.as_ref(),
-            &programs,
-            camera,
-        )
-    };
+    let devices = || crate::seam::audio::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
     if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
         return Err("expected capture-window capture <event-id>".into());
     }
@@ -503,8 +447,7 @@ pub fn run(
             .iter()
             .map(|input| {
                 let selector = selector_text(input);
-                let selectable = selector_from_text(&selector)
-                    .is_ok_and(|choice| select(&inputs, &choice).is_ok());
+                let selectable = selector_from_text(&selector).is_ok_and(|choice| select(&inputs, &choice).is_ok());
                 json!({"index":input.index,"label":input.label,"uid":input.uid,
                 "selector":selector,"selectable":selectable})
             })
@@ -524,10 +467,7 @@ pub fn run(
     if settings.keep_awake.as_deref().is_some_and(|p| !p.is_absolute() || !p.is_file()) {
         return Err("keep_awake must be the absolute path of the program that keeps the machine awake".into());
     }
-    if settings
-        .camera_fps
-        .is_some_and(|fps| !(1..=120).contains(&fps))
-    {
+    if settings.camera_fps.is_some_and(|fps| !(1..=120).contains(&fps)) {
         return Err("camera_fps must be between 1 and 120".into());
     }
     if let Some(screen) = &settings.screen {
@@ -566,10 +506,7 @@ pub fn run(
         _ => None,
     };
     let after_window = match args {
-        ["capture", _, "--window", _, _, "--after-window", slot] if !camera && !window => Some(
-            slot.parse::<i64>()
-                .map_err(|_| "invalid window capture slot")?,
-        ),
+        ["capture", _, "--window", _, _, "--after-window", slot] if !camera && !window => Some(slot.parse::<i64>().map_err(|_| "invalid window capture slot")?),
         _ => None,
     };
     let (event, selection_options, probe, destination) = match args {
@@ -591,12 +528,7 @@ pub fn run(
         ["select", event, options @ ..] => (*event, Some(options), false, None),
         _ => return Err("expected devices | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
-    if event.is_empty()
-        || event.len() > 64
-        || !event
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
+    if event.is_empty() || event.len() > 64 || !event.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
         return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})").into());
     }
     let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
@@ -617,21 +549,19 @@ pub fn run(
             if stopped(state, place, event)? {
                 return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
             }
-            let calendared =
-                crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
+            let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
             // Two events are never one recording: a lead starts only once the event
             // before it is over (as scheduled, and as recorded), an overrun stops at the
             // next one's scheduled start. Refused before deciding, so no rule decides early.
-            let floor = calendared.start_unix.min(
-                calendared
-                    .before_end
-                    .into_iter()
-                    .chain(recorded_until_before(place, event, calendared.start_unix)?)
-                    .max()
-                    .unwrap_or(i64::MIN),
-            );
+            let floor = calendared
+                .start_unix
+                .min(calendared.before_end.into_iter().chain(recorded_until_before(place, event, calendared.start_unix)?).max().unwrap_or(i64::MIN));
             if crate::clock::now_unix() < floor {
-                return Err(format!("the event before it is scheduled or recorded until {}: this one is not recorded before then", crate::clock::rfc3339(floor)).into());
+                return Err(format!(
+                    "the event before it is scheduled or recorded until {}: this one is not recorded before then",
+                    crate::clock::rfc3339(floor)
+                )
+                .into());
             }
             // A span no recording can have is refused before deciding: a rule's decision
             // (and `daily`) is never spent on an event that cannot be recorded.
@@ -643,12 +573,11 @@ pub fn run(
                     crate::clock::rfc3339(calendared.end_unix),
                     most / 3600,
                     most % 3600 / 60
-                ).into());
+                )
+                .into());
             }
             let start = (hook.start)(event, &calendared)?;
-            let ceiling = calendared
-                .after_start
-                .map_or(i64::MAX, |next| next.max(calendared.end_unix));
+            let ceiling = calendared.after_start.map_or(i64::MAX, |next| next.max(calendared.end_unix));
             synthesized = Grant {
                 event: event.into(),
                 start_unix: (calendared.start_unix - start.lead).max(floor),
@@ -682,8 +611,8 @@ pub fn run(
         // person's standing grant stands, and only for the span the verified audit log says
         // its start (person or live rule) recorded.
         (None, _) if matches!(args, ["evidence", _]) && settings.rule_record => {
-            let (start_unix, end_unix, _) = record_started(place, event)?
-                .ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
+            let (start_unix, end_unix, _) =
+                record_started(place, event)?.ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
             synthesized = Grant {
                 event: event.into(),
                 start_unix,
@@ -702,11 +631,14 @@ pub fn run(
         // started under the standing grant runs, and of one a rule started only when the
         // person's [screen] says rule_screenshots = true (the rule's grant is audio only).
         (None, _) if matches!(args, ["screen", ..]) && settings.rule_record => {
-            let (start_unix, end_unix, rule) = record_started(place, event)?
-                .ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
+            let (start_unix, end_unix, rule) =
+                record_started(place, event)?.ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
             if let Some(rule) = &rule {
                 if !settings.screen.as_ref().is_some_and(|s| s.rule_screenshots) {
-                    return Err(format!("rule {rule} started this recording, and media.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
+                    return Err(format!(
+                        "rule {rule} started this recording, and media.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)"
+                    )
+                    .into());
                 }
                 let hook = hook.ok_or("only cpt capture-audio decides whether a rule's recording goes on")?;
                 let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
@@ -730,13 +662,8 @@ pub fn run(
         (None, _) => return Err("no recording grant for this event".into()),
     };
     let window_target = if window {
-        let target = grant
-            .window
-            .as_ref()
-            .ok_or("this event does not have a window grant")?;
-        if [&target.app, &target.title].iter().any(|text| {
-            text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control)
-        }) {
+        let target = grant.window.as_ref().ok_or("this event does not have a window grant")?;
+        if [&target.app, &target.title].iter().any(|text| text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control)) {
             return Err("window grant requires an exact app and title".into());
         }
         Some(target)
@@ -744,17 +671,11 @@ pub fn run(
         None
     };
     if let ["capture", _, "--window", start, end, ..] = args {
-        if start.parse::<i64>().ok() != Some(grant.start_unix)
-            || end.parse::<i64>().ok() != Some(grant.end_unix)
-        {
+        if start.parse::<i64>().ok() != Some(grant.start_unix) || end.parse::<i64>().ok() != Some(grant.end_unix) {
             return Err("calendar window does not match the approved recording grant".into());
         }
     }
-    if grants.next().is_some()
-        || grant.start_unix < 0
-        || grant.end_unix <= grant.start_unix
-        || grant.end_unix - grant.start_unix > 12 * 3600
-    {
+    if grants.next().is_some() || grant.start_unix < 0 || grant.end_unix <= grant.start_unix || grant.end_unix - grant.start_unix > 12 * 3600 {
         return Err("an event requires a unique recording grant of at most 12 hours".into());
     }
     if matches!(args, ["evidence", _]) {
@@ -768,35 +689,22 @@ pub fn run(
         return Err("this event does not have an audio playback grant".into());
     }
     if (streaming || (checking && replay.is_none())) && (camera || !grant.stream) {
-        return Err(
-            "this event does not have an audio stream grant (set stream = true on its grant)"
-                .into(),
-        );
+        return Err("this event does not have an audio stream grant (set stream = true on its grant)".into());
     }
     let stream_tail = grant.stream_tail_seconds.unwrap_or(2);
-    if (streaming || (checking && replay.is_none()))
-        && grant.stream_tail_seconds.is_some()
-        && !(2..settings.segment_seconds).contains(&stream_tail)
-    {
+    if (streaming || (checking && replay.is_none())) && grant.stream_tail_seconds.is_some() && !(2..settings.segment_seconds).contains(&stream_tail) {
         return Err("stream_tail_seconds must be at least 2 and shorter than the segment".into());
     }
     if camera && !grant.camera {
-        return Err(
-            "this event does not have a camera grant (set camera = true on its grant)".into(),
-        );
+        return Err("this event does not have a camera grant (set camera = true on its grant)".into());
     }
     let destination_allowed = |label: &crate::label::Label| {
         destination.is_none_or(|host| {
-            valid_destination(host)
-                && grant.destinations.iter().any(|allowed| allowed == host)
-                && label.allow.iter().any(|allowed| allowed == host)
+            valid_destination(host) && grant.destinations.iter().any(|allowed| allowed == host) && label.allow.iter().any(|allowed| allowed == host)
         })
     };
     if !destination_allowed(&label) {
-        return Err(
-            "audio destination must be an exact host allowed by both the event and compartment"
-                .into(),
-        );
+        return Err("audio destination must be an exact host allowed by both the event and compartment".into());
     }
     if checking {
         let (slot, expires) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
@@ -804,14 +712,10 @@ pub fn run(
             return Err("the recording compartment is held".into());
         }
         if let Some(file) = replay {
-            let relative = file
-                .strip_prefix(&place.dir)
-                .map_err(|_| "replay file is outside the registered compartment")?;
+            let relative = file.strip_prefix(&place.dir).map_err(|_| "replay file is outside the registered compartment")?;
             if camera
                 || !relative.starts_with("work")
-                || !relative
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_)))
                 || !grant.replay_files.iter().any(|allowed| allowed == relative)
                 || file.canonicalize().map_err(|error| error.to_string())? != file
                 || !file.is_file()
@@ -819,9 +723,7 @@ pub fn run(
                 return Err("replay file must be explicitly authorized under the compartment work directory".into());
             }
             let from = crate::locate::locate(file, &place.dir)?;
-            if from.location.root() != Some(place.root.as_path())
-                || from.location.compartment() != Some(&place.compartment)
-            {
+            if from.location.root() != Some(place.root.as_path()) || from.location.compartment() != Some(&place.compartment) {
                 return Err("replay file belongs to a different compartment".into());
             }
             if args.first() == Some(&"begin-replay") {
@@ -835,10 +737,8 @@ pub fn run(
                 )?;
             }
         }
-        return Ok(
-            json!({"event":event,"destination":destination,"authorized":true,
-            "slot":slot,"expires":expires,"registration_sha256":reg.sha256}),
-        );
+        return Ok(json!({"event":event,"destination":destination,"authorized":true,
+            "slot":slot,"expires":expires,"registration_sha256":reg.sha256}));
     }
     let tool = if window {
         "cpt capture-window"
@@ -849,8 +749,7 @@ pub fn run(
     };
     let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
-    let identity =
-        serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
+    let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
     let tag = if camera { "-camera" } else { "" };
     let selection_path = lock_dir.join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
     if let Some(options) = selection_options {
@@ -858,12 +757,7 @@ pub fn run(
             return Err("the recording grant has already ended".into());
         }
         let inputs = devices()?.devices(camera)?;
-        let mut selected = Selection {
-            registration: reg.sha256.clone(),
-            microphone: None,
-            loopback: None,
-            camera: None,
-        };
+        let mut selected = Selection { registration: reg.sha256.clone(), microphone: None, loopback: None, camera: None };
         if camera {
             let lens = match options {
                 [] => {
@@ -915,12 +809,8 @@ pub fn run(
         .map_err(|e| e.to_string())?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) if streaming || playing => {
-            return Err("audio device is busy".into())
-        }
-        Err(std::fs::TryLockError::WouldBlock) => {
-            return Ok(json!({"event":event,"status":"busy","usable":false}))
-        }
+        Err(std::fs::TryLockError::WouldBlock) if streaming || playing => return Err("audio device is busy".into()),
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"event":event,"status":"busy","usable":false})),
         Err(e) => return Err(e.to_string().into()),
     }
     let (slot, end) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
@@ -934,22 +824,15 @@ pub fn run(
         None
     } else {
         let relative = &settings.output;
-        if !relative.starts_with("work")
-            || !relative
-                .components()
-                .all(|p| matches!(p, std::path::Component::Normal(_)))
-        {
+        if !relative.starts_with("work") || !relative.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
             return Err("output must be an existing directory under work/".into());
         }
         let directory = place.dir.join(relative);
-        if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir()
-        {
+        if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir() {
             return Err(crate::CptError::refused("the recording directory may not traverse a link"));
         }
         let destination = crate::locate::locate(&directory, &place.dir)?;
-        if destination.location.compartment() != Some(&place.compartment)
-            || destination.location.root() != Some(place.root.as_path())
-        {
+        if destination.location.compartment() != Some(&place.compartment) || destination.location.root() != Some(place.root.as_path()) {
             return Err("the recording directory must stay in the registered compartment".into());
         }
 
@@ -976,8 +859,7 @@ pub fn run(
     } else {
         match std::fs::read(&selection_path) {
             Ok(bytes) => {
-                let selection: Selection =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
                 if selection.registration != reg.sha256 {
                     return Err("recording registration changed; select the devices again".into());
                 }
@@ -1040,16 +922,9 @@ pub fn run(
     };
     authorize()?;
     if after_window.is_some() {
-        let expected = grant
-            .window
-            .as_ref()
-            .ok_or("this event does not have a window grant")?;
+        let expected = grant.window.as_ref().ok_or("this event does not have a window grant")?;
         let evidence = capture_evidence(place, grant, &settings, Some((slot, &reg.sha256)))?;
-        let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| {
-            artifacts
-                .iter()
-                .any(|artifact| artifact["status"] == "verified")
-        });
+        let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| artifacts.iter().any(|artifact| artifact["status"] == "verified"));
         if !verified
             || !crate::intake::confirm_front_window(
                 &expected.app,
@@ -1095,36 +970,20 @@ pub fn run(
                 devices.play(remaining as u32, controlled_playback, authorize)
             } else {
                 let inputs = devices.devices(false)?;
-                let choice = chosen
-                    .as_ref()
-                    .ok_or("select both audio devices for this event first")?;
+                let choice = chosen.as_ref().ok_or("select both audio devices for this event first")?;
                 authorize()?;
                 let seconds = end - crate::clock::now_unix() - i64::from(stream_tail);
                 if seconds <= 0 {
                     return Err("the authorized audio stream is ending".into());
                 }
                 let input = |track| {
-                    let selector = if track == "loopback" {
-                        &choice.loopback
-                    } else {
-                        &choice.microphone
-                    };
-                    select(
-                        &inputs,
-                        selector
-                            .as_ref()
-                            .ok_or("no input selected for the requested track")?,
-                    )
+                    let selector = if track == "loopback" { &choice.loopback } else { &choice.microphone };
+                    select(&inputs, selector.as_ref().ok_or("no input selected for the requested track")?)
                 };
                 if let Some(track) = mono {
                     devices.stream_mono(input(track)?, seconds as u32, authorize)
                 } else {
-                    devices.stream(
-                        input("microphone")?,
-                        input("loopback")?,
-                        seconds as u32,
-                        authorize,
-                    )
+                    devices.stream(input("microphone")?, input("loopback")?, seconds as u32, authorize)
                 }
             };
             audit::append(
@@ -1140,11 +999,7 @@ pub fn run(
     }
     let timeout = Duration::from_secs((budget - 1) as u64);
     if let Some(expected) = window_target {
-        let shot = crate::intake::capture_front_window(
-            &expected.app,
-            &expected.title,
-            timeout.min(Duration::from_secs(6)),
-        )?;
+        let shot = crate::intake::capture_front_window(&expected.app, &expected.title, timeout.min(Duration::from_secs(6)))?;
         let Some(shot) = shot else {
             return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
         };
@@ -1154,17 +1009,14 @@ pub fn run(
         }
         let target = target.ok_or("missing capture destination")?;
         let hash = audit::sha256_hex(&shot.bytes);
-        platform::publish_new_work_file(&place.root, &target, &shot.bytes)
-            .map_err(|e| e.to_string())?;
+        platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
         audit::append(
             &place.root,
             &json!({"tool":"cpt capture-window","access":"write","event":"capture-window-recorded",
             "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash,
             "registration_sha256":reg.sha256}),
         )?;
-        return Ok(
-            json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash}),
-        );
+        return Ok(json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash}));
     }
     // What a segment keeps: its files (the track each holds, if one) and what it reports.
     type Files = Vec<(Option<&'static str>, Vec<u8>)>;
@@ -1177,52 +1029,18 @@ pub fn run(
         }
         let timeout = timeout.min(Duration::from_secs((budget - 1) as u64));
         if camera {
-            let selector = chosen
-                .as_ref()
-                .and_then(|choice| choice.camera.as_ref())
-                .ok_or("select the camera for this event first")?;
+            let selector = chosen.as_ref().and_then(|choice| choice.camera.as_ref()).ok_or("select the camera for this event first")?;
             let source = select(&inputs, selector)?;
-            let jpeg = devices.frame(
-                source,
-                settings.camera_fps,
-                timeout.min(Duration::from_secs(8)),
-                authorize,
-            )?;
-            Ok((
-                vec![(None, jpeg)],
-                json!({"input":source.label,"format":"jpeg","frame_received":true}),
-            ))
+            let jpeg = devices.frame(source, settings.camera_fps, timeout.min(Duration::from_secs(8)), authorize)?;
+            Ok((vec![(None, jpeg)], json!({"input":source.label,"format":"jpeg","frame_received":true})))
         } else {
-            let (microphone, monitor) = if let Some(choice) = &chosen {
-                (&choice.microphone, &choice.loopback)
-            } else {
-                (&settings.microphone, &settings.loopback)
-            };
-            let mic = select(
-                &inputs,
-                microphone
-                    .as_ref()
-                    .ok_or("select the microphone for this event first")?,
-            )?;
-            let loopback = select(
-                &inputs,
-                monitor
-                    .as_ref()
-                    .ok_or("select the speaker/loopback input for this event first")?,
-            )?;
-            let seconds = if probe {
-                (budget - 2).min(2) as u32
-            } else {
-                (budget - 2) as u32
-            };
-            let capture_timeout = if probe {
-                timeout.min(Duration::from_secs(6))
-            } else {
-                timeout
-            };
-            let requested = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| error.to_string())?;
+            let (microphone, monitor) =
+                if let Some(choice) = &chosen { (&choice.microphone, &choice.loopback) } else { (&settings.microphone, &settings.loopback) };
+            let mic = select(&inputs, microphone.as_ref().ok_or("select the microphone for this event first")?)?;
+            let loopback = select(&inputs, monitor.as_ref().ok_or("select the speaker/loopback input for this event first")?)?;
+            let seconds = if probe { (budget - 2).min(2) as u32 } else { (budget - 2) as u32 };
+            let capture_timeout = if probe { timeout.min(Duration::from_secs(6)) } else { timeout };
+            let requested = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?;
             if !(slot..end).contains(&(requested.as_secs() as i64)) {
                 return Err("capture request fell outside the approved recording slot".into());
             }
@@ -1248,9 +1066,7 @@ pub fn run(
                     }
                     None => None,
                 };
-                let pcm = devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, running, || {
-                    stopped(state, place, event)
-                });
+                let pcm = devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, running, || stopped(state, place, event));
                 if awake.is_some() {
                     drop(awake);
                     audit::append(
@@ -1276,16 +1092,9 @@ pub fn run(
             } else {
                 vec![(None, stereo_wav(pcm)?)]
             };
-            let (mic_peak, loopback_peak) =
-                pcm.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .fold((0, 0), |(mic, loopback), frame| {
-                        (
-                            mic.max(i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs()),
-                            loopback.max(i16::from_le_bytes([frame[2], frame[3]]).unsigned_abs()),
-                        )
-                    });
+            let (mic_peak, loopback_peak) = pcm.as_chunks::<4>().0.iter().fold((0, 0), |(mic, loopback), frame| {
+                (mic.max(i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs()), loopback.max(i16::from_le_bytes([frame[2], frame[3]]).unsigned_abs()))
+            });
             let mut details = json!({"frames":pcm.len()/4,"capture_requested_unix_ms":requested_ms,
             "inputs":{"microphone":mic.label,"loopback":loopback.label},
             "peak_pcm":{"microphone":mic_peak,"loopback":loopback_peak}});
@@ -1309,16 +1118,11 @@ pub fn run(
     if probe {
         let mut report = match sample {
             Ok((_, mut details)) => {
-                let microphone_signal = details["peak_pcm"]["microphone"]
-                    .as_u64()
-                    .is_some_and(|peak| peak > 0);
-                let loopback_signal = details["peak_pcm"]["loopback"]
-                    .as_u64()
-                    .is_some_and(|peak| peak > 0);
+                let microphone_signal = details["peak_pcm"]["microphone"].as_u64().is_some_and(|peak| peak > 0);
+                let loopback_signal = details["peak_pcm"]["loopback"].as_u64().is_some_and(|peak| peak > 0);
                 let usable = camera || (microphone_signal && loopback_signal);
                 if !camera {
-                    details["signal_detected"] =
-                        json!({"microphone":microphone_signal,"loopback":loopback_signal});
+                    details["signal_detected"] = json!({"microphone":microphone_signal,"loopback":loopback_signal});
                 }
                 details["status"] = json!(if usable { "ready" } else { "no-signal" });
                 details["usable"] = json!(usable);
@@ -1392,9 +1196,7 @@ fn screen(
     options: &[&str],
     rule: Option<&str>,
 ) -> Result<Value, String> {
-    let shots = settings.screen.as_ref().ok_or(
-        "media.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken",
-    )?;
+    let shots = settings.screen.as_ref().ok_or("media.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken")?;
     let (mut app, mut title, mut rest) = (None, "", options);
     loop {
         match rest {
@@ -1438,12 +1240,7 @@ fn screen(
     authorize()?;
     let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_dir.join("screen.lock"))
-        .map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_dir.join("screen.lock")).map_err(|e| e.to_string())?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"event":event,"status":"busy","slot":slot})),
@@ -1597,19 +1394,9 @@ fn recorded_until_before(place: &work::Place, event: &str, start: i64) -> Result
         .max())
 }
 
-fn capture_evidence(
-    place: &work::Place,
-    grant: &Grant,
-    settings: &Settings,
-    window_slot: Option<(i64, &str)>,
-) -> Result<Value, crate::CptError> {
+fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, window_slot: Option<(i64, &str)>) -> Result<Value, crate::CptError> {
     use sha2::{Digest, Sha256};
-    if !settings.output.starts_with("work")
-        || !settings
-            .output
-            .components()
-            .all(|p| matches!(p, std::path::Component::Normal(_)))
-    {
+    if !settings.output.starts_with("work") || !settings.output.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
         return Err("output must be an existing directory under work/".into());
     }
     let directory = place.dir.join(&settings.output);
@@ -1652,15 +1439,11 @@ fn capture_evidence(
             _ => continue,
         };
         let slot = row["slot"].as_i64().ok_or("capture artifact has no slot")?;
-        if window_slot.is_some_and(|(expected_slot, registration)| {
-            kind != "window" || slot != expected_slot || row["registration_sha256"] != registration
-        }) {
+        if window_slot.is_some_and(|(expected_slot, registration)| kind != "window" || slot != expected_slot || row["registration_sha256"] != registration) {
             continue;
         }
         // Screenshots have their own cadence ([screen] interval_seconds).
-        if !(grant.start_unix..grant.end_unix).contains(&slot)
-            || (kind != "screen" && (slot - grant.start_unix) % segment != 0)
-        {
+        if !(grant.start_unix..grant.end_unix).contains(&slot) || (kind != "screen" && (slot - grant.start_unix) % segment != 0) {
             continue;
         }
         let filename = format!("{}-{slot}{suffix}", grant.event);
@@ -1668,18 +1451,12 @@ fn capture_evidence(
         if row["path"].as_str().map(std::path::Path::new) != Some(path.as_path()) {
             return Err("audit path does not match the granted capture artifact".into());
         }
-        let expected = row["sha256"]
-            .as_str()
-            .ok_or("capture artifact has no SHA-256")?;
+        let expected = row["sha256"].as_str().ok_or("capture artifact has no SHA-256")?;
         let status = match path.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
             Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 * 1024 => {
                 let mut hasher = Sha256::new();
-                let count = io::copy(
-                    &mut work::open_artifact(&path)?.take(64 * 1024 * 1024 + 1),
-                    &mut hasher,
-                )
-                .map_err(|e| e.to_string())?;
+                let count = io::copy(&mut work::open_artifact(&path)?.take(64 * 1024 * 1024 + 1), &mut hasher).map_err(|e| e.to_string())?;
                 if count <= 64 * 1024 * 1024 && format!("{:x}", hasher.finalize()) == expected {
                     "verified"
                 } else {
@@ -1689,8 +1466,7 @@ fn capture_evidence(
             Ok(_) => "unavailable",
             Err(error) => return Err(error.to_string().into()),
         };
-        let mut artifact =
-            json!({"kind":kind,"slot":slot,"file":filename,"status":status,"sha256":expected});
+        let mut artifact = json!({"kind":kind,"slot":slot,"file":filename,"status":status,"sha256":expected});
         if !track.is_empty() {
             artifact["track"] = json!(track);
         }
@@ -1699,10 +1475,7 @@ fn capture_evidence(
         }
         if kind == "audio" {
             if let Some(requested) = row.get("capture_requested_unix_ms") {
-                let requested_secs = requested
-                    .as_i64()
-                    .ok_or("invalid capture request timestamp")?
-                    / 1000;
+                let requested_secs = requested.as_i64().ok_or("invalid capture request timestamp")? / 1000;
                 let slot_end = grant.end_unix.min(slot.saturating_add(segment));
                 if !(slot..slot_end).contains(&requested_secs) {
                     return Err("capture request timestamp is outside the granted slot".into());
@@ -1717,23 +1490,17 @@ fn capture_evidence(
     }
     // A slot is recorded when its stereo file, or both its track files, are verified. Slots
     // after the event was marked done are not missing.
-    let verified_at = |slot: i64, track: &'static str| {
-        artifacts
-            .get(&(slot, "audio", track))
-            .is_some_and(|item| item["status"] == "verified")
-    };
+    let verified_at = |slot: i64, track: &'static str| artifacts.get(&(slot, "audio", track)).is_some_and(|item| item["status"] == "verified");
     let missing_audio_slots = (grant.start_unix..finished.map_or(grant.end_unix, |at| at.min(grant.end_unix)))
         .step_by(segment as usize)
         .filter(|slot| !verified_at(*slot, "") && !(verified_at(*slot, "mic") && verified_at(*slot, "loopback")))
         .collect::<Vec<_>>();
     let screens_kept = artifacts.keys().filter(|(_, kind, _)| *kind == "screen").count();
     let now = crate::clock::now_unix();
-    Ok(
-        json!({"event":grant.event,"screens":{"kept":screens_kept,"skipped":screens_skipped},"compartment":place.compartment,"work_folder":settings.output,
+    Ok(json!({"event":grant.event,"screens":{"kept":screens_kept,"skipped":screens_skipped},"compartment":place.compartment,"work_folder":settings.output,
         "start_unix":grant.start_unix,"end_unix":grant.end_unix,"finished_unix":finished,
         "ended":now >= grant.end_unix || finished.is_some(),"folder":directory,"missing_audio_slots":missing_audio_slots,
-        "artifacts":artifacts.into_values().collect::<Vec<_>>() }),
-    )
+        "artifacts":artifacts.into_values().collect::<Vec<_>>() }))
 }
 
 #[cfg(test)]
@@ -1744,39 +1511,17 @@ mod tests {
     fn select_audio_by_uid_ignoring_video_and_ambiguous_display_names() {
         use cpt_adapter::driver::media::{AvFoundation, INVENTORY};
         use cpt_adapter::driver::{Driver, Job};
-        let job = Job {
-            verb: INVENTORY.into(),
-            ..Job::default()
-        };
+        let job = Job { verb: INVENTORY.into(), ..Job::default() };
         let listing = "[av] AVFoundation video devices:
 [av] [0] Camera
 [av] AVFoundation audio devices:
 [av] [1] BlackHole 2ch  [uid:bus] [serial:x]
 [av] [2] BlackHole 2ch  [uid:other]
 ";
-        let inputs: Vec<Input> =
-            serde_json::from_str(&AvFoundation.read(&job, listing).unwrap()).unwrap();
+        let inputs: Vec<Input> = serde_json::from_str(&AvFoundation.read(&job, listing).unwrap()).unwrap();
         assert_eq!(inputs.len(), 2);
-        assert_eq!(
-            select(
-                &inputs,
-                &Selector {
-                    uid: Some("bus".into()),
-                    label: None
-                }
-            )
-            .unwrap()
-            .index,
-            1
-        );
-        assert!(select(
-            &inputs,
-            &Selector {
-                uid: None,
-                label: Some("BlackHole 2ch".into())
-            }
-        )
-        .is_err());
+        assert_eq!(select(&inputs, &Selector { uid: Some("bus".into()), label: None }).unwrap().index, 1);
+        assert!(select(&inputs, &Selector { uid: None, label: Some("BlackHole 2ch".into()) }).is_err());
     }
 
     #[test]

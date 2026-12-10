@@ -59,7 +59,10 @@ impl T {
         let base = tmp.path().canonicalize().unwrap();
         let t = T { root: base.join("work"), state: base.join("state"), config: base.join("config"), bin: base.join("bin"), _tmp: tmp };
         t.w(&t.root.join(cpt::ROOT_FILE), "");
-        t.w(&t.root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = []\n[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+00:00\"\n");
+        t.w(
+            &t.root.join("company-a/.label.toml"),
+            "compartment = \"company-a\"\nallow = []\n[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+00:00\"\n",
+        );
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
         for (name, text) in [("window", WINDOW), ("ffmpeg", FFMPEG)] {
             t.w(&t.bin.join(name), text);
@@ -70,7 +73,10 @@ impl T {
         fs::write(t.bin.join("frame.png"), png(true)).unwrap();
         t.w(
             &t.config.join("devices.toml"),
-            &format!("[backend.stub-window]\ndevice = \"app-window\"\nos = [\"darwin\", \"linux\"]\ncommand = [\"{}\", \"{{app}}\", \"{{title}}\", \"{{out}}\"]\n", t.bin.join("window").display()),
+            &format!(
+                "[backend.stub-window]\ndevice = \"app-window\"\nos = [\"darwin\", \"linux\"]\ncommand = [\"{}\", \"{{app}}\", \"{{title}}\", \"{{out}}\"]\n",
+                t.bin.join("window").display()
+            ),
         );
         let now = cpt::clock::now_unix();
         let start = now - now % 10;
@@ -115,7 +121,10 @@ impl T {
         fs::read_to_string(self.bin.join("calls")).unwrap_or_default()
     }
     fn pictures(&self) -> usize {
-        fs::read_dir(self.root.join("company-a/work/meetings")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with("-screen.png")).count()
+        fs::read_dir(self.root.join("company-a/work/meetings"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with("-screen.png"))
+            .count()
     }
     fn log(&self) -> Vec<Value> {
         cpt::audit::read(&self.root, None, None).unwrap()
@@ -125,7 +134,11 @@ impl T {
     fn meeting(&self, uid: &str) -> String {
         let now = cpt::clock::now_unix();
         let ics_time = |t: i64| cpt::clock::rfc3339(now + t).replace(['-', ':'], "");
-        let ics = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{uid}\nSUMMARY:Weekly\nDTSTART:{}\nDTEND:{}\nEND:VEVENT\nEND:VCALENDAR\n", ics_time(-1), ics_time(1800));
+        let ics = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:{uid}\nSUMMARY:Weekly\nDTSTART:{}\nDTEND:{}\nEND:VEVENT\nEND:VCALENDAR\n",
+            ics_time(-1),
+            ics_time(1800)
+        );
         let id = cpt::CompartmentId::new("company-a").unwrap();
         let map = cpt::agenda_in::Map { zone: Some("+00:00".into()), ..Default::default() };
         cpt::agenda_in::propose(&self.root, &self.state, &id, &self.root.join("company-a"), "cal", uid, Some(ics.as_bytes()), "x.ics", &map, now).unwrap();

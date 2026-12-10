@@ -12,10 +12,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
             let settings = cpt_client::Cpt::new(cpt).extension_settings("documents")?;
-            let mut configured = vec![
-                cpt.clone(),
-                cpt_client::Cpt::path_setting(&settings, "folder")?.into(),
-            ];
+            let mut configured = vec![cpt.clone(), cpt_client::Cpt::path_setting(&settings, "folder")?.into()];
             configured.extend_from_slice(rest);
             configured
         }
@@ -42,9 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("expected --into <work-artifact>".into()),
     };
     const MAX_OUTPUT: usize = 16 * 1024 * 1024;
-    let answer = cpt_client::Cpt::new(cpt)
-        .in_dir(folder)
-        .call_bounded(&args, schema, MAX_OUTPUT)?;
+    let answer = cpt_client::Cpt::new(cpt).in_dir(folder).call_bounded(&args, schema, MAX_OUTPUT)?;
     if !answer.held {
         return Err("CPT document extraction did not complete".into());
     }

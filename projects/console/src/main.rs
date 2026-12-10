@@ -77,10 +77,7 @@ impl Args {
         Ok(Args { words, flags })
     }
     fn get(&self, f: &str) -> Option<&str> {
-        self.flags
-            .iter()
-            .find(|(k, _)| k == f)
-            .and_then(|(_, v)| v.as_deref())
+        self.flags.iter().find(|(k, _)| k == f).and_then(|(_, v)| v.as_deref())
     }
     fn has(&self, f: &str) -> bool {
         self.flags.iter().any(|(k, _)| k == f)
@@ -120,42 +117,25 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         ["init"] => {
             if path.exists() && !a.has("--force") {
-                return Err(format!(
-                    "{} is there already (--force writes over it)",
-                    path.display()
-                ));
+                return Err(format!("{} is there already (--force writes over it)", path.display()));
             }
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
-            std::fs::write(&path, config::DEFAULT)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            std::fs::write(&path, config::DEFAULT).map_err(|e| format!("{}: {e}", path.display()))?;
             println!("{}", path.display());
             Ok(ExitCode::SUCCESS)
         }
         ["project-panel", "check", file] => {
-            let files_answer = cpt_client::Cpt::new(&exe)
-                .call(&["ext", "files"], "cpt.ext-files/1")
-                .map_err(|e| e.to_string())?;
-            let config = files_answer.value["config"]
-                .as_str()
-                .map(std::path::PathBuf::from)
-                .ok_or("cpt did not say where its configuration is")?;
+            let files_answer = cpt_client::Cpt::new(&exe).call(&["ext", "files"], "cpt.ext-files/1").map_err(|e| e.to_string())?;
+            let config = files_answer.value["config"].as_str().map(std::path::PathBuf::from).ok_or("cpt did not say where its configuration is")?;
             let registration = config.join("ext").join("console.toml");
             let text = cpt_console::project_panel::read_registration(&registration)?;
-            let views = cpt_console::project_panel::registered_views(&text)
-                .map_err(|e| format!("{}: {e}", registration.display()))?;
-            let c =
-                cpt_console::project_panel::read_contribution(std::path::Path::new(file), &views)?;
-            let installation = cpt_console::project_panel::installation_status(&c, &text, &config)
-                .map_err(|e| format!("{}: {e}", registration.display()))?;
+            let views = cpt_console::project_panel::registered_views(&text).map_err(|e| format!("{}: {e}", registration.display()))?;
+            let c = cpt_console::project_panel::read_contribution(std::path::Path::new(file), &views)?;
+            let installation = cpt_console::project_panel::installation_status(&c, &text, &config).map_err(|e| format!("{}: {e}", registration.display()))?;
             println!("ok       {} ({})", c.project, c.panel.title);
-            println!(
-                "install  {} ({}, sha256 {})",
-                installation.state.word(),
-                installation.panel,
-                installation.sha256
-            );
+            println!("install  {} ({}, sha256 {})", installation.state.word(), installation.panel, installation.sha256);
 
             let asset_file = format!("ext/console/panels/{}.json", c.project);
             let state_of = |name: &str| {
@@ -171,19 +151,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let asset_state = state_of(&asset_file);
             let asset_relevant = !matches!(
                 installation.state,
-                cpt_console::project_panel::InstallState::NotRegistered
-                    | cpt_console::project_panel::InstallState::RegistrationConflict
+                cpt_console::project_panel::InstallState::NotRegistered | cpt_console::project_panel::InstallState::RegistrationConflict
             );
-            let governed_pending = installation.state
-                != cpt_console::project_panel::InstallState::NotRegistered
-                && (registration_state != "accepted"
-                    || (asset_relevant && asset_state != "accepted"));
+            let governed_pending = installation.state != cpt_console::project_panel::InstallState::NotRegistered
+                && (registration_state != "accepted" || (asset_relevant && asset_state != "accepted"));
             if installation.state == cpt_console::project_panel::InstallState::NotRegistered {
                 println!("governed not-installed");
             } else if governed_pending {
-                println!(
-                    "governed pending (ext/console.toml: {registration_state}; {asset_file}: {asset_state})"
-                );
+                println!("governed pending (ext/console.toml: {registration_state}; {asset_file}: {asset_state})");
             } else {
                 println!("governed accepted");
             }
@@ -203,11 +178,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 cpt_console::project_panel::InstallState::AssetMissing => {
                     println!("next       restore it with: cpt-console project-panel install {file}")
                 }
-                cpt_console::project_panel::InstallState::RegistrationConflict => println!(
-                    "next       ext:{} names another file; review {} before installing",
-                    installation.panel,
-                    registration.display()
-                ),
+                cpt_console::project_panel::InstallState::RegistrationConflict => {
+                    println!("next       ext:{} names another file; review {} before installing", installation.panel, registration.display())
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -215,8 +188,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             // The operator's files are read and written through cpt (cpt config get|put).
             let cpt = cpt_client::Cpt::new(&exe);
             let (old_registration, _) = cpt_console::project_panel::registration_of(&cpt)?;
-            let views = cpt_console::project_panel::registered_views(&old_registration)
-                .map_err(|e| format!("ext/console.toml: {e}"))?;
+            let views = cpt_console::project_panel::registered_views(&old_registration).map_err(|e| format!("ext/console.toml: {e}"))?;
             // Check the whole batch before writing anything. One bad file should not leave
             // the earlier panels half-installed.
             let paths: Vec<&std::path::Path> = files.iter().map(std::path::Path::new).collect();
@@ -225,19 +197,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             // Establish cpt's extension baseline only after the batch is known to be valid,
             // but before writing governed files. Otherwise, on a first-ever cpt use, the
             // newly installed files themselves would become that baseline.
-            cpt_client::Cpt::new(&exe)
-                .call(&["ext", "status"], "cpt.ext-status/1")
-                .map_err(|e| e.to_string())?;
+            cpt_client::Cpt::new(&exe).call(&["ext", "status"], "cpt.ext-status/1").map_err(|e| e.to_string())?;
             let mut installed = Vec::new();
             for (file, c) in &contributions {
                 installed.push(
-                    cpt_console::project_panel::install_contribution_with_layout(
-                        c,
-                        &path,
-                        &cpt,
-                        !a.has("--no-layout"),
-                    )
-                    .map_err(|e| format!("{file}: {e}"))?,
+                    cpt_console::project_panel::install_contribution_with_layout(c, &path, &cpt, !a.has("--no-layout")).map_err(|e| format!("{file}: {e}"))?,
                 );
             }
             for one in &installed {
@@ -255,10 +219,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 );
             }
             if let Some(one) = installed.first() {
-                println!(
-                    "assets     {}",
-                    one.asset.parent().unwrap_or(one.asset.as_path()).display()
-                );
+                println!("assets     {}", one.asset.parent().unwrap_or(one.asset.as_path()).display());
                 println!("registration {}", one.registration.display());
                 if !a.has("--no-layout") {
                     println!("settings   {}", one.settings.display());
@@ -282,43 +243,27 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let n = |k: &str| last[k].as_u64().unwrap_or(0) as usize;
             println!(
                 "{}",
-                cpt_console::review::reason(&t, n("round") as u32, last["file"].as_str().unwrap_or_default(), n("comments"), n("edits"), c.config.locale != "en")
+                cpt_console::review::reason(
+                    &t,
+                    n("round") as u32,
+                    last["file"].as_str().unwrap_or_default(),
+                    n("comments"),
+                    n("edits"),
+                    c.config.locale != "en"
+                )
             );
             Ok(ExitCode::SUCCESS)
         }
         ["check"] => {
             let c = Console::open(&path, exe.clone(), &cwd)?;
             let p = c.problems();
-            println!(
-                "settings  {}{}",
-                path.display(),
-                if path.is_file() {
-                    ""
-                } else {
-                    " (not written: the defaults)"
-                }
-            );
+            println!("settings  {}{}", path.display(), if path.is_file() { "" } else { " (not written: the defaults)" });
             println!("cpt       {}", c.source.exe.display());
             println!("tree      {}", c.source.root.display());
-            println!(
-                "compartments {}",
-                c.source
-                    .compartments
-                    .iter()
-                    .map(|(x, _)| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+            println!("compartments {}", c.source.compartments.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>().join(", "));
             println!("layouts   {}", c.config.tab_order().join(", "));
             println!("panels    {}", c.panel_names().join(", "));
-            println!(
-                "surface   {}",
-                c.config
-                    .surface
-                    .as_deref()
-                    .filter(|_| c.ext.surface)
-                    .unwrap_or("(none: questions are answered at the terminal)")
-            );
+            println!("surface   {}", c.config.surface.as_deref().filter(|_| c.ext.surface).unwrap_or("(none: questions are answered at the terminal)"));
             if p.is_empty() {
                 println!("ok");
                 Ok(ExitCode::SUCCESS)
@@ -331,32 +276,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         ["show", rest @ ..] if rest.len() <= 1 => {
             let c = Console::open(&path, exe.clone(), &cwd)?;
-            let name = rest
-                .first()
-                .copied()
-                .unwrap_or(c.config.start.as_str())
-                .to_owned();
+            let name = rest.first().copied().unwrap_or(c.config.start.as_str()).to_owned();
             let w = term_width(&a, &c);
             let uni = c.config.tui.unicode && !a.has("--ascii");
-            let title = c
-                .config
-                .layout
-                .get(&name)
-                .and_then(|l| l.title.clone())
-                .unwrap_or_else(|| name.clone());
-            println!(
-                "{title}  [{}]",
-                c.config
-                    .tab_order()
-                    .iter()
-                    .map(|k| if *k == name {
-                        format!("*{k}")
-                    } else {
-                        k.clone()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+            let title = c.config.layout.get(&name).and_then(|l| l.title.clone()).unwrap_or_else(|| name.clone());
+            println!("{title}  [{}]", c.config.tab_order().iter().map(|k| if *k == name { format!("*{k}") } else { k.clone() }).collect::<Vec<_>>().join(" "));
             for (_, p) in c.layout(&name, a.get("--compartment"))? {
                 println!();
                 for l in text::render(&p, w, uni) {
@@ -367,33 +291,16 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         ["panel", name] => {
             let c = Console::open(&path, exe.clone(), &cwd)?;
-            let spec = PanelSpec {
-                kind: (*name).to_owned(),
-                title: None,
-                span: 12,
-                rows: 1,
-                refresh: None,
-                filter: Default::default(),
-                options: Default::default(),
-            };
+            let spec =
+                PanelSpec { kind: (*name).to_owned(), title: None, span: 12, rows: 1, refresh: None, filter: Default::default(), options: Default::default() };
             if !c.panel_names().contains(&spec.kind) {
-                return Err(format!(
-                    "no panel {name} (there are {})",
-                    c.panel_names().join(", ")
-                ));
+                return Err(format!("no panel {name} (there are {})", c.panel_names().join(", ")));
             }
             let p = c.panel(&spec, a.get("--compartment"));
             if a.has("--json") {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?
-                );
+                println!("{}", serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?);
             } else {
-                for l in text::render(
-                    &p,
-                    term_width(&a, &c),
-                    c.config.tui.unicode && !a.has("--ascii"),
-                ) {
+                for l in text::render(&p, term_width(&a, &c), c.config.tui.unicode && !a.has("--ascii")) {
                     println!("{l}");
                 }
             }
@@ -413,15 +320,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 eprintln!("cpt-console: view only: started without a terminal, so no person gave it the right to act");
             } else {
                 match c.source.ask_grant(c.config.gui.grant_hours) {
-                    Ok(()) => eprintln!("cpt-console: it acts for you for {} hours, while it runs (cpt console list; cpt console revoke <grant>)", c.config.gui.grant_hours),
+                    Ok(()) => eprintln!(
+                        "cpt-console: it acts for you for {} hours, while it runs (cpt console list; cpt console revoke <grant>)",
+                        c.config.gui.grant_hours
+                    ),
                     Err(e) => eprintln!("cpt-console: view only: {e}"),
                 }
             }
-            let port = a
-                .get("--port")
-                .map(|p| p.parse::<u16>().map_err(|_| "--port: a number"))
-                .transpose()?
-                .unwrap_or(c.config.gui.port);
+            let port = a.get("--port").map(|p| p.parse::<u16>().map_err(|_| "--port: a number")).transpose()?.unwrap_or(c.config.gui.port);
             let open = c.config.gui.open_browser && !a.has("--no-open");
             let s = cpt_console::server::Server::bind(c, port)?;
             let url = s.url();

@@ -34,7 +34,9 @@ fn a_session_lists_what_it_may_read_and_nothing_else() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |args: Value| -> Value { server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": args } })).unwrap() };
+    let call = |args: Value| -> Value {
+        server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": args } })).unwrap()
+    };
     let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
 
     let v = call(json!({ "path": "inbox/pack" }));
@@ -98,7 +100,9 @@ fn a_session_inspects_the_form_of_its_own_files() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |args: Value| -> Value { server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "inspect", "arguments": args } })).unwrap() };
+    let call = |args: Value| -> Value {
+        server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "inspect", "arguments": args } })).unwrap()
+    };
     let text = |v: &Value| v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
     let v = call(json!({ "path": "work/list.csv" }));
     let facts: Value = serde_json::from_str(&text(&v)).unwrap_or(Value::Null);

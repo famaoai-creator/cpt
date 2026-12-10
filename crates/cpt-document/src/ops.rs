@@ -85,7 +85,10 @@ pub fn pdf_select(input: &[u8], pages: &[usize], what: &str) -> Result<(Vec<u8>,
         other => return Err(format!("unknown selection {other}")),
     }
     let bytes = editor.extract_pages_to_bytes(pages).map_err(|e| format!("extract: {e}"))?;
-    Ok((bytes, OpReport { changed: serde_json::json!({ "pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "page_count": pages.len() }), ..Default::default() }))
+    Ok((
+        bytes,
+        OpReport { changed: serde_json::json!({ "pages": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "page_count": pages.len() }), ..Default::default() },
+    ))
 }
 
 pub fn pdf_delete(input: &[u8], pages: &[usize]) -> Result<(Vec<u8>, OpReport), String> {
@@ -95,7 +98,10 @@ pub fn pdf_delete(input: &[u8], pages: &[usize]) -> Result<(Vec<u8>, OpReport), 
         return Err("deleting those pages would leave an empty document".into());
     }
     let (bytes, _) = pdf_select(input, &keep, "extract")?;
-    Ok((bytes, OpReport { changed: serde_json::json!({ "deleted": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "page_count": keep.len() }), ..Default::default() }))
+    Ok((
+        bytes,
+        OpReport { changed: serde_json::json!({ "deleted": pages.iter().map(|p| p + 1).collect::<Vec<_>>(), "page_count": keep.len() }), ..Default::default() },
+    ))
 }
 
 pub fn pdf_rotate(input: &[u8], degrees: i32, pages: Option<&[usize]>) -> Result<(Vec<u8>, OpReport), String> {
@@ -112,7 +118,13 @@ pub fn pdf_rotate(input: &[u8], degrees: i32, pages: Option<&[usize]>) -> Result
         }
     }
     let bytes = editor.save_to_bytes().map_err(|e| e.to_string())?;
-    Ok((bytes, OpReport { changed: serde_json::json!({ "degrees": degrees, "pages": pages.map(|p| p.iter().map(|x| x + 1).collect::<Vec<_>>()) }), ..Default::default() }))
+    Ok((
+        bytes,
+        OpReport {
+            changed: serde_json::json!({ "degrees": degrees, "pages": pages.map(|p| p.iter().map(|x| x + 1).collect::<Vec<_>>()) }),
+            ..Default::default()
+        },
+    ))
 }
 
 pub fn pdf_merge(inputs: &[&[u8]]) -> Result<(Vec<u8>, OpReport), String> {
@@ -283,10 +295,15 @@ pub fn pdf_encrypt(input: &[u8], user_password: &str, owner_password: &str) -> R
     let mut editor = pdf_oxide::editor::DocumentEditor::from_bytes(input.to_vec()).map_err(|e| format!("cannot open the input PDF: {e}"))?;
     let owner = if owner_password.is_empty() { user_password } else { owner_password };
     let config = pdf_oxide::editor::EncryptionConfig::new(user_password, owner);
-    let bytes = editor
-        .save_to_bytes_with_options(pdf_oxide::editor::SaveOptions::with_encryption(config))
-        .map_err(|e| format!("encrypting the PDF failed: {e}"))?;
-    Ok((bytes, OpReport { changed: serde_json::json!({ "operation": "encrypt", "algorithm": "AES-256", "open_password": !user_password.is_empty() }), ..Default::default() }))
+    let bytes =
+        editor.save_to_bytes_with_options(pdf_oxide::editor::SaveOptions::with_encryption(config)).map_err(|e| format!("encrypting the PDF failed: {e}"))?;
+    Ok((
+        bytes,
+        OpReport {
+            changed: serde_json::json!({ "operation": "encrypt", "algorithm": "AES-256", "open_password": !user_password.is_empty() }),
+            ..Default::default()
+        },
+    ))
 }
 
 /// Remove encryption from a PDF. Owner-locked files with an empty open
@@ -333,4 +350,3 @@ pub fn pdf_watermark_text(
 ) -> Result<(Vec<u8>, OpReport), String> {
     crate::pdf_edit::pdf_watermark_text(input, text, font, size, opacity, degrees, pages)
 }
-

@@ -63,11 +63,9 @@ pub fn guard(name: &str, path: &str, home: &str, text: &str) -> Option<String> {
         match t.get("mcp_servers").map(toml::Value::as_table) {
             None => Vec::new(),
             Some(None) => vec!["mcp_servers".into()],
-            Some(Some(m)) => m
-                .iter()
-                .filter(|(n, d)| *n != "cpt" && d.get("enabled").and_then(toml::Value::as_bool) != Some(false))
-                .map(|(n, _)| n.clone())
-                .collect(),
+            Some(Some(m)) => {
+                m.iter().filter(|(n, d)| *n != "cpt" && d.get("enabled").and_then(toml::Value::as_bool) != Some(false)).map(|(n, _)| n.clone()).collect()
+            }
         }
     };
     let mut found = servers(&v);
@@ -149,14 +147,10 @@ pub fn parse_tools(result: &Value) -> Vec<Tool> {
 pub fn find(apps: &[Connector], wanted: &str) -> Result<Connector, String> {
     let w = key(wanted.strip_prefix("chatgpt:").unwrap_or(wanted));
     let usable: Vec<&Connector> = apps.iter().filter(|a| a.connected).collect();
-    usable
-        .iter()
-        .find(|a| key(&a.name) == w || key(&slug(&a.name)) == w || a.id == wanted)
-        .map(|a| (*a).clone())
-        .ok_or_else(|| {
-            let names: Vec<&str> = usable.iter().map(|a| a.name.as_str()).collect();
-            format!("'{wanted}' is not a connected app of this compartment's ChatGPT sign-in (it has: {})", names.join(", "))
-        })
+    usable.iter().find(|a| key(&a.name) == w || key(&slug(&a.name)) == w || a.id == wanted).map(|a| (*a).clone()).ok_or_else(|| {
+        let names: Vec<&str> = usable.iter().map(|a| a.name.as_str()).collect();
+        format!("'{wanted}' is not a connected app of this compartment's ChatGPT sign-in (it has: {})", names.join(", "))
+    })
 }
 
 /// The tool `given` names: as listed, or as a session sees it
@@ -197,10 +191,9 @@ pub fn step(op: &Op, so_far: &[Value], run_dir: &str) -> Result<Step, String> {
             let shown = format!("{s}.{}", found.name);
             done(Answer::Found { connector: c, tool: Tool { shown, ..found } })
         }
-        (Op::Call { .. }, []) => Ok(Step::Request {
-            method: "thread/start".into(),
-            params: json!({ "cwd": run_dir, "approvalPolicy": "never", "ephemeral": true }),
-        }),
+        (Op::Call { .. }, []) => {
+            Ok(Step::Request { method: "thread/start".into(), params: json!({ "cwd": run_dir, "approvalPolicy": "never", "ephemeral": true }) })
+        }
         (Op::Call { connector, tool, args }, [thread]) => {
             let id = thread["thread"]["id"].as_str().ok_or("codex started no thread")?;
             Ok(Step::Request {

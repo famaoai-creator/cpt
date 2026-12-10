@@ -53,17 +53,9 @@ pub fn fit(s: &str, w: usize) -> String {
 pub fn cell(v: &Value, kind: &str) -> String {
     match (v, kind) {
         (Value::Null, _) => "—".into(),
-        (Value::Number(n), "ratio") => n
-            .as_f64()
-            .map(|r| format!("{:.0}%", r * 100.0))
-            .unwrap_or_default(),
+        (Value::Number(n), "ratio") => n.as_f64().map(|r| format!("{:.0}%", r * 100.0)).unwrap_or_default(),
         (Value::Number(n), "tokens") => n.as_f64().map(tokens).unwrap_or_default(),
-        (Value::String(s), "time") => s
-            .replace('T', " ")
-            .trim_end_matches('Z')
-            .chars()
-            .take(16)
-            .collect(),
+        (Value::String(s), "time") => s.replace('T', " ").trim_end_matches('Z').chars().take(16).collect(),
         (Value::String(s), _) => s.clone(),
         (Value::Number(n), _) => n.to_string(),
         (Value::Bool(b), _) => if *b { "yes" } else { "no" }.into(),
@@ -101,96 +93,41 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
     let badge = p.badge.map(|b| format!(" ({b})")).unwrap_or_default();
     let rule = if unicode { "─" } else { "-" };
     let head = format!("{}{} ", p.title, badge);
-    out.push(format!(
-        "{head}{}",
-        rule.repeat(w.saturating_sub(width(&head)))
-    ));
+    out.push(format!("{head}{}", rule.repeat(w.saturating_sub(width(&head)))));
     if let Some(hint) = &p.hint {
         out.push(format!("  {}", fit(hint, w.saturating_sub(2)).trim_end()));
     }
     match &p.view {
-        View::Table {
-            columns,
-            rows,
-            empty,
-        } => {
+        View::Table { columns, rows, empty } => {
             if rows.is_empty() {
                 out.push(format!("  {}", empty.as_deref().unwrap_or("—")));
             } else {
-                let texts: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|r| {
-                        columns
-                            .iter()
-                            .map(|c| cell(r.cells.get(&c.key).unwrap_or(&Value::Null), &c.kind))
-                            .collect()
-                    })
-                    .collect();
-                let mut ws: Vec<usize> = columns
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        texts
-                            .iter()
-                            .map(|t| width(&t[i]))
-                            .max()
-                            .unwrap_or(0)
-                            .max(width(&c.label))
-                            .min(40)
-                    })
-                    .collect();
+                let texts: Vec<Vec<String>> =
+                    rows.iter().map(|r| columns.iter().map(|c| cell(r.cells.get(&c.key).unwrap_or(&Value::Null), &c.kind)).collect()).collect();
+                let mut ws: Vec<usize> =
+                    columns.iter().enumerate().map(|(i, c)| texts.iter().map(|t| width(&t[i])).max().unwrap_or(0).max(width(&c.label)).min(40)).collect();
                 // Shrink the widest columns until the row fits.
                 let room = w.saturating_sub(2 + columns.len());
                 while ws.iter().sum::<usize>() > room {
-                    let (i, m) = ws
-                        .iter()
-                        .enumerate()
-                        .max_by_key(|(_, x)| **x)
-                        .map(|(i, m)| (i, *m))
-                        .unwrap_or((0, 0));
+                    let (i, m) = ws.iter().enumerate().max_by_key(|(_, x)| **x).map(|(i, m)| (i, *m)).unwrap_or((0, 0));
                     if m <= 4 {
                         break;
                     }
                     ws[i] = m - 1;
                 }
-                out.push(
-                    format!(
-                        "  {}",
-                        columns
-                            .iter()
-                            .zip(&ws)
-                            .map(|(c, w)| fit(&c.label, *w))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
-                    .trim_end()
-                    .to_owned(),
-                );
+                out.push(format!("  {}", columns.iter().zip(&ws).map(|(c, w)| fit(&c.label, *w)).collect::<Vec<_>>().join(" ")).trim_end().to_owned());
                 for (r, t) in rows.iter().zip(&texts) {
                     out.push(
-                        format!(
-                            "{} {}",
-                            mark(r.tone.as_deref(), unicode),
-                            t.iter()
-                                .zip(&ws)
-                                .map(|(x, w)| fit(x, *w))
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        )
-                        .trim_end()
-                        .to_owned(),
+                        format!("{} {}", mark(r.tone.as_deref(), unicode), t.iter().zip(&ws).map(|(x, w)| fit(x, *w)).collect::<Vec<_>>().join(" "))
+                            .trim_end()
+                            .to_owned(),
                     );
                 }
             }
         }
         View::Tiles { tiles } => {
             for t in tiles {
-                out.push(format!(
-                    "{} {}  {}",
-                    mark(t.tone.as_deref(), unicode),
-                    fit(&t.label, 24),
-                    cell(&t.value, "number")
-                ));
+                out.push(format!("{} {}  {}", mark(t.tone.as_deref(), unicode), fit(&t.label, 24), cell(&t.value, "number")));
             }
         }
         View::List { items, empty } => {
@@ -198,19 +135,8 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
                 out.push(format!("  {}", empty.as_deref().unwrap_or("—")));
             }
             for i in items {
-                let b = if i.badges.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", i.badges.join(", "))
-                };
-                out.push(
-                    fit(
-                        &format!("{} {}{b}", mark(i.tone.as_deref(), unicode), i.title),
-                        w,
-                    )
-                    .trim_end()
-                    .to_owned(),
-                );
+                let b = if i.badges.is_empty() { String::new() } else { format!(" [{}]", i.badges.join(", ")) };
+                out.push(fit(&format!("{} {}{b}", mark(i.tone.as_deref(), unicode), i.title), w).trim_end().to_owned());
                 if let Some(s) = &i.subtitle {
                     out.push(fit(&format!("    {s}"), w).trim_end().to_owned());
                 }
@@ -241,10 +167,7 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
                     mark(e.tone.as_deref(), unicode),
                     cell(&Value::String(e.time.clone()), "time"),
                     e.title,
-                    e.body
-                        .as_deref()
-                        .map(|b| format!("  {b}"))
-                        .unwrap_or_default()
+                    e.body.as_deref().map(|b| format!("  {b}")).unwrap_or_default()
                 );
                 out.push(fit(&line, w).trim_end().to_owned());
             }
@@ -261,17 +184,8 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
                     out.push(format!("  {day}"));
                 }
                 let time = e.start.get(11..16).unwrap_or("");
-                let b = if e.badges.is_empty() {
-                    String::new()
-                } else {
-                    format!("  [{}]", e.badges.join("] ["))
-                };
-                let line = format!(
-                    "{} {:5} {}{b}",
-                    mark(e.tone.as_deref(), unicode),
-                    time,
-                    e.title
-                );
+                let b = if e.badges.is_empty() { String::new() } else { format!("  [{}]", e.badges.join("] [")) };
+                let line = format!("{} {:5} {}{b}", mark(e.tone.as_deref(), unicode), time, e.title);
                 out.push(fit(&format!("  {line}"), w).trim_end().to_owned());
             }
         }
@@ -286,10 +200,7 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
             Some(t) => out.extend(t.lines().map(|l| format!("  {l}"))),
             None => out.push(format!("  ({} components: open the GUI)", components.len())),
         },
-        View::Custom(m) => out.push(format!(
-            "  {}",
-            fit(&Value::Object(m.clone()).to_string(), w.saturating_sub(2))
-        )),
+        View::Custom(m) => out.push(format!("  {}", fit(&Value::Object(m.clone()).to_string(), w.saturating_sub(2)))),
     }
     out
 }

@@ -58,7 +58,16 @@ fn checks_run_in_order_and_publish_opens_a_pull_request_from_the_changes() {
     let (root, notes_s) = (repo.to_str().unwrap().to_owned(), notes.to_str().unwrap().to_owned());
 
     // The operator's checks, in order, stopping at the first that fails.
-    let env = |checks: &str| vec![("DEV_MCP_ALLOWED_ROOT", root.clone()), ("DEV_MCP_DEFAULT_DIR", root.clone()), ("DEV_MCP_NOTES", notes_s.clone()), ("DEV_MCP_CHECKS", checks.to_owned()), ("DEV_MCP_MIN_FREE_GB", "0".to_owned()), ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned())];
+    let env = |checks: &str| {
+        vec![
+            ("DEV_MCP_ALLOWED_ROOT", root.clone()),
+            ("DEV_MCP_DEFAULT_DIR", root.clone()),
+            ("DEV_MCP_NOTES", notes_s.clone()),
+            ("DEV_MCP_CHECKS", checks.to_owned()),
+            ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+            ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+        ]
+    };
     let ok = env(r#"[{"name": "one", "argv": ["true"]}, {"name": "two", "argv": ["sh", "-c", "echo fine"]}]"#);
     let v = call(&ok, &path, "checks", json!({}));
     assert_eq!(v["status"], "success", "{v}");
@@ -168,7 +177,11 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     // One a build holds (a lock) is never pruned.
     let lock = fs::File::create(trees.join("m2/.sf-target.lock")).unwrap();
     let held = Command::new("python3")
-        .args(["-c", "import fcntl,sys,time; f=open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_SH); print('ok', flush=True); time.sleep(30)", trees.join("m2/.sf-target.lock").to_str().unwrap()])
+        .args([
+            "-c",
+            "import fcntl,sys,time; f=open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_SH); print('ok', flush=True); time.sleep(30)",
+            trees.join("m2/.sf-target.lock").to_str().unwrap(),
+        ])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();

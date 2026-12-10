@@ -235,7 +235,12 @@ pub fn check(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
     }
     let mut findings = Vec::new();
     if content.len() > MAX_CONTENT {
-        findings.push(Finding { filter: "cpt".into(), kind: "unchecked".into(), verdict: Verdict::Flag, note: format!("larger than {} MiB: not checked", MAX_CONTENT >> 20) });
+        findings.push(Finding {
+            filter: "cpt".into(),
+            kind: "unchecked".into(),
+            verdict: Verdict::Flag,
+            note: format!("larger than {} MiB: not checked", MAX_CONTENT >> 20),
+        });
     } else {
         for (id, f) in &filters {
             if id == BUILTIN {
@@ -248,8 +253,11 @@ pub fn check(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
     let verdict = findings.iter().map(|f| f.verdict).max().unwrap_or_default();
     let o = Outcome { stage: stage.into(), sha256: sha.clone(), verdict, findings, passed_by: None, kept_by: None };
     if verdict != Verdict::Pass {
-        audit::append(root, &json!({ "tool": "cpt filter", "access": ACCESS, "allowed": verdict != Verdict::Refuse, "event": "found", "compartment": c,
-                                     "stage": stage, "sha256": sha, "verdict": verdict, "findings": o.findings, "meta": meta }))?;
+        audit::append(
+            root,
+            &json!({ "tool": "cpt filter", "access": ACCESS, "allowed": verdict != Verdict::Refuse, "event": "found", "compartment": c,
+                                     "stage": stage, "sha256": sha, "verdict": verdict, "findings": o.findings, "meta": meta }),
+        )?;
     }
     with_cache(state, c, |m| {
         // Kept small: plain passes go first (checked again if seen again); what waits for
@@ -271,9 +279,7 @@ pub fn item(root: &Path, config: &Path, state: &Path, c: &CompartmentId, dir: &P
     let path = dir.join(rel);
     let mut bytes = Vec::new();
     use std::io::Read;
-    fs::File::open(&path)
-        .and_then(|f| f.take(MAX_CONTENT as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    fs::File::open(&path).and_then(|f| f.take(MAX_CONTENT as u64 + 1).read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
     check(root, config, state, c, "intake", &bytes, json!({ "path": rel }))
 }
 
@@ -286,7 +292,10 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
         let mut n = 0;
         for o in m.values_mut().filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass) {
             if o.verdict == Verdict::Refuse {
-                return Err(crate::CptError::refused(format!("{} was refused by a filter: refused content is not let through; change it, or change the filter", &o.sha256[..12])));
+                return Err(crate::CptError::refused(format!(
+                    "{} was refused by a filter: refused content is not let through; change it, or change the filter",
+                    &o.sha256[..12]
+                )));
             }
             o.passed_by = Some(by.into());
             n += 1;
@@ -296,7 +305,10 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
     if n == 0 {
         return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
     }
-    audit::append(root, &json!({ "tool": "cpt filter", "access": ACCESS, "allowed": true, "event": "passed", "compartment": c, "sha256": sha, "by": by, "reason": reason }))?;
+    audit::append(
+        root,
+        &json!({ "tool": "cpt filter", "access": ACCESS, "allowed": true, "event": "passed", "compartment": c, "sha256": sha, "by": by, "reason": reason }),
+    )?;
     Ok(n)
 }
 
@@ -427,7 +439,10 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
     let mut found: Vec<(&str, String)> = Vec::new();
     // Every place a prefix appears: a short mention first does not hide a token later.
     for (p, min) in SECRET_PREFIXES {
-        if text.match_indices(p).any(|(at, _)| text[at + p.len()..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || "-_".contains(*ch)).count() + p.len() >= *min) {
+        if text
+            .match_indices(p)
+            .any(|(at, _)| text[at + p.len()..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || "-_".contains(*ch)).count() + p.len() >= *min)
+        {
             found.push(("secret", format!("a token shaped like {p}…")));
         }
     }
@@ -495,7 +510,23 @@ fn hidden_text(text: &str) -> bool {
 /// are not one.
 fn has_card(text: &str) -> bool {
     let luhn = |d: &[u32]| {
-        let sum: u32 = d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { let y = x * 2; if y > 9 { y - 9 } else { y } } else { x }).sum();
+        let sum: u32 = d
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, &x)| {
+                if i % 2 == 1 {
+                    let y = x * 2;
+                    if y > 9 {
+                        y - 9
+                    } else {
+                        y
+                    }
+                } else {
+                    x
+                }
+            })
+            .sum();
         sum.is_multiple_of(10) && d.iter().any(|&x| x != d[0])
     };
     let issuer = |d: &[u32]| {
@@ -556,7 +587,17 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage: &str,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_inner(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage: &str, id: &str, f: &Filter, content: &[u8], meta: &Value) -> Result<Vec<Finding>, String> {
+fn run_inner(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    stage: &str,
+    id: &str,
+    f: &Filter,
+    content: &[u8],
+    meta: &Value,
+) -> Result<Vec<Finding>, String> {
     let program = PathBuf::from(&f.command[0]);
     let actual = crate::runtime::sha256_file(&program).map_err(|e| format!("filter '{id}': {e}"))?;
     if !f.sha256.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&actual)) {
@@ -576,17 +617,21 @@ fn run_inner(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
     hide.sort();
     hide.dedup();
     let read: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().filter_map(|p| real(&p)).collect();
-    let confine = crate::platform::Confine { hide, read, write: vec![scratch.clone()], private: Vec::new(), network: false, egress_proxy: None, workdir: Some(scratch.clone()), writes_only: true };
+    let confine = crate::platform::Confine {
+        hide,
+        read,
+        write: vec![scratch.clone()],
+        private: Vec::new(),
+        network: false,
+        egress_proxy: None,
+        workdir: Some(scratch.clone()),
+        writes_only: true,
+    };
     let mut inner = f.command.clone();
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);
     let mut cmd = crate::platform::confine_native(&confine, &inner, probe.as_deref())?;
-    cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &scratch)
-        .env("TMPDIR", &scratch)
-        .env("LANG", "C.UTF-8")
-        .current_dir(&scratch);
+    cmd.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &scratch).env("TMPDIR", &scratch).env("LANG", "C.UTF-8").current_dir(&scratch);
     let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(60))?;
     if !o.status.success() {
         return Err(format!("filter '{id}' failed ({})", o.status));
@@ -598,7 +643,10 @@ fn run_inner(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
     let verdict: Verdict = serde_json::from_value(a["verdict"].clone()).map_err(|_| format!("filter '{id}': verdict is pass, flag, hold or refuse"))?;
     let mut out = Vec::new();
     for x in a["findings"].as_array().into_iter().flatten().take(32) {
-        let kind = x["kind"].as_str().filter(|k| crate::process::name_ok(k) && k.len() <= 40).ok_or_else(|| format!("filter '{id}': a finding's kind is a short name"))?;
+        let kind = x["kind"]
+            .as_str()
+            .filter(|k| crate::process::name_ok(k) && k.len() <= 40)
+            .ok_or_else(|| format!("filter '{id}': a finding's kind is a short name"))?;
         let note: String = x["note"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect();
         out.push(Finding { filter: id.into(), kind: kind.into(), verdict, note });
     }

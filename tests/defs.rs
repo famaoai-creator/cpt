@@ -101,12 +101,17 @@ fn a_definition_is_added_by_the_person_and_listed_by_type() {
     assert_eq!(names, ["products", "staff"]);
     let (ok, v, err) = t.cpt(&["def", "show", "company-b", "cpt.glossary/1", "staff"]);
     assert!(ok, "{err}");
-    assert_eq!((v["schema"].as_str(), v["type"].as_str(), v["description"].as_str()), (Some("cpt.def-show/1"), Some("cpt.glossary/1"), Some("names in our meetings")));
+    assert_eq!(
+        (v["schema"].as_str(), v["type"].as_str(), v["description"].as_str()),
+        (Some("cpt.def-show/1"), Some("cpt.glossary/1"), Some("names in our meetings"))
+    );
     assert_eq!(v["text"], STAFF);
     // Audited with its type, name and hash, never its text.
     let added: Vec<Value> = t.log().into_iter().filter(|l| l["event"] == "def-added").collect();
     assert_eq!(added.len(), 3);
-    assert!(added.iter().any(|l| l["type"] == "cpt.glossary/1" && l["name"] == "staff" && l["sha256"] == cpt::audit::sha256_hex(STAFF.as_bytes()) && l["by"] == "person:me"));
+    assert!(added
+        .iter()
+        .any(|l| l["type"] == "cpt.glossary/1" && l["name"] == "staff" && l["sha256"] == cpt::audit::sha256_hex(STAFF.as_bytes()) && l["by"] == "person:me"));
     assert!(!added.iter().any(|l| l.to_string().contains("Yamada")));
     // Added once: a second add of the same type and name is refused; change replaces it.
     assert!(cpt::defs::put(&t.root, &b, STAFF, cpt::defs::Put::Add, "person:me").unwrap_err().message.contains("already has"));
@@ -189,7 +194,12 @@ fn a_session_cannot_write_or_read_another_compartments_definitions() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |args: Value| server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "definitions", "arguments": args } })).unwrap().to_string();
+    let call = |args: Value| {
+        server
+            .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "definitions", "arguments": args } }))
+            .unwrap()
+            .to_string()
+    };
     assert!(call(json!({ "type": "cpt.glossary/1", "name": "staff" })).contains("of company-b"));
     assert!(call(json!({ "compartment": "common" })).contains("staff"));
     let r = call(json!({ "compartment": "company-c" }));
@@ -228,14 +238,21 @@ fn core_does_not_interpret_definition_content() {
     let t = T::new();
     let b = T::id("company-b");
     // A type cpt never heard of, with content of any shape: kept byte for byte.
-    let odd = "schema = \"cpt.anything-goes/7\"\nname = \"x_1\"\n# a comment\nlimit = -3\nwhen = 2026-12-08\n[deep.deeper]\nlist = [1, \"two\", { three = 3 }]\n";
+    let odd =
+        "schema = \"cpt.anything-goes/7\"\nname = \"x_1\"\n# a comment\nlimit = -3\nwhen = 2026-12-08\n[deep.deeper]\nlist = [1, \"two\", { three = 3 }]\n";
     cpt::defs::put(&t.root, &b, odd, cpt::defs::Put::Add, "person:me").unwrap();
     assert_eq!(fs::read_to_string(t.root.join("company-b/defs/cpt.anything-goes/7/x_1.toml")).unwrap(), odd);
     let v = cpt::defs::show(&t.root, &b, "cpt.anything-goes/7", "x_1").unwrap();
     assert_eq!(v["text"], odd);
     assert_eq!(v["content"]["deep"]["deeper"]["list"][2]["three"], 3);
     // The example types are conventions of kits, not of cpt: each is just a type.
-    for (kind, body) in [("design", "css = 1"), ("glossary", "term = []"), ("minutes-format", "x = 1"), ("edition", "y = 2"), ("source-ledger", "[source.mail]\nmethod = \"imap\"")] {
+    for (kind, body) in [
+        ("design", "css = 1"),
+        ("glossary", "term = []"),
+        ("minutes-format", "x = 1"),
+        ("edition", "y = 2"),
+        ("source-ledger", "[source.mail]\nmethod = \"imap\""),
+    ] {
         let text = format!("schema = \"cpt.{kind}/1\"\nname = \"one\"\n{body}\n");
         cpt::defs::put(&t.root, &b, &text, cpt::defs::Put::Add, "person:me").unwrap();
     }

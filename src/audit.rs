@@ -21,12 +21,12 @@
 use crate::access::{Access, Decision};
 use crate::clock;
 use crate::label::CompartmentId;
+use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub const AUDIT_DIR: &str = ".cpt";
@@ -164,12 +164,7 @@ pub fn segment_file(root: &Path, seals: &[Seal], first: u64) -> Option<PathBuf> 
 fn lock(root: &Path) -> Result<File, String> {
     let dir = root.join(AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(LOCK))
-        .map_err(|e| format!("cannot open audit lock: {e}"))?;
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).map_err(|e| format!("cannot open audit lock: {e}"))?;
     lock.lock().map_err(|e| format!("cannot lock audit log: {e}"))?;
     Ok(lock)
 }
@@ -225,12 +220,7 @@ pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, S
     let _lock = lock(root)?;
     heal(root)?;
     let path = log_path(root);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let (seq, prev) = match last_line(&mut file)? {
         Tail::Empty => open_start(&seals(root)?),
         Tail::Line(line) => after(&line)?,
@@ -298,7 +288,10 @@ enum Tail {
     Line(String),
     /// The file does not end with a newline: its last whole line (if any) and where the
     /// whole lines end.
-    Torn { line: Option<String>, whole: u64 },
+    Torn {
+        line: Option<String>,
+        whole: u64,
+    },
 }
 
 /// The last line of the file, read from the end backwards, however long it is.
@@ -522,8 +515,7 @@ pub fn seal(root: &Path, min_bytes: u64, then: &mut dyn FnMut(&Seal) -> Result<(
 /// records the removal first, naming each seal; the seals stay. Returns the seals removed.
 pub fn prune(root: &Path, before: &str, by: &str, keep_from: &mut dyn FnMut(&Seal) -> Result<(), String>) -> Result<Vec<Seal>, String> {
     let all = seals(root)?;
-    let gone: Vec<Seal> =
-        all.iter().filter(|s| s.to.as_str() < before && segment_path(root, s).exists()).cloned().collect();
+    let gone: Vec<Seal> = all.iter().filter(|s| s.to.as_str() < before && segment_path(root, s).exists()).cloned().collect();
     // Only from the oldest on: a kept segment is never followed by a removed one.
     let firsts: Vec<u64> = all.iter().filter(|s| segment_path(root, s).exists()).map(|s| s.first).collect();
     let n = gone.iter().zip(&firsts).take_while(|(g, f)| g.first == **f).count();
@@ -534,8 +526,11 @@ pub fn prune(root: &Path, before: &str, by: &str, keep_from: &mut dyn FnMut(&Sea
     let last = gone.last().expect("not empty");
     // What the index held when the last removed segment ended is kept, to rebuild from.
     keep_from(last)?;
-    append(root, &serde_json::json!({ "tool": "cpt audit prune", "access": "note", "event": "pruned", "by": by,
-        "before": before, "segments": gone.iter().map(|s| serde_json::json!({ "first": s.first, "last": s.last, "head": s.head, "sha256": s.sha256 })).collect::<Vec<_>>() }))?;
+    append(
+        root,
+        &serde_json::json!({ "tool": "cpt audit prune", "access": "note", "event": "pruned", "by": by,
+        "before": before, "segments": gone.iter().map(|s| serde_json::json!({ "first": s.first, "last": s.last, "head": s.head, "sha256": s.sha256 })).collect::<Vec<_>>() }),
+    )?;
     for s in &gone {
         fs::remove_file(segment_path(root, s)).map_err(|e| format!("cannot remove {}: {e}", s.file_name()))?;
     }

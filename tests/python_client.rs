@@ -76,7 +76,11 @@ impl Tree {
     }
 
     fn envs(&self) -> Vec<(&'static str, String)> {
-        vec![("HOME", self.base.display().to_string()), ("CPT_CONFIG_DIR", self.base.join("config").display().to_string()), ("CPT_STATE_DIR", self.base.join("state").display().to_string())]
+        vec![
+            ("HOME", self.base.display().to_string()),
+            ("CPT_CONFIG_DIR", self.base.join("config").display().to_string()),
+            ("CPT_STATE_DIR", self.base.join("state").display().to_string()),
+        ]
     }
 
     /// A stand-in for cpt: a shell script at an absolute path.
@@ -122,7 +126,10 @@ fn the_python_client_raises_cpt_s_error_with_its_kind_and_message_not_the_human_
     let m = v["message"].as_str().unwrap();
     assert!(m.starts_with("no definition cpt.glossary/1 'none'") && !m.contains("cpt:") && !m.contains("{"), "{v}");
     // A stand-in that writes a human line, then cpt.error/1: the kind and message are the JSON's.
-    let fake = t.fake("refuses", r#"echo "cpt: some human words" >&2; echo '{"schema":"cpt.error/1","error":"the label does not allow it ","kind":"refused"}' >&2; exit 1"#);
+    let fake = t.fake(
+        "refuses",
+        r#"echo "cpt: some human words" >&2; echo '{"schema":"cpt.error/1","error":"the label does not allow it ","kind":"refused"}' >&2; exit 1"#,
+    );
     let v = call(&fake, "cpt.act-read/1", &[], &[]);
     assert_eq!(v, json!({"kind": "refused", "message": "the label does not allow it"}));
     // No cpt.error/1 and no answer: an error with what cpt said.
@@ -159,7 +166,8 @@ fn the_python_client_needs_an_absolute_cpt_and_reads_a_bounded_answer() {
 #[test]
 fn the_python_client_gives_cpt_only_the_kept_environment() {
     let t = Tree::new();
-    let fake = t.fake("env", r#"printf '{"schema":"cpt.env/1","config":"%s","secret":"%s","session":"%s"}' "$CPT_CONFIG_DIR" "$NOT_KEPT_TOKEN" "$CPT_SESSION""#);
+    let fake =
+        t.fake("env", r#"printf '{"schema":"cpt.env/1","config":"%s","secret":"%s","session":"%s"}' "$CPT_CONFIG_DIR" "$NOT_KEPT_TOKEN" "$CPT_SESSION""#);
     let v = call(&fake, "cpt.env/1", &[], &[("CPT_CONFIG_DIR", "/c"), ("NOT_KEPT_TOKEN", "s3cret"), ("CPT_SESSION", "s1")]);
     assert_eq!(v["value"], json!({"schema": "cpt.env/1", "config": "/c", "secret": "", "session": "s1"}));
     // A program started for cpt's sake keeps cpt's folders but not the session's variables.
@@ -197,9 +205,10 @@ fn every_kit_s_copy_of_the_python_client_is_the_canonical_file_and_installed_wit
     for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()) {
         let bin = kit.join("bin");
         let copy = bin.join("cpt_client.py");
-        let uses = fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| {
-            e.path().extension().is_some_and(|x| x == "py") && fs::read_to_string(e.path()).unwrap_or_default().contains("from cpt_client import")
-        });
+        let uses =
+            fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| {
+                e.path().extension().is_some_and(|x| x == "py") && fs::read_to_string(e.path()).unwrap_or_default().contains("from cpt_client import")
+            });
         if !copy.exists() {
             assert!(!uses, "{}: its programs import cpt_client, so it carries bin/cpt_client.py", kit.display());
             continue;
@@ -208,7 +217,11 @@ fn every_kit_s_copy_of_the_python_client_is_the_canonical_file_and_installed_wit
         assert!(fs::read(&copy).unwrap() == want, "{} differs from {}: copy the canonical file over it", copy.display(), canonical().display());
         let manifest: toml::Table = toml::from_str(&fs::read_to_string(kit.join("kit.toml")).unwrap()).unwrap();
         let programs = manifest["programs"].as_array().unwrap();
-        assert!(programs.iter().any(|p| p.as_str() == Some("bin/cpt_client.py")), "{}: programs must list bin/cpt_client.py so install places it", kit.display());
+        assert!(
+            programs.iter().any(|p| p.as_str() == Some("bin/cpt_client.py")),
+            "{}: programs must list bin/cpt_client.py so install places it",
+            kit.display()
+        );
     }
     assert!(copies >= 1, "the meeting-minutes kit carries the client");
 }

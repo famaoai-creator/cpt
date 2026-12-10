@@ -13,29 +13,13 @@ const MAX_CALENDAR_BYTES: u64 = 256 * 1024;
 const RULE_LEAD_SECONDS: i64 = 10 * 60;
 const RULE_OVERRUN_SECONDS: i64 = 30 * 60;
 
-fn read_worker(
-    mut command: tokio::process::Command,
-    timeout: Duration,
-    limit: u64,
-) -> Result<Vec<u8>> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+fn read_worker(mut command: tokio::process::Command, timeout: Duration, limit: u64) -> Result<Vec<u8>> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).kill_on_drop(true).spawn()?;
         tokio::time::timeout(timeout, async {
             let mut bytes = Vec::new();
-            child
-                .stdout
-                .take()
-                .ok_or("missing worker response")?
-                .take(limit + 1)
-                .read_to_end(&mut bytes)
-                .await?;
+            child.stdout.take().ok_or("missing worker response")?.take(limit + 1).read_to_end(&mut bytes).await?;
             if bytes.len() as u64 > limit {
                 return Err("worker response exceeded its output limit".into());
             }
@@ -58,62 +42,42 @@ fn read_schedule(tick: &Value, folder: &str, client: &Cpt) -> Result<Schedule> {
     };
     if agenda {
         if tick.get("calendar_snapshot").is_some() || tick.get("calendar_provider").is_some() {
-            return Err(
-                "configure exactly one of calendar_snapshot, calendar_provider or calendar_agenda"
-                    .into(),
-            );
+            return Err("configure exactly one of calendar_snapshot, calendar_provider or calendar_agenda".into());
         }
         // The compartment's agenda in cpt, read in the recording folder: its own compartment only.
-        let answer = client
-            .call_bounded(
-                &["agenda", "--here", "--all"],
-                "cpt.agenda/1",
-                4 * 1024 * 1024,
-            )
-            .map_err(|error| format!("cpt agenda failed: {error}"))?;
+        let answer =
+            client.call_bounded(&["agenda", "--here", "--all"], "cpt.agenda/1", 4 * 1024 * 1024).map_err(|error| format!("cpt agenda failed: {error}"))?;
         if !answer.held {
             return Err("cpt agenda did not answer".into());
         }
         let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
         let sources: BTreeSet<String> = match tick.get("calendar_sources") {
             None => BTreeSet::new(),
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|_| "calendar_sources is a list of calendar intake names")?,
+            Some(value) => serde_json::from_value(value.clone()).map_err(|_| "calendar_sources is a list of calendar intake names")?,
         };
         return from_agenda(&answer.value, now, &sources);
     }
     if tick.get("calendar_sources").is_some() {
         return Err("calendar_sources needs calendar_agenda = true".into());
     }
-    let bytes =
-        match (tick.get("calendar_snapshot"), tick.get("calendar_provider")) {
-            (Some(_), None) => {
-                let mut bytes = Vec::new();
-                std::fs::File::open(Cpt::path_setting(tick, "calendar_snapshot")?)?
-                    .take(MAX_CALENDAR_BYTES + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_CALENDAR_BYTES {
-                    return Err("calendar snapshot exceeds 256 KiB".into());
-                }
-                bytes
+    let bytes = match (tick.get("calendar_snapshot"), tick.get("calendar_provider")) {
+        (Some(_), None) => {
+            let mut bytes = Vec::new();
+            std::fs::File::open(Cpt::path_setting(tick, "calendar_snapshot")?)?.take(MAX_CALENDAR_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_CALENDAR_BYTES {
+                return Err("calendar snapshot exceeds 256 KiB".into());
             }
-            (None, Some(provider)) => {
-                let executable = Cpt::path_setting(provider, "command")?;
-                let args: Vec<String> = provider
-                    .get("args")
-                    .map(|value| serde_json::from_value(value.clone()))
-                    .transpose()?
-                    .unwrap_or_default();
-                let mut command = tokio::process::Command::new(executable);
-                command.args(args).current_dir(folder);
-                read_worker(command, Duration::from_secs(30), MAX_CALENDAR_BYTES)
-                    .map_err(|error| format!("calendar provider failed: {error}"))?
-            }
-            _ => return Err(
-                "configure exactly one of calendar_snapshot, calendar_provider or calendar_agenda"
-                    .into(),
-            ),
-        };
+            bytes
+        }
+        (None, Some(provider)) => {
+            let executable = Cpt::path_setting(provider, "command")?;
+            let args: Vec<String> = provider.get("args").map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_default();
+            let mut command = tokio::process::Command::new(executable);
+            command.args(args).current_dir(folder);
+            read_worker(command, Duration::from_secs(30), MAX_CALENDAR_BYTES).map_err(|error| format!("calendar provider failed: {error}"))?
+        }
+        _ => return Err("configure exactly one of calendar_snapshot, calendar_provider or calendar_agenda".into()),
+    };
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -123,73 +87,43 @@ fn read_schedule(tick: &Value, folder: &str, client: &Cpt) -> Result<Schedule> {
 /// open or done entry is confirmed, a cancelled one is not. Two entries that are not
 /// cancelled for one meeting are refused (which one holds is the person's to say).
 fn from_agenda(answer: &Value, now: i64, sources: &BTreeSet<String>) -> Result<Schedule> {
-    let items = answer["items"]
-        .as_array()
-        .ok_or("cpt.agenda/1 without items")?;
+    let items = answer["items"].as_array().ok_or("cpt.agenda/1 without items")?;
     let mut found: Vec<(Event, bool)> = Vec::new();
     for item in items {
-        let refs = || {
-            item["refs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-        };
-        let mut meetings: Vec<(&str, bool)> = refs()
-            .filter_map(|r| r.strip_prefix("capture:"))
-            .filter(|id| !id.is_empty())
-            .map(|id| (id, false))
-            .collect();
+        let refs = || item["refs"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let mut meetings: Vec<(&str, bool)> = refs().filter_map(|r| r.strip_prefix("capture:")).filter(|id| !id.is_empty()).map(|id| (id, false)).collect();
         // A `capture:` reference (the person's grant) comes first.
         if meetings.is_empty() {
             meetings.extend(
                 refs()
                     .filter_map(|r| r.strip_prefix("intake:")?.split_once('/'))
-                    .filter(|(source, id)| {
-                        sources.contains(*source) && !id.is_empty() && !id.contains('/')
-                    })
+                    .filter(|(source, id)| sources.contains(*source) && !id.is_empty() && !id.contains('/'))
                     .map(|(_, id)| (id, true)),
             );
         }
         let [(id, calendared)] = meetings.as_slice() else {
             if meetings.len() > 1 {
-                return Err(
-                    format!("agenda entry {} names more than one meeting", item["id"]).into(),
-                );
+                return Err(format!("agenda entry {} names more than one meeting", item["id"]).into());
             }
             continue;
         };
         if item["kind"] != "event" || item["all_day"] == true {
             continue;
         }
-        let (Some(start_unix), Some(end_unix)) =
-            (item["start_unix"].as_i64(), item["end_unix"].as_i64())
-        else {
+        let (Some(start_unix), Some(end_unix)) = (item["start_unix"].as_i64(), item["end_unix"].as_i64()) else {
             continue;
         };
         let cancelled = item["state"] == "cancelled";
-        let event = Event {
-            id: (*id).to_owned(),
-            start_unix,
-            end_unix,
-            confirmed: !cancelled,
-            calendared: *calendared,
-        };
+        let event = Event { id: (*id).to_owned(), start_unix, end_unix, confirmed: !cancelled, calendared: *calendared };
         match found.iter_mut().find(|(e, _)| e.id == event.id) {
             None => found.push((event, cancelled)),
             // A cancelled entry gives way to the one that replaced it.
             Some(slot) if slot.1 && !cancelled => *slot = (event, false),
-            Some(slot) if !slot.1 && !cancelled => {
-                return Err(format!("two agenda entries for meeting {}", event.id).into())
-            }
+            Some(slot) if !slot.1 && !cancelled => return Err(format!("two agenda entries for meeting {}", event.id).into()),
             Some(_) => {}
         }
     }
-    Ok(Schedule {
-        schema: "cpt.meeting-calendar/1".into(),
-        generated_at_unix: now,
-        events: found.into_iter().map(|(e, _)| e).collect(),
-    })
+    Ok(Schedule { schema: "cpt.meeting-calendar/1".into(), generated_at_unix: now, events: found.into_iter().map(|(e, _)| e).collect() })
 }
 
 #[derive(Deserialize)]
@@ -223,66 +157,28 @@ struct Memo {
 
 impl Memo {
     fn submit(&self, exe: &str, client: &Cpt, event: &Event) -> Result<Value> {
-        let evidence = client.call_bounded(
-            &["capture-audio", "evidence", &event.id],
-            "cpt.capture-audio/1",
-            4 * 1024 * 1024,
-        )?;
-        let span = (
-            evidence.value["start_unix"].as_i64().unwrap_or(i64::MIN),
-            evidence.value["end_unix"].as_i64().unwrap_or(i64::MIN),
-        );
-        if !evidence.held
-            || evidence.value["ended"] != true
-            || evidence.value["event"] != event.id
-            || !covers(event, span)
-        {
+        let evidence = client.call_bounded(&["capture-audio", "evidence", &event.id], "cpt.capture-audio/1", 4 * 1024 * 1024)?;
+        let span = (evidence.value["start_unix"].as_i64().unwrap_or(i64::MIN), evidence.value["end_unix"].as_i64().unwrap_or(i64::MIN));
+        if !evidence.held || evidence.value["ended"] != true || evidence.value["event"] != event.id || !covers(event, span) {
             return Err("meeting evidence does not match the scheduled occurrence".into());
         }
-        let compartment = evidence.value["compartment"]
-            .as_str()
-            .ok_or("meeting compartment missing")?;
+        let compartment = evidence.value["compartment"].as_str().ok_or("meeting compartment missing")?;
         let store = client.store("playground", compartment).tree_local();
-        let key = format!(
-            "meeting-memo:{}:{}:{}",
-            event.id, event.start_unix, event.end_unix
-        );
+        let key = format!("meeting-memo:{}:{}:{}", event.id, event.start_unix, event.end_unix);
         if let Some(receipt) = store.get(&key)?.value {
             return Ok(json!({"status":"already-submitted","work":receipt["work"]}));
         }
         let mut command = tokio::process::Command::new(&self.command);
         command
-            .args([
-                "--settings",
-                exe,
-                "meeting-memo",
-                &event.id,
-                &self.provider,
-                &self.history_query,
-                "--window",
-                &span.0.to_string(),
-                &span.1.to_string(),
-            ])
+            .args(["--settings", exe, "meeting-memo", &event.id, &self.provider, &self.history_query, "--window", &span.0.to_string(), &span.1.to_string()])
             .current_dir(Cpt::path_setting(&evidence.value, "folder")?);
-        let memo: Value = serde_json::from_slice(&read_worker(
-            command,
-            Duration::from_secs(900),
-            1024 * 1024,
-        )?)?;
-        let work = memo["work"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .ok_or("memo Work missing")?;
-        if memo["schema"] != "cpt.meeting-memo/1"
-            || memo["event"] != event.id
-            || !matches!(memo["status"].as_str(), Some("delivered" | "accepted"))
-        {
+        let memo: Value = serde_json::from_slice(&read_worker(command, Duration::from_secs(900), 1024 * 1024)?)?;
+        let work = memo["work"].as_str().filter(|value| !value.is_empty()).ok_or("memo Work missing")?;
+        if memo["schema"] != "cpt.meeting-memo/1" || memo["event"] != event.id || !matches!(memo["status"].as_str(), Some("delivered" | "accepted")) {
             return Err("Voice did not confirm Work submission".into());
         }
         let receipt = json!({"status":"submitted","work":work});
-        if store.cas(&key, &receipt, 0)?.is_none()
-            && store.get(&key)?.value != Some(receipt.clone())
-        {
+        if store.cas(&key, &receipt, 0)?.is_none() && store.get(&key)?.value != Some(receipt.clone()) {
             return Err("scheduled meeting receipt changed concurrently".into());
         }
         Ok(receipt)
@@ -305,8 +201,7 @@ impl Transcribe {
     /// this occurrence; once the meeting is over and all of it is transcribed, the receipt in
     /// the compartment's Store says so and Voice is not asked again.
     fn run(&self, exe: &str, client: &Cpt, event: &Event) -> Value {
-        self.progress(exe, client, event)
-            .unwrap_or_else(|error| json!({"status":"not-transcribed","error":error.to_string()}))
+        self.progress(exe, client, event).unwrap_or_else(|error| json!({"status":"not-transcribed","error":error.to_string()}))
     }
 
     /// Have Voice remove the transcripts older than `days` from its folder.
@@ -318,21 +213,12 @@ impl Transcribe {
     }
 
     fn progress(&self, exe: &str, client: &Cpt, event: &Event) -> Result<Value> {
-        let evidence = client.call_bounded(
-            &["capture-audio", "evidence", &event.id],
-            "cpt.capture-audio/1",
-            4 * 1024 * 1024,
-        )?;
-        let span = (
-            evidence.value["start_unix"].as_i64().unwrap_or(i64::MIN),
-            evidence.value["end_unix"].as_i64().unwrap_or(i64::MIN),
-        );
+        let evidence = client.call_bounded(&["capture-audio", "evidence", &event.id], "cpt.capture-audio/1", 4 * 1024 * 1024)?;
+        let span = (evidence.value["start_unix"].as_i64().unwrap_or(i64::MIN), evidence.value["end_unix"].as_i64().unwrap_or(i64::MIN));
         if !evidence.held || evidence.value["event"] != event.id || !covers(event, span) {
             return Err("meeting evidence does not match the scheduled occurrence".into());
         }
-        let compartment = evidence.value["compartment"]
-            .as_str()
-            .ok_or("meeting compartment missing")?;
+        let compartment = evidence.value["compartment"].as_str().ok_or("meeting compartment missing")?;
         let store = client.store("playground", compartment).tree_local();
         let key = format!("meeting-transcript:{}:{}:{}", event.id, span.0, span.1);
         if let Some(receipt) = store.get(&key)?.value {
@@ -351,22 +237,14 @@ impl Transcribe {
         }
         args.extend(["--window", &start, &end]);
         let mut command = tokio::process::Command::new(&self.command);
-        command
-            .args(args)
-            .current_dir(Cpt::path_setting(&evidence.value, "folder")?);
-        let out: Value = serde_json::from_slice(&read_worker(
-            command,
-            Duration::from_secs(900),
-            1024 * 1024,
-        )?)?;
+        command.args(args).current_dir(Cpt::path_setting(&evidence.value, "folder")?);
+        let out: Value = serde_json::from_slice(&read_worker(command, Duration::from_secs(900), 1024 * 1024)?)?;
         if out["schema"] != "cpt.meeting-transcript-progress/1" || out["event"] != event.id {
             return Err("Voice did not confirm the transcript".into());
         }
         if out["complete"] == true {
             let receipt = json!({"status":"transcribed","files":out["files"]});
-            if store.cas(&key, &receipt, 0)?.is_none()
-                && store.get(&key)?.value != Some(receipt.clone())
-            {
+            if store.cas(&key, &receipt, 0)?.is_none() && store.get(&key)?.value != Some(receipt.clone()) {
                 return Err("meeting transcript receipt changed concurrently".into());
             }
         }
@@ -380,9 +258,7 @@ fn transcript_kept(folder: &std::path::Path, files: &Value) -> bool {
     let Some(langs) = files.as_object().filter(|l| !l.is_empty()) else { return false };
     langs.values().all(|f| {
         ["raw", "clean"].iter().all(|k| {
-            f[*k].as_str().is_some_and(|name| {
-                !name.is_empty() && !name.contains('/') && folder.join(name).symlink_metadata().is_ok_and(|m| m.is_file())
-            })
+            f[*k].as_str().is_some_and(|name| !name.is_empty() && !name.contains('/') && folder.join(name).symlink_metadata().is_ok_and(|m| m.is_file()))
         })
     })
 }
@@ -391,8 +267,7 @@ fn transcript_kept(folder: &std::path::Path, files: &Value) -> bool {
 /// a calendar meeting, its times widened by at most a rule's lead and overrun.
 fn covers(event: &Event, (start, end): (i64, i64)) -> bool {
     if event.calendared {
-        (event.start_unix - RULE_LEAD_SECONDS..=event.start_unix).contains(&start)
-            && (event.end_unix..=event.end_unix + RULE_OVERRUN_SECONDS).contains(&end)
+        (event.start_unix - RULE_LEAD_SECONDS..=event.start_unix).contains(&start) && (event.end_unix..=event.end_unix + RULE_OVERRUN_SECONDS).contains(&end)
     } else {
         (start, end) == (event.start_unix, event.end_unix)
     }
@@ -402,8 +277,7 @@ fn covers(event: &Event, (start, end): (i64, i64)) -> bool {
 /// overrun stops at `next`, the start of the next meeting on the agenda (cpt never records
 /// two meetings as one).
 fn calendared_status(event: &Event, now: i64, memo: bool, next: Option<i64>) -> &'static str {
-    let until = (event.end_unix + RULE_OVERRUN_SECONDS)
-        .min(next.map_or(i64::MAX, |next| next.max(event.end_unix)));
+    let until = (event.end_unix + RULE_OVERRUN_SECONDS).min(next.map_or(i64::MAX, |next| next.max(event.end_unix)));
     if !event.confirmed {
         "not-confirmed"
     } else if event.start_unix >= event.end_unix || now < event.start_unix - RULE_LEAD_SECONDS {
@@ -444,13 +318,7 @@ fn ended_status(memo: bool) -> &'static str {
 fn next_starts(events: &[Event]) -> Vec<Option<i64>> {
     events
         .iter()
-        .map(|event| {
-            events
-                .iter()
-                .filter(|other| other.confirmed && other.start_unix > event.start_unix)
-                .map(|other| other.start_unix)
-                .min()
-        })
+        .map(|event| events.iter().filter(|other| other.confirmed && other.start_unix > event.start_unix).map(|other| other.start_unix).min())
         .collect()
 }
 
@@ -484,9 +352,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
     let client = cpt.clone().in_dir(folder);
     let no_grants = Vec::new();
     let grants = match settings.get("grants") {
-        Some(grants) => grants
-            .as_array()
-            .ok_or("meeting audio grants must be a list")?,
+        Some(grants) => grants.as_array().ok_or("meeting audio grants must be a list")?,
         None => &no_grants,
     };
     // The person's grant takes screenshots of the meeting's window ([screen]): ask on every
@@ -516,9 +382,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
     };
     let calendar = read_schedule(tick, folder, &client)?;
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    if calendar.schema != "cpt.meeting-calendar/1"
-        || !(now - max_age..=now).contains(&calendar.generated_at_unix)
-    {
+    if calendar.schema != "cpt.meeting-calendar/1" || !(now - max_age..=now).contains(&calendar.generated_at_unix) {
         return Err("calendar snapshot schema or freshness check failed".into());
     }
     let mut seen = BTreeSet::new();
@@ -542,7 +406,9 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
                 "rule-eligible" if live => {
                     let request = ["capture-audio", "capture", event.id.as_str()];
                     let mut item = match client.call_bounded(&request, "cpt.capture-audio/1", 1024 * 1024) {
-                        Ok(answer) if answer.held => json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"screen":screen(&event.id)}),
+                        Ok(answer) if answer.held => {
+                            json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"screen":screen(&event.id)})
+                        }
                         Ok(_) => json!({"event":event.id,"status":"not-authorized"}),
                         Err(error) => json!({"event":event.id,"status":"not-recorded","error":error.to_string()}),
                     };
@@ -556,19 +422,12 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
         if !armed.contains(&event.id) {
             continue;
         }
-        let matches_grant = grants
-            .iter()
-            .filter(|grant| grant["event"] == event.id)
-            .collect::<Vec<_>>();
+        let matches_grant = grants.iter().filter(|grant| grant["event"] == event.id).collect::<Vec<_>>();
         let matches_occurrence = matches!(matches_grant.as_slice(), [grant]
             if grant["start_unix"] == event.start_unix && grant["end_unix"] == event.end_unix);
         let status = if !event.confirmed {
             "not-confirmed"
-        } else if event.start_unix < event.end_unix
-            && now >= event.end_unix
-            && matches_occurrence
-            && after
-        {
+        } else if event.start_unix < event.end_unix && now >= event.end_unix && matches_occurrence && after {
             let index = items.len();
             items.push(json!({"event":event.id,"status":ended_status}));
             ended.push((index, event));
@@ -603,21 +462,17 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             let mut request = vec!["capture-audio", "capture", &event.id, "--window", &start, &end];
             let window_slot;
             if !window.is_null() {
-                if !matches!(window["status"].as_str(), Some("recorded" | "already-present"))
-                    || window["slot"].as_i64().is_none()
-                {
+                if !matches!(window["status"].as_str(), Some("recorded" | "already-present")) || window["slot"].as_i64().is_none() {
                     items.push(json!({"event":event.id,"status":"window-not-confirmed","window":window}));
                     continue;
                 }
                 window_slot = window["slot"].to_string();
                 request.extend(["--after-window", &window_slot]);
             }
-            let mut item = match client.call_bounded(
-                &request,
-                "cpt.capture-audio/1",
-                1024 * 1024,
-            ) {
-                Ok(answer) if answer.held => json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"window":window,"screen":screen(&event.id)}),
+            let mut item = match client.call_bounded(&request, "cpt.capture-audio/1", 1024 * 1024) {
+                Ok(answer) if answer.held => {
+                    json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"window":window,"screen":screen(&event.id)})
+                }
                 Ok(_) => json!({"event":event.id,"status":"not-authorized","window":window}),
                 Err(error) => json!({"event":event.id,"status":"capture-failed","error":error.to_string(),"window":window}),
             };
@@ -697,23 +552,9 @@ mod tests {
             item("a-6", &["capture:moved"], "open", 600),
         ]});
         let s = from_agenda(&answer, 42, &BTreeSet::new()).unwrap();
-        assert_eq!(
-            (s.schema.as_str(), s.generated_at_unix),
-            ("cpt.meeting-calendar/1", 42)
-        );
-        let got: Vec<(&str, i64, bool)> = s
-            .events
-            .iter()
-            .map(|e| (e.id.as_str(), e.start_unix, e.confirmed))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("weekly", 100, true),
-                ("review", 200, false),
-                ("moved", 600, true)
-            ]
-        );
+        assert_eq!((s.schema.as_str(), s.generated_at_unix), ("cpt.meeting-calendar/1", 42));
+        let got: Vec<(&str, i64, bool)> = s.events.iter().map(|e| (e.id.as_str(), e.start_unix, e.confirmed)).collect();
+        assert_eq!(got, [("weekly", 100, true), ("review", 200, false), ("moved", 600, true)]);
         let twice = json!({"items": [item("a-1", &["capture:x"], "open", 1), item("a-2", &["capture:x"], "done", 2)]});
         assert!(from_agenda(&twice, 0, &BTreeSet::new()).is_err());
         let both = json!({"items": [item("a-1", &["capture:x", "capture:y"], "open", 1)]});
@@ -729,66 +570,26 @@ mod tests {
         ]});
         let sources = BTreeSet::from(["cal".to_owned()]);
         let s = from_agenda(&answer, 0, &sources).unwrap();
-        let got: Vec<(&str, bool)> = s
-            .events
-            .iter()
-            .map(|e| (e.id.as_str(), e.calendared))
-            .collect();
+        let got: Vec<(&str, bool)> = s.events.iter().map(|e| (e.id.as_str(), e.calendared)).collect();
         assert_eq!(got, [("weekly-1a2b", true)]);
-        assert!(from_agenda(&answer, 0, &BTreeSet::new())
-            .unwrap()
-            .events
-            .is_empty());
+        assert!(from_agenda(&answer, 0, &BTreeSet::new()).unwrap().events.is_empty());
     }
 
     #[test]
     fn the_tick_asks_cpt_to_record_a_calendar_meeting_only_around_its_time() {
-        let event = Event {
-            id: "m".into(),
-            start_unix: 10_000,
-            end_unix: 13_600,
-            confirmed: true,
-            calendared: true,
-        };
-        assert_eq!(
-            calendared_status(&event, 10_000 - RULE_LEAD_SECONDS - 1, true, None),
-            "outside-calendar-window"
-        );
-        assert_eq!(
-            calendared_status(&event, 10_000 - RULE_LEAD_SECONDS, true, None),
-            "rule-eligible"
-        );
-        assert_eq!(
-            calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS - 1, true, None),
-            "rule-eligible"
-        );
-        assert_eq!(
-            calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS, true, None),
-            "memo-eligible"
-        );
-        assert_eq!(
-            calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS, false, None),
-            "outside-calendar-window"
-        );
-        let cancelled = Event {
-            confirmed: false,
-            ..event
-        };
-        assert_eq!(
-            calendared_status(&cancelled, 11_000, true, None),
-            "not-confirmed"
-        );
+        let event = Event { id: "m".into(), start_unix: 10_000, end_unix: 13_600, confirmed: true, calendared: true };
+        assert_eq!(calendared_status(&event, 10_000 - RULE_LEAD_SECONDS - 1, true, None), "outside-calendar-window");
+        assert_eq!(calendared_status(&event, 10_000 - RULE_LEAD_SECONDS, true, None), "rule-eligible");
+        assert_eq!(calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS - 1, true, None), "rule-eligible");
+        assert_eq!(calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS, true, None), "memo-eligible");
+        assert_eq!(calendared_status(&event, 13_600 + RULE_OVERRUN_SECONDS, false, None), "outside-calendar-window");
+        let cancelled = Event { confirmed: false, ..event };
+        assert_eq!(calendared_status(&cancelled, 11_000, true, None), "not-confirmed");
     }
 
     #[test]
     fn a_meeting_marked_done_is_memo_eligible_before_its_scheduled_end() {
-        let event = Event {
-            id: "m".into(),
-            start_unix: 10_000,
-            end_unix: 13_600,
-            confirmed: true,
-            calendared: true,
-        };
+        let event = Event { id: "m".into(), start_unix: 10_000, end_unix: 13_600, confirmed: true, calendared: true };
         let status = calendared_status(&event, 11_000, true, None);
         assert_eq!(when_done(status, true, || true), "memo-eligible");
         assert_eq!(when_done("eligible", true, || true), "memo-eligible");
@@ -796,10 +597,7 @@ mod tests {
         // Not marked done: recorded on, as before.
         assert_eq!(when_done(status, true, || false), "rule-eligible");
         // Outside its window, cpt is not asked.
-        assert_eq!(
-            when_done("outside-calendar-window", true, || panic!("not asked")),
-            "outside-calendar-window"
-        );
+        assert_eq!(when_done("outside-calendar-window", true, || panic!("not asked")), "outside-calendar-window");
     }
 
     /// Seconds of 2026-01-15 at `h:m` UTC.
@@ -829,26 +627,10 @@ mod tests {
     fn back_to_back_calendar_meetings_are_two_items_and_the_gap_conversation_is_neither() {
         let (events, next) = back_to_back();
         let ids: Vec<&str> = events.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["first-1a2b", "second-3c4d"],
-            "the conversation between them is no meeting of the tick"
-        );
-        let status = |now: i64| -> Vec<&'static str> {
-            events
-                .iter()
-                .zip(&next)
-                .map(|(e, n)| calendared_status(e, now, true, *n))
-                .collect()
-        };
-        assert_eq!(
-            status(at(10, 0)),
-            ["rule-eligible", "outside-calendar-window"]
-        );
-        assert_eq!(
-            status(at(10, 44)),
-            ["rule-eligible", "outside-calendar-window"]
-        );
+        assert_eq!(ids, ["first-1a2b", "second-3c4d"], "the conversation between them is no meeting of the tick");
+        let status = |now: i64| -> Vec<&'static str> { events.iter().zip(&next).map(|(e, n)| calendared_status(e, now, true, *n)).collect() };
+        assert_eq!(status(at(10, 0)), ["rule-eligible", "outside-calendar-window"]);
+        assert_eq!(status(at(10, 44)), ["rule-eligible", "outside-calendar-window"]);
         // In the second's lead the tick asks for both; cpt refuses the second while the
         // first's recording runs (see tests/rule_recording.rs).
         assert_eq!(status(at(10, 55)), ["rule-eligible", "rule-eligible"]);
@@ -861,49 +643,27 @@ mod tests {
     #[test]
     fn the_calendar_time_governs_not_the_time_the_person_remembered() {
         // The person thought the meeting was at 10:30; the calendar says 11:00.
-        let answer =
-            json!({"items": [timed("a-1", &["intake:cal/review-5e6f"], at(11, 0), at(12, 0))]});
+        let answer = json!({"items": [timed("a-1", &["intake:cal/review-5e6f"], at(11, 0), at(12, 0))]});
         let s = from_agenda(&answer, 0, &BTreeSet::from(["cal".to_owned()])).unwrap();
         let e = &s.events[0];
-        assert_eq!(
-            calendared_status(e, at(10, 30), true, None),
-            "outside-calendar-window"
-        );
-        assert_eq!(
-            calendared_status(e, at(10, 50), true, None),
-            "rule-eligible"
-        );
+        assert_eq!(calendared_status(e, at(10, 30), true, None), "outside-calendar-window");
+        assert_eq!(calendared_status(e, at(10, 50), true, None), "rule-eligible");
     }
 
     #[test]
     fn a_calendar_meetings_evidence_may_widen_by_a_rules_lead_and_overrun_only() {
-        let event = Event {
-            id: "m".into(),
-            start_unix: 10_000,
-            end_unix: 13_600,
-            confirmed: true,
-            calendared: true,
-        };
+        let event = Event { id: "m".into(), start_unix: 10_000, end_unix: 13_600, confirmed: true, calendared: true };
         assert!(covers(&event, (10_000 - 300, 13_600 + 600)));
         assert!(!covers(&event, (10_000 - RULE_LEAD_SECONDS - 1, 13_600)));
         assert!(!covers(&event, (10_000, 13_600 + RULE_OVERRUN_SECONDS + 1)));
         assert!(!covers(&event, (10_060, 13_600)));
-        let granted = Event {
-            calendared: false,
-            ..event
-        };
+        let granted = Event { calendared: false, ..event };
         assert!(covers(&granted, (10_000, 13_600)) && !covers(&granted, (9_700, 13_600)));
     }
 
     #[test]
     fn a_meeting_with_only_its_transcript_to_finish_waits_for_that_after_its_window() {
-        let event = Event {
-            id: "m".into(),
-            start_unix: 10_000,
-            end_unix: 13_600,
-            confirmed: true,
-            calendared: true,
-        };
+        let event = Event { id: "m".into(), start_unix: 10_000, end_unix: 13_600, confirmed: true, calendared: true };
         let after = 13_600 + RULE_OVERRUN_SECONDS;
         // Transcribing (no memo) is something to do after the meeting, as a memo is.
         assert_eq!(calendared_status(&event, after, true, None), "memo-eligible");
