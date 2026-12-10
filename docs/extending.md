@@ -95,7 +95,7 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 
 ## OS の違い（`src/platform.rs`）
 
-OS によって違う処理は、すべて `src/platform.rs` にあります。ほかのファイルには OS ごとの分岐がありません。
+ホスト OS の共通情報と実行制御は `src/platform.rs` にあります。ツールごとのコマンド組み立ては `crates/cpt-adapter/src/driver/` のドライバーが担当します。
 
 | 何 | macOS | Linux | Windows |
 |---|---|---|---|
@@ -113,6 +113,12 @@ OS によって違う処理は、すべて `src/platform.rs` にあります。�
 | 受信箱の取りかけの時刻 | ctime | ctime | 移した直後に更新時刻を付ける |
 
 コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方）は、OS を引数に取る関数にしてあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
+
+### サンドボックスのドライバー
+
+サンドボックスを追加するときは、`crates/cpt-adapter/src/driver/sandboxes.rs` の組み込み登録表に、実行ファイル、必要なバージョン、ネットワークの検証方法、起動引数を組み立てる関数を登録します。オペレーターは `box.toml` の `kind` で登録済みの名前を指定できます。既定の `native` はホスト OS のドライバーを選び、`container` には `image` が必要です。ドライバーは CPT とともにビルドされ、設定から任意のラッパーを読み込むことはありません。
+
+CPT 本体が隔離するパスを決め、同じ実行ファイルとドライバーで事前プローブと本処理を行います。プローブでは読み書きの境界とネットワークを確認し、プロキシを使うときは許可した入口への接続も試します。使う実行ファイルとコンテナイメージは、オペレーターが信頼できるものを用意します。
 
 ## 拡張点：cpt を広げる仕組み（`cpt ext`）
 
@@ -132,6 +138,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
 | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
 | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
+| compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
 | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI 1 | sha256 必須、import なし。組み込みと突き合わせ |
 
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。

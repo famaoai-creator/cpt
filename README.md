@@ -684,10 +684,14 @@ cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで�
 kind = "engine"
 verb = "read"
 exts = ["png", "jpg"]
-command = ["my-ocr", "--in", "{in}"]   # {in} {out} {tmp} {python}。標準出力が結果
+command = ["my-ocr", "--in", "{in}"]   # 標準出力が結果
 tools = ["my_ocr"]                     # 使うツール（下の「ツールの実行環境」）。管理フォルダのものが先
 platforms = ["darwin", "linux"]        # 動く OS（省略：どこでも）
 ```
+
+コマンドには `{in}`、`{out}`、`{tmp}`、`{python}` を使えます。管理環境にある実行ファイルを名前で選ぶには、ツールの JSON レコードに `"managed_executables": {"read": "bin/my-ocr"}` を書き、エンジンの `tools` にその ID を加えて、コマンドの引数を `"{tool:my_ocr:read}"` にします。指定したファイルは、そのツール自身の管理環境の内側にある必要があります。実行前にパスと SHA-256 を監査ログへ記録し、`cpt tools pin` は宣言した実行ファイルのハッシュも固定します。`{python}` は従来どおり、宣言したツールの最初の Python 仮想環境を使います。
+
+コマンドの先頭に名前だけを書いた場合は、`tools` の順に同名の宣言を探します。ドライバーのステップは指定したツールの宣言を優先します。名前が宣言済みでファイルを解決できなければ実行を断ります。
 
 ### 文書を調べる・直す（`cpt document`）
 
@@ -826,6 +830,7 @@ cpt tools remove mlx_whisper    # 人が端末で：管理フォルダから消�
 ```
 
 - **記述は Kyberion と同じ形式**です（`tool-runtimes/<id>.json`：`platforms`、`trial_backend`、`install_backend` と `install_backend_platform_overrides`、`managed_env_subpath`、`managed_binary` の `{os}-{arch}` ごとの成果物と sha256）。cpt は ffmpeg・poppler・tesseract・espeak_ng・mlx_whisper・faster_whisper・whisper_cpp・apple_container を同梱し、`<config>/tool-runtimes/*.json` に置いた記述を足します（同じ `tool_id` なら運用者のものが優先）。Kyberion の記述はそのまま置けます。記述の形式を読むのは中核ですが、同梱する記述の一覧は配布物の側（`crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes`）にあります。
+- **独自形式の展開**には、運用者のツール記述の `managed_binary` に、例えば `"archive": "bundle"` と `"archive_driver": {"program": "/opt/tools/bundle", "list": ["list", "{archive}"], "extract": ["extract", "{archive}", "{directory}"]}` を指定します。`list` は全エントリー名を1行ずつ返し、`extract` は指定先へ展開します。各引数はそのままプログラムに渡ります。このプログラムはインストールを行う人の権限で実行されるため、信頼する実装を指定してください。`cpt tools plan <id>` で呼び出しを確認できます。既定の zip と tar.gz は同梱ドライバーを使い、署名付き pkg は専用の検証・インストール経路を通ります。
 - **OS の違いは一か所に集めています**（`src/platform.rs`。Kyberion の `platform-facts` に相当）。実行ファイルの拡張子、PATH の探し方、仮想環境の `bin` と `Scripts`、python の名前、シェル、ホームの変数などです。ツールの記述は OS ごとの入れ方を持ち（macOS は brew、Windows は winget など）、`managed_binary` は `darwin-arm64` や `win32-x64` ごとのファイルを持ちます。使う側はツールの id を言うだけで、その機械に合ったプログラムを受け取ります。
 - **段階**：PATH にあるだけなら `trial`。`cpt tools install` で cpt の管理フォルダ（`<state>/runtime/tool-runtimes/<id>`。セッションからは書けない）に入れると `installed`。`cpt tools pin` でハッシュを記録すると `pinned` になり、その後にプログラムやパッケージが変わったら `changed` として**使いません**。変更を受け入れるときは人がもう一度 pin します。
 - **Python のツールは自分の管理環境でだけ動きます**。システムの python は使いません（パッケージが無いか、版が違うかもしれないため）。環境は `uv venv`（`CPT_MANAGED_PYTHON_VERSION`、既定 3.11）で作り、uv のキャッシュも管理フォルダの下に置きます。
@@ -1063,11 +1068,16 @@ sha256 = "..."                           # 任意。プログラムを固定し�
 cpt loop [list]                          # 各ループの最後の実行と、止まっていないか
 cpt loop status [<name>]                 # 同じ。止まったもの、遅れたループの監視があれば終了コード 1
 cpt loop run <name>                      # OS が呼ぶ1回分
+cpt loop schedule <name> export          # 外部スケジューラー向けのジョブ定義（cpt.schedule-job/1）
 cpt loop schedule <name> [show]          # OS の定期実行の形を表示するだけ
 cpt loop schedule <name> install|remove  # 人（か、判断 schedule の規則）：OS に登録する／外す。最初の登録でループの監視も登録し、最後のループを外すと監視も外します
 cpt loop watch                           # ループの監視の OS ジョブが呼ぶ1回分：止まったループを知らせる
 cpt loop watch schedule [show|install|remove]  # ループの監視の OS ジョブ（10分ごと）
 ```
+
+外部スケジューラーには `cpt loop schedule <name> export` の JSON を渡せます。ジョブの識別には `key` を使い、`every_seconds` ごとに `working_directory` で `environment` を設定し、`program` に `args` を個別の引数として渡します。標準出力と標準エラーは `log` に追記します。監視も使う場合は `cpt loop watch schedule export` を別のジョブとして登録します。定期 intake には `cpt intake schedule export` を使います。登録・解除とログディレクトリの準備は外部スケジューラーが担当します。
+
+組み込みスケジューラーの `schedule show` は OS に照会し、`registration` に `installed`・`absent`・`unknown` を返します。`unknown` の理由は `query_error` に出ます。`installed` 真偽値は登録を確認できたときだけ真です。解除コマンドが失敗した場合はジョブのファイルを保持し、監査ログに `schedule_failed` と次の操作を記録します。外部に export したジョブの状態は、そのスケジューラー側で確認します。
 
 - **1回の実行**（`cpt loop run`）
   - 同じループは1つずつ動きます（ロック）。重なった方は見送ります。
@@ -1447,7 +1457,15 @@ permit (principal, action == Cpt::Action::"share", resource) when { context has 
 permit (principal, action == Cpt::Action::"share", resource) when { context.keys_named < 2 };
 ```
 
-- **ソルバー：** cvc5 1.3.1 が要ります（環境変数 `CVC5` にパス、または PATH 上）。cpt には入っていないので、人が入れます。cvc5 が見つからないときは z3 を使いますが、z3 は規則によっては symcc の出力を受け付けず失敗します（たとえば `to` を持つ規則）。そのときのエラーは cvc5 を入れるよう案内します。ソルバーは `--solver cvc5|z3` か環境変数 `CPT_SMT` で選べます。
+- **ソルバー**。既定は cvc5（環境変数 `CVC5` にパス、または PATH 上）です。見つからないときは z3 を使います。規則によって z3 が symcc の出力を受け付けない場合は cvc5 を使用してください。`--solver NAME` または環境変数 `CPT_SMT` で選べます。別のソルバーは `<config>/proof-solvers.toml` に宣言し、運用者が `cpt ext accept` で設定を受け入れると、セッション外の自動実行でも選べます。ファイルを変更した場合は、再度受け入れが必要です。証明結果は選んだソルバーの応答に依存するため、信頼できる実行ファイルを絶対パスで指定してください。追加したソルバーには証明全体で120秒の制限があり、超過すると証明はエラーで終了します。
+
+  ```toml
+  [solvers.my-solver]
+  protocol = "smtlib2-stdio"
+  command = ["/opt/proof/bin/my-solver", "--interactive"]
+  ```
+
+  プロセスは標準入力から対話式 SMT-LIB 2 を読み、判定とモデルを標準出力に返します。`cvc5` と `z3` の名前には組み込みの起動設定が使われます。
 - **前提：** cpt が組み立てる依頼の性質（minute は 0〜1439、件数は 0 以上、context の decision は action と同じ、など）を前提として置きます。前提がないと、cpt が決して作らない依頼が反例として返ってきます。
 - **証明の外：** 停止（hold）、ブレーカー、鍵が実際に何と答えるか、といった実行時の状態は含みません。証明は「方針がどこまで許すか」についてのもので、実行時の統制はその内側でさらに止めます。
 
@@ -2254,6 +2272,8 @@ device = "camera"
   | camera | `{out}`、`{input}` |
   | speaker | `{file}`（読み上げる文章のファイル） |
 
+  - **機器のクラスを足す：** 同じファイルの `[class.<名前>]` で、組み込み以外の機器を宣言できます。入力は `kind = "input"` と `ext = "png"`、`"jpg"`、`"wav"` のいずれかを書きます。backend は `{out}` に保存し、必要なら `{input}` と、WAV の場合だけ `{seconds}` を受け取れます。本人のラベルの `[intake.<名前>]` に `kind = "device"` と `device = "<クラス名>"` を書き、本人が `cpt device capture <名前>` を実行します。既定では本人に残り、`focus = true` を指定したときだけ、フォーカス先に対応する `routed` 取り込み元があればそこへ届きます。
+  - 出力は `kind = "output"` と書き、backend の絶対パスと、UTF-8 テキストを受け取る `{file}` を指定します。セッションで使うには `cpt ext accept` で設定を受け入れ、本人の `[lend]` と利用側の `devices` にクラス名を書きます。役割で許された出力だけが MCP の `device_output` に表示されます。1回2000文字までで、受け入れた設定が変われば次の利用を断ります。
   - **seam の外に残すもの：** 誰が使えるか、どこへ振り分けるか、貸し出し、ロック、監査は、seam の外の cpt 本体が受け持ちます。backend には、コンパートメントの名前も作業先も渡しません。backend を差し替えても、隔離の規則は変わりません。
   - **入れないもの：** 実行時のプラグイン登録は入れません。backend が来るのは、組み込みの表と `devices.toml` の2か所だけです。
   - **表示：** `cpt device list` に、機器ごとに選ばれた backend と、ほかの候補（足りないもの）が出ます。

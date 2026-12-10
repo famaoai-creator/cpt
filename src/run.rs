@@ -173,13 +173,18 @@ pub fn fingerprint(paths: &[PathBuf]) -> std::collections::BTreeMap<String, Stri
 /// those inside another compartment that its label does not name (see `inner`). An id
 /// found in two folders is an error.
 pub fn compartments(root: &Path) -> Result<Vec<(CompartmentId, PathBuf)>, String> {
-    let mut out: Vec<(CompartmentId, PathBuf)> = Vec::new();
+    Ok(discover_compartments(root, |_| ())?.into_iter().map(|(id, (dir, ()))| (id, dir)).collect())
+}
+
+/// Keep the verified label data each caller needs while indexing duplicate IDs.
+pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T) -> Result<std::collections::BTreeMap<CompartmentId, (PathBuf, T)>, String> {
+    let mut out = std::collections::BTreeMap::<CompartmentId, (PathBuf, T)>::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if dir.join(LABEL_FILE).is_file() {
-            if let Ok(Location::Compartment { label, label_dir, .. }) = locate(&dir, &dir).map(|r| r.location) {
-                if dir.canonicalize().is_ok_and(|d| d == label_dir) {
-                    if let Some((_, other)) = out.iter().find(|(id, _)| id == &label.compartment) {
+            if let Ok(crate::locate::Resolved { path, location: Location::Compartment { label, label_dir, .. } }) = locate(&dir, &dir) {
+                if path == label_dir {
+                    if let Some((other, _)) = out.get(&label.compartment) {
                         return Err(format!(
                             "compartment '{}' is labeled in two folders, {} and {}; a person removes one",
                             label.compartment,
@@ -187,7 +192,7 @@ pub fn compartments(root: &Path) -> Result<Vec<(CompartmentId, PathBuf)>, String
                             dir.display()
                         ));
                     }
-                    out.push((label.compartment, dir.clone()));
+                    out.insert(label.compartment.clone(), (dir.clone(), project(label)));
                 }
             }
         }
@@ -199,7 +204,6 @@ pub fn compartments(root: &Path) -> Result<Vec<(CompartmentId, PathBuf)>, String
             }
         }
     }
-    out.sort();
     Ok(out)
 }
 

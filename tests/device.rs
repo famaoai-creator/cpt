@@ -435,3 +435,55 @@ fn the_capture_settings_name_their_programs_by_the_drivers_tools() {
     assert_eq!(p.keys().map(String::as_str).collect::<Vec<_>>(), ["ffmpeg", "ffplay"]);
     assert_eq!(cpt::seam::audio::program_settings(), ["ffmpeg", "ffplay"]);
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_declared_input_lands_only_after_a_person_captures_it() {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+
+    let personal = "personal = true\n[intake.scan]\nkind = \"device\"\ndevice = \"scanner\"\nfocus = true\n";
+    let accepts = "[intake.scans]\nkind = \"routed\"\nfrom = \"self/scan\"\n";
+    let t = tree(&[("self", personal), ("company-b", accepts)]);
+    let base = t.root.parent().unwrap();
+    let config = base.join("cfg");
+    fs::create_dir(&config).unwrap();
+    let picture = base.join("image.png");
+    fs::write(&picture, PNG).unwrap();
+    fs::write(
+        config.join("devices.toml"),
+        format!(
+            "[class.scanner]\nkind = \"input\"\next = \"png\"\n[backend.fixture]\ndevice = \"scanner\"\n             os = [\"darwin\", \"linux\"]\ncommand = [\"/bin/cp\", \"{}\", \"{{out}}\"]\n",
+            picture.display()
+        ),
+    )
+    .unwrap();
+    let caller = |args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(args).current_dir(&t.root).env("CPT_CONFIG_DIR", &config).env("CPT_STATE_DIR", &t.state).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        c
+    };
+    let out = |args: &[&str]| caller(args).output().unwrap();
+    assert!(out(&["focus", "company-b"]).status.success());
+    let denied = out(&["device", "capture", "scan"]);
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("for a person"));
+    let poll = out(&["intake", "poll", "--no-run"]);
+    assert!(poll.status.success(), "{}", String::from_utf8_lossy(&poll.stderr));
+    assert!(t.pngs("self").is_empty());
+    assert!(t.pngs("company-b").is_empty());
+
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let terminal = ptsname(&master, Vec::new()).unwrap();
+    let captured = caller(&["device", "capture", "scan"]).stdin(fs::File::open(terminal.to_str().unwrap()).unwrap()).output().unwrap();
+    assert!(captured.status.success(), "{}", String::from_utf8_lossy(&captured.stderr));
+    let paths = t.pngs("company-b");
+    assert_eq!(paths.len(), 1);
+    assert_eq!(fs::read(t.root.join("company-b/inbox").join(&paths[0])).unwrap(), PNG);
+
+    fs::write(t.root.join("self/.label.toml"), format!("compartment = \"self\"\n{personal}every = \"5m\"\n")).unwrap();
+    let rejected = out(&["which", "self"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("only when a person asks"));
+}

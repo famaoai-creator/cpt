@@ -82,7 +82,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             };
             let props = std::fs::read_to_string(config.join(cpt::analyze::PROPERTIES_FILE)).ok();
             let gate = cpt::gate::load(&config)?.and_then(|g| g.cedar);
-            let r = cpt::analyze::prove(&policy, props.as_deref(), gate.as_deref(), &which)?;
+            let r = cpt::analyze::prove_with_config(&policy, props.as_deref(), gate.as_deref(), &which, Some((&config, &state)))?;
             let ok = r.ok;
             print_json("cpt.autonomy-proof/1", &json!(r));
             if !ok {

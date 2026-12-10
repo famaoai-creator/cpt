@@ -26,6 +26,36 @@ use std::path::Path;
 /// person works in another). No built-in backend: the operator adds one in `devices.toml`.
 pub const DEVICES: [&str; 6] = ["screen", "window", "app-window", "microphone", "camera", "speaker"];
 
+/// Additional device classes declared by the operator. Built-in names are reserved.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Class {
+    Input { ext: InputFormat },
+    Output {},
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputFormat {
+    Png,
+    Jpg,
+    Wav,
+}
+
+impl InputFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpg => "jpg",
+            Self::Wav => "wav",
+        }
+    }
+}
+
+pub(crate) fn name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
 /// What a backend builds a command for.
 pub enum Req<'a> {
     /// Which window is in front (a window backend's first step): prints
@@ -122,7 +152,7 @@ impl Backend {
 
 const PLACEHOLDERS: [&str; 11] = ["{out}", "{seconds}", "{input}", "{x}", "{y}", "{w}", "{h}", "{window_id}", "{file}", "{app}", "{title}"];
 
-fn placeholders_of(device: &str) -> &'static [&'static str] {
+fn placeholders_of(device: &str, class: Option<Class>) -> &'static [&'static str] {
     match device {
         "screen" => &["{out}"],
         "window" => &["{out}", "{x}", "{y}", "{w}", "{h}", "{window_id}"],
@@ -130,7 +160,12 @@ fn placeholders_of(device: &str) -> &'static [&'static str] {
         "microphone" => &["{out}", "{seconds}", "{input}"],
         "camera" => &["{out}", "{input}"],
         "speaker" => &["{file}"],
-        _ => &[],
+        _ => match class {
+            Some(Class::Input { ext: InputFormat::Wav }) => &["{out}", "{seconds}", "{input}"],
+            Some(Class::Input { .. }) => &["{out}", "{input}"],
+            Some(Class::Output {}) => &["{file}"],
+            None => &[],
+        },
     }
 }
 
@@ -203,6 +238,7 @@ pub struct Config {
     pub use_: BTreeMap<String, String>,
     pub backends: Vec<Backend>,
     pub media: Option<audio::Definition>,
+    pub classes: BTreeMap<String, Class>,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +248,8 @@ struct File {
     use_: BTreeMap<String, String>,
     #[serde(default)]
     backend: BTreeMap<String, Def>,
+    #[serde(default)]
+    class: BTreeMap<String, Class>,
     media: Option<audio::Definition>,
 }
 
@@ -253,16 +291,30 @@ impl Config {
         }
     }
 
+    /// Load the exact operator configuration accepted for unattended output.
+    pub fn load_accepted(config_dir: Option<&Path>, state: &Path) -> Result<Config, String> {
+        let path = config_dir.ok_or("no operator config directory")?.join(CONFIG_FILE);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::ext::require_accepted_file(state, CONFIG_FILE, &crate::audit::sha256_hex(text.as_bytes()))?;
+        Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     pub fn parse(text: &str) -> Result<Config, String> {
         let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        for name in f.class.keys() {
+            if !name_ok(name) || DEVICES.contains(&name.as_str()) {
+                return Err(format!("device class '{name}': use a new name of at most 40 lowercase letters, digits, '-' or '_'"));
+            }
+        }
+        let known = |name: &str| DEVICES.contains(&name) || f.class.contains_key(name);
         let mut backends = Vec::new();
         for (id, d) in f.backend {
             let bad = |why: String| Err(format!("backend '{id}': {why}"));
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
                 return bad("use lowercase letters, digits, '-' and '_' in its name".into());
             }
-            if !DEVICES.contains(&d.device.as_str()) {
-                return bad(format!("device '{}': one of {}", d.device, DEVICES.join(", ")));
+            if !known(&d.device) {
+                return bad(format!("device '{}': use a built-in device or declare a class", d.device));
             }
             if builtins().iter().any(|x| x.id == id && x.device == d.device) {
                 return bad("a built-in backend has this name: choose another".into());
@@ -279,11 +331,15 @@ impl Config {
             if os.is_empty() {
                 return bad("os names the systems it runs on".into());
             }
-            let want = ext_of(&d.device);
+            let class = f.class.get(&d.device).copied();
+            let want = match class {
+                Some(Class::Input { ext }) => ext.ext(),
+                _ => ext_of(&d.device),
+            };
             if d.ext.as_deref().is_some_and(|e| e != want) {
                 return bad(format!("a {} backend writes {}", d.device, if want.is_empty() { "nothing" } else { want }));
             }
-            let allowed = placeholders_of(&d.device);
+            let allowed = placeholders_of(&d.device, class);
             for (what, t) in std::iter::once(("command", &d.command)).chain(d.probe.iter().map(|p| ("probe", p))) {
                 let Some(program) = t.first() else { return bad(format!("{what} is empty")) };
                 if program.contains('{') {
@@ -307,7 +363,7 @@ impl Config {
             if (d.device == "window") != d.probe.is_some() {
                 return bad("a window backend has a probe (it prints app, title and place of the front window); others have none".into());
             }
-            if want == "png" || want == "wav" || want == "jpg" {
+            if !want.is_empty() {
                 if !d.command.iter().any(|w| w.contains("{out}")) {
                     return bad("command writes {out}".into());
                 }
@@ -329,14 +385,32 @@ impl Config {
             });
         }
         for (dev, id) in &f.use_ {
-            if !DEVICES.contains(&dev.as_str()) {
-                return Err(format!("use: '{dev}' is not a device ({})", DEVICES.join(", ")));
+            if !known(dev) {
+                return Err(format!("use: '{dev}' is not a device or a declared class"));
             }
             if !builtins().iter().chain(&backends).any(|x| &x.id == id && &x.device == dev) {
                 return Err(format!("use {dev} = '{id}': no {dev} backend has that name"));
             }
         }
-        Ok(Config { use_: f.use_, backends, media: f.media })
+        Ok(Config { use_: f.use_, backends, media: f.media, classes: f.class })
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        DEVICES.into_iter().chain(self.classes.keys().map(String::as_str))
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = &str> {
+        crate::platform::LENT.into_iter().chain(self.classes.iter().filter_map(|(name, class)| matches!(class, Class::Output {}).then_some(name.as_str())))
+    }
+
+    pub fn capture_ext(&self, name: &str) -> Option<&'static str> {
+        if crate::platform::DEVICES.contains(&name) {
+            Some(ext_of(name))
+        } else if let Some(Class::Input { ext }) = self.classes.get(name) {
+            Some(ext.ext())
+        } else {
+            None
+        }
     }
 
     /// Every backend of `device` for `os`: the operator's first, then by priority.

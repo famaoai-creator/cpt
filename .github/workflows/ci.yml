@@ -105,6 +105,18 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Show changed host process calls for boundary review
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --no-ext-diff --unified=0 -G 'Command::new|[.](spawn|output|status)\(' "$BASE...HEAD" -- src crates/cpt-adapter/src/driver > "$RUNNER_TEMP/host-calls.diff"
+          {
+            echo '## Host process calls for review'
+            echo 'Check which driver owns the executable and arguments, and which caller enforces permissions.'
+            echo 'Affected files (including removals and test code):'
+            sed -n 's/^diff --git a\/.* b\//- /p' "$RUNNER_TEMP/host-calls.diff"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   formal:
     # Every model in docs/formal (docs/formal/check_all.py): concurrency, state and
     # permission changes keep their invariants. z3 models included.

@@ -58,6 +58,33 @@ fn lines(p: &Path) -> usize {
 }
 
 #[test]
+fn an_external_scheduler_can_run_an_exported_job() {
+    let t = T::new();
+    t.define("echo done > ran", "");
+    let (ok, job, err) = t.cpt(&["loop", "schedule", "x", "export"]);
+    assert!(ok, "{err}");
+    assert_eq!(job["schema"], "cpt.schedule-job/1");
+    assert_eq!(job["every_seconds"], 300);
+    assert!(!t.mark().exists());
+    let result = Command::new(job["program"].as_str().unwrap())
+        .args(job["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
+        .current_dir(job["working_directory"].as_str().unwrap())
+        .envs(job["environment"].as_object().unwrap().iter().map(|(k, v)| (k, v.as_str().unwrap())))
+        .env_remove("CPT_SESSION")
+        .env_remove("CPT_RUN")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(t.mark().is_file());
+    for (command, first) in [(vec!["loop", "watch", "schedule", "export"], "loop"), (vec!["intake", "schedule", "export"], "intake")] {
+        let (ok, job, err) = t.cpt(&command);
+        assert!(ok, "{err}");
+        assert_eq!(job["schema"], "cpt.schedule-job/1");
+        assert_eq!(job["args"][0], first);
+    }
+}
+
+#[test]
 fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
     let t = T::new();
     let mark = t.mark();
@@ -112,7 +139,7 @@ fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
 fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
     let t = T::new();
     let mark = t.mark();
-    t.define(&format!("echo start >> {m}; sleep 3; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
+    t.define(&format!("echo start >> {m}; (sleep 3; echo descendant >> {m}) & wait; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
     let first = Command::new(env!("CARGO_BIN_EXE_cpt"))
         .args(["loop", "run", "x"])
         .current_dir(&t.root)
@@ -204,4 +231,91 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     assert!(v["name"].as_str().unwrap().contains("loopwatch-") && l["name"] != v["name"], "{v} {l}");
     let (ok, _, err) = t.cpt(&["loop", "watch", "schedule", "install"]);
     assert!(!ok && err.contains("for a person"), "{err}");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn scheduler_state_and_retry_follow_the_host() {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+
+    let t = T::new();
+    let home = t._t.path().join("home");
+    let bin = t._t.path().join("bin");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let command = bin.join(if cfg!(target_os = "macos") { "launchctl" } else { "systemctl" });
+    fs::write(
+        &command,
+        r#"#!/bin/sh
+case "$1 $2" in
+    "print "*)
+        test ! -e "$HOME/unavailable" || exit 1
+        test ! -e "$HOME/registered" || exit 0
+        echo 'Could not find service' >&2; exit 113 ;;
+    "--user show")
+        test ! -e "$HOME/unavailable" || exit 1
+        if test -e "$HOME/registered"; then
+            printf 'LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n'
+        else
+            printf 'LoadState=not-found\nUnitFileState=\nActiveState=inactive\n'
+        fi ;;
+    "bootstrap "*|"--user enable")
+        test ! -e "$HOME/fail-install" || exit 1
+        touch "$HOME/registered" ;;
+    "bootout "*|"--user disable")
+        test ! -e "$HOME/fail-remove" || exit 1
+        rm "$HOME/registered" ;;
+    "--user daemon-reload") exit 0 ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    cpt::platform::make_executable(&command).unwrap();
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let terminal = ptsname(&master, Vec::new()).unwrap();
+    let run = |action| {
+        Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(["intake", "schedule", action])
+            .stdin(fs::File::open(terminal.to_str().unwrap()).unwrap())
+            .current_dir(&t.root)
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .output()
+            .unwrap()
+    };
+    let show = || {
+        let output = run("show");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    fs::write(home.join("fail-install"), "").unwrap();
+    assert!(!run("install").status.success());
+    let plan = show();
+    assert_eq!(plan["registration"], "absent");
+    let file = Path::new(plan["files"][0]["path"].as_str().unwrap());
+    assert!(file.is_file());
+    fs::remove_file(home.join("fail-install")).unwrap();
+    assert!(run("install").status.success());
+    assert_eq!(show()["registration"], "installed");
+    fs::write(home.join("unavailable"), "").unwrap();
+    assert_eq!(show()["registration"], "unknown");
+    assert!(!run("remove").status.success());
+    fs::remove_file(home.join("unavailable")).unwrap();
+    fs::write(home.join("fail-remove"), "").unwrap();
+    assert!(!run("remove").status.success());
+    assert!(file.is_file());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|r| r["event"] == "schedule_failed" && r["action"] == "remove" && r["next_action"].is_string()));
+    assert!(!log.iter().any(|r| r["event"] == "schedule" && r["action"] == "remove"));
+    fs::remove_file(home.join("fail-remove")).unwrap();
+    assert!(run("remove").status.success());
+    assert!(!file.exists());
+    assert_eq!(show()["registration"], "absent");
 }

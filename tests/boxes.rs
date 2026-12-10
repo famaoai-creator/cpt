@@ -9,7 +9,7 @@ fn cpt_net_client() -> Vec<String> {
 fn no_box_at_all_is_caught_on_every_count() {
     let none = |_: &Confine, inner: &[String]| Ok(inner.to_vec());
     let e = platform::probe_with(&none, false, Some(&cpt_net_client())).unwrap_err();
-    for fault in ["read-closed", "read-private", "write-closed", "write-private", "network"] {
+    for fault in ["read-closed", "read-private", "write-closed", "write-private", "write-readonly", "network"] {
         assert!(e.split(", ").any(|f| f == fault), "{fault} missing from {e}");
     }
 }
@@ -40,6 +40,15 @@ fn the_box_of_this_machine_holds() {
         }
         _ => {}
     }
+}
+
+#[test]
+fn the_native_proxy_profile_preserves_only_the_proxy_connection() {
+    if Os::host() != Os::Darwin || !std::path::Path::new("/usr/bin/sandbox-exec").exists() {
+        return;
+    }
+    let c = Confine { egress_proxy: Some(8080), writes_only: true, ..Confine::default() };
+    platform::confine(&platform::BoxKind::Native, &c, &["/bin/true".into()], Some(&cpt_net_client())).unwrap();
 }
 
 #[test]

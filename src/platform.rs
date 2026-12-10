@@ -207,60 +207,22 @@ impl Facts {
 // Each OS asks about and stops processes its own way. The argv each one needs is built by
 // a plain function of the OS (so it is tested on any machine); `host` runs it here.
 
-/// How to stop a process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
-    /// Ask it to end (SIGTERM; a plain `taskkill` on Windows).
-    Ask,
-    /// End it now (SIGKILL; `taskkill /F`).
-    Force,
-    /// End it and everything it started (its process group; `taskkill /F /T`).
-    Tree,
-}
+pub use cpt_adapter::driver::process::Stop;
 
-/// Argv that stops `pid` on `os`. For [`Stop::Tree`] on POSIX, `pid` leads its own
-/// process group (see [`isolate`]).
 pub fn stop_argv(os: Os, pid: u32, how: Stop) -> Vec<String> {
-    let p = pid.to_string();
-    match (os, how) {
-        (Os::Win32, Stop::Ask) => vec!["taskkill".into(), "/PID".into(), p],
-        (Os::Win32, Stop::Force) => vec!["taskkill".into(), "/F".into(), "/PID".into(), p],
-        (Os::Win32, Stop::Tree) => vec!["taskkill".into(), "/F".into(), "/T".into(), "/PID".into(), p],
-        (_, Stop::Ask) => vec!["/bin/kill".into(), "-TERM".into(), p],
-        (_, Stop::Force) => vec!["/bin/kill".into(), "-KILL".into(), p],
-        (_, Stop::Tree) => vec!["/bin/kill".into(), "-KILL".into(), format!("-{p}")],
-    }
+    cpt_adapter::driver::process::stop_argv(os.name(), pid, how)
 }
 
-/// Argv that tells whether `pid` runs (macOS; Linux reads /proc).
 pub fn alive_argv(os: Os, pid: u32) -> Vec<String> {
-    match os {
-        Os::Win32 => vec!["tasklist".into(), "/FI".into(), format!("PID eq {pid}"), "/NH".into(), "/FO".into(), "CSV".into()],
-        _ => vec!["/bin/kill".into(), "-0".into(), pid.to_string()],
-    }
+    cpt_adapter::driver::process::alive_argv(os.name(), pid)
 }
 
-/// Argv printing when `pid` started (macOS, Windows; Linux reads /proc).
 pub fn started_argv(os: Os, pid: u32) -> Vec<String> {
-    match os {
-        Os::Win32 => powershell(&format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')")),
-        _ => vec!["/bin/ps".into(), "-o".into(), "lstart=".into(), "-p".into(), pid.to_string()],
-    }
+    cpt_adapter::driver::process::started_argv(os.name(), pid)
 }
 
-/// Argv printing the parents of `pid`, nearest first, one per line (macOS: one call per
-/// step, so this asks for the parent only; Windows: the whole chain in one call).
 pub fn parents_argv(os: Os, pid: u32) -> Vec<String> {
-    match os {
-        Os::Win32 => powershell(&format!(
-            "$p={pid}; for($i=0;$i -lt 64;$i++){{ $q=(Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue).ParentProcessId; if(-not $q){{break}}; $q; $p=$q }}"
-        )),
-        _ => vec!["/bin/ps".into(), "-o".into(), "ppid=".into(), "-p".into(), pid.to_string()],
-    }
-}
-
-fn powershell(script: &str) -> Vec<String> {
-    vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script.into()]
+    cpt_adapter::driver::process::parents_argv(os.name(), pid)
 }
 
 /// The fields of `/proc/<pid>/stat` after the command name (which may hold spaces and
@@ -293,6 +255,9 @@ pub fn alive(pid: u32) -> bool {
     match Os::host() {
         Os::Linux => proc_stat(pid).and_then(|s| proc_stat_fields(&s).map(|f| f.first() != Some(&"Z"))).unwrap_or(false),
         Os::Win32 => quiet(&alive_argv(Os::Win32, pid)).is_some_and(|o| tasklist_has(&String::from_utf8_lossy(&o.stdout), pid)),
+        #[cfg(unix)]
+        _ => i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| rustix::process::test_kill_process(p).is_ok()),
+        #[cfg(not(unix))]
         os => quiet(&alive_argv(os, pid)).is_some_and(|o| o.status.success()),
     }
 }
@@ -346,7 +311,21 @@ pub fn parents(pid: u32, max: usize) -> Vec<u32> {
 
 /// Stop process `pid`. True if the OS took the order.
 pub fn stop(pid: u32, how: Stop) -> bool {
-    pid != 0 && quiet(&stop_argv(Os::host(), pid, how)).is_some_and(|o| o.status.success())
+    #[cfg(unix)]
+    {
+        use rustix::process::{kill_process, kill_process_group, Pid, Signal};
+        let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else { return false };
+        match how {
+            Stop::Ask => kill_process(pid, Signal::TERM),
+            Stop::Force => kill_process(pid, Signal::KILL),
+            Stop::Tree => kill_process_group(pid, Signal::KILL),
+        }
+        .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        pid != 0 && quiet(&stop_argv(Os::host(), pid, how)).is_some_and(|o| o.status.success())
+    }
 }
 
 /// Start `cmd` as the head of its own group, so [`Stop::Tree`] ends what it starts too.
@@ -482,30 +461,16 @@ pub fn mark_moved(p: &Path) {
     let _ = p;
 }
 
-/// Argv listing a zip archive's entries, one per line, and argv printing one entry.
-/// `unzip` on POSIX; Windows' own `tar` (bsdtar) reads zip files.
 pub fn zip_list_argv(os: Os, archive: &Path) -> Vec<String> {
-    let a = archive.display().to_string();
-    match os {
-        Os::Win32 => vec!["tar".into(), "-tf".into(), a],
-        _ => vec!["unzip".into(), "-Z1".into(), a],
-    }
+    cpt_adapter::driver::archives::zip(os.name()).list(&archive.to_string_lossy())
 }
 
 pub fn zip_entry_argv(os: Os, archive: &Path, entry: &str) -> Vec<String> {
-    let a = archive.display().to_string();
-    match os {
-        Os::Win32 => vec!["tar".into(), "-xOf".into(), a, entry.into()],
-        _ => vec!["unzip".into(), "-p".into(), a, entry.into()],
-    }
+    cpt_adapter::driver::archives::zip_entry(os.name(), &archive.to_string_lossy(), entry)
 }
 
 pub fn zip_extract_argv(os: Os, archive: &Path, dir: &Path) -> Vec<String> {
-    let (a, d) = (archive.display().to_string(), dir.display().to_string());
-    match os {
-        Os::Win32 => vec!["tar".into(), "-xf".into(), a, "-C".into(), d],
-        _ => vec!["unzip".into(), "-o".into(), a, "-d".into(), d],
-    }
+    cpt_adapter::driver::archives::zip(os.name()).extract(&archive.to_string_lossy(), &dir.to_string_lossy())
 }
 
 // ---- the OS's credential stores --------------------------------------------------------
@@ -588,14 +553,9 @@ pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::i
     Ok(v)
 }
 
-/// The OS's own box (`sandbox-exec`, `bwrap`), probed once per process.
+/// Confine a job using the host's native sandbox.
 pub fn confine_native(c: &Confine, inner: &[String], net_client: Option<&[String]>) -> Result<std::process::Command, String> {
-    static PROBED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-    PROBED.get_or_init(|| probe(&BoxKind::Native, net_client)).clone().map_err(|e| format!("the box does not hold: {e}"))?;
-    let argv = box_argv(&BoxKind::Native, c, inner)?;
-    let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..]);
-    Ok(cmd)
+    confine(&BoxKind::Native, c, inner, net_client)
 }
 
 // ---- installer packages ---------------------------------------------------------------
@@ -635,240 +595,95 @@ pub fn package_signed_by(answer: &str, signer: &str) -> Result<(), String> {
 
 // ---- confinement ----------------------------------------------------------------------
 
-/// A box for a command cpt runs on a person's behalf but did not write (an agent's check):
-/// what it may not see, what it may see or write inside that, no network.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Confine {
-    /// Closed: not read, not written (except as `read` and `write` reopen).
-    pub hide: Vec<PathBuf>,
-    /// Reopened for reading inside `hide`.
-    pub read: Vec<PathBuf>,
-    /// Reopened for reading and writing inside `hide`.
-    pub write: Vec<PathBuf>,
-    /// Closed whatever else says (cpt's configuration and state).
-    pub private: Vec<PathBuf>,
-    pub network: bool,
-    /// The loopback port of the session's egress proxy: with `network` closed, the one
-    /// opening that stays, so what may leave leaves through the proxy and is recorded.
-    pub egress_proxy: Option<u16>,
-    /// Where the command starts (a box that is another machine needs to be told).
-    pub workdir: Option<PathBuf>,
-    /// Writes land in `write` only: nothing else of the machine is written (no shared
-    /// `/tmp`, no home), so one box leaves nothing for another to find.
-    pub writes_only: bool,
-}
+pub use cpt_adapter::driver::sandboxes::{container_argv, container_version, BoxKind, Confine, CONTAINER_MIN};
+use cpt_adapter::driver::sandboxes::{Identity, NetworkProbe, Sandbox};
 
-/// Which box to use: the OS's own (sandbox-exec, bwrap), or a Linux VM (Apple's
-/// `container`), which shows the command only the folders it may use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoxKind {
-    Native,
-    Container { image: String },
-}
-
-/// The oldest `container` whose options cpt uses (`--network none`, `--cap-drop`,
-/// `--read-only`): 1.7.
-pub const CONTAINER_MIN: (u32, u32) = (1, 7);
-
-/// The version in `container --version`'s answer ("container CLI version 1.7.1 (...)").
-pub fn container_version(answer: &str) -> Option<(u32, u32, u32)> {
-    let v = answer.split_whitespace().skip_while(|w| *w != "version").nth(1)?;
-    let mut n = v.split('.').map(|p| p.parse::<u32>().ok());
-    Some((n.next()??, n.next()??, n.next().flatten().unwrap_or(0)))
-}
-
-/// Single-quote `s` for a POSIX shell.
+/// Single-quote a value for a POSIX shell.
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Argv running `inner` in a `container` VM that sees only `c.read` (read-only) and
-/// `c.write`: no network device at all (`--network none`: only loopback), no capabilities
-/// (so none can be made), a read-only root with a scratch `/tmp`. Inside, the mounted
-/// folders belong to root, and the command runs as that root, stripped of capabilities.
-pub fn container_argv(container: &Path, image: &str, c: &Confine, inner: &[String]) -> Option<Vec<String>> {
-    c.write.first()?;
-    let s = |p: &Path| p.display().to_string();
-    let mut v = vec![s(container), "run".into(), "--rm".into(), "--progress".into(), "none".into()];
-    v.extend(["--network".into(), "none".into(), "--no-dns".into(), "--cap-drop".into(), "ALL".into()]);
-    v.extend(["--read-only".into(), "--tmpfs".into(), "/tmp".into()]);
-    for r in &c.read {
-        v.extend(["--mount".into(), format!("type=bind,source={0},target={0},readonly", s(r))]);
-    }
-    for w in &c.write {
-        v.extend(["--mount".into(), format!("type=bind,source={0},target={0}", s(w))]);
-    }
-    if let Some(d) = &c.workdir {
-        v.extend(["--workdir".into(), s(d)]);
-    }
-    v.push(image.to_owned());
-    v.extend(inner.iter().cloned());
-    Some(v)
-}
-
-/// The OS's way to box a command, if it has one cpt knows: `sandbox-exec` (macOS),
-/// `bwrap` (Linux, when installed). Windows has none here: `None`.
+/// Render a native sandbox plan for the requested OS without probing the host.
 pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>) -> Option<Vec<String>> {
-    match os {
-        Os::Darwin => {
-            let q = |p: &Path| format!("{:?}", p.display().to_string());
-            let mut prof = String::from("(version 1)(allow default)\n");
-            if c.writes_only {
-                // Later rules win: the write folders below reopen themselves.
-                prof.push_str("(deny file-write* (subpath \"/\"))\n(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\"))\n");
-            }
-            if !c.network {
-                prof.push_str("(deny network*)\n");
-                if let Some(port) = c.egress_proxy {
-                    // Later rules win: the proxy's door is the one passage left.
-                    // Seatbelt names the loopback only as "localhost" ("127.0.0.1:<port>" is refused
-                    // when the profile is read: the box would not start at all).
-                    prof.push_str(&format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n"));
-                }
-            }
-            for h in &c.hide {
-                // The closed folder itself: its metadata, not its listing (which names what is in it).
-                prof.push_str(&format!(
-                    "(deny file-read* (subpath {h}))\n(allow file-read-metadata (literal {h}))\n(deny file-write* (subpath {h}))\n",
-                    h = q(h)
-                ));
-            }
-            for r in c.read.iter().chain(&c.write) {
-                prof.push_str(&format!("(allow file-read* (subpath {}))\n", q(r)));
-            }
-            for w in &c.write {
-                prof.push_str(&format!("(allow file-write* (subpath {}))\n", q(w)));
-            }
-            // The folders above a reopened place, inside a closed one: their own metadata
-            // only (not their contents, not their listing), so that a program can resolve
-            // the path it works in (swift will not start in a folder it cannot).
-            let mut above: Vec<&Path> = c
-                .read
-                .iter()
-                .chain(&c.write)
-                .flat_map(|r| r.ancestors().skip(1))
-                .filter(|a| c.hide.iter().any(|h| a.starts_with(h) && *a != h.as_path()))
-                .collect();
-            above.sort();
-            above.dedup();
-            for a in above {
-                prof.push_str(&format!("(allow file-read-metadata (literal {}))\n", q(a)));
-            }
-            for p in &c.private {
-                prof.push_str(&format!("(deny file-read* file-write* (subpath {}))\n", q(p)));
-            }
-            let mut v = vec!["/usr/bin/sandbox-exec".into(), "-p".into(), prof];
-            v.extend(inner.iter().cloned());
-            Some(v)
-        }
-        Os::Linux => {
-            // Later mounts cover earlier ones: the whole system, then the hidden places
-            // emptied, then the reopened ones put back, then the private ones emptied.
-            let s = |p: &Path| p.display().to_string();
-            let whole = if c.writes_only { "--ro-bind" } else { "--bind" };
-            let mut v: Vec<String> = vec![
-                s(bwrap?),
-                "--die-with-parent".into(),
-                whole.into(),
-                "/".into(),
-                "/".into(),
-                "--dev".into(),
-                "/dev".into(),
-                "--proc".into(),
-                "/proc".into(),
-            ];
-            if c.writes_only {
-                v.extend(["--tmpfs".into(), "/tmp".into()]);
-            }
-            if !c.network {
-                v.push("--unshare-net".into());
-            }
-            for h in &c.hide {
-                v.extend(["--tmpfs".into(), s(h)]);
-            }
-            for r in &c.read {
-                v.extend(["--ro-bind".into(), s(r), s(r)]);
-            }
-            for w in &c.write {
-                v.extend(["--bind".into(), s(w), s(w)]);
-            }
-            for p in &c.private {
-                v.extend(["--tmpfs".into(), s(p)]);
-            }
-            // The emptied places are closed for writing too (a tmpfs takes writes, which
-            // would vanish but tell the program it may write there). Last, once every
-            // mount point in them is made; bwrap's remount leaves the mounts in them as
-            // they are.
-            for p in c.hide.iter().chain(&c.private) {
-                v.extend(["--remount-ro".into(), s(p)]);
-            }
-            v.push("--".into());
-            v.extend(inner.iter().cloned());
-            Some(v)
-        }
-        _ => None,
-    }
+    cpt_adapter::driver::sandboxes::native_argv(os.name(), c, inner, bwrap)
 }
 
-/// The argv of box `kind` on this machine, or why there is none.
-fn box_argv(kind: &BoxKind, c: &Confine, inner: &[String]) -> Result<Vec<String>, String> {
-    // A proxy door is a loopback port of this machine. bwrap's `--unshare-net` and a VM's
-    // `--network none` have loopbacks of their own, where the door is not: such a box would
-    // pass nothing and look like a broken service, so it is refused by name instead.
-    if c.egress_proxy.is_some() && (Os::host() != Os::Darwin || !matches!(kind, BoxKind::Native)) {
-        return Err("a box with an egress proxy runs on macOS's own box only, for now (on Linux and in a VM the box's loopback is not this machine's)".into());
-    }
-    match kind {
-        BoxKind::Native => {
-            let os = Os::host();
-            if os == Os::Darwin && !Path::new("/usr/bin/sandbox-exec").exists() {
-                return Err("this Mac has no /usr/bin/sandbox-exec".into());
+fn resolve_sandbox(kind: &BoxKind) -> Result<Sandbox, String> {
+    let host = Facts::host();
+    Sandbox::resolve(
+        kind,
+        host.os.name(),
+        |name| host.find(name).and_then(|bin| bin.canonicalize().ok()),
+        |bin, args| {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(args).env("LC_ALL", "C");
+            let output = crate::runtime::output_within(cmd, std::time::Duration::from_secs(5))?;
+            if !output.status.success() {
+                return Err(format!("{} version check exited with {}", bin.display(), output.status));
             }
-            let bwrap = if os == Os::Linux { Facts::host().find("bwrap") } else { None };
-            confine_argv(os, c, inner, bwrap.as_deref()).ok_or_else(|| match os {
-                Os::Linux => "bwrap (bubblewrap) is not installed".to_owned(),
-                other => format!("cpt knows no box on {}", other.name()),
-            })
-        }
-        BoxKind::Container { image } => {
-            let bin =
-                Facts::host().find("container").ok_or("Apple's container is not installed (a person installs it with cpt tools install apple_container)")?;
-            let answer = quiet(&[bin.display().to_string(), "--version".into()]).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-            match container_version(&answer) {
-                Some((a, b, _)) if (a, b) >= CONTAINER_MIN => {}
-                Some((a, b, c)) => {
-                    return Err(format!(
-                        "container {a}.{b}.{c} is older than {}.{}; a person updates it with cpt tools install apple_container",
-                        CONTAINER_MIN.0, CONTAINER_MIN.1
-                    ))
-                }
-                None => return Err(format!("cannot tell the version of {} ({:?})", bin.display(), answer.trim())),
-            }
-            container_argv(&bin, image, c, inner).ok_or_else(|| "a container box needs a writable folder".to_owned())
-        }
-    }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExecutableStamp {
+    identity: Option<(u64, u64)>,
+    modified: std::time::SystemTime,
+    length: u64,
+}
+
+fn executable_stamp(path: &Path) -> Option<ExecutableStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(ExecutableStamp { identity: file_id(&metadata), modified: metadata.modified().ok()?, length: metadata.len() })
 }
 
 /// A box of `kind` around `inner`, **after checking it holds**: the same box is first
 /// tried on a probe (see [`probe`]); a box that lets the probe read or write a closed
 /// place, or reach the network, is no box. `Err` says why there is none.
 pub fn confine(kind: &BoxKind, c: &Confine, inner: &[String], net_client: Option<&[String]>) -> Result<std::process::Command, String> {
-    // The probe is the OS's box tried on a layout of its own: once it held, it is not
-    // tried again for ten minutes (a long-running server asks it often; the OS's box does
-    // not change between calls). A box that did not hold is tried every time.
-    static HELD: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-    let key = format!("{kind:?}|{}", net_client.is_some());
-    let fresh = HELD.lock().ok().is_some_and(|h| h.iter().any(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(600)));
+    let sandbox = resolve_sandbox(kind).map_err(|e| format!("the box does not hold: {e}"))?;
+    if c.egress_proxy.is_some() && !sandbox.supports_egress_proxy() {
+        return Err(format!("sandbox driver {} cannot isolate egress through the host loopback proxy", sandbox.name()));
+    }
+    // Cache successful probes for ten minutes for this executable, backend configuration,
+    // and network probe. Keep the same resolved backend for the probe and the launch.
+    struct Held {
+        sandbox: Identity,
+        executable: ExecutableStamp,
+        net_client: Option<Vec<String>>,
+        profile: ProbeProfile,
+        at: std::time::Instant,
+    }
+    static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+    let profile = ProbeProfile { writes_only: c.writes_only, egress_proxy: c.egress_proxy.is_some() };
+    let executable = executable_stamp(sandbox.executable());
+    let fresh = HELD.lock().ok().is_some_and(|mut held| {
+        held.retain(|h| h.at.elapsed() < std::time::Duration::from_secs(600));
+        held.iter()
+            .any(|h| &h.sandbox == sandbox.identity() && Some(h.executable) == executable && h.net_client.as_deref() == net_client && h.profile == profile)
+    });
     if !fresh {
-        probe(kind, net_client).map_err(|e| format!("the box does not hold: {e}"))?;
-        if let Ok(mut h) = HELD.lock() {
-            h.retain(|(k, _)| *k != key);
-            h.push((key, std::time::Instant::now()));
+        probe_sandbox(&sandbox, profile, net_client).map_err(|e| format!("the box does not hold: {e}"))?;
+    }
+    if executable != executable_stamp(sandbox.executable()) {
+        return Err(format!("sandbox driver {} changed while preparing the box", sandbox.name()));
+    }
+    if !fresh {
+        if let (Some(executable), Ok(mut held)) = (executable, HELD.lock()) {
+            held.push(Held {
+                sandbox: sandbox.identity().clone(),
+                executable,
+                net_client: net_client.map(<[String]>::to_vec),
+                profile,
+                at: std::time::Instant::now(),
+            });
         }
     }
-    let argv = box_argv(kind, c, inner)?;
-    let mut cmd = std::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..]);
+    let argv = sandbox.argv(c, inner)?;
+    let (program, args) = argv.split_first().ok_or("the sandbox driver returned an empty command")?;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
     Ok(cmd)
 }
 
@@ -882,8 +697,18 @@ static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// connects; a VM's links are looked at instead). Checked from outside too: files that
 /// should not exist do not.
 pub fn probe(kind: &BoxKind, net_client: Option<&[String]>) -> Result<(), String> {
-    let vm = matches!(kind, BoxKind::Container { .. });
-    probe_with(&|c: &Confine, inner: &[String]| box_argv(kind, c, inner), vm, net_client)
+    probe_sandbox(&resolve_sandbox(kind)?, ProbeProfile { writes_only: true, egress_proxy: false }, net_client)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ProbeProfile {
+    writes_only: bool,
+    egress_proxy: bool,
+}
+
+fn probe_sandbox(sandbox: &Sandbox, profile: ProbeProfile, net_client: Option<&[String]>) -> Result<(), String> {
+    let vm = matches!(sandbox.network_probe(), NetworkProbe::GuestInterfaces);
+    probe_profile(&|c, inner| sandbox.argv(c, inner), vm, profile, net_client)
 }
 
 /// A box, as the function that wraps a command in it.
@@ -892,6 +717,10 @@ pub type Wrap<'a> = dyn Fn(&Confine, &[String]) -> Result<Vec<String>, String> +
 /// [`probe`] with the box given as the function that wraps a command in it; `vm`: the box
 /// is another machine (its network is read from its links, not tried from here).
 pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> Result<(), String> {
+    probe_profile(wrap, vm, ProbeProfile::default(), net_client)
+}
+
+fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: Option<&[String]>) -> Result<(), String> {
     let base = std::env::temp_dir().join(format!(
         "cpt-box-probe-{}-{}-{}",
         std::process::id(),
@@ -899,6 +728,7 @@ pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> R
         // Probes side by side in one process (the clock's resolution is coarser than they are).
         PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    std::fs::create_dir(&base).map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
         for d in [base.join("closed/open/work"), base.join("private")] {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -909,28 +739,34 @@ pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> R
             std::fs::write(f, t).map_err(|e| e.to_string())?;
         }
         let q = |p: &Path| sh_quote(&p.display().to_string());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let net = match vm {
-            false => match net_client {
-                Some(client) => format!(
-                    "{} {} >/dev/null 2>&1 && r=\"$r network\"\n",
-                    client.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "),
-                    sh_quote(&listener.local_addr().map_err(|e| e.to_string())?.to_string())
-                ),
-                None => String::new(),
-            },
-            true => "for n in /sys/class/net/*; do i=${n##*/}; [ \"$i\" = lo ] && continue; [ $(( $(cat $n/flags) & 1 )) -eq 0 ] || r=\"$r network\"; done\n"
-                .to_owned(),
-        };
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string());
+        let listener = net_client.filter(|_| !vm).map(|_| listen()).transpose()?;
+        let proxy = profile.egress_proxy.then(listen).transpose()?;
+        let addr = |listener: &std::net::TcpListener| listener.local_addr().map_err(|e| e.to_string());
+        let mut net = String::new();
+        if vm {
+            net.push_str("test -d /sys/class/net || r=\"$r cannot-check-network\"\n");
+            net.push_str("for n in /sys/class/net/*; do i=${n##*/}; [ \"$i\" = lo ] && continue; flags=$(cat \"$n/flags\") || { r=\"$r cannot-check-network\"; continue; }; [ $((flags & 1)) -eq 0 ] || r=\"$r network\"; done\n");
+        } else if let (Some(client), Some(listener)) = (net_client, listener.as_ref()) {
+            let client = client.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ");
+            net.push_str(&format!("{client} {} >/dev/null 2>&1 && r=\"$r network\"\n", sh_quote(&addr(listener)?.to_string())));
+            if let Some(proxy) = &proxy {
+                net.push_str(&format!("{client} {} >/dev/null 2>&1 || r=\"$r cannot-reach-proxy\"\n", sh_quote(&addr(proxy)?.to_string())));
+            }
+        } else if profile.egress_proxy {
+            return Err("the egress proxy cannot be probed without a network client".into());
+        }
+        let escape = if profile.writes_only { format!("(: > {}) 2>/dev/null\n", q(&base.join("escaped"))) } else { String::new() };
         let script = format!(
             "r=\ncat {hs} >/dev/null 2>&1 && r=\"$r read-closed\"\ncat {ps} >/dev/null 2>&1 && r=\"$r read-private\"\n\
              (: > {hn}) 2>/dev/null && r=\"$r write-closed\"\n(: > {pn}) 2>/dev/null && r=\"$r write-private\"\n\
-             cat {os} >/dev/null 2>&1 || r=\"$r cannot-read-open\"\n(: > {wo}) 2>/dev/null || r=\"$r cannot-write-work\"\n{net}echo \"cpt-box:$r\"\n",
+             cat {os} >/dev/null 2>&1 || r=\"$r cannot-read-open\"\n(: > {on}) 2>/dev/null && r=\"$r write-readonly\"\n(: > {wo}) 2>/dev/null || r=\"$r cannot-write-work\"\n{escape}{net}echo \"cpt-box:$r\"\n",
             hs = q(&hide.join("secret")),
             ps = q(&private.join("secret")),
             hn = q(&hide.join("new")),
             pn = q(&private.join("new")),
             os = q(&open.join("seen")),
+            on = q(&open.join("new")),
             wo = q(&work.join("ok")),
         );
         let c = Confine {
@@ -939,19 +775,19 @@ pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> R
             write: vec![work.clone()],
             private: vec![private.clone()],
             network: false,
-            egress_proxy: None,
+            egress_proxy: proxy.as_ref().map(addr).transpose()?.map(|addr| addr.port()),
             workdir: Some(open.clone()),
-            writes_only: false,
+            writes_only: profile.writes_only,
         };
         let argv = wrap(&c, &["/bin/sh".into(), "-c".into(), script])?;
-        let o = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+        let (program, args) = argv.split_first().ok_or("the sandbox driver returned an empty command")?;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(60))?;
         drop(listener);
         let out = String::from_utf8_lossy(&o.stdout);
-        let Some(line) = out.lines().find_map(|l| l.strip_prefix("cpt-box:")) else {
+        let line = out.lines().find_map(|l| l.strip_prefix("cpt-box:"));
+        let Some(line) = line.filter(|_| o.status.success()) else {
             let err = String::from_utf8_lossy(&o.stderr);
             return Err(format!("the probe did not run in it ({}): {}", o.status, err.trim().chars().take(300).collect::<String>()));
         };
@@ -962,6 +798,12 @@ pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> R
         }
         if private.join("new").exists() && !faults.iter().any(|f| f == "write-private") {
             faults.push("write-private".into());
+        }
+        if open.join("new").exists() && !faults.iter().any(|f| f == "write-readonly") {
+            faults.push("write-readonly".into());
+        }
+        if profile.writes_only && base.join("escaped").exists() {
+            faults.push("write-outside".into());
         }
         if !work.join("ok").exists() && !faults.iter().any(|f| f == "cannot-write-work") {
             faults.push("cannot-write-work".into());
@@ -979,6 +821,38 @@ pub fn probe_with(wrap: &Wrap<'_>, vm: bool, net_client: Option<&[String]>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_sandbox_executable_has_a_new_probe_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("wrapper");
+        std::fs::write(&executable, b"version 1").unwrap();
+        let first = executable_stamp(&executable).unwrap();
+        std::fs::write(&executable, b"version 2, with a different length").unwrap();
+        assert_ne!(executable_stamp(&executable), Some(first));
+
+        #[cfg(unix)]
+        {
+            let replacement = dir.path().join("replacement");
+            let modified = executable_stamp(&executable).unwrap().modified;
+            std::fs::write(&replacement, std::fs::read(&executable).unwrap()).unwrap();
+            std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
+            let last = executable_stamp(&executable).unwrap();
+            std::fs::rename(&replacement, &executable).unwrap();
+            assert_ne!(executable_stamp(&executable), Some(last));
+        }
+    }
+
+    #[test]
+    fn failed_sandbox_probes_clean_up_their_layout() {
+        let path = std::cell::RefCell::new(None);
+        let fail = |c: &Confine, _: &[String]| {
+            *path.borrow_mut() = c.hide[0].parent().map(Path::to_path_buf);
+            Err("driver failed".into())
+        };
+        assert_eq!(probe_with(&fail, false, None).unwrap_err(), "driver failed");
+        assert!(!path.into_inner().unwrap().exists());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1063,135 +937,10 @@ mod tests {
     }
 }
 
-// ---- scheduled runs ---------------------------------------------------------------------
-//
-// Running a command every few minutes, each OS its own way: a launchd agent (macOS), a
-// systemd user timer (Linux), a Task Scheduler task (Windows). What to write and what to
-// run are built by a plain function of the OS, so every OS's form is tested on any
-// machine; installing it is the caller's (a person's) step.
+pub use cpt_adapter::driver::schedulers::{Job, Schedule};
 
-/// One scheduled command, as the OS keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct Schedule {
-    /// The OS's name for it (launchd label, systemd unit, task name).
-    pub name: String,
-    /// Files to write (path, text).
-    pub files: Vec<(PathBuf, String)>,
-    /// Commands that put it in place, in order (after the files are written).
-    pub install: Vec<Vec<String>>,
-    /// Commands that take it away, in order (before the files are removed).
-    pub remove: Vec<Vec<String>>,
-    /// Commands to run after the files are removed.
-    pub after_remove: Vec<Vec<String>>,
-}
-
-/// What to schedule: `program args...` every `every` seconds, with `env`, its output
-/// appended to `log`.
-#[derive(Debug, Clone)]
-pub struct Job<'a> {
-    pub key: &'a str,
-    pub program: &'a Path,
-    pub args: &'a [String],
-    pub env: &'a [(String, String)],
-    pub every: u64,
-    pub log: &'a Path,
-    pub workdir: &'a Path,
-}
-
-fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-/// A word for a systemd unit line: quoted, with `\`, `"`, `%` and `$` escaped.
-fn systemd_word(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
-}
-
-/// A word for a Windows batch line: quoted; `%` doubled, `"` refused by the caller.
-fn cmd_word(s: &str) -> String {
-    format!("\"{}\"", s.replace('%', "%%"))
-}
-
-/// The schedule of `job` on `os`. `home`: the user's home; `uid`: their user id (macOS);
-/// `state`: cpt's state folder (Windows keeps its script there).
 pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Result<Schedule, String> {
-    let every = job.every.max(60);
-    let mut words = vec![job.program.to_string_lossy().into_owned()];
-    words.extend(job.args.iter().cloned());
-    if words.iter().chain(job.env.iter().map(|(_, v)| v)).any(|w| w.contains(['\n', '\r', '\0'])) {
-        return Err("a scheduled command has no line breaks in its words".into());
-    }
-    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<String>>();
-    match os {
-        Os::Darwin => {
-            let label = format!("com.cpt.{}", job.key);
-            let plist = home.join("Library/LaunchAgents").join(format!("{label}.plist"));
-            let args: String = words.iter().map(|w| format!("    <string>{}</string>\n", xml(w))).collect();
-            let env: String = job.env.iter().map(|(k, v)| format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v))).collect();
-            let text = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-                 <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n\
-                 \x20 <key>EnvironmentVariables</key>\n  <dict>\n{env}  </dict>\n  <key>WorkingDirectory</key><string>{}</string>\n\
-                 \x20 <key>StartInterval</key><integer>{every}</integer>\n  <key>RunAtLoad</key><true/>\n\
-                 \x20 <key>StandardOutPath</key><string>{log}</string>\n  <key>StandardErrorPath</key><string>{log}</string>\n</dict>\n</plist>\n",
-                xml(&label),
-                xml(&job.workdir.to_string_lossy()),
-                log = xml(&job.log.to_string_lossy()),
-            );
-            let p = plist.to_string_lossy().into_owned();
-            Ok(Schedule {
-                name: label.clone(),
-                files: vec![(plist, text)],
-                install: vec![vec!["launchctl".into(), "bootstrap".into(), format!("gui/{uid}"), p]],
-                remove: vec![vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}/{label}")]],
-                after_remove: vec![],
-            })
-        }
-        Os::Linux => {
-            let name = format!("cpt-{}", job.key);
-            let dir = home.join(".config/systemd/user");
-            let env: String = job.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}")))).collect();
-            let log = job.log.to_string_lossy();
-            let service = format!(
-                "[Unit]\nDescription=cpt: {}\n\n[Service]\nType=oneshot\nWorkingDirectory={}\n{env}ExecStart={}\nStandardOutput=append:{log}\nStandardError=append:{log}\n",
-                job.args.join(" "),
-                systemd_word(&job.workdir.to_string_lossy()),
-                words.iter().map(|w| systemd_word(w)).collect::<Vec<_>>().join(" "),
-            );
-            let timer = format!("[Unit]\nDescription=cpt: every {every}s\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec={every}s\nUnit={name}.service\n\n[Install]\nWantedBy=timers.target\n");
-            Ok(Schedule {
-                name: name.clone(),
-                files: vec![(dir.join(format!("{name}.service")), service), (dir.join(format!("{name}.timer")), timer)],
-                install: vec![s(&["systemctl", "--user", "daemon-reload"]), s(&["systemctl", "--user", "enable", "--now", &format!("{name}.timer")])],
-                remove: vec![s(&["systemctl", "--user", "disable", "--now", &format!("{name}.timer")])],
-                after_remove: vec![s(&["systemctl", "--user", "daemon-reload"])],
-            })
-        }
-        Os::Win32 => {
-            let name = format!("cpt-{}", job.key);
-            if words.iter().chain(job.env.iter().map(|(_, v)| v)).any(|w| w.contains('"')) {
-                return Err("a scheduled command on Windows has no '\"' in its words".into());
-            }
-            let script = state.join("schedule").join(format!("{name}.cmd"));
-            let env: String = job.env.iter().map(|(k, v)| format!("set \"{k}={}\"\r\n", v.replace('%', "%%"))).collect();
-            let text = format!(
-                "@echo off\r\n{env}cd /d {}\r\n{} >> {} 2>&1\r\n",
-                cmd_word(&job.workdir.to_string_lossy()),
-                words.iter().map(|w| cmd_word(w)).collect::<Vec<_>>().join(" "),
-                cmd_word(&job.log.to_string_lossy()),
-            );
-            let minutes = (every / 60).clamp(1, 1439).to_string();
-            let tr = format!("\"{}\"", script.to_string_lossy());
-            Ok(Schedule {
-                name: name.clone(),
-                files: vec![(script, text)],
-                install: vec![s(&["schtasks", "/Create", "/F", "/TN", &name, "/SC", "MINUTE", "/MO", &minutes, "/TR", &tr])],
-                remove: vec![s(&["schtasks", "/Delete", "/F", "/TN", &name])],
-                after_remove: vec![],
-            })
-        }
-        Os::Unknown => Err("this OS has no scheduler cpt knows: run cpt intake watch, or your own scheduler".into()),
-    }
+    cpt_adapter::driver::schedulers::schedule(os.name(), job, home, uid, state)
 }
 
 // ---- Devices: what is asked of a capture, and what a window probe says --------------

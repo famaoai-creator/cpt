@@ -131,12 +131,7 @@ fn kill_group(child: &mut Child) {
         // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
         // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
         // its watcher then ends the rest of its group.
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        crate::platform::stop(child.id(), crate::platform::Stop::Tree);
     }
     let _ = child.kill();
 }
@@ -161,12 +156,7 @@ pub fn box_kind(config: &Path) -> Result<crate::platform::BoxKind, String> {
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let f: BoxFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    match (f.kind.as_str(), f.image) {
-        ("native", None) => Ok(crate::platform::BoxKind::Native),
-        ("container", Some(image)) if !image.trim().is_empty() => Ok(crate::platform::BoxKind::Container { image }),
-        ("container", _) => Err(format!("{}: a container box needs image (pin it: name@sha256:...)", path.display())),
-        (k, _) => Err(format!("{}: kind {k:?}: use native or container", path.display())),
-    }
+    crate::platform::BoxKind::configured(&f.kind, f.image).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The cpt binary to run helpers with: `CPT_EXE` when set (tests, where the running
@@ -269,7 +259,7 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     };
     c.egress_proxy = door.as_ref().map(|d| d.port);
     // confine probes the box once and refuses one that cannot carry the door.
-    let session = cfg!(unix) && matches!(kind, crate::platform::BoxKind::Native);
+    let session = cfg!(unix) && kind.host_session();
     let shell_cmd = if session { sessioned(&exe, shell_cmd, tty, lifetime) } else { shell_cmd.to_owned() };
     let mut cmd = crate::platform::confine(&kind, &c, &crate::platform::Facts::host().shell_argv(&shell_cmd), net_client().as_deref())?;
     // sandbox-exec does not cd: the box's working folder is the command's, as the

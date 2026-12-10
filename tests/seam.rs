@@ -143,3 +143,94 @@ fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
     let speaker = v["items"].as_array().unwrap().iter().find(|d| d["device"] == "speaker").unwrap().clone();
     assert_eq!(speaker["backend"], "copy");
 }
+
+#[test]
+fn device_classes_define_their_direction_and_permitted_arguments() {
+    let classes = "
+[class.scanner]
+kind = \"input\"
+ext = \"png\"
+[class.notice]
+kind = \"output\"
+";
+    let input = "[backend.in]\ndevice = \"scanner\"\nos = [\"linux\"]\ncommand = [\"capture\", \"{out}\"]\n";
+    let output = "[backend.out]\ndevice = \"notice\"\nos = [\"linux\"]\ncommand = [\"notify\", \"{file}\"]\n";
+    let config = Config::parse(&format!("{classes}{input}{output}")).unwrap();
+    assert_eq!(config.capture_ext("scanner"), Some("png"));
+    assert_eq!(config.capture_ext("notice"), None);
+    assert_eq!(config.outputs().collect::<Vec<_>>(), ["speaker", "notice"]);
+    assert!(Config::parse(&classes.replace("notice", "speaker")).is_err());
+    assert!(Config::parse(&classes.replace("png", "../png")).is_err());
+    assert!(Config::parse(&classes.replace("kind = \"output\"", "kind = \"output\"\next = \"png\"")).is_err());
+    assert!(Config::parse(&format!("{classes}{}", input.replace("{out}", "{file}"))).is_err());
+    assert!(Config::parse(&format!("{classes}{}", output.replace("{file}", "{out}"))).is_err());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_declared_output_requires_the_accepted_backend_lending_and_the_sessions_role() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("tree");
+    let cfg = base.join("cfg");
+    let state = base.join("state");
+    fs::create_dir(&cfg).unwrap();
+    for (name, label) in [
+        ("self", "personal = true\n[lend]\nnotice = [\"allowed\"]\n"),
+        ("allowed", "devices = [\"notice\"]\n[role.quiet]\ndevices = []\n"),
+        ("unlent", "devices = [\"notice\"]\n"),
+    ] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join(".label.toml"), format!("compartment = \"{name}\"\n{label}")).unwrap();
+    }
+    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    let delivered = base.join("delivered.txt");
+    let file = cfg.join("devices.toml");
+    let manifest = format!(
+        "[class.notice]\nkind = \"output\"\n[backend.fixture]\ndevice = \"notice\"\nos = [\"darwin\", \"linux\"]\n         command = [\"/bin/cp\", \"{{file}}\", \"{}\"]\n",
+        delivered.display()
+    );
+    fs::write(&file, &manifest).unwrap();
+    let invoke = |session: &str, role: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        cmd.arg("mcp").current_dir(root.join(session)).env("CPT_CONFIG_DIR", &cfg).env("CPT_STATE_DIR", &state);
+        cmd.env("CPT_SESSION", session).env("CPT_RUN", "r1").env_remove("CPT_ROLE");
+        if let Some(role) = role {
+            cmd.env("CPT_ROLE", role);
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"device_output","arguments":{"device":"notice","text":"fixture payload"}}})
+        )
+        .unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let rows = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        let shown = rows[0]["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "device_output");
+        let delivered = rows[1]["result"]["isError"] != true;
+        (shown, delivered)
+    };
+    assert_eq!(invoke("allowed", None), (false, false));
+    cpt::ext::accept(Some(&root), &cfg, &state, "person:test").unwrap();
+    assert_eq!(invoke("unlent", None), (false, false));
+    assert_eq!(invoke("allowed", Some("quiet")), (false, false));
+    assert!(!delivered.exists());
+    assert_eq!(invoke("allowed", None), (true, true));
+    assert_eq!(fs::read_to_string(&delivered).unwrap(), "fixture payload");
+    fs::remove_file(&delivered).unwrap();
+    fs::write(&file, manifest.replace("/bin/cp", "/usr/bin/false")).unwrap();
+    cpt::ext::accept(Some(&root), &cfg, &state, "person:test").unwrap();
+    assert_eq!(invoke("allowed", None), (true, false));
+    fs::write(file, format!("{manifest}\n# changed after acceptance\n")).unwrap();
+    assert_eq!(invoke("allowed", None), (false, false));
+    assert!(!delivered.exists());
+    let log = serde_json::to_string(&cpt::audit::read(&root, None, None).unwrap()).unwrap();
+    assert!(log.contains("\"device\":\"notice\"") && log.contains("cpt device doctor notice") && !log.contains("fixture payload"));
+}

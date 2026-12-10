@@ -288,17 +288,17 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
     if let Some(sha) = &l.sha256 {
         crate::ext::pin_holds(&l.program.to_string_lossy(), sha)?;
     }
-    let mut child = std::process::Command::new(&l.program)
-        .args(l.argv(cpt))
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
+    let mut command = std::process::Command::new(&l.program);
+    command.args(l.argv(cpt)).stdin(std::process::Stdio::null());
+    crate::platform::isolate(&mut command);
+    let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
     let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));
     loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             return Ok(s.code().unwrap_or(-1));
         }
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            crate::platform::stop(child.id(), crate::platform::Stop::Tree);
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("stopped after its timeout of {}s", l.timeout));

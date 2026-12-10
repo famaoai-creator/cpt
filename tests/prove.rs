@@ -1,6 +1,7 @@
 //! Proofs about the person's policy with Cedar's symbolic compiler. They need cvc5 (the
 //! `CVC5` variable or `cvc5` on PATH); without it these tests say so and pass.
 use std::fs;
+use std::process::Command;
 
 fn have_cvc5() -> bool {
     std::env::var_os("CVC5").is_some() || std::process::Command::new("cvc5").arg("--version").output().is_ok()
@@ -41,4 +42,81 @@ fn a_property_holds_or_comes_back_with_a_counterexample() {
     let f = r.failed.iter().find(|f| f.property == "share-needs-two-keys").unwrap();
     assert!(f.counterexample.as_deref().unwrap().contains("keys_named: 1"), "{f:?}");
     assert_eq!(r.can_go_live, vec!["share"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn operator_solver_speaks_smtlib_and_unknown_remains_inconclusive() {
+    let t = tempfile::tempdir().unwrap();
+    let p = policy(t.path(), "owner = \"P\"\n", None);
+    let manifest = t.path().join(cpt::analyze::SOLVERS_FILE);
+    let program = t.path().join("test solver");
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+test "$1" = "literal arg" || exit 9
+while IFS= read -r line; do
+    case "$line" in
+        '(check-sat)') printf '%s\n' unknown ;;
+    esac
+done
+"#,
+    )
+    .unwrap();
+    cpt::platform::make_executable(&program).unwrap();
+    let declaration = format!("[solvers.local]\nprotocol = \"smtlib2-stdio\"\ncommand = [{}, \"literal arg\"]\n", serde_json::to_string(&program).unwrap());
+    fs::write(&manifest, &declaration).unwrap();
+    let prove = || cpt::analyze::prove_with_config(&p, None, None, "local", Some((t.path(), t.path())));
+    let accept = || cpt::ext::accept(None, t.path(), t.path(), "person:test").unwrap();
+    assert!(prove().unwrap_err().contains("pending approval"));
+    assert!(!cpt::ext::standing(None, t.path(), t.path()).unwrap().accepted);
+    assert!(prove().unwrap_err().contains("pending approval"));
+    assert!(cpt::ext::rule_may_accept(cpt::analyze::SOLVERS_FILE).is_err());
+    accept();
+    let r = prove().unwrap();
+    assert_eq!(r.solver, "local");
+    assert!(!r.ok && !r.complete);
+    assert!(r.inconclusive.iter().any(|f| f.note.as_deref().is_some_and(|e| e.to_lowercase().contains("unknown"))), "{r:?}");
+    let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["autonomy", "verify", "--prove"])
+        .env("CPT_CONFIG_DIR", t.path())
+        .env("CPT_STATE_DIR", t.path())
+        .env("CPT_SMT", "local")
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+    assert_eq!(report["solver"], "local");
+    assert_eq!(report["ok"], false);
+    assert_eq!(o.status.code(), Some(1));
+
+    fs::write(&manifest, declaration.replace("smtlib2-stdio", "http")).unwrap();
+    assert!(prove().unwrap_err().contains("pending approval"));
+    accept();
+    assert!(prove().unwrap_err().contains("smtlib2-stdio"));
+    fs::write(&manifest, "[solvers.local]\nprotocol = \"smtlib2-stdio\"\ncommand = [\"./solver\"]\n").unwrap();
+    accept();
+    assert!(prove().unwrap_err().contains("absolute executable path"));
+
+    fs::write(&manifest, &declaration).unwrap();
+    let linked = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(&manifest, linked.path().join(cpt::analyze::SOLVERS_FILE)).unwrap();
+    let err = cpt::analyze::prove_with_config(&p, None, None, "local", Some((linked.path(), t.path()))).unwrap_err();
+    assert!(err.contains("regular operator configuration file"), "{err}");
+}
+
+#[test]
+fn a_session_cannot_start_a_custom_solver_from_substituted_config() {
+    let t = tempfile::tempdir().unwrap();
+    policy(t.path(), "owner = \"P\"\n", None);
+    for env in ["CPT_SESSION", "CPT_RUN"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(["autonomy", "verify", "--prove", "--solver", "local"])
+            .env("CPT_CONFIG_DIR", t.path())
+            .env("CPT_STATE_DIR", t.path())
+            .env(env, "test")
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        assert!(String::from_utf8_lossy(&o.stderr).contains("outside cpt run"), "{o:?}");
+    }
 }
