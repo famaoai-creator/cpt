@@ -21,14 +21,39 @@
 <!-- core-surface:begin -->
 ```text
 act            agenda         agreement      ask            audit          autonomy
-capture-audio  capture-camera check          config         connections    console
-context        cost           decisions      def            dialog         engines
-ext            filter         gate           help           hold           intake
-knowledge      label          llms           loop           models         new
-queue          read           release        run            send           sessions
-settings       stop           store          unhold         which          work
+capture-audio  capture-camera capture-window check          config         connections
+console        context        cost           decisions      def            dialog
+engines        ext            filter         gate           help           hold
+intake         knowledge      label          llms           loop           models
+new            queue          read           release        run            send
+sessions       settings       stop           store          unhold         which
+work
 ```
 <!-- core-surface:end -->
+
+プログラムが中核に渡す引数（`--` で始まるもの）も、コマンドごとにここで固定します。消すと使う側が壊れるからです。
+
+<!-- core-surface-flags:begin -->
+```text
+act            --args --ext --tool
+agenda         --all --compartment --here
+ask            --ref --role
+audit          --compartment --from --until-now
+autonomy       --since
+capture-audio  --to --window
+capture-window --window
+console        --hours --pid
+cost           --by
+def            --type
+hold           --reason
+read           --json --local
+sessions       --ref
+stop           --reason
+work           --artifact --ask --compartment --goal --json --ref --since-line
+```
+<!-- core-surface-flags:end -->
+
+- `tests/boundaries.rs` が、中核の外が `["<コマンド>", ...]` の形で渡す `--` の引数がこの一覧にあること、この一覧の引数を中核（`src/`）がいまも受け付けること（`"--<名前>"` を扱うコードがあるか、引数の名前を扱うコードがあってコマンドの使い方に `--<名前>` があること）を確かめます。別に組み立てた引数（`args.extend(["--since-line", ..])` など）は確かめられないので、一覧に手で書きます。
 
 - `unhold`、`label set`、`ext accept` のように人の操作であるものも、人が端末で使う画面（console など）からは呼ばれます。呼べることと、許されることは別です。cpt が呼び手（人、規則、セッション）を確かめて断ります。
 - 一覧にないコマンド（`new` 以外のセットアップ、`secret`、`policy`、`autonomy` の書き換えなど）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
@@ -47,7 +72,7 @@ python3 eval/core-churn.py --last 60       # 直近60コミット
 python3 eval/core-churn.py --max-core-lines 0   # 中核の外を変えたコミットが中核も変えていれば終了コード 1
 ```
 
-- コミットごとに、中核（`src/`）と中核の外（`projects/`・`kits/`・`adapters/`・`crates/`）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
+- コミットごとに、中核（`src/` と、cpt 自身が使う `crates/`）と中核の外（`projects/`・`kits/`・`adapters/`）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
 - CI は pull request ごとに結果を表示します（強制はしません）。
 - 目標：中核の外の機能が、中核の変更 0 行で入ること。入らなかったときは、足りなかった一般機能を pull request に書き、この表面に加えます。
-- 2026-12-10 の時点：直近60コミットでは、中核の外を変えた33件のうち17件（52%）が中核も変えていました。
+- 2026-12-10 の時点：直近60コミットでは、中核の外を変えた32件のうち15件（47%）が中核も変えていました（`crates/` を中核に数えて）。

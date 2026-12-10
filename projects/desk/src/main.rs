@@ -538,6 +538,24 @@ fn sweep(db: &dyn Db) -> Result<Vec<String>> {
 }
 
 /// What the desk found since the coordinator's last answer (turns cut off).
+/// A coordinator's turn that failed in a tick (told again at a later one).
+const COORDINATOR_FAILED: &str = "desk:coordinator-failed";
+
+/// Whether the coordinator's turns failed lately: n failures since its last answer wait
+/// 2^(n-1) minutes after the last, at most an hour.
+fn backing_off(db: &dyn Db) -> Result<bool> {
+    let r = db.query(
+        sql("SELECT count(*) AS n, max(at) AS last FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk')"),
+        &[json!(COORDINATOR_FAILED)],
+    )?;
+    let n = r[0]["n"].as_i64().unwrap_or(0);
+    if n == 0 {
+        return Ok(false);
+    }
+    let wait = (60_i64 << (n - 1).min(6)).min(3600);
+    Ok(now() < r[0]["last"].as_i64().unwrap_or(0) + wait)
+}
+
 fn found(db: &dyn Db) -> Result<Vec<String>> {
     let rows = db.query(
         sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
@@ -1098,8 +1116,17 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
     answer["ran"] = json!(ran);
     // The coordinator hears of reports, and of turns cut off (told once: also those a
     // failed answer left untold), even when no thread ran.
-    if ran.iter().any(|r| r.get("report").is_some()) || !found(db)?.is_empty() {
-        let (report, later) = coordinate(db, host, s, Heard::Reports, &reports(&ran, &[]))?;
+    // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
+    // tick, but after 1, 2, 4 ... minutes, at most an hour.
+    let reported = ran.iter().any(|r| r.get("report").is_some());
+    if reported || (!found(db)?.is_empty() && !backing_off(db)?) {
+        let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
+            Ok(x) => x,
+            Err(e) => {
+                log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                return Err(e);
+            }
+        };
         log(db, "desk", &report)?;
         answer["report"] = json!(report);
         answer["queued"] = json!(later);
@@ -1799,6 +1826,32 @@ mod tests {
         assert!(db.query(sql("SELECT outcome FROM improvements"), &[]).unwrap()[0]["outcome"].is_null());
         s.max_open = 10;
         assert_eq!(improve(&db, &host, &s).unwrap()[0]["undo"], "t2");
+    }
+
+    #[test]
+    fn a_failing_coordinator_is_not_asked_again_every_tick_for_lines_alone() {
+        let db = db();
+        let s = settings();
+        let host = Scripted::new(&[]);
+        db.tx(&[line_statement("a turn was cut off")]).unwrap();
+        // The model is out: the turn fails, and the next ticks do not ask again at once.
+        assert!(tick(&db, &host, &s).is_err());
+        assert_eq!(host.told.borrow().len(), 1);
+        assert!(tick(&db, &host, &s).unwrap().get("report").is_none());
+        assert_eq!(host.told.borrow().len(), 1);
+        // A minute on, it is asked again; it fails again: two minutes now.
+        let back = |secs: i64| db.tx(&[Statement::new(sql("UPDATE log SET at = at - ?1 WHERE who = ?2")).param(secs).param(COORDINATOR_FAILED)]).unwrap();
+        back(61);
+        assert!(tick(&db, &host, &s).is_err());
+        assert_eq!(host.told.borrow().len(), 2);
+        back(61);
+        tick(&db, &host, &s).unwrap();
+        assert_eq!(host.told.borrow().len(), 2, "two failures wait two minutes");
+        // Once it answers, the lines are told and the waiting is over.
+        back(61);
+        *host.answers.borrow_mut() = vec![("coordinator".into(), r#"{"reply": "Noted.", "actions": []}"#.into())];
+        assert_eq!(tick(&db, &host, &s).unwrap()["report"], "Noted.");
+        assert!(!backing_off(&db).unwrap() && found(&db).unwrap().is_empty());
     }
 
     #[test]

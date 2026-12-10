@@ -802,6 +802,20 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::path::PathBuf;
 
+        /// The run under test, waiting out a lock that is busy only for a moment: a process
+        /// another test starts at the same time holds a copy of every open file between its
+        /// fork and its exec, the lock of a run that just ended included.
+        fn progress_with(settings: &Value, folder: &Path, evidence: &Value, provider: &str, fillers: &[String]) -> Result<Value> {
+            for _ in 0..50 {
+                let out = super::super::progress_with(settings, folder, evidence, provider, fillers)?;
+                if out["status"] != "busy" {
+                    return Ok(out);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            super::super::progress_with(settings, folder, evidence, provider, fillers)
+        }
+
         fn executable(path: &Path, body: &str) {
             std::fs::write(path, body).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();

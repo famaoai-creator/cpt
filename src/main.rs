@@ -335,6 +335,8 @@ Documents and media (engines the data's label allows; checked and logged):
                                            than keep_days (capture.toml); others' files stay
   cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
                                            select and capture an approved macOS camera frame
+  cpt capture-window capture <event-id> --window <start> <end>
+                                           a picture of the front window during a granted or scheduled agenda event
   cpt engines [<dir>]                      the perception engines, and which are installed
   cpt box                                  the box agents' checks run in (<config>/box.toml), and
                                            whether it holds (a probe tries to break out of it)

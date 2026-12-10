@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """How much the core changed to bring outside work in: the measure of "the core stays put".
 
-For each commit in a range, the lines it changed in the core (`src/`) and outside it
-(`projects/`, `kits/`, `adapters/`, `crates/`), and which of the commits that changed
+For each commit in a range, the lines it changed in the core (`src/`, and `crates/`: the
+client, the adapter seam and document reading, which cpt itself is built with) and outside
+it (`projects/`, `kits/`, `adapters/`), and which of the commits that changed
 something outside also had to change the core. A feature that lands with 0 core lines is
 one the core's integration features already carried; one that needed core lines names the
 general integration feature that was missing (see docs/core-surface.md).
@@ -20,8 +21,8 @@ import json
 import subprocess
 import sys
 
-OUTSIDE = ("projects/", "kits/", "adapters/", "crates/")
-CORE = ("src/",)
+OUTSIDE = ("projects/", "kits/", "adapters/")
+CORE = ("src/", "crates/")
 
 
 def area(path):

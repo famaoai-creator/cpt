@@ -409,6 +409,104 @@ fn stable_commands() -> BTreeSet<String> {
     list.split_whitespace().filter(|w| !w.starts_with("```")).map(str::to_owned).collect()
 }
 
+/// The flags a program outside the core may pass to each stable command
+/// (docs/core-surface.md, between `core-surface-flags` markers): command → flags.
+fn stable_flags() -> BTreeMap<String, BTreeSet<String>> {
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/core-surface.md")).unwrap();
+    let (_, rest) = doc.split_once("<!-- core-surface-flags:begin -->").expect("docs/core-surface.md: core-surface-flags:begin");
+    let (list, _) = rest.split_once("<!-- core-surface-flags:end -->").expect("docs/core-surface.md: core-surface-flags:end");
+    list.lines()
+        .filter(|l| !l.starts_with("```") && !l.trim().is_empty())
+        .map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next().unwrap().to_owned(), w.map(str::to_owned).collect())
+        })
+        .collect()
+}
+
+/// The (command, flag) pairs a program outside the core passes in one list of arguments
+/// (`["work", "stats", "--compartment", c]`): the flags in the same brackets as the command.
+fn flags_passed(dir: &Path, commands: &BTreeSet<String>, out: &mut BTreeMap<(String, String), String>) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !["target", "tests", "eval", ".venv", "__pycache__"].contains(&name.as_str()) {
+                flags_passed(&p, commands, out);
+            }
+            continue;
+        }
+        if !(name.ends_with(".rs") || name.ends_with(".py")) {
+            continue;
+        }
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        let text = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for (i, _) in text.match_indices("[\"") {
+            if text[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ']' || c == ')') {
+                continue;
+            }
+            let after = &text[i + 2..];
+            let word: String = after.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+            if !after[word.len()..].starts_with('"') || !commands.contains(&word) {
+                continue;
+            }
+            let inside = &after[..after.find(']').unwrap_or(after.len())];
+            for (j, _) in inside.match_indices("\"--") {
+                let flag: String = inside[j + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+                if inside[j + 1 + flag.len()..].starts_with('"') {
+                    out.entry((word.clone(), flag)).or_insert_with(|| p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(&p).display().to_string());
+                }
+            }
+        }
+    }
+}
+
+/// The text of the core's code, for a flag it handles (`"--since-line"`).
+fn core_text(dir: &Path, out: &mut String) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            core_text(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push_str(&fs::read_to_string(&p).unwrap_or_default());
+        }
+    }
+}
+
+/// The flags programs outside the core pass are pinned too: each is listed for its command,
+/// and each listed one is still handled by the core (matched as "--name", or taken by name by
+/// a flag parser and shown in the command's usage).
+#[test]
+fn projects_pass_only_the_stable_flags() {
+    let commands = core_commands();
+    let stable = stable_commands();
+    let flags = stable_flags();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut src = String::new();
+    core_text(&base.join("src"), &mut src);
+    let mut gone = Vec::new();
+    for (c, fs_) in &flags {
+        assert!(stable.contains(c), "docs/core-surface.md lists flags of {c}, which is not a stable command");
+        // Handled: the core matches "--name", or its flag parser takes "name" and the usage
+        // of the command shows --name.
+        let usage: String = src.lines().filter(|l| l.starts_with(&format!("  cpt {c} "))).collect();
+        let handled = |f: &str| src.contains(&format!("\"{f}\"")) || (src.contains(&format!("\"{}\"", &f[2..])) && usage.contains(f));
+        gone.extend(fs_.iter().filter(|f| !handled(f)).map(|f| format!("{c} {f}")));
+    }
+    assert!(gone.is_empty(), "flags in docs/core-surface.md the core no longer handles:\n{}", gone.join("\n"));
+    let mut passed = BTreeMap::new();
+    for dir in ["projects", "kits", "adapters"] {
+        flags_passed(&base.join(dir), &commands, &mut passed);
+    }
+    assert!(passed.contains_key(&("work".to_owned(), "--compartment".to_owned())), "{passed:?}");
+    let unlisted: Vec<_> = passed
+        .iter()
+        .filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f)))
+        .map(|((c, f), p)| format!("{c} {f} (in {p})"))
+        .collect();
+    assert!(unlisted.is_empty(), "programs outside the core pass flags not in docs/core-surface.md:\n{}", unlisted.join("\n"));
+}
+
 /// The cpt commands a program outside the core calls: the first word of each list of
 /// arguments it builds (`&["work", ...]`, `vec!["ask", ...]`, Python `["agenda", ...]`) that
 /// is a command of cpt. Tests (a `tests/` folder, Rust after `#[cfg(test)]`) are left out.
