@@ -1,7 +1,6 @@
 use super::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -52,7 +51,7 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    cpt_client::sha256_hex(bytes)
 }
 
 fn with_definition(spec: &Spec, definition: &[u8]) -> Result<String> {

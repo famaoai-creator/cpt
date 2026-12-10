@@ -10,7 +10,6 @@ use crate::config;
 use crate::form::Form;
 use crate::model::Panel;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use toml_edit::{value, ArrayOfTables, DocumentMut, Item, Table};
@@ -225,7 +224,7 @@ pub fn installation_status(c: &Contribution, registration_text: &str, config: &P
     let panel = format!("project-{}", c.project);
     let file = c.asset();
     let bytes = c.normalized()?;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = cpt_client::sha256_hex(&bytes);
     let Some(registration) = registered(registration_text, c.place().0, &panel)? else {
         return Ok(Installation { state: InstallState::NotRegistered, panel, file, sha256 });
     };
@@ -391,7 +390,7 @@ pub fn install_contribution_with_layout(c: &Contribution, settings: &Path, files
     let panel = format!("project-{}", c.project);
     let relative = c.asset();
     let bytes = c.normalized()?;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = cpt_client::sha256_hex(&bytes);
     let registration_new =
         registration_text_in(&old_registration, c.place().0, &panel, &c.title(), &relative, &sha256).map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let mut settings_new = None;
@@ -448,7 +447,7 @@ mod tests {
     struct Folder(PathBuf);
 
     fn sha(text: &str) -> String {
-        format!("{:x}", Sha256::digest(text.as_bytes()))
+        cpt_client::sha256_hex(text.as_bytes())
     }
 
     impl OperatorFiles for Folder {

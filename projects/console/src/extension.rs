@@ -364,7 +364,7 @@ impl Extensions {
     pub fn view_script(&self, name: &str) -> Result<Vec<u8>, String> {
         let v = self.views.iter().find(|v| v.name == name).ok_or(format!("no view {name}"))?;
         let bytes = std::fs::read(&v.script).map_err(|e| format!("{}: {e}", v.script.display()))?;
-        let h: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let h = cpt_client::sha256_hex(&bytes);
         if !h.eq_ignore_ascii_case(&v.sha256) {
             return Err(format!("view {name}: {} changed since it was pinned (sha256 {h})", v.script.display()));
         }

@@ -142,8 +142,7 @@ fn settings_written_from_the_page_hold_and_keep_comments() {
 }
 
 fn sha256(b: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    cpt_client::sha256_hex(b)
 }
 
 // Unix: Windows may refuse a rename over a file another rename is replacing at that moment.

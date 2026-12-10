@@ -331,11 +331,10 @@ pub(super) fn progress_with(settings: &Value, folder: &Path, evidence: &Value, p
         let clean = render_clean(&head, &raw_name, &cleaner.clean(&lines));
         write_whole(folder, &raw_name, raw.as_bytes())?;
         write_whole(folder, &clean_name, clean.as_bytes())?;
-        use sha2::{Digest, Sha256};
         files.insert(
             language.clone(),
-            json!({"raw":raw_name,"raw_sha256":format!("{:x}", Sha256::digest(raw.as_bytes())),
-                   "clean":clean_name,"clean_sha256":format!("{:x}", Sha256::digest(clean.as_bytes())),
+            json!({"raw":raw_name,"raw_sha256":cpt_client::sha256_hex(raw.as_bytes()),
+                   "clean":clean_name,"clean_sha256":cpt_client::sha256_hex(clean.as_bytes()),
                    "segments":done.len()}),
         );
     }
@@ -780,7 +779,6 @@ mod tests {
         use super::super::*;
         use crate::SAMPLE_RATE;
         use hound::{SampleFormat, WavSpec, WavWriter};
-        use sha2::Digest;
         use std::os::unix::fs::PermissionsExt;
         use std::path::PathBuf;
 
@@ -827,7 +825,7 @@ mod tests {
                 w.write_sample(1000i16).unwrap();
             }
             w.finalize().unwrap();
-            format!("{:x}", sha2::Sha256::digest(std::fs::read(path).unwrap()))
+            cpt_client::sha256_hex(std::fs::read(path).unwrap())
         }
 
         struct Meeting {

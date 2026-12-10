@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::io::Write;
 use std::path::Path;
@@ -67,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "compartment": extracted["compartment"], "path": extracted["input"],
             "derived_from": extracted["derived_from"]
         },
-        "engine": contents["engine"], "text_sha256": format!("{:x}", Sha256::digest(text.as_bytes())),
+        "engine": contents["engine"], "text_sha256": cpt_client::sha256_hex(text.as_bytes()),
         "lines": text.lines().count(), "words": text.split_whitespace().count(),
         "elapsed_ms": start.elapsed().as_millis(), "text": text
     });

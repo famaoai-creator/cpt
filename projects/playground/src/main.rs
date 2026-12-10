@@ -5,7 +5,6 @@ mod meeting_tick;
 use cpt_client::Cpt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::path::{Component, Path};
 
@@ -138,7 +137,7 @@ impl Scope {
 }
 
 fn digest(value: &Value) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    Ok(cpt_client::sha256_hex(serde_json::to_vec(value)?))
 }
 
 #[derive(Deserialize, Serialize)]

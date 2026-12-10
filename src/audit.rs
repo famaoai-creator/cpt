@@ -24,7 +24,6 @@ use crate::label::CompartmentId;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -65,7 +64,7 @@ pub fn log_path(root: &Path) -> PathBuf {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    cpt_client::sha256_hex(bytes)
 }
 
 /// A sealed segment of the log.

@@ -806,6 +806,7 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
 ]
 
@@ -839,7 +840,6 @@ dependencies = [
  "cpt-client",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -873,7 +873,6 @@ version = "0.1.0"
 dependencies = [
  "cpt-client",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -883,7 +882,6 @@ dependencies = [
  "cpt-client",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -893,7 +891,6 @@ dependencies = [
  "cpt-client",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "toml",
 ]
 
@@ -904,7 +901,6 @@ dependencies = [
  "cpt-client",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
 ]
 

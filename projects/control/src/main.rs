@@ -9,7 +9,6 @@
 use cpt_client::{Db, Sql, Statement, OPERATOR};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -320,7 +319,7 @@ fn approve_work(db: &dyn Db, a: WorkApproval<'_>, time: i64) -> Result<Value> {
     if !valid_hash(a.task_sha256) || !valid_hash(a.opening) {
         return Err("planned task and Work opening hashes must be lowercase SHA-256".into());
     }
-    let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(a.project, a.opening))?));
+    let identity = cpt_client::sha256_hex(serde_json::to_vec(&(a.project, a.opening))?);
     let prefix = format!("workflow:project:{identity}:");
     if !a.reference.strip_prefix(&prefix).is_some_and(|nonce| nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
         return Err("execution reference is not bound to this project and Work opening".into());
@@ -592,7 +591,7 @@ mod tests {
         let opening = "a".repeat(64);
         let task = "c".repeat(64);
         bind_work(&db, "p", "w1", &opening, "operator", 10).unwrap();
-        let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&("p", &opening)).unwrap()));
+        let identity = cpt_client::sha256_hex(serde_json::to_vec(&("p", &opening)).unwrap());
         let reference = format!("workflow:project:{identity}:{}", "f".repeat(32));
         let issue = |project, charter, role| WorkApproval {
             project,

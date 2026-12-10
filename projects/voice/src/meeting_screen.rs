@@ -1,7 +1,6 @@
 use super::{meeting, required, stream::join_streams, Cpt, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
@@ -61,10 +60,7 @@ fn verified_png(folder: &Path, artifact: &Value) -> Result<Vec<u8>> {
     let file = meeting::recording(folder, required(artifact, "file")?)?;
     let mut bytes = Vec::new();
     std::fs::File::open(file)?.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES
-        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || format!("{:x}", Sha256::digest(&bytes)) != required(artifact, "sha256")?
-    {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || cpt_client::sha256_hex(&bytes) != required(artifact, "sha256")? {
         return Err("screen image is invalid or differs from its audited revision".into());
     }
     Ok(bytes)
@@ -116,7 +112,7 @@ mod tests {
         std::fs::write(&original, png).unwrap();
         let artifact = json!({
             "file": "screen.png",
-            "sha256": format!("{:x}", Sha256::digest(png)),
+            "sha256": cpt_client::sha256_hex(png),
         });
         assert_eq!(verified_png(&folder, &artifact).unwrap(), png);
         std::fs::write(&original, b"\x89PNG\r\n\x1a\ntampered image").unwrap();

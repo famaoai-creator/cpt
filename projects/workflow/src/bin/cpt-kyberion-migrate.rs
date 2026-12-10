@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::io::Read;
@@ -93,7 +92,7 @@ fn token(text: &str) -> bool {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    cpt_client::sha256_hex(bytes)
 }
 
 fn scoped_out(command: &mut Command) -> Result<Vec<u8>> {

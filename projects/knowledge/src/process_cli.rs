@@ -1,7 +1,6 @@
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::Read;
 
@@ -118,8 +117,8 @@ fn compare(cpt: &str, folder: &str, baseline: &str, candidate: &str, start: u64,
         [Some(hash)] => Some(*hash),
         _ => None,
     };
-    let old_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&old_rows)?));
-    let new_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&new_rows)?));
+    let old_hash = cpt_client::sha256_hex(serde_json::to_vec(&old_rows)?);
+    let new_hash = cpt_client::sha256_hex(serde_json::to_vec(&new_rows)?);
     let old = measure(&old_rows);
     let new = measure(&new_rows);
     let delta = old.first_pass_rate.zip(new.first_pass_rate).map(|(prev, next)| 100.0 * (next - prev));
@@ -147,10 +146,7 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
             .get(&format!("comparison:{digest}"))?
             .value
             .ok_or("comparison not found in this tree and compartment")?;
-        if saved["schema"] != "cpt.recipe-comparison/1"
-            || saved["compartment"] != scope
-            || format!("{:x}", Sha256::digest(serde_json::to_vec(&saved)?)) != digest
-        {
+        if saved["schema"] != "cpt.recipe-comparison/1" || saved["compartment"] != scope || cpt_client::sha256_hex(serde_json::to_vec(&saved)?) != digest {
             return Err("stored comparison is inconsistent".into());
         }
         Ok(saved)
@@ -160,7 +156,7 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
             let report = compare(cpt, folder, baseline, candidate, start.parse()?, split.parse()?, None)?;
             if action == "compare-save" {
                 let scope = report["compartment"].as_str().ok_or("comparison is missing a compartment")?;
-                let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
+                let digest = cpt_client::sha256_hex(serde_json::to_vec(&report)?);
                 let store = client.store("knowledge", scope).tree_local();
                 if store.cas(&format!("comparison:{digest}"), &report, 0)?.is_none() && load(scope, &digest)? != report {
                     return Err("the existing comparison differs from the computed report".into());
@@ -184,7 +180,7 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
             if expected != recomputed || recomputed["adoption_review_ready"] != true {
                 return Err("comparison changed or lacks decided work and a pinned candidate definition".into());
             }
-            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&recomputed)?));
+            let digest = cpt_client::sha256_hex(serde_json::to_vec(&recomputed)?);
             let adoption = client.call(
                 &["knowledge", "adopt-recipe", text("candidate")?, text("candidate_recipe_sha256")?, &digest, &cutoff.to_string()],
                 "cpt.recipe-adoption/1",
