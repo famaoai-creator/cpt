@@ -205,11 +205,11 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, 
     }
     if let Some(p) = r.peer_of {
         // Started by a session's cpt server, not inside the session: not as the session.
-        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").arg("--talk-peer-of").arg(p);
+        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").env_remove(crate::life::KEY_ENV).arg("--talk-peer-of").arg(p);
     }
     if let Some(d) = r.delegated_by {
         // Started by a directing session's cpt server: as a member of its team.
-        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").env_remove("CPT_ROLE").arg("--delegated-by").arg(d);
+        cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN").env_remove(crate::life::KEY_ENV).env_remove("CPT_ROLE").arg("--delegated-by").arg(d);
     }
     if let Some(l) = r.llm {
         cmd.arg("--llm").arg(l);

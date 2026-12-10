@@ -66,8 +66,24 @@ pub struct LaunchEntry {
 }
 
 /// What of a start event an ended launch keeps.
-const KEPT_OF_START: &[&str] =
-    &["run", "compartment", "llm", "agent", "agent_home", "model", "effort", "pid", "pid_started", "time", "seq", "role", "ref", "peer_of", "protected_sha256"];
+const KEPT_OF_START: &[&str] = &[
+    "run",
+    "compartment",
+    "llm",
+    "agent",
+    "agent_home",
+    "model",
+    "effort",
+    "pid",
+    "pid_started",
+    "time",
+    "seq",
+    "role",
+    "ref",
+    "peer_of",
+    "protected_sha256",
+    "key_sha256",
+];
 /// What of a usage event the index keeps.
 const KEPT_OF_USAGE: &[&str] = &["models", "currency", "time", "unpriced", "complete"];
 

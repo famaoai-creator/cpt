@@ -157,6 +157,68 @@ fn the_launch_record_outweighs_the_session_variables() {
 }
 
 #[test]
+fn a_launch_is_the_one_whose_key_is_shown_not_the_one_named() {
+    let t = Tree::new();
+    t.w("b/x.md", "b's");
+    let b = CompartmentId::new("company-b").unwrap();
+    let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let (key, other) = (life::new_key().unwrap(), life::new_key().unwrap());
+    assert!(key.len() == 64 && key != other);
+    let mut more = serde_json::Map::new();
+    more.insert("key_sha256".into(), json!(life::key_sha256(&key)));
+    more.insert("role".into(), json!("reader"));
+    life::start_with(&t.root, &b, "r7", "claude", child.id(), more).unwrap();
+    // The log keeps the key's hash, never the key: reading the log does not make one the launch.
+    let log = fs::read_to_string(audit::log_path(&t.root)).unwrap();
+    assert!(log.contains(&life::key_sha256(&key)) && !log.contains(&key));
+
+    // The hook: the launch's name alone, or with another launch's key, is refused.
+    let root: &Path = &t.root;
+    let read = |key: Option<&str>| {
+        let env = hook::HookEnv { session: Some("company-b"), run: Some("r7"), root: Some(root), key, ..Default::default() };
+        t.call_as(&env, "r7", "Read", json!({ "file_path": t.p("b/x.md") }))
+    };
+    assert!(read(None).expect("no key").contains("does not show its key"));
+    assert!(read(Some(&other)).expect("another's key").contains("its key is another's"));
+    assert_eq!(read(Some(&key)), None, "the launch itself reads its compartment");
+
+    // Every other cpt command a session runs is held the same way, and to what was recorded.
+    let l = life::launch(&t.root, "r7").unwrap().unwrap();
+    assert!(l.claimed(Some(&key), Some("company-b"), Some("reader")).is_ok());
+    assert!(l.claimed(Some(&key), Some("company-b"), None).is_ok(), "a bridge names no role");
+    assert!(l.claimed(None, Some("company-b"), Some("reader")).unwrap_err().contains("does not show its key"));
+    assert!(l.claimed(Some(&key), Some("company-c"), Some("reader")).unwrap_err().contains("was started for 'company-b'"));
+    assert!(l.claimed(Some(&key), Some("company-b"), Some("coder")).unwrap_err().contains("was started as 'reader'"));
+    let cpt = |key: Option<&str>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        c.args(["check", "read", "x.md"]).current_dir(t.p("b")).env("CPT_SESSION", "company-b").env("CPT_RUN", "r7").env("CPT_ROOT", &t.root);
+        c.env("CPT_STATE_DIR", t.base.join("state")).env("CPT_CONFIG_DIR", t.base.join("config")).env_remove(life::KEY_ENV);
+        if let Some(k) = key {
+            c.env(life::KEY_ENV, k);
+        }
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    assert_eq!(cpt(Some(&key)).0, Some(0), "{}", cpt(Some(&key)).1);
+    let (code, said) = cpt(None);
+    assert!(code == Some(1) && said.contains("does not show its key"), "{code:?} {said}");
+    let (code, said) = cpt(Some(&other));
+    assert!(code == Some(1) && said.contains("its key is another's"), "{code:?} {said}");
+
+    // A launch recorded before cpt gave keys has none to show.
+    life::start_with(&t.root, &b, "r6", "claude", child.id(), serde_json::Map::new()).unwrap();
+    assert!(life::launch(&t.root, "r6").unwrap().unwrap().claimed(None, Some("company-b"), None).is_ok());
+
+    // Once the launch has ended, its key opens nothing.
+    life::end(&t.root, "r7", "done").unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(life::launch(&t.root, "r7").unwrap().unwrap().claimed(Some(&key), Some("company-b"), Some("reader")).unwrap_err().contains("has ended"));
+    let (code, said) = cpt(Some(&key));
+    assert!(code == Some(1) && said.contains("has ended"), "{code:?} {said}");
+}
+
+#[test]
 fn a_role_that_limits_writing_does_not_write_memory() {
     let t = Tree::new();
     let home = t.base.join("agents/company-b");
