@@ -56,7 +56,8 @@ fn event(root: &Path, mut v: Value) -> Result<(), String> {
     audit::append(root, &v).map(|_| ())
 }
 
-fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, crate::CptError> {
+/// The folder of compartment `id` under the tree at `root`.
+pub(crate) fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, crate::CptError> {
     crate::run::compartments(root)?
         .into_iter()
         .find(|(c, _)| c == id)
@@ -64,9 +65,37 @@ fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, crate::CptError
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{id}' under {}", root.display())))
 }
 
-fn read_label(dir: &Path) -> Result<Label, String> {
+/// The label in compartment folder `dir`.
+pub(crate) fn read_label(dir: &Path) -> Result<Label, String> {
     let text = fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
     Label::parse(&text)
+}
+
+/// The plain files under `base` (relative, `/`-separated): no links, no dot files or
+/// folders, at most `max_depth` folders down. A folder that cannot be read is passed over.
+pub fn plain_files(base: &Path, max_depth: usize) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, depth: usize, max: usize, out: &mut Vec<String>) {
+        if depth > max {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                walk(base, &e.path(), depth + 1, max, out);
+            } else if t.is_file() {
+                if let Ok(rel) = e.path().strip_prefix(base) {
+                    out.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(base, base, 0, max_depth, &mut out);
+    out
 }
 
 // ---- compartment -----------------------------------------------------------------------

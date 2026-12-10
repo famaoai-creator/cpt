@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "support/tree.rs"]
+mod support;
+use support::day;
+
 /// An absolute folder on this system, for a label's place that is never written to.
 fn abs() -> String {
     std::env::temp_dir().join("srv").display().to_string()
@@ -48,9 +52,7 @@ impl T {
         self.base.join("handover/customer")
     }
     fn w(&self, rel: &str, text: &str) {
-        let p = self.root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
+        support::write(&self.root, rel, text);
     }
     fn a() -> CompartmentId {
         CompartmentId::new("company-a").unwrap()
@@ -172,7 +174,7 @@ fn handed_over_means_the_last_bundle_holds_out_as_it_is_and_its_ack_where_asked(
 
 #[test]
 fn end_handover_closes_only_after_the_last_bundle_covers_out() {
-    let ended = clock::date(clock::now_unix() - 3 * 86_400);
+    let ended = day(-3);
     let t = T::new(&format!("until = \"{ended}\"\nend = \"handover\"\n"));
     let l = Label::parse(&fs::read_to_string(t.root.join("a/.label.toml")).unwrap()).unwrap();
     assert_eq!(l.end, expiry::End::Handover);
@@ -190,18 +192,18 @@ fn end_handover_closes_only_after_the_last_bundle_covers_out() {
         closes.set(closes.get() + 1);
         Ok(json!({}))
     };
-    let out = expiry::tick(&t.root, state.path(), &clock::date(clock::now_unix()), clock::now_unix(), &close).unwrap();
+    let out = expiry::tick(&t.root, state.path(), &day(0), clock::now_unix(), &close).unwrap();
     assert!(out.iter().any(|e| e["end"] == "handover" && e["not_done"] == "not handed over"), "{out:?}");
     t.pack();
-    expiry::tick(&t.root, state.path(), &clock::date(clock::now_unix()), clock::now_unix(), &close).unwrap();
+    expiry::tick(&t.root, state.path(), &day(0), clock::now_unix(), &close).unwrap();
     assert_eq!(closes.get(), 1);
 }
 
 #[test]
 fn a_bundle_can_be_made_in_the_grace_and_after_it_but_not_once_closed() {
-    let t = T::new(&format!("until = \"{}\"\ngrace = \"5d\"\n", clock::date(clock::now_unix() - 86_400)));
+    let t = T::new(&format!("until = \"{}\"\ngrace = \"5d\"\n", day(-1)));
     assert!(t.plan().is_ok(), "in its grace");
-    let t = T::new(&format!("until = \"{}\"\n", clock::date(clock::now_unix() - 3 * 86_400)));
+    let t = T::new(&format!("until = \"{}\"\n", day(-3)));
     assert!(t.plan().is_ok(), "past it: the handover is what is left to do");
     let text = fs::read_to_string(t.root.join("a/.label.toml")).unwrap().replace("allow", "status = \"closed\"\nallow");
     fs::write(t.root.join("a/.label.toml"), text).unwrap();

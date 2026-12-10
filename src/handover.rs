@@ -130,52 +130,10 @@ enum Source {
     Bytes(Vec<u8>),
 }
 
-fn folder_of(root: &Path, c: &CompartmentId) -> Result<PathBuf, crate::CptError> {
-    crate::run::compartments(root)?
-        .into_iter()
-        .find(|(id, _)| id == c)
-        .map(|(_, d)| d)
-        .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}' under {}", root.display())))
-}
-
-fn label_of(dir: &Path) -> Result<Label, String> {
-    let text = fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-    Label::parse(&text)
-}
-
-/// Plain files under `dir`, relative and `/`-separated: no links, no dot files.
-fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
-    let rd = match fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    };
-    for e in rd {
-        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with('.') {
-            continue;
-        }
-        let t = e.file_type().map_err(|e| e.to_string())?;
-        if t.is_dir() {
-            walk(base, &e.path(), out)?;
-        } else if t.is_file() {
-            let rel =
-                e.path().strip_prefix(base).map_err(|e| e.to_string())?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>();
-            out.push(rel.join("/"));
-        }
-        if out.len() > MAX_FILES {
-            return Err(format!("more than {MAX_FILES} files under {}", base.display()));
-        }
-    }
-    Ok(())
-}
-
 /// The digest of `out/` as it is: its files' paths and SHA-256, in order.
 pub fn out_digest(dir: &Path) -> Result<String, String> {
     let out = dir.join(crate::life::OUT);
-    let mut files = Vec::new();
-    walk(&out, &out, &mut files)?;
+    let mut files = crate::life::plain_files(&out, usize::MAX);
     files.sort();
     let mut lines = String::new();
     for f in files {
@@ -207,8 +165,8 @@ fn outside(root: &Path, dest: &Path) -> Result<bool, String> {
 /// What a bundle of compartment `c` to its place `to` would hold now. `filters`: the
 /// operator's folder and cpt's state, when the filters' `send` stage is to look.
 pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to: &str) -> Result<Plan, crate::CptError> {
-    let dir = folder_of(root, c)?;
-    let label = label_of(&dir)?;
+    let dir = crate::life::folder_of(root, c)?;
+    let label = crate::life::read_label(&dir)?;
     let dest = label.handover.get(to).ok_or_else(|| {
         crate::CptError::not_found(format!(
             "'{c}' has no handover place '{to}' (a person writes [handover.{to}] in its label; it has: {})",
@@ -240,8 +198,10 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
     for part in &include {
         let Some(folder) = part.folder() else { continue };
         let base = dir.join(folder);
-        let mut files = Vec::new();
-        walk(&base, &base, &mut files)?;
+        let mut files = crate::life::plain_files(&base, usize::MAX);
+        if files.len() > MAX_FILES {
+            return Err(format!("more than {MAX_FILES} files under {}", base.display()).into());
+        }
         files.sort();
         let mut refused_here = false;
         for f in files {
@@ -320,8 +280,8 @@ pub struct Packed {
 /// be as planned. Holds the compartment's label lock, so a close waits for it.
 pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> {
     let _lock = crate::label::lock(root, p.compartment.as_str())?;
-    let dir = folder_of(root, &p.compartment)?;
-    let label = label_of(&dir)?;
+    let dir = crate::life::folder_of(root, &p.compartment)?;
+    let label = crate::life::read_label(&dir)?;
     if label.status != crate::label::Status::Active || label.handover.get(&p.to).map(|d| &d.path) != Some(&p.path) {
         return Err(crate::CptError::refused(format!("'{}' or its handover.{} changed since the plan: plan again", p.compartment, p.to)));
     }
@@ -546,8 +506,8 @@ pub fn ack(root: &Path, id: &str, by: &str) -> Result<bool, crate::CptError> {
 /// the whole of `out/` as it is now, and whether the other side acknowledged it (or the
 /// place asks for no ack).
 pub fn standing(root: &Path, c: &CompartmentId) -> Result<Vec<(String, bool, bool)>, String> {
-    let dir = folder_of(root, c).map_err(|e| e.to_string())?;
-    let label = label_of(&dir)?;
+    let dir = crate::life::folder_of(root, c).map_err(|e| e.to_string())?;
+    let label = crate::life::read_label(&dir)?;
     let now = out_digest(&dir)?;
     let lines = list(root, Some(c))?;
     let mut out = Vec::new();
@@ -568,7 +528,7 @@ pub fn handed_over(root: &Path, c: &CompartmentId) -> Result<bool, String> {
 
 /// The paths a bundle's keys read (in the compartment): the plan's files there.
 pub fn key_files(root: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
-    let dir = folder_of(root, &p.compartment).map_err(|e| e.to_string())?;
+    let dir = crate::life::folder_of(root, &p.compartment).map_err(|e| e.to_string())?;
     Ok(p.files.iter().filter_map(|e| e.path.strip_prefix(&format!("{FILES}/"))).map(|r| dir.join(r)).collect())
 }
 

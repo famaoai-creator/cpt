@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "support/tree.rs"]
+mod support;
+
 /// The stand-in key: reads the file the task names and says CONCERNS if it holds LEAK.
 const AGENT: &str = r#"
 import json, os, re, sys
@@ -422,7 +425,7 @@ fn close_requires_handover_still_lets_a_rule_close_without_deleting_data() {
 #[test]
 fn a_tick_hands_over_an_ended_compartment_then_closes_it() {
     let t = T::new();
-    let ended = cpt::clock::date(cpt::clock::now_unix() - 3 * 86_400);
+    let ended = support::day(-3);
     let place = with_place(&t, &format!("until = \"{ended}\"\nend = \"handover\"\n"));
     t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
     t.policy("[[rule]]\ndecision = \"close\"\nmode = \"live\"\n");

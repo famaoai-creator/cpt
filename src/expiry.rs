@@ -157,10 +157,7 @@ pub fn why(l: &Label, p: Phase) -> String {
 
 /// The label of compartment `c` of the tree `root`, and where it is today.
 pub fn of(root: &std::path::Path, c: &crate::label::CompartmentId) -> Result<(Label, Phase), String> {
-    let (_, dir) =
-        crate::run::compartments(root)?.into_iter().find(|(id, _)| id == c).ok_or_else(|| format!("no compartment '{c}' under {}", root.display()))?;
-    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-    let l = Label::parse(&text)?;
+    let l = crate::life::read_label(&crate::life::folder_of(root, c).map_err(|e| e.to_string())?)?;
     let p = l.phase(&crate::clock::today(root)?);
     Ok((l, p))
 }

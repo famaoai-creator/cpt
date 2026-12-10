@@ -1582,8 +1582,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         if !folder.exists() && fs::symlink_metadata(c.dir.join(crate::life::INBOX)).map_or(true, |m| m.is_dir()) {
             fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         }
-        let mut files = Vec::new();
-        walk(&folder, &folder, 0, &mut files);
+        let mut files = crate::life::plain_files(&folder, 4);
         if files.len() > DROP_FILES {
             return Err(format!("{} holds more than {DROP_FILES} files: move the done ones out", folder.display()));
         }
@@ -1712,28 +1711,6 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         record(ctx, c, name, &o, &landed);
     }
     o
-}
-
-/// Files under `dir` (relative, `/`-separated), plain files only, no dot files, 4 deep.
-fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with('.') {
-            continue;
-        }
-        let Ok(t) = e.file_type() else { continue };
-        if t.is_dir() {
-            walk(base, &e.path(), depth + 1, out);
-        } else if t.is_file() {
-            if let Ok(rel) = e.path().strip_prefix(base) {
-                out.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
-            }
-        }
-    }
 }
 
 /// One audit line for the source's poll, and one for each compartment items were routed
