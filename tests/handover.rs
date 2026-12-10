@@ -7,8 +7,10 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// An absolute folder on this system.
-const ABS: &str = if cfg!(windows) { "C:/srv" } else { "/srv" };
+/// An absolute folder on this system, for a label's place that is never written to.
+fn abs() -> String {
+    std::env::temp_dir().join("srv").display().to_string()
+}
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -118,7 +120,7 @@ fn handover_refuses_a_file_marked_by_another_compartment() {
 fn handover_never_packs_secrets_memory_or_transcripts() {
     // They are no part a place may take.
     for part in ["secrets", "memory", "transcripts", "agents"] {
-        let l = Label::parse(&format!("compartment = \"c\"\n[handover.x]\npath = '{ABS}/x'\ninclude = [\"{part}\"]\n"));
+        let l = Label::parse(&format!("compartment = \"c\"\n[handover.x]\npath = '{}'\ninclude = [\"{part}\"]\n", abs()));
         assert!(l.is_err(), "{part}");
     }
     // And they are outside the compartment's folder: a bundle of every part holds none.
@@ -143,7 +145,7 @@ fn handover_to_a_path_inside_the_tree_is_refused() {
     #[cfg(unix)]
     assert!(t.plan().unwrap_err().message.contains("inside the managed tree"));
     // A place added to the label widens it: a rule never writes one.
-    let w = label::widens("compartment = \"company-a\"\n", &format!("compartment = \"company-a\"\n[handover.x]\npath = '{ABS}/x'\n"));
+    let w = label::widens("compartment = \"company-a\"\n", &format!("compartment = \"company-a\"\n[handover.x]\npath = '{}'\n", abs()));
     assert_eq!(w.as_deref(), Some("handover"));
 }
 
@@ -176,7 +178,7 @@ fn end_handover_closes_only_after_the_last_bundle_covers_out() {
     assert_eq!(l.end, expiry::End::Handover);
     assert!(expiry::End::Handover > expiry::End::Close, "moving end on to handover narrows");
     // A label whose places take no out/ cannot end in a handover.
-    let no_out = format!("compartment = \"c\"\nuntil = \"{ended}\"\nend = \"handover\"\n[handover.x]\npath = '{ABS}/x'\ninclude = [\"work\"]\n");
+    let no_out = format!("compartment = \"c\"\nuntil = \"{ended}\"\nend = \"handover\"\n[handover.x]\npath = '{}'\ninclude = [\"work\"]\n", abs());
     assert!(Label::parse(&no_out).unwrap_err().contains("takes out/"));
     // The tick asks close; this close (as cpt autonomy tick's) closes only once handed over.
     let state = tempfile::tempdir().unwrap();

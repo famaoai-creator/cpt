@@ -576,22 +576,22 @@ pub fn key_files(root: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
 mod tests {
     use super::*;
 
-    /// An absolute folder on this system.
-    const ABS: &str = if cfg!(windows) { "C:/srv" } else { "/srv" };
-
-    fn label(extra: &str) -> Result<Label, String> {
-        Label::parse(&format!("compartment = \"c\"\n{}", extra.replace("/srv", ABS)))
+    /// A label with place `name` at `path` (a literal TOML string) and `rest`.
+    fn label(name: &str, path: &str, rest: &str) -> Result<Label, String> {
+        Label::parse(&format!("compartment = \"c\"\n[handover.{name}]\npath = '{path}'\n{rest}"))
     }
 
     #[test]
     fn a_place_is_an_absolute_folder_with_what_it_takes() {
-        let l = label("[handover.customer]\npath = \"/srv/h\"\n").unwrap();
+        // Absolute on every system: on Windows, /srv is not (it has no drive).
+        let abs = std::env::temp_dir().join("srv").display().to_string();
+        let l = label("customer", &abs, "").unwrap();
         assert_eq!(l.handover["customer"].include, vec![Part::Out], "out by default");
-        assert!(label("[handover.customer]\npath = \"rel/h\"\n").unwrap_err().contains("absolute"));
-        assert!(label("[handover.customer]\npath = \"/srv/../h\"\n").unwrap_err().contains("absolute"));
-        assert!(label("[handover.customer]\npath = \"/srv/h\"\ninclude = []\n").unwrap_err().contains("include"));
-        assert!(label("[handover.customer]\npath = \"/srv/h\"\ninclude = [\"secrets\"]\n").is_err(), "secrets are no part");
-        assert!(label("[handover.Cust]\npath = \"/srv/h\"\n").unwrap_err().contains("a-z"));
+        assert!(label("customer", "rel/h", "").unwrap_err().contains("absolute"));
+        assert!(label("customer", &format!("{abs}/../h"), "").unwrap_err().contains("absolute"));
+        assert!(label("customer", &abs, "include = []\n").unwrap_err().contains("include"));
+        assert!(label("customer", &abs, "include = [\"secrets\"]\n").is_err(), "secrets are no part");
+        assert!(label("Cust", &abs, "").unwrap_err().contains("a-z"));
     }
 
     #[test]
