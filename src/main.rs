@@ -330,9 +330,9 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt capture-audio evidence <event-id>    the verified segments and screenshots of an event (JSON)
   cpt capture-audio screen <event-id> [--app <app-id>] [--title <text>]
                                            a picture of the app window the event is held in, in front or not
-                                           ([screen] in capture.toml)
+                                           ([screen] in media.toml)
   cpt capture-audio expire                 remove the recordings and screenshots cpt wrote longer ago
-                                           than keep_days (capture.toml); others' files stay
+                                           than keep_days (media.toml); others' files stay
   cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
                                            select and capture an approved macOS camera frame
   cpt capture-window capture <event-id> --window <start> <end>

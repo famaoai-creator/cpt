@@ -151,7 +151,7 @@ def main():
         digest = hashlib.sha256(driver.read_bytes()).hexdigest()
         (config / "devices.toml").write_text(f'[media]\ndriver = "media.wasm"\nsha256 = "{digest}"\n')
         now = int(time.time())
-        (config / "ext" / "capture.toml").write_text(
+        (config / "ext" / "media.toml").write_text(
             f'folder = {json.dumps(str(folder))}\nffmpeg = {json.dumps(ffmpeg)}\n'
             f'ffplay = {json.dumps(ffplay)}\noutput = "work/clips"\nsegment_seconds = 55\n'
             f'[[grants]]\nevent = "stop-test"\nstart_unix = {now}\nend_unix = {now + 55}\n'

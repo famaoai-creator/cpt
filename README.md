@@ -2026,12 +2026,12 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - **記録**：候補は `<state>/agenda/<コンパートメント>.json`（ツリーの外）に置き、監査ログには候補を作ったこと・決めたこととハッシュだけを残します。見送りの理由もハッシュだけです。読めない予定（日時の形が違う、ゾーンが無い）は `agenda-unreadable` として残り、項目自体は取り込まれます。
   - **繰り返しの予定は広げません**：`.ics` の RRULE は最初の回だけ、動かした回は別の予定として読みます。決まった回だけ要るときは、カレンダー側で書き出す範囲を選んでください。
 - **予定の取り込み（`cpt capture-audio`・`capture-camera`・`capture-window`）は中核の汎用の仕組みです。** 中核が受け持つのは、許可された機器から、許可か規則（`record`）が決めた予定の時間の中だけ録る・撮ることと、その安全装置（人だけの開始、hold・Cedar の forbid・ブレーカーで止まる、監査ログ）です。それを何に使うか（会議の tick、文字起こし、議事録）は `projects/playground`、`projects/voice`、`kits/meeting-minutes` が持ちます。中核のコードに業務の語（`meeting`）が無いことは `tests/boundaries.rs` が確かめます。
-  - **以前の名前からの移行（2026-12-10）：** `cpt meeting-audio`・`meeting-camera`・`meeting-window` は `cpt capture-audio`・`capture-camera`・`capture-window` に、出力のスキーマは `cpt.capture-audio/1` などに、許可のファイル `<config>/ext/meeting-audio.toml` は `<config>/ext/capture.toml` に（拡張の名前は `capture`。名前を変えたら `cpt ext accept` で受け入れ直します）、`devices.toml` の `[meeting_audio]` は `[media]` に、予定の参照 `meeting:<イベント>` は `capture:<イベント>` に、監査ログの `meeting-*` の行は `capture-*`（予定の ID は `event_id`）に変わりました。古い名前は受け付けません。変える前に録ったものは、`cpt capture-audio evidence` と `expire` には出ません（監査ログには残っています）。
-- **会議の録音とつながります。** `--ref capture:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は `capture.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
+  - **以前の名前からの移行（2026-12-10）：** `cpt meeting-audio`・`meeting-camera`・`meeting-window` は `cpt capture-audio`・`capture-camera`・`capture-window` に、出力のスキーマは `cpt.capture-audio/1` などに、許可のファイル `<config>/ext/meeting-audio.toml` は `<config>/ext/media.toml` に（拡張の名前は `media`。名前を変えたら `cpt ext accept` で受け入れ直します）、`devices.toml` の `[meeting_audio]` は `[media]` に、予定の参照 `meeting:<イベント>` は `capture:<イベント>` に、監査ログの `meeting-*` の行は `capture-*`（予定の ID は `event_id`）に変わりました。古い名前は受け付けません。変える前に録ったものは、`cpt capture-audio evidence` と `expire` には出ません（監査ログには残っています）。
+- **会議の録音とつながります。** `--ref capture:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は `media.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
 - **会議の録音を規則で始める（`record`）。** 会議ごとの許可が無くても、カレンダーから入った予定なら、`record` の規則が録音を始められます。`cpt capture-audio capture <イベント>` の `<イベント>` は、予定の参照 `intake:<源>/<イベント>` の後ろの部分です。規則が始めるのは、次をすべて満たすときだけです。
 
   ```toml
-  # <config>/ext/capture.toml（人が受け入れたもの。cpt ext propose でも出せます）
+  # <config>/ext/media.toml（人が受け入れたもの。cpt ext propose でも出せます）
   rule_record = true          # このコンパートメントの予定された会議を、規則が録音してよい（音声だけ）
   [cpt]
   scopes = ["company-a"]
@@ -2050,14 +2050,14 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   ```
 
   - **予定から：** カレンダーの候補を受け入れた予定で、時刻がカレンダーの言うままのものだけです。受け入れたのは、既定では人（`person:…`）でなければなりません。`agenda` の規則が受け入れた予定からも始めてよいときは、人が `autonomy.toml` の `record` の規則に `rule_accepted = true` と書きます（書かなければ、規則が受け入れた予定からは始めず、`accept it yourself (cpt agenda accept), or write rule_accepted = true …` で断ります。判断はしないので `daily` も使いません）。誰が受け入れたかは、候補の記録（`decided_by`）と監査ログの `agenda-proposal-accepted` の `by` に残ります。手で時刻を動かした予定、カレンダーから来ていない予定、取りやめた予定からは始めません。`capture:` を予定に付けるのは人だけです。カレンダーが入れた予定（`intake:` の参照があるもの）を、`agenda` の規則は取りやめられますが、戻したり（`reopen`）変えたり（`change`）はできません。`intake:` の参照を付けることもできません（人が取りやめた会議を、規則が戻して録ることはありません）。
-  - **許可は広げません：** 人が受け入れた `capture.toml` の `rule_record = true` が無ければ始めません。規則の録音は音声だけで、カメラ、配信、再生はしません。画面は、人が `[screen]` に `rule_screenshots = true` と書いたときだけ撮ります（下の「会議の画面を撮る」）。区間の長さ（`segment_seconds`）や保存先も同じです。
+  - **許可は広げません：** 人が受け入れた `media.toml` の `rule_record = true` が無ければ始めません。規則の録音は音声だけで、カメラ、配信、再生はしません。画面は、人が `[screen]` に `rule_screenshots = true` と書いたときだけ撮ります（下の「会議の画面を撮る」）。区間の長さ（`segment_seconds`）や保存先も同じです。
   - **時間：** 始められるのは開始の前後の窓の中だけで、予定の終わりと `overrun_minutes` を過ぎた区間は録りません。いちど始めた会議の続きの区間は、規則が live のままで hold も Cedar の forbid も無い間だけ録ります（新しい判断はせず、`daily` は会議の数を数えます）。録音中の区間も、区間の始めと同じ確かめ（規則・`decision:record`・取り込み源・コンパートメントの hold、Cedar の forbid）を1秒ごとに行い、当てはまればその区間を止めて捨てます（次の区間を待ちません）。日付をまたいだ会議の続きでは、Cedar の `context.decided_today` はその日に始めた会議の数をそのまま数えます（前の日に始めたこの会議は含みません）。2つのプロセスが同じ会議を同時に始めても、判断は1つで、`capture-record-start` も1行です。規則が始めた会議を人が `capture` すると、規則の録音の続きになります（前後の幅と `capture-record-start` はそのままで、規則のブレーカーには数えません）。終わりが開始より前の予定や、長すぎる予定（11時間20分を超えるもの）は、判断の前に断ります（`daily` を使いません）。
   - **続けて行う会議を1つにしません：** 前後の幅は、同じコンパートメントの予定の隣の会議に入り込みません。`overrun_minutes` は次の予定の開始で止まり、`lead_minutes` は前の予定の終わり（前の会議を録っていれば、その録音の `until`）より前には戻りません。前の会議の録音が続いている間は、次の会議の開始を判断の前に断ります（`the meeting before it is scheduled or recorded until …`）。たとえば 10:10〜10:45 と 11:00〜12:00 を `overrun_minutes = 30` で録ると、前の会議は 11:00 で止まり、次の会議はそこから録ります。幅を付けない（既定の0）なら、間の 10:45〜11:00 の会話はどちらの録音にも入りません。幅を付けると、その幅の分は入ります。
   - **止める：** `cpt capture-audio stop <イベント>` で、その会議の録音を止めます（セッションの外なら誰でも。録音中の区間も次の確認（0.1秒ごと）で閉じ、そこまでに録れた音声は残します）。規則が始めた録音を、人が予定の終わりより前に止めると、ブレーカーがその規則を hold します（`rule:<id>`、解除は人の `cpt unhold`）。そのときは返事に `held` と `next` を付け、標準エラーにも hold したことと解除のしかたを出します。どの規則が始めたかは、その会議の最後の `capture-record-start` で決めます（カレンダーで時刻が動く前に別の規則が録った会議でも、いまの録音を始めていない規則は hold しません）。続けて失敗したとき（`[breaker] failures`）も同じです。`cpt hold` と Cedar の `forbid (principal, action == Cpt::Action::"record", resource == Cpt::Compartment::"company-a")` でも止まります。録音を始めたあとに足した forbid（や規則を影に戻すパック）も、次の区間と画面から止めます。`record` の規則は `autonomy.cedar` の permit では書けません（窓と件数を cpt が確かめるため）。
   - **会議が終わった（`done`）：** `cpt capture-audio done <イベント>` は「会議が終わった」です。録音を止めること（`stop` と同じ。録音中の区間は閉じて残します）に加えて、その会議の証拠をその時点で確定します（`evidence` の `ended = true` と `finished_unix`。それより後の区間は欠けに数えません）。Playground の `meeting-tick` は、予定の終わりを待たずにその会議をメモへ回します（`memo-eligible`）。会議が早く終わったのは規則の誤りではないので、人が `done` してもブレーカーは働きません。ブレーカーが働くのは「録音を止めて」（`stop`）のときだけです。`done` も `stop` と同じく、セッションの外なら誰でも実行できます（狭める方向だけで、録ったものをメモへ早く回すだけです）。止める向きなので、運用者のファイルが受け入れ待ちの間も `stop` と `done` は動きます。まだ始まっていない会議（カレンダーの開始か許可の開始より前）や、カレンダーにも許可にも無いイベントには断ります（録らないなら `stop`）。監査ログには `capture-audio-done`（`finished_unix`、規則、`early`）が残ります。
-  - **記録：** 始めたとき、監査ログに `capture-record-start`（規則、会議、予定の項目、予定の時刻、録る範囲 `from`〜`until`、方針と `capture.toml` の SHA-256）を残し、各区間は人の録音と同じ `capture-audio-start` に `by` と `rule` を付けて残します。判断は `decided` 行です。
+  - **記録：** 始めたとき、監査ログに `capture-record-start`（規則、会議、予定の項目、予定の時刻、録る範囲 `from`〜`until`、方針と `media.toml` の SHA-256）を残し、各区間は人の録音と同じ `capture-audio-start` に `by` と `rule` を付けて残します。判断は `decided` 行です。
   - **録音の証拠：** 会議ごとの許可が無い会議でも、`cpt capture-audio evidence <イベント>` は、検証できる監査ログにその会議の `capture-record-start` があり、人の `rule_record = true` が今も残っているときだけ、そこに書いた範囲（`from`〜`until`）で区間を確かめて返します。録音を始めていない会議や、人が `rule_record` を外した後は断ります。同じイベント ID で何度も始めた場合は、最後の回です。Playground の `meeting-tick` は `calendar_sources` で、カレンダーから入った予定もこの経路で録り、メモへ回します（`projects/playground/README.md`）。
-- **録音の区間とトラック。** `capture.toml` で、区間の長さ、保存の形、録音中のスリープ防止を決めます（人が受け入れたもの。規則の録音も同じ設定です）。
+- **録音の区間とトラック。** `media.toml` で、区間の長さ、保存の形、録音中のスリープ防止を決めます（人が受け入れたもの。規則の録音も同じ設定です）。
 
   ```toml
   segment_seconds = 300       # 1回の録音の長さ（3〜300秒）
@@ -2069,11 +2069,11 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - **60秒を超える区間はドライバーが宣言したときだけ：** 組み込みのドライバー（と、この版からビルドした WASM ドライバー）は `meeting-audio-segments-300` を宣言します。宣言の無い古い WASM ドライバーでは、60秒を超える区間を録る前に断ります（作り直すか、`segment_seconds` を60以下にします）。ステレオ・トラック別のどちらも、cpt がドライバーの収音を分けて書くので、古いドライバーでも使えます。
   - **トラック別（`split`）：** 区間ごとに `<イベント>-<枠>-mic.wav` と `<イベント>-<枠>-loopback.wav` を書き、それぞれの SHA-256 を監査ログ（`capture-audio-recorded` に `track`）に残します。`cpt capture-audio evidence` の `artifacts` には `track = "mic" | "loopback"` 付きで1つずつ並び、両方そろって確かめられた枠だけが録れた枠です（片方が欠ければ `missing_audio_slots` に入ります）。Voice と `segment-monitor` はどちらの形も読みます。
   - **スリープ防止：** `keep_awake` を書くと、区間を録っている間だけ、ドライバーの `meeting-audio-keep-awake` の手順（macOS は `caffeinate -i -w <cpt のプロセス ID>`）を動かし、区間が終われば止めます。cpt が落ちても、`-w` でそのプログラムも終わります。始めたときと止めたときを監査ログに `capture-audio-keep-awake`（`on`、`status`）として残します。ドライバーが宣言していなければ `unavailable` と残して録音は続けます。書かなければ何もしません。
-- **残す日数（`keep_days`）。** `capture.toml` に `keep_days = 30`（1〜3650）と書くと、`cpt capture-audio expire` が、監査ログの `capture-*-recorded` に cpt が書いたと残っているファイル（音声と画面）のうち、枠がその日数より前のものを、保存先の中にあるときだけ消し、`capture-artifact-expired` を残します（`{"status":"expired","removed":[...]}`）。人が置いたほかのファイルは消しません。書かなければ何も消しません（`"status":"kept"`）。Playground の `meeting-tick` は、live のとき毎回これを呼び、Voice の文字起こしも同じ日数で消します（`projects/voice/README.md`）。
+- **残す日数（`keep_days`）。** `media.toml` に `keep_days = 30`（1〜3650）と書くと、`cpt capture-audio expire` が、監査ログの `capture-*-recorded` に cpt が書いたと残っているファイル（音声と画面）のうち、枠がその日数より前のものを、保存先の中にあるときだけ消し、`capture-artifact-expired` を残します（`{"status":"expired","removed":[...]}`）。人が置いたほかのファイルは消しません。書かなければ何も消しません（`"status":"kept"`）。Playground の `meeting-tick` は、live のとき毎回これを呼び、Voice の文字起こしも同じ日数で消します（`projects/voice/README.md`）。
 - **会議の画面を撮る（`cpt capture-audio screen`）。** 会議のウィンドウ（Teams、Zoom など）を、前面に無くても撮ります。人が別のウィンドウで作業していても、撮るのは会議のウィンドウだけです。
 
   ```toml
-  # <config>/ext/capture.toml（人が受け入れたもの）
+  # <config>/ext/media.toml（人が受け入れたもの）
   [screen]
   apps = ["com.microsoft.teams2", "us.zoom.xos"]   # 撮ってよいアプリ（macOS はバンドル ID）。最初のものが既定
   interval_seconds = 60       # 何秒に1枚か（10〜600、既定60）。音声の segment_seconds とは別
@@ -2130,7 +2130,7 @@ means = "山田"
 - **認識のヒント：** `meeting-hint.py` が用語集の正しい表記と資料の固有名詞を、Voice の `--prompt-file`（whisper.cpp のプロンプト、1024バイトまで）にします。
 - **録音しながらの文字起こし：** Voice の `transcribe-progress`（Playground の `meeting-tick` の `[meeting_tick.transcribe]` から録音のたびに）が、cpt が確かめた閉じた区間を、ハッシュで覚えて一度だけ、言語ごとに（日本語と、Whisper の英訳）文字起こしし、`[HH:MM:SS] mic|loopback: …` の原本と、言いよどみや認識の繰り返しを機械的に除いた整形版を書き足します。原本は記録として残し、書き手は整形版を読みます。中核には何も足していません（証拠は `cpt capture-audio evidence`、言いよどみの一覧は `cpt def` の `fillers` で読みます）。
 - **レビューと更新：** 人は `cpt-console gui` の作業パネルの「レビューする」で、届いた議事録（と、横に描いた HTML を、スクリプトの動かない枠で）を読み、行を直し、選んだ文にコメントして保存します。保存1回が **新しいレビューの回** 1つで、`inbox/reviews/<sid>--<work>--review-NNN.json`（`[intake.reviews]`、`drop`、レシピなし。`cpt.artifact-review/1`）に番号順に置き、前の回を上書きしません。レビューは新しい Work を開かず、人が同じ Work を `cpt work review <id> --verdict rework` で差し戻します（理由は回から作った文が判定の欄に入っています）。書き手は全部の指摘を議事録に反映し、回ごとの対応を `work/minutes/<sid>.review-log.md` に書きます。`minutes-lint.py --review <回> --log <ログ>` が答えていない指摘を見つけ、`cpt-console review <c> <work>` が回の履歴（`cpt.artifact-review-history/1`）を出します。
-- **スリープ防止：** `capture.toml` の `keep_awake` を書くと、区間を録っている間だけドライバーの手順でスリープを防ぎます（蓋を閉じたときのスリープは防ぎません）。流れと議事録の決まりは `kits/meeting-minutes/README.md` に書きました。
+- **スリープ防止：** `media.toml` の `keep_awake` を書くと、区間を録っている間だけドライバーの手順でスリープを防ぎます（蓋を閉じたときのスリープは防ぎません）。流れと議事録の決まりは `kits/meeting-minutes/README.md` に書きました。
 
 ## 人のコンソール（`cpt-console`）
 
@@ -2219,7 +2219,7 @@ device = "camera"
 - **機器の実装の差し替え（seam）：** 機器をどう動かすかは、seam（差し込み口）に分けています。Kyberion の `screen.capture-backend` や音声の seam と同じ考え方です。
   - **backend：** 機器ごとに、backend が複数あります。backend は、名前、動く OS、要るプログラム、人が付ける許可、優先度、そして実行する命令の組み立てを持ちます。
   - **組み込み：** macOS は `screencapture`・`osascript`・ffmpeg（avfoundation）・`say`、Linux は X11 の `import`・`xdotool`、Wayland の `grim`、ffmpeg（alsa・v4l2）・`espeak-ng`、Windows は PowerShell・ffmpeg（dshow）・SAPI です。画面とウィンドウの撮り方、マイクとカメラの録り方、読み上げ方（どのプログラムを、どの引数で動かすか）は、中核ではなく `cpt-adapter` の組み込みのドライバ（`driver::devices`）が決めます。要る環境変数（X11 は `DISPLAY`、Wayland は `WAYLAND_DISPLAY`）と優先度も、ドライバが持ちます。seam が頼むのは、画面全体かウィンドウか（ウィンドウなら位置か ID）、機器・入力・秒数、書き出すファイル、読み上げるファイルだけです。
-  - **会議の録音の機器：** `cpt capture-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::media::approved`、macOS は AVFoundation）の計画だけです。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`capture.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。
+  - **会議の録音の機器：** `cpt capture-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::media::approved`、macOS は AVFoundation）の計画だけです。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`media.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。
   - **選び方：** `<config>/devices.toml` の `[use]` に書いたものを使います。書いていなければ、その機械で動くもののうち、運用者が足した backend を優先し、その次に優先度の高い組み込みを使います。Wayland では `grim` が X11 の `import` より先です。
   - **運用者が足す：** `devices.toml` に、機器ごとに決まった置き換えだけを使う命令として書きます。命令の各語は、そのまま1つの引数になります（シェルを通しません）。
 

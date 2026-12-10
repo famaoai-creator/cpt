@@ -1,5 +1,5 @@
 //! Screenshots of a meeting's window (`cpt capture-audio screen`): a window of an app the
-//! person's grant names (`[screen] apps` in capture.toml), taken whether it is in front
+//! person's grant names (`[screen] apps` in media.toml), taken whether it is in front
 //! or not, through the `app-window` seam; on its own cadence (`interval_seconds`, 10–600 s),
 //! dropping a picture near-identical to the last one kept; of a meeting a `record` rule
 //! started only when the person's grant says `rule_screenshots = true`. The window backend is
@@ -76,7 +76,7 @@ impl T {
         let start = now - now % 10;
         let grants = if grant { format!("[[grants]]\nevent = \"e1\"\nstart_unix = {start}\nend_unix = {}\n", start + 3600) } else { String::new() };
         t.w(
-            &t.config.join("ext/capture.toml"),
+            &t.config.join("ext/media.toml"),
             &format!(
                 "folder = \"{}\"\nffmpeg = \"{}\"\noutput = \"work/meetings\"\nsegment_seconds = 60\nrule_record = true\nmicrophone = {{ uid = \"mic\" }}\nloopback = {{ uid = \"loop\" }}\n{}\n{grants}\n[cpt]\nscopes = [\"company-a\"]\n",
                 t.root.join("company-a").display(),
@@ -233,7 +233,7 @@ fn a_rules_recording_takes_no_screenshots_unless_the_persons_grant_allows_it() {
     assert_eq!((t.calls().as_str(), t.pictures()), ("", 0));
 
     // The person allows it: the rule's recording now takes them.
-    let file = t.config.join("ext/capture.toml");
+    let file = t.config.join("ext/media.toml");
     t.w(&file, &fs::read_to_string(&file).unwrap().replace("[screen]\n", "[screen]\nrule_screenshots = true\n"));
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:t").unwrap();
     let (ok, v, err) = t.screen(&m, &[]);
@@ -284,7 +284,7 @@ fn the_window_is_taken_only_inside_the_grant_and_a_slow_backend_is_stopped_at_it
     // The grant ends in 2 seconds and the backend takes 6: it is stopped at the grant's end.
     let t = T::new(true, &screen);
     let now = cpt::clock::now_unix();
-    let file = t.config.join("ext/capture.toml");
+    let file = t.config.join("ext/media.toml");
     let text = fs::read_to_string(&file).unwrap();
     let grant = text.lines().skip_while(|l| !l.starts_with("start_unix")).take(2).collect::<Vec<_>>().join("\n");
     t.w(&file, &text.replace(&grant, &format!("start_unix = {}\nend_unix = {}", now - 10, now + 2)));
