@@ -42,7 +42,7 @@ pub fn ok(s: &str) -> bool {
 /// Names joined by `.`, where one thing is named within another (a fact of a source,
 /// `gh.checks`): each part as [`ok`] takes it, at most [`NAME_MAX`] in all.
 pub fn dotted_ok(s: &str) -> bool {
-    s.len() <= NAME_MAX && !windows_device(s) && s.split('.').all(|part| ok(part))
+    s.len() <= NAME_MAX && !windows_device(s) && s.split('.').all(ok)
 }
 
 /// [`ok`], or what to write instead: `<what> "<s>": use <RULE>`.

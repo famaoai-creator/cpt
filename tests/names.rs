@@ -2,8 +2,11 @@
 //! the thing: see docs/development-policy.md, "名前の規則".
 use cpt::label::{CompartmentId, Label};
 
+/// A check of a name.
+type Check = fn(&str) -> bool;
+
 /// Every check of a person's name, by the thing it names.
-fn kinds() -> Vec<(&'static str, fn(&str) -> bool)> {
+fn kinds() -> Vec<(&'static str, Check)> {
     vec![
         ("compartment", |s| CompartmentId::new(s).is_ok()),
         ("secret", |s| cpt::secrets::valid_name(s).is_ok()),
