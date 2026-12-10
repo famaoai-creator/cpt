@@ -1714,6 +1714,22 @@ sha256 = "…"                         # cpt process check が出す値。ファ
 | `act` | 案件がこの状態で頼んだ書き込み（`"github:create_pull_request"`）が、接続先から成功で返った。`is` で答えの値を見て、`binds` で残せる（下の「書き込み」） |
 | `decision` | 決定の台帳（`cpt decisions`）の `<case>/<issue>` に、この状態に入った後で決定が記録され、今も有効である（取り下げ、差し替え、再開されたものは数えない）。issue には `{matter.<名前>}` を書ける |
 
+**他の人の承認を条件にする（`by`、`confirmed`）：** 決定の原因には、誰の決定かと、証拠があることを書き足せます。部門長の承認や顧客の決定を、記録した本人の言葉だけでなく証拠と一緒に工程の条件にするためのものです。
+
+```toml
+[[edge]]
+from = "wait_approval"
+to = "approved"
+cause = { decision = "release/I-0001", by = "member:sales/tanaka", confirmed = true }
+```
+
+- `by`：決めた人（`cpt decisions decide --by` の `<種類>:<id>`）がこれと同じ決定だけを数えます。末尾の `*` は、そこから先を問いません（`customer:acme/*`、`member:*`）。記録した人（端末の本人）ではなく、決めた人を見ます。本人が自分の決定として記録しても、この辺は動きません。
+- `confirmed = true`：`confirmed` の決定（方針 `ledger.toml` が認める種類の証拠があるもの）だけを数えます。`stated` の決定は待ち、後から `cpt decisions confirm` で証拠を付ければ次の tick で動きます。
+- どちらも、台帳のいまの記録で見ます。`cpt decisions correct` で決めた人や証拠を直せば、直した後の記録で判定します。差し替えられた前の決定の証拠は数えません（[形式モデル E8](docs/formal/work/e8_matter_decision.py)）。
+- 同じ課題を待つ辺を2本書けるのは、`by` が重ならないときだけです（`member:sales/tanaka` と `customer:acme/*` など）。重なれば `cpt process check` が断ります。
+- 承認の後でしか実行させないときは、`[[require]]` で承認の状態を必ず通らせ、書き込みは Cedar で締めます：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && !context.matter.visited.contains("approved") };`
+- cpt が確かめるのは、決定が記録され、その証拠のファイルが記録のときのハッシュで固定されていることまでです。決めた人を cpt が認証するわけではありません。記録したのは誰か（`by`）、決めたのは誰か（`decided_by`）、証拠の sha256 と由来の印は監査ログに残るので、証拠が本物かは監査で確かめられます。
+
 | `from` | 記録するもの | 度合い |
 |---|---|---|
 | `source:<id>` | cpt が `<config>/sources.toml` の源を、箱の中で実行して得たもの。`hosts` があれば出口（egress door）を通して読む | `observed`（hosts あり）、`computed`（ネットワークなし） |
