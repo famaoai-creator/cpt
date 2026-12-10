@@ -958,8 +958,7 @@ fn ended(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<Option<St
         return Ok(None);
     }
     let label = label_of(env, session, cwd)?;
-    let p = phase_of(env, &label, cwd)?;
-    Ok(matches!(p, crate::expiry::Phase::Ended | crate::expiry::Phase::Closing | crate::expiry::Phase::Closed).then(|| crate::expiry::why(&label, p)))
+    Ok(crate::expiry::allows(&label, phase_of(env, &label, cwd)?, crate::expiry::Use::Session).err())
 }
 
 /// A call that reaches a connection (`web`, a connector, `claude-ai`): allowed when the

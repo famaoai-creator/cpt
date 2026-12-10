@@ -122,10 +122,9 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
         (Location::Compartment { label, label_dir, .. }, access) => {
             let owner = &label.compartment;
             let own = session == Some(owner);
-            match label.phase(ctx.today) {
-                crate::expiry::Phase::Open => {}
-                crate::expiry::Phase::Grace if own && access == Access::Read => {}
-                p => return Decision::deny(crate::expiry::why(label, p)),
+            let u = if own && access == Access::Read { crate::expiry::Use::OwnRead } else { crate::expiry::Use::Any };
+            if let Err(why) = crate::expiry::allows(label, label.phase(ctx.today), u) {
+                return Decision::deny(why);
             }
             if access == Access::Write && own {
                 if let Some(area) = crate::life::fixed_area(label_dir, &target.path) {

@@ -577,11 +577,8 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<Pa
         return Err("a compartment does not share with itself".into());
     }
     let to_dir = folder_of(root, to)?;
-    let today = crate::clock::today(root)?;
     let to_label = read_label(&to_dir)?;
-    if !to_label.phase(&today).open() {
-        return Err(format!("compartment '{to}' is not active: {}", crate::expiry::why(&to_label, to_label.phase(&today))).into());
-    }
+    crate::expiry::allows_now(root, &to_label, crate::expiry::Use::Any).map_err(|why| format!("compartment '{to}' is not active: {why}"))?;
     let tags = origin::of_path(root, &r.path)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !foreign.is_empty() {

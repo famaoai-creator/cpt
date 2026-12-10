@@ -296,6 +296,48 @@ pub fn tick(
 /// The cpt tools a session uses within its compartment's grace: those that only read.
 pub const GRACE_TOOLS: &[&str] = &["list", "inspect"];
 
+/// What is asked of a compartment, for [`allows`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use<'a> {
+    /// A session of the compartment reads its own files.
+    OwnRead,
+    /// A session of the compartment calls a cpt tool by name.
+    Tool(&'a str),
+    /// A session of the compartment starts, or goes on, narrowed in its grace.
+    Session,
+    /// Anything else: a write, a reach out, another compartment's read, a share into it.
+    Any,
+}
+
+/// Whether the compartment in phase `p` allows `u`; the refusal is [`why`]. The one place
+/// that says what the grace keeps: its own reads, [`GRACE_TOOLS`] and a narrowed session.
+pub fn allows(l: &Label, p: Phase, u: Use) -> Result<(), String> {
+    let ok = match p {
+        Phase::Open => true,
+        Phase::Grace => match u {
+            Use::OwnRead | Use::Session => true,
+            Use::Tool(name) => GRACE_TOOLS.contains(&name),
+            Use::Any => false,
+        },
+        Phase::Ended | Phase::Closing | Phase::Closed => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(why(l, p))
+    }
+}
+
+/// [`allows`] `u` today, by the clock of the tree at `root` (see [`crate::clock::today`]).
+pub fn allows_now(root: &std::path::Path, l: &Label, u: Use) -> Result<(), String> {
+    allows(l, l.phase(&crate::clock::today(root)?), u)
+}
+
+/// Whether the compartment is open today: neither past its `until` nor closed.
+pub fn open_now(root: &std::path::Path, l: &Label) -> Result<bool, String> {
+    Ok(l.phase(&crate::clock::today(root)?).open())
+}
+
 /// What a label's change widens of its life (for [`crate::label`]'s `wider`): a later or
 /// removed `until`, a longer `grace`, an `end` moved back. `warn` only tells, and widens nothing.
 pub fn wider(old: &Label, new: &Label) -> Option<&'static str> {
@@ -319,6 +361,18 @@ mod tests {
 
     fn label(extra: &str) -> Label {
         Label::parse(&format!("compartment = \"c\"\n{extra}")).unwrap()
+    }
+
+    #[test]
+    fn the_grace_keeps_own_reads_read_tools_and_a_narrowed_session_only() {
+        let l = label("until = \"2027-03-31\"\ngrace = \"2d\"\n");
+        for u in [Use::OwnRead, Use::Tool("list"), Use::Tool("write"), Use::Session, Use::Any] {
+            assert!(allows(&l, Phase::Open, u).is_ok(), "{u:?} while open");
+            assert!(allows(&l, Phase::Ended, u).unwrap_err().contains("ended on 2027-03-31"), "{u:?} once ended");
+        }
+        for (u, ok) in [(Use::OwnRead, true), (Use::Tool("inspect"), true), (Use::Session, true), (Use::Tool("write"), false), (Use::Any, false)] {
+            assert_eq!(allows(&l, Phase::Grace, u).is_ok(), ok, "{u:?} in the grace");
+        }
     }
 
     #[test]

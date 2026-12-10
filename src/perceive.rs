@@ -827,7 +827,7 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
         let Location::Compartment { label, root, .. } = locate(cwd, cwd)?.location else {
             return Err("local document reading requires a compartment".into());
         };
-        if who.session != Some(&label.compartment) || !label.phase(&crate::clock::today(&root)?).open() || target.location.root() != Some(root.as_path()) {
+        if who.session != Some(&label.compartment) || !crate::expiry::open_now(&root, &label)? || target.location.root() != Some(root.as_path()) {
             return Err("local document reading requires an active scope in the same managed tree".into());
         }
     }

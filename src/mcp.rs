@@ -1277,11 +1277,7 @@ impl Server {
         // Past its until, a compartment's sessions only read (its grace), then do nothing.
         if let (Some(me), Ok(root)) = (&self.session, self.root()) {
             let (label, phase) = crate::expiry::of(&root, me)?;
-            match phase {
-                crate::expiry::Phase::Open => {}
-                crate::expiry::Phase::Grace if crate::expiry::GRACE_TOOLS.contains(&name) => {}
-                p => return Err(crate::expiry::why(&label, p)),
-            }
+            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))?;
         }
         if name.starts_with("talk_") {
             return self.talk(name, a);

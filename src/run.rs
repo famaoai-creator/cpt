@@ -284,9 +284,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     }
     // Past its until (see crate::expiry): within its grace, a session that only reads.
     let phase = label.phase(today);
-    if !matches!(phase, crate::expiry::Phase::Open | crate::expiry::Phase::Grace) {
-        return Err(crate::CptError::refused(crate::expiry::why(&label, phase)));
-    }
+    crate::expiry::allows(&label, phase, crate::expiry::Use::Session).map_err(crate::CptError::refused)?;
     let grace = phase == crate::expiry::Phase::Grace;
     let mut allowed = i.connections.resolve(&label)?;
     // A role uses part of what the label allows.
