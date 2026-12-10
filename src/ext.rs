@@ -584,12 +584,8 @@ pub fn config_put(
     check_config_text(file, text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
     // One writer at a time from the check to the rename: two with the same `if_sha256`
     // would both pass the check otherwise, and the later rename would drop the earlier change.
-    let _lock = {
-        std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-        let l = state.join("config-put.lock");
-        let f = crate::platform::lock_file(&l)?;
-        f
-    };
+    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let _lock = crate::platform::lock_file(&state.join("config-put.lock"))?;
     let was = match std::fs::read(&p) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

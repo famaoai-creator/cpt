@@ -2,12 +2,10 @@
 //! may read, leaves out cpt's own files, and every listing is in the log.
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
 
-fn w(p: &Path, text: &str) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
+#[path = "support/files.rs"]
+mod files;
+use files::w;
 
 #[test]
 fn a_session_lists_what_it_may_read_and_nothing_else() {

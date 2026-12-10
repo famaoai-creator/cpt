@@ -6,7 +6,7 @@
 use cpt_client::{Asked, Cpt, Question, Sql, Statement, OPERATOR};
 use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 struct T {
@@ -16,10 +16,9 @@ struct T {
     _tmp: tempfile::TempDir,
 }
 
-fn w(p: &Path, text: &str) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
+#[path = "support/files.rs"]
+mod files;
+use files::w;
 
 impl T {
     fn new() -> T {
