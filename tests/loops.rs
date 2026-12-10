@@ -185,14 +185,15 @@ fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
     let q = cpt::queue::all(&t.state).unwrap();
     assert!(q.iter().any(|q| q.compartment.as_str() == "acme" && q.title.contains("loop x") && q.title.contains("has stopped")), "{q:?}");
 
-    // Installed and never succeeding: stalled after stall_after, counted from the install.
+    // Installed and never started by the OS: told after two of its turns (and a minute),
+    // not only after stall_after.
     let t = T::new();
     t.define("exit 0", "");
     let l = cpt::loops::read(&t.config).unwrap().remove(0);
     cpt::loops::mark_installed(&t.state, "x", Some(1000)).unwrap();
     let r = cpt::loops::record(&t.state, "x");
-    assert!(cpt::loops::stalled(&l, &r, 1000 + 900).is_none());
-    assert!(cpt::loops::stalled(&l, &r, 1000 + 901).is_some());
+    assert!(cpt::loops::stalled(&l, &r, 1000 + 2 * l.every + 60).is_none());
+    assert!(cpt::loops::stalled(&l, &r, 1000 + 2 * l.every + 61).unwrap().contains("never started by the OS"));
 }
 
 #[test]
