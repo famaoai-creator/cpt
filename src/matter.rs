@@ -235,6 +235,12 @@ pub fn state_of(root: &Path, c: &CompartmentId, matter: &str) -> Option<String> 
     load(root, c).ok()?.remove(matter).map(|m| m.state)
 }
 
+/// Matter `matter` of `c` as a decision's context reads it: its process, the state it is
+/// in now, and the states it has visited.
+pub fn context(root: &Path, c: &CompartmentId, matter: &str) -> Result<Option<(String, String, Vec<String>)>, String> {
+    Ok(load(root, c)?.remove(matter).map(|m| (m.process, m.state, m.visits.into_keys().collect())))
+}
+
 /// The plain values at the top of `v` (text of one line up to 256 characters, numbers,
 /// true/false), at most 32: what an edge may look at of a connector's answer.
 pub fn plain_values(v: &Value) -> Map<String, Value> {

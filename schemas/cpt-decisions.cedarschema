@@ -31,7 +31,7 @@ namespace Cpt {
     grace_days?: Long,         // new: the new compartment's days of grace
     tool?: String,             // tools: the tool id; act: the connector's tool
     effect?: String,           // act: reversible or irreversible, as the operator declared it
-    matter?: Matter,           // act: the matter the write is asked in
+    matter?: Matter,           // act: the matter the write is asked in; send: the matter whose work wrote the envelope, as it is now
     flags?: Set<String>,       // act, send: what cpt's filters found (injection, secret, card, ...)
     keys_weakest?: KeyRecord,  // the weakest record among the rule's keys (cpt judgment stats)
   };

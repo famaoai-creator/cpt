@@ -534,15 +534,14 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             }
         }
         let subject = format!("{}:{}", e.compartment, e.id);
-        let a = cpt::autonomy::Ask {
-            decision: "send",
-            compartment: e.compartment.as_str(),
-            subject: &subject,
-            what: "send",
-            to: Some(&e.channel),
-            flags: e.flags(state),
-            ..Default::default()
+        let matter = match e.matter_now(root) {
+            Ok(m) => m,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
         };
+        let a = e.ask(&subject, matter.as_ref(), e.flags(state));
         let Ok((dir, _)) = cpt::channel::channel_of(root, &e.compartment, &e.channel) else { continue };
         // Held by a filter: the person's (cpt queue), before any rule is asked.
         if e.held(state).is_some() {
