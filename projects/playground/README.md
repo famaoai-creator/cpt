@@ -33,6 +33,10 @@ cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observation
 
 操作と記録は、CPT が識別した管理ツリーとコンパートメントに結び付きます。ブラウザ操作、書き込みを伴う actuator、Kyberion の ADF 実行形式は、この実装の対応範囲外です。
 
+## コンソールで設定する
+
+`console.form.json` は `ext/media.toml` のフォームです（録音の保存先、区間の長さ、保存の形、スリープ防止、残す日数、規則の録音、画面）。`cpt-console project-panel install projects/playground/console.form.json` で入れ、`cpt ext accept` すると、コンソールの「設定 › 音声・機器」で選んで設定できます。会議ごとの許可（`[[grants]]`）と `[cpt]` はフォームでは書かず、そのまま残します。保存は `cpt config put` を通り、承認するまで効きません。
+
 ## 会議音声の収集（macOS）
 
 `<config>/ext/media.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。

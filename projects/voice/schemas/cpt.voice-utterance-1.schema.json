@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-utterance/1",
+  "title": "cpt-voice transcribe-utterance result",
+  "description": "The text of one short spoken instruction (a 16 kHz mono PCM16 WAV of at most 60 s on standard input), transcribed by a provider of voice.toml. The audio is not kept: only the hash of its samples. Read by projects/console (push-to-talk). Owner: projects/voice.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "provider", "model", "language", "duration_ms", "pcm_sha256", "text"],
+  "properties": {
+    "schema": { "const": "cpt.voice-utterance/1" },
+    "provider": { "type": "string" },
+    "model": { "type": "string" },
+    "language": { "type": "string" },
+    "duration_ms": { "type": "integer", "minimum": 1 },
+    "pcm_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "text": { "type": "string" }
+  }
+}

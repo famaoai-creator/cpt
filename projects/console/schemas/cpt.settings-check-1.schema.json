@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings-check/1",
+  "title": "A project's answer: whether a form's new values hold",
+  "description": "The answer of a form's check to cpt.settings-check-request/1. Not ok: the console does not save, and shows each problem with its key. Owner: projects/console (the reader that validates it).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": ["schema", "ok"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "cpt.settings-check/1" },
+    "ok": { "type": "boolean" },
+    "problems": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["message"],
+        "properties": { "key": { "type": "string", "description": "the dotted key, e.g. providers.local" }, "message": { "type": "string" } }
+      }
+    }
+  }
+}

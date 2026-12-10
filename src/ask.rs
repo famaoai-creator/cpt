@@ -64,6 +64,8 @@ pub struct Asked {
     pub facts: Facts,
 }
 
+pub use cpt_adapter::ask_event::AskEvent;
+
 /// What [`ask`] needs.
 pub struct Request<'a> {
     pub cpt_exe: &'a Path,
@@ -251,6 +253,21 @@ impl Rpc {
         text: &mut String,
         until_turn_done: bool,
     ) -> Result<Value, String> {
+        self.call_with(rx, method, params, deadline, text, until_turn_done, &mut |_| {})
+    }
+
+    /// [`Rpc::call`], saying what the agent does as it does it ([`AskEvent`]).
+    #[allow(clippy::too_many_arguments)]
+    fn call_with(
+        &mut self,
+        rx: &Receiver<String>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        text: &mut String,
+        until_turn_done: bool,
+        on: &mut dyn FnMut(AskEvent),
+    ) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         send(&mut self.stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
@@ -295,9 +312,22 @@ impl Rpc {
                     if m == "session/update" && u["sessionUpdate"] == "agent_message_chunk" {
                         text.push_str(u["content"]["text"].as_str().unwrap_or_default());
                     }
+                    for e in cpt_adapter::ask_event::of(AskProtocol::Acp, &v) {
+                        on(e);
+                    }
                 }
                 (None, Some(m)) => match m.as_str().unwrap_or_default() {
-                    "item/agentMessage/delta" => text.push_str(v["params"]["delta"].as_str().unwrap_or_default()),
+                    "item/agentMessage/delta" => {
+                        text.push_str(v["params"]["delta"].as_str().unwrap_or_default());
+                        for e in cpt_adapter::ask_event::of(AskProtocol::CodexAppServer, &v) {
+                            on(e);
+                        }
+                    }
+                    "item/started" | "item/completed" => {
+                        for e in cpt_adapter::ask_event::of(AskProtocol::CodexAppServer, &v) {
+                            on(e);
+                        }
+                    }
                     "turn/completed" if until_turn_done => {
                         let turn = &v["params"]["turn"];
                         if turn["status"] == "failed" {
@@ -548,6 +578,11 @@ impl Session {
 
     /// One turn: `task` in, the agent's answer out.
     pub fn turn(&mut self, task: &str) -> Turn {
+        self.turn_with(task, &mut |_| {})
+    }
+
+    /// [`Session::turn`], saying what the agent does as it does it.
+    pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(AskEvent)) -> Turn {
         let started = Instant::now();
         let deadline = started + self.timeout;
         let result = if self.failed {
@@ -562,6 +597,9 @@ impl Session {
                         if let Some(id) = v["session_id"].as_str() {
                             *conversation = Some(id.to_owned());
                         }
+                        for e in cpt_adapter::ask_event::of(AskProtocol::ClaudeStreamJson, &v) {
+                            on(e);
+                        }
                         if v["type"] == "result" {
                             let answer = v["result"].as_str().unwrap_or_default().to_owned();
                             return if v["is_error"] == true { Err(stream_json_error(&v)) } else { Ok(answer) };
@@ -571,12 +609,12 @@ impl Session {
                 Wire::Codex { rpc, thread } => {
                     let mut text = String::new();
                     let params = json!({ "threadId": thread, "input": [{ "type": "text", "text": task, "text_elements": [] }] });
-                    rpc.call(&self.rx, "turn/start", params, deadline, &mut text, true).map(|_| text)
+                    rpc.call_with(&self.rx, "turn/start", params, deadline, &mut text, true, on).map(|_| text)
                 }
                 Wire::Acp { rpc, session } => {
                     let mut text = String::new();
                     let params = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": task }] });
-                    rpc.call(&self.rx, "session/prompt", params, deadline, &mut text, false).and_then(|r| match r["stopReason"].as_str() {
+                    rpc.call_with(&self.rx, "session/prompt", params, deadline, &mut text, false, on).and_then(|r| match r["stopReason"].as_str() {
                         Some("refusal") => Err("the agent refused".to_owned()),
                         Some("cancelled") => Err("the turn was cancelled".to_owned()),
                         _ => Ok(text),
@@ -676,9 +714,18 @@ pub fn ask(r: &Request) -> Result<Asked, String> {
 
 /// Run an ask that requires the configured launch and tool gate to match the command digest.
 pub fn ask_with_gate(r: &Request, gate: Option<&str>) -> Result<Asked, String> {
+    ask_streaming(r, gate, &mut |_| {})
+}
+
+/// [`ask_with_gate`], saying what happens as it happens (`cpt ask --events`): each turn's
+/// start and end, the agent's text as it comes, its tool calls.
+pub fn ask_streaming(r: &Request, gate: Option<&str>, on: &mut dyn FnMut(AskEvent)) -> Result<Asked, String> {
     let mut s = Session::open_with_gate(r, gate)?;
-    for task in r.tasks {
-        if s.turn(task).error.is_some() {
+    for (index, task) in r.tasks.iter().enumerate() {
+        on(AskEvent::TurnStarted { index });
+        let t = s.turn_with(task, on);
+        on(AskEvent::TurnEnded { index, error: t.error.clone() });
+        if t.error.is_some() {
             break;
         }
     }

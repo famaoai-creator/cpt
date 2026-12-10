@@ -25,13 +25,24 @@ use std::time::Duration;
 const INDEX: &str = include_str!("../assets/index.html");
 const CSS: &str = include_str!("../assets/app.css");
 const JS: &str = include_str!("../assets/app.js");
+/// The page's own modules, loaded when first used.
+const MODULES: &[(&str, &str)] = &[
+    ("/settings.js", include_str!("../assets/settings.js")),
+    ("/kits.js", include_str!("../assets/kits.js")),
+    ("/voice.js", include_str!("../assets/voice.js")),
+];
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// A review's rendered page: no scripts at all (sandbox), its own inline styles, nothing
 /// loaded, framed only by the console's page.
 pub const FRAME_CSP: &str =
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+/// What the page may ask the browser for: the microphone (push-to-talk, while a key or the
+/// button is held), nothing else.
+pub const PERMISSIONS: &str = "microphone=(self), camera=(), geolocation=(), display-capture=()";
 const MAX_BODY: usize = 1 << 20;
+/// A spoken instruction (push-to-talk): 60 s of 16 kHz mono PCM16 and its header.
+const MAX_VOICE_BODY: usize = (16_000 * 2 * 60) + 4096;
 
 pub struct Server {
     pub listener: TcpListener,
@@ -121,7 +132,8 @@ fn read_request(s: &mut TcpStream) -> Result<Request, String> {
         }
     }
     let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
-    if len > MAX_BODY {
+    let max = if target.split('?').next() == Some("/api/voice") { MAX_VOICE_BODY } else { MAX_BODY };
+    if len > max {
         return Err("body too large".into());
     }
     let mut body = vec![0; len];
@@ -146,7 +158,7 @@ fn write_response(s: &mut TcpStream, r: &Response) {
         _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: {PERMISSIONS}\r\nConnection: close\r\n\r\n",
         r.status,
         r.kind,
         r.body.len(),
@@ -348,6 +360,10 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         ("GET", "/") => Response { status: 200, kind: "text/html; charset=utf-8", body: INDEX.as_bytes().to_vec(), csp: CSP },
         ("GET", "/app.css") => Response { status: 200, kind: "text/css; charset=utf-8", body: CSS.as_bytes().to_vec(), csp: CSP },
         ("GET", "/app.js") => Response { status: 200, kind: "text/javascript; charset=utf-8", body: JS.as_bytes().to_vec(), csp: CSP },
+        ("GET", p) if MODULES.iter().any(|(m, _)| *m == p) => {
+            let body = MODULES.iter().find(|(m, _)| *m == p).map(|(_, b)| b.as_bytes().to_vec()).unwrap_or_default();
+            Response { status: 200, kind: "text/javascript; charset=utf-8", body, csp: CSP }
+        }
         ("GET", p) if p.starts_with("/ui/") => match crate::ui_assets::FILES.iter().find(|(f, _, _)| p["/ui/".len()..] == **f) {
             Some((_, kind, body)) => Response { status: 200, kind, body: body.to_vec(), csp: CSP },
             None => err(404, "no such file"),
@@ -495,6 +511,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 let conn = c.source.json(None, &["connections"], "cpt.connections/1");
                 ok_json(json!({
                     "person": c.source.person.is_some(),
+                    "agents": c.source.json(None, &["agents"], "cpt.agents/1").ok(),
                     "connections": conn.as_ref().ok().map(|v| v["items"].clone()),
                     "file": conn.as_ref().ok().map(|v| v["file"].clone()),
                     "error": conn.err(),
@@ -539,6 +556,75 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             },
             Err(r) => r,
         },
+        ("POST", p) if p.starts_with("/api/labels/") && p.ends_with("/check") => {
+            let id = &p["/api/labels/".len()..p.len() - "/check".len()];
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::flows::label_check(&c, id, &b) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "ok": false, "error": e })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/kits") => match read() {
+            Ok(c) => match crate::flows::kits(&c, req.q("compartment")) {
+                Ok(v) => ok_json(v),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        ("POST", p @ ("/api/kits/adopt" | "/api/kits/drop")) => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match if p.ends_with("adopt") { crate::flows::adopt(&c, &b) } else { crate::flows::drop_file(&c, &b) } {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        ("GET", "/api/forms") => match read() {
+            Ok(c) => ok_json(crate::flows::forms(&c)),
+            Err(r) => r,
+        },
+        ("PUT", p) if p.starts_with("/api/forms/") => {
+            let name = &p["/api/forms/".len()..];
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::flows::put_form(&c, name, &b) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
+                },
+                Err(r) => r,
+            }
+        }
+        // Push-to-talk: the WAV the page made (16 kHz mono), transcribed by the registered
+        // program; the audio is not kept here, only the text goes back to the page.
+        ("POST", "/api/voice") => {
+            if !req.header("content-type").is_some_and(|t| t.starts_with("audio/wav")) {
+                return err(400, "a 16 kHz mono WAV (Content-Type: audio/wav)");
+            }
+            if req.body.len() > MAX_VOICE_BODY {
+                return err(400, "a spoken instruction is at most 60 seconds");
+            }
+            match read() {
+                Ok(c) => match c.ext.transcribe(&c.source, &req.body) {
+                    Ok(v) => ok_json(json!({ "text": v["text"], "duration_ms": v["duration_ms"], "provider": v["provider"] })),
+                    Err(e) => err(409, e),
+                },
+                Err(r) => r,
+            }
+        }
         ("PUT", p) if p.starts_with("/api/labels/") => {
             let id = &p["/api/labels/".len()..];
             let b = match body_json(req) {

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.agents/1",
+  "title": "cpt agents result",
+  "description": "The agents cpt can start, with the efforts each takes and the models to choose from (its adapter's, then the ones the person listed for it in models.toml). Read by projects/console to build its choices.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "file", "tiers", "items"],
+  "properties": {
+    "schema": { "const": "cpt.agents/1" },
+    "file": { "type": ["string", "null"] },
+    "tiers": { "type": "array", "items": { "type": "string" } },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name", "display", "efforts", "models"],
+        "properties": {
+          "name": { "type": "string" },
+          "display": { "type": "string" },
+          "sign_in": { "type": "boolean" },
+          "efforts": { "type": "array", "items": { "type": "string" } },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["model", "source"],
+              "properties": {
+                "model": { "type": "string" },
+                "context": { "type": ["integer", "null"] },
+                "output": { "type": ["integer", "null"] },
+                "tier": { "enum": ["fast", "balanced", "deep", null] },
+                "source": { "enum": ["builtin", "models.toml"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

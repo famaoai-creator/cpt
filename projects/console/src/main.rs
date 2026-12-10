@@ -134,10 +134,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let views = cpt_console::project_panel::registered_views(&text).map_err(|e| format!("{}: {e}", registration.display()))?;
             let c = cpt_console::project_panel::read_contribution(std::path::Path::new(file), &views)?;
             let installation = cpt_console::project_panel::installation_status(&c, &text, &config).map_err(|e| format!("{}: {e}", registration.display()))?;
-            println!("ok       {} ({})", c.project, c.panel.title);
+            println!("ok       {} ({})", c.project, c.title());
             println!("install  {} ({}, sha256 {})", installation.state.word(), installation.panel, installation.sha256);
 
-            let asset_file = format!("ext/console/panels/{}.json", c.project);
+            let asset_file = format!("ext/{}", c.asset());
             let state_of = |name: &str| {
                 files_answer.value["items"]
                     .as_array()

@@ -3,7 +3,7 @@
 # declared in <config>/ext/console.toml, which the person accepts (cpt ext accept).
 
 start = "today"             # the layout shown first
-tabs = ["today", "overview", "work", "agenda", "decisions", "sessions", "audit"]   # the tabs' order
+tabs = ["today", "desk", "overview", "work", "agenda", "decisions", "sessions", "audit"]   # the tabs' order
 locale = "ja"               # ja | en
 # root = "/work/tree"         # else found from the folder the console starts in
 # surface = "console"         # the registered extension that answers extensions' questions
@@ -32,6 +32,8 @@ width = 0                   # 0: the terminal's width
 # Keys, the same in every face. A key, or up to three in a row.
 [keys]
 "g t" = "layout today"
+"g c" = "layout desk"
+"g k" = "kits"
 "g o" = "layout overview"
 "g w" = "layout work"
 "g d" = "layout decisions"
@@ -173,6 +175,32 @@ rows = 2
 use = "holds"
 span = 6
 rows = 2
+
+# Talk and see what came of it, side by side: the desk's threads, the conversation with
+# the desk (and a thread's own exchange on its card), and the works with their artifacts
+# (open one to review it). The desk panels are cpt-desk's (projects/desk/README.md);
+# until they are registered, each says how.
+[layout.desk]
+title = "会話"
+icon = "chat"
+columns = 12
+
+[[layout.desk.panel]]
+use = "ext:desk"
+span = 4
+rows = 4
+title = "スレッド"
+
+[[layout.desk.panel]]
+use = "ext:desk-chat"
+span = 4
+rows = 4
+
+[[layout.desk.panel]]
+use = "works"
+span = 4
+rows = 4
+title = "成果物"
 
 [layout.decisions]
 title = "決定"

@@ -228,6 +228,28 @@ fn main() -> Result<()> {
         [worker, exe, profile, target] if worker == "translation-worker" => {
             return translation_live::worker(&Cpt::new(exe).extension_settings("voice")?, profile, target);
         }
+        [verb] if verb == "check-settings" => {
+            // Whether voice.toml's new values hold, before they are saved (the console's
+            // settings form): cpt.settings-check-request/1 in, cpt.settings-check/1 out.
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input)?;
+            let request: Value = serde_json::from_str(&input).map_err(|e| format!("not a cpt.settings-check-request/1: {e}"))?;
+            if request["schema"] != "cpt.settings-check-request/1" {
+                return Err("not a cpt.settings-check-request/1".into());
+            }
+            let problems = check_settings(&request["settings"]);
+            println!("{}", json!({ "schema": "cpt.settings-check/1", "ok": problems.is_empty(), "problems": problems }));
+            return Ok(());
+        }
+        [flag, exe, verb, provider] if flag == "--settings" && verb == "transcribe-utterance" => {
+            // A short instruction a person spoke (the console's push-to-talk): a 16 kHz mono
+            // PCM16 WAV on standard input, transcribed by a provider of voice.toml.
+            let settings = Cpt::new(exe).extension_settings("voice")?;
+            let mut wav = Vec::new();
+            std::io::stdin().take(UTTERANCE_MAX_BYTES as u64 + 1).read_to_end(&mut wav)?;
+            println!("{}", utterance(&settings, provider, &wav)?);
+            return Ok(());
+        }
         [flag, exe, verb, days] if flag == "--settings" && verb == "transcripts-expire" => {
             let settings = Cpt::new(exe).extension_settings("voice")?;
             let folder = Path::new(Cpt::path_setting(&settings, "folder")?).canonicalize()?;
@@ -238,7 +260,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -322,6 +344,57 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// The longest utterance `transcribe-utterance` takes: an instruction, not a meeting.
+const UTTERANCE_MAX_SECONDS: u32 = 60;
+/// Its WAV: 60 s of 16 kHz mono PCM16 and a header.
+const UTTERANCE_MAX_BYTES: usize = (SAMPLE_RATE * 2 * UTTERANCE_MAX_SECONDS) as usize + 4096;
+
+/// Transcribe one short mono utterance (`cpt.voice-utterance/1`). The audio is written only
+/// to a private scratch folder, removed when this returns; what comes back is its text,
+/// with the hash of its samples (not the samples).
+fn utterance(settings: &Value, provider: &str, wav: &[u8]) -> Result<Value> {
+    if wav.len() > UTTERANCE_MAX_BYTES {
+        return Err(format!("an utterance is at most {UTTERANCE_MAX_SECONDS} seconds").into());
+    }
+    let mut reader = WavReader::new(std::io::Cursor::new(wav)).map_err(|_| "expected a WAV file")?;
+    let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    if reader.spec() != spec || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * UTTERANCE_MAX_SECONDS {
+        return Err(format!("expected a nonempty 16 kHz mono PCM16 utterance of at most {UTTERANCE_MAX_SECONDS} seconds").into());
+    }
+    let duration_ms = (u64::from(reader.duration()) * 1000).div_ceil(u64::from(SAMPLE_RATE));
+    let builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = builder;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        builder
+    };
+    let scratch = builder.tempdir()?;
+    let path = scratch.path().join("utterance.wav");
+    let mut hash = Sha256::new();
+    {
+        let mut w = WavWriter::create(&path, spec)?;
+        for sample in reader.samples::<i16>() {
+            let x = sample?;
+            hash.update(x.to_le_bytes());
+            w.write_sample(x)?;
+        }
+        w.finalize()?;
+    }
+    let stt = Stt::new(&settings["providers"][provider])?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let segments = runtime.block_on(stt.run(&path, "microphone"))?;
+    let text = segments.iter().map(|s| s.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+    Ok(json!({
+        "schema": "cpt.voice-utterance/1",
+        "provider": provider, "model": stt.model, "language": stt.language,
+        "duration_ms": duration_ms,
+        "pcm_sha256": hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "text": text,
+    }))
+}
+
 /// The most bytes of a meeting's hint (its glossary's words) given to whisper.cpp: Whisper
 /// reads only the last couple of hundred tokens of a prompt, and a long one invites it to
 /// repeat the words instead of hearing them.
@@ -376,6 +449,39 @@ fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -
     };
     p["initial_prompt"] = Value::from(prompt);
     Ok(out)
+}
+
+/// What does not hold in voice.toml's values (as JSON): the same checks its commands make
+/// when they read it, each `{key, message}`.
+fn check_settings(settings: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut bad = |key: &str, message: String| out.push(json!({ "key": key, "message": message }));
+    if !settings.is_object() {
+        bad("", "voice.toml is a table".into());
+        return out;
+    }
+    if settings.get("folder").is_some() {
+        if let Err(e) = Cpt::path_setting(settings, "folder") {
+            bad("folder", e.to_string());
+        }
+    }
+    if let Some(v) = settings.get("meeting_trim_padding_ms") {
+        if v.as_u64().is_none_or(|ms| ms > 2000) {
+            bad("meeting_trim_padding_ms", "an integer from 0 to 2000".into());
+        }
+    }
+    match settings.get("providers") {
+        None => {}
+        Some(Value::Object(providers)) => {
+            for (name, p) in providers {
+                if let Err(e) = Stt::new(p) {
+                    bad(&format!("providers.{name}"), e.to_string());
+                }
+            }
+        }
+        Some(_) => bad("providers", "a table of named providers".into()),
+    }
+    out
 }
 
 struct Stt<'a> {
@@ -682,6 +788,41 @@ mod whisper_tests {
         assert!(with_hint(&worker, "w", &dir, &hint("hint.txt")).unwrap_err().to_string().contains("whisper-cpp"));
         assert!(with_hint(&worker, "w", &dir, &hint("../hint.txt")).is_err());
         assert!(with_hint(&worker, "w", &dir, &hint("hint.json")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn its_settings_are_checked_as_its_commands_read_them() {
+        let ok = json!({ "folder": "/rec", "providers": { "local": { "adapter": "whisper-cpp", "command": "/bin/w", "weights": "/w.bin", "model": "small", "language": "ja" } } });
+        assert!(check_settings(&ok).is_empty());
+        let bad = json!({ "folder": "rec", "meeting_trim_padding_ms": 5000,
+                          "providers": { "a": { "command": "/bin/w", "model": "m" }, "b": { "adapter": "whisper-cpp", "command": "/bin/w", "model": "m", "language": "ja" } } });
+        let keys: Vec<String> = check_settings(&bad).iter().map(|p| p["key"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(keys, ["folder", "meeting_trim_padding_ms", "providers.a", "providers.b"]);
+        assert_eq!(check_settings(&json!({ "providers": [] }))[0]["key"], "providers");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spoken_instruction_becomes_text_and_its_audio_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = stub(dir.path());
+        let settings = json!({ "providers": { "local": { "adapter": "whisper-cpp", "command": exe, "weights": dir.path().join("weights.bin"), "model": "small", "language": "ja" } } });
+        let wav = dir.path().join("u.wav");
+        mono(&wav, 3);
+        let bytes = std::fs::read(&wav).unwrap();
+        let v = utterance(&settings, "local", &bytes).unwrap();
+        assert_eq!((v["schema"].as_str(), v["text"].as_str(), v["duration_ms"].as_u64()), (Some("cpt.voice-utterance/1"), Some("はい"), Some(1000)));
+        // The scratch copy the stub was given is gone.
+        let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        let given = args.lines().skip_while(|l| *l != "-f").nth(1).unwrap();
+        assert!(!Path::new(given).exists(), "{given} was kept");
+        // Refused: stereo, too long, not a WAV.
+        let st = dir.path().join("s.wav");
+        stereo(&st);
+        assert!(utterance(&settings, "local", &std::fs::read(&st).unwrap()).is_err());
+        assert!(utterance(&settings, "local", &vec![0u8; UTTERANCE_MAX_BYTES + 1]).is_err());
+        assert!(utterance(&settings, "local", b"not a wav").is_err());
     }
 
     #[test]

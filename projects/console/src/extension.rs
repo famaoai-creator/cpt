@@ -20,6 +20,18 @@
 //! script = "/opt/crm/gantt.js"
 //! sha256 = "…"
 //!
+//! [[form]]                      # a project's form for its own settings (project-panel install)
+//! name = "project-voice"
+//! file = "console/forms/voice.json"       # relative to ext/console.toml, or absolute
+//! sha256 = "…"
+//! check = ["/opt/cpt/cpt-voice", "check-settings"]   # optional: the project says if a value holds
+//! check_sha256 = "…"            # of check[0]; it answers cpt.settings-check/1
+//!
+//! [voice]                       # push-to-talk: the program that turns a spoken WAV into text
+//! command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "transcribe-utterance", "local"]
+//! sha256 = "…"                  # of command[0]; it answers cpt.voice-utterance/1
+//! timeout = 60
+//!
 //! [terminal]                    # how a terminal is opened (else the OS's own)
 //! command = ["/usr/bin/open", "-a", "iTerm", "{script}"]
 //!
@@ -68,6 +80,37 @@ pub struct ViewExt {
     pub sha256: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormExt {
+    pub name: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub file: PathBuf,
+    pub sha256: String,
+    /// The project's own check of a value before it is saved: a pinned program that reads
+    /// `cpt.settings-check-request/1` and answers `cpt.settings-check/1`.
+    #[serde(default)]
+    pub check: Option<Vec<String>>,
+    #[serde(default)]
+    pub check_sha256: Option<String>,
+}
+
+/// The program push-to-talk hands a spoken WAV to (standard input), answering
+/// `cpt.voice-utterance/1`: cpt-voice's `transcribe-utterance <provider>`, whose provider is
+/// voice.toml's, so the console has no transcription settings of its own.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceExt {
+    pub command: Vec<String>,
+    pub sha256: String,
+    #[serde(default = "voice_timeout_default")]
+    pub timeout: u64,
+}
+fn voice_timeout_default() -> u64 {
+    60
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalExt {
@@ -81,6 +124,8 @@ pub struct Extensions {
     pub surface: bool,
     pub panels: Vec<PanelExt>,
     pub views: Vec<ViewExt>,
+    pub forms: Vec<FormExt>,
+    pub voice: Option<VoiceExt>,
     pub terminal: Option<TerminalExt>,
     /// Why some of it is not used.
     pub problems: Vec<String>,
@@ -93,6 +138,10 @@ struct Settings {
     panel: Vec<PanelExt>,
     #[serde(default)]
     view: Vec<ViewExt>,
+    #[serde(default)]
+    form: Vec<FormExt>,
+    #[serde(default)]
+    voice: Option<VoiceExt>,
     #[serde(default)]
     terminal: Option<TerminalExt>,
 }
@@ -217,8 +266,94 @@ impl Extensions {
                 x.views.push(w);
             }
         }
+        for mut f in s.form {
+            if !crate::config::valid_name(&f.name) || !valid_pin(&f.sha256) {
+                x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 hexadecimal digits", f.name));
+                continue;
+            }
+            let check_ok = match (&f.check, &f.check_sha256) {
+                (None, None) => true,
+                (Some(c), Some(pin)) => c.first().is_some_and(|c| Path::new(c).is_absolute()) && valid_pin(pin),
+                _ => false,
+            };
+            if !check_ok {
+                x.problems.push(format!("form {}: check[0] is an absolute path and check_sha256 its 64 hexadecimal digits (both, or neither)", f.name));
+                continue;
+            }
+            match resolve_panel_file(&f.file, base) {
+                Ok(p) => {
+                    f.file = p;
+                    x.forms.push(f);
+                }
+                Err(e) => x.problems.push(format!("form {}: {e}", f.name)),
+            }
+        }
+        x.voice = match s.voice {
+            Some(v) if v.command.first().is_some_and(|c| Path::new(c).is_absolute()) && valid_pin(&v.sha256) => Some(v),
+            Some(_) => {
+                x.problems.push("voice: command[0] is an absolute path and sha256 its 64 hexadecimal digits".into());
+                None
+            }
+            None => None,
+        };
         x.terminal = s.terminal.filter(|t| t.command.first().is_some_and(|c| Path::new(c).is_absolute()));
         x
+    }
+
+    /// The forms, each as pinned: `(name, form)`, or why one is not used.
+    pub fn forms(&self) -> Vec<Result<(String, crate::form::Form), String>> {
+        self.forms
+            .iter()
+            .map(|f| {
+                let (bytes, digest) = read_static_panel(&f.file)?;
+                if !digest.eq_ignore_ascii_case(&f.sha256) {
+                    return Err(format!("form {}: {} changed since it was pinned (sha256 {digest})", f.name, f.file.display()));
+                }
+                let form: crate::form::Form = serde_json::from_slice(&bytes).map_err(|e| format!("form {}: {e}", f.name))?;
+                form.check().map_err(|e| format!("form {}: {e}", f.name))?;
+                Ok((f.name.clone(), form))
+            })
+            .collect()
+    }
+
+    /// What the project says of a form's new values (its `check`, when registered): the
+    /// problems, none when it holds. A check that does not answer is an error: nothing is saved.
+    pub fn check_form(&self, src: &Source, name: &str, file: &str, settings: &Value, text: &str) -> Result<Vec<String>, String> {
+        let Some(f) = self.forms.iter().find(|f| f.name == name) else { return Err(format!("no form {name}")) };
+        let (Some(command), Some(pin)) = (&f.check, &f.check_sha256) else { return Ok(vec![]) };
+        let request = json!({ "schema": "cpt.settings-check-request/1", "file": file, "settings": settings, "text": text });
+        let out = run_pinned(src, &format!("form {name}: check"), command, pin, 30, request.to_string().as_bytes(), 64 << 10)?;
+        let answer: Value = serde_json::from_slice(&out).map_err(|e| format!("form {name}: its check did not answer JSON: {e}"))?;
+        if answer["schema"] != "cpt.settings-check/1" || !answer["ok"].is_boolean() {
+            return Err(format!("form {name}: its check did not answer cpt.settings-check/1"));
+        }
+        let problems: Vec<String> = answer["problems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(50)
+            .map(|p| match p["key"].as_str() {
+                Some(k) if !k.is_empty() => format!("{k}: {}", p["message"].as_str().unwrap_or_default()),
+                _ => p["message"].as_str().unwrap_or_default().to_owned(),
+            })
+            .collect();
+        if answer["ok"] == false && problems.is_empty() {
+            return Ok(vec![format!("{name}: its check refused it")]);
+        }
+        Ok(if answer["ok"] == true { vec![] } else { problems })
+    }
+
+    /// Push-to-talk: the text of a spoken WAV, by the registered program (`[voice]`).
+    pub fn transcribe(&self, src: &Source, wav: &[u8]) -> Result<Value, String> {
+        let v = self.voice.as_ref().ok_or(
+            "no voice program: register it in <config>/ext/console.toml ([voice] command = [\"/abs/cpt-voice\", \"--settings\", \"/abs/cpt\", \"transcribe-utterance\", \"<provider>\"], sha256 of cpt-voice), then cpt ext accept",
+        )?;
+        let out = run_pinned(src, "voice", &v.command, &v.sha256, v.timeout.clamp(5, 180), wav, 64 << 10)?;
+        let answer: Value = serde_json::from_slice(&out).map_err(|e| format!("voice: not JSON: {e}"))?;
+        if answer["schema"] != "cpt.voice-utterance/1" || !answer["text"].is_string() {
+            return Err("voice: the program did not answer cpt.voice-utterance/1".into());
+        }
+        Ok(answer)
     }
 
     pub fn view_names(&self) -> Vec<String> {
@@ -267,47 +402,62 @@ impl Extensions {
     }
 
     fn run_program(src: &Source, p: &PanelExt, request: &Value) -> Result<Vec<u8>, String> {
-        let name = &p.name;
-        let exe = Path::new(&p.command[0]);
-        let h = sha256_file(exe)?;
-        if !h.eq_ignore_ascii_case(&p.sha256) {
-            return Err(format!("{} is not the program that was pinned (sha256 {h}): it does not run", exe.display()));
-        }
-        let mut cmd = Command::new(exe);
-        cmd.args(&p.command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        // What a program for cpt keeps (so it may call cpt in the same configuration).
-        cmd.envs(cpt_client::kept_env());
-        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
         let mut req = request.clone();
         req["schema"] = json!("cpt.panel-request/1");
-        req["panel"] = json!(name);
-        if let Some(mut i) = child.stdin.take() {
-            let _ = i.write_all(req.to_string().as_bytes());
-        }
-        let mut out = child.stdout.take().ok_or("no output")?;
-        let reader = std::thread::spawn(move || {
-            let mut b = Vec::new();
-            let _ = out.by_ref().take((1 << 20) + 1).read_to_end(&mut b);
-            b
-        });
-        let until = Instant::now() + Duration::from_secs(p.timeout.clamp(1, 120));
-        let status = loop {
-            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-                break s;
-            }
-            if Instant::now() > until {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("panel {name} took longer than {} s", p.timeout));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let bytes = reader.join().map_err(|_| "the output could not be read")?;
-        if !status.success() {
-            return Err(format!("panel {name} exited {status}"));
-        }
-        Ok(bytes)
+        req["panel"] = json!(p.name);
+        run_pinned(src, &format!("panel {}", p.name), &p.command, &p.sha256, p.timeout.clamp(1, 120), req.to_string().as_bytes(), 1 << 20)
     }
+}
+
+/// Run a pinned program (`command[0]` must still hash to `sha256`) in the tree's folder with a
+/// cleared environment, `input` on its standard input: what it wrote (at most `max` bytes),
+/// within `timeout` seconds.
+fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeout: u64, input: &[u8], max: u64) -> Result<Vec<u8>, String> {
+    let exe = Path::new(&command[0]);
+    let h = sha256_file(exe)?;
+    if !h.eq_ignore_ascii_case(sha256) {
+        return Err(format!("{} is not the program that was pinned (sha256 {h}): it does not run", exe.display()));
+    }
+    let mut cmd = Command::new(exe);
+    cmd.args(&command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // What a program for cpt keeps (so it may call cpt in the same configuration).
+    cmd.envs(cpt_client::kept_env());
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
+    let input = input.to_vec();
+    let mut stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(i) = stdin.as_mut() {
+            let _ = i.write_all(&input);
+        }
+    });
+    let mut out = child.stdout.take().ok_or("no output")?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = out.by_ref().take(max + 1).read_to_end(&mut b);
+        b
+    });
+    let until = Instant::now() + Duration::from_secs(timeout);
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{what} took longer than {timeout} s"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = writer.join();
+    let bytes = reader.join().map_err(|_| "the output could not be read")?;
+    if !status.success() {
+        return Err(format!("{what} exited {status}"));
+    }
+    if bytes.len() as u64 > max {
+        let size = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
+        return Err(format!("{what} exceeds {size}"));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

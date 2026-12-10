@@ -43,6 +43,7 @@ Start here:
   cpt connections [list] | check           the connections defined (LLMs: model, models, effort); check: whether
                                            a candidate connections.toml (JSON text on stdin) holds
   cpt models                               context windows: cpt's table and <config>/models.toml
+  cpt agents                               the agents, their efforts and models to choose from (cpt.agents/1)
   cpt agenda [--compartment <c> | --here] [--from <date>] [--to <date>] [--all]
                                            what has a time, per compartment: due dates, events, reminders, agreements' ends
   cpt agenda add --compartment <c> --title <t> --at <when> [--end <when>] [--kind due|event|reminder] [--ref <r>]... [--note <n>]
@@ -52,6 +53,7 @@ Start here:
                                            the person's (<when>: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone)
   cpt label show | set <compartment>       the compartments' labels; set: the person writes one (JSON text, was
                                            on stdin), checked, recorded  [person]
+  cpt label check <compartment>            read only: would the label text on stdin ({\"text\"}) hold, and what it widens
   cpt def add <compartment> <file> | change <compartment> <file> [--was <sha256>]
                                            install one typed definition (TOML: schema = \"cpt.<type>/<n>\",
                                            name) in the compartment's defs/; cpt reads only that head
@@ -708,6 +710,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["ext", ..] => ext_cmd(&a, &cwd, env_session.as_deref()),
         ["config", rest @ ..] => config_cmd(rest, env_session.as_deref()),
         ["connections", ..] => connections_cmd(&a, &cwd, env_session.as_deref()),
+        ["agents"] => {
+            let config = config_dir();
+            print_json("cpt.agents/1", &cpt::context::agents(config.as_deref())?);
+            Ok(ExitCode::SUCCESS)
+        }
         ["models"] => {
             let config = config_dir();
             print_json("cpt.models/1", &cpt::context::windows(config.as_deref())?);

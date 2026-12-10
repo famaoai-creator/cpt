@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.label-check/1",
+  "title": "cpt label check result",
+  "description": "Read only: whether a label text would hold as a compartment's label (as cpt label set checks it), and what it would widen (null: nothing). Read by projects/console before the person saves a label.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "ok"],
+  "properties": {
+    "schema": { "const": "cpt.label-check/1" },
+    "compartment": { "type": "string" },
+    "ok": { "type": "boolean" },
+    "widens": { "type": ["string", "null"] },
+    "error": { "type": "string" }
+  }
+}

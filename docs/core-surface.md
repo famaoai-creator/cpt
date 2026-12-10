@@ -20,14 +20,14 @@
 
 <!-- core-surface:begin -->
 ```text
-act            agenda         agreement      ask            audit          autonomy
-caller         capture-audio  capture-camera capture-window channel        check          config
-connections    console        context        cost           decisions      def
-dialog         document       engines        ext            filter         gate           help
-hold           intake         knowledge      label          llms           loop
-models         new            queue          read           release        run
-send           sessions       settings       stop           store          unhold
-which          work
+act            agenda         agents         agreement      ask            audit
+autonomy       caller         capture-audio  capture-camera capture-window channel
+check          config         connections    console        context        cost
+decisions      def            dialog         document       engines        ext
+filter         gate           help           hold           intake         kit
+knowledge      label          llms           loop           models         new
+queue          read           release        run            send           sessions
+settings       stop           store          unhold         which          work
 ```
 <!-- core-surface:end -->
 
@@ -37,7 +37,7 @@ which          work
 ```text
 act            --args --ext --tool
 agenda         --all --compartment --here
-ask            --ref --role
+ask            --events --ref --role
 audit          --compartment --from --until-now
 autonomy       --since
 capture-audio  --to --window
@@ -48,6 +48,7 @@ def            --type
 document       --to
 hold           --reason
 intake         --name --text
+kit            --compartment
 read           --json --local
 run            --print --role --llm
 send           --text --thread

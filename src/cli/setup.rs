@@ -277,6 +277,26 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             print_json("cpt.labels/1", &json!({ "items": cpt::label::show(&root)? }));
             Ok(ExitCode::SUCCESS)
         }
+        // Read only: would this text hold as the compartment's label, and what would it
+        // widen? (`cpt label set` decides the same way: a face shows it before asking.)
+        ["label", "check", id] => {
+            let root = root_of(None, &cwd)?;
+            let mut input = String::new();
+            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label check reads {{\"text\": ...}}: {e}"))?;
+            let text = v["text"].as_str().ok_or("text")?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let c = cpt::connect::Connections::load(&config)?;
+            let r = cpt::label::check(&root, id, text, &|n| c.kind(n).is_some());
+            print_json(
+                "cpt.label-check/1",
+                &match r {
+                    Ok(w) => json!({ "compartment": id, "ok": true, "widens": w }),
+                    Err(e) => json!({ "compartment": id, "ok": false, "error": e.to_string() }),
+                },
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         ["label", "propose", id] => {
             // A change of a label, for the person to apply with one word in the queue. A
             // session proposes for its own compartment only.

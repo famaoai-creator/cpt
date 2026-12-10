@@ -627,6 +627,7 @@ Claude Code の実際のセッション4件で確かめたところ、cpt の金
 `cpt context [<run>] [--compartment <c>] [--over <割合>]` は、会話ごとに、直近の呼び出しでモデルに渡したトークン数（入力・キャッシュ読み・キャッシュ書きの合計）、モデルの窓、その割合、要約された回数を出します（`cpt.context/1`）。読むのは `cpt cost` と同じエージェント自身の記録で、動いているセッションも読めます。run を指定しなければ、終わっていない run を出します。セッションからは自分の run だけが読めます（MCP の `context` ツールも同じです）。
 
 - 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ adapter が示す表から取ります（`Describe` の `model_limits`。Claude のモデルの表は Claude Code の adapter が持ちます）。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
+- `cpt agents`（`cpt.agents/1`）は、起動できるエージェントごとに、取れるエフォートと、選べるモデル（adapter が示すものと、`models.toml` でそのエージェントに足したもの）を返します。モデルには区分 `tier`（`fast`・`balanced`・`deep`）が付きます。adapter が挙げないモデルは、`models.toml` に `[model."gpt-6.2"] agent = "codex"`、`tier = "deep"` のように足せます（窓が分からなければ `context` は書かなくて構いません）。コンソールはここから選択肢を作ります。
 - 要約の回数は、API の圧縮が記録した回数と、直前の呼び出しの 6 割未満に減った回数を足したものです。
 - **どうするかは core の外です。** 外のツールが `cpt context --over 0.8` を見て、`cpt tell` で締めくくりを促す、`cpt stop` して要約を渡した新しいセッションを始める、などを決めます。忘れても run の由来の印は外れません。
 - **API エージェントはサーバー側の圧縮を使えます。** 接続の `headers` に `anthropic-beta = "compact-2026-01-12"`、`body` に `context_management = { edits = [{ type = "compact_20260112", trigger = { type = "input_tokens", value = 150000 } }] }` を書きます。圧縮の手間は API の `usage` の上の数字に入らないので、cpt は `usage.iterations` の圧縮分を別の記録として数えます（`cpt cost` に入り、`cpt context` の「渡した量」は要約の後の量になります）。
@@ -648,6 +649,7 @@ cpt ask --llm codex "…"                                                  # Cod
 - 会話を再開すると、前の起動で読んだものの印も新しい起動に引き継がれます（フックの SessionStart が、起動と会話を結び付けて記録します）。
 - Codex の app-server は、`cpt ask` からしか起動できません。app-server はクライアントのためにファイルの読み書き、コマンドの実行、設定の書き換えを行い、cpt のフックもクライアントが信頼させない限り動かないからです。`cpt ask` はスレッドとターンだけを使い、cpt が書いたフックだけを信頼させ、信頼されたことを確かめてから始めます。
 - `cpt run` は、起動元のシェルの LLM の認証情報と、エージェントのセッション情報（Claude Code の連絡用ソケットなど）を渡しません。
+- **動いているあいだのことを見る（`--events`）。** `cpt ask --events …` は、エージェントのしていることを起きた順に1行ずつ `cpt.ask-event/1` で書きます（ターンの始まりと終わり、答えの文の断片、道具の呼び出しの始まり・終わり・失敗）。最後の行は `event = "done"` で、その `ask` が普段の `cpt.ask/1` の答えです。Claude Code・Codex・ACP のどれでも同じ語で書くので、読む側はエージェントのやり取りを読みません。道具の名前は1行・200字までです。cpt のエージェント（API）も、道具を使うたびに ACP の `tool_call` を送ります。cpt-desk はこれでスレッドの動きをスレッドの記録に残します。
 
 ## これでも防げないもの
 
@@ -1348,7 +1350,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
   | record | `cpt capture-audio capture <イベント>`（その会議の許可が無いとき） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」 |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
-  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです |
+  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
 
 - **二重の鍵：** share、release、send の規則には `keys = ["checker", "second"]` のように役割を書けます。
   - それぞれの役割のエージェントが、別々の会話でファイルを読みます。全員が OK で始めたときだけ通します。

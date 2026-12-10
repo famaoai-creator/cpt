@@ -94,7 +94,7 @@ impl Target {
 
 /// `p` resolved, when it is inside `folder` and in none of `others` (compartments nested
 /// in it): never a path the artifact's name points out of.
-fn inside(folder: &Path, others: &[PathBuf], p: &Path) -> Option<PathBuf> {
+pub(crate) fn inside(folder: &Path, others: &[PathBuf], p: &Path) -> Option<PathBuf> {
     let f = folder.canonicalize().ok()?;
     let c = p.canonicalize().ok()?;
     (c.starts_with(&f) && !others.iter().any(|o| c.starts_with(o))).then_some(c)
@@ -505,7 +505,7 @@ pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &st
 
 /// Write `data` at `path`, which must not exist: through a dot-file (intake skips those)
 /// and a hard link, which fails if the name is taken.
-fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut nonce = [0u8; 6];
     let _ = getrandom::getrandom(&mut nonce);

@@ -1,0 +1,125 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "voice",
+  "kind": "form",
+  "form": {
+    "file": "ext/voice.toml",
+    "title": {
+      "ja": "音声（文字起こし）",
+      "en": "Voice (transcription)"
+    },
+    "description": {
+      "ja": "会議の録音と、コンソールの「押して話す」が使う文字起こしの設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
+      "en": "The transcription used for meeting recordings and the console's push-to-talk. Saved, it waits for cpt ext accept."
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string",
+          "x-path": true,
+          "title": {
+            "ja": "録音フォルダー",
+            "en": "Recordings folder"
+          },
+          "description": {
+            "ja": "処理してよい録音の置き場所（絶対パス）",
+            "en": "Where recordings it may process are (absolute)"
+          }
+        },
+        "meeting_trim_padding_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "title": {
+            "ja": "会議の前後に残す無音（ミリ秒）",
+            "en": "Silence kept around a meeting (ms)"
+          }
+        },
+        "providers": {
+          "type": "object",
+          "title": {
+            "ja": "文字起こしのプロバイダー",
+            "en": "Transcription providers"
+          },
+          "description": {
+            "ja": "名前ごとに一つ。押して話すの登録では、この名前を最後の引数にします。",
+            "en": "One per name; push-to-talk's registration names one as its last argument."
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "command",
+              "model",
+              "language"
+            ],
+            "properties": {
+              "adapter": {
+                "type": "string",
+                "enum": [
+                  "whisper-cpp",
+                  "command"
+                ],
+                "default": "command",
+                "title": {
+                  "ja": "方式",
+                  "en": "Kind"
+                },
+                "description": {
+                  "ja": "whisper-cpp：whisper-cli を直接。command：ワーカー契約のプログラム",
+                  "en": "whisper-cpp: whisper-cli itself. command: a program of the worker contract"
+                }
+              },
+              "command": {
+                "type": "string",
+                "x-path": true,
+                "title": {
+                  "ja": "プログラム",
+                  "en": "Program"
+                }
+              },
+              "model": {
+                "type": "string",
+                "title": {
+                  "ja": "モデル",
+                  "en": "Model"
+                }
+              },
+              "weights": {
+                "type": "string",
+                "x-path": true,
+                "title": {
+                  "ja": "重みファイル（whisper-cpp）",
+                  "en": "Weights (whisper-cpp)"
+                }
+              },
+              "language": {
+                "type": "string",
+                "title": {
+                  "ja": "言語（ja、en、auto など）",
+                  "en": "Language (ja, en, auto, ...)"
+                }
+              },
+              "initial_prompt": {
+                "type": "string",
+                "title": {
+                  "ja": "最初に渡す文（語彙のヒント）",
+                  "en": "Initial prompt (vocabulary hint)"
+                }
+              },
+              "timeout_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 7200,
+                "title": {
+                  "ja": "時間切れ（秒）",
+                  "en": "Timeout (s)"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

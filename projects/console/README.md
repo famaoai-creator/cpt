@@ -30,7 +30,7 @@ cpt はプログラムとして呼びます（リンクしません）。どの�
 
 ## 設定（`<config>/console.toml`、GUI と TUI で共通）
 
-運用者の承認は要りません：**何を動かすかは書けない**からです（プログラムは下の `ext/console.toml`）。GUI の「設定」から、テーマ・密度・アクセント色・文字の大きさ・言語・更新間隔・最初のレイアウト・レイアウトの編集・ファイルの直接編集ができます。保存の前に検査し、通らないものは書きません。
+運用者の承認は要りません：**何を動かすかは書けない**からです（プログラムは下の `ext/console.toml`）。GUI の「設定」から、テーマ・密度・アクセント色・文字の大きさ・言語・更新間隔・最初のレイアウト・レイアウトの編集・ファイルの直接編集ができます。保存の前に検査し、通らないものは書きません。設定の画面全体は下の「設定の画面」にあります。
 
 ```toml
 start = "overview"
@@ -67,7 +67,31 @@ refresh = 30                  # このパネルだけの更新間隔
 options = { lines = 80 }      # パネルごとの指定
 ```
 
-キーで使えるコマンド：`layout <名前>`, `refresh`, `pause`, `search`, `palette`, `help`, `settings`, `theme`, `compartment`, `focus-next`, `focus-prev`, `drawer-close`。
+キーで使えるコマンド：`layout <名前>`, `refresh`, `pause`, `search`, `palette`, `help`, `settings`, `theme`, `compartment`, `focus-next`, `focus-prev`, `drawer-close`, `kits`（キットの画面。既定は `g k`）, `voice`（押している間だけ録音。下の「声で入力する」）。
+
+## 設定の画面
+
+左の欄に検索、「ホーム」、「やりたいこと」（入っているキット）、項目（AI・コンパートメント・音声と機器・見た目・レイアウト・キー）、詳細（運用者のファイル・console.toml・拡張）が並びます。検索は項目の名前と、その中の言葉（「エフォート」「マイク」など）で絞ります。
+
+- **ホーム**：キットごとの準備の残り、**承認を待っている変更**（いつも同じ場所に出し、端末から起動したコンソールなら「承認する」で `cpt ext accept`）、確かめること（ログインが要る LLM、契約のない LLM、設定の問題）。
+- **AI**：選べるものは cpt が答えます（`cpt agents`：エージェントごとのエフォートと、アダプターの示すモデルに `models.toml` の分を足したもの。モデルには区分 `fast`・`balanced`・`deep` があります）。契約を作るときはエージェントを先に選び、モデルは区分→ID の順に選びます。一覧にない ID は「その他」で入力します。「使ってよいモデル」は「制限しない」か、選んだものだけです。画面はエージェント名・モデル名・エフォートを一つも持っていません。
+- **コンパートメント**：allow はチェックで選び、役割は allow の中から「狭めない／選ぶ／何も使わない」の3つで選びます（空欄が「指定しない」か「何も許さない」かを迷わせません）。保存の前に cpt に何を広げるかを尋ね（`cpt label check`）、広げる変更は赤で示してもう一度確かめます。
+- **音声・機器**：押して話すの状態と登録の例、プロジェクトが出した設定フォーム（下の「拡張の設定フォーム」）。
+
+保存した変更は、その横に状態を出します：**下書き**（まだ保存していない）→ **承認待ち**（`cpt ext status` が変わったと言っている）→ **有効**（cpt が読み直して同じと言った）。有効になった設定は、次にセッションを起動したときから効きます。
+
+## キット（`g k`、設定の「やりたいこと」）
+
+入っているキットごとに1ページです。ページは cpt の答え（`cpt kit list`、`cpt kit status`、`cpt ext status`、`cpt work list`）から毎回作り、コンソールは状態を持ちません。キットの形式も足していません。
+
+1. **準備**：キットを入れる → 入った変更を承認する → 依頼（ラベル・接続・任せる規則）を足す → 必要な定義がある、の順のチェックリストです。足りない手順にはそれぞれの操作が付きます。一度に全部を足すボタンはありません。
+2. **依頼を足す**：何が足されるかを言葉で示し（取り込み元・レシピ・役割、書ける場所・シェル・接続）、全文も見られます。いまの設定に**足りないものだけを足し**、人が決めた値は上書きしません（同じ鍵に違う値があれば、その鍵を名指しして断ります）。ラベルは `cpt label set`（人の操作、`was` 付き）、接続と規則は `cpt config put` で書き、承認を待ちます。広げる変更は、広げる内容を見せてから、もう一度確かめます。
+3. **始める**：準備が終わると、キットのラベルにある `drop` の取り込み元ごとにファイルを渡せます（512 KiB までのテキスト）。置き場所は `cpt intake status` が言うフォルダーで、コンパートメントのフォルダーの中だけ、同じ名前があれば書きません。次の `cpt intake poll` で作業が始まります。
+4. **作業**：キットのレシピで開いた作業を、レビュー待ちを先に並べます。「開く」で成果物のレビューを開きます。
+
+## 会話（`desk` レイアウト、`g c`）
+
+左から、desk のスレッド（`ext:desk`）、desk との会話（`ext:desk-chat`）、成果物（`works`）です。会話は desk を通るほか、スレッドのカードの「このスレッドと話す」で、そのスレッドに直接話せます。カードには、そのスレッドに頼んだこと・起きたこと・報告が順に出ます。desk のパネルは cpt-desk のもので、登録するまでは登録の仕方を出します（[projects/desk/README.md](../desk/README.md)）。
 
 ## 拡張（`<config>/ext/console.toml`、承認制）
 
@@ -88,6 +112,16 @@ sha256 = "…"
 
 [terminal]                    # 端末の開き方（なければ OS の端末）。{script} に実行する行が入る
 command = ["/usr/bin/open", "-a", "iTerm", "{script}"]
+
+[[form]]                      # プロジェクトの設定フォーム（project-panel install が書く）
+name = "project-voice"
+file = "console/forms/voice.json"
+sha256 = "…"
+
+[voice]                       # 押して話す：16 kHz モノラル WAV を標準入力に受け、cpt.voice-utterance/1 を返すプログラム
+command = ["/abs/cpt-voice", "--settings", "/abs/cpt", "transcribe-utterance", "local"]
+sha256 = "…"                  # cpt-voice の sha256
+timeout = 60
 
 [cpt]
 surface = true                # 拡張からの質問に GUI で答える（console.toml に surface = "console"）
@@ -150,6 +184,35 @@ cpt ext accept
 あわせて `governed accepted` / `governed pending` を表示します。`current` でも `pending` の間は、人が変更を見て `cpt ext accept` するまで使えません。
 
 パネルを更新するときは同じコマンドで再 install し、差分を確認して `cpt ext accept` します。GUI の Projects タブ、`cpt-console show projects`、個別の `cpt-console panel ext:project-documents --json` で表示できます。`panel.hint` は GUI とテキスト表示の両方に出ます。コマンド例に `$CPT` などの placeholder を含めるときは、hint で実際の値に置き換えることを案内してください。
+
+### 拡張の設定フォーム（`console.form.json`）
+
+プロジェクトは、自分の運用者のファイル（`ext/<名前>.toml`）を画面で選んで設定できるように、`projects/<名前>/console.form.json`（`kind = "form"`）を置けます。入れ方はパネルと同じです（`cpt-console project-panel install projects/voice/console.form.json`、そのあと `cpt ext accept`）。本体は `ext/console/forms/<project>.json` に置かれ、`[[form]]` として sha256 で固定されます。レイアウトには足しません。
+
+```json
+{ "schema": "cpt.console-project-panel/1", "project": "voice", "kind": "form",
+  "form": { "file": "ext/voice.toml", "title": { "ja": "音声", "en": "Voice" },
+            "schema": { "type": "object", "properties": {
+              "folder": { "type": "string", "x-path": true },
+              "providers": { "type": "object", "additionalProperties": { "type": "object", "properties": {
+                "adapter": { "type": "string", "enum": ["whisper-cpp", "command"] } } } } } } } }
+```
+
+- フォームが使えるのは JSON Schema の一部だけです：`type`・`title`・`description`・`enum`・`minimum`・`maximum`・`default`・`required`・`properties`・`additionalProperties`（名前付きの表の集まり）・`items`、それに `x-path`（絶対パス）と `x-choices-from`（`agents`・`llms`・`connections`・`compartments`・`efforts`・`models`：選択肢を cpt の答えから出します）。項目は 200 まで、深さ 4 までです。ほかの鍵があれば入れません。
+- 画面は**フォームが名指しする鍵だけ**を書き換え、ファイルのほかの部分とコメントは残します。値を空にするとその鍵を消します。保存は `cpt config put`（読んだときの sha256 付き）で、承認を待ちます。値がそのファイルとして正しいかは、それを読むプロジェクトが決めます。
+- 入っているフォームは「設定 › 音声・機器」に並びます。
+- **値が正しいかはプロジェクトが言います（任意）。** `ext/console.toml` の `[[form]]` に、検査のプログラムを sha256 で固定して書くと、コンソールは保存の前にそれに尋ねます。標準入力に `cpt.settings-check-request/1`（ファイル名、新しい本文、その JSON）を渡し、`cpt.settings-check/1`（`ok` と、鍵ごとの `problems`）を受け取ります。断られたら書かず、鍵と理由を出します。検査が答えなければ、これも書きません。再 install しても `check` と `check_sha256` は残ります。
+
+  ```toml
+  [[form]]
+  name = "project-voice"
+  file = "console/forms/voice.json"
+  sha256 = "…"
+  check = ["/abs/cpt-voice", "check-settings"]   # cpt-voice は voice.toml を、自分が読むときと同じに確かめます
+  check_sha256 = "…"                              # cpt-voice の sha256
+  ```
+
+- `projects/playground/console.form.json` は `ext/media.toml`（`cpt capture-audio` の録り方：区間の長さ、保存の形、スリープ防止、残す日数、規則の録音、画面）のフォームです。会議ごとの許可（`[[grants]]`）と `[cpt]` は書かず、そのまま残します。
 
 静的パネルはプロジェクトの入口やコマンド案内に向きます。compartment や filter に応じた live data を出すパネルは、上記の `command` panel としてプロジェクト側に実装してください。独自の描画が必要な場合は `[[view]]` を使います。
 
@@ -235,6 +298,14 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 議事録キットでの使い方は `kits/meeting-minutes/README.md` の「会議の後：レビューと更新」です。
 
+## 声で入力する（押して話す）
+
+`ext/console.toml` に `[voice]` を登録すると、上の欄に 🎙 が出ます。押している間（またはキーを押している間）だけ録音し、離すと文字にして、直前にいた入力欄に入れます。入力欄がなければ、聞き取った文を見せます。**自動では送りません**：確かめて、送るのは人です。
+
+- ブラウザーの音声認識（外部のサービスに音声を送るもの）は使いません。ページが録音を 16 kHz モノラルの WAV にし、自分のコンソール（`POST /api/voice`、60 秒まで）に送ります。コンソールは登録したプログラムだけを固定した sha256 で動かし、音声は保存しません。返すのは文字だけです。
+- `cpt-voice transcribe-utterance <provider>` は会議の文字起こしと同じ `ext/voice.toml` のプロバイダーを使います（[projects/voice/README.md](../voice/README.md)）。プロバイダーは「設定 › 音声・機器」のフォームで設定できます。
+- ページがブラウザーに求めてよいのはマイクだけです（`Permissions-Policy: microphone=(self)`。カメラ・位置・画面の取り込みは求めません）。
+
 ## 人の判断は端末で
 
 - cpt の判断（`cpt queue answer`）、作業の判定（`cpt work review`）、承認（`cpt ext accept`）は**画面から答えません**。「端末で…」を押すと、そのコンパートメントのフォルダで決まったコマンドだけを入れた端末が開きます（許すコマンドは `src/actions.rs` の一覧）。
@@ -243,4 +314,4 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 ## GUI の守り
 
-127.0.0.1 だけで待ち受け、Host が違う要求（DNS rebinding）と他サイトからの要求（Origin）は断ります。アドレスの `#k=…` の鍵がないと API は答えません（`#` の後ろなので送られも記録されもしません）。CSP は `script-src 'self'`（インラインのスクリプトなし）、データはすべて textContent で描き、HTML として読みません。
+127.0.0.1 だけで待ち受け、要求の大きさは 1 MiB まで（押して話すの音声だけは 60 秒分まで）です。Host が違う要求（DNS rebinding）と他サイトからの要求（Origin）は断ります。アドレスの `#k=…` の鍵がないと API は答えません（`#` の後ろなので送られも記録されもしません）。CSP は `script-src 'self'`（インラインのスクリプトなし）、データはすべて textContent で描き、HTML として読みません。

@@ -315,8 +315,10 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             }
             let (mut llm, mut resume, mut rest, mut model, mut effort, mut role) = (None, None, rest, None, None, None);
             let (mut ext_ref, mut carries, mut required_gate) = (None, Vec::new(), None);
+            let mut events = false;
             loop {
                 match rest {
+                    ["--events", tail @ ..] => (events, rest) = (true, tail),
                     ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
                     ["--require-gate-sha256", ..] => return Err("expected a lowercase gate SHA-256".into()),
                     ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
@@ -330,7 +332,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
             }
             if rest.is_empty() {
-                return Err(CptError::usage("usage: cpt ask [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]"));
+                return Err(CptError::usage("usage: cpt ask [--events] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]"));
             }
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
@@ -338,7 +340,17 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // While the session works, its questions that an answer rule takes are answered
             // (the session waits for them with ask_answers). Nothing without such a rule.
             let answering = answerer_while(&cwd);
-            let asked = cpt::ask::ask_with_gate(
+            // --events: what the agent does, a cpt.ask-event/1 line at a time as it happens;
+            // the last line is the whole answer (event "done", its "ask" a cpt.ask/1).
+            let mut say = |e: cpt::ask::AskEvent| {
+                if events {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    let _ = writeln!(out, "{}", e.json());
+                    let _ = out.flush();
+                }
+            };
+            let asked = cpt::ask::ask_streaming(
                 &cpt::ask::Request {
                     cpt_exe: &exe,
                     cwd: &cwd,
@@ -357,6 +369,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     delegated_by: None,
                 },
                 required_gate,
+                &mut say,
             )?;
             if let Some((stop, join)) = answering {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -368,7 +381,11 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Some(r) = ext_ref {
                 report["ref"] = json!(r);
             }
-            print_json("cpt.ask/1", &report);
+            if events {
+                println!("{}", json!({ "schema": "cpt.ask-event/1", "event": "done", "ask": report }));
+            } else {
+                print_json("cpt.ask/1", &report);
+            }
             Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
         _ => Err(usage_of(&a)),

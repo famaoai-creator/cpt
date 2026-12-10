@@ -1,15 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.console-project-panel/1",
-  "title": "A project's static console panel contribution (input file)",
-  "description": "console.panel.json kept beside a project's source (projects/*/console.panel.json); read and checked by `cpt-console project-panel check|install` (projects/console/src/project_panel.rs, unknown keys refused there). Owner: projects/console (the reader that validates it); the projects are the writers.",
+  "title": "A project's console contribution: a static panel or a settings form (input file)",
+  "description": "console.panel.json (kind static) or console.form.json (kind form) kept beside a project's source (projects/*/); read and checked by `cpt-console project-panel check|install` (projects/console/src/project_panel.rs and form.rs, unknown keys refused there). A form is installed under ext/console/forms/ and registered as [[form]] in ext/console.toml; the console draws it in Settings › Voice & devices and writes its file through `cpt config put`. Owner: projects/console (the reader that validates it); the projects are the writers.",
   "x-owner": "projects/console",
   "type": "object",
   "required": [
     "schema",
     "project",
-    "kind",
-    "panel"
+    "kind"
   ],
   "properties": {
     "schema": {
@@ -21,12 +20,65 @@
     },
     "kind": {
       "type": "string",
-      "const": "static"
+      "enum": [
+        "static",
+        "form"
+      ]
     },
     "panel": {
       "type": "object",
       "description": "a cpt.panel/1 (projects/console/schemas/cpt.panel-1.schema.json)"
+    },
+    "form": {
+      "type": "object",
+      "required": [
+        "file",
+        "title",
+        "schema"
+      ],
+      "description": "the operator's file it sets (ext/<name>.toml, not console), a title and description ({ja, en} or one text), and a JSON Schema subset: type, title, description, enum, minimum, maximum, default, required, properties, additionalProperties (a table of named tables), items, x-path (an absolute path), x-choices-from (agents | llms | connections | compartments | efforts | models: the choices are cpt's). At most 200 fields, 4 deep.",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^ext/[a-z0-9][a-z0-9_-]*\\.toml$"
+        },
+        "title": {},
+        "description": {},
+        "schema": {
+          "type": "object"
+        }
+      }
     }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "static"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "panel"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "form"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "form"
+        ]
+      }
+    }
+  ]
 }

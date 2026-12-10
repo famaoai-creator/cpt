@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-list/1",
+  "title": "cpt kit list result",
+  "description": "The kits installed in cpt's config folder (cpt kit install), each with its version, description, the definitions it requires and the sha256 of its kit.toml. Read by projects/console to show the kits.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "items"],
+  "properties": {
+    "schema": { "const": "cpt.kit-list/1" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kit", "version"],
+        "properties": {
+          "kit": { "type": "string" },
+          "version": { "type": "integer" },
+          "description": { "type": ["string", "null"] },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type", "need"],
+              "properties": { "type": { "type": "string" }, "need": { "enum": ["required", "optional"] }, "why": { "type": ["string", "null"] } }
+            }
+          },
+          "sha256": { "type": "string" }
+        }
+      }
+    }
+  }
+}

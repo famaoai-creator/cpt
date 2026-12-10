@@ -95,7 +95,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       llms: "LLM・モデル", compartments2: "コンパートメント", contracts: "LLM の契約（connections.toml）", builtinLlm: "組み込み（設定は契約を作って）", agent: "エージェント",
       defModel: "既定のモデル", allowedModels: "使ってよいモデル（カンマか改行区切り。空なら制限なし）", effort: "既定のエフォート", newContract: "新しい契約", contractName: "契約の名前（例: b-sonnet）",
       remove: "外す", detected: "この機械で見つかった LLM", addToConn: "契約に足す", inConn: "定義済み", notUsable: "cpt run ではまだ使えません", windows: "コンテクストの窓（models.toml）",
-      modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", needAccept: "保存しました。承認すると有効になります。",
+      modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", needAccept: "保存しました。承認すると有効になります。", kits: "キット", noVoice: "押して話すは未登録です（設定 › 音声・機器）", set_home: "ホーム", set_ai: "AI（LLM・モデル）", set_compartments: "コンパートメント", set_devices: "音声・機器", set_look: "見た目", set_layouts: "レイアウト", set_keys: "キー", set_operator: "運用者のファイル", set_file: "console.toml", set_ext: "拡張",
       compartment: "コンパートメント", allow: "使ってよいもの（allow）", roles: "役割（role）", roleName: "名前", roleLlms: "使う LLM（空欄=制限なし）", roleConns: "使う接続（空欄=制限なし）",
       roleWrite: "書けるフォルダ（空欄=制限なし）", roleShell: "シェル", roleInstr: "最初に渡す指示のファイル", addRole: "役割を足す", rawLabel: "ラベルを直接編集", other: "そのほか（直接編集で）",
       noAct: "選んだ行にできることはありません（↑↓で行を選び、a で最初の操作）",
@@ -118,7 +118,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       llms: "LLMs & models", compartments2: "Compartments", contracts: "LLM contracts (connections.toml)", builtinLlm: "Built in (make a contract to set it)", agent: "Agent",
       defModel: "Default model", allowedModels: "Models it may use (comma or line separated; empty: any)", effort: "Default effort", newContract: "New contract", contractName: "Contract name (b-sonnet, ...)",
       remove: "Remove", detected: "LLMs found on this machine", addToConn: "Add as a contract", inConn: "defined", notUsable: "not usable by cpt run yet", windows: "Context windows (models.toml)",
-      modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", needAccept: "Saved. It applies once you accept it.",
+      modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", needAccept: "Saved. It applies once you accept it.", kits: "Kits", noVoice: "Push-to-talk is not registered (Settings › Voice & devices)", set_home: "Home", set_ai: "AI (LLMs, models)", set_compartments: "Compartments", set_devices: "Voice & devices", set_look: "Look", set_layouts: "Layouts", set_keys: "Keys", set_operator: "Operator's files", set_file: "console.toml", set_ext: "Extensions",
       compartment: "Compartment", allow: "What it may use (allow)", roles: "Roles", roleName: "Name", roleLlms: "LLMs (empty: no limit)", roleConns: "Connections (empty: no limit)",
       roleWrite: "Folders it writes (empty: no limit)", roleShell: "Shell", roleInstr: "Instructions file", addRole: "Add a role", rawLabel: "Edit the label directly", other: "Others (edit directly)",
       noAct: "Nothing to do on the focused row (arrows pick a row, a runs its first action)",
@@ -688,6 +688,7 @@ function drawChrome() {
   $("btn-pause").setAttribute("aria-pressed", String(S.paused));
   $("btn-pause").title = S.paused ? T.resume : T.pause;
   setStatus();
+  drawVoice();
 }
 function setStatus() {
   $("status").textContent = (S.paused ? T.paused : S.lastUpdate ? `${T.updated} ${S.lastUpdate.toLocaleTimeString()}` : "") + (S.live && !S.paused ? ` · ${T.live}` : "");
@@ -850,7 +851,8 @@ function commands() {
   for (const c of S.desc.compartments) list.push({ label: `${T.compartmentFilter}: ${c}`, run: () => { S.compartment = c; drawChrome(); loadLayout(); } });
   list.push({ label: T.refresh, run: refreshAll, cmd: "refresh" }, { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" },
     { label: T.theme, run: cycleTheme, cmd: "theme" }, { label: T.settings, run: () => openSettings(), cmd: "settings" }, { label: T.help, run: showHelp, cmd: "help" });
-  for (const t of SETTING_TABS) list.push({ label: `${T.settings}: ${T[t]}`, run: () => openSettings(t) });
+  for (const t of SETTING_TABS) list.push({ label: `${T.settings}: ${T[`set_${t}`] || t}`, run: () => openSettings(t) });
+  list.push({ label: T.kits, run: () => openKits(), cmd: "kits" });
   const keyOf = Object.fromEntries(Object.entries(S.desc.config.keys).map(([k, v]) => [v, k]));
   for (const x of list) x.key = x.cmd ? keyOf[x.cmd] : undefined;
   return list;
@@ -865,6 +867,8 @@ function run(cmd) {
     case "palette": return openPalette();
     case "help": return showHelp();
     case "settings": return openSettings();
+    case "kits": return openKits(arg);
+    case "voice": return voice ? voice.start(new Event("keydown")) : toast(T.noVoice);
     case "theme": return cycleTheme();
     case "compartment": S.compartment = arg || null; drawChrome(); return loadLayout();
     case "focus-next": return setFocus(Math.min(S.frames.length - 1, S.focus + 1));
@@ -908,7 +912,8 @@ function keyName(e) {
   const mods = [e.ctrlKey && "ctrl", e.metaKey && "meta", e.altKey && "alt"].filter(Boolean);
   return [...mods, k].join("+");
 }
-let seq = [], seqTimer = null;
+let seq = [], seqTimer = null, holdKey = null;
+document.addEventListener("keyup", (e) => { if (holdKey && e.key === holdKey) { holdKey = null; if (voice) voice.stop(); } });
 document.addEventListener("keydown", (e) => {
   if ($("modal").open) return;
   if (e.target.closest("input, textarea, select, [contenteditable]")) { if (e.key === "Escape") e.target.blur(); return; }
@@ -917,7 +922,7 @@ document.addEventListener("keydown", (e) => {
   seq.push(k); clearTimeout(seqTimer); seqTimer = setTimeout(() => { seq = []; }, 1000);
   const keys = S.desc?.config.keys || {};
   const typed = seq.join(" ");
-  if (keys[typed]) { e.preventDefault(); seq = []; run(keys[typed]); return; }
+  if (keys[typed]) { e.preventDefault(); seq = []; if (keys[typed] === "voice") holdKey = e.key; run(keys[typed]); return; }
   if (!Object.keys(keys).some((x) => x.startsWith(typed + " "))) seq = [];
 });
 
@@ -931,64 +936,35 @@ async function setValue(key, value) {
 }
 async function reload() { const loc = S.desc?.config.locale; S.desc = await api("GET", "/api/console"); if (S.desc.config.locale !== loc) await loadMessages(); applyLook(); if (!S.desc.config.layout[S.layout]) S.layout = S.desc.config.start; drawChrome(); loadLayout(); }
 
-const SETTING_TABS = ["look", "layouts", "llms", "compartments2", "operator", "keys", "file", "ext"];
-const STYLES = ["standard", "editorial", "midnight-signal", "graphite-executive", "aurora", "paper-minimal"];
-// A settings row: its label (and description), then its control.
-const row = (label, control, description, stacked) => kb("ui:setting-row", { label, description: description || undefined, layout: stacked ? "stacked" : undefined }, control);
+// The settings, the kits and push-to-talk are modules of their own (settings.js, kits.js,
+// voice.js), loaded when first used; they get the page's helpers here, nothing global.
+const E = {
+  get S() { return S; }, get T() { return T; }, key: () => KEY,
+  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, setValue, saveSetting,
+  emptyEl, badgeEl, keysTable, openReview, layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
+  kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
+};
+let kitsMod = null;
 const group = (title, description, ...rows) => kb("ui:settings-group", { title, description: description || undefined }, ...rows);
-
-function openSettings(tab = "look", file) {
-  const c = S.desc.config;
-  const body = h("div", { class: "settings" });
-  const again = () => { $("modal").open && $("modal").close(); openSettings(tab, file); };
-  const nav = h("nav", { class: "settings-nav", "aria-label": T.settings }, SETTING_TABS.map((t) => h("button", { type: "button", "aria-current": t === tab ? "page" : undefined, onclick: () => { $("modal").close(); openSettings(t); } }, T[t])));
-  const pane = h("div", { class: "settings-pane" });
-  body.append(nav, pane);
-  const set = (key, then) => (v) => setValue(key, v).then((ok) => { if (ok && then) then(); });
-  if (tab === "look") {
-    const themes = ["auto", "light", "dark", ...Object.keys(c.theme)];
-    const seg = (name, values, current, labels, after) => field(values.length <= 5 ? "ui:segmented" : "ui:select", { label: name, hide_label: true, value: current, options: opts(values, labels) }, set(after.key, after.then)).el;
-    const accent = h("input", { type: "color", class: "color", value: c.look.accent, "aria-label": T.accent, onchange: (e) => setValue("look.accent", e.target.value) });
-    const scale = field("ui:slider", { label: T.scale, hide_label: true, min: 0.75, max: 1.5, step: 0.05, value: c.look.font_scale }, (v) => setValue("look.font_scale", Number(v)));
-    const secs = field("ui:text-field", { label: T.seconds, hide_label: true, type: "number", min: 2, max: 3600, value: c.refresh.seconds });
-    secs.input?.addEventListener("change", () => setValue("refresh.seconds", Number(secs.get())));
-    pane.append(
-      group(T.look, null,
-        row(T.theme, seg(T.theme, themes, c.look.theme, null, { key: "look.theme", then: () => { S.themeOverride = null; again(); } })),
-        row(T.style, seg(T.style, STYLES, c.look.style || "standard", null, { key: "look.style", then: again }), T.styleHint),
-        row(T.density, seg(T.density, ["comfortable", "compact"], c.look.density, [T.comfortable, T.compact], { key: "look.density", then: again })),
-        row(T.accent, accent, T.accentHint),
-        row(`${T.scale} (${c.look.font_scale})`, scale.el)),
-      group(T.behaviour, null,
-        row(T.locale, seg(T.locale, ["ja", "en"], c.locale, ["日本語", "English"], { key: "locale", then: again })),
-        row(T.seconds, secs.el),
-        row(T.start, field("ui:select", { label: T.start, hide_label: true, value: c.start, options: Object.keys(c.layout).map((n) => ({ value: n, label: c.layout[n].title || n })) }, set("start")).el),
-        row(T.surface, kb("ui:text", { text: S.desc.surface || T.noSurface, variant: "muted" }))));
-  } else if (tab === "layouts") {
-    pane.append(layoutEditor());
-  } else if (tab === "operator") {
-    pane.append(operatorEditor(file));
-  } else if (tab === "llms") {
-    pane.append(llmEditor());
-  } else if (tab === "compartments2") {
-    pane.append(compartmentEditor(file));
-  } else if (tab === "keys") {
-    pane.append(group(T.keys, `[keys] — ${S.desc.commands.join(", ")}`, keysTable(c.keys)));
-  } else if (tab === "file") {
-    const ta = field("ui:textarea", { label: T.file, hide_label: true, rows: 22 });
-    ta.input?.setAttribute("spellcheck", "false"); ta.input?.classList.add("mono");
-    const msg = h("div", {}, kb("ui:text", { text: T.fileHint, variant: "muted" }));
-    api("GET", "/api/settings").then((r) => { ta.input.value = r.text; ta.value = r.text; msg.replaceChildren(kb("ui:text", { text: `${r.path} — ${T.fileHint}`, variant: "muted" })); });
-    pane.append(msg, ta.el, h("div", { class: "row end" }, btn(T.save, "primary", async () => {
-      try { const r = await api("PUT", "/api/settings", { text: ta.input.value }); if (r.saved) { toast(T.saved); await reload(); } else msg.replaceChildren(callout("danger", T.notSaved, r.problems.join("\n"))); } catch (e) { msg.replaceChildren(callout("danger", e.message)); }
-    })));
-  } else if (tab === "ext") {
-    const ext = S.desc.panels.filter((p) => !p.builtin);
-    pane.append(group(T.extPanels, null, ext.length ? kb("ui:list", { items: ext.map((p) => ({ title: p.title, meta: p.name })) }) : emptyEl()),
-      group(T.extViews, null, S.desc.views.length ? kb("ui:list", { items: S.desc.views.map((v) => ({ title: v })) }) : emptyEl()),
-      group(T.surface, "<config>/ext/console.toml — cpt ext status / cpt ext accept", kb("ui:text", { text: S.desc.surface || T.noSurface })));
-  }
-  modal(T.settings, body, [{ label: T.close, result: true }], true);
+const SETTING_TABS = ["home", "ai", "compartments", "devices", "look", "layouts", "keys", "operator", "file", "ext"];
+async function openSettings(tab = "home", file) {
+  try {
+    kitsMod = kitsMod || await import("/kits.js");
+    const m = await import("/settings.js");
+    if ($("modal").open) $("modal").close();
+    m.openSettingsPage(E, tab === "llms" ? "ai" : tab === "compartments2" ? "compartments" : tab, file);
+  } catch (e) { toast(e.message, "bad"); }
+}
+async function openKits(kit) {
+  try { kitsMod = kitsMod || await import("/kits.js"); if ($("modal").open) $("modal").close(); kitsMod.openKitsPage(E, kit); } catch (e) { toast(e.message, "bad"); }
+}
+// Push-to-talk, when its program is registered: a button that records while held.
+let voice = null;
+async function drawVoice() {
+  const there = document.querySelector(".tools .mic");
+  if (!S.desc.voice) { if (there) there.remove(); voice = null; return; }
+  if (there) return;
+  try { const m = await import("/voice.js"); voice = m.voiceButton(E); $("btn-palette").before(voice.el); } catch (e) { toast(e.message, "bad"); }
 }
 
 // Saving one of cpt's settings: what cpt said, then (for operator's files) the accept.
@@ -1014,112 +990,6 @@ function acceptBar(st, person, again) {
 }
 const viewOnlyNote = () => callout("info", T.viewOnly, T.viewOnlyHint);
 const loading = () => kb("ui:skeleton", { lines: 4, shape: "card" });
-const EFFORTS = ["", "minimal", "low", "medium", "high", "xhigh", "max"];
-const AGENTS = ["claude", "codex", "devin", "grok", "agy"];
-
-function llmEditor() {
-  const wrap = h("div", {}, loading());
-  const again = () => { $("modal").open && $("modal").close(); openSettings("llms"); };
-  api("GET", "/api/llms").then((r) => {
-    const conns = (r.connections || []).filter((x) => x.kind === "llm");
-    const ro = !r.person;
-    const known = [...new Set([...(r.models?.set || []), ...(r.models?.builtin || [])].map((m) => m.model))];
-    const withModels = (f) => { f.input?.setAttribute("list", "known-models"); return f; };
-    const contract = (x) => {
-      const model = withModels(field("ui:text-field", { label: T.defModel, value: x.model || "", disabled: ro }));
-      const models = field("ui:textarea", { label: T.allowedModels, value: (x.models || []).join("\n"), rows: 3, disabled: ro });
-      const effort = field("ui:select", { label: T.effort, value: x.effort || "", options: opts(EFFORTS, EFFORTS.map((e) => e || T.unset)), disabled: ro });
-      return kb("ui:section", { title: x.name, description: `${T.agent}: ${x.agent}` }, model.el, models.el, effort.el,
-        h("div", { class: "row end" },
-          btn(T.remove, "ghost", () => confirm(`${T.remove}: ${x.name}?`) && saveSetting("PUT", "/api/llms", { name: x.name, remove: true }, again), { disabled: ro }),
-          btn(T.save, "primary", () => saveSetting("PUT", "/api/llms", { name: x.name, model: model.get(), models: models.get(), effort: effort.get() }, again), { disabled: ro })));
-    };
-    const nName = field("ui:text-field", { label: T.contractName, placeholder: "b-sonnet", disabled: ro, required: true });
-    const nAgent = field("ui:select", { label: T.agent, value: "claude", options: opts(AGENTS), disabled: ro });
-    const nModel = withModels(field("ui:text-field", { label: T.defModel, disabled: ro }));
-    const nModels = field("ui:textarea", { label: T.allowedModels, rows: 3, disabled: ro });
-    const nEffort = field("ui:select", { label: T.effort, value: "", options: opts(EFFORTS, EFFORTS.map((e) => e || T.unset)), disabled: ro });
-    const detected = kb("ui:table", { columns: [{ key: "name", label: "LLM" }, { key: "detail", label: "", mono: true }, { key: "x", label: "", align: "end" }],
-      rows: (r.detected || []).map((d) => ({ name: d.found.name, detail: d.found.detail, x: "" })) });
-    detected.querySelectorAll("tbody tr").forEach((tr, i) => {
-      const d = (r.detected || [])[i]; const td = tr.lastElementChild; if (!d || !td) return;
-      td.replaceChildren(d.defined_in_connections ? badgeEl(T.inConn, "success") : d.found.connection ? btn(T.addToConn, "secondary", () => saveSetting("PUT", "/api/llms", { add: d.found.connection }, again), { small: true, disabled: ro }) : d.found.usable_by_cpt_run ? "" : badgeEl(T.notUsable, "neutral"));
-    });
-    const windows = (r.models?.set || []).map((m) => ({ ...m, mine: true })).concat((r.models?.builtin || []).map((m) => ({ ...m, mine: false })));
-    const winTable = kb("ui:table", { columns: [{ key: "model", label: T.modelId, mono: true }, { key: "context", label: T.context, align: "end" }, { key: "output", label: T.output, align: "end" }, { key: "x", label: "", align: "end" }],
-      rows: windows.map((m) => ({ model: m.model, context: fmtTokens(m.context), output: fmtTokens(m.output), x: "" })) });
-    winTable.querySelectorAll("tbody tr").forEach((tr, i) => {
-      const m = windows[i]; const td = tr.lastElementChild; if (!m || !td) return;
-      td.replaceChildren(m.mine ? btn(T.remove, "ghost", () => saveSetting("PUT", "/api/models", { model: m.model, remove: true }, again), { small: true, disabled: ro }) : badgeEl(T.builtinTable, "neutral"));
-    });
-    const wModel = withModels(field("ui:text-field", { label: T.modelId, disabled: ro }));
-    const wCtx = field("ui:text-field", { label: T.context, placeholder: "1000000", disabled: ro });
-    const wOut = field("ui:text-field", { label: T.output, placeholder: "128000", disabled: ro });
-    const builtins = conns.filter((x) => x.builtin).map((x) => x.name);
-    wrap.replaceChildren(
-      h("datalist", { id: "known-models" }, known.map((m) => h("option", { value: m }))),
-      acceptBar(r.status, r.person, again) || h("span", {}),
-      ro ? viewOnlyNote() : h("span", {}),
-      r.error ? callout("danger", r.error) : h("span", {}),
-      group(T.contracts, [r.file, builtins.length ? `${T.builtinLlm}: ${builtins.join(", ")}` : ""].filter(Boolean).join("\n"),
-        h("div", { class: "cards" }, conns.filter((x) => !x.builtin).map(contract)),
-        kb("ui:disclosure", { summary: `＋ ${T.newContract}` }, nName.el, nAgent.el, nModel.el, nModels.el, nEffort.el,
-          h("div", { class: "row end" }, btn(T.save, "primary", () => saveSetting("PUT", "/api/llms", { name: nName.get(), agent: nAgent.get(), model: nModel.get(), models: nModels.get(), effort: nEffort.get() }, again), { disabled: ro })))),
-      group(T.detected, null, detected),
-      group(T.windows, null, winTable,
-        h("div", { class: "row fields" }, wModel.el, wCtx.el, wOut.el, btn(T.save, "primary", () => saveSetting("PUT", "/api/models", { model: wModel.get(), context: wCtx.get(), output: wOut.get() }, again), { disabled: ro }))));
-  }).catch((e) => wrap.replaceChildren(callout("danger", e.message)));
-  return wrap;
-}
-
-function compartmentEditor(want) {
-  const wrap = h("div", {}, loading());
-  api("GET", "/api/labels").then((r) => {
-    const ro = !r.person;
-    const names = (r.names || []).map((n) => n.name);
-    const items = r.items || [];
-    let cur = items.find((l) => l.compartment === want) || items.find((l) => l.compartment === S.compartment) || items[0];
-    const again = () => { $("modal").open && $("modal").close(); openSettings("compartments2", cur && cur.compartment); };
-    const draw = () => {
-      const l = cur;
-      if (!l) return wrap.replaceChildren(emptyEl());
-      const info = l.label || {};
-      const allow = new Set(info.allow || []);
-      const pick = field("ui:select", { label: T.compartment, value: l.compartment, options: items.map((x) => ({ value: x.compartment, label: x.compartment })), help: l.file }, (v) => { cur = items.find((x) => x.compartment === v); draw(); });
-      const allowBox = h("div", { class: "checks" }, [...new Set([...names, ...allow])].map((n) => field("ui:checkbox", { label: n, value: allow.has(n), disabled: ro }, (on) => { on ? allow.add(n) : allow.delete(n); }).el));
-      const extraAllow = field("ui:text-field", { label: T.allowMore, placeholder: "host.example.com, claude-ai:Gmail", disabled: ro });
-      const roles = (info.roles || []).map((x) => ({ ...x }));
-      const roleList = h("div", { class: "cards" });
-      const list = (v) => (v == null ? "" : v.join(", "));
-      const parse = (t) => { const x = String(t || "").trim(); return x === "" ? null : x.split(/[,\n]/).map((y) => y.trim()).filter(Boolean); };
-      const drawRoles = () => roleList.replaceChildren(...roles.map((x, i) => kb("ui:section", { title: x.name || T.roleName },
-        field("ui:text-field", { label: T.roleName, value: x.name || "", disabled: ro, required: true }, (v) => { x.name = v; }).el,
-        field("ui:text-field", { label: T.roleLlms, value: list(x.llms), disabled: ro }, (v) => { x.llms = parse(v); }).el,
-        field("ui:text-field", { label: T.roleConns, value: list(x.connections), disabled: ro }, (v) => { x.connections = parse(v); }).el,
-        field("ui:text-field", { label: T.roleWrite, value: list(x.write), disabled: ro }, (v) => { x.write = parse(v); }).el,
-        field("ui:switch", { label: T.roleShell, value: x.shell !== false, disabled: ro }, (v) => { x.shell = !!v; }).el,
-        field("ui:text-field", { label: T.roleInstr, value: x.instructions || "", disabled: ro }, (v) => { x.instructions = v; }).el,
-        h("div", { class: "row end" }, btn(T.remove, "ghost", () => { roles.splice(i, 1); drawRoles(); }, { disabled: ro })))));
-      drawRoles();
-      const raw = field("ui:textarea", { label: T.rawLabel, hide_label: true, value: l.text, rows: 14, disabled: ro });
-      raw.input?.setAttribute("spellcheck", "false"); raw.input?.classList.add("mono");
-      const others = ["intake", "recipe", "channel"].flatMap((k) => (info[k] || []).map((n) => `${k}.${n}`)).concat(info.talk ? ["talk"] : [], info.keep ? ["keep"] : []);
-      const save = (body) => saveSetting("PUT", `/api/labels/${encodeURIComponent(l.compartment)}`, { was: l.sha256, ...body }, () => { reload(); again(); });
-      wrap.replaceChildren(
-        ro ? viewOnlyNote() : h("span", {}),
-        l.error ? callout("danger", l.error) : h("span", {}),
-        pick.el,
-        group(T.allow, T.allowHint, allowBox, extraAllow.el),
-        group(T.roles, T.rolesHint, roleList, h("div", { class: "row" }, btn(`＋ ${T.addRole}`, "secondary", () => { roles.push({ name: "", shell: true }); drawRoles(); }, { disabled: ro }))),
-        others.length ? kb("ui:text", { text: `${T.other}: ${others.join(", ")}`, variant: "muted" }) : h("span", {}),
-        h("div", { class: "row end" }, btn(T.save, "primary", () => save({ allow: [...allow, ...(parse(extraAllow.get()) || [])], roles: roles.filter((x) => (x.name || "").trim()) }), { disabled: ro })),
-        kb("ui:disclosure", { summary: T.rawLabel }, raw.el, h("div", { class: "row end" }, btn(T.save, "primary", () => save({ text: raw.input.value }), { disabled: ro }))));
-    };
-    draw();
-  }).catch((e) => wrap.replaceChildren(callout("danger", e.message)));
-  return wrap;
-}
-
 function operatorEditor(want) {
   const wrap = h("div", {}, loading());
   api("GET", "/api/operator").then((r) => {
