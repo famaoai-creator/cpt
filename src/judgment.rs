@@ -131,22 +131,27 @@ pub struct Judged {
     pub run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// What judged: a role's LLM connection and model (`<llm>/<model>`, from its launch's
-    /// record), a judge program's pinned SHA-256 (`sha256:<hex>`). A record earned by one
+    /// What judged: a role's LLM connection, model and effort (`<llm>/<model>@<effort>`, from
+    /// its launch's record), a judge program's pinned SHA-256 (`sha256:<hex>`). A record earned by one
     /// does not count for another (see [`tally`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
 }
 
-/// What ran the launch `run`: its LLM connection and model, as its record has them. A
-/// launch with no model named ran its agent's default: only the connection is known.
+/// What ran the launch `run`: its LLM connection, model and effort, as its record has them
+/// (`<llm>/<model>@<effort>`). A launch with no model or effort named ran its agent's
+/// default for it: only what was named is known.
 pub fn engine_of_run(root: &Path, run: Option<&str>) -> Option<String> {
     let l = crate::life::launch(root, run?).ok()??;
-    let llm = l.start["llm"].as_str().filter(|x| !x.is_empty())?;
-    Some(match l.start["model"].as_str().filter(|m| !m.is_empty()) {
-        Some(m) => format!("{llm}/{m}"),
-        None => llm.to_owned(),
-    })
+    let named = |k: &str| l.start[k].as_str().filter(|x| !x.is_empty());
+    let mut engine = named("llm")?.to_owned();
+    if let Some(m) = named("model") {
+        engine = format!("{engine}/{m}");
+    }
+    if let Some(e) = named("effort") {
+        engine = format!("{engine}@{e}");
+    }
+    Some(engine)
 }
 
 /// Record a judgment about `decision` on `subject`, made for rule `rule` (or for the review).
@@ -621,6 +626,29 @@ mod tests {
         assert_eq!(run(&[j("b:a-4", Some("claude/opus"))], &mut settled, &mut engines), (1, 3));
         // No engine kept for a scope: every judgment there counts, as before.
         assert!(Engines::default().counts(Some("x")) && Engines::default().counts(None));
+    }
+
+    #[test]
+    fn a_keys_engine_is_the_connection_model_and_effort_of_its_launch() {
+        let d = std::env::temp_dir().join(format!("cpt-judgment-launch-{}", std::process::id()));
+        let root = d.join("tree");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let b = CompartmentId::new("b").unwrap();
+        let start = |run: &str, more: Value| crate::life::start_with(&root, &b, run, "b-claude", 1, more.as_object().cloned().unwrap()).unwrap();
+        start("r1", json!({ "model": "opus", "effort": "high" }));
+        start("r2", json!({ "model": "opus", "effort": "low" }));
+        start("r3", json!({ "model": "opus" }));
+        start("r4", json!({ "effort": "high" }));
+        start("r5", json!({}));
+        let of = |run: &str| engine_of_run(&root, Some(run));
+        assert_eq!(of("r1").as_deref(), Some("b-claude/opus@high"));
+        assert_eq!(of("r2").as_deref(), Some("b-claude/opus@low"), "another effort is another engine");
+        assert_eq!(of("r3").as_deref(), Some("b-claude/opus"));
+        assert_eq!(of("r4").as_deref(), Some("b-claude@high"));
+        assert_eq!(of("r5").as_deref(), Some("b-claude"));
+        assert_eq!((of("r-none"), engine_of_run(&root, None)), (None, None));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

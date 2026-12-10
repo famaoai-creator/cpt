@@ -3,7 +3,8 @@ earned that record (src/judgment.rs: tally, Engines::counts, other_engine, refre
 src/cli/decide.rs: turn_keys; src/autonomy.rs: consider, KeyRecord::short).
 
 One rule with one key (a role) in one compartment for one decision, asking for NEED settled
-judgments. The key is run by an engine (the role's LLM connection and model): A or B. The
+judgments. The key is run by an engine (the role's LLM connection, model and effort): A or
+B. The
 person may change it in the label. cpt keeps, at each refresh (`cpt autonomy tick`), the
 engine of the key's latest judgment and the record of that engine.
   change     the person changes the key's engine
