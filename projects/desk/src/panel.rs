@@ -281,10 +281,25 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Valu
             )
         })
         .collect();
+    // A desk under a hold does nothing on its own: say so first, so a quiet board is not
+    // read as nothing to do.
+    let holds: Vec<String> = base
+        .call(&["hold", "list"], "cpt.holds/1")
+        .map(|o| o.value["items"].as_array().into_iter().flatten().filter_map(|h| h["scope"].as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
     let mut hint = Vec::new();
+    for (c, _, _) in desks {
+        if let Some(h) = [format!("ext:desk/{c}"), format!("compartment:{c}"), "all".to_owned()].into_iter().find(|s| holds.contains(s)) {
+            hint.push(format!(
+                "{} {h}{}",
+                t(req, "保留中：", "Held:"),
+                t(req, "（tick も話しかけも進みません。保留の枠で解けます）", " (no tick or message goes on; lift it in Holds)")
+            ));
+        }
+    }
     hint.extend(notice);
     hint.extend(errors);
-    if hint.is_empty() {
+    if hint.iter().all(|h| h.starts_with(t(req, "保留中：", "Held:"))) {
         hint.extend(replies);
     }
     json!({

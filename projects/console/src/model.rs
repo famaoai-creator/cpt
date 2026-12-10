@@ -178,6 +178,9 @@ pub struct Tile {
     /// Where a click goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<Action>,
+    /// The panel it counts, when that panel is on the same page: a click moves to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

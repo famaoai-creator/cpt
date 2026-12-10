@@ -6,23 +6,6 @@
 
 use super::*;
 
-/// A unix time as RFC 3339 (UTC), for the `time` cells.
-fn when(v: &Value) -> Value {
-    match v.as_i64() {
-        Some(t) => {
-            let (d, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-            json!(format!(
-                "{}T{:02}:{:02}:{:02}Z",
-                crate::civil(d),
-                s / 3600,
-                s / 60 % 60,
-                s % 60
-            ))
-        }
-        None => Value::Null,
-    }
-}
-
 fn held_scopes(src: &Source) -> Vec<String> {
     src.json(None, &["hold", "list"], "cpt.holds/1")
         .map(|v| items(&v).iter().map(|h| s(&h["scope"])).collect())
@@ -319,6 +302,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
                 tone: Some("muted".into()),
                 hint: Some(s(&b["error"])),
                 go: None,
+                panel: None,
             });
             continue;
         }
@@ -346,6 +330,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
             tone: Some(tone.into()),
             hint: Some(hint),
             go: None,
+            panel: None,
         });
     }
     let total = &v["total"];
@@ -367,6 +352,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
             .into(),
         ),
         go: None,
+        panel: None,
     });
     let mut p = panel(View::Tiles { tiles }, Some(near));
     if v["budgets"].as_array().is_none_or(Vec::is_empty) {
@@ -435,6 +421,7 @@ pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
             value,
             tone: Some(tone.into()),
             hint,
+            panel: go.is_none().then(|| kind.to_owned()),
             go,
         }
     };
@@ -511,6 +498,10 @@ mod tests {
         assert_eq!(when(&json!(0)), json!("1970-01-01T00:00:00Z"));
         assert_eq!(when(&json!(1_765_400_000)), json!("2025-12-10T20:53:20Z"));
         assert_eq!(when(&Value::Null), Value::Null);
+        // What is already RFC 3339 passes as it is (the queue's created is seconds, a
+        // hold's at a string: both reach the face as RFC 3339).
+        assert_eq!(when(&json!("2026-12-10T01:36:00Z")), json!("2026-12-10T01:36:00Z"));
+        assert_eq!(when(&json!(1_796_866_551)), json!("2026-12-10T01:35:51Z"));
     }
 
     #[test]

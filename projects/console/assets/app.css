@@ -102,11 +102,13 @@ textarea.mono { font: .86em/1.5 var(--mono); }
 .kb-list__item[data-tone="info"] { box-shadow: inset 3px 0 0 var(--info); }
 
 /* tiles: the kit's metrics */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; padding: var(--pad); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); gap: 10px; padding: var(--pad); }
 .tile { text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 0; border-left: 4px solid var(--line); font: inherit; color: inherit; }
 button.tile { cursor: pointer; }
 button.tile:hover { border-color: var(--accent); }
 .tile .kb-metric { border: 0; background: none; box-shadow: none; }
+/* A label on one line (Japanese breaks anywhere): shortened with …, whole in the title. */
+.tile .kb-metric__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .8em; }
 .tile[data-tone="ok"] { border-left-color: var(--ok); } .tile[data-tone="warn"] { border-left-color: var(--warn); }
 .tile[data-tone="bad"] { border-left-color: var(--bad); } .tile[data-tone="info"] { border-left-color: var(--info); }
 .textview { padding: var(--pad); white-space: pre-wrap; }
@@ -215,8 +217,7 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 
 /* board: lanes side by side (a desk's threads by state); a lane's tone colors its dot and
    its cards' edge. Cards are focusable: arrows move, Enter opens, a acts. */
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: 10px; padding: var(--pad); align-items: start; min-height: 100%; }
-@media (max-width: 1000px) { .board { grid-auto-flow: row; grid-auto-columns: auto; } }
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; padding: var(--pad); align-items: start; min-height: 100%; }
 .lane { background: var(--raised); border-radius: var(--radius); padding: 8px; min-height: 80px; }
 .lane-head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: .9em; padding: 2px 4px 8px; }
 .lane-head .count { margin-left: auto; }

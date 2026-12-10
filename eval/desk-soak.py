@@ -19,6 +19,7 @@ It measures what a week-long run would be judged by, and checks the pass line:
 Exit 0 when the pass line holds; the JSON report on stdout either way.
 """
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -119,12 +120,16 @@ def core_head():
         return None, None
 
 
-def soak(bin_dir, ticks, tick_minutes, say_every, fail_share, seed, max_waiting_per_day):
+def soak(bin_dir, ticks, tick_minutes, say_every, fail_share, seed, max_waiting_per_day, keep=None):
     cpt, desk = (bin_dir / "cpt").resolve(), (bin_dir / "cpt-desk").resolve()
     require(cpt.is_file() and desk.is_file(), "build cpt and cpt-desk first (cargo build -p cpt -p cpt-desk)")
     before = core_head()
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="cpt-desk-soak-") as temp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+    if keep is not None:
+        require(not keep.exists() or not any(keep.iterdir()), f"--keep {keep}: the folder must be new or empty")
+        keep.mkdir(parents=True, exist_ok=True)
+    place = contextlib.nullcontext(str(keep)) if keep is not None else tempfile.TemporaryDirectory(prefix="cpt-desk-soak-")
+    with place as temp, ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         server.rng, server.fail_share, server.errors = random.Random(seed), 0.0, []
         server.calls = server.failed_calls = server.coordinator_turns = server.thread_turns = server.continued = 0
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -254,11 +259,13 @@ if __name__ == "__main__":
     p.add_argument("--say-every", type=int, default=6, help="a message from the person every N ticks (0: none)")
     p.add_argument("--fail-share", type=float, default=0.15, help="share of model calls that fail in the bad stretch")
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--keep", type=Path, default=None,
+                   help="run in this new or empty folder and leave it (the tree, config and state), e.g. to open cpt-console on it; the fake model is gone afterwards")
     p.add_argument("--max-waiting-per-day", type=float, default=24.0,
                    help="pass line: what may wait on the person per simulated day")
     a = p.parse_args()
     if a.ticks < 12:
         p.error("--ticks is at least 12 (a hold, a bad stretch and an outage each take a few)")
-    r = soak(a.bin, a.ticks, a.tick_minutes, a.say_every, a.fail_share, a.seed, a.max_waiting_per_day)
+    r = soak(a.bin, a.ticks, a.tick_minutes, a.say_every, a.fail_share, a.seed, a.max_waiting_per_day, a.keep.resolve() if a.keep else None)
     print(json.dumps(r, indent=1, ensure_ascii=False))
     raise SystemExit(0 if r["pass"] else 1)
