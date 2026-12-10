@@ -39,7 +39,7 @@ struct T {
 
 impl T {
     /// A compartment whose meeting `m1` is granted from a second ago for `seconds`; `extra`
-    /// goes into capture.toml.
+    /// goes into media.toml.
     fn new(segment: u32, seconds: i64, extra: &str) -> T {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
@@ -60,7 +60,7 @@ impl T {
     fn grant(&self, segment: u32, seconds: i64, extra: &str) {
         let now = cpt::clock::now_unix();
         self.w(
-            &self.config.join("ext/capture.toml"),
+            &self.config.join("ext/media.toml"),
             &format!(
                 "folder = \"{}\"\nffmpeg = \"{}\"\noutput = \"work/meetings\"\nsegment_seconds = {segment}\nmicrophone = {{ uid = \"mic\" }}\nloopback = {{ uid = \"loop\" }}\n{extra}\n[[grants]]\nevent = \"m1\"\nstart_unix = {}\nend_unix = {}\n\n[[grants]]\nevent = \"later\"\nstart_unix = {}\nend_unix = {}\n\n[cpt]\nscopes = [\"company-a\"]\n",
                 self.root.join("company-a").display(),

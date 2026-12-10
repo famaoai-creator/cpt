@@ -412,7 +412,7 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        let settings = client.extension_settings("capture")?;
+        let settings = client.extension_settings("media")?;
         let folder = Cpt::path_setting(&settings, "folder")?;
         let mut args = vec![*device];
         let schema = if *device == "capture-camera" {
