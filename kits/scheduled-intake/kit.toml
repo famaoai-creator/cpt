@@ -1,0 +1,20 @@
+schema = "cpt.kit/2"
+name = "scheduled-intake"
+version = 1
+description = "An operator's periodic tick turns scheduled occurrences into drop intake items. An ordinary CPT recipe opens the corresponding Work."
+programs = ["bin/cpt_client.py", "bin/scheduled-intake.py"]
+
+[requires]
+"cpt.cron-schedule/1" = { need = "required", why = "the cron expression, timezone, drop source and downtime policy for a schedule" }
+
+[request]
+label = """
+[intake.scheduled]
+kind = "drop"
+first = "emit"
+
+[recipe.scheduled-review]
+on = ["scheduled"]
+goal = "Read the scheduled intake item {path} and prepare the periodic review."
+artifact = ["work/scheduled/{sid}.md"]
+"""

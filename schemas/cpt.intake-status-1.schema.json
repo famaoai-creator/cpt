@@ -35,6 +35,13 @@
           },
           "label_error": {
             "type": "string"
+          },
+          "first": {
+            "enum": [
+              "baseline",
+              "emit"
+            ],
+            "description": "Effective policy for the first successful poll of this source."
           }
         }
       }
