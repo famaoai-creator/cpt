@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.desk-thread/1",
   "title": "One thread of the desk",
-  "description": "cpt-desk thread <id>: its row, with its last report and its conversation id. Owner: projects/desk.",
+  "description": "cpt-desk thread <id>: its row, with its last report and its conversation id, and its own history: what it was told (to:<id>), what woke it (event:<id>), the tools it called while it ran (live:<id>, from cpt ask --events) and what it reported (thread:<id>), oldest first. Owner: projects/desk.",
   "x-owner": "projects/desk",
   "type": "object",
   "required": [
@@ -59,6 +59,28 @@
         },
         "updated": {
           "type": "integer"
+        }
+      }
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "at",
+          "who",
+          "text"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "who": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
         }
       }
     }

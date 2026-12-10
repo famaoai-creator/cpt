@@ -215,3 +215,53 @@ printf '{{"schema":"cpt.panel/1","title":"Desk","hint":"%s","view":{{"type":"tex
     let last: serde_json::Value = serde_json::from_str(asked.lines().last().unwrap()).unwrap();
     assert_eq!(last["action"], json!({ "name": "say:d", "input": { "text": "hello\nthere" } }));
 }
+
+#[test]
+fn push_to_talk_runs_only_the_pinned_voice_program_and_takes_only_its_answer() {
+    let d = tempfile::tempdir().unwrap();
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    // It reads the WAV on its standard input and says how many bytes it heard.
+    let ok = program(d.path(), "voice", r#"n=$(wc -c | tr -d ' '); printf '{"schema":"cpt.voice-utterance/1","text":"heard %s","duration_ms":1}' "$n""#);
+    let with = |command: &str, sha256: &str| {
+        Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "settings": { "voice": { "command": [command], "sha256": sha256 } } }))
+    };
+    let x = with(&ok, &sha256_file(Path::new(&ok)).unwrap());
+    assert_eq!(x.transcribe(&src, b"RIFF1234").unwrap()["text"], "heard 8");
+    // Another program than the pinned one does not run.
+    assert!(with(&ok, &"0".repeat(64)).transcribe(&src, b"x").unwrap_err().contains("not the program that was pinned"));
+    // An answer that is not an utterance is refused.
+    let other = program(d.path(), "other", r#"cat >/dev/null; printf '{"schema":"cpt.panel/1"}'"#);
+    assert!(with(&other, &sha256_file(Path::new(&other)).unwrap()).transcribe(&src, b"x").unwrap_err().contains("cpt.voice-utterance/1"));
+    // A relative program is a settings problem, not a program run.
+    let x = with("voice", &"0".repeat(64));
+    assert!(x.voice.is_none() && x.problems.iter().any(|p| p.contains("voice")));
+}
+
+#[test]
+fn a_forms_check_is_the_projects_and_runs_only_as_pinned() {
+    let d = tempfile::tempdir().unwrap();
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let form = d.path().join("form.json");
+    std::fs::write(&form, r#"{"file":"ext/voice.toml","title":"Voice","schema":{"type":"object","properties":{"folder":{"type":"string"}}}}"#).unwrap();
+    let form_pin = sha256_file(&form).unwrap();
+    // It refuses a relative folder, and says which key.
+    let check = program(
+        d.path(),
+        "check",
+        r#"req=$(cat); case "$req" in *'"folder":"/'*) printf '{"schema":"cpt.settings-check/1","ok":true,"problems":[]}' ;; *) printf '{"schema":"cpt.settings-check/1","ok":false,"problems":[{"key":"folder","message":"an absolute path"}]}' ;; esac"#,
+    );
+    let with = |pin: &str| {
+        Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "settings": { "form": [
+            { "name": "project-voice", "file": form.to_string_lossy(), "sha256": form_pin, "check": [check], "check_sha256": pin } ] } }))
+    };
+    let x = with(&sha256_file(Path::new(&check)).unwrap());
+    assert_eq!(x.forms().len(), 1);
+    assert!(x.check_form(&src, "project-voice", "ext/voice.toml", &json!({ "folder": "/rec" }), "folder = \"/rec\"\n").unwrap().is_empty());
+    assert_eq!(x.check_form(&src, "project-voice", "ext/voice.toml", &json!({ "folder": "rec" }), "folder = \"rec\"\n").unwrap(), ["folder: an absolute path"]);
+    // Another program than the pinned one is not asked: nothing is saved.
+    assert!(with(&"0".repeat(64)).check_form(&src, "project-voice", "ext/voice.toml", &json!({}), "").unwrap_err().contains("not the program that was pinned"));
+    // A check without its pin is a settings problem.
+    let half = Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "settings": { "form": [
+        { "name": "project-voice", "file": form.to_string_lossy(), "sha256": form_pin, "check": [check] } ] } }));
+    assert!(half.forms.is_empty() && half.problems.iter().any(|p| p.contains("check_sha256")));
+}

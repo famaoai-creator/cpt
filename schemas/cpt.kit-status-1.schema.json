@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-status/1",
+  "title": "cpt kit status <kit> [--compartment <c>] result",
+  "description": "Whether what an installed kit requests is in the person's files (a compartment's label, connections.toml, autonomy.toml), read only, and whether the compartment has the definitions it requires. It exits 1 while not all is adopted and satisfied, with this answer on its standard output. A label request is compared only with --compartment (adopted is null without it). Read by projects/console to build a kit's steps.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "kit", "requests", "all_adopted", "requires", "requires_satisfied"],
+  "properties": {
+    "schema": { "const": "cpt.kit-status/1" },
+    "kit": { "type": "string" },
+    "version": { "type": "integer" },
+    "installed": {},
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["file", "adopted", "text"],
+        "properties": {
+          "request": { "enum": ["connections", "autonomy"], "description": "absent for the label request" },
+          "file": { "type": "string" },
+          "adopted": { "type": ["boolean", "null"] },
+          "text": { "type": "string", "description": "the TOML the kit requests be in that file" }
+        }
+      }
+    },
+    "all_adopted": { "type": "boolean" },
+    "hint": { "type": ["string", "null"] },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "need"],
+        "properties": {
+          "type": { "type": "string" },
+          "need": { "enum": ["required", "optional"] },
+          "why": { "type": ["string", "null"] },
+          "present": { "type": ["boolean", "null"] },
+          "names": { "type": ["array", "null"], "items": { "type": "string" } }
+        }
+      }
+    },
+    "requires_satisfied": { "type": "boolean" },
+    "missing_required": { "type": "array", "items": { "type": "string" } },
+    "requires_hint": { "type": ["string", "null"] }
+  }
+}

@@ -86,7 +86,9 @@ fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Val
             let db: &Dbs = &store;
             db.migrate(&steps())?;
             let waiting = db.query(sql("SELECT status, at FROM asks WHERE status IN ('new', 'answering') ORDER BY id"), &[])?;
-            Ok((db.query(sql("SELECT at, who, text FROM log ORDER BY seq DESC LIMIT 60"), &[])?, waiting))
+            // What a thread was told (`to:<id>`) is its own history, shown on its card: the
+            // conversation with the desk stays the person's and the desk's.
+            Ok((db.query(sql("SELECT at, who, text FROM log WHERE who NOT LIKE 'to:%' AND who NOT LIKE 'live:%' ORDER BY seq DESC LIMIT 60"), &[])?, waiting))
         });
         match lines {
             Ok((rows, waiting)) => {
@@ -167,7 +169,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
         if matches!(status, "idle" | "failed" | "interrupted") {
             actions.push(program(
                 panel,
-                t(req, "続きを頼む", "Continue"),
+                t(req, "このスレッドと話す", "Talk to this thread"),
                 format!("continue:{c}:{id}"),
                 json!([{ "name": "say", "label": t(req, "スレッドに伝えること", "What to tell the thread"), "kind": "textarea", "required": true }]),
                 None,
@@ -185,6 +187,24 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
             ));
         }
         let report = r["report"].as_str().unwrap_or_default();
+        // The thread's own exchange (what it was told, what woke it, what it said), so a
+        // person can talk to it directly and read back what it heard.
+        let history: Vec<String> = crate::thread_history(db, &id, 12)?
+            .iter()
+            .map(|h| {
+                let who = h["who"].as_str().unwrap_or_default();
+                let mark = if who.starts_with("to:") {
+                    t(req, "→ 依頼", "→ asked")
+                } else if who.starts_with("event:") {
+                    t(req, "⚡ 出来事", "⚡ event")
+                } else if who.starts_with("live:") {
+                    t(req, "… 作業", "… working")
+                } else {
+                    t(req, "← 報告", "← report")
+                };
+                format!("{mark}: {}", clip(h["text"].as_str().unwrap_or_default().trim(), 400))
+            })
+            .collect();
         out.push((
             lane.to_owned(),
             json!({
@@ -194,7 +214,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
                 "badges": badges,
                 "compartment": c,
                 "actions": actions,
-                "detail": { "thread": id, "status": status, "report": report, "updated": r["updated"] },
+                "detail": { "thread": id, "status": status, "report": report, "updated": r["updated"], "history": history.join("\n") },
             }),
         ));
     }

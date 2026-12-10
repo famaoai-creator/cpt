@@ -7,6 +7,7 @@
 //! look and run `cpt ext accept`; installing never accepts the change.
 
 use crate::config;
+use crate::form::Form;
 use crate::model::Panel;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -21,7 +22,50 @@ const MAX_REGISTRATION_BYTES: u64 = 256 << 10;
 #[derive(Debug, Clone)]
 pub struct Contribution {
     pub project: String,
-    pub panel: Panel,
+    pub body: Body,
+}
+
+/// What a project contributes: a static panel (`kind = "static"`), or a form for its own
+/// settings file (`kind = "form"`, see [`crate::form`]). Both are installed the same way.
+#[derive(Debug, Clone)]
+pub enum Body {
+    Panel(Panel),
+    Form(Form),
+}
+
+impl Contribution {
+    /// Its title, as a person reads it.
+    pub fn title(&self) -> String {
+        match &self.body {
+            Body::Panel(p) => p.title.clone(),
+            Body::Form(f) => f.title.as_str().map(str::to_owned).or_else(|| f.title["ja"].as_str().or(f.title["en"].as_str()).map(str::to_owned)).unwrap_or_default(),
+        }
+    }
+
+    /// Where it is registered in ext/console.toml, and the folder its copy goes in.
+    pub fn place(&self) -> (&'static str, &'static str) {
+        match self.body {
+            Body::Panel(_) => ("panel", "console/panels"),
+            Body::Form(_) => ("form", "console/forms"),
+        }
+    }
+
+    /// The bytes installed (and pinned).
+    fn normalized(&self) -> Result<Vec<u8>, String> {
+        match &self.body {
+            Body::Panel(p) => normalized_panel(p),
+            Body::Form(f) => {
+                let mut b = serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?;
+                b.push(b'\n');
+                Ok(b)
+            }
+        }
+    }
+
+    /// The installed copy, relative to `<config>/ext`.
+    pub fn asset(&self) -> String {
+        format!("{}/{}.json", self.place().1, self.project)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,7 +74,10 @@ struct ContributionFile {
     schema: String,
     project: String,
     kind: String,
-    panel: Panel,
+    #[serde(default)]
+    panel: Option<Panel>,
+    #[serde(default)]
+    form: Option<Form>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,14 +143,21 @@ pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, 
     if !config::valid_name(&c.project) {
         return Err(format!("{}: project {:?}: lowercase letters, digits and '-'", path.display(), c.project));
     }
-    if c.kind != "static" {
-        return Err(format!("{}: kind {:?}: only \"static\" is a project panel contribution", path.display(), c.kind));
+    match (c.kind.as_str(), c.panel, c.form) {
+        ("static", Some(panel), None) => {
+            if panel.title.trim().is_empty() {
+                return Err(format!("{}: panel.title is empty", path.display()));
+            }
+            panel.check(views).map_err(|e| format!("{}: panel: {e}", path.display()))?;
+            Ok(Contribution { project: c.project, body: Body::Panel(panel) })
+        }
+        ("form", None, Some(form)) => {
+            form.check().map_err(|e| format!("{}: form: {e}", path.display()))?;
+            Ok(Contribution { project: c.project, body: Body::Form(form) })
+        }
+        ("static" | "form", _, _) => Err(format!("{}: kind {:?} has its {} and nothing else", path.display(), c.kind, if c.kind == "form" { "form" } else { "panel" })),
+        (k, _, _) => Err(format!("{}: kind {k:?}: \"static\" (a panel) or \"form\" (a settings form)", path.display())),
     }
-    if c.panel.title.trim().is_empty() {
-        return Err(format!("{}: panel.title is empty", path.display()));
-    }
-    c.panel.check(views).map_err(|e| format!("{}: panel: {e}", path.display()))?;
-    Ok(Contribution { project: c.project, panel: c.panel })
 }
 
 /// Read and check a batch before any of it is installed. One project may appear once:
@@ -153,22 +207,22 @@ fn normalized_panel(panel: &Panel) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn registered_panel(text: &str, panel: &str) -> Result<Option<toml::Value>, String> {
+fn registered(text: &str, section: &str, name: &str) -> Result<Option<toml::Value>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
     let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
-    Ok(v.get("panel").and_then(|v| v.as_array()).into_iter().flatten().find(|p| p.get("name").and_then(|n| n.as_str()) == Some(panel)).cloned())
+    Ok(v.get(section).and_then(|v| v.as_array()).into_iter().flatten().find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name)).cloned())
 }
 
 /// Compare a checked contribution with `ext/console.toml` and the installed asset. This
 /// reads files only; it never changes them.
 pub fn installation_status(c: &Contribution, registration_text: &str, config: &Path) -> Result<Installation, String> {
     let panel = format!("project-{}", c.project);
-    let file = format!("console/panels/{}.json", c.project);
-    let bytes = normalized_panel(&c.panel)?;
+    let file = c.asset();
+    let bytes = c.normalized()?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
-    let Some(registration) = registered_panel(registration_text, &panel)? else {
+    let Some(registration) = registered(registration_text, c.place().0, &panel)? else {
         return Ok(Installation { state: InstallState::NotRegistered, panel, file, sha256 });
     };
     let registered_file = registration.get("file").and_then(|v| v.as_str()).unwrap_or_default();
@@ -191,11 +245,25 @@ fn doc(text: &str) -> Result<DocumentMut, String> {
 
 /// `ext/console.toml` with exactly one `[[panel]]` for this project panel.
 pub fn registration_text(text: &str, panel: &str, title: &str, file: &str, sha256: &str) -> Result<String, String> {
+    registration_text_in(text, "panel", panel, title, file, sha256)
+}
+
+/// `ext/console.toml` with exactly one `[[<section>]]` (panel or form) of this name.
+pub fn registration_text_in(text: &str, section: &str, panel: &str, title: &str, file: &str, sha256: &str) -> Result<String, String> {
     let mut d = doc(text)?;
-    let item = d.entry("panel").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-    let panels = item.as_array_of_tables_mut().ok_or("panel is not an array of tables")?;
+    let item = d.entry(section).or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let panels = item.as_array_of_tables_mut().ok_or(format!("{section} is not an array of tables"))?;
+    // A form's check the person registered by hand stays across a reinstall.
+    let kept: Vec<(String, Item)> = panels
+        .iter()
+        .filter(|t| section == "form" && t.get("name").and_then(|n| n.as_str()) == Some(panel))
+        .flat_map(|t| ["check", "check_sha256"].into_iter().filter_map(|k| t.get(k).map(|v| (k.to_owned(), v.clone()))))
+        .collect();
     panels.retain(|t| t.get("name").and_then(|n| n.as_str()) != Some(panel));
     let mut t = Table::new();
+    for (k, v) in kept {
+        t.insert(&k, v);
+    }
     t.insert("name", value(panel));
     t.insert("title", value(title));
     t.insert("file", value(file));
@@ -317,13 +385,15 @@ pub fn install_contribution_with_layout(c: &Contribution, settings: &Path, files
     let (old_registration, registration_sha256) = registration_of(files)?;
 
     let panel = format!("project-{}", c.project);
-    let relative = format!("console/panels/{}.json", c.project);
-    let bytes = normalized_panel(&c.panel)?;
+    let relative = c.asset();
+    let bytes = c.normalized()?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
-    let registration_new = registration_text(&old_registration, &panel, &c.panel.title, &relative, &sha256).map_err(|e| format!("{REGISTRATION}: {e}"))?;
+    let registration_new =
+        registration_text_in(&old_registration, c.place().0, &panel, &c.title(), &relative, &sha256).map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let mut settings_new = None;
     let mut layout_added = false;
-    if update_layout {
+    // A form is shown in the settings, not in a layout.
+    if update_layout && matches!(c.body, Body::Panel(_)) {
         let old_settings = if settings.is_file() {
             std::fs::read_to_string(&settings).map_err(|e| format!("{}: {e}", settings.display()))?
         } else {
@@ -348,6 +418,22 @@ pub fn install_contribution_with_layout(c: &Contribution, settings: &Path, files
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reinstalled_form_keeps_the_check_the_person_registered() {
+        let first = registration_text_in("", "form", "project-voice", "Voice", "console/forms/voice.json", &"a".repeat(64)).unwrap();
+        let mine = format!("{first}check = [\"/opt/cpt-voice\", \"check-settings\"]\ncheck_sha256 = \"{}\"\n", "b".repeat(64));
+        let again = registration_text_in(&mine, "form", "project-voice", "Voice", "console/forms/voice.json", &"c".repeat(64)).unwrap();
+        let t: toml::Table = toml::from_str(&again).unwrap();
+        let f = &t["form"][0];
+        assert_eq!(f["sha256"].as_str(), Some("c".repeat(64).as_str()));
+        assert_eq!(f["check"][1].as_str(), Some("check-settings"), "{again}");
+        assert_eq!(f["check_sha256"].as_str(), Some("b".repeat(64).as_str()));
+        assert_eq!(t["form"].as_array().unwrap().len(), 1);
+        // A panel's registration is made anew (nothing of a form's is kept there).
+        let p = registration_text_in(&mine.replace("[[form]]", "[[panel]]"), "panel", "project-voice", "Voice", "console/panels/voice.json", &"c".repeat(64)).unwrap();
+        assert!(!p.contains("check"), "{p}");
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -418,8 +504,39 @@ mod tests {
         let path = contribution(d.path());
         let c = read_contribution(&path, &[]).unwrap();
         assert_eq!(c.project, "documents");
-        std::fs::write(&path, serde_json::to_vec(&json!({"schema": SCHEMA, "project": "../x", "kind": "static", "panel": c.panel})).unwrap()).unwrap();
+        let Body::Panel(panel) = c.body else { panic!("a panel") };
+        std::fs::write(&path, serde_json::to_vec(&json!({"schema": SCHEMA, "project": "../x", "kind": "static", "panel": panel})).unwrap()).unwrap();
         assert!(read_contribution(&path, &[]).unwrap_err().contains("project"));
+    }
+
+    #[test]
+    fn a_form_is_installed_as_a_panel_is_and_registered_as_a_form() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("config");
+        std::fs::create_dir_all(config.join("ext")).unwrap();
+        let path = d.path().join("console.form.json");
+        let form = json!({ "file": "ext/voice.toml", "title": { "ja": "文字起こし" },
+            "schema": { "type": "object", "properties": { "folder": { "type": "string", "x-path": true } } } });
+        std::fs::write(&path, serde_json::to_vec(&json!({ "schema": SCHEMA, "project": "voice", "kind": "form", "form": form })).unwrap()).unwrap();
+        let c = read_contribution(&path, &[]).unwrap();
+        assert_eq!((c.title(), c.asset()), ("文字起こし".to_owned(), "console/forms/voice.json".to_owned()));
+        let settings = d.path().join("console.toml");
+        let done = install_contribution_with_layout(&c, &settings, &Folder(config.clone()), true).unwrap();
+        assert!(!done.layout_added && !settings.exists(), "a form goes in no layout");
+        let reg: toml::Value = toml::from_str(&std::fs::read_to_string(config.join(REGISTRATION)).unwrap()).unwrap();
+        assert_eq!(reg["form"][0]["name"].as_str(), Some("project-voice"));
+        assert!(reg.get("panel").is_none());
+        let s = read_registration(&config.join(REGISTRATION)).unwrap();
+        assert_eq!(installation_status(&c, &s, &config).unwrap().state, InstallState::Current);
+        // A form names its kind's part only, and only an extension's own file.
+        for bad in [
+            json!({ "schema": SCHEMA, "project": "voice", "kind": "form", "form": form, "panel": { "title": "x", "view": { "type": "text", "text": "" } } }),
+            json!({ "schema": SCHEMA, "project": "voice", "kind": "form", "form": { "file": "autonomy.toml", "title": "x", "schema": form["schema"] } }),
+            json!({ "schema": SCHEMA, "project": "voice", "kind": "wizard", "form": form }),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(read_contribution(&path, &[]).is_err(), "{bad}");
+        }
     }
 
     #[test]

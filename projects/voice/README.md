@@ -46,6 +46,18 @@ python3 <config>/kits/meeting-minutes/bin/meeting-hint.py --glossary glossary.js
 cpt-voice --settings "$CPT" transcribe-event <イベント> local --prompt-file hint-<イベント>.txt
 ```
 
+## 短い指示の文字起こし（コンソールの「押して話す」）
+
+```sh
+cpt-voice --settings "$CPT" transcribe-utterance local < instruction.wav
+```
+
+標準入力の 16 kHz モノラル PCM16 WAV（60秒まで）を、`voice.toml` のプロバイダーで文字起こしし、`cpt.voice-utterance/1`（`text`、プロバイダー・モデル・言語、長さ、標本の SHA-256）を返します。音声は権限 700 の一時フォルダーに置き、終わると消します。音声そのものは返しも残しもしません。会議と同じプロバイダー設定を使うので、コンソールに別の文字起こしの設定はありません。コンソールへの登録は [projects/console/README.md](../console/README.md) の「声で入力する」にあります。
+
+## 設定の検査（コンソールのフォーム）
+
+`cpt-voice check-settings` は、標準入力の `cpt.settings-check-request/1` の `settings`（`voice.toml` の新しい値）を、各コマンドが読むときと同じに確かめ、`cpt.settings-check/1` を返します（`folder` は絶対パス、`meeting_trim_padding_ms` は 0〜2000、プロバイダーごとに `command`・`model`・`language`、whisper-cpp なら `weights`、`timeout_seconds` は 1〜3600 など）。何も動かさず、何も読み書きしません。コンソールの `[[form]]` の `check` に登録すると、フォームの保存の前に尋ねられます（[projects/console/README.md](../console/README.md)）。
+
 ## ワーカー契約
 
 `command` の引数は順に `cpt.voice-transcribe/1`、モデル ID、言語、トラック名（`microphone` または `playback`）、一時モノラル WAV の絶対パスです。ワーカーは成功時に標準出力へ JSON オブジェクトを一つ返します。

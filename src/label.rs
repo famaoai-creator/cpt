@@ -357,6 +357,35 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
     })
 }
 
+/// Whether `text` may replace the label `before` of `cid` (as `set` checks it): it parses,
+/// keeps the compartment and whether it is personal, and allows only defined names.
+fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Label, String> {
+    let l = Label::parse(text)?;
+    if &l.compartment != cid {
+        return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
+    }
+    if l.personal != Label::parse(before).map(|b| b.personal).unwrap_or(l.personal) {
+        return Err("whether a compartment is the person's own (personal) is not changed here".into());
+    }
+    if let Some(n) = l.allow.iter().find(|n| !known(n)) {
+        return Err(format!("allow {n:?}: not defined in connections.toml (nor built in)"));
+    }
+    Ok(l)
+}
+
+/// Read only (`cpt label check`): would `text` hold as `id`'s label, and what would it
+/// widen (`None`: it widens nothing)? `set` decides the same way.
+pub fn check(root: &std::path::Path, id: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Option<String>, crate::CptError> {
+    let (cid, dir) = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c.as_str() == id)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
+    let file = dir.join(LABEL_FILE);
+    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    holds(&cid, &before, text, known)?;
+    Ok(widens(&before, text))
+}
+
 /// What `new` gives that `old` does not, as `narrows` says it (for a proposal's reader too).
 pub fn widens(old: &str, new: &str) -> Option<String> {
     match (Label::parse(old), Label::parse(new)) {
@@ -491,16 +520,7 @@ pub fn set(
             .into());
         }
     }
-    let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
-    if l.compartment != cid {
-        return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()).into());
-    }
-    if l.personal != Label::parse(&before).map(|b| b.personal).unwrap_or(l.personal) {
-        return Err("whether a compartment is the person's own (personal) is not changed here".into());
-    }
-    if let Some(n) = l.allow.iter().find(|n| !known(n)) {
-        return Err(format!("allow {n:?}: not defined in connections.toml (nor built in)").into());
-    }
+    let l = holds(&cid, &before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
     let after_sha = crate::audit::sha256_hex(text.as_bytes());
     if after_sha == before_sha {
         return Ok(serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }));

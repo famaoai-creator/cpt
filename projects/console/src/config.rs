@@ -240,7 +240,7 @@ const DAY_KEYS: &[&str] = &["g t", "a"];
 
 /// Commands a key may run, in every face.
 pub const COMMANDS: &[&str] =
-    &["act", "layout", "refresh", "pause", "search", "palette", "help", "settings", "theme", "compartment", "focus-next", "focus-prev", "drawer-close"];
+    &["act", "layout", "refresh", "pause", "search", "palette", "help", "settings", "theme", "compartment", "focus-next", "focus-prev", "drawer-close", "kits", "voice"];
 
 impl Config {
     /// The file, or the defaults when there is none.

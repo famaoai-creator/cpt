@@ -475,13 +475,19 @@ impl Agent {
 
     /// One task, to the end of the model's turn: its last words.
     pub fn turn(&mut self, task: &str) -> Result<String, String> {
+        self.turn_with(task, &mut |_| {})
+    }
+
+    /// [`Agent::turn`], telling each tool call as it starts and ends (an ACP `tool_call` /
+    /// `tool_call_update` update).
+    pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(Value)) -> Result<String, String> {
         self.messages.push(self.protocol.user(task));
-        let result = self.run_turn();
+        let result = self.run_turn(on);
         self.save()?;
         result
     }
 
-    fn run_turn(&mut self) -> Result<String, String> {
+    fn run_turn(&mut self, on: &mut dyn FnMut(Value)) -> Result<String, String> {
         let mut last = String::new();
         for _ in 0..MAX_STEPS {
             let v = self.post()?;
@@ -509,7 +515,9 @@ impl Agent {
             }
             let mut done = Vec::new();
             for c in reply.calls {
+                on(json!({ "sessionUpdate": "tool_call", "toolCallId": c.id, "title": c.name, "status": "pending" }));
                 let (out, err) = self.use_tool(&c);
+                on(json!({ "sessionUpdate": "tool_call_update", "toolCallId": c.id, "status": if err { "failed" } else { "completed" } }));
                 done.push((c, out, err));
             }
             self.messages.extend(self.protocol.results(&done));
@@ -932,7 +940,12 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
                     Err("no such session".into())
                 } else {
                     let task: Vec<&str> = p["prompt"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect();
-                    agent.turn(&task.join("\n")).and_then(|answer| {
+                    let session = agent.conversation.clone();
+                    let told = &mut |u: Value| {
+                        let _ = send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": u } }));
+                    };
+                    let turned = agent.turn_with(&task.join("\n"), told);
+                    turned.and_then(|answer| {
                         send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": agent.conversation,
                                      "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": answer } } } }))?;
                         Ok(json!({ "stopReason": "end_turn" }))

@@ -1,0 +1,137 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "playground",
+  "kind": "form",
+  "form": {
+    "file": "ext/media.toml",
+    "title": {
+      "ja": "会議の録音と画面（media）",
+      "en": "Meeting audio and screen (media)"
+    },
+    "description": {
+      "ja": "cpt capture-audio の録り方です。会議ごとの許可（[[grants]]）と [cpt] はここでは変えず、そのまま残します。保存すると承認待ちになり、cpt ext accept で有効になります。「規則が録音してよい」をオンにするのは権限を広げる変更です。",
+      "en": "How cpt capture-audio records. Per-meeting grants ([[grants]]) and [cpt] are not changed here and are kept. Saved, it waits for cpt ext accept. Turning on \"rules may record\" widens what is allowed."
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string",
+          "x-path": true,
+          "title": {
+            "ja": "録音の保存先（絶対パス、コンパートメントのフォルダーの中）",
+            "en": "Recordings folder (absolute, in the compartment's folder)"
+          }
+        },
+        "segment_seconds": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 300,
+          "title": {
+            "ja": "1回の録音の長さ（秒）",
+            "en": "Segment length (s)"
+          }
+        },
+        "tracks": {
+          "type": "string",
+          "enum": [
+            "stereo",
+            "split"
+          ],
+          "default": "stereo",
+          "title": {
+            "ja": "保存の形",
+            "en": "Tracks"
+          },
+          "description": {
+            "ja": "stereo：1つの WAV（左マイク・右ループバック）。split：トラックごとのモノラル WAV",
+            "en": "stereo: one WAV (left mic, right loopback). split: one mono WAV per track"
+          }
+        },
+        "keep_awake": {
+          "type": "string",
+          "x-path": true,
+          "title": {
+            "ja": "録音中のスリープ防止（例：/usr/bin/caffeinate）",
+            "en": "Keep awake while recording (e.g. /usr/bin/caffeinate)"
+          }
+        },
+        "keep_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3650,
+          "title": {
+            "ja": "残す日数（空：消さない）",
+            "en": "Days to keep (empty: never removed)"
+          }
+        },
+        "rule_record": {
+          "type": "boolean",
+          "default": false,
+          "title": {
+            "ja": "予定された会議を規則が録音してよい（音声だけ）",
+            "en": "Rules may record scheduled meetings (audio only)"
+          },
+          "description": {
+            "ja": "autonomy.toml の record の規則も要ります",
+            "en": "A record rule in autonomy.toml is needed too"
+          }
+        },
+        "screen": {
+          "type": "object",
+          "title": {
+            "ja": "会議の画面を撮る",
+            "en": "Meeting screenshots"
+          },
+          "properties": {
+            "apps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "title": {
+                "ja": "撮ってよいアプリ（macOS はバンドル ID、1行に1つ。最初が既定）",
+                "en": "Apps it may capture (bundle ids, one a line; the first is the default)"
+              }
+            },
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 600,
+              "default": 60,
+              "title": {
+                "ja": "何秒に1枚",
+                "en": "One every (s)"
+              }
+            },
+            "dedupe_distance": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16,
+              "default": 4,
+              "title": {
+                "ja": "同じとみなす差（ビット）",
+                "en": "Same-image distance (bits)"
+              }
+            },
+            "rule_screenshots": {
+              "type": "boolean",
+              "default": false,
+              "title": {
+                "ja": "規則が始めた録音でも撮る",
+                "en": "Also when a rule started the recording"
+              }
+            },
+            "title": {
+              "type": "string",
+              "title": {
+                "ja": "探すウィンドウのタイトルの一部",
+                "en": "Part of the window title to look for"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

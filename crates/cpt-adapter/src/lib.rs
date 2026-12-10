@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+pub mod ask_event;
 pub mod builtin;
 pub mod detect;
 pub mod driver;
@@ -288,7 +289,14 @@ pub struct ModelLimit {
     /// Tokens it writes at most.
     #[serde(default)]
     pub output: Option<u64>,
+    /// How the maker places it: one of [`TIERS`] (a face shows "fast / balanced / deep"
+    /// before ids). `None`: the adapter does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
 }
+
+/// The tiers a model may be placed in, fastest first.
+pub const TIERS: &[&str] = &["fast", "balanced", "deep"];
 
 /// Where an agent loads MCP servers from besides the configuration cpt gives it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

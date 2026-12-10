@@ -172,3 +172,55 @@ fn two_writes_of_one_file_at_once_leave_one_whole_text_never_a_mix() {
     let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(left.len(), 1, "no temporary file stays: {left:?}");
 }
+
+#[test]
+fn kits_forms_and_voice_ask_cpt_and_act_only_for_the_person() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    // Nothing is adopted or dropped by a console that acts for no one.
+    for p in ["/api/kits/adopt", "/api/kits/drop"] {
+        let (s, v) = call(&c, "POST", p, Some(json!({ "kit": "k", "request": "label", "compartment": "company-a", "intake": "x", "name": "a.txt", "text": "t" })));
+        assert_eq!(s, 200);
+        assert_eq!(v["saved"], false, "{p}: {v}");
+        assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{p}: {v}");
+    }
+    let (s, v) = call(&c, "PUT", "/api/forms/project-voice", Some(json!({ "values": {} })));
+    assert_eq!((s, v["saved"].as_bool()), (200, Some(false)));
+    // No form registered: none shown.
+    let (s, v) = call(&c, "GET", "/api/forms", None);
+    assert_eq!((s, v["items"].as_array().map(Vec::len)), (200, Some(0)));
+    // The kits come from cpt; without it, a conflict that says so.
+    let (s, _) = call(&c, "GET", "/api/kits?compartment=company-a", None);
+    assert_eq!(s, 409);
+    // Push-to-talk takes a WAV, and needs the program registered in ext/console.toml.
+    let h = host();
+    let wav = |kind: &str| {
+        let mut r = req("POST", "/api/voice", &[(h.0, &h.1), ("X-Cpt-Console", KEY), ("Content-Type", kind)], None);
+        r.body = b"RIFF....WAVE".to_vec();
+        handle(&c, KEY, PORT, &r)
+    };
+    assert_eq!(wav("text/plain").status, 400);
+    let r = wav("audio/wav");
+    assert_eq!(r.status, 409);
+    assert!(String::from_utf8_lossy(&r.body).contains("no voice program"));
+}
+
+#[test]
+fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_the_microphone() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let h = host();
+    for m in ["/settings.js", "/kits.js", "/voice.js"] {
+        let r = handle(&c, KEY, PORT, &req("GET", m, &[(h.0, &h.1)], None));
+        assert_eq!((r.status, r.kind), (200, "text/javascript; charset=utf-8"), "{m}");
+        let body = String::from_utf8_lossy(&r.body);
+        assert!(body.contains("export function"), "{m}");
+        // No agent, model or effort is named by the page: they come from cpt.
+        assert!(!body.contains("\"claude\"") && !body.contains("\"xhigh\""), "{m}");
+    }
+    // No browser speech service: the audio goes to this console only.
+    let voice = handle(&c, KEY, PORT, &req("GET", "/voice.js", &[(h.0, &h.1)], None));
+    assert!(!String::from_utf8_lossy(&voice.body).contains("SpeechRecognition"));
+    assert!(cpt_console::server::PERMISSIONS.starts_with("microphone=(self)"));
+    assert!(cpt_console::server::PERMISSIONS.contains("camera=()"));
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ask-event/1",
+  "title": "cpt ask --events line",
+  "description": "What an agent does during cpt ask, one line at a time as it happens, in one closed vocabulary whatever the agent's protocol (Claude Code stream-json, Codex app-server, ACP): a turn's start and end, the agent's text as it comes, its tool calls. The last line is event done, whose ask is the cpt.ask/1 answer. Read by projects/desk to show what a thread does while it runs.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "event"],
+  "properties": {
+    "schema": { "const": "cpt.ask-event/1" },
+    "event": { "enum": ["turn", "text", "tool", "done"] },
+    "state": { "enum": ["started", "ended"], "description": "turn" },
+    "index": { "type": "integer", "minimum": 0, "description": "turn: which task" },
+    "error": { "type": ["string", "null"], "description": "turn ended: why it failed" },
+    "text": { "type": "string", "description": "text: a piece of the agent's answer" },
+    "id": { "type": "string", "description": "tool: the call's id, the same for its start and end" },
+    "title": { "type": "string", "maxLength": 201, "description": "tool: what it is, as the agent names it (one line, cut at 200 characters); empty when only its end is known" },
+    "status": { "enum": ["started", "completed", "failed"], "description": "tool" },
+    "ask": { "type": "object", "description": "done: the cpt.ask/1 answer" }
+  }
+}

@@ -54,9 +54,17 @@ const DROP_FLOOR: u64 = 20_000;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LimitEntry {
-    context: u64,
+    /// Absent: the entry only lists the model for an agent (its window is not known).
+    #[serde(default)]
+    context: Option<u64>,
     #[serde(default)]
     output: Option<u64>,
+    /// The agent the model is listed for (`cpt agents`), as an adapter names it.
+    #[serde(default)]
+    agent: Option<String>,
+    /// One of [`cpt_adapter::TIERS`].
+    #[serde(default)]
+    tier: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -86,9 +94,34 @@ pub struct Limits {
 /// and change (`cpt models`).
 pub fn windows(config: Option<&Path>) -> Result<serde_json::Value, String> {
     let l = Limits::load(config)?;
-    let set: Vec<serde_json::Value> = l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output })).collect();
-    let builtin: Vec<serde_json::Value> = builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output })).collect();
+    let set: Vec<serde_json::Value> = l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output, "agent": e.agent, "tier": e.tier })).collect();
+    let builtin: Vec<serde_json::Value> = builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier })).collect();
     Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "set": set, "builtin": builtin }))
+}
+
+/// The agents cpt can start, each with the efforts it takes and the models to choose from
+/// (`cpt agents`): what its adapter publishes, then what the person listed for it in
+/// `models.toml` (`agent = "<name>"`), which wins for the same id. A face builds its choices
+/// from this, so it names no agent, model or effort itself.
+pub fn agents(config: Option<&Path>) -> Result<serde_json::Value, String> {
+    let l = Limits::load(config)?;
+    let items: Vec<serde_json::Value> = crate::adapter::all()
+        .iter()
+        .map(|a| {
+            let d = a.describe();
+            let mut models: Vec<serde_json::Value> = Vec::new();
+            for (k, e) in l.set.iter().filter(|(_, e)| e.agent.as_deref() == Some(d.name.as_str())) {
+                models.push(serde_json::json!({ "model": k, "context": e.context, "output": e.output, "tier": e.tier, "source": LIMITS_FILE }));
+            }
+            for m in &d.model_limits {
+                if !models.iter().any(|x| x["model"] == m.model.as_str()) {
+                    models.push(serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier, "source": "builtin" }));
+                }
+            }
+            serde_json::json!({ "name": d.name, "display": d.display, "sign_in": d.sign_in, "efforts": d.efforts, "models": models })
+        })
+        .collect();
+    Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "tiers": cpt_adapter::TIERS, "items": items }))
 }
 
 impl Limits {
@@ -104,8 +137,17 @@ impl Limits {
     /// A `models.toml` text, checked as cpt reads it.
     pub fn parse(text: &str) -> Result<Limits, String> {
         let f: LimitsFile = toml::from_str(text).map_err(|e| e.to_string())?;
-        if let Some((k, _)) = f.model.iter().find(|(_, v)| v.context == 0) {
+        if let Some((k, _)) = f.model.iter().find(|(_, v)| v.context == Some(0)) {
             return Err(format!("model {k:?}: context is a positive number"));
+        }
+        if let Some((k, _)) = f.model.iter().find(|(_, v)| v.context.is_none() && v.agent.is_none()) {
+            return Err(format!("model {k:?}: say its context, or the agent it is listed for (agent = \"codex\")"));
+        }
+        if let Some((k, v)) = f.model.iter().find(|(_, v)| v.tier.as_deref().is_some_and(|t| !cpt_adapter::TIERS.contains(&t))) {
+            return Err(format!("model {k:?}: tier {:?} is not one of {}", v.tier.as_deref().unwrap_or_default(), cpt_adapter::TIERS.join(", ")));
+        }
+        if let Some((k, v)) = f.model.iter().find(|(_, v)| v.agent.as_deref().is_some_and(|a| !crate::adapter::builtin_names().contains(&a))) {
+            return Err(format!("model {k:?}: no agent {:?} (one of {})", v.agent.as_deref().unwrap_or_default(), crate::adapter::builtin_names().join(", ")));
         }
         Ok(Limits { set: f.model })
     }
@@ -113,21 +155,23 @@ impl Limits {
     /// The window of `model`: the person's entry (exact, then the longest `*` prefix), then
     /// the adapters' tables.
     pub fn of(&self, model: &str) -> Option<Limit> {
-        let from = |e: &LimitEntry| Limit { context: e.context, output: e.output, source: LIMITS_FILE.into() };
-        if let Some(e) = self.set.get(model) {
-            return Some(from(e));
+        // An entry that only lists a model for an agent says nothing about its window.
+        let from = |e: &LimitEntry| e.context.map(|context| Limit { context, output: e.output, source: LIMITS_FILE.into() });
+        if let Some(l) = self.set.get(model).and_then(from) {
+            return Some(l);
         }
         let n = normalize(model);
-        if let Some(e) = self.set.get(&n) {
-            return Some(from(e));
+        if let Some(l) = self.set.get(&n).and_then(from) {
+            return Some(l);
         }
         let star = self
             .set
             .iter()
+            .filter(|(_, e)| e.context.is_some())
             .filter_map(|(k, e)| k.strip_suffix('*').filter(|p| model.starts_with(p) || n.starts_with(p)).map(|p| (p.len(), e)))
             .max_by_key(|(l, _)| *l);
-        if let Some((_, e)) = star {
-            return Some(from(e));
+        if let Some(l) = star.and_then(|(_, e)| from(e)) {
+            return Some(l);
         }
         builtin().iter().find(|m| m.model == n).map(|m| Limit { context: m.context, output: m.output, source: "builtin".into() })
     }
@@ -331,6 +375,29 @@ mod tests {
         assert_eq!(l.of("claude-haiku-4-5-20251001").unwrap().context, 200_000);
         assert_eq!(l.of("claude-opus-5-5").unwrap().context, 1_000_000);
         assert!(l.of("gpt-6.2-sol").is_none());
+    }
+
+    #[test]
+    fn a_person_lists_models_for_any_agent_and_the_adapters_tiers_come_along() {
+        let l = Limits::parse("[model.\"gpt-6.2\"]\nagent = \"codex\"\ntier = \"deep\"\n").unwrap();
+        assert!(l.of("gpt-6.2").is_none(), "a listing alone says no window");
+        let dir = std::env::temp_dir().join(format!("cpt-agents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(LIMITS_FILE), "[model.\"gpt-6.2\"]\nagent = \"codex\"\ntier = \"deep\"\n").unwrap();
+        let v = agents(Some(&dir)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let of = |n: &str| v["items"].as_array().unwrap().iter().find(|a| a["name"] == n).unwrap().clone();
+        let codex = of("codex");
+        assert_eq!(codex["models"][0]["model"], "gpt-6.2");
+        assert_eq!(codex["models"][0]["source"], LIMITS_FILE);
+        assert!(!codex["efforts"].as_array().unwrap().is_empty(), "efforts come from the adapter");
+        let claude = of("claude");
+        let haiku = claude["models"].as_array().unwrap().iter().find(|m| m["model"] == "claude-haiku-5-5").unwrap();
+        assert_eq!(haiku["tier"], "fast");
+        // Refused: a listing for no agent, an unknown tier or agent.
+        assert!(Limits::parse("[model.m]\ntier = \"fast\"\n").is_err());
+        assert!(Limits::parse("[model.m]\nagent = \"codex\"\ntier = \"quick\"\n").is_err());
+        assert!(Limits::parse("[model.m]\nagent = \"nobody\"\n").is_err());
     }
 
     #[test]

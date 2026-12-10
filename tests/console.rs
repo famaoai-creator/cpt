@@ -335,3 +335,37 @@ fn a_dropped_calendar_waits_on_the_person_in_the_agenda_and_the_queue() {
     let mine: Vec<&serde_json::Value> = q["items"].as_array().unwrap().iter().filter(|x| x["subject"] == subject.as_str()).collect();
     assert!(!mine.is_empty() && mine.iter().all(|x| x["state"] != "open"), "the question closes: {q}");
 }
+
+#[test]
+fn a_face_asks_cpt_what_a_label_would_widen_before_the_person_sets_it() {
+    let t = tree();
+    let before = fs::read_to_string(t.root.join("company-a/.label.toml")).unwrap();
+    let ask = |text: &str| -> serde_json::Value {
+        let o = send(&t, &["label", "check", "company-a"], &json!({ "text": text }), None);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    // Read only, and without the person: it writes nothing.
+    let wider = ask("compartment = \"company-a\"\nallow = [\"claude\", \"codex\"]\n");
+    assert_eq!(wider["ok"], true);
+    assert!(wider["widens"].as_str().is_some_and(|w| !w.is_empty()), "{wider}");
+    assert_eq!(fs::read_to_string(t.root.join("company-a/.label.toml")).unwrap(), before);
+    // The same text: nothing wider.
+    assert!(ask(&before)["widens"].is_null());
+    // What set would refuse, check refuses with the same reason.
+    let bad = ask("compartment = \"company-z\"\nallow = []\n");
+    assert_eq!(bad["ok"], false);
+    assert!(bad["error"].as_str().unwrap().contains("compartment"), "{bad}");
+}
+
+#[test]
+fn the_agents_and_their_choices_come_from_cpt() {
+    let t = tree();
+    fs::write(t.config.join("models.toml"), "[model.\"gpt-6.2\"]\nagent = \"codex\"\ntier = \"deep\"\n").unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&cpt(&t, &["agents"], None).stdout).unwrap();
+    assert_eq!(v["schema"], "cpt.agents/1");
+    let names: Vec<&str> = v["items"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
+    assert!(names.contains(&"claude") && names.contains(&"codex"), "{names:?}");
+    let codex = v["items"].as_array().unwrap().iter().find(|a| a["name"] == "codex").unwrap();
+    assert_eq!(codex["models"][0]["model"], "gpt-6.2");
+}

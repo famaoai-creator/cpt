@@ -221,7 +221,16 @@ struct Turned {
 
 trait Agent: Sync {
     fn turn(&self, role: &str, resume: Option<&str>, text: &str) -> Result<Turned>;
+    /// [`Agent::turn`], telling `on` what the agent does as it does it (a tool it calls, a
+    /// tool that failed), from `cpt ask --events`.
+    fn turn_live(&self, role: &str, resume: Option<&str>, text: &str, on: &dyn Fn(&str)) -> Result<Turned> {
+        let _ = on;
+        self.turn(role, resume, text)
+    }
 }
+
+/// The most lines a thread's turn adds to its history as it runs (`live:<id>`).
+const LIVE_MAX: usize = 40;
 
 /// What the desk needs of cpt besides its store: turns, holds.
 trait Host: Agent {
@@ -261,12 +270,51 @@ impl Agent for Cpt {
         }
         args.push(text);
         let a = self.0.call(&args, "cpt.ask/1")?.value;
+        Ok(turned(&a))
+    }
+
+    fn turn_live(&self, role: &str, resume: Option<&str>, text: &str, on: &dyn Fn(&str)) -> Result<Turned> {
+        let mut args = vec!["ask", "--events", "--role", role];
+        if let Some(c) = resume {
+            args.extend(["--resume", c]);
+        }
+        args.push(text);
+        let mut titles = std::collections::HashMap::new();
+        let mut done = None;
+        for v in self.0.lines(&args, "cpt.ask-event/1", 1 << 20)? {
+            // cpt exits non-zero when a turn failed: its answer (done) is already here.
+            let v = match (v, &done) {
+                (Ok(v), _) => v,
+                (Err(_), Some(_)) => break,
+                (Err(e), None) => return Err(e.into()),
+            };
+            match (v["event"].as_str(), v["status"].as_str()) {
+                (Some("tool"), Some("started")) => {
+                    let title = v["title"].as_str().unwrap_or("tool").to_owned();
+                    on(&title);
+                    titles.insert(v["id"].as_str().unwrap_or_default().to_owned(), title);
+                }
+                (Some("tool"), Some("failed")) => {
+                    let title = titles.get(v["id"].as_str().unwrap_or_default()).cloned().unwrap_or_else(|| "tool".into());
+                    on(&format!("✗ {title}"));
+                }
+                (Some("done"), _) => done = Some(v["ask"].clone()),
+                _ => {}
+            }
+        }
+        Ok(turned(&done.ok_or("cpt ask ended without its answer")?))
+    }
+}
+
+/// A `cpt.ask/1`'s first turn.
+fn turned(a: &Value) -> Turned {
+    {
         let turn = &a["turns"][0];
-        Ok(Turned {
+        Turned {
             answer: turn["answer"].as_str().unwrap_or_default().to_owned(),
             conversation: a["conversation"].as_str().map(str::to_owned),
             error: turn["error"].as_str().map(str::to_owned).or_else(|| turn.is_null().then(|| "no turn".to_owned())),
-        })
+        }
     }
 }
 
@@ -399,6 +447,22 @@ fn one(db: &Dbs, statement: Statement) -> Result<bool> {
 
 /// The log's name for what the person did at the desk's command line, not in a message.
 const BY_HAND: &str = "person:cli";
+
+/// The log's name for what a thread was told (by the coordinator or the person): its own
+/// history, beside its reports (`thread:<id>`) and wakes (`event:<id>`).
+pub(crate) fn to_thread(id: &str) -> String {
+    format!("to:{id}")
+}
+
+/// A thread's own exchange, oldest first: what it was told, what woke it, what it reported.
+pub(crate) fn thread_history(db: &Dbs, id: &str, n: i64) -> Result<Vec<Value>> {
+    let mut rows = db.query(
+        sql("SELECT at, who, text FROM log WHERE who IN (?1, ?2, ?3, ?5) ORDER BY seq DESC LIMIT ?4"),
+        &[json!(to_thread(id)), json!(format!("thread:{id}")), json!(format!("event:{id}")), json!(n.clamp(1, 200)), json!(format!("live:{id}"))],
+    )?;
+    rows.reverse();
+    Ok(rows)
+}
 
 /// What the person did by hand since the coordinator's last answer (seen: the coordinator
 /// found a thread gone from the ledger and could only guess why).
@@ -628,7 +692,7 @@ fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::res
         }
         Action::Open { title, role, goal } => match open_thread(db, s, title, role, goal)? {
             Ok((id, statement)) => {
-                if one(db, statement)? {
+                if db.tx(&[statement, log_statement(&to_thread(&id), goal)])?.committed {
                     Ok(format!("opened {id}"))
                 } else {
                     Err("could not open the thread".into())
@@ -637,15 +701,19 @@ fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::res
             Err(why) => Err(why),
         },
         Action::Continue { thread: id, say } => {
-            let done = one(
-                db,
-                Statement::new(sql("UPDATE threads SET status = 'queued', pending = ?2, updated = ?3 \
-                     WHERE id = ?1 AND status IN ('idle', 'failed', 'interrupted')"))
-                .param(id.as_str())
-                .param(say.as_str())
-                .param(t)
-                .changed(1),
-            )?;
+            // What the thread is told goes in its own history (`to:<id>`), in the same
+            // transaction: a thread's exchange can be read back as it happened.
+            let done = db
+                .tx(&[
+                    Statement::new(sql("UPDATE threads SET status = 'queued', pending = ?2, updated = ?3 \
+                         WHERE id = ?1 AND status IN ('idle', 'failed', 'interrupted')"))
+                    .param(id.as_str())
+                    .param(say.as_str())
+                    .param(t)
+                    .changed(1),
+                    log_statement(&to_thread(id), say),
+                ])?
+                .committed;
             if done {
                 Ok(format!("queued {id}"))
             } else {
@@ -849,7 +917,15 @@ fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Optio
                 .param(now() + CLAIM_SECONDS)]);
         }
     };
-    let (status, report, conv) = match with_beat(BEAT, renew, || host.turn(role, conversation, &text)) {
+    // What the thread does as it runs goes into its own history (its card shows it).
+    let said = std::sync::atomic::AtomicUsize::new(0);
+    let live = format!("live:{id}");
+    let on = |line: &str| {
+        if said.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < LIVE_MAX {
+            let _ = log(db, &live, line);
+        }
+    };
+    let (status, report, conv) = match with_beat(BEAT, renew, || host.turn_live(role, conversation, &text, &on)) {
         Ok(Turned { answer, conversation, error: None }) => ("idle", answer, conversation),
         Ok(Turned { answer, conversation, error: Some(e) }) => ("failed", format!("{e}\n{answer}"), conversation),
         Err(e) => ("failed", e.to_string(), None),
@@ -1807,7 +1883,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
         }
         ("thread", [id]) => {
             db.migrate(&steps())?;
-            json!({"schema": "cpt.desk-thread/1", "compartment": s.compartment, "thread": thread(db, id)?.ok_or_else(|| format!("no thread {id}"))?})
+            json!({"schema": "cpt.desk-thread/1", "compartment": s.compartment, "thread": thread(db, id)?.ok_or_else(|| format!("no thread {id}"))?, "history": thread_history(db, id, 50)?})
         }
         ("log", n) if n.len() <= 1 => {
             db.migrate(&steps())?;
@@ -1978,6 +2054,13 @@ mod tests {
     }
 
     impl Agent for Scripted {
+        fn turn_live(&self, role: &str, resume: Option<&str>, text: &str, on: &dyn Fn(&str)) -> Result<Turned> {
+            if role != "coordinator" && self.delay.is_zero() {
+                on("Write work/memo.md");
+            }
+            self.turn(role, resume, text)
+        }
+
         fn turn(&self, role: &str, resume: Option<&str>, text: &str) -> Result<Turned> {
             self.told.borrow_mut().push((role.into(), resume.map(str::to_owned), text.into()));
             if role != "coordinator" && !self.delay.is_zero() {
@@ -2206,7 +2289,37 @@ mod tests {
         assert_eq!(status(&db, "t1"), "closed");
         let log = db.query(sql("SELECT who FROM log ORDER BY seq"), &[]).unwrap();
         let who: Vec<&str> = log.iter().map(|r| r["who"].as_str().unwrap()).collect();
-        assert_eq!(who, ["person", "desk", "thread:t1", "desk", "person", "desk", "thread:t1", "desk", "person", "desk"]);
+        // What the thread was told is its own history (to:t1), beside what it did as it ran
+        // (live:t1) and what it reported.
+        assert_eq!(
+            who,
+            ["person", "to:t1", "desk", "live:t1", "thread:t1", "desk", "person", "to:t1", "desk", "live:t1", "thread:t1", "desk", "person", "desk"]
+        );
+    }
+
+    #[test]
+    fn a_thread_keeps_what_it_was_told_and_what_it_said_as_its_own_history() {
+        let db = db();
+        let s = settings();
+        let host = Scripted::new(&[
+            ("coordinator", r#"{"reply": "ok", "actions": [{"open": {"title": "Draft", "role": "writer", "goal": "Draft the memo"}}]}"#),
+            ("writer", "Drafted work/memo.md."),
+            ("coordinator", r#"{"reply": "drafted"}"#),
+        ]);
+        say(&db, &host, &s, "Write the memo").unwrap();
+        // The person talks to the thread directly (as the console's thread card does).
+        let done = apply(&db, &host, &s, &Action::Continue { thread: "t1".into(), say: "Add the numbers".into() }).unwrap();
+        assert!(done.is_ok(), "{done:?}");
+        let h = thread_history(&db, "t1", 50).unwrap();
+        let lines: Vec<(&str, &str)> = h.iter().map(|r| (r["who"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
+        // What it did as it ran (cpt ask --events) is there too, between what it was told and its report.
+        assert_eq!(
+            lines,
+            [("to:t1", "Draft the memo"), ("live:t1", "Write work/memo.md"), ("thread:t1", "Drafted work/memo.md."), ("to:t1", "Add the numbers")]
+        );
+        // Told nothing when the thread cannot take it (it is queued now): nothing is logged.
+        assert!(apply(&db, &host, &s, &Action::Continue { thread: "t1".into(), say: "again".into() }).unwrap().is_err());
+        assert_eq!(thread_history(&db, "t1", 50).unwrap().len(), 4);
     }
 
     #[test]

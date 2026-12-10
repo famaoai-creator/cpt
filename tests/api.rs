@@ -78,6 +78,11 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
+        let (ok, out, err) = self.cpt_raw(args);
+        (ok, serde_json::from_str(&out).unwrap_or(Value::Null), err)
+    }
+
+    fn cpt_raw(&self, args: &[&str]) -> (bool, String, String) {
         let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
             .args(args)
             .current_dir(self.root.join("company-b"))
@@ -89,7 +94,7 @@ impl T {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), stderr)
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr)
     }
 
     fn tags(&self, rel: &str) -> Vec<String> {
@@ -247,6 +252,25 @@ fn an_openai_style_api_works_the_same_way() {
     assert_eq!(reqs[0].1["messages"][0]["role"], "system");
     assert_eq!(reqs[1].1["messages"].as_array().unwrap().last().unwrap()["tool_call_id"], "c1");
     assert_eq!(out["facts"]["written"][0]["path"].as_str().map(|p| p.ends_with("work/note.md")), Some(true), "{out}");
+}
+
+#[test]
+fn ask_events_say_the_turn_its_tool_calls_and_end_with_the_whole_answer() {
+    let (port, _) = serve(openai);
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"local-1\"\nsettings = {{ protocol = \"openai\", url = \"http://localhost:{port}/v1\" }}\n"
+    ));
+    let (ok, out, err) = t.cpt_raw(&["ask", "--events", "--llm", "b-api", "write a note"]);
+    assert!(ok, "{err}\n{out}");
+    let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(lines.iter().all(|l| l["schema"] == "cpt.ask-event/1"), "{out}");
+    let kinds: Vec<String> = lines.iter().map(|l| format!("{}{}", l["event"].as_str().unwrap(), l["state"].as_str().map(|s| format!(":{s}")).unwrap_or_default())).collect();
+    assert_eq!(kinds.first().map(String::as_str), Some("turn:started"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "tool"), "the Write call is said: {kinds:?}");
+    let n = kinds.len();
+    assert_eq!(&kinds[n - 2..], ["turn:ended", "done"], "{kinds:?}");
+    let done = &lines[n - 1]["ask"];
+    assert_eq!((done["schema"].as_str(), done["turns"][0]["answer"].as_str()), (Some("cpt.ask/1"), Some("written")));
 }
 
 #[test]

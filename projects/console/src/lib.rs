@@ -14,6 +14,9 @@
 pub mod actions;
 pub mod config;
 pub mod extension;
+pub mod flows;
+pub mod form;
+pub mod guide;
 pub mod live;
 pub mod model;
 pub mod panels;
@@ -131,6 +134,9 @@ impl Console {
             "builtin_views": model::VIEWS,
             "colors": config::COLORS,
             "commands": config::COMMANDS,
+            // Push-to-talk is there when its program is registered (ext/console.toml [voice]).
+            "voice": self.ext.voice.is_some(),
+            "forms": self.ext.forms.len(),
         })
     }
 

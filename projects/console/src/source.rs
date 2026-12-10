@@ -153,6 +153,18 @@ impl Source {
         }
     }
 
+    /// `cpt <args>` answering `schema`, also when it exits non-zero to say "not yet" (`cpt kit
+    /// status` exits 1 while a kit is not all adopted): its JSON if it wrote one, else its error.
+    pub fn json_status(&self, dir: Option<&Path>, args: &[&str], schema: &str) -> Result<Value, String> {
+        let mut cmd = self.client(dir).command(args);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = cmd.output().map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        match serde_json::from_slice::<Value>(&out.stdout) {
+            Ok(v) if v.get("schema").is_none_or(|s| s == schema) && v.is_object() => Ok(v),
+            _ => Err(error_of(&out.stderr)),
+        }
+    }
+
     /// `cpt <args>` that answers one JSON per line, each `schema`.
     pub fn lines(&self, args: &[&str], schema: &str) -> Result<Vec<Value>, String> {
         self.client(None).lines(args, schema, 8 << 20).and_then(|lines| lines.collect()).map_err(|e| e.message)

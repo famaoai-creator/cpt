@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings-check-request/1",
+  "title": "A form's new values, to the project's check (stdin)",
+  "description": "What the console hands a form's registered check ([[form]] check in ext/console.toml) before it saves: the operator's file, its new text, and the same parsed as JSON. Owner: projects/console (the writer); projects that read the file are the checkers (cpt-voice check-settings).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": ["schema", "file", "settings", "text"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "cpt.settings-check-request/1" },
+    "file": { "type": "string", "description": "ext/<name>.toml" },
+    "settings": { "type": "object", "description": "the new text, as JSON" },
+    "text": { "type": "string" }
+  }
+}

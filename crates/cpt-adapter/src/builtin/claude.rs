@@ -77,6 +77,17 @@ const CLAUDE_MODELS: &[(&str, u64, u64)] = &[
     ("claude-haiku-4-5", 200_000, 64_000),
 ];
 
+/// Where a Claude model sits: Haiku is the fast one, Sonnet the balanced one, the rest deep.
+fn claude_tier(model: &str) -> &'static str {
+    if model.contains("haiku") {
+        "fast"
+    } else if model.contains("sonnet") {
+        "balanced"
+    } else {
+        "deep"
+    }
+}
+
 /// The usage on one transcript line of Claude Code (also Claude Code's `result` events).
 pub fn claude_usage(v: &Value) -> Option<Usage> {
     let m = &v["message"];
@@ -170,7 +181,7 @@ impl Adapter for Claude {
                 ".claude/agents",
                 ".claude/commands",
             ]),
-            model_limits: CLAUDE_MODELS.iter().map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o) }).collect(),
+            model_limits: CLAUDE_MODELS.iter().map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o), tier: Some(claude_tier(m).into()) }).collect(),
             // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
             // starts the servers of .mcp.json files up to / and of its folder's .claude.json.
             mcp: Some(McpLoading {
