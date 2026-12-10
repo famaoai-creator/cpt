@@ -134,7 +134,10 @@ fn the_built_in_driver_runs_without_a_shell() {
     fs::write(&model, "").unwrap();
     fs::write(
         m.config.join("connections.toml"),
-        format!("[local-stt]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\noptions = {{ model = \"{}\" }}\n", model.display()),
+        format!(
+            "[local-stt]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\noptions = {{ model = \"{}\" }}\n",
+            model.display()
+        ),
     )
     .unwrap();
     assert_eq!(m.listen().unwrap().text, "heard:\nQUIET WORDS");
@@ -158,7 +161,12 @@ fn cpt_checks_every_step_a_driver_plans() {
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
     let engine: Engine = toml::from_str(&format!("name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\n")).unwrap();
     let input = m.root.join("b/call.m4a");
-    let step = |tool: &str, program: &str, args: &[&str]| Step { tool: tool.into(), program: program.into(), args: args.iter().map(|s| (*s).into()).collect(), env: BTreeMap::new() };
+    let step = |tool: &str, program: &str, args: &[&str]| Step {
+        tool: tool.into(),
+        program: program.into(),
+        args: args.iter().map(|s| (*s).into()).collect(),
+        env: BTreeMap::new(),
+    };
     let try_plan = |steps: Vec<Step>, result: &str| {
         perceive::prepare_with(Box::new(Planned(Plan { steps, result: result.into() })), "x".into(), &engine, &input, None, &env, &reg).err()
     };
@@ -235,7 +243,10 @@ fn a_tool_runs_in_a_box_that_shows_it_only_its_job() {
     );
     fs::write(
         m.config.join("connections.toml"),
-        format!("[local-stt]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\noptions = {{ model = \"{}\" }}\n", model.display()),
+        format!(
+            "[local-stt]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\noptions = {{ model = \"{}\" }}\n",
+            model.display()
+        ),
     )
     .unwrap();
     for _ in 0..2 {

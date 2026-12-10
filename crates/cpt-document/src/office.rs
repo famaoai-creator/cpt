@@ -75,12 +75,7 @@ fn tables_in(elements: &[Element], prefix: &str, out: &mut Vec<DocumentTable>) {
             let rows: Vec<Vec<String>> = table
                 .rows
                 .iter()
-                .map(|row| {
-                    row.cells
-                        .iter()
-                        .map(|cell| crate::render::elements_markdown(&cell.content).trim().to_string())
-                        .collect()
-                })
+                .map(|row| row.cells.iter().map(|cell| crate::render::elements_markdown(&cell.content).trim().to_string()).collect())
                 .collect();
             let markdown = markdown_table(&rows);
             if !markdown.trim().is_empty() {
@@ -171,13 +166,7 @@ fn read_xlsx(doc: &Document, result: &mut DocumentRead) -> String {
         if is_hidden {
             hidden.push(sheet.name.clone());
         }
-        result.sections.push(DocumentSection {
-            kind: "sheet".into(),
-            index: number,
-            title: Some(sheet.name.clone()),
-            hidden: is_hidden,
-            has_notes: false,
-        });
+        result.sections.push(DocumentSection { kind: "sheet".into(), index: number, title: Some(sheet.name.clone()), hidden: is_hidden, has_notes: false });
         if is_hidden {
             continue;
         }

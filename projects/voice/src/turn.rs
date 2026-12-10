@@ -36,10 +36,7 @@ impl Turns {
     }
 
     fn active(&mut self, id: u64) -> Result<&mut Response> {
-        self.response
-            .as_mut()
-            .filter(|active| active.id == id)
-            .ok_or_else(|| "control event has no matching active response".into())
+        self.response.as_mut().filter(|active| active.id == id).ok_or_else(|| "control event has no matching active response".into())
     }
 
     pub(super) fn pause(&mut self, id: u64) -> Result<()> {
@@ -52,11 +49,7 @@ impl Turns {
     }
 
     pub(super) fn decide(&mut self, id: u64, verdict: Verdict) -> Result<VecDeque<Vec<u8>>> {
-        let queued = self
-            .active(id)?
-            .pending
-            .take()
-            .ok_or("response is not paused")?;
+        let queued = self.active(id)?.pending.take().ok_or("response is not paused")?;
         match verdict {
             Verdict::Resume => {
                 self.resumptions += 1;
@@ -93,10 +86,7 @@ impl Turns {
         let active = self.response.as_mut().filter(|active| active.id == id);
         match active {
             Some(Response { pending: None, .. }) => Ok(true),
-            Some(Response {
-                pending: Some(queue),
-                ..
-            }) => {
+            Some(Response { pending: Some(queue), .. }) => {
                 if queue.len() >= MAX_PENDING_FRAMES {
                     return Err("paused response exceeded 500 ms of pending audio".into());
                 }

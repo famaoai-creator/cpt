@@ -242,7 +242,15 @@ struct Rpc {
 }
 
 impl Rpc {
-    fn call(&mut self, rx: &Receiver<String>, method: &str, params: Value, deadline: Instant, text: &mut String, until_turn_done: bool) -> Result<Value, String> {
+    fn call(
+        &mut self,
+        rx: &Receiver<String>,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+        text: &mut String,
+        until_turn_done: bool,
+    ) -> Result<Value, String> {
         self.id += 1;
         let id = self.id;
         send(&mut self.stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
@@ -344,7 +352,8 @@ fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: In
 /// A hook command cpt writes for Codex: its built-in adapter's, or a loaded one's
 /// (`cpt hook llm <name>`).
 fn is_cpt_hook(c: &str) -> bool {
-    c.ends_with(" hook codex") || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-'))
+    c.ends_with(" hook codex")
+        || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '-'))
 }
 
 /// The launch's records, from the audit log of the tree.
@@ -443,7 +452,11 @@ impl Session {
                         Some(id) => rpc.call(&rx, "thread/resume", json!({ "threadId": id, "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
                         None => rpc.call(&rx, "thread/start", json!({ "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
                     };
-                    thread["thread"]["id"].as_str().or_else(|| thread["threadId"].as_str()).map(str::to_owned).ok_or_else(|| "Codex gave no thread id".to_owned())
+                    thread["thread"]["id"]
+                        .as_str()
+                        .or_else(|| thread["threadId"].as_str())
+                        .map(str::to_owned)
+                        .ok_or_else(|| "Codex gave no thread id".to_owned())
                 })();
                 match opened {
                     Ok(thread) => Wire::Codex { rpc, thread },
@@ -688,7 +701,12 @@ pub fn exe() -> Result<PathBuf, String> {
 
 /// The LLM a launch in `cwd` runs, and its adapter: the label's first LLM (that `role`
 /// allows), or `llm` when given.
-pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), crate::CptError> {
+pub fn agent_for(
+    cwd: &Path,
+    config: &Path,
+    llm: Option<&str>,
+    role: Option<&str>,
+) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), crate::CptError> {
     // The agent that runs the LLM: from the label's allow list and connections.toml.
     let connections = crate::connect::Connections::load(config)?;
     let here = crate::locate::locate(cwd, cwd)?;
@@ -702,9 +720,7 @@ pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str
     };
     let chosen = allowed
         .iter()
-        .find(|(n, k)| {
-            matches!(k, crate::connect::Kind::Llm { .. }) && llm.is_none_or(|w| w == n) && by_role.as_ref().is_none_or(|r| r.allows(n, true))
-        })
+        .find(|(n, k)| matches!(k, crate::connect::Kind::Llm { .. }) && llm.is_none_or(|w| w == n) && by_role.as_ref().is_none_or(|r| r.allows(n, true)))
         .ok_or_else(|| {
             let names: Vec<&str> = allowed
                 .iter()
@@ -713,22 +729,20 @@ pub fn agent_for(cwd: &Path, config: &Path, llm: Option<&str>, role: Option<&str
                 .collect();
             let me = &label.compartment;
             crate::CptError::refused(match (llm, names.is_empty()) {
-                (_, true) => format!("compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow", cpt_adapter::builtin::DEFAULT),
+                (_, true) => format!(
+                    "compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow",
+                    cpt_adapter::builtin::DEFAULT
+                ),
                 (Some(w), false) => format!("compartment '{me}' does not allow the LLM '{w}' (it allows: {})", names.join(", ")),
                 (None, false) => format!("compartment '{me}' allows no LLM"),
             })
         })?;
     let adapter = crate::adapter::resolve(&chosen.1, config)?;
     if adapter.ask(None).is_none() {
-        return Err(format!(
-            "cpt ask does not drive {} yet; use cpt run --llm {} -- <its own arguments>",
-            adapter.describe().display,
-            chosen.0
-        ).into());
+        return Err(format!("cpt ask does not drive {} yet; use cpt run --llm {} -- <its own arguments>", adapter.describe().display, chosen.0).into());
     }
     Ok((chosen.0.clone(), adapter))
 }
-
 
 /// Hands tasks to agents through `cpt ask`: what `cpt work run`, the classifier and a
 /// directing session's `delegate` use.

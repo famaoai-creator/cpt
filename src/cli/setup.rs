@@ -14,13 +14,16 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let result = match rest {
                 ["list"] => {
                     let state = state_dir().ok_or("HOME is not set")?;
-                    let items: Vec<_> = cpt::generation_registry::load(&config)?.into_iter().map(|entry| {
-                        let mut value = entry.describe();
-                        let relative = format!("{}/{}.json", cpt::generation_registry::DIR, entry.engine.name);
-                        let digest = value["sha256"].as_str().unwrap_or_default();
-                        value["accepted"] = json!(cpt::ext::require_accepted_file(&state, &relative, digest).is_ok());
-                        value
-                    }).collect();
+                    let items: Vec<_> = cpt::generation_registry::load(&config)?
+                        .into_iter()
+                        .map(|entry| {
+                            let mut value = entry.describe();
+                            let relative = format!("{}/{}.json", cpt::generation_registry::DIR, entry.engine.name);
+                            let digest = value["sha256"].as_str().unwrap_or_default();
+                            value["accepted"] = json!(cpt::ext::require_accepted_file(&state, &relative, digest).is_ok());
+                            value
+                        })
+                        .collect();
                     json!({"items":items})
                 }
                 ["check", path] => cpt::generation_registry::check(&config, Path::new(path))?,
@@ -37,9 +40,12 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
         ["ext", rest @ ..] => {
             let config = config_dir().ok_or("HOME is not set")?;
             match rest {
-                ["points"] => print_json("cpt.ext-points/1", &json!({
+                ["points"] => print_json(
+                    "cpt.ext-points/1",
+                    &json!({
                     "rule": "an extension may narrow, observe, carry, compute or translate; it never grants (grants are the person's files)",
-                    "points": cpt::ext::POINTS })),
+                    "points": cpt::ext::POINTS }),
+                ),
                 [] | ["list"] => print_json("cpt.ext/1", &json!({ "items": cpt::ext::installed(&config)? })),
                 ["status"] => {
                     let state = state_dir().ok_or("HOME is not set")?;
@@ -103,11 +109,25 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     };
                     let text = cpt::defs::read_source(&root, &c, Path::new(file), &cwd)?;
                     let state = state_dir().ok_or("HOME is not set")?;
-                    let p = cpt::proposal::propose_ext(&root, &config, &state, &c, &name, &text, why.unwrap_or_default(), &proposer(env_session.as_deref()), cpt::clock::now_unix())?;
+                    let p = cpt::proposal::propose_ext(
+                        &root,
+                        &config,
+                        &state,
+                        &c,
+                        &name,
+                        &text,
+                        why.unwrap_or_default(),
+                        &proposer(env_session.as_deref()),
+                        cpt::clock::now_unix(),
+                    )?;
                     let subject = format!("proposal:{}", p.id);
-                    let q = cpt::queue::sync(&root, &state, cpt::clock::now_unix())?.into_iter().find(|q| q.subject == subject).map(|q| q.id).unwrap_or(subject);
+                    let q =
+                        cpt::queue::sync(&root, &state, cpt::clock::now_unix())?.into_iter().find(|q| q.subject == subject).map(|q| q.id).unwrap_or(subject);
                     print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-                    eprintln!("cpt: proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then", p.id);
+                    eprintln!(
+                        "cpt: proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then",
+                        p.id
+                    );
                 }
                 ["files"] => {
                     let state = state_dir().ok_or("HOME is not set")?;
@@ -150,25 +170,13 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                     _ => None,
                 };
                 let pending = e.generation_registration.as_ref().and_then(|registration| {
-                    cpt::ext::require_accepted_file(
-                        &state,
-                        &format!("{}/{}.json", cpt::generation_registry::DIR, e.name),
-                        &registration.manifest_sha256,
-                    )
-                    .err()
-                    .map(|e| e.message)
+                    cpt::ext::require_accepted_file(&state, &format!("{}/{}.json", cpt::generation_registry::DIR, e.name), &registration.manifest_sha256)
+                        .err()
+                        .map(|e| e.message)
                 });
-                let usable = if pending.is_some() {
-                    Some(false)
-                } else {
-                    usable
-                };
+                let usable = if pending.is_some() { Some(false) } else { usable };
                 let why_not = pending.or_else(|| cpt::perceive::usable(e, Some(&reg)).err());
-                let runs = if e.builtin {
-                    "this machine"
-                } else {
-                    "a connection"
-                };
+                let runs = if e.builtin { "this machine" } else { "a connection" };
                 rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs, "exts": e.exts, "tools": e.tools,
                                   "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
             }
@@ -194,7 +202,9 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
             for (name, is_builtin) in builtin.into_iter().map(|n| (n, true)).chain(c.names().into_iter().map(|n| (n, false))) {
                 let Some(k) = c.kind(&name) else { continue };
                 let v = match k {
-                    cpt::connect::Kind::Llm { agent, choice, contract, .. } => json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "effort": choice.effort, "retention": contract.retention.map(|r| r.to_string()), "routing": contract.routing }),
+                    cpt::connect::Kind::Llm { agent, choice, contract, .. } => {
+                        json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "effort": choice.effort, "retention": contract.retention.map(|r| r.to_string()), "routing": contract.routing })
+                    }
                     cpt::connect::Kind::Connector(_) => json!({ "kind": "connector" }),
                     cpt::connect::Kind::Engine(_) => json!({ "kind": "engine" }),
                     cpt::connect::Kind::Web => json!({ "kind": "web" }),
@@ -280,7 +290,15 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label propose reads {{\"text\": ..., \"why\": ...}}: {e}"))?;
             let state = state_dir().ok_or("HOME is not set")?;
-            let p = cpt::proposal::propose_label(&root, &state, id, v["text"].as_str().ok_or("text")?, v["why"].as_str().unwrap_or_default(), &proposer(env_session.as_deref()), cpt::clock::now_unix())?;
+            let p = cpt::proposal::propose_label(
+                &root,
+                &state,
+                id,
+                v["text"].as_str().ok_or("text")?,
+                v["why"].as_str().unwrap_or_default(),
+                &proposer(env_session.as_deref()),
+                cpt::clock::now_unix(),
+            )?;
             cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
@@ -421,17 +439,20 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 cost += r.cost.unwrap_or(0.0);
                 unpriced.extend(r.unpriced.iter().cloned());
             }
-            print_json("cpt.cost/1", &json!({
-                "schema": "cpt.cost/1",
-                "budgets": budgets,
-                "rows": rows,
-                "total": { "tokens": total, "cost": if prices.is_some() { json!(cost) } else { serde_json::Value::Null },
-                           "unpriced": unpriced, "complete": prices.is_some() && unpriced.is_empty() },
-                "currency": prices.as_ref().map(|p| p.currency.clone()),
-                "prices": prices.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE)),
-                "basis": "list price of the tokens the agents recorded; not what a subscription or a contract bills",
-                "settled_now": settled.len(),
-            }));
+            print_json(
+                "cpt.cost/1",
+                &json!({
+                    "schema": "cpt.cost/1",
+                    "budgets": budgets,
+                    "rows": rows,
+                    "total": { "tokens": total, "cost": if prices.is_some() { json!(cost) } else { serde_json::Value::Null },
+                               "unpriced": unpriced, "complete": prices.is_some() && unpriced.is_empty() },
+                    "currency": prices.as_ref().map(|p| p.currency.clone()),
+                    "prices": prices.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE)),
+                    "basis": "list price of the tokens the agents recorded; not what a subscription or a contract bills",
+                    "settled_now": settled.len(),
+                }),
+            );
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),
@@ -463,7 +484,10 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let r = cpt::life::close(&root, &id, &state.join("agents"), &config, delete_data, &by)?;
             print_json("cpt.close/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
             if !r.tagged_elsewhere.is_empty() {
-                eprintln!("cpt: {} file(s) elsewhere still carry '{id}' information; delete them or keep them as your agreements allow", r.tagged_elsewhere.len());
+                eprintln!(
+                    "cpt: {} file(s) elsewhere still carry '{id}' information; delete them or keep them as your agreements allow",
+                    r.tagged_elsewhere.len()
+                );
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -23,10 +23,7 @@ fn project_reads_are_scope_checked_and_preserve_agreement_origin() {
         fs::write(path, content).unwrap();
     };
     put(".cpt-root.toml", "");
-    put(
-        "a/.label.toml",
-        "compartment = 'a'\ninner = ['knowledge/inner']\n",
-    );
+    put("a/.label.toml", "compartment = 'a'\ninner = ['knowledge/inner']\n");
     put("a/knowledge/note.md", "A note");
     put("a/knowledge/inner/.label.toml", "compartment = 'inner'\n");
     put("a/knowledge/inner/knowledge/hidden.md", "inner secret");
@@ -35,49 +32,24 @@ fn project_reads_are_scope_checked_and_preserve_agreement_origin() {
     put("b/share/a/shared.md", "shared B material");
     put("common/.label.toml", "compartment = 'common'\n");
     put("common/knowledge/common.md", "common note");
-    put(
-        ".cpt-agreements.toml",
-        "[[agreement]]\nid = 'b-a'\nowner = 'b'\nreader = 'a'\npath = 'share/a'\n",
-    );
+    put(".cpt-agreements.toml", "[[agreement]]\nid = 'b-a'\nowner = 'b'\nreader = 'a'\npath = 'share/a'\n");
     let a = root.join("a");
 
     let out = cpt(&a, &["knowledge", "snapshot"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let rows = String::from_utf8(out.stdout).unwrap();
-    let rows: Vec<Value> = rows
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let rows: Vec<Value> = rows.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["compartment"], "a");
     assert_eq!(rows[1]["text"], "A note");
     assert_eq!(rows[2]["text"], "common note");
-    assert!(
-        !cpt(&a, &["knowledge", "snapshot", "--note", "b", "note.md"])
-            .status
-            .success()
-    );
+    assert!(!cpt(&a, &["knowledge", "snapshot", "--note", "b", "note.md"]).status.success());
 
     let out = cpt(&a, &["read", "--local", "--json", "../b/share/a/shared.md"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let read: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        read["derived_from"],
-        serde_json::json!([{ "owner": "b", "agreement": "b-a" }])
-    );
-    assert!(
-        !cpt(&a, &["read", "--local", "--json", "../b/knowledge/note.md"])
-            .status
-            .success()
-    );
+    assert_eq!(read["derived_from"], serde_json::json!([{ "owner": "b", "agreement": "b-a" }]));
+    assert!(!cpt(&a, &["read", "--local", "--json", "../b/knowledge/note.md"]).status.success());
 
     let other = temp.path().join("other");
     fs::create_dir_all(other.join("a")).unwrap();
@@ -85,11 +57,7 @@ fn project_reads_are_scope_checked_and_preserve_agreement_origin() {
     fs::write(other.join("a/.label.toml"), "compartment = 'a'").unwrap();
     let path = other.join("a/note.md");
     fs::write(&path, "other tree secret").unwrap();
-    assert!(
-        !cpt(&a, &["read", "--local", "--json", path.to_str().unwrap()])
-            .status
-            .success()
-    );
+    assert!(!cpt(&a, &["read", "--local", "--json", path.to_str().unwrap()]).status.success());
 }
 
 #[test]
@@ -99,25 +67,10 @@ fn a_referenced_work_is_idempotent_across_operator_processes_and_conflicts_acros
     fs::write(root.join(".cpt-root.toml"), "").unwrap();
     for compartment in ["a", "b"] {
         fs::create_dir_all(root.join(compartment)).unwrap();
-        fs::write(
-            root.join(compartment).join(".label.toml"),
-            format!("compartment = {compartment:?}"),
-        )
-        .unwrap();
+        fs::write(root.join(compartment).join(".label.toml"), format!("compartment = {compartment:?}")).unwrap();
     }
     let hash = "b".repeat(64);
-    let args = [
-        "work",
-        "open",
-        "--goal",
-        "imported",
-        "--artifact",
-        "work/output.md",
-        "--ref",
-        "kyberion:source:issue-1",
-        "--source-sha256",
-        &hash,
-    ];
+    let args = ["work", "open", "--goal", "imported", "--artifact", "work/output.md", "--ref", "kyberion:source:issue-1", "--source-sha256", &hash];
     let [first, second] = std::thread::scope(|threads| {
         let one = threads.spawn(|| cpt(&root.join("a"), &args));
         let two = threads.spawn(|| cpt(&root.join("a"), &args));
@@ -145,33 +98,18 @@ fn knowledge_use_is_attested_against_the_exact_accepted_artifact_and_source() {
     fs::write(dir.join("knowledge/note.md"), "knowledge v1").unwrap();
     let artifact = dir.join("work/report.md");
     fs::write(&artifact, "accepted report").unwrap();
-    let place = work::Place {
-        root,
-        dir: dir.clone(),
-        compartment: CompartmentId::new("a").unwrap(),
-    };
-    let id = work::open(
-        &place,
-        "Apply the knowledge",
-        vec![work::Criterion::Artifact(artifact)],
-        "person:test",
-    )
-    .unwrap();
+    let place = work::Place { root, dir: dir.clone(), compartment: CompartmentId::new("a").unwrap() };
+    let id = work::open(&place, "Apply the knowledge", vec![work::Criterion::Artifact(artifact)], "person:test").unwrap();
     work::evidence(&place, &id, 0, "", "person:test").unwrap();
     let hash = cpt::audit::sha256_hex(b"knowledge v1");
     let usage = || knowledge::record_use(&place, &id, 0, "a", "note.md", &hash, "person:test");
     assert!(usage().is_err());
     work::deliver(&place, &id, "", "person:test").unwrap();
-    let path = work::verdict(&place, &id, work::Verdict::Accept, "", "person:test")
-        .unwrap()
-        .remove(0);
+    let path = work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap().remove(0);
     let receipt = usage().unwrap();
     assert_eq!(receipt["work"], id);
     assert_eq!(receipt["source"]["sha256"], hash);
-    assert_eq!(
-        receipt["artifact"]["sha256"],
-        cpt::audit::sha256_hex(b"accepted report")
-    );
+    assert_eq!(receipt["artifact"]["sha256"], cpt::audit::sha256_hex(b"accepted report"));
     assert_eq!(usage().unwrap(), receipt);
     fs::write(&path, "edited").unwrap();
     assert!(usage().unwrap_err().contains("differs"));
@@ -179,12 +117,7 @@ fn knowledge_use_is_attested_against_the_exact_accepted_artifact_and_source() {
     fs::write(dir.join("knowledge/note.md"), "knowledge v2").unwrap();
     assert!(usage().unwrap_err().contains("unavailable"));
     let log = cpt::audit::read(&place.root, None, None).unwrap();
-    assert_eq!(
-        log.iter()
-            .filter(|event| event["event"] == "knowledge-used")
-            .count(),
-        1
-    );
+    assert_eq!(log.iter().filter(|event| event["event"] == "knowledge-used").count(), 1);
 }
 
 #[cfg(unix)]
@@ -202,11 +135,7 @@ fn document_extraction_publishes_new_work_files_and_keeps_agreement_provenance()
     fs::create_dir_all(b.join("work")).unwrap();
     fs::write(a.join(".label.toml"), "compartment = 'a'").unwrap();
     fs::write(b.join(".label.toml"), "compartment = 'b'").unwrap();
-    fs::write(
-        root.join(".cpt-agreements.toml"),
-        "[[agreement]]\nid = 'b-a'\nowner = 'b'\nreader = 'a'\npath = 'share/a'\n",
-    )
-    .unwrap();
+    fs::write(root.join(".cpt-agreements.toml"), "[[agreement]]\nid = 'b-a'\nowner = 'b'\nreader = 'a'\npath = 'share/a'\n").unwrap();
     let source = "../b/share/a/report.md";
     fs::write(b.join("share/a/report.md"), "hello shared report\n").unwrap();
     let extract = |target: &str| cpt(&a, &["read", "--local", "--into", target, source]);
@@ -221,22 +150,14 @@ fn document_extraction_publishes_new_work_files_and_keeps_agreement_provenance()
         [first.join().unwrap(), second.join().unwrap()]
     });
     assert_ne!(one.status.success(), two.status.success());
-    let result: Value = serde_json::from_slice(if one.status.success() {
-        &one.stdout
-    } else {
-        &two.stdout
-    })
-    .unwrap();
+    let result: Value = serde_json::from_slice(if one.status.success() { &one.stdout } else { &two.stdout }).unwrap();
     assert_eq!(result["schema"], "cpt.document-artifact/1");
     assert!(result.get("text").is_none());
     let artifact = a.join("work/report.txt");
     let bytes = fs::read(&artifact).unwrap();
     assert_eq!(bytes, b"hello shared report\n");
     assert_eq!(result["artifact"]["sha256"], cpt::audit::sha256_hex(&bytes));
-    assert_eq!(
-        serde_json::to_value(cpt::origin::of_path(&root, &artifact).unwrap()).unwrap(),
-        serde_json::json!([{"owner":"b","agreement":"b-a"}])
-    );
+    assert_eq!(serde_json::to_value(cpt::origin::of_path(&root, &artifact).unwrap()).unwrap(), serde_json::json!([{"owner":"b","agreement":"b-a"}]));
     assert!(!extract("work/report.txt").status.success());
     assert_eq!(fs::read(&artifact).unwrap(), bytes);
 }
@@ -249,17 +170,14 @@ fn recipe_adoption_measures_only_new_work_after_the_audit_checkpoint() {
     let directory = root.join("a");
     fs::create_dir_all(directory.join("work")).unwrap();
     fs::write(root.join(".cpt-root.toml"), "").unwrap();
-    fs::write(directory.join(".label.toml"),
+    fs::write(
+        directory.join(".label.toml"),
         "compartment = 'a'\n[intake.docs]\nkind = 'drop'\n[recipe.reply]\non = ['docs']\ngoal = 'example'\nartifact = ['work/output.md']\nversion = 2\n",
-    ).unwrap();
-    let label: cpt::Label =
-        cpt::Label::parse(&fs::read_to_string(directory.join(".label.toml")).unwrap()).unwrap();
+    )
+    .unwrap();
+    let label: cpt::Label = cpt::Label::parse(&fs::read_to_string(directory.join(".label.toml")).unwrap()).unwrap();
     let digest = cpt::audit::sha256_hex(&serde_json::to_vec(&label.recipe["reply"]).unwrap());
-    let place = work::Place {
-        root,
-        dir: directory.clone(),
-        compartment: CompartmentId::new("a").unwrap(),
-    };
+    let place = work::Place { root, dir: directory.clone(), compartment: CompartmentId::new("a").unwrap() };
     let recipe = work::FromRecipe {
         recipe: "reply@2".into(),
         recipe_sha256: Some(digest.clone()),
@@ -271,49 +189,15 @@ fn recipe_adoption_measures_only_new_work_after_the_audit_checkpoint() {
         item_sha256: None,
     };
     let register = |name: &str| {
-        work::open_from(
-            &place,
-            "example",
-            vec![work::Criterion::Artifact(directory.join("work").join(name))],
-            "person:test",
-            Some(&recipe),
-        )
-        .unwrap()
+        work::open_from(&place, "example", vec![work::Criterion::Artifact(directory.join("work").join(name))], "person:test", Some(&recipe)).unwrap()
     };
     let before = register("before.md");
     let snapshot = process_evidence::observations(&place, "reply@2", 0, None).unwrap();
     let cutoff = snapshot["cutoff_seq"].as_u64().unwrap();
     let evidence_hash = "c".repeat(64);
-    assert!(process_evidence::adopt(
-        &place,
-        "reply@2",
-        &"a".repeat(64),
-        &evidence_hash,
-        cutoff,
-        "person:test"
-    )
-    .is_err());
-    let adopted = process_evidence::adopt(
-        &place,
-        "reply@2",
-        &digest,
-        &evidence_hash,
-        cutoff,
-        "person:test",
-    )
-    .unwrap();
-    assert_eq!(
-        process_evidence::adopt(
-            &place,
-            "reply@2",
-            &digest,
-            &evidence_hash,
-            cutoff,
-            "person:test"
-        )
-        .unwrap(),
-        adopted
-    );
+    assert!(process_evidence::adopt(&place, "reply@2", &"a".repeat(64), &evidence_hash, cutoff, "person:test").is_err());
+    let adopted = process_evidence::adopt(&place, "reply@2", &digest, &evidence_hash, cutoff, "person:test").unwrap();
+    assert_eq!(process_evidence::adopt(&place, "reply@2", &digest, &evidence_hash, cutoff, "person:test").unwrap(), adopted);
     let after = register("after.md");
     let fixed = process_evidence::observations(&place, "reply@2", 0, Some(cutoff)).unwrap();
     assert_eq!(fixed["items"].as_array().unwrap().len(), 1);

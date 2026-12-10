@@ -51,11 +51,23 @@ fn internal(ip: std::net::IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
             let o = a.octets();
-            a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_multicast() || a.is_broadcast() || (o[0] == 100 && (64..128).contains(&o[1])) || o[0] == 0
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || o[0] == 0
         }
         IpAddr::V6(a) => {
             let s = a.segments();
-            a.is_loopback() || a.is_unspecified() || a.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || a.to_ipv4_mapped().is_some_and(|v4| internal(IpAddr::V4(v4)))
+            a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || a.to_ipv4_mapped().is_some_and(|v4| internal(IpAddr::V4(v4)))
         }
     }
 }
@@ -238,14 +250,12 @@ pub fn run(list: &[String], root: &Path, run: &str) -> Result<(), String> {
     // The launcher execs into the agent, so its stdin cannot be held: watching the pid
     // it was at launch covers that path too.
     if let Some(pid) = std::env::var("CPT_EGRESS_PARENT").ok().and_then(|v| v.parse::<u32>().ok()) {
-        std::thread::spawn(move || {
-            loop {
-                if !crate::life::alive(pid) {
-                    let _ = stop_tx2.send(());
-                    return;
-                }
-                std::thread::sleep(Duration::from_secs(2));
+        std::thread::spawn(move || loop {
+            if !crate::life::alive(pid) {
+                let _ = stop_tx2.send(());
+                return;
             }
+            std::thread::sleep(Duration::from_secs(2));
         });
     }
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -363,12 +373,13 @@ impl Drop for Door {
 /// A host a door may pass: a name (`github.com`, a subdomain matches) or an address; no
 /// scheme, port, path or wildcard (the match already covers subdomains).
 pub fn check_host(h: &str) -> Result<(), String> {
-    let ok = !h.is_empty()
-        && h.len() <= 253
-        && !h.starts_with('.')
-        && !h.starts_with('-')
-        && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    if ok { Ok(()) } else { Err(format!("{h:?} is no host name (write github.com, not a URL, port or pattern)")) }
+    let ok =
+        !h.is_empty() && h.len() <= 253 && !h.starts_with('.') && !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{h:?} is no host name (write github.com, not a URL, port or pattern)"))
+    }
 }
 
 #[cfg(test)]
@@ -396,7 +407,9 @@ mod tests {
 
     #[test]
     fn a_name_that_leads_to_this_machine_or_a_private_network_is_refused() {
-        for ip in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
+        for ip in
+            ["127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.5.5", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]
+        {
             assert!(super::internal(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["93.184.216.34", "2606:2800:220:1::1"] {

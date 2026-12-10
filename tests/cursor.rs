@@ -225,7 +225,11 @@ fn each_cursor_event_is_answered_in_the_fields_cursor_reads_for_it() {
     }
     // A start that goes on says nothing; one that cpt stops is stopped by the exit code.
     assert_eq!(body(&answer("SessionStart", Cursor.render(None))), json!({}));
-    let stop = cpt::adapter::HookOut { stdout: Some(json!({ "continue": false, "stopReason": "cpt stopped this session: x" }).to_string()), stderr: Some("x".into()), exit: 0 };
+    let stop = cpt::adapter::HookOut {
+        stdout: Some(json!({ "continue": false, "stopReason": "cpt stopped this session: x" }).to_string()),
+        stderr: Some("x".into()),
+        exit: 0,
+    };
     let stopped = answer("SessionStart", stop);
     assert_eq!(body(&stopped), json!({ "continue": false, "user_message": "cpt stopped this session: x" }));
     assert_eq!(stopped.exit, 2, "Cursor does not stop on `continue` at sessionStart; exit 2 blocks");

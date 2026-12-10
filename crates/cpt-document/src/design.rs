@@ -6,9 +6,7 @@
 //! serde contract, not a Kyberion copy; a tolerant adapter accepts the shapes
 //! Kyberion design JSON uses (`slides` instead of `sections`, and so on).
 
-use office_oxide::ir::{
-    DocumentIR, Element, Heading, InlineContent, List, ListItem, Metadata, Paragraph, Section, Table, TableCell, TableRow, TextSpan,
-};
+use office_oxide::ir::{DocumentIR, Element, Heading, InlineContent, List, ListItem, Metadata, Paragraph, Section, Table, TableCell, TableRow, TextSpan};
 use serde::Deserialize;
 
 /// One section of a design: a slide, page, sheet or document section.
@@ -69,10 +67,7 @@ fn table(rows: &[Vec<String>]) -> Element {
         .iter()
         .enumerate()
         .map(|(index, row)| TableRow {
-            cells: row
-                .iter()
-                .map(|cell| TableCell { content: vec![paragraph(cell)], ..Default::default() })
-                .collect(),
+            cells: row.iter().map(|cell| TableCell { content: vec![paragraph(cell)], ..Default::default() }).collect(),
             is_header: index == 0,
             ..Default::default()
         })
@@ -110,12 +105,7 @@ impl DesignDocument {
     /// section, speaker notes included.
     pub fn to_ir(&self, format: office_oxide::DocumentFormat) -> DocumentIR {
         DocumentIR {
-            metadata: Metadata {
-                format,
-                title: self.title.clone(),
-                author: self.author.clone(),
-                ..Default::default()
-            },
+            metadata: Metadata { format, title: self.title.clone(), author: self.author.clone(), ..Default::default() },
             sections: self
                 .sections
                 .iter()
@@ -203,8 +193,7 @@ pub fn render_design(
             };
             let ir = design.to_ir(format);
             let mut out = std::io::Cursor::new(Vec::new());
-            office_oxide::create::create_from_ir_to_writer(&ir, format, &mut out)
-                .map_err(|e| format!("render to {} failed: {e}", target.extension()))?;
+            office_oxide::create::create_from_ir_to_writer(&ir, format, &mut out).map_err(|e| format!("render to {} failed: {e}", target.extension()))?;
             let bytes = out.into_inner();
             let report = crate::render::RenderReport { format: target, bytes: bytes.len(), notes: Vec::new() };
             Ok((bytes, report))

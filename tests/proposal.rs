@@ -48,7 +48,10 @@ fn a_proposal_written_against_an_older_label_or_policy_is_not_applied() {
     // A policy proposal: checked as cpt loads it, then added in the person's name.
     fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
     let b = cpt::CompartmentId::new("company-b").unwrap();
-    assert!(proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"policy\"\n", "why", "program", 1).is_err(), "a rule cpt refuses is not proposed");
+    assert!(
+        proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"policy\"\n", "why", "program", 1).is_err(),
+        "a rule cpt refuses is not proposed"
+    );
     let rule = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n";
     let p = proposal::propose_policy(&config, &state, &b, rule, "classify mail", "program", 1).unwrap();
     proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &|_| true).unwrap();
@@ -65,7 +68,16 @@ fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
     let both = "compartment = \"company-b\"\nallow = [\"claude\"]\n[role.reader]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n";
     fs::write(root.join("company-b/.label.toml"), both).unwrap();
     // The writer's `connections = []` goes (every connection); the reader still has the same line.
-    let p = proposal::propose_label(&root, &state, "company-b", &both.replace("connections = []\nwrite = [\"work\"]", "write = [\"work\"]"), "needs Gmail", "program", 1).unwrap();
+    let p = proposal::propose_label(
+        &root,
+        &state,
+        "company-b",
+        &both.replace("connections = []\nwrite = [\"work\"]", "write = [\"work\"]"),
+        "needs Gmail",
+        "program",
+        1,
+    )
+    .unwrap();
     let qs = cpt::queue::sync(&root, &state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
     assert!(q.title.contains("- [role.writer] connections = []"), "{}", q.title);

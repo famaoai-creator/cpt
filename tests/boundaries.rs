@@ -51,8 +51,19 @@ fn projects_reach_cpt_only_through_its_commands() {
     // cpt's internals, and the files only cpt reads and writes (state, config, audit, index,
     // queue, stores). The marker files' names live in cpt_client::layout, not here.
     let banned = [
-        "cpt::", "cpt_adapter", ".cpt/", "audit.jsonl", "index.db", "queue.json", "tree-stores", "CPT_STATE_DIR", "CPT_CONFIG_DIR",
-        ".local/state/cpt", ".config/cpt", ".cpt-root.toml", ".label.toml",
+        "cpt::",
+        "cpt_adapter",
+        ".cpt/",
+        "audit.jsonl",
+        "index.db",
+        "queue.json",
+        "tree-stores",
+        "CPT_STATE_DIR",
+        "CPT_CONFIG_DIR",
+        ".local/state/cpt",
+        ".config/cpt",
+        ".cpt-root.toml",
+        ".label.toml",
     ];
     let mut found = Vec::new();
     for f in &files {
@@ -65,7 +76,11 @@ fn projects_reach_cpt_only_through_its_commands() {
             }
         }
     }
-    assert!(found.is_empty(), "projects reach into cpt: go through what the core provides (its commands, cpt_client, MCP tools, adapter/WASM/seam ABIs, schemas):\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "projects reach into cpt: go through what the core provides (its commands, cpt_client, MCP tools, adapter/WASM/seam ABIs, schemas):\n{}",
+        found.join("\n")
+    );
 }
 
 /// The channel programs bundled with cpt (adapters/channel-*) are outside the core too: they
@@ -105,11 +120,8 @@ fn cpt_env_names() -> Vec<String> {
     let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-client/src/lib.rs")).unwrap();
     let module = &text[text.find("pub mod env {").expect("cpt_client::env")..];
     let module = &module[..module.find("\n}").unwrap()];
-    let names: Vec<String> = module
-        .lines()
-        .filter(|l| l.trim_start().starts_with("pub const"))
-        .filter_map(|l| l.split('"').nth(1).map(str::to_owned))
-        .collect();
+    let names: Vec<String> =
+        module.lines().filter(|l| l.trim_start().starts_with("pub const")).filter_map(|l| l.split('"').nth(1).map(str::to_owned)).collect();
     assert!(names.len() >= 5, "cpt_client::env lists too few names: {names:?}");
     names
 }
@@ -149,9 +161,7 @@ fn projects_start_cpt_only_through_the_client() {
             let Some(at) = line.find("Command::new(") else { continue };
             let arg = &line[at + "Command::new(".len()..];
             let arg = &arg[..arg.find(')').unwrap_or(arg.len())];
-            let names_cpt = arg
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|w| w == "cpt" || w.starts_with("cpt_"));
+            let names_cpt = arg.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "cpt" || w.starts_with("cpt_"));
             if names_cpt {
                 found.push(format!("{}:{}: {}", f.strip_prefix(projects()).unwrap().display(), i + 1, line.trim()));
             }
@@ -385,7 +395,11 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
             }
         }
     }
-    assert!(found.is_empty(), "the core names a tool an extension point serves; move it behind the adapter, driver or program (or list it here with its reason):\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "the core names a tool an extension point serves; move it behind the adapter, driver or program (or list it here with its reason):\n{}",
+        found.join("\n")
+    );
 }
 
 /// The commands of cpt (the first word), as its usage lists them (`  cpt read|listen ...`).
@@ -499,11 +513,8 @@ fn projects_pass_only_the_stable_flags() {
         flags_passed(&base.join(dir), &commands, &mut passed);
     }
     assert!(passed.contains_key(&("work".to_owned(), "--compartment".to_owned())), "{passed:?}");
-    let unlisted: Vec<_> = passed
-        .iter()
-        .filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f)))
-        .map(|((c, f), p)| format!("{c} {f} (in {p})"))
-        .collect();
+    let unlisted: Vec<_> =
+        passed.iter().filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f))).map(|((c, f), p)| format!("{c} {f} (in {p})")).collect();
     assert!(unlisted.is_empty(), "programs outside the core pass flags not in docs/core-surface.md:\n{}", unlisted.join("\n"));
 }
 
@@ -598,5 +609,9 @@ fn the_core_speaks_no_business_and_names_no_agent_in_its_functions() {
             }
         }
     }
-    assert!(found.is_empty(), "the core speaks of a business or names an agent in a function (move it to projects/ or an adapter, or list it with its reason):\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "the core speaks of a business or names an agent in a function (move it to projects/ or an adapter, or list it with its reason):\n{}",
+        found.join("\n")
+    );
 }

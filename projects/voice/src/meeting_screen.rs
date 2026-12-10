@@ -37,10 +37,7 @@ async fn recognize(command: &str, env: &[String], language: &str, png: Vec<u8>) 
         let stdout = child.stdout.take().ok_or("missing screen OCR stdout")?;
         let mut bytes = Vec::new();
         let receive = async {
-            stdout
-                .take(MAX_REPLY_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .await?;
+            stdout.take(MAX_REPLY_BYTES + 1).read_to_end(&mut bytes).await?;
             if bytes.len() as u64 > MAX_REPLY_BYTES {
                 return Err("screen OCR response exceeded its size limit".into());
             }
@@ -51,13 +48,7 @@ async fn recognize(command: &str, env: &[String], language: &str, png: Vec<u8>) 
             return Err("screen OCR worker failed".into());
         }
         let reply: Reply = serde_json::from_slice(&bytes)?;
-        if reply.schema != "cpt.meeting-screen-ocr/1"
-            || reply.lines.len() > 128
-            || reply
-                .lines
-                .iter()
-                .any(|line| line.trim().is_empty() || line.len() > 2048)
-        {
+        if reply.schema != "cpt.meeting-screen-ocr/1" || reply.lines.len() > 128 || reply.lines.iter().any(|line| line.trim().is_empty() || line.len() > 2048) {
             return Err("invalid screen OCR response".into());
         }
         Ok(reply)
@@ -69,9 +60,7 @@ async fn recognize(command: &str, env: &[String], language: &str, png: Vec<u8>) 
 fn verified_png(folder: &Path, artifact: &Value) -> Result<Vec<u8>> {
     let file = meeting::recording(folder, required(artifact, "file")?)?;
     let mut bytes = Vec::new();
-    std::fs::File::open(file)?
-        .take(MAX_IMAGE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    std::fs::File::open(file)?.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES
         || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || format!("{:x}", Sha256::digest(&bytes)) != required(artifact, "sha256")?
@@ -81,34 +70,18 @@ fn verified_png(folder: &Path, artifact: &Value) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn render(
-    config: &Value,
-    folder: &Path,
-    evidence: &Value,
-    artifacts: &[Value],
-    markdown: &mut String,
-) -> Result<()> {
+pub(super) fn render(config: &Value, folder: &Path, evidence: &Value, artifacts: &[Value], markdown: &mut String) -> Result<()> {
     let command = Cpt::path_setting(config, "command")?;
     let env = super::worker_env(config)?;
     let language = required(config, "language")?;
-    let start = evidence["start_unix"]
-        .as_u64()
-        .ok_or("meeting start missing")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let start = evidence["start_unix"].as_u64().ok_or("meeting start missing")?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     writeln!(markdown, "\n## 共有画面（自動読み取り）\n")?;
     let mut found = false;
-    for artifact in artifacts
-        .iter()
-        .filter(|artifact| artifact["kind"] == "window")
-    {
+    for artifact in artifacts.iter().filter(|artifact| artifact["kind"] == "window") {
         found = true;
         let name = meeting::memo_text(required(artifact, "file")?);
-        let elapsed = artifact["slot"]
-            .as_u64()
-            .and_then(|slot| slot.checked_sub(start))
-            .ok_or("invalid screen recording slot")?;
+        let elapsed = artifact["slot"].as_u64().and_then(|slot| slot.checked_sub(start)).ok_or("invalid screen recording slot")?;
         writeln!(markdown, "- 会議開始から {elapsed} 秒の枠、`{name}`")?;
         if artifact["status"] != "verified" {
             writeln!(markdown, "  - 照合できないため読み取り対象外")?;

@@ -134,7 +134,14 @@ fn assert_fetches_nothing(html: &str) {
 fn render_minutes_writes_self_contained_html_with_or_without_a_design() {
     let t = T::new();
     let minutes = t.base.join("minutes.md");
-    fs::write(&minutes, format!("{}\nSee [the plan](https://example.invalid/plan) ![chart](https://example.invalid/c.png)\n", fs::read_to_string(kit_dir().join("examples/minutes.md")).unwrap())).unwrap();
+    fs::write(
+        &minutes,
+        format!(
+            "{}\nSee [the plan](https://example.invalid/plan) ![chart](https://example.invalid/c.png)\n",
+            fs::read_to_string(kit_dir().join("examples/minutes.md")).unwrap()
+        ),
+    )
+    .unwrap();
     // Without a design: plain HTML.
     let plain = t.base.join("plain.html");
     let (ok, v, all) = program("render-minutes.py", &[minutes.to_str().unwrap(), plain.to_str().unwrap()], None);
@@ -144,7 +151,9 @@ fn render_minutes_writes_self_contained_html_with_or_without_a_design() {
     assert!(html.contains("the plan") && html.contains("Content-Security-Policy"), "{html}");
     assert_fetches_nothing(&html);
     // With the example design (as cpt def show prints it), plus a value that would load something.
-    let design = fs::read_to_string(kit_dir().join("examples/design.toml")).unwrap().replace("size_base = \"15px\"", "size_base = \"15px\"\nfont_mono = \"x; src: url(https://example.invalid/f.woff)\"");
+    let design = fs::read_to_string(kit_dir().join("examples/design.toml"))
+        .unwrap()
+        .replace("size_base = \"15px\"", "size_base = \"15px\"\nfont_mono = \"x; src: url(https://example.invalid/f.woff)\"");
     let design = design.replace("font_mono = \"Menlo, monospace\"\n", "");
     let def = t.base.join("design.json");
     fs::write(&def, json!({"schema": "cpt.def-show/1", "content": toml::from_str::<toml::Table>(&design).unwrap()}).to_string()).unwrap();
@@ -498,7 +507,11 @@ fn a_definition_comes_only_as_cpt_def_show_s_answer_never_its_toml_file() {
     let all = error(program_code("minutes-lint.py", &[&fixture("minutes-good.md"), "--format", toml.to_str().unwrap()], None));
     assert!(all.contains("cpt def show") && all.contains("cpt.def-show/1"), "{all}");
     let out = t.base.join("out.html");
-    error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--design", kit_dir().join("examples/design.toml").to_str().unwrap()], None));
+    error(program_code(
+        "render-minutes.py",
+        &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--design", kit_dir().join("examples/design.toml").to_str().unwrap()],
+        None,
+    ));
     error(program_code("meeting-hint.py", &["--out", out.to_str().unwrap(), "--glossary", kit_dir().join("examples/glossary.toml").to_str().unwrap()], None));
     // The bare content (no cpt.def-show/1 around it) is not taken either.
     let bare = t.base.join("bare.json");
@@ -552,6 +565,7 @@ fn render_minutes_shows_the_review_history_as_text_and_still_fetches_nothing() {
     assert!(page.contains("<p class=\"meta\">レビュー：第2回"), "{page}");
     assert_fetches_nothing(&page);
     // Not a review history: refused, nothing guessed.
-    let all = error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--history", &fixture("review-round-001.json")], None));
+    let all =
+        error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--history", &fixture("review-round-001.json")], None));
     assert!(all.contains("cpt.artifact-review-history/1"), "{all}");
 }

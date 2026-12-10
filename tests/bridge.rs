@@ -24,8 +24,10 @@ fn tree(cedar: &str) -> Tree {
     fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n").unwrap();
     if !cedar.is_empty() {
-        let gate = cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()), store: None };
-        let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
+        let gate =
+            cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()), store: None };
+        let more: serde_json::Map<String, Value> =
+            [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
         cpt::life::start_with(&root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     } else {
         let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
@@ -95,7 +97,10 @@ fn spawn_bridge(t: &Tree, connector_env: &[(&str, &str)]) -> (std::process::Chil
         .env("CPT_RUN", "r1")
         .env("CPT_ROOT", &t.root)
         .env("CPT_MCP_COMMAND", "python3")
-        .env("CPT_MCP_ARGS", serde_json::to_string(&vec![script.to_string_lossy().into_owned(), t.config.join("seen.jsonl").to_string_lossy().into_owned()]).unwrap())
+        .env(
+            "CPT_MCP_ARGS",
+            serde_json::to_string(&vec![script.to_string_lossy().into_owned(), t.config.join("seen.jsonl").to_string_lossy().into_owned()]).unwrap(),
+        )
         .env("CPT_MCP_ENV", serde_json::to_string(&connector_env.iter().map(|(k, v)| (*k, *v)).collect::<std::collections::BTreeMap<_, _>>()).unwrap());
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
@@ -330,7 +335,14 @@ fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines
     cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r2", "claude", 99999991, more).unwrap();
     let script = fake_browser(&t.config);
     let seen = t.config.join("browser-seen.jsonl");
-    let args = vec![script.to_string_lossy().into_owned(), seen.to_string_lossy().into_owned(), "--proxy-server".into(), "{proxy}".into(), "--output-dir".into(), "{work}".into()];
+    let args = vec![
+        script.to_string_lossy().into_owned(),
+        seen.to_string_lossy().into_owned(),
+        "--proxy-server".into(),
+        "{proxy}".into(),
+        "--output-dir".into(),
+        "{work}".into(),
+    ];
     let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
     c.args(["__mcp-bridge", "company-b"])
         .env_clear()
@@ -351,7 +363,13 @@ fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines
         .stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    for line in [INIT.to_owned(), call_open(2, "file:///etc/passwd"), call_open(3, " view-source:https://allowed.invalid/"), call_open(4, "https://other.invalid/x"), call_open(5, "sneak")] {
+    for line in [
+        INIT.to_owned(),
+        call_open(2, "file:///etc/passwd"),
+        call_open(3, " view-source:https://allowed.invalid/"),
+        call_open(4, "https://other.invalid/x"),
+        call_open(5, "sneak"),
+    ] {
         writeln!(stdin, "{line}").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
@@ -390,15 +408,35 @@ fn what_a_connector_given_hosts_may_be_told_to_open() {
     use cpt::mcp_bridge::url_refusal;
     let hosts = vec!["example.co.jp".to_owned()];
     let refused = |v: Value| url_refusal(&hosts, &v).is_some();
-    for ok in [json!({"url": "https://example.co.jp/a"}), json!({"url": "https://www.example.co.jp:8443/a?b#c"}), json!({"url": "about:blank"}),
-               json!({"text": "see https://elsewhere.example/ for details"}), json!({"text": "Note: hello"}), json!({"element": "Submit", "ref": "e12"}), json!(42)] {
+    for ok in [
+        json!({"url": "https://example.co.jp/a"}),
+        json!({"url": "https://www.example.co.jp:8443/a?b#c"}),
+        json!({"url": "about:blank"}),
+        json!({"text": "see https://elsewhere.example/ for details"}),
+        json!({"text": "Note: hello"}),
+        json!({"element": "Submit", "ref": "e12"}),
+        json!(42),
+    ] {
         assert!(!refused(ok.clone()), "{ok}");
     }
-    for bad in [json!({"url": "file:///etc/passwd"}), json!({"url": "FILE:///C:/Users"}), json!({"url": "chrome://settings"}), json!({"url": "view-source:https://example.co.jp"}),
-                json!({"url": "data:text/html,<script>1</script>"}), json!({"url": "javascript:alert(1)"}), json!({"url": "https://evil.example/"}),
-                json!({"url": "https://example.co.jp.evil.example/"}), json!({"url": "https://example.co.jp@evil.example/"}), json!({"steps": [{"url": "http://[::1]:8080/"}]}),
-                json!({"function": "() => fetch('file:///etc/hosts')"}), json!({"url": "https://evil.example\\@example.co.jp/"}),
-                json!({"url": "https://ev\til.example/"}), json!({"url": "//evil.example/x"}), json!({"https://evil.example/": "a key"}), json!({"url": "HTTPS://EVIL.EXAMPLE/"})] {
+    for bad in [
+        json!({"url": "file:///etc/passwd"}),
+        json!({"url": "FILE:///C:/Users"}),
+        json!({"url": "chrome://settings"}),
+        json!({"url": "view-source:https://example.co.jp"}),
+        json!({"url": "data:text/html,<script>1</script>"}),
+        json!({"url": "javascript:alert(1)"}),
+        json!({"url": "https://evil.example/"}),
+        json!({"url": "https://example.co.jp.evil.example/"}),
+        json!({"url": "https://example.co.jp@evil.example/"}),
+        json!({"steps": [{"url": "http://[::1]:8080/"}]}),
+        json!({"function": "() => fetch('file:///etc/hosts')"}),
+        json!({"url": "https://evil.example\\@example.co.jp/"}),
+        json!({"url": "https://ev\til.example/"}),
+        json!({"url": "//evil.example/x"}),
+        json!({"https://evil.example/": "a key"}),
+        json!({"url": "HTTPS://EVIL.EXAMPLE/"}),
+    ] {
         assert!(refused(bad.clone()), "{bad}");
     }
 }

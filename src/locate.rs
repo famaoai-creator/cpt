@@ -80,12 +80,7 @@ fn canonicalize_lenient(p: &Path) -> Result<PathBuf, crate::CptError> {
                 }
                 match cur.components().next_back() {
                     Some(Component::Normal(name)) => missing.push(name.to_owned()),
-                    _ => {
-                        return Err(crate::CptError::refused(format!(
-                        "{} cannot be resolved: a path that does not exist yet may not use '..'",
-                        p.display()
-                    )))
-                    }
+                    _ => return Err(crate::CptError::refused(format!("{} cannot be resolved: a path that does not exist yet may not use '..'", p.display()))),
                 }
                 cur = match cur.parent() {
                     Some(parent) => parent.to_path_buf(),

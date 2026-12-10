@@ -102,23 +102,43 @@ pub enum Op {
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Step {
     /// Run the program once with these arguments (no session).
-    Run { argv: Vec<String> },
+    Run {
+        argv: Vec<String>,
+    },
     /// Send one request in the session.
-    Request { method: String, params: Value },
+    Request {
+        method: String,
+        params: Value,
+    },
     /// A tool's answer the agent saved to a file instead of passing it on, named in `text`
     /// as [`Adapter::spilled_result`](crate::Adapter::spilled_result) reads it.
-    ReadSpilled { text: String },
-    Done { answer: Answer },
+    ReadSpilled {
+        text: String,
+    },
+    Done {
+        answer: Answer,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Answer {
-    Connectors { connectors: Vec<Connector> },
+    Connectors {
+        connectors: Vec<Connector>,
+    },
     /// `status`: the connector's own state where the program says it.
-    Tools { connector: Connector, tools: Vec<Tool>, status: Option<String> },
-    Found { connector: Connector, tool: Tool },
-    Called { called: Called },
+    Tools {
+        connector: Connector,
+        tools: Vec<Tool>,
+        status: Option<String>,
+    },
+    Found {
+        connector: Connector,
+        tool: Tool,
+    },
+    Called {
+        called: Called,
+    },
 }
 
 /// A connector of the sign-in.

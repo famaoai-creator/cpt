@@ -90,10 +90,8 @@ fn asked(t: &Tree) -> Vec<Value> {
 #[test]
 fn the_operators_gate_may_refuse_what_the_rules_allow_and_sees_no_contents() {
     let t = Tree::new();
-    let gate = gate_script(
-        &t,
-        r#"case "$request" in *secret*) echo '{"decision":"deny","reason":"not in the mission"}' ;; *) echo '{"decision":"allow"}' ;; esac"#,
-    );
+    let gate =
+        gate_script(&t, r#"case "$request" in *secret*) echo '{"decision":"deny","reason":"not in the mission"}' ;; *) echo '{"decision":"allow"}' ;; esac"#);
     t.start("run-g", 0, json!({ "gate": gate, "ref": "kyb-task-42" }));
     assert_eq!(t.write("run-g", "b/plan.md"), None);
     let no = t.write("run-g", "b/secret.md").expect("the gate refuses");
@@ -240,13 +238,24 @@ fn reference_lookup_is_scoped_and_reports_recorded_lifecycle_only() {
     let t = Tree::new();
     t.start("run-a", 0, json!({"ref":"workflow:same"}));
     t.start("run-other", 0, json!({"ref":"workflow:same-suffix"}));
-    life::start_with(&t.root, &CompartmentId::new("company-a").unwrap(), "run-private", "claude", 0,
-        serde_json::from_value(json!({"ref":"workflow:same"})).unwrap()).unwrap();
+    life::start_with(
+        &t.root,
+        &CompartmentId::new("company-a").unwrap(),
+        "run-private",
+        "claude",
+        0,
+        serde_json::from_value(json!({"ref":"workflow:same"})).unwrap(),
+    )
+    .unwrap();
     life::stop(&t.root, "run-a", "verified operator stop", "test:operator").unwrap();
     let query = |reference| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(["sessions", "--ref", reference]).current_dir(t.p("b"))
-            .env_remove("CPT_SESSION").env_remove("CPT_RUN").output().unwrap();
+            .args(["sessions", "--ref", reference])
+            .current_dir(t.p("b"))
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };

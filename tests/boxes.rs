@@ -27,7 +27,8 @@ fn a_box_that_leaves_the_network_open_is_no_box() {
     };
     assert_eq!(platform::probe_with(&leaky, false, Some(&cpt_net_client())).unwrap_err(), "network");
     // And one that forgets the private places.
-    let forgetful = |c: &Confine, inner: &[String]| platform::confine_argv(Os::Darwin, &Confine { private: vec![], ..c.clone() }, inner, None).ok_or_else(String::new);
+    let forgetful =
+        |c: &Confine, inner: &[String]| platform::confine_argv(Os::Darwin, &Confine { private: vec![], ..c.clone() }, inner, None).ok_or_else(String::new);
     assert_eq!(platform::probe_with(&forgetful, false, Some(&cpt_net_client())).unwrap_err(), "read-private, write-private");
 }
 
@@ -53,7 +54,13 @@ fn a_container_box_shows_only_the_folders_it_may_use_without_network_or_privileg
         workdir: Some("/w/b".into()),
         writes_only: false,
     };
-    let v = platform::container_argv(std::path::Path::new("/usr/local/bin/container"), "alpine@sha256:abc", &c, &["/bin/sh".into(), "-c".into(), "make test".into()]).unwrap();
+    let v = platform::container_argv(
+        std::path::Path::new("/usr/local/bin/container"),
+        "alpine@sha256:abc",
+        &c,
+        &["/bin/sh".into(), "-c".into(), "make test".into()],
+    )
+    .unwrap();
     let joined = v.join(" ");
     assert!(joined.contains("--mount type=bind,source=/w/b,target=/w/b,readonly"));
     assert!(joined.contains("--mount type=bind,source=/w/b/work,target=/w/b/work "));
@@ -104,6 +111,8 @@ fn the_container_box_of_this_machine_holds_when_there_is_one() {
     };
     assert_eq!(platform::probe_with(&leaky, true, None).unwrap_err(), "network");
     // With the private folder mounted: caught.
-    let open = |c: &Confine, inner: &[String]| platform::container_argv(&bin, &image, &Confine { read: [c.read.clone(), c.private.clone()].concat(), ..c.clone() }, inner).ok_or_else(String::new);
+    let open = |c: &Confine, inner: &[String]| {
+        platform::container_argv(&bin, &image, &Confine { read: [c.read.clone(), c.private.clone()].concat(), ..c.clone() }, inner).ok_or_else(String::new)
+    };
     assert_eq!(platform::probe_with(&open, true, None).unwrap_err(), "read-private");
 }

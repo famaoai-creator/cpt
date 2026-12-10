@@ -116,13 +116,7 @@ impl Live {
             let mut from: Option<u64> = None;
             loop {
                 if from.is_none() {
-                    from = Some(
-                        client
-                            .call(&["audit", "show", "-n", "1"], "cpt.audit-show/1")
-                            .ok()
-                            .and_then(|a| a.value["line"].as_u64())
-                            .unwrap_or(0),
-                    );
+                    from = Some(client.call(&["audit", "show", "-n", "1"], "cpt.audit-show/1").ok().and_then(|a| a.value["line"].as_u64()).unwrap_or(0));
                 }
                 let at = from.unwrap_or(0).to_string();
                 let child = client.command(&["audit", "follow", "--from", &at]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();

@@ -141,8 +141,7 @@ pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Reg
 /// Every registered extension (a file that does not parse is an error, named).
 pub fn all_registered(config: &Path) -> Result<Vec<Registered>, String> {
     let Ok(rd) = std::fs::read_dir(config.join(EXT_DIR)) else { return Ok(Vec::new()) };
-    let mut names: Vec<String> =
-        rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".toml")).map(str::to_owned)).collect();
+    let mut names: Vec<String> = rd.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".toml")).map(str::to_owned)).collect();
     names.sort();
     names.iter().map(|n| registered(config, n).map_err(String::from)).collect()
 }
@@ -169,7 +168,11 @@ pub fn scope_ok(reg: &Registered, scope: &str, root: &Path) -> Result<(), crate:
         return if reg.scopes.iter().any(|s| s == OPERATOR) {
             Ok(())
         } else {
-            Err(crate::CptError::refused(format!("extension '{}' may not keep state for the operator: add \"operator\" to [cpt] scopes in {}", reg.name, reg.file.display())))
+            Err(crate::CptError::refused(format!(
+                "extension '{}' may not keep state for the operator: add \"operator\" to [cpt] scopes in {}",
+                reg.name,
+                reg.file.display()
+            )))
         };
     }
     let c = crate::label::CompartmentId::new(scope)?;
@@ -179,7 +182,11 @@ pub fn scope_ok(reg: &Registered, scope: &str, root: &Path) -> Result<(), crate:
     if reg.scopes.iter().any(|s| s == "*" || s == scope) {
         Ok(())
     } else {
-        Err(crate::CptError::refused(format!("extension '{}' may not keep state for '{scope}': the person lists it in [cpt] scopes in {}", reg.name, reg.file.display())))
+        Err(crate::CptError::refused(format!(
+            "extension '{}' may not keep state for '{scope}': the person lists it in [cpt] scopes in {}",
+            reg.name,
+            reg.file.display()
+        )))
     }
 }
 
@@ -390,10 +397,9 @@ fn authorize(mode: u8, ctx: &AuthContext) -> Authorization {
         A::Read { table_name, .. } => !ours(table_name),
         A::Function { function_name } => !function_name.eq_ignore_ascii_case("load_extension"),
         A::Insert { table_name } | A::Delete { table_name } | A::Update { table_name, .. } => write && !ours(table_name),
-        A::CreateTable { table_name }
-        | A::DropTable { table_name }
-        | A::CreateTempTable { table_name }
-        | A::DropTempTable { table_name } => write && !ours(table_name),
+        A::CreateTable { table_name } | A::DropTable { table_name } | A::CreateTempTable { table_name } | A::DropTempTable { table_name } => {
+            write && !ours(table_name)
+        }
         A::CreateIndex { table_name, .. }
         | A::DropIndex { table_name, .. }
         | A::CreateTempIndex { table_name, .. }
@@ -539,7 +545,8 @@ impl Backend for Sqlite {
             let r = tx.execute_batch(sql).map_err(sqlerr);
             self.set(INTERNAL);
             r.map_err(|e| format!("migration {v}: {e}"))?;
-            tx.execute("INSERT INTO cpt_migrations (version, sha256, at) VALUES (?1, ?2, ?3)", rusqlite::params![v, sha, crate::clock::now_unix()]).map_err(sqlerr)?;
+            tx.execute("INSERT INTO cpt_migrations (version, sha256, at) VALUES (?1, ?2, ?3)", rusqlite::params![v, sha, crate::clock::now_unix()])
+                .map_err(sqlerr)?;
             tx.commit().map_err(sqlerr)?;
             done.push(*v);
         }
@@ -592,7 +599,9 @@ impl Backend for Sqlite {
 pub fn open(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn Backend>, String> {
     match dialect(config)? {
         Dialect::Sqlite => Ok(Box::new(Sqlite::open(state, ext, scope)?)),
-        Dialect::Postgres => Err("the postgres backend is in the contract but not in this build of cpt yet (statements already carry their postgres SQL)".into()),
+        Dialect::Postgres => {
+            Err("the postgres backend is in the contract but not in this build of cpt yet (statements already carry their postgres SQL)".into())
+        }
     }
 }
 
@@ -606,7 +615,9 @@ fn kv_text(d: Dialect, what: &str) -> String {
             p(1),
             p(2)
         ),
-        "insert" => format!("INSERT INTO cpt_kv (key, value, version) SELECT {}, {}, 1 WHERE NOT EXISTS (SELECT 1 FROM cpt_kv WHERE key = {})", p(1), p(2), p(1)),
+        "insert" => {
+            format!("INSERT INTO cpt_kv (key, value, version) SELECT {}, {}, 1 WHERE NOT EXISTS (SELECT 1 FROM cpt_kv WHERE key = {})", p(1), p(2), p(1))
+        }
         "cas" => format!("UPDATE cpt_kv SET value = {}, version = version + 1 WHERE key = {} AND version = {}", p(2), p(1), p(3)),
         "delete" => format!("DELETE FROM cpt_kv WHERE key = {}", p(1)),
         _ => unreachable!(),
@@ -814,4 +825,3 @@ pub fn redeem(state: &Path, token: &str) -> Result<Grant, crate::CptError> {
     }
     Ok(g)
 }
-

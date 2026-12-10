@@ -40,10 +40,7 @@ impl VoiceActivity {
         if config.get("vad_peak").is_some() {
             return Err("choose either vad_peak or vad_rms for live voice activity".into());
         }
-        let rms = rms
-            .as_u64()
-            .filter(|level| (1..=32768).contains(level))
-            .ok_or("vad_rms must be between 1 and 32768")?;
+        let rms = rms.as_u64().filter(|level| (1..=32768).contains(level)).ok_or("vad_rms must be between 1 and 32768")?;
         Ok(Self::Rms(rms as u16))
     }
 
@@ -51,10 +48,7 @@ impl VoiceActivity {
         match self {
             Self::Peak(level) => samples.iter().any(|sample| sample.unsigned_abs() >= level),
             Self::Rms(level) => {
-                let energy = samples
-                    .iter()
-                    .map(|&sample| i64::from(sample).pow(2) as u64)
-                    .sum::<u64>();
+                let energy = samples.iter().map(|&sample| i64::from(sample).pow(2) as u64).sum::<u64>();
                 !samples.is_empty() && energy >= u64::from(level).pow(2) * samples.len() as u64
             }
         }
@@ -69,53 +63,34 @@ pub(super) fn worker(settings: &Value, profile: &str) -> Result<()> {
     let vad = VoiceActivity::from_settings(config)?;
     let end_silence_frames = match config.get("end_silence_ms") {
         None => DEFAULT_END_SILENCE_MS,
-        Some(value) => value
-            .as_u64()
-            .filter(|ms| (100..=1500).contains(ms))
-            .ok_or("end_silence_ms must be between 100 and 1500")?,
+        Some(value) => value.as_u64().filter(|ms| (100..=1500).contains(ms)).ok_or("end_silence_ms must be between 100 and 1500")?,
     }
     .div_ceil(20) as usize;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = runtime.block_on(async {
         let reasoning = reasoning.reasoner(stt.language).await?;
         let (tx, rx) = mpsc::channel(4);
         let mut output = tokio::io::stdout();
         packet(&mut output, 2, br#"{"type":"ready"}"#).await?;
-        join_streams(
-            read_input(tokio::io::stdin(), tx),
-            run(rx, output, &stt, &reasoning, &tts, vad, end_silence_frames),
-        )
-        .await
+        join_streams(read_input(tokio::io::stdin(), tx), run(rx, output, &stt, &reasoning, &tts, vad, end_silence_frames)).await
     });
     runtime.shutdown_background();
     result.map(|_| ())
 }
 
-pub(super) async fn read_input(
-    mut input: impl AsyncReadExt + Unpin,
-    tx: mpsc::Sender<Vec<i16>>,
-) -> Result<()> {
+pub(super) async fn read_input(mut input: impl AsyncReadExt + Unpin, tx: mpsc::Sender<Vec<i16>>) -> Result<()> {
     let mut sequence = 0_u64;
     loop {
         let kind = input.read_u8().await?;
         let size = input.read_u32_le().await? as usize;
         match (kind, size) {
             (1, 18..=656) if size.is_multiple_of(2) => {
-                if input.read_u64_le().await? != sequence
-                    || input.read_u64_le().await? != sequence * 20
-                {
+                if input.read_u64_le().await? != sequence || input.read_u64_le().await? != sequence * 20 {
                     return Err("invalid cascade PCM sequence".into());
                 }
                 let mut pcm = [0; FRAME * 2];
                 input.read_exact(&mut pcm[..size - 16]).await?;
-                let samples = pcm[..size - 16]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&pair| i16::from_le_bytes(pair))
-                    .collect();
+                let samples = pcm[..size - 16].as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
                 tx.send(samples).await.map_err(|_| "cascade input closed")?;
                 sequence += 1;
             }
@@ -139,37 +114,20 @@ async fn recognize(stt: &Stt<'_>, wav: &Path, samples: Vec<i16>) -> Result<JobRe
         writer.write_sample(sample)?;
     }
     writer.finalize()?;
-    let segments = tokio::time::timeout(Duration::from_secs(6), stt.run(wav, "microphone"))
-        .await
-        .map_err(|_| "live turn transcription timed out")??;
+    let segments = tokio::time::timeout(Duration::from_secs(6), stt.run(wav, "microphone")).await.map_err(|_| "live turn transcription timed out")??;
     validate(&segments, "microphone", duration.div_ceil(16))?;
-    let text = segments
-        .into_iter()
-        .map(|segment| segment.text)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = segments.into_iter().map(|segment| segment.text).collect::<Vec<_>>().join(" ");
     Ok(JobResult::Recognized(text))
 }
 
-async fn make_reply(
-    reasoning: &Reasoner<'_, '_>,
-    tts: &Worker<'_>,
-    language: &str,
-    wav: &Path,
-    request: Value,
-) -> Result<JobResult> {
+async fn make_reply(reasoning: &Reasoner<'_, '_>, tts: &Worker<'_>, language: &str, wav: &Path, request: Value) -> Result<JobResult> {
     let reply = synthesize(reasoning, tts, language, request, wav).await?;
     let audio = WavReader::open(wav)?;
     if audio.spec() != MONO || !(1..=MAX_TURN_SAMPLES).contains(&audio.duration()) {
         return Err("invalid live synthesis output PCM format or length".into());
     }
-    let pcm = audio
-        .into_samples::<i16>()
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(JobResult::Synthesized {
-        text: reply.text,
-        pcm,
-    })
+    let pcm = audio.into_samples::<i16>().collect::<std::result::Result<_, _>>()?;
+    Ok(JobResult::Synthesized { text: reply.text, pcm })
 }
 
 fn normalized(text: &str) -> String {
@@ -212,23 +170,7 @@ fn normalized(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for part in text.split_inclusive('時') {
         if let Some(prefix) = part.strip_suffix('時') {
-            let number = prefix.trim_end_matches(|ch| {
-                matches!(
-                    ch,
-                    '零' | '一'
-                        | '二'
-                        | '三'
-                        | '四'
-                        | '五'
-                        | '六'
-                        | '七'
-                        | '八'
-                        | '九'
-                        | '十'
-                        | '百'
-                        | '千'
-                )
-            });
+            let number = prefix.trim_end_matches(['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百', '千']);
             let numeral = &prefix[number.len()..];
             if let Some(hour) = CLOCK_HOURS.iter().position(|value| *value == numeral) {
                 result.push_str(number);
@@ -244,10 +186,7 @@ fn normalized(text: &str) -> String {
 
 fn confirms_interrupt(speech: &str, response: &str) -> bool {
     let heard = normalized(speech);
-    if matches!(
-        heard.as_str(),
-        "" | "はい" | "うん" | "ええ" | "なるほど" | "yes" | "yeah" | "mhm"
-    ) {
+    if matches!(heard.as_str(), "" | "はい" | "うん" | "ええ" | "なるほど" | "yes" | "yeah" | "mhm") {
         return false;
     }
     heard.chars().count() < 4 || !normalized(response).contains(&heard)
@@ -281,18 +220,13 @@ async fn run(
             if let Some((samples, voice_end, end_sample)) = queued.take() {
                 reply_from = (voice_end, end_sample);
                 let turn_dir = tempfile::tempdir_in(scratch.path())?;
-                job = Some(Box::pin(async move {
-                    recognize(stt, &turn_dir.path().join("input.wav"), samples).await
-                }));
+                job = Some(Box::pin(async move { recognize(stt, &turn_dir.path().join("input.wav"), samples).await }));
             } else if finished && response.is_none() {
                 reasoning.finish().await?;
                 return packet(&mut output, 2, br#"{"type":"end"}"#).await;
             }
         }
-        let due = response
-            .as_ref()
-            .filter(|response| !response.paused)
-            .map(|response| response.due);
+        let due = response.as_ref().filter(|response| !response.paused).map(|response| response.due);
         tokio::select! {
             sample = input.recv(), if !finished => {
                 if let Some(samples) = sample {
@@ -400,11 +334,7 @@ async fn control(output: &mut (impl AsyncWriteExt + Unpin), value: Value) -> Res
     packet(output, 2, &serde_json::to_vec(&value)?).await
 }
 
-pub(super) async fn packet(
-    output: &mut (impl AsyncWriteExt + Unpin),
-    kind: u8,
-    body: &[u8],
-) -> Result<()> {
+pub(super) async fn packet(output: &mut (impl AsyncWriteExt + Unpin), kind: u8, body: &[u8]) -> Result<()> {
     output.write_u8(kind).await?;
     output.write_u32_le(body.len() as u32).await?;
     output.write_all(body).await?;
@@ -423,10 +353,7 @@ mod activity_tests {
         assert!(!confirms_interrupt("明日の会議は午前９時です。", response));
         assert!(confirms_interrupt("明日の会議は午前十時です。", response));
         assert!(confirms_interrupt("明日の会議は午後九時です。", response));
-        assert!(confirms_interrupt(
-            "明日の会議は午前三十九時です。",
-            response
-        ));
+        assert!(confirms_interrupt("明日の会議は午前三十九時です。", response));
         assert!(!confirms_interrupt("午後二十一時です。", "午後21時です。"));
     }
 

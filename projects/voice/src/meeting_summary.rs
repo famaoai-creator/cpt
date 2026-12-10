@@ -47,10 +47,7 @@ fn validate(reply: &Reply, batch: &[Excerpt<'_>]) -> Result<()> {
         return Err("invalid meeting summary response".into());
     }
     for item in &reply.items {
-        let source = batch
-            .iter()
-            .find(|source| source.id == item.id)
-            .ok_or("meeting summary cited an unknown excerpt")?;
+        let source = batch.iter().find(|source| source.id == item.id).ok_or("meeting summary cited an unknown excerpt")?;
         if item.quote.trim().is_empty() || !source.text.contains(&item.quote) {
             return Err("meeting summary quote does not occur in its cited transcript".into());
         }
@@ -74,20 +71,11 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
             for segment in track["segments"].as_array().ok_or("missing segments")? {
                 let mut text = super::required(segment, "text")?;
                 let channel = super::required(track, "track")?;
-                let start_ms = segment["start_ms"]
-                    .as_u64()
-                    .ok_or("missing segment start")?;
+                let start_ms = segment["start_ms"].as_u64().ok_or("missing segment start")?;
                 let end_ms = segment["end_ms"].as_u64().ok_or("missing segment end")?;
                 while !text.is_empty() {
                     let (part, rest) = text.split_at(text.floor_char_boundary(512));
-                    inputs.push(Excerpt {
-                        id: 0,
-                        text: part,
-                        source,
-                        track: channel,
-                        start_ms,
-                        end_ms,
-                    });
+                    inputs.push(Excerpt { id: 0, text: part, source, track: channel, start_ms, end_ms });
                     text = rest;
                 }
             }
@@ -100,19 +88,14 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
     let mut items = if inputs.is_empty() {
         Vec::new()
     } else {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         runtime.block_on(async {
             let mut items = Vec::new();
             for batch in inputs.chunks(8) {
                 let input = serde_json::to_string(&json!({"excerpts":batch}))?;
-                let response = tokio::time::timeout(
-                    Duration::from_secs(60),
-                    worker.call("cpt.meeting-summary/1", language, &input, &[], true),
-                )
-                .await
-                .map_err(|_| "meeting summary worker timed out")??;
+                let response = tokio::time::timeout(Duration::from_secs(60), worker.call("cpt.meeting-summary/1", language, &input, &[], true))
+                    .await
+                    .map_err(|_| "meeting summary worker timed out")??;
                 let reply: Reply = serde_json::from_slice(&response)?;
                 validate(&reply, batch)?;
                 items.extend(reply.items);
@@ -124,38 +107,20 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
     items.dedup_by(|a, b| a.kind == b.kind && a.id == b.id && a.quote == b.quote);
 
     writeln!(markdown, "\n## 確認候補（自動抽出）\n")?;
-    for (kind, title) in [
-        (Kind::Decision, "決定事項"),
-        (Kind::Action, "担当・期限"),
-        (Kind::OpenQuestion, "未決事項"),
-    ] {
+    for (kind, title) in [(Kind::Decision, "決定事項"), (Kind::Action, "担当・期限"), (Kind::OpenQuestion, "未決事項")] {
         writeln!(markdown, "### {title}\n")?;
         let mut seen = false;
         for item in items.iter().filter(|item| item.kind == kind) {
             seen = true;
             let excerpt = &inputs[item.id];
             let escape = super::meeting::memo_text;
-            write!(
-                markdown,
-                "- {}（{}–{} ms、{}、`{}`）",
-                escape(&item.quote),
-                excerpt.start_ms,
-                excerpt.end_ms,
-                excerpt.track,
-                escape(excerpt.source)
-            )?;
+            write!(markdown, "- {}（{}–{} ms、{}、`{}`）", escape(&item.quote), excerpt.start_ms, excerpt.end_ms, excerpt.track, escape(excerpt.source))?;
             if kind == Kind::Action {
                 write!(
                     markdown,
                     " 担当 {} ／ 期限 {}",
-                    item.assignee
-                        .as_deref()
-                        .map(escape)
-                        .unwrap_or_else(|| "要確認".into()),
-                    item.due
-                        .as_deref()
-                        .map(escape)
-                        .unwrap_or_else(|| "要確認".into()),
+                    item.assignee.as_deref().map(escape).unwrap_or_else(|| "要確認".into()),
+                    item.due.as_deref().map(escape).unwrap_or_else(|| "要確認".into()),
                 )?;
             }
             writeln!(markdown)?;
@@ -175,12 +140,7 @@ mod tests {
     #[test]
     fn rejects_invented_quotes_or_action_fields() {
         let source = [Excerpt {
-            id: 5,
-            text: "田中さんが金曜に見積書を送ります",
-            source: "sample.wav",
-            track: "microphone",
-            start_ms: 1000,
-            end_ms: 2000,
+            id: 5, text: "田中さんが金曜に見積書を送ります", source: "sample.wav", track: "microphone", start_ms: 1000, end_ms: 2000
         }];
         let mut reply: Reply = serde_json::from_value(json!({
             "schema": "cpt.meeting-summary/1",

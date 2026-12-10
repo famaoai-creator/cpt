@@ -131,7 +131,6 @@ fn exited(child: &mut Child) -> Option<Option<i32>> {
     child.try_wait().ok().flatten().map(|s| s.code())
 }
 
-
 /// Who a terminal belongs to, for the records.
 pub struct Owner<'a> {
     pub root: &'a Path,
@@ -366,7 +365,8 @@ fn attach(prepared: &mut crate::boxed::Prepared, pipe: &Arc<Pipe>) -> Result<Att
     unlockpt(&master).map_err(|e| format!("no pseudo-terminal: {e}"))?;
     let name = ptsname(&master, Vec::new()).map_err(|e| format!("no pseudo-terminal: {e}"))?;
     let name = std::path::PathBuf::from(std::ffi::OsStr::new(std::str::from_utf8(name.as_bytes()).map_err(|e| e.to_string())?));
-    let side = rustix::fs::open(&name, rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty()).map_err(|e| format!("no pseudo-terminal: {e}"))?;
+    let side = rustix::fs::open(&name, rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())
+        .map_err(|e| format!("no pseudo-terminal: {e}"))?;
     let _ = rustix::termios::tcsetwinsize(&side, rustix::termios::Winsize { ws_row: 40, ws_col: 120, ws_xpixel: 0, ws_ypixel: 0 });
     let side = std::fs::File::from(side);
     let io = |f: &std::fs::File| f.try_clone().map(Stdio::from).map_err(|e| e.to_string());

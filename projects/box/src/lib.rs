@@ -66,14 +66,17 @@ pub fn url_of(path: &str, query: &[(&str, String)]) -> String {
 }
 
 fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~,".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect()
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~,".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 impl Transport for Https {
     fn get(&self, path: &str, query: &[(&str, String)], limit: u64) -> Result<Got, String> {
-        let mut r = self.agent.get(url_of(path, query)).header("Authorization", format!("Bearer {}", self.token)).call().map_err(|e| format!("Box did not answer: {e}"))?;
+        let mut r = self
+            .agent
+            .get(url_of(path, query))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| format!("Box did not answer: {e}"))?;
         let status = r.status().as_u16();
         let body = r.body_mut().with_config().limit(limit + 1).read_to_vec().map_err(|e| format!("Box's answer could not be read: {e}"))?;
         Ok(Got { status, body })
@@ -132,7 +135,9 @@ impl Transport for Dir {
                 let entries: Vec<Value> = items
                     .iter()
                     .filter(|i| i["type"] == "file" && i["name"].as_str().is_some_and(|n| n.to_lowercase().contains(&want)))
-                    .filter(|i| Dir::path_of(&items, i["id"].as_str().unwrap_or_default()).iter().any(|p| under.contains(&p["id"].as_str().unwrap_or_default())))
+                    .filter(|i| {
+                        Dir::path_of(&items, i["id"].as_str().unwrap_or_default()).iter().any(|p| under.contains(&p["id"].as_str().unwrap_or_default()))
+                    })
                     .map(|i| Dir::shown(&items, i))
                     .collect();
                 ok(json!({ "total_count": entries.len(), "entries": entries }))
@@ -214,14 +219,23 @@ impl<T: Transport> Client<T> {
         }
         let entries = if query.is_empty() {
             let f = folder.ok_or("give a query, or a folder to list")?;
-            let v = json_of(self.transport.get(&format!("/folders/{f}/items"), &[("fields", FIELDS.into()), ("limit", limit.to_string())], MAX_JSON)?, "the folder listing")?;
+            let v = json_of(
+                self.transport.get(&format!("/folders/{f}/items"), &[("fields", FIELDS.into()), ("limit", limit.to_string())], MAX_JSON)?,
+                "the folder listing",
+            )?;
             v["entries"].as_array().cloned().unwrap_or_default()
         } else {
             let under = folder.map(|f| f.to_owned()).unwrap_or_else(|| self.folders.join(","));
             let v = json_of(
                 self.transport.get(
                     "/search",
-                    &[("query", query.into()), ("ancestor_folder_ids", under), ("type", "file".into()), ("limit", limit.to_string()), ("fields", FIELDS.into())],
+                    &[
+                        ("query", query.into()),
+                        ("ancestor_folder_ids", under),
+                        ("type", "file".into()),
+                        ("limit", limit.to_string()),
+                        ("fields", FIELDS.into()),
+                    ],
                     MAX_JSON,
                 )?,
                 "the search",
@@ -255,7 +269,9 @@ impl<T: Transport> Client<T> {
             return Err(format!("file {id} is larger than {} MiB", MAX_FILE >> 20));
         }
         let sha = format!("{:x}", Sha256::digest(&got.body));
-        Ok(json!({ "id": id, "name": meta["name"], "modified_at": meta["modified_at"], "bytes": got.body.len(), "sha256": sha, "content_base64": base64(&got.body) }))
+        Ok(
+            json!({ "id": id, "name": meta["name"], "modified_at": meta["modified_at"], "bytes": got.body.len(), "sha256": sha, "content_base64": base64(&got.body) }),
+        )
     }
 }
 

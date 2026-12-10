@@ -13,17 +13,8 @@ fn doc(text: &str) -> Result<DocumentMut, String> {
 
 fn strings(v: &Value) -> Vec<String> {
     match v {
-        Value::Array(a) => a
-            .iter()
-            .filter_map(|x| x.as_str())
-            .map(|x| x.trim().to_owned())
-            .filter(|x| !x.is_empty())
-            .collect(),
-        Value::String(s) => s
-            .split([',', '\n'])
-            .map(|x| x.trim().to_owned())
-            .filter(|x| !x.is_empty())
-            .collect(),
+        Value::Array(a) => a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect(),
+        Value::String(s) => s.split([',', '\n']).map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect(),
         _ => vec![],
     }
 }
@@ -50,9 +41,7 @@ fn set_or_remove(t: &mut Table, key: &str, v: &Value) {
 
 fn need_person(c: &Console) -> Result<(), String> {
     if c.source.person.is_none() {
-        return Err(
-            "this console acts for no one: start it at a terminal to change cpt's settings".into(),
-        );
+        return Err("this console acts for no one: start it at a terminal to change cpt's settings".into());
     }
     Ok(())
 }
@@ -86,19 +75,10 @@ pub fn put_window(c: &Console, b: &Value) -> Result<Value, String> {
 pub fn put_label(c: &Console, id: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let labels = c.source.json(None, &["label", "show"], "cpt.labels/1")?;
-    let l = labels["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|l| l["compartment"] == id)
-        .ok_or(format!("no compartment {id}"))?;
+    let l = labels["items"].as_array().into_iter().flatten().find(|l| l["compartment"] == id).ok_or(format!("no compartment {id}"))?;
     let was = b["was"].as_str().unwrap_or_default();
     let text = label_text(l["text"].as_str().unwrap_or_default(), b)?;
-    let v = c.source.person_send(
-        None,
-        &["label", "set", id],
-        &json!({ "text": text, "was": was }),
-    )?;
+    let v = c.source.person_send(None, &["label", "set", id], &json!({ "text": text, "was": was }))?;
     Ok(json!({ "saved": true, "answer": v }))
 }
 
@@ -108,11 +88,7 @@ pub fn llm_text(text: &str, b: &Value) -> Result<String, String> {
         format!("{}\n{}\n", text.trim_end(), add.trim())
     } else {
         let name = b["name"].as_str().unwrap_or_default().trim();
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|x| x.is_ascii_alphanumeric() || x == '-' || x == '_')
-        {
+        if name.is_empty() || !name.chars().all(|x| x.is_ascii_alphanumeric() || x == '-' || x == '_') {
             return Err("a contract's name is letters, digits, - and _".into());
         }
         let mut d = doc(text)?;
@@ -120,11 +96,7 @@ pub fn llm_text(text: &str, b: &Value) -> Result<String, String> {
             d.remove(name);
         } else {
             let exists = d.contains_key(name);
-            let t = d
-                .entry(name)
-                .or_insert(Item::Table(Table::new()))
-                .as_table_mut()
-                .ok_or(format!("{name} is not a table"))?;
+            let t = d.entry(name).or_insert(Item::Table(Table::new())).as_table_mut().ok_or(format!("{name} is not a table"))?;
             if !exists {
                 t.insert("kind", value("llm"));
                 t.insert("agent", value(b["agent"].as_str().unwrap_or("claude")));
@@ -151,24 +123,13 @@ pub fn window_text(text: &str, b: &Value) -> Result<String, String> {
         return Err("a model's id, without spaces (a trailing * covers its versions)".into());
     }
     let mut d = doc(text)?;
-    let models = d
-        .entry("model")
-        .or_insert(Item::Table(Table::new()))
-        .as_table_mut()
-        .ok_or("model is not a table")?;
+    let models = d.entry("model").or_insert(Item::Table(Table::new())).as_table_mut().ok_or("model is not a table")?;
     models.set_implicit(true);
     if b["remove"] == true {
         models.remove(model);
     } else {
-        let num = |k: &str| {
-            b[k].as_u64().or_else(|| {
-                b[k].as_str()
-                    .and_then(|s| s.replace([',', '_'], "").trim().parse().ok())
-            })
-        };
-        let context = num("context")
-            .filter(|x| *x > 0)
-            .ok_or("context: a positive number of tokens")?;
+        let num = |k: &str| b[k].as_u64().or_else(|| b[k].as_str().and_then(|s| s.replace([',', '_'], "").trim().parse().ok()));
+        let context = num("context").filter(|x| *x > 0).ok_or("context: a positive number of tokens")?;
         let mut t = Table::new();
         t.insert("context", value(context as i64));
         if let Some(o) = num("output").filter(|x| *x > 0) {
@@ -226,54 +187,24 @@ mod tests {
     #[test]
     fn edits_keep_the_rest_and_the_comments() {
         let conn = "# mine\n[b-sonnet] # kept\nkind = \"llm\"\nagent = \"claude\"\nmodel = \"claude-sonnet-5-5\"\n\n[crm]\nkind = \"connector\"\n";
-        let t = llm_text(conn, &json!({ "name": "b-sonnet", "model": "claude-haiku-5-5", "models": "claude-haiku-5-5, claude-sonnet-5-5", "effort": "low" })).unwrap();
-        assert!(
-            t.contains("# mine") && t.contains("# kept") && t.contains("[crm]"),
-            "{t}"
-        );
+        let t = llm_text(conn, &json!({ "name": "b-sonnet", "model": "claude-haiku-5-5", "models": "claude-haiku-5-5, claude-sonnet-5-5", "effort": "low" }))
+            .unwrap();
+        assert!(t.contains("# mine") && t.contains("# kept") && t.contains("[crm]"), "{t}");
         let v: toml::Table = toml::from_str(&t).unwrap();
         assert_eq!(v["b-sonnet"]["model"].as_str(), Some("claude-haiku-5-5"));
         assert_eq!(v["b-sonnet"]["models"].as_array().unwrap().len(), 2);
-        let t = llm_text(
-            &t,
-            &json!({ "name": "b-sonnet", "model": "", "models": [], "effort": "" }),
-        )
-        .unwrap();
+        let t = llm_text(&t, &json!({ "name": "b-sonnet", "model": "", "models": [], "effort": "" })).unwrap();
         let v: toml::Table = toml::from_str(&t).unwrap();
-        assert!(
-            v["b-sonnet"].get("model").is_none() && v["b-sonnet"].get("models").is_none(),
-            "{t}"
-        );
-        let t = llm_text(
-            &t,
-            &json!({ "name": "b-gpt", "agent": "codex", "model": "gpt-5" }),
-        )
-        .unwrap();
+        assert!(v["b-sonnet"].get("model").is_none() && v["b-sonnet"].get("models").is_none(), "{t}");
+        let t = llm_text(&t, &json!({ "name": "b-gpt", "agent": "codex", "model": "gpt-5" })).unwrap();
         let v: toml::Table = toml::from_str(&t).unwrap();
-        assert_eq!(
-            (v["b-gpt"]["kind"].as_str(), v["b-gpt"]["agent"].as_str()),
-            (Some("llm"), Some("codex"))
-        );
-        assert!(
-            llm_text(&t, &json!({ "name": "crm", "model": "x" })).is_err(),
-            "only LLM contracts"
-        );
-        assert!(!toml::from_str::<toml::Table>(
-            &llm_text(&t, &json!({ "name": "b-gpt", "remove": true })).unwrap()
-        )
-        .unwrap()
-        .contains_key("b-gpt"));
+        assert_eq!((v["b-gpt"]["kind"].as_str(), v["b-gpt"]["agent"].as_str()), (Some("llm"), Some("codex")));
+        assert!(llm_text(&t, &json!({ "name": "crm", "model": "x" })).is_err(), "only LLM contracts");
+        assert!(!toml::from_str::<toml::Table>(&llm_text(&t, &json!({ "name": "b-gpt", "remove": true })).unwrap()).unwrap().contains_key("b-gpt"));
 
-        let w = window_text(
-            "# w\n",
-            &json!({ "model": "my-model-*", "context": "200,000", "output": 8000 }),
-        )
-        .unwrap();
+        let w = window_text("# w\n", &json!({ "model": "my-model-*", "context": "200,000", "output": 8000 })).unwrap();
         let v: toml::Table = toml::from_str(&w).unwrap();
-        assert_eq!(
-            v["model"]["my-model-*"]["context"].as_integer(),
-            Some(200_000)
-        );
+        assert_eq!(v["model"]["my-model-*"]["context"].as_integer(), Some(200_000));
         assert!(w.contains("# w"));
         assert!(window_text("", &json!({ "model": "m", "context": 0 })).is_err());
 
@@ -282,13 +213,7 @@ mod tests {
         let v: toml::Table = toml::from_str(&t).unwrap();
         assert_eq!(v["allow"].as_array().unwrap().len(), 2);
         assert_eq!(v["role"]["reviewer"]["shell"].as_bool(), Some(false));
-        assert!(
-            v["role"]["reviewer"].get("connections").is_none(),
-            "absent narrows nothing"
-        );
-        assert!(
-            t.contains("# acme") && t.contains("[intake.mail]"),
-            "the rest stays: {t}"
-        );
+        assert!(v["role"]["reviewer"].get("connections").is_none(), "absent narrows nothing");
+        assert!(t.contains("# acme") && t.contains("[intake.mail]"), "the rest stays: {t}");
     }
 }

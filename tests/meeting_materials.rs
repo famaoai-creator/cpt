@@ -148,7 +148,9 @@ impl T {
     }
 
     fn drop_files(&self, dir: &str) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(self.root.join(dir).join("inbox/materials")).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        let mut v: Vec<String> = fs::read_dir(self.root.join(dir).join("inbox/materials"))
+            .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
         v.sort();
         v
     }
@@ -262,7 +264,10 @@ fn act_read_calls_only_a_connector_s_reads_and_box_stays_in_the_granted_folder()
     t.answer_queue(v["waiting"][0]["question"].as_str().unwrap(), "yes");
     let (code, v, all) = t.prep("example-co");
     assert_eq!(code, Some(2), "{all}");
-    assert!(v["errors"].as_array().unwrap().iter().any(|e| e["kind"] == "meeting-deck" && e["error"].as_str().unwrap().contains("not among the folders granted")), "{all}");
+    assert!(
+        v["errors"].as_array().unwrap().iter().any(|e| e["kind"] == "meeting-deck" && e["error"].as_str().unwrap().contains("not among the folders granted")),
+        "{all}"
+    );
     assert!(!t.drop_files("b").iter().any(|f| f.contains("人事")));
     // Nor can its file be fetched by id: Box refuses 2001, outside the grant, and its bytes
     // landed nowhere.
@@ -328,7 +333,11 @@ fn act_read_keeps_out_an_answer_a_filter_holds_and_names_the_program_that_asked(
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
     let sha = cpt::runtime::sha256_file(&prog).unwrap();
-    fs::write(t.config.join("filters.toml"), format!("[filter.builtin]\nstages = [\"intake\"]\n[filter.conf]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nstages = [\"intake\"]\n", prog.display())).unwrap();
+    fs::write(
+        t.config.join("filters.toml"),
+        format!("[filter.builtin]\nstages = [\"intake\"]\n[filter.conf]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nstages = [\"intake\"]\n", prog.display()),
+    )
+    .unwrap();
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let (ok, v, all) = read();
     assert!(!ok, "{all}");

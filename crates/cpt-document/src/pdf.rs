@@ -1,6 +1,6 @@
 use crate::model::{DocumentImage, DocumentOcr, DocumentRead, DocumentSection, DocumentTable, ReadOutput};
-use crate::{OcrCallback, OcrImage, MAX_OCR_IMAGES};
 use crate::render::markdown_table;
+use crate::{OcrCallback, OcrImage, MAX_OCR_IMAGES};
 use pdf_oxide::annotations::LinkAction;
 use pdf_oxide::converters::ConversionOptions;
 use pdf_oxide::editor::{DocumentEditor, EditableDocument, FormFieldValue};
@@ -11,8 +11,7 @@ const MAX_PDF_PAGES: usize = 1_000;
 const MAX_PDF_IMAGES: usize = 500;
 const MAX_PDF_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 
-const PASSWORD_ERROR: &str =
-    "the pdf is password-protected. Ask the owner for a decrypted copy (remove the open/user password) and read that.";
+const PASSWORD_ERROR: &str = "the pdf is password-protected. Ask the owner for a decrypted copy (remove the open/user password) and read that.";
 
 fn clean_pdf_title(title: Option<String>) -> Option<String> {
     let title = title?.trim().to_string();
@@ -26,10 +25,7 @@ fn clean_pdf_title(title: Option<String>) -> Option<String> {
 fn with_leading_title(markdown: String, title: Option<&str>) -> String {
     let Some(title) = title else { return markdown };
     let normalize = |value: &str| value.split_whitespace().collect::<String>();
-    let duplicate = markdown
-        .lines()
-        .find_map(|line| line.strip_prefix("# ").map(str::trim))
-        .is_some_and(|h1| normalize(h1) == normalize(title));
+    let duplicate = markdown.lines().find_map(|line| line.strip_prefix("# ").map(str::trim)).is_some_and(|h1| normalize(h1) == normalize(title));
     if duplicate {
         return markdown;
     }
@@ -173,10 +169,7 @@ pub fn read_pdf_with(path: &Path, mut ocr: Option<OcrCallback>) -> Result<ReadOu
     let mut pages_with_images = 0usize;
     for page in 0..process_pages {
         let number = page + 1;
-        let markdown = editor
-            .source_mut()
-            .to_markdown(page, &ConversionOptions::default())
-            .map_err(|e| format!("{} page {number}: {e}", path.display()))?;
+        let markdown = editor.source_mut().to_markdown(page, &ConversionOptions::default()).map_err(|e| format!("{} page {number}: {e}", path.display()))?;
         let plain = editor.source_mut().extract_text(page).unwrap_or_default();
         let has_text_layer = editor.source().has_text_layer(page).unwrap_or(true);
         let images = editor.get_page_images(page).unwrap_or_default();
@@ -209,12 +202,8 @@ pub fn read_pdf_with(path: &Path, mut ocr: Option<OcrCallback>) -> Result<ReadOu
                     options.dpi = 200;
                     match pdf_oxide::rendering::render_page(editor.source(), page, &options) {
                         Ok(rendered) => {
-                            let offer = OcrImage {
-                                location: format!("page {number}"),
-                                source: "rendered page".into(),
-                                format: "png".into(),
-                                bytes: rendered.data,
-                            };
+                            let offer =
+                                OcrImage { location: format!("page {number}"), source: "rendered page".into(), format: "png".into(), bytes: rendered.data };
                             match callback(&offer) {
                                 Ok(Some(text)) if !text.trim().is_empty() => recognized = Some(text.trim().to_string()),
                                 Ok(_) => {}

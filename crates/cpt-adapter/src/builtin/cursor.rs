@@ -12,7 +12,7 @@
 //! `{"permission": "deny"}` refuses a tool call. A hook that cannot run is a failure Cursor
 //! stops on (`failClosed`).
 
-use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules};
+use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -48,12 +48,38 @@ impl Adapter for Cursor {
             reserved_settings: strings(RESERVED),
             refusals: Refusals {
                 subcommands: strings(&[
-                    "bedrock", "generate-rule", "install-shell-integration", "mcp", "persist", "plugin", "rule", "team", "uninstall-shell-integration",
-                    "update", "worker",
+                    "bedrock",
+                    "generate-rule",
+                    "install-shell-integration",
+                    "mcp",
+                    "persist",
+                    "plugin",
+                    "rule",
+                    "team",
+                    "uninstall-shell-integration",
+                    "update",
+                    "worker",
                 ]),
                 flags: strings(&[
-                    "--api-key", "--approve-mcps", "--add-dir", "--auto-review", "--endpoint", "-e", "--force", "-f", "--header", "-H", "--model",
-                    "--plugin-dir", "--sandbox", "--skip-worktree-setup", "--trust", "--workspace", "--worktree", "--worktree-base", "--yolo",
+                    "--api-key",
+                    "--approve-mcps",
+                    "--add-dir",
+                    "--auto-review",
+                    "--endpoint",
+                    "-e",
+                    "--force",
+                    "-f",
+                    "--header",
+                    "-H",
+                    "--model",
+                    "--plugin-dir",
+                    "--sandbox",
+                    "--skip-worktree-setup",
+                    "--trust",
+                    "--workspace",
+                    "--worktree",
+                    "--worktree-base",
+                    "--yolo",
                 ]),
                 // Its ACP server (`cursor-agent acp`), for cpt ask.
                 ask_only: strings(&["acp"]),
@@ -61,7 +87,11 @@ impl Adapter for Cursor {
                 // permissions would sit beside or above cpt's (it loads Claude Code's hooks
                 // too, from both of its project settings files).
                 project_files: strings(&[
-                    ".cursor/hooks.json", ".cursor/cli-config.json", ".cursor/cli.json", ".cursor/mcp.json", ".claude/settings.json",
+                    ".cursor/hooks.json",
+                    ".cursor/cli-config.json",
+                    ".cursor/cli.json",
+                    ".cursor/mcp.json",
+                    ".claude/settings.json",
                     ".claude/settings.local.json",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (other folders, approval modes, sandbox \
@@ -178,11 +208,7 @@ impl Adapter for Cursor {
         // A call of an MCP server comes as its tool's name alone; cpt names it by its server.
         let server = m.get("mcp_server_name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         if let Some(server) = server {
-            let name = m
-                .get("tool_name")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty() && !t.starts_with("mcp__"))
-                .map(|t| format!("mcp__{server}__{t}"));
+            let name = m.get("tool_name").and_then(Value::as_str).filter(|t| !t.is_empty() && !t.starts_with("mcp__")).map(|t| format!("mcp__{server}__{t}"));
             if let Some(name) = name {
                 m.insert("tool_name".into(), json!(name));
             }
@@ -230,9 +256,8 @@ impl Adapter for Cursor {
     }
 
     fn explain_failure(&self, error: &str) -> Option<String> {
-        (error.contains("Authentication required") || error.contains("Not logged in") || error.contains("agent login")).then(|| {
-            "this compartment's Cursor Agent is not signed in: run `cpt run --llm cursor -- login` once".to_owned()
-        })
+        (error.contains("Authentication required") || error.contains("Not logged in") || error.contains("agent login"))
+            .then(|| "this compartment's Cursor Agent is not signed in: run `cpt run --llm cursor -- login` once".to_owned())
     }
 }
 

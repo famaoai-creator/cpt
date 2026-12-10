@@ -146,7 +146,8 @@ fn rework_continues_the_conversation_with_the_note_until_rounds_run_out() {
 
 #[test]
 fn another_role_starts_a_new_conversation() {
-    let t = tree(&LABEL.replace("[intake.docs]", "[role.senior]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work/replies\"]\nshell = false\n[intake.docs]"));
+    let t =
+        tree(&LABEL.replace("[intake.docs]", "[role.senior]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work/replies\"]\nshell = false\n[intake.docs]"));
     t.drop_doc("q.txt", "hello");
     let a = Fake::new(true);
     t.run(Pick::Due(3), &a);
@@ -292,7 +293,9 @@ fn a_reviewer_is_another_role_that_only_reads() {
     let base = LABEL.replace("[intake.docs]", REVIEWED);
     assert!(parse(base.replace("rounds = 2", "rounds = 2\nreview = \"checker\"")).is_ok());
     assert!(parse(base.replace("rounds = 2", "rounds = 2\nreview = \"writer\"")).unwrap_err().contains("another role"));
-    assert!(parse(base.replace("write = []", "write = [\"work\"]").replace("rounds = 2", "rounds = 2\nreview = \"checker\"")).unwrap_err().contains("only reads"));
+    assert!(parse(base.replace("write = []", "write = [\"work\"]").replace("rounds = 2", "rounds = 2\nreview = \"checker\""))
+        .unwrap_err()
+        .contains("only reads"));
 }
 
 #[test]

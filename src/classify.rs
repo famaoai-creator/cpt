@@ -111,12 +111,11 @@ pub fn candidates(all: &[Compartment], c: &CompartmentId, source: &str) -> Vec<C
     all.iter()
         .filter(|x| &x.id != c)
         .filter_map(|x| {
-            x.label.intake.iter().find(|(_, s)| s.kind == intake::Kind::Routed && s.upstream() == Some((c.clone(), source.to_owned()))).map(|(n, s)| Candidate {
-                compartment: x.id.clone(),
-                source: n.clone(),
-                about: s.about.clone(),
-                classified: s.classified,
-            })
+            x.label
+                .intake
+                .iter()
+                .find(|(_, s)| s.kind == intake::Kind::Routed && s.upstream() == Some((c.clone(), source.to_owned())))
+                .map(|(n, s)| Candidate { compartment: x.id.clone(), source: n.clone(), about: s.about.clone(), classified: s.classified })
         })
         .collect()
 }
@@ -151,7 +150,11 @@ pub fn parse(answer: &str, cands: &[Candidate]) -> Result<Option<CompartmentId>,
     if first == "none" {
         return Ok(None);
     }
-    cands.iter().find(|x| x.compartment.as_str() == first).map(|x| Some(x.compartment.clone())).ok_or_else(|| format!("the classifier named {first:?}, not one of the compartments"))
+    cands
+        .iter()
+        .find(|x| x.compartment.as_str() == first)
+        .map(|x| Some(x.compartment.clone()))
+        .ok_or_else(|| format!("the classifier named {first:?}, not one of the compartments"))
 }
 
 /// What became of one item.
@@ -196,14 +199,30 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                 let Some(x) = candidates(&all, &c.id, name).into_iter().find(|x| x.compartment.as_str() == to) else { continue };
                 let src = format!("{}/{name}", c.id);
                 let item = format!("{}/{name}/{}", c.id, intake::sid(&p.id));
-                let ask = crate::autonomy::Ask { decision: "dispatch", compartment: c.id.as_str(), recipe: None, source: Some(&src), subject: &item, what: &to, ..Default::default() };
+                let ask = crate::autonomy::Ask {
+                    decision: "dispatch",
+                    compartment: c.id.as_str(),
+                    recipe: None,
+                    source: Some(&src),
+                    subject: &item,
+                    what: &to,
+                    ..Default::default()
+                };
                 let live = matches!(crate::autonomy::consider(state, &policy, &ask, now)?, crate::autonomy::Considered::Rule(r) if r.mode == crate::autonomy::Mode::Live);
                 if !live {
                     continue;
                 }
                 if let crate::autonomy::Outcome::Live { by: rule_by, .. } = crate::autonomy::decide(root, state, &policy, &ask, now)? {
                     send(root, state, c, name, &p, &x, &rule_by, p.run.as_deref(), "policy")?;
-                    out.push(Classified { compartment: c.id.to_string(), source: name.clone(), id: p.id.clone(), outcome: "sent", to: Some(to), run: p.run.clone(), error: None });
+                    out.push(Classified {
+                        compartment: c.id.to_string(),
+                        source: name.clone(),
+                        id: p.id.clone(),
+                        outcome: "sent",
+                        to: Some(to),
+                        run: p.run.clone(),
+                        error: None,
+                    });
                 }
             }
             let waiting: Vec<Pending> = with_book(state, &c.id, name, |b| {
@@ -262,7 +281,8 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                     Ok(Some(to)) => {
                         let x = cands.iter().find(|x| x.compartment == to).expect("parsed from these");
                         let p = Pending { triage: crate::triage::parse(&h.answer), ..p.clone() };
-                        let reason: String = h.answer.lines().filter(|l| !crate::triage::is_triage_line(l)).take(5).collect::<Vec<_>>().join(" ").chars().take(1000).collect();
+                        let reason: String =
+                            h.answer.lines().filter(|l| !crate::triage::is_triage_line(l)).take(5).collect::<Vec<_>>().join(" ").chars().take(1000).collect();
                         // The receiver's choice first; then the person's policy.
                         let item = format!("{}/{name}/{}", c.id, intake::sid(&p.id));
                         let delegated = if x.classified == intake::Classified::Auto {
@@ -270,8 +290,13 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                         } else {
                             let src = format!("{}/{name}", c.id);
                             let ask = crate::autonomy::Ask {
-                                decision: "dispatch", compartment: c.id.as_str(), recipe: None, source: Some(&src),
-                                subject: &item, what: to.as_str(), ..Default::default()
+                                decision: "dispatch",
+                                compartment: c.id.as_str(),
+                                recipe: None,
+                                source: Some(&src),
+                                subject: &item,
+                                what: to.as_str(),
+                                ..Default::default()
                             };
                             match crate::autonomy::decide(root, state, &policy, &ask, now)? {
                                 crate::autonomy::Outcome::Live { by, .. } => Some(by),
@@ -332,10 +357,21 @@ fn keep(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, b
 /// Send the item to `x`: it lands in x's inbox (its recipes open their works) and leaves
 /// the compartment it came into.
 #[allow(clippy::too_many_arguments)]
-fn send(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, x: &Candidate, by: &str, run: Option<&str>, how: &str) -> Result<(), crate::CptError> {
+fn send(
+    root: &Path,
+    state: &Path,
+    c: &Compartment,
+    source: &str,
+    p: &Pending,
+    x: &Candidate,
+    by: &str,
+    run: Option<&str>,
+    how: &str,
+) -> Result<(), crate::CptError> {
     let _held = intake::lock_wait(state)?;
     let all = compartments(root)?;
-    let to = all.iter().find(|y| y.id == x.compartment).ok_or_else(|| crate::CptError::not_found(format!("'{}' is not an active compartment", x.compartment)))?;
+    let to =
+        all.iter().find(|y| y.id == x.compartment).ok_or_else(|| crate::CptError::not_found(format!("'{}' is not an active compartment", x.compartment)))?;
     let from_path = c.dir.join(&p.path);
     let body = fs::read(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
     if audit::sha256_hex(&body) != p.hash {
@@ -407,7 +443,10 @@ pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Res
         Decide::To(to) => {
             let cands = candidates(&all, &c.id, source);
             let x = cands.iter().find(|x| x.compartment == to).ok_or_else(|| {
-                format!("'{to}' does not accept from {cc}/{source} (those that do: {})", cands.iter().map(|x| x.compartment.as_str()).collect::<Vec<_>>().join(", "))
+                format!(
+                    "'{to}' does not accept from {cc}/{source} (those that do: {})",
+                    cands.iter().map(|x| x.compartment.as_str()).collect::<Vec<_>>().join(", ")
+                )
             })?;
             let how = if p.proposed.as_deref() == Some(to.as_str()) { "a person confirmed" } else { "a person chose" };
             send(root, state, c, source, &p, x, by, p.run.as_deref(), how)?;

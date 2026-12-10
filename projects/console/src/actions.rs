@@ -19,11 +19,7 @@ use serde_json::{json, Value};
 use std::process::Command;
 
 fn token_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && !s.starts_with('-')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:@/-".contains(c))
+    !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:@/-".contains(c))
 }
 
 fn text_ok(s: &str, what: &str) -> Result<String, String> {
@@ -53,38 +49,23 @@ const TERMINAL: &[(&[&str], usize)] = &[
 /// Whether `argv` is one of the terminal's commands.
 pub fn terminal_ok(argv: &[String]) -> Result<(), String> {
     for (words, ids) in TERMINAL {
-        if argv.len() == words.len() + ids
-            && argv.iter().zip(words.iter()).all(|(a, w)| a == w)
-            && argv[words.len()..].iter().all(|x| token_ok(x))
-        {
+        if argv.len() == words.len() + ids && argv.iter().zip(words.iter()).all(|(a, w)| a == w) && argv[words.len()..].iter().all(|x| token_ok(x)) {
             return Ok(());
         }
     }
     Err(format!(
         "a terminal is not opened for `cpt {}`: only {}",
         argv.join(" "),
-        TERMINAL
-            .iter()
-            .map(|(w, n)| format!("cpt {}{}", w.join(" "), " <id>".repeat(*n)))
-            .collect::<Vec<_>>()
-            .join(", ")
+        TERMINAL.iter().map(|(w, n)| format!("cpt {}{}", w.join(" "), " <id>".repeat(*n))).collect::<Vec<_>>().join(", ")
     ))
 }
 
 /// Whether `argv` (without the reason) is a command the console runs for the person.
 pub fn cpt_ok(argv: &[String]) -> Result<&'static str, String> {
-    match argv
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
+    match argv.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["stop", run, "--reason"] if token_ok(run) => Ok("cpt.stop/1"),
         ["hold", scope, "--reason"] if token_ok(scope) => Ok("cpt.hold/1"),
-        _ => Err(format!(
-            "the console does not run `cpt {}` (only stop and hold, with a reason)",
-            argv.join(" ")
-        )),
+        _ => Err(format!("the console does not run `cpt {}` (only stop and hold, with a reason)", argv.join(" "))),
     }
 }
 
@@ -96,10 +77,7 @@ fn quote(s: &str) -> String {
 pub fn script(src: &Source, argv: &[String], compartment: Option<&str>) -> Result<String, String> {
     terminal_ok(argv)?;
     let dir = match compartment {
-        Some(c) => src
-            .folder(c)
-            .ok_or(format!("no compartment {c}"))?
-            .to_path_buf(),
+        Some(c) => src.folder(c).ok_or(format!("no compartment {c}"))?.to_path_buf(),
         None => src.root.clone(),
     };
     let mut line = format!("cd {}", quote(&dir.to_string_lossy()));
@@ -126,12 +104,7 @@ fn open_terminal(ext: &Extensions, line: &str) -> Result<(), String> {
     } else if cfg!(target_os = "macos") {
         let esc = line.replace('\\', "\\\\").replace('"', "\\\"");
         let mut c = Command::new("/usr/bin/osascript");
-        c.args([
-            "-e",
-            "tell application \"Terminal\" to activate",
-            "-e",
-            &format!("tell application \"Terminal\" to do script \"{esc}\""),
-        ]);
+        c.args(["-e", "tell application \"Terminal\" to activate", "-e", &format!("tell application \"Terminal\" to do script \"{esc}\"")]);
         c
     } else if cfg!(windows) {
         let mut c = Command::new("cmd");
@@ -140,17 +113,10 @@ fn open_terminal(ext: &Extensions, line: &str) -> Result<(), String> {
     } else {
         let term = std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".into());
         let mut c = Command::new(term);
-        c.args([
-            "-e",
-            "sh",
-            "-c",
-            &format!("{line}; exec \"${{SHELL:-sh}}\""),
-        ]);
+        c.args(["-e", "sh", "-c", &format!("{line}; exec \"${{SHELL:-sh}}\"")]);
         c
     };
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("the terminal could not be opened ({e}); run it yourself: {line}"))
+    cmd.spawn().map(|_| ()).map_err(|e| format!("the terminal could not be opened ({e}); run it yourself: {line}"))
 }
 
 /// A person's command the console runs: its words, how many ids follow, the flags it may
@@ -173,55 +139,20 @@ const fn pc(
     tail: usize,
     in_compartment: bool,
 ) -> PersonCmd {
-    PersonCmd {
-        words,
-        ids,
-        flags,
-        multi,
-        tail,
-        in_compartment,
-    }
+    PersonCmd { words, ids, flags, multi, tail, in_compartment }
 }
 
 /// The person's commands the console runs, and nothing else.
 pub const PERSON: &[PersonCmd] = &[
     pc(&["queue", "answer"], 1, &[], &[], 2, false),
-    pc(
-        &["work", "review"],
-        1,
-        &["--verdict", "--note"],
-        &["--answer"],
-        0,
-        true,
-    ),
+    pc(&["work", "review"], 1, &["--verdict", "--note"], &["--answer"], 0, true),
     pc(&["ext", "accept"], 0, &[], &[], 0, false),
-    pc(
-        &["agenda", "add"],
-        0,
-        &["--compartment", "--title", "--at", "--end", "--kind", "--note"],
-        &["--ref"],
-        0,
-        false,
-    ),
-    pc(
-        &["agenda", "change"],
-        1,
-        &["--title", "--at", "--end", "--kind", "--note"],
-        &["--ref"],
-        0,
-        false,
-    ),
+    pc(&["agenda", "add"], 0, &["--compartment", "--title", "--at", "--end", "--kind", "--note"], &["--ref"], 0, false),
+    pc(&["agenda", "change"], 1, &["--title", "--at", "--end", "--kind", "--note"], &["--ref"], 0, false),
     pc(&["agenda", "done"], 1, &["--reason"], &[], 0, false),
     pc(&["agenda", "reopen"], 1, &["--reason"], &[], 0, false),
     pc(&["agenda", "cancel"], 1, &["--reason"], &[], 0, false),
-    pc(
-        &["agenda", "accept"],
-        1,
-        &["--title", "--at", "--end", "--kind", "--note"],
-        &[],
-        0,
-        false,
-    ),
+    pc(&["agenda", "accept"], 1, &["--title", "--at", "--end", "--kind", "--note"], &[], 0, false),
     pc(&["agenda", "decline"], 1, &["--reason"], &[], 0, false),
     pc(&["unhold"], 1, &[], &[], 0, false),
     // A sampled decision checked: `cpt autonomy check <n> agree|disagree [--note ...]`.
@@ -229,106 +160,30 @@ pub const PERSON: &[PersonCmd] = &[
     pc(&["stop"], 1, &["--reason"], &[], 0, false),
     pc(&["hold"], 1, &["--reason"], &[], 0, false),
     pc(&["release"], 1, &["--reason"], &[], 0, true),
-    pc(
-        &["decisions", "raise"],
-        0,
-        &["--title", "--subject", "--ref"],
-        &[],
-        1,
-        true,
-    ),
-    pc(
-        &["decisions", "propose"],
-        2,
-        &["--value", "--reason"],
-        &[],
-        0,
-        true,
-    ),
-    pc(
-        &["decisions", "decide"],
-        2,
-        &[
-            "--value",
-            "--by",
-            "--role",
-            "--at",
-            "--via",
-            "--supersedes",
-            "--change",
-            "--reason",
-        ],
-        &["--evidence"],
-        0,
-        true,
-    ),
-    pc(
-        &["decisions", "confirm"],
-        2,
-        &["--at", "--by", "--via"],
-        &["--evidence"],
-        0,
-        true,
-    ),
-    pc(
-        &["decisions", "reopen"],
-        2,
-        &["--at", "--reason"],
-        &[],
-        0,
-        true,
-    ),
-    pc(
-        &["decisions", "withdraw"],
-        2,
-        &["--at", "--reason"],
-        &[],
-        0,
-        true,
-    ),
-    pc(
-        &["decisions", "correct"],
-        2,
-        &["--reason", "--title", "--value", "--by", "--at", "--via"],
-        &["--evidence"],
-        0,
-        true,
-    ),
+    pc(&["decisions", "raise"], 0, &["--title", "--subject", "--ref"], &[], 1, true),
+    pc(&["decisions", "propose"], 2, &["--value", "--reason"], &[], 0, true),
+    pc(&["decisions", "decide"], 2, &["--value", "--by", "--role", "--at", "--via", "--supersedes", "--change", "--reason"], &["--evidence"], 0, true),
+    pc(&["decisions", "confirm"], 2, &["--at", "--by", "--via"], &["--evidence"], 0, true),
+    pc(&["decisions", "reopen"], 2, &["--at", "--reason"], &[], 0, true),
+    pc(&["decisions", "withdraw"], 2, &["--at", "--reason"], &[], 0, true),
+    pc(&["decisions", "correct"], 2, &["--reason", "--title", "--value", "--by", "--at", "--via"], &["--evidence"], 0, true),
 ];
 
 /// An id or a value given to cpt: text, not a flag.
 fn word_ok(s: &str, what: &str) -> Result<(), String> {
-    if s.is_empty()
-        || s.chars().count() > 4000
-        || s.starts_with("--")
-        || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
-    {
-        return Err(format!(
-            "{what}: text of up to 4000 characters that does not start with --"
-        ));
+    if s.is_empty() || s.chars().count() > 4000 || s.starts_with("--") || s.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err(format!("{what}: text of up to 4000 characters that does not start with --"));
     }
     Ok(())
 }
 
 /// The command line for a person's action and the input of its form: checked against
 /// [`PERSON`]. Returns the command and whether it runs in the compartment's folder.
-pub fn person_argv(
-    argv: &[String],
-    fields: &[crate::model::Field],
-    input: &Value,
-) -> Result<(Vec<String>, bool), String> {
+pub fn person_argv(argv: &[String], fields: &[crate::model::Field], input: &Value) -> Result<(Vec<String>, bool), String> {
     let cmd = PERSON
         .iter()
-        .find(|c| {
-            argv.len() == c.words.len() + c.ids
-                && argv.iter().zip(c.words.iter()).all(|(a, w)| a == w)
-        })
-        .ok_or_else(|| {
-            format!(
-                "the console does not run `cpt {}` for the person",
-                argv.join(" ")
-            )
-        })?;
+        .find(|c| argv.len() == c.words.len() + c.ids && argv.iter().zip(c.words.iter()).all(|(a, w)| a == w))
+        .ok_or_else(|| format!("the console does not run `cpt {}` for the person", argv.join(" ")))?;
     for id in &argv[cmd.words.len()..] {
         word_ok(id, "an id")?;
     }
@@ -337,22 +192,9 @@ pub fn person_argv(
     let mut seen = std::collections::BTreeSet::new();
     for f in fields {
         let given: Vec<String> = match &input[&f.name] {
-            Value::String(t) if f.multi => t
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            Value::String(t) => Some(t.trim().to_owned())
-                .filter(|t| !t.is_empty())
-                .into_iter()
-                .collect(),
-            Value::Array(a) => a
-                .iter()
-                .filter_map(|x| x.as_str())
-                .map(|x| x.trim().to_owned())
-                .filter(|x| !x.is_empty())
-                .collect(),
+            Value::String(t) if f.multi => t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect(),
+            Value::String(t) => Some(t.trim().to_owned()).filter(|t| !t.is_empty()).into_iter().collect(),
+            Value::Array(a) => a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect(),
             Value::Null => vec![],
             _ => return Err(format!("{}: text", f.label)),
         };
@@ -386,11 +228,7 @@ pub fn person_argv(
         }
     }
     if tail.len() > cmd.tail {
-        return Err(format!(
-            "`cpt {}` takes {} more words",
-            cmd.words.join(" "),
-            cmd.tail
-        ));
+        return Err(format!("`cpt {}` takes {} more words", cmd.words.join(" "), cmd.tail));
     }
     out.extend(tail);
     Ok((out, cmd.in_compartment))
@@ -425,14 +263,7 @@ pub fn program_input(fields: &[crate::model::Field], input: &Value) -> Result<Va
 }
 
 /// Do `action`. `input`: the answer's word and note, or the reason. `locale`: the console's.
-pub fn act(
-    src: &Source,
-    ext: &Extensions,
-    surface: Option<&str>,
-    action: &Action,
-    input: &Value,
-    locale: &str,
-) -> Result<Value, String> {
+pub fn act(src: &Source, ext: &Extensions, surface: Option<&str>, action: &Action, input: &Value, locale: &str) -> Result<Value, String> {
     match action {
         Action::Program { panel, name, .. } => {
             if !token_ok(panel) || !token_ok(name) {
@@ -456,12 +287,8 @@ pub fn act(
             let after = ext.run_panel(src, panel, &req)?;
             Ok(json!({ "done": name, "message": after.hint, "panel": after }))
         }
-        Action::Answer {
-            id, options, text, ..
-        } => {
-            let name = surface.filter(|_| ext.surface).ok_or(
-                "no surface is registered for the console: questions are answered at the terminal",
-            )?;
+        Action::Answer { id, options, text, .. } => {
+            let name = surface.filter(|_| ext.surface).ok_or("no surface is registered for the console: questions are answered at the terminal")?;
             if !token_ok(id) {
                 return Err(format!("{id:?} is not a question id"));
             }
@@ -473,11 +300,7 @@ pub fn act(
             if *text {
                 text_ok(&format!("{word} {note}"), "the answer")?;
             }
-            let a = src
-                .client(None)
-                .dialog(name)
-                .answer(id, &word, &note)
-                .map_err(|e| e.to_string())?;
+            let a = src.client(None).dialog(name).answer(id, &word, &note).map_err(|e| e.to_string())?;
             let status = match a {
                 cpt_client::Asked::Answered { .. } => "answered",
                 cpt_client::Asked::Closed { .. } => "closed",
@@ -485,14 +308,10 @@ pub fn act(
             };
             Ok(json!({ "done": format!("{id}: {status}") }))
         }
-        Action::Terminal {
-            argv, compartment, ..
-        } => {
+        Action::Terminal { argv, compartment, .. } => {
             let line = script(src, argv, compartment.as_deref())?;
             open_terminal(ext, &line)?;
-            Ok(
-                json!({ "done": "terminal", "command": format!("cpt {}", argv.join(" ")), "script": line }),
-            )
+            Ok(json!({ "done": "terminal", "command": format!("cpt {}", argv.join(" ")), "script": line }))
         }
         Action::Cpt { argv, .. } => {
             let schema = cpt_ok(argv)?;
@@ -502,32 +321,18 @@ pub fn act(
             let v = src.json(None, &args, schema)?;
             Ok(json!({ "done": format!("cpt {}", argv[..2].join(" ")), "answer": v }))
         }
-        Action::Person {
-            argv,
-            compartment,
-            fields,
-            ..
-        } => {
+        Action::Person { argv, compartment, fields, .. } => {
             let (args, in_compartment) = person_argv(argv, fields, input)?;
             let dir = match (in_compartment, compartment.as_deref()) {
                 (true, Some(c)) => Some(src.folder(c).ok_or(format!("no compartment {c}"))?),
-                (true, None) => {
-                    return Err(format!(
-                        "`cpt {}` runs in a compartment's folder: which compartment",
-                        argv.join(" ")
-                    ))
-                }
+                (true, None) => return Err(format!("`cpt {}` runs in a compartment's folder: which compartment", argv.join(" "))),
                 (false, _) => None,
             };
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             let v = src.person_run(dir, &a)?;
-            Ok(
-                json!({ "done": format!("cpt {}", argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ")), "answer": v }),
-            )
+            Ok(json!({ "done": format!("cpt {}", argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ")), "answer": v }))
         }
-        Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => {
-            Err("go, copy and review are done by the face".into())
-        }
+        Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => Err("go, copy and review are done by the face".into()),
     }
 }
 
@@ -544,117 +349,55 @@ mod tests {
         assert!(terminal_ok(&v(&["work", "review", "w1"])).is_ok());
         assert!(terminal_ok(&v(&["decisions", "show", "req-x", "I-0001"])).is_ok());
         assert!(terminal_ok(&v(&[])).is_ok());
-        assert!(
-            terminal_ok(&v(&["work", "review", "--json"])).is_err(),
-            "no flags in ids"
-        );
+        assert!(terminal_ok(&v(&["work", "review", "--json"])).is_err(), "no flags in ids");
         assert!(terminal_ok(&v(&["work", "review", "w1; rm -rf ~"])).is_err());
         assert!(terminal_ok(&v(&["release", "x"])).is_err());
         assert!(terminal_ok(&v(&["work", "review", "w1", "extra"])).is_err());
         assert_eq!(cpt_ok(&v(&["stop", "r1", "--reason"])), Ok("cpt.stop/1"));
         assert!(cpt_ok(&v(&["hold", "all", "--reason"])).is_ok());
         assert!(cpt_ok(&v(&["hold", "all", "--stop", "--reason"])).is_err());
-        assert!(
-            cpt_ok(&v(&["queue", "answer", "q1", "yes"])).is_err(),
-            "cpt's own decisions are not answered here"
-        );
+        assert!(cpt_ok(&v(&["queue", "answer", "q1", "yes"])).is_err(), "cpt's own decisions are not answered here");
     }
 
     #[test]
     fn a_form_becomes_flags_the_command_takes() {
         use crate::model::Field;
         let f = vec![
-            Field::new("value", "Value", "text")
-                .flag("--value")
-                .required(),
-            Field::new("evidence", "Evidence", "textarea")
-                .flag("--evidence")
-                .multi(),
+            Field::new("value", "Value", "text").flag("--value").required(),
+            Field::new("evidence", "Evidence", "textarea").flag("--evidence").multi(),
             Field::new("at", "At", "date").flag("--at").required(),
         ];
-        let (a, here) = person_argv(&v(&["decisions", "decide", "req", "I-0001"]), &f, &serde_json::json!({ "value": "CSV", "evidence": "a.pdf\nb.pdf=minutes", "at": "2026-12-07" })).unwrap();
+        let (a, here) = person_argv(
+            &v(&["decisions", "decide", "req", "I-0001"]),
+            &f,
+            &serde_json::json!({ "value": "CSV", "evidence": "a.pdf\nb.pdf=minutes", "at": "2026-12-07" }),
+        )
+        .unwrap();
         assert!(here);
         assert_eq!(
             a,
-            v(&[
-                "decisions",
-                "decide",
-                "req",
-                "I-0001",
-                "--value",
-                "CSV",
-                "--evidence",
-                "a.pdf",
-                "--evidence",
-                "b.pdf=minutes",
-                "--at",
-                "2026-12-07"
-            ])
+            v(&["decisions", "decide", "req", "I-0001", "--value", "CSV", "--evidence", "a.pdf", "--evidence", "b.pdf=minutes", "--at", "2026-12-07"])
         );
         // Required, not a flag, flags the command does not take, commands not listed.
-        assert!(person_argv(
-            &v(&["decisions", "decide", "req", "I-0001"]),
-            &f,
-            &serde_json::json!({ "value": "x" })
-        )
-        .is_err());
-        assert!(person_argv(
-            &v(&["decisions", "decide", "req", "I-0001"]),
-            &f,
-            &serde_json::json!({ "value": "--by", "at": "x" })
-        )
-        .is_err());
+        assert!(person_argv(&v(&["decisions", "decide", "req", "I-0001"]), &f, &serde_json::json!({ "value": "x" })).is_err());
+        assert!(person_argv(&v(&["decisions", "decide", "req", "I-0001"]), &f, &serde_json::json!({ "value": "--by", "at": "x" })).is_err());
         let bad = vec![Field::new("x", "X", "text").flag("--options")];
-        assert!(person_argv(
-            &v(&["decisions", "decide", "req", "I-0001"]),
-            &bad,
-            &serde_json::json!({ "x": "{}" })
-        )
-        .is_err());
+        assert!(person_argv(&v(&["decisions", "decide", "req", "I-0001"]), &bad, &serde_json::json!({ "x": "{}" })).is_err());
         assert!(person_argv(&v(&["secret", "set", "k"]), &[], &serde_json::json!({})).is_err());
-        assert!(person_argv(
-            &v(&["ext", "accept", "--force"]),
-            &[],
-            &serde_json::json!({})
-        )
-        .is_err());
-        let w = vec![
-            Field::new("word", "Answer", "choice")
-                .options(&["yes", "no"])
-                .required(),
-            Field::new("note", "Note", "text"),
-        ];
+        assert!(person_argv(&v(&["ext", "accept", "--force"]), &[], &serde_json::json!({})).is_err());
+        let w = vec![Field::new("word", "Answer", "choice").options(&["yes", "no"]).required(), Field::new("note", "Note", "text")];
         assert_eq!(
-            person_argv(
-                &v(&["queue", "answer", "q-1"]),
-                &w,
-                &serde_json::json!({ "word": "yes", "note": "ok" })
-            )
-            .unwrap()
-            .0,
+            person_argv(&v(&["queue", "answer", "q-1"]), &w, &serde_json::json!({ "word": "yes", "note": "ok" })).unwrap().0,
             v(&["queue", "answer", "q-1", "yes", "ok"])
         );
-        assert!(person_argv(
-            &v(&["queue", "answer", "q-1"]),
-            &w,
-            &serde_json::json!({ "word": "maybe" })
-        )
-        .is_err());
+        assert!(person_argv(&v(&["queue", "answer", "q-1"]), &w, &serde_json::json!({ "word": "maybe" })).is_err());
     }
 
     #[test]
     fn the_script_quotes_everything() {
-        let src = Source {
-            exe: "/opt/c p t/cpt".into(),
-            root: "/t".into(),
-            compartments: vec![("company-a".into(), "/t/it's a".into())],
-            person: None,
-        };
+        let src = Source { exe: "/opt/c p t/cpt".into(), root: "/t".into(), compartments: vec![("company-a".into(), "/t/it's a".into())], person: None };
         let s = script(&src, &v(&["work", "review", "w1"]), Some("company-a")).unwrap();
-        assert_eq!(
-            s,
-            "cd '/t/it'\\''s a' && '/opt/c p t/cpt' 'work' 'review' 'w1'"
-        );
+        assert_eq!(s, "cd '/t/it'\\''s a' && '/opt/c p t/cpt' 'work' 'review' 'w1'");
         assert!(script(&src, &v(&["work", "review", "w1"]), Some("company-z")).is_err());
     }
 }

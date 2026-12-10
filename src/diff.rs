@@ -118,15 +118,7 @@ pub fn baseline(root: &Path, state_dir: &Path, run: &str, dir: &Path) -> Result<
 /// Compare `dir` with session `run`'s snapshot; tag every file that appeared or changed
 /// with what the session has read (recorded as a write by `tool`). Keeps the new snapshot,
 /// or with `last` removes it. Returns the files tagged. Without a snapshot, starts one.
-pub fn settle(
-    root: &Path,
-    state_dir: &Path,
-    run: &str,
-    compartment: &CompartmentId,
-    dir: &Path,
-    tool: &str,
-    last: bool,
-) -> Result<Vec<PathBuf>, String> {
+pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &CompartmentId, dir: &Path, tool: &str, last: bool) -> Result<Vec<PathBuf>, String> {
     let path = file_of(state_dir, run)?;
     let held = hold(state_dir, run)?;
     let old: Snapshot = match fs::read(&path) {
@@ -138,8 +130,7 @@ pub fn settle(
         }
     };
     let now = take(dir, &nested(root, dir)?, &old);
-    let changed: Vec<PathBuf> =
-        now.files.iter().filter(|(p, e)| old.files.get(*p).is_none_or(|o| o.sha256 != e.sha256)).map(|(p, _)| p.clone()).collect();
+    let changed: Vec<PathBuf> = now.files.iter().filter(|(p, e)| old.files.get(*p).is_none_or(|o| o.sha256 != e.sha256)).map(|(p, _)| p.clone()).collect();
     let tags = origin::of_session(root, run)?;
     // A file whose content was in a tagged file before (`cp`, `mv`, `cat a > b`) keeps that
     // file's tags, whatever the session read: a shell read is seen by no hook.

@@ -25,7 +25,8 @@ fn tree() -> Tree {
 }
 
 fn write(t: &Tree, run: &str, file: &Path) -> Option<String> {
-    let payload = json!({ "cwd": t.root.join("b"), "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": file } });
+    let payload =
+        json!({ "cwd": t.root.join("b"), "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": file } });
     let env = hook::HookEnv { session: Some("company-b"), run: Some(run), agent_home: Some(&t.home), ..Default::default() };
     hook::pre_tool_use(&payload.to_string(), &env).map(|o| hook::denied_reason(&o).unwrap_or(o))
 }

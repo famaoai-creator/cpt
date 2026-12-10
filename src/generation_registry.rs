@@ -63,16 +63,11 @@ fn identifier(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 64
         && text.as_bytes()[0].is_ascii_alphanumeric()
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn sha256(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub struct Entry {
@@ -85,36 +80,20 @@ impl Entry {
     fn read(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut bytes = Vec::new();
-        file.take(MAX_MANIFEST + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+        file.take(MAX_MANIFEST + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > MAX_MANIFEST {
             return Err("generation extension manifest exceeds 64 KiB".into());
         }
-        let manifest: Manifest =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        if manifest.schema != SCHEMA
-            || !identifier(&manifest.id)
-            || !manifest.capability.generates()
-        {
+        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        if manifest.schema != SCHEMA || !identifier(&manifest.id) || !manifest.capability.generates() {
             return Err("expected cpt.generation-extension/1, a lowercase ID, and an image, video or music capability".into());
         }
         if manifest.exts.is_empty()
-            || manifest.exts.iter().any(|ext| {
-                ext.is_empty()
-                    || ext.len() > 16
-                    || !ext
-                        .bytes()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            })
+            || manifest.exts.iter().any(|ext| ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
         {
             return Err("exts must contain lowercase prompt file extensions".into());
         }
-        if manifest
-            .platforms
-            .iter()
-            .any(|os| !matches!(os.as_str(), "darwin" | "linux" | "win32"))
-        {
+        if manifest.platforms.iter().any(|os| !matches!(os.as_str(), "darwin" | "linux" | "win32")) {
             return Err("platforms accepts darwin, linux and win32".into());
         }
         if matches!(manifest.backend, Backend::HttpApi) && !manifest.network {
@@ -135,18 +114,13 @@ impl Entry {
             driver: None,
             driver_sha256: None,
             options: BTreeMap::new(),
-            generation_registration: Some(Registration {
-                manifest_sha256: crate::audit::sha256_hex(&bytes),
-                command_sha256: None,
-            }),
+            generation_registration: Some(Registration { manifest_sha256: crate::audit::sha256_hex(&bytes), command_sha256: None }),
         };
 
         match manifest.transport {
             Transport::Command { argv, sha256: pin } => {
                 if !sha256(&pin)
-                    || !argv
-                        .first()
-                        .is_some_and(|p| Path::new(p).is_absolute() && !p.contains(['{', '}']))
+                    || !argv.first().is_some_and(|p| Path::new(p).is_absolute() && !p.contains(['{', '}']))
                     || argv.iter().any(|arg| arg.chars().any(char::is_control))
                     || !argv.iter().skip(1).any(|arg| arg.contains("{in}"))
                     || !argv.iter().skip(1).any(|arg| arg.contains("{out}"))
@@ -154,41 +128,19 @@ impl Entry {
                     return Err("command requires an absolute program, executable SHA-256, and {in}/{out} arguments".into());
                 }
                 for arg in argv.iter().skip(1) {
-                    if arg
-                        .replace("{in}", "")
-                        .replace("{out}", "")
-                        .replace("{tmp}", "")
-                        .contains(['{', '}'])
-                    {
+                    if arg.replace("{in}", "").replace("{out}", "").replace("{tmp}", "").contains(['{', '}']) {
                         return Err("command placeholders are {in}, {out}, and {tmp}".into());
                     }
                 }
                 engine.command = argv;
-                engine
-                    .generation_registration
-                    .as_mut()
-                    .expect("registered engine")
-                    .command_sha256 = Some(pin);
+                engine.generation_registration.as_mut().expect("registered engine").command_sha256 = Some(pin);
             }
-            Transport::Wasm {
-                path,
-                sha256: pin,
-                tools,
-                options,
-            } => {
+            Transport::Wasm { path, sha256: pin, tools, options } => {
                 if path.is_empty()
-                    || !Path::new(&path)
-                        .components()
-                        .all(|part| matches!(part, Component::Normal(_)))
+                    || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
                     || !sha256(&pin)
                     || tools.is_empty()
-                    || tools.iter().any(|id| {
-                        id.is_empty()
-                            || id.len() > 64
-                            || !id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
+                    || tools.iter().any(|id| id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
                 {
                     return Err("WASM transport requires a relative module path, SHA-256, and declared tools".into());
                 }
@@ -199,19 +151,11 @@ impl Entry {
             }
         }
         engine.check()?;
-        Ok(Self {
-            engine,
-            backend: manifest.backend,
-            bytes,
-        })
+        Ok(Self { engine, backend: manifest.backend, bytes })
     }
 
     pub fn describe(&self) -> Value {
-        let registration = self
-            .engine
-            .generation_registration
-            .as_ref()
-            .expect("registered engine");
+        let registration = self.engine.generation_registration.as_ref().expect("registered engine");
         json!({"id":self.engine.name,"backend":self.backend,"capability":self.engine.verb,
             "network":self.engine.network,"sha256":registration.manifest_sha256,
             "transport":if self.engine.driver.is_some() {"wasm"} else {"command"}})
@@ -224,29 +168,15 @@ impl Entry {
             if path.canonicalize().map_err(|e| e.to_string())? != path {
                 return Err(crate::CptError::refused("the generation WASM module may not traverse links"));
             }
-            let pin = self
-                .engine
-                .driver_sha256
-                .as_deref()
-                .ok_or("missing WASM pin")?;
+            let pin = self.engine.driver_sha256.as_deref().ok_or("missing WASM pin")?;
             use cpt_adapter::driver::Driver;
             let described = crate::adapter::wasm::WasmDriver::load(&path, pin)?.describe();
             let verb = format!("{:?}", self.engine.verb).to_lowercase();
-            if !described.verbs.contains(&verb)
-                || described
-                    .tools
-                    .iter()
-                    .any(|tool| !self.engine.tools.contains(tool))
-            {
+            if !described.verbs.contains(&verb) || described.tools.iter().any(|tool| !self.engine.tools.contains(tool)) {
                 return Err("WASM driver capability or tools do not match the manifest".into());
             }
         } else {
-            let pin = self
-                .engine
-                .generation_registration
-                .as_ref()
-                .and_then(|r| r.command_sha256.as_deref())
-                .ok_or("missing executable pin")?;
+            let pin = self.engine.generation_registration.as_ref().and_then(|r| r.command_sha256.as_deref()).ok_or("missing executable pin")?;
             crate::ext::pin_holds(&self.engine.command[0], pin)?;
         }
         Ok(())
@@ -271,17 +201,11 @@ pub fn load(config: &Path) -> Result<Vec<Entry>, String> {
             continue;
         }
         if !file.file_type().map_err(|e| e.to_string())?.is_file() {
-            return Err(format!(
-                "{}: registration must be a regular file",
-                path.display()
-            ));
+            return Err(format!("{}: registration must be a regular file", path.display()));
         }
         let entry = Entry::read(&path)?;
         if path.file_stem().and_then(|name| name.to_str()) != Some(&entry.engine.name) {
-            return Err(format!(
-                "{}: filename must match the generation extension ID",
-                path.display()
-            ));
+            return Err(format!("{}: filename must match the generation extension ID", path.display()));
         }
         entries.insert(entry.engine.name.clone(), entry);
     }
@@ -294,19 +218,9 @@ pub fn check(config: &Path, path: &Path) -> Result<Value, String> {
     Ok(entry.describe())
 }
 
-pub fn register(
-    root: Option<&Path>,
-    config: &Path,
-    state: &Path,
-    path: &Path,
-    expected: &str,
-) -> Result<Value, crate::CptError> {
+pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, expected: &str) -> Result<Value, crate::CptError> {
     let entry = Entry::read(path)?;
-    let registration = entry
-        .engine
-        .generation_registration
-        .as_ref()
-        .expect("registered engine");
+    let registration = entry.engine.generation_registration.as_ref().expect("registered engine");
     if expected != registration.manifest_sha256 {
         return Err("generation extension manifest changed; review a fresh check result".into());
     }
@@ -320,31 +234,18 @@ pub fn register(
     if lock_path.is_symlink() {
         return Err(crate::CptError::refused("generation registry lock may not be a link"));
     }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_path)
-        .map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
     let target = dir.join(format!("{}.json", entry.engine.name));
     if target.symlink_metadata().is_ok() {
         if target.is_symlink() || Entry::read(&target)?.bytes != entry.bytes {
-            return Err(
-                "the generation extension ID is already registered with different content".into(),
-            );
+            return Err("the generation extension ID is already registered with different content".into());
         }
         return Ok(json!({"status":"already-registered","extension":entry.describe()}));
     }
     let installed = crate::connect::Connections::load(config)?;
-    if installed.kind(&entry.engine.name).is_some()
-        || crate::perceive::builtin()
-            .iter()
-            .any(|e| e.name == entry.engine.name)
-    {
-        return Err(
-            "the generation extension ID is already used by another connection or engine".into(),
-        );
+    if installed.kind(&entry.engine.name).is_some() || crate::perceive::builtin().iter().any(|e| e.name == entry.engine.name) {
+        return Err("the generation extension ID is already used by another connection or engine".into());
     }
     crate::ext::standing(root, config, state)?;
     crate::intake::write_new(&target, &entry.bytes)?;
@@ -361,10 +262,7 @@ mod tests {
         let manifest = dir.path().join("wasm-image.json");
         let module = dir.path().join("fixture.wasm");
         let description = br#"{"ok":{"name":"fixture","verbs":["image"],"exts":["txt"],"tools":["generator"],"platforms":[]}}"#;
-        let data: String = description
-            .iter()
-            .map(|byte| format!("\\{byte:02x}"))
-            .collect();
+        let data: String = description.iter().map(|byte| format!("\\{byte:02x}")).collect();
         let result = (1024u64 << 32) | description.len() as u64;
         let bytes = wat::parse_str(format!(
             r#"(module
@@ -389,9 +287,7 @@ mod tests {
         assert_eq!(check(dir.path(), &manifest).unwrap()["transport"], "wasm");
         definition["capability"] = json!("video");
         write(&definition);
-        assert!(check(dir.path(), &manifest)
-            .unwrap_err()
-            .contains("capability"));
+        assert!(check(dir.path(), &manifest).unwrap_err().contains("capability"));
         definition["capability"] = json!("image");
         definition["transport"]["sha256"] = json!("0".repeat(64));
         write(&definition);

@@ -48,12 +48,7 @@ fn slide_entries(presentation: &str) -> Result<Vec<SlideEntry>, String> {
         let start = pos + rel;
         let end = presentation[start..lst_end].find("/>").map(|i| start + i + 2).ok_or("a p:sldId entry is not self-closed")?;
         let text = &presentation[start..end];
-        let rid = text
-            .split("r:id=\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .ok_or("a p:sldId entry has no r:id")?
-            .to_string();
+        let rid = text.split("r:id=\"").nth(1).and_then(|rest| rest.split('"').next()).ok_or("a p:sldId entry has no r:id")?.to_string();
         entries.push(SlideEntry { rid, start, end });
         pos = end;
     }
@@ -113,7 +108,8 @@ pub fn pptx_remove_slides(input: &[u8], remove: &[usize]) -> Result<(Vec<u8>, us
     for &slide in remove {
         let entry = &entries[slide - 1];
         drop_rids.push(entry.rid.clone());
-        let (_, target) = rel_map.iter().find(|(id, _)| id == &entry.rid).ok_or_else(|| format!("{} has no relationship in presentation.xml.rels", entry.rid))?;
+        let (_, target) =
+            rel_map.iter().find(|(id, _)| id == &entry.rid).ok_or_else(|| format!("{} has no relationship in presentation.xml.rels", entry.rid))?;
         let slide_part = format!("ppt/{}", target.trim_start_matches('/').trim_start_matches("ppt/"));
         drop_parts.push(slide_part.clone());
         let rels_name = |part: &str| {

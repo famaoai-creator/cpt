@@ -344,7 +344,10 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
 /// the first thing it widens, which is the person's alone. A label that does not parse now
 /// gives nothing to compare with: repairing it is the person's.
 pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<String>, crate::CptError> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
+    let (_, dir) = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c.as_str() == id)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
@@ -452,11 +455,26 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
 /// Anyone but a person (`by` not `person:…`, a rule) only narrows: checked here against the
 /// label as it is read for the write, under a lock that cpt's other writes of the label wait
 /// for, so a change made since the caller's own check is not widened back.
-pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, known: &dyn Fn(&str) -> bool, by: &str) -> Result<serde_json::Value, crate::CptError> {
-    let (cid, dir) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
+pub fn set(
+    root: &std::path::Path,
+    id: &str,
+    text: &str,
+    was: Option<&str>,
+    known: &dyn Fn(&str) -> bool,
+    by: &str,
+) -> Result<serde_json::Value, crate::CptError> {
+    let (cid, dir) = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(c, _)| c.as_str() == id)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let locks = root.join(crate::audit::AUDIT_DIR).join("label");
     crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(format!("{id}.lock"))).map_err(|e| format!("{}: {e}", locks.display()))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join(format!("{id}.lock")))
+        .map_err(|e| format!("{}: {e}", locks.display()))?;
     lock.lock().map_err(|e| format!("cannot lock {id}'s label: {e}"))?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -466,7 +484,11 @@ pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, know
     }
     if !by.starts_with("person:") {
         if let Some(w) = widens(&before, text) {
-            return Err(format!("{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again", file.display()).into());
+            return Err(format!(
+                "{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again",
+                file.display()
+            )
+            .into());
         }
     }
     let l = Label::parse(text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -485,8 +507,11 @@ pub fn set(root: &std::path::Path, id: &str, text: &str, was: Option<&str>, know
     }
     let tmp = dir.join(".label.toml.cpt-tmp");
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("{}: {e}", file.display()))?;
-    crate::audit::append(root, &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
-        "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }))?;
+    crate::audit::append(
+        root,
+        &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
+        "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }),
+    )?;
     Ok(serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }))
 }
 
@@ -496,15 +521,27 @@ mod narrowing {
 
     #[test]
     fn a_rule_may_narrow_a_label_but_never_widen_it() {
-        let old = Label::parse("compartment = \"b\"\nallow = [\"claude\", \"web\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n").unwrap();
+        let old = Label::parse(
+            "compartment = \"b\"\nallow = [\"claude\", \"web\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work\"]\nshell = false\n",
+        )
+        .unwrap();
         let p = |t: &str| Label::parse(&format!("compartment = \"b\"\n{t}")).unwrap();
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\", \"web\", \"codex\"]\n")).as_deref(), Some("allow"));
         // A read-only role may be added; one that writes may not.
-        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n")), None);
-        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nconnections = []\nwrite = [\"out\"]\nshell = false\ndevices = []\n")).as_deref(), Some("role.answerer"));
+        assert_eq!(
+            wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n")),
+            None
+        );
+        assert_eq!(
+            wider(&old, &p("allow = [\"claude\"]\n[role.answerer]\nconnections = []\nwrite = [\"out\"]\nshell = false\ndevices = []\n")).as_deref(),
+            Some("role.answerer")
+        );
         // A role's limit dropped is wider; tightened is not.
-        assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(), Some("role.writer"));
+        assert_eq!(
+            wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nshell = false\n")).as_deref(),
+            Some("role.writer")
+        );
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
     }
@@ -554,7 +591,8 @@ mod narrowing {
     #[test]
     fn a_rule_does_not_add_a_process_or_repair_a_broken_label() {
         let old = Label::parse("compartment = \"b\"\nallow = [\"claude\"]\n").unwrap();
-        let with_process = Label::parse(&format!("compartment = \"b\"\nallow = [\"claude\"]\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{}\"\n", "a".repeat(64))).unwrap();
+        let with_process =
+            Label::parse(&format!("compartment = \"b\"\nallow = [\"claude\"]\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{}\"\n", "a".repeat(64))).unwrap();
         assert_eq!(wider(&old, &with_process).as_deref(), Some("process"));
         assert_eq!(wider(&with_process, &old), None, "a process taken away only narrows");
         assert!(widens("compartment = [", "compartment = \"b\"\nallow = []\n").is_some(), "repairing a broken label is the person's");

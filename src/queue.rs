@@ -148,7 +148,11 @@ impl State {
 
 fn clip(s: &str, n: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > n { format!("{}…", one.chars().take(n).collect::<String>()) } else { one }
+    if one.chars().count() > n {
+        format!("{}…", one.chars().take(n).collect::<String>())
+    } else {
+        one
+    }
 }
 
 /// What waits on the person now, read from where it lives.
@@ -160,13 +164,18 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let mut out = Vec::new();
     for c in crate::intake::compartments(root)? {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
-            out.push((c.id.clone(), "accept".into(), format!("work:{}:{}", c.id, w.id), format!("work {}: {}", w.id, clip(&w.goal, 160)), vec!["accept".into(), "rework".into(), "reject".into()], false));
+            out.push((
+                c.id.clone(),
+                "accept".into(),
+                format!("work:{}:{}", c.id, w.id),
+                format!("work {}: {}", w.id, clip(&w.goal, 160)),
+                vec!["accept".into(), "rework".into(), "reject".into()],
+                false,
+            ));
         }
     }
     for (e, _) in channel::pending(root, state)? {
-        if e.exact_review || channel::channel_of(root, &e.compartment, &e.channel)
-            .map(|(_, ch)| ch.exact_review).unwrap_or(true)
-        {
+        if e.exact_review || channel::channel_of(root, &e.compartment, &e.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
             continue;
         }
         // The whole text: the person approves what goes out, not a part of it.
@@ -211,7 +220,12 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     }
     for (e, _) in channel::pending(root, state)? {
         if let Some(_why) = e.held(state) {
-            held_shas.extend(crate::filter::now(state, &e.compartment, &e.filtered).into_iter().filter(|o| o.effective() >= crate::filter::Verdict::Hold).map(|o| (e.compartment.clone(), o.sha256)));
+            held_shas.extend(
+                crate::filter::now(state, &e.compartment, &e.filtered)
+                    .into_iter()
+                    .filter(|o| o.effective() >= crate::filter::Verdict::Hold)
+                    .map(|o| (e.compartment.clone(), o.sha256)),
+            );
         }
     }
     // What a filter holds: what came in (an agent does not read it yet), and what a write or
@@ -219,12 +233,19 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     for c in crate::intake::compartments(root)? {
         let shas: Vec<String> = held_shas.iter().filter(|(x, _)| x == &c.id).map(|(_, s)| s.clone()).collect();
         for o in crate::filter::held(state, &c.id, &["intake"], &shas) {
-            let found: Vec<String> = o.findings.iter().filter(|f| f.verdict >= crate::filter::Verdict::Hold).map(|f| format!("{} ({}): {}", f.kind, f.filter, f.note)).collect();
+            let found: Vec<String> =
+                o.findings.iter().filter(|f| f.verdict >= crate::filter::Verdict::Hold).map(|f| format!("{} ({}): {}", f.kind, f.filter, f.note)).collect();
             out.push((
                 c.id.clone(),
                 "filter".into(),
                 format!("filter:{}:{}", c.id, o.sha256),
-                format!("a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --compartment {} shows it", o.stage, &o.sha256[..12], found.join("; "), c.id),
+                format!(
+                    "a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --compartment {} shows it",
+                    o.stage,
+                    &o.sha256[..12],
+                    found.join("; "),
+                    c.id
+                ),
                 vec!["pass".into(), "keep".into()],
                 false,
             ));
@@ -244,7 +265,14 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let config = crate::secrets::config_dir_from_env().unwrap_or_default();
     for p in crate::proposal::waiting(state)? {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
-        out.push((c, p.what_word().into(), format!("proposal:{}", p.id), crate::proposal::title(root, &config, &p), vec!["apply".into(), "reject".into()], false));
+        out.push((
+            c,
+            p.what_word().into(),
+            format!("proposal:{}", p.id),
+            crate::proposal::title(root, &config, &p),
+            vec!["apply".into(), "reject".into()],
+            false,
+        ));
     }
     let compartments: Vec<CompartmentId> = crate::intake::compartments(root)?.into_iter().map(|c| c.id).collect();
     for p in crate::agenda_in::waiting(state, &compartments)? {
@@ -258,7 +286,14 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
             Some(e) => format!("{} – {e}", p.start),
             None => p.start.clone(),
         };
-        out.push((c.clone(), "agenda".into(), format!("agenda:{c}:{}", p.id), format!("{what} {c}'s agenda (from {}): {} — {when}", p.source, p.title), vec!["accept".into(), "decline".into()], false));
+        out.push((
+            c.clone(),
+            "agenda".into(),
+            format!("agenda:{c}:{}", p.id),
+            format!("{what} {c}'s agenda (from {}): {} — {when}", p.source, p.title),
+            vec!["accept".into(), "decline".into()],
+            false,
+        ));
     }
     for p in crate::classify::proposals(root, state)? {
         if p["state"] != "proposed" {
@@ -268,7 +303,18 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let Some(c) = item.split('/').next().and_then(|c| CompartmentId::new(c).ok()) else { continue };
         let mut options: Vec<String> = p["may_go_to"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
         options.push("keep".into());
-        out.push((c, "dispatch".into(), format!("dispatch:{item}"), format!("item {item}: proposed for {}{}", p["proposed"].as_str().unwrap_or("?"), p["triage"].as_str().map(|t| format!(" — {t}")).unwrap_or_default()), options, false));
+        out.push((
+            c,
+            "dispatch".into(),
+            format!("dispatch:{item}"),
+            format!(
+                "item {item}: proposed for {}{}",
+                p["proposed"].as_str().unwrap_or("?"),
+                p["triage"].as_str().map(|t| format!(" — {t}")).unwrap_or_default()
+            ),
+            options,
+            false,
+        ));
     }
     Ok(out)
 }
@@ -278,7 +324,8 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
     let w = waiting(root, state)?;
     let waits: std::collections::HashSet<String> = w.iter().map(|x| x.2.clone()).collect();
-    let keep: std::collections::HashMap<CompartmentId, i64> = crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
+    let keep: std::collections::HashMap<CompartmentId, i64> =
+        crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
         for q in s.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Decide) {
             if let Some(x) = w.iter().find(|x| x.2 == q.subject) {
@@ -304,7 +351,23 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate:
             // Letting held content through is the person's, at the terminal.
             // An extension grant too: applied at the terminal, never on a channel.
             let person_only = decision == "filter" || decision == "ext";
-            s.questions.push(Question { id, compartment: c, kind: Kind::Decide, decision, subject, title, options, created: now, from: "cpt".into(), state: State::Open, answer: None, posted: Vec::new(), carries, reminded: None, person_only });
+            s.questions.push(Question {
+                id,
+                compartment: c,
+                kind: Kind::Decide,
+                decision,
+                subject,
+                title,
+                options,
+                created: now,
+                from: "cpt".into(),
+                state: State::Open,
+                answer: None,
+                posted: Vec::new(),
+                carries,
+                reminded: None,
+                person_only,
+            });
         }
         Ok(s.questions.clone())
     })
@@ -323,20 +386,51 @@ pub(crate) fn close_subject(state: &Path, subject: &str, by: &str, now: i64) -> 
 
 /// Put a question of a session (`answer`) or a note (`inform`) to the person.
 #[allow(clippy::too_many_arguments)]
-pub fn put(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, now: i64) -> Result<String, crate::CptError> {
+pub fn put(
+    state: &Path,
+    c: &CompartmentId,
+    kind: Kind,
+    title: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    now: i64,
+) -> Result<String, crate::CptError> {
     put_with(state, c, kind, title, options, from, carries, false, now)
 }
 
 /// [`put`], and whether only the person at the terminal may answer it.
 #[allow(clippy::too_many_arguments)]
-pub fn put_with(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64) -> Result<String, crate::CptError> {
+pub fn put_with(
+    state: &Path,
+    c: &CompartmentId,
+    kind: Kind,
+    title: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    person_only: bool,
+    now: i64,
+) -> Result<String, crate::CptError> {
     put_referenced(state, c, kind, title, options, from, carries, person_only, now, None, false)
 }
 
 /// [`put_with`] with its subject (`from` when `None`); with `reuse`, a question of the same
 /// subject asked before is given back (a retry asks once).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_referenced(state: &Path, c: &CompartmentId, kind: Kind, title: &str, options: &[String], from: &str, carries: bool, person_only: bool, now: i64, subject: Option<&str>, reuse: bool) -> Result<String, crate::CptError> {
+pub(crate) fn put_referenced(
+    state: &Path,
+    c: &CompartmentId,
+    kind: Kind,
+    title: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    person_only: bool,
+    now: i64,
+    subject: Option<&str>,
+    reuse: bool,
+) -> Result<String, crate::CptError> {
     if kind == Kind::Decide {
         return Err("decisions come from where they wait, not from put".into());
     }
@@ -344,11 +438,14 @@ pub(crate) fn put_referenced(state: &Path, c: &CompartmentId, kind: Kind, title:
         return Err("a question is 1 to 2000 characters".into());
     }
     locked(state, |s| {
-        if let Some(existing) = subject.filter(|_| reuse).and_then(|subject| s.questions.iter().find(|q|
-            q.subject == subject && q.from == from && q.compartment == *c
-        )) {
-            if existing.kind != kind || existing.title != title || existing.options != options
-                || existing.carries != carries || existing.person_only != person_only
+        if let Some(existing) =
+            subject.filter(|_| reuse).and_then(|subject| s.questions.iter().find(|q| q.subject == subject && q.from == from && q.compartment == *c))
+        {
+            if existing.kind != kind
+                || existing.title != title
+                || existing.options != options
+                || existing.carries != carries
+                || existing.person_only != person_only
             {
                 return Err("dialog reference already belongs to a different request".into());
             }
@@ -406,7 +503,9 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             return Err(format!("{id} is {}, not open", q.state.word()).into());
         }
         if q.carries && via != "terminal" {
-            return Err(crate::CptError::refused(format!("{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)")));
+            return Err(crate::CptError::refused(format!(
+                "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
+            )));
         }
         if q.person_only && via != "terminal" {
             return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")));
@@ -541,10 +640,16 @@ pub fn text_of(q: &Question) -> String {
         Kind::Inform => "Nothing to answer.".into(),
     };
     if q.person_only && !q.carries {
-        return format!("[cpt {}] {} — {}\n{}\nOnly the person answers this, at the terminal: cpt queue answer {} <word>", q.id, q.compartment, q.decision, q.title, q.id);
+        return format!(
+            "[cpt {}] {} — {}\n{}\nOnly the person answers this, at the terminal: cpt queue answer {} <word>",
+            q.id, q.compartment, q.decision, q.title, q.id
+        );
     }
     if q.carries {
-        return format!("[cpt {}] {} — {}\nIt is about another compartment's information, so it is shown and answered at the terminal only: cpt queue", q.id, q.compartment, q.decision);
+        return format!(
+            "[cpt {}] {} — {}\nIt is about another compartment's information, so it is shown and answered at the terminal only: cpt queue",
+            q.id, q.compartment, q.decision
+        );
     }
     format!("[cpt {}] {} — {}\n{}\n{how}", q.id, q.compartment, q.decision, q.title)
 }
@@ -559,9 +664,7 @@ pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, Stri
         if q.decision == "send" {
             let id = q.subject.rsplit(':').next().unwrap_or_default();
             let Ok((_, envelope)) = channel::load_envelope(root, &q.compartment, id) else { continue };
-            if envelope.exact_review || channel::channel_of(root, &q.compartment, &envelope.channel)
-                .map(|(_, ch)| ch.exact_review).unwrap_or(true)
-            {
+            if envelope.exact_review || channel::channel_of(root, &q.compartment, &envelope.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
                 continue;
             }
         }
@@ -631,7 +734,11 @@ pub fn remind(root: &Path, state: &Path, config: &Path, r: crate::autonomy::Remi
     for q in due {
         let hours = (now - q.created) / 3600;
         for p in &q.posted {
-            let text = format!("[cpt {}] still waits ({hours} h). {}", q.id, if q.carries { "Answer at the terminal: cpt queue" } else { "Reply here, or at the terminal: cpt queue" });
+            let text = format!(
+                "[cpt {}] still waits ({hours} h). {}",
+                q.id,
+                if q.carries { "Answer at the terminal: cpt queue" } else { "Reply here, or at the terminal: cpt queue" }
+            );
             match channel::say(root, config, &q.compartment, &p.channel, &p.place, Some(&p.id), &text, &q.id) {
                 Ok(_) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "waited_hours": hours })),
                 Err(e) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "error": e })),
@@ -658,7 +765,16 @@ pub fn inform_holds(root: &Path, state: &Path, now: i64) -> Result<Vec<String>, 
         if load(state)?.questions.iter().any(|q| q.subject == subject) {
             continue;
         }
-        let id = put(state, &c.id, Kind::Inform, &format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope), &[], &subject, false, now)?;
+        let id = put(
+            state,
+            &c.id,
+            Kind::Inform,
+            &format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope),
+            &[],
+            &subject,
+            false,
+            now,
+        )?;
         out.push(id);
     }
     Ok(out)

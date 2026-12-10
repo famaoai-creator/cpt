@@ -33,8 +33,11 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             let owner = owner.ok_or("--owner names the person who answers for the rules")?;
             let v = cpt::templates::install(&config, name, owner, tz, replace, cpt::clock::now_unix())?;
             if let Some(root) = find_root(cwd) {
-                audit::append(&root, &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "template": name,
-                    "written": v["written"], "by": cpt::work::actor(true, None) }))?;
+                audit::append(
+                    &root,
+                    &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "template": name,
+                    "written": v["written"], "by": cpt::work::actor(true, None) }),
+                )?;
             }
             print_json("cpt.autonomy-init/1", &v);
             if cpt::templates::all().iter().any(|t| t.name == name && !t.packs.is_empty()) {
@@ -47,9 +50,12 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
     let policy = cpt::autonomy::load(&config)?;
     match args {
         [] | ["show"] => {
-            print_json("cpt.autonomy/1", &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "policy": policy,
+            print_json(
+                "cpt.autonomy/1",
+                &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "policy": policy,
                 "holds": cpt::autonomy::holds(&state)?, "delegable": cpt::autonomy::DELEGABLE,
-                "planned": cpt::autonomy::PLANNED, "never": cpt::autonomy::NEVER }));
+                "planned": cpt::autonomy::PLANNED, "never": cpt::autonomy::NEVER }),
+            );
         }
         ["digest", rest @ ..] => {
             let since = match rest {
@@ -101,12 +107,15 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
                 Err(_) => Vec::new(),
             };
             let ok = unmatched.is_empty();
-            print_json("cpt.autonomy-verify/1", &json!({
-                "ok": ok, "owner": policy.owner, "rules": policy.rules.len(), "dropped": policy.dropped, "packs": packs,
-                "gate": gate.as_ref().map(|g| json!({ "program": !g.command.is_empty(), "points": g.points, "cedar": gate_cedar })),
-                "unmatched": unmatched,
-                "note": "control packs and the gate only forbid: they cannot widen what cpt or the rules allow",
-            }));
+            print_json(
+                "cpt.autonomy-verify/1",
+                &json!({
+                    "ok": ok, "owner": policy.owner, "rules": policy.rules.len(), "dropped": policy.dropped, "packs": packs,
+                    "gate": gate.as_ref().map(|g| json!({ "program": !g.command.is_empty(), "points": g.points, "cedar": gate_cedar })),
+                    "unmatched": unmatched,
+                    "note": "control packs and the gate only forbid: they cannot widen what cpt or the rules allow",
+                }),
+            );
             if !ok {
                 return Ok(ExitCode::from(1));
             }
@@ -121,12 +130,27 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             let root = root_of(None, cwd)?;
             let mut input = String::new();
             std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
-            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
+            let v: serde_json::Value =
+                serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
             let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
             // Shown under the person's own compartment, else the session's, else the first.
             let all = cpt::intake::compartments(&root)?;
-            let under = all.iter().find(|c| c.label.personal).or_else(|| all.iter().find(|c| env_session.is_some_and(|s| c.id.as_str() == s))).or(all.first()).map(|c| c.id.clone()).ok_or("no active compartment to show it under")?;
-            let p = cpt::proposal::propose_policy(&config, &state, &under, v["rules"].as_str().ok_or("rules")?, v["why"].as_str().unwrap_or_default(), &proposer(env_session), cpt::clock::now_unix())?;
+            let under = all
+                .iter()
+                .find(|c| c.label.personal)
+                .or_else(|| all.iter().find(|c| env_session.is_some_and(|s| c.id.as_str() == s)))
+                .or(all.first())
+                .map(|c| c.id.clone())
+                .ok_or("no active compartment to show it under")?;
+            let p = cpt::proposal::propose_policy(
+                &config,
+                &state,
+                &under,
+                v["rules"].as_str().ok_or("rules")?,
+                v["why"].as_str().unwrap_or_default(),
+                &proposer(env_session),
+                cpt::clock::now_unix(),
+            )?;
             cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);

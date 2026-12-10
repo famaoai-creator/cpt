@@ -23,7 +23,11 @@ fn pdf_number(value: f32) -> String {
             s.pop();
         }
     }
-    if s == "-0" { "0".into() } else { s }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s
+    }
 }
 
 fn pdf_name(name: &str) -> Object {
@@ -75,10 +79,7 @@ fn nearest_resources(document: &Document, page_id: ObjectId) -> Result<Dictionar
         let dict = document.get_dictionary(node).map_err(|e| format!("page object {node:?}: {e}"))?;
         if let Ok(resources) = dict.get(b"Resources") {
             let (_, resources) = document.dereference(resources).map_err(|e| format!("page {node:?} resources: {e}"))?;
-            return resources
-                .as_dict()
-                .cloned()
-                .map_err(|e| format!("page {node:?} resources are not a dictionary: {e}"));
+            return resources.as_dict().cloned().map_err(|e| format!("page {node:?} resources are not a dictionary: {e}"));
         }
         let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
             return Ok(Dictionary::new());
@@ -98,24 +99,23 @@ fn xobject_name_exists(document: &Document, page_id: ObjectId, name: &str) -> Re
     let Ok(xobjects) = resources.get(b"XObject") else {
         return Ok(false);
     };
-    let (_, xobjects) = document
-        .dereference(xobjects)
-        .map_err(|e| format!("page {page_id:?} XObject resources: {e}"))?;
-    let xobjects = xobjects
-        .as_dict()
-        .map_err(|e| format!("page {page_id:?} /XObject is not a dictionary: {e}"))?;
+    let (_, xobjects) = document.dereference(xobjects).map_err(|e| format!("page {page_id:?} XObject resources: {e}"))?;
+    let xobjects = xobjects.as_dict().map_err(|e| format!("page {page_id:?} /XObject is not a dictionary: {e}"))?;
     Ok(xobjects.get(name.as_bytes()).is_ok())
 }
 
-fn choose_image_name(document: &Document, page_map: &std::collections::BTreeMap<u32, ObjectId>, targets: &[usize], image_id: ObjectId) -> Result<String, String> {
+fn choose_image_name(
+    document: &Document,
+    page_map: &std::collections::BTreeMap<u32, ObjectId>,
+    targets: &[usize],
+    image_id: ObjectId,
+) -> Result<String, String> {
     for suffix in 0..1024_u32 {
         let name = if suffix == 0 { format!("CptIm{}", image_id.0) } else { format!("CptIm{}_{suffix}", image_id.0) };
         let mut taken = false;
         for zero_based in targets {
             let page_number = (*zero_based + 1) as u32;
-            let page_id = *page_map
-                .get(&page_number)
-                .ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
+            let page_id = *page_map.get(&page_number).ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
             if xobject_name_exists(document, page_id, &name)? {
                 taken = true;
                 break;
@@ -133,25 +133,15 @@ fn has_image_resource(document: &Document, page_id: ObjectId, name: &str, image_
     let Ok(xobjects) = resources.get(b"XObject") else {
         return Ok(false);
     };
-    let (_, xobjects) = document
-        .dereference(xobjects)
-        .map_err(|e| format!("page {page_id:?} XObject resources: {e}"))?;
-    let xobjects = xobjects
-        .as_dict()
-        .map_err(|e| format!("page {page_id:?} /XObject is not a dictionary: {e}"))?;
+    let (_, xobjects) = document.dereference(xobjects).map_err(|e| format!("page {page_id:?} XObject resources: {e}"))?;
+    let xobjects = xobjects.as_dict().map_err(|e| format!("page {page_id:?} /XObject is not a dictionary: {e}"))?;
     Ok(matches!(xobjects.get(name.as_bytes()), Ok(Object::Reference(id)) if *id == image_id))
 }
 
 fn append_page_content(incremental: &mut IncrementalDocument, page_id: ObjectId, content: Vec<u8>) -> Result<(), String> {
-    incremental
-        .opt_clone_object_to_new_document(page_id)
-        .map_err(|e| format!("copying page {page_id:?} into the update failed: {e}"))?;
+    incremental.opt_clone_object_to_new_document(page_id).map_err(|e| format!("copying page {page_id:?} into the update failed: {e}"))?;
     let existing = {
-        let page = incremental
-            .new_document
-            .get_object(page_id)
-            .and_then(Object::as_dict)
-            .map_err(|e| format!("page {page_id:?}: {e}"))?;
+        let page = incremental.new_document.get_object(page_id).and_then(Object::as_dict).map_err(|e| format!("page {page_id:?}: {e}"))?;
         page.get(b"Contents").ok().cloned()
     };
     let content_id = incremental
@@ -164,54 +154,37 @@ fn append_page_content(incremental: &mut IncrementalDocument, page_id: ObjectId,
         Some(Object::Array(mut array)) => {
             array.push(Object::Reference(content_id));
             Object::Array(array)
-        },
+        }
         Some(Object::Reference(original)) => {
             let original_object = Object::Reference(original);
-            let (_, target) = incremental
-                .get_prev_documents()
-                .dereference(&original_object)
-                .map_err(|e| format!("page {page_id:?} contents: {e}"))?;
+            let (_, target) = incremental.get_prev_documents().dereference(&original_object).map_err(|e| format!("page {page_id:?} contents: {e}"))?;
             match target {
                 Object::Array(array) => {
                     let mut array = array.clone();
                     array.push(Object::Reference(content_id));
                     Object::Array(array)
-                },
+                }
                 Object::Stream(_) => Object::Array(vec![Object::Reference(original), Object::Reference(content_id)]),
                 _ => return Err(format!("page {page_id:?} /Contents is neither a stream nor an array")),
             }
-        },
+        }
         Some(Object::Stream(stream)) => {
             // Direct streams are unusual because PDF streams are indirect objects,
             // but preserve even that input by giving the original bytes an object id.
-            let original_copy = incremental
-                .new_document
-                .try_add_object(stream)
-                .map_err(|e| format!("copying the original direct content stream failed: {e}"))?;
+            let original_copy =
+                incremental.new_document.try_add_object(stream).map_err(|e| format!("copying the original direct content stream failed: {e}"))?;
             Object::Array(vec![Object::Reference(original_copy), Object::Reference(content_id)])
-        },
+        }
         Some(_) => return Err(format!("page {page_id:?} /Contents is neither a stream nor an array")),
     };
 
-    let page = incremental
-        .new_document
-        .get_object_mut(page_id)
-        .and_then(Object::as_dict_mut)
-        .map_err(|e| format!("page {page_id:?}: {e}"))?;
+    let page = incremental.new_document.get_object_mut(page_id).and_then(Object::as_dict_mut).map_err(|e| format!("page {page_id:?}: {e}"))?;
     page.set("Contents", replacement);
     Ok(())
 }
 
 fn stamp_content(width: f32, height: f32, x: f32, y: f32, name: &str) -> Vec<u8> {
-    format!(
-        "q\n{} 0 0 {} {} {} cm\n/{} Do\nQ\n",
-        pdf_number(width),
-        pdf_number(height),
-        pdf_number(x),
-        pdf_number(y),
-        name
-    )
-    .into_bytes()
+    format!("q\n{} 0 0 {} {} {} cm\n/{} Do\nQ\n", pdf_number(width), pdf_number(height), pdf_number(x), pdf_number(y), name).into_bytes()
 }
 
 /// Append a PNG image stamp without rewriting any existing page content.
@@ -282,42 +255,28 @@ pub fn pdf_stamp_png_lowlevel(
     let mut incremental = IncrementalDocument::create_from(input.to_vec(), document);
     let soft_mask_id = match image.soft_mask.as_deref() {
         Some(mask) => Some(
-            incremental
-                .new_document
-                .try_add_object(soft_mask_stream(&image, mask))
-                .map_err(|e| format!("allocating the PNG alpha mask object failed: {e}"))?,
+            incremental.new_document.try_add_object(soft_mask_stream(&image, mask)).map_err(|e| format!("allocating the PNG alpha mask object failed: {e}"))?,
         ),
         None => None,
     };
-    let image_id = incremental
-        .new_document
-        .try_add_object(image_stream(&image, soft_mask_id))
-        .map_err(|e| format!("allocating the PNG image object failed: {e}"))?;
+    let image_id =
+        incremental.new_document.try_add_object(image_stream(&image, soft_mask_id)).map_err(|e| format!("allocating the PNG image object failed: {e}"))?;
     let image_name = choose_image_name(incremental.get_prev_documents(), &page_map, &targets, image_id)?;
     let content = stamp_content(width, height, x, y, &image_name);
 
     for zero_based in &targets {
         let page_number = (*zero_based + 1) as u32;
-        let page_id = *page_map
-            .get(&page_number)
-            .ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
-        incremental
-            .add_xobject(page_id, image_name.as_bytes(), image_id)
-            .map_err(|e| format!("page {}: {e}", zero_based + 1))?;
+        let page_id = *page_map.get(&page_number).ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
+        incremental.add_xobject(page_id, image_name.as_bytes(), image_id).map_err(|e| format!("page {}: {e}", zero_based + 1))?;
         append_page_content(&mut incremental, page_id, content.clone()).map_err(|e| format!("page {}: {e}", zero_based + 1))?;
     }
 
     let mut output = Vec::new();
-    incremental
-        .save_to(&mut output)
-        .map_err(|e| format!("saving the stamped PDF failed: {e}"))?;
-    let roundtrip = Document::load_mem(&output)
-        .map_err(|e| format!("the stamped PDF did not round-trip through the PDF object parser: {e}"))?;
+    incremental.save_to(&mut output).map_err(|e| format!("saving the stamped PDF failed: {e}"))?;
+    let roundtrip = Document::load_mem(&output).map_err(|e| format!("the stamped PDF did not round-trip through the PDF object parser: {e}"))?;
     for zero_based in &targets {
         let page_number = (*zero_based + 1) as u32;
-        let page_id = *page_map
-            .get(&page_number)
-            .ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
+        let page_id = *page_map.get(&page_number).ok_or_else(|| format!("page {} does not exist in the page tree", zero_based + 1))?;
         if !has_image_resource(&roundtrip, page_id, &image_name, image_id)? {
             return Err(format!("page {}: the stamp XObject was not registered", zero_based + 1));
         }

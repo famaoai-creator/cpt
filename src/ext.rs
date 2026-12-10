@@ -107,13 +107,12 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
                 out.push(json!({ "kind": "connector", "id": name, "command": def.get("command"), "url": def.get("url"), "reads": reads, "pinned": false }));
             }
             crate::connect::Kind::Engine(e) => {
-                let command_pin = e
-                    .generation_registration
-                    .as_ref()
-                    .and_then(|record| record.command_sha256.as_deref());
+                let command_pin = e.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref());
                 out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": command_pin.is_some() || e.driver_sha256.is_some(), "sha256": command_pin }));
                 if let Some(d) = &e.driver {
-                    out.push(json!({ "kind": "driver", "id": format!("{name}/driver"), "file": d, "sha256": e.driver_sha256, "pinned": e.driver_sha256.is_some() }));
+                    out.push(
+                        json!({ "kind": "driver", "id": format!("{name}/driver"), "file": d, "sha256": e.driver_sha256, "pinned": e.driver_sha256.is_some() }),
+                    );
                 }
             }
             _ => {}
@@ -156,7 +155,9 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         }
     }
     for r in crate::store::all_registered(config)? {
-        out.push(json!({ "kind": "client", "id": r.name, "file": format!("{}/{}.toml", crate::store::EXT_DIR, r.name), "scopes": r.scopes, "surface": r.surface }));
+        out.push(
+            json!({ "kind": "client", "id": r.name, "file": format!("{}/{}.toml", crate::store::EXT_DIR, r.name), "scopes": r.scopes, "surface": r.surface }),
+        );
     }
     out.push(json!({ "kind": "store", "id": "store", "backend": crate::store::dialect(config)?.word(), "file": crate::store::FILE }));
     for x in &mut out {
@@ -322,14 +323,8 @@ pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, perso
 
 /// A registered extension may run only with the exact manifest the operator accepted.
 pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), crate::CptError> {
-    let accepted = std::fs::read(state.join(ACCEPTED))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if accepted
-        .as_ref()
-        .and_then(|value| value["files"][relative].as_str())
-        != Some(expected)
-    {
+    let accepted = std::fs::read(state.join(ACCEPTED)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    if accepted.as_ref().and_then(|value| value["files"][relative].as_str()) != Some(expected) {
         return Err(crate::CptError::refused(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal")));
     }
     Ok(())
@@ -414,9 +409,15 @@ pub fn files(config: &Path, state: &Path) -> Vec<Value> {
 fn record(root: Option<&Path>, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {
     let d = digest(files);
     if let Some(root) = root.filter(|r| r.join(crate::audit::AUDIT_DIR).is_dir() || by != "first use") {
-        crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": files, "files_sha256": d, "by": by }))?;
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": files, "files_sha256": d, "by": by }),
+        )?;
     }
-    crate::channel::write_json(&state.join(ACCEPTED), &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))
+    crate::channel::write_json(
+        &state.join(ACCEPTED),
+        &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }),
+    )
 }
 
 /// The person accepts the operator's files as they are now (`cpt ext accept`).
@@ -445,7 +446,10 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
     files.insert(relative.to_owned(), h.clone());
     let d = digest(&files);
     if let Some(root) = root {
-        crate::audit::append(root, &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": { relative: &h }, "files_sha256": d, "proposal": proposal, "by": by }))?;
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": { relative: &h }, "files_sha256": d, "proposal": proposal, "by": by }),
+        )?;
     }
     crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
     Ok(h)
@@ -458,7 +462,13 @@ pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -
     if s.accepted {
         return Ok(None);
     }
-    let what: Vec<String> = s.added.iter().map(|x| format!("{x} (new)")).chain(s.changed.iter().map(|x| format!("{x} (changed)"))).chain(s.removed.iter().map(|x| format!("{x} (removed)"))).collect();
+    let what: Vec<String> = s
+        .added
+        .iter()
+        .map(|x| format!("{x} (new)"))
+        .chain(s.changed.iter().map(|x| format!("{x} (changed)")))
+        .chain(s.removed.iter().map(|x| format!("{x} (removed)")))
+        .collect();
     if person {
         return Ok(Some(s));
     }
@@ -514,7 +524,8 @@ fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool, was_sha25
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(crate::CptError::gate(format!("{}: {e}: nothing is written while the gate cannot be read", path.display()))),
     };
-    let f = crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, &text, &path.display().to_string()).map_err(|e| crate::CptError::gate(format!("{e}: nothing is written while the gate cannot be read")))?;
+    let f = crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, &text, &path.display().to_string())
+        .map_err(|e| crate::CptError::gate(format!("{e}: nothing is written while the gate cannot be read")))?;
     let ctx = json!({ "run": "", "llm": "", "file": file, "by": by, "exists": exists, "was_sha256": was_sha256, "sha256": sha256 });
     Ok(f.check(("Cpt::Operator", "config"), "config", ("Cpt::Operator", "config"), ctx)?.map(|x| x.reason))
 }
@@ -552,7 +563,15 @@ pub fn config_get(config: &Path, file: &str) -> Result<Value, crate::CptError> {
 /// Write one operator's file whole (`cpt config put`), after checking it as cpt reads it.
 /// `if_sha256` (when given) is the sha256 the file must have now (`""` for no file), so two
 /// writers do not lose each other's change. The file then waits for `cpt ext accept`.
-pub fn config_put(root: Option<&Path>, config: &Path, state: &Path, file: &str, text: &str, if_sha256: Option<&str>, by: &str) -> Result<Value, crate::CptError> {
+pub fn config_put(
+    root: Option<&Path>,
+    config: &Path,
+    state: &Path,
+    file: &str,
+    text: &str,
+    if_sha256: Option<&str>,
+    by: &str,
+) -> Result<Value, crate::CptError> {
     let p = governed_path(config, file)?;
     if text.len() > MAX_CONFIG_TEXT {
         return Err(crate::CptError::usage(format!("{file}: larger than 1 MiB")));
@@ -578,14 +597,20 @@ pub fn config_put(root: Option<&Path>, config: &Path, state: &Path, file: &str, 
     // the gate.cedar there is now (a write cannot lift the forbid that stops it).
     if let Some(reason) = config_forbidden(config, file, by, was.is_some(), &was_sha, &sha256)? {
         if let Some(root) = root {
-            crate::audit::append(root, &json!({ "tool": "cpt config", "access": "ext", "allowed": false, "event": "config-refused", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by, "reason": reason }))?;
+            crate::audit::append(
+                root,
+                &json!({ "tool": "cpt config", "access": "ext", "allowed": false, "event": "config-refused", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by, "reason": reason }),
+            )?;
         }
         return Err(crate::CptError::gate(format!("{file}: not written: the gate forbids it ({reason})")));
     }
     if let Some(want) = if_sha256 {
         let now = was_sha.clone();
         if !now.eq_ignore_ascii_case(want) {
-            return Err(crate::CptError::refused(format!("{file} changed since it was read (sha256 {}): not written; read it again", if now.is_empty() { "none" } else { &now })));
+            return Err(crate::CptError::refused(format!(
+                "{file} changed since it was read (sha256 {}): not written; read it again",
+                if now.is_empty() { "none" } else { &now }
+            )));
         }
     }
     if let Some(d) = p.parent() {
@@ -599,9 +624,13 @@ pub fn config_put(root: Option<&Path>, config: &Path, state: &Path, file: &str, 
     }
     // Who changed which file, from what to what: in the log as every change of cpt's is.
     if let Some(root) = root {
-        crate::audit::append(root, &json!({ "tool": "cpt config", "access": "ext", "allowed": true, "event": "config-written", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by }))?;
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt config", "access": "ext", "allowed": true, "event": "config-written", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by }),
+        )?;
     }
-    let state_word = files(config, state).into_iter().find(|f| f["file"] == file).and_then(|f| f["state"].as_str().map(str::to_owned)).unwrap_or_else(|| "added".into());
+    let state_word =
+        files(config, state).into_iter().find(|f| f["file"] == file).and_then(|f| f["state"].as_str().map(str::to_owned)).unwrap_or_else(|| "added".into());
     Ok(json!({ "file": file, "path": p, "sha256": sha256, "state": state_word, "written": true }))
 }
 

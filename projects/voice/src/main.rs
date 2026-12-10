@@ -45,24 +45,9 @@ struct Transcript {
 
 fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
     let mut reader = WavReader::open(input)?;
-    let mono = WavSpec {
-        channels: 1,
-        sample_rate: SAMPLE_RATE,
-        bits_per_sample: 16,
-        sample_format: SampleFormat::Int,
-    };
-    if reader.spec()
-        != (WavSpec {
-            channels: 2,
-            ..mono
-        })
-        || reader.len() % 2 != 0
-        || reader.duration() == 0
-        || reader.duration() > SAMPLE_RATE * MAX_SECONDS
-    {
-        return Err(
-            "expected a nonempty 16 kHz stereo PCM16 recording of at most two hours".into(),
-        );
+    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    if reader.spec() != (WavSpec { channels: 2, ..mono }) || reader.len() % 2 != 0 || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS {
+        return Err("expected a nonempty 16 kHz stereo PCM16 recording of at most two hours".into());
     }
     let duration_ms = (u64::from(reader.duration()) * 1000).div_ceil(u64::from(SAMPLE_RATE));
     let mut mic = WavWriter::create(outputs[0], mono)?;
@@ -87,20 +72,12 @@ fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
 /// PCM16 mono of the same length. Its duration, and the SHA-256 of the PCM as one stereo
 /// recording of them would have it (left microphone, right playback).
 fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)> {
-    let mono = WavSpec {
-        channels: 1,
-        sample_rate: SAMPLE_RATE,
-        bits_per_sample: 16,
-        sample_format: SampleFormat::Int,
-    };
+    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
     let [mut mic_in, mut playback_in] = [WavReader::open(inputs[0])?, WavReader::open(inputs[1])?];
-    if [&mic_in, &playback_in].iter().any(|reader| {
-        reader.spec() != mono || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS
-    }) || mic_in.duration() != playback_in.duration()
+    if [&mic_in, &playback_in].iter().any(|reader| reader.spec() != mono || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS)
+        || mic_in.duration() != playback_in.duration()
     {
-        return Err(
-            "expected two nonempty 16 kHz mono PCM16 tracks of the same length, of at most two hours".into(),
-        );
+        return Err("expected two nonempty 16 kHz mono PCM16 tracks of the same length, of at most two hours".into());
     }
     let duration_ms = (u64::from(mic_in.duration()) * 1000).div_ceil(u64::from(SAMPLE_RATE));
     let mut mic = WavWriter::create(outputs[0], mono)?;
@@ -119,15 +96,7 @@ fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)>
     Ok((duration_ms, format!("{:x}", hash.finalize())))
 }
 
-async fn transcribe_worker(
-    command: &str,
-    model: &str,
-    language: &str,
-    input: &Path,
-    track: &str,
-    timeout: Duration,
-    env: &[String],
-) -> Result<Vec<Segment>> {
+async fn transcribe_worker(command: &str, model: &str, language: &str, input: &Path, track: &str, timeout: Duration, env: &[String]) -> Result<Vec<Segment>> {
     let mut child = worker(command, env)
         .args(["cpt.voice-transcribe/1", model, language, track])
         .arg(input)
@@ -139,10 +108,7 @@ async fn transcribe_worker(
     let mut output = Vec::new();
     let mut stdout = child.stdout.take().ok_or("missing worker stdout")?;
     tokio::time::timeout(timeout, async {
-        (&mut stdout)
-            .take(MAX_RESPONSE as u64 + 1)
-            .read_to_end(&mut output)
-            .await?;
+        (&mut stdout).take(MAX_RESPONSE as u64 + 1).read_to_end(&mut output).await?;
         if output.len() > MAX_RESPONSE {
             return Err("voice worker response exceeded 4 MiB".into());
         }
@@ -153,8 +119,7 @@ async fn transcribe_worker(
     })
     .await
     .map_err(|_| format!("voice worker timed out on {track}"))??;
-    let transcript: Transcript = serde_json::from_slice(&output)
-        .map_err(|_| format!("invalid voice worker JSON on {track}"))?;
+    let transcript: Transcript = serde_json::from_slice(&output).map_err(|_| format!("invalid voice worker JSON on {track}"))?;
     if transcript.schema != "cpt.voice-transcript/1" {
         return Err(format!("invalid transcript schema on {track}").into());
     }
@@ -190,32 +155,22 @@ fn normalize_whisper(transcript: WhisperTranscript) -> Result<Vec<Segment>> {
         if start_ms == end_ms {
             // Whisper can emit a trailing token at the previous segment's endpoint.
             // Preserve its text without inventing a positive duration.
-            let previous = segments
-                .last_mut()
-                .filter(|previous| previous.end_ms == start_ms)
-                .ok_or("whisper.cpp returned an unanchored zero-duration segment")?;
+            let previous =
+                segments.last_mut().filter(|previous| previous.end_ms == start_ms).ok_or("whisper.cpp returned an unanchored zero-duration segment")?;
             if item.text.starts_with(char::is_whitespace) {
                 previous.text.push(' ');
             }
             previous.text.push_str(text);
             continue;
         }
-        segments.push(Segment {
-            start_ms,
-            end_ms,
-            text: text.to_owned(),
-        });
+        segments.push(Segment { start_ms, end_ms, text: text.to_owned() });
     }
     Ok(segments)
 }
 
 fn validate(segments: &[Segment], track: &str, duration_ms: u64) -> Result<()> {
-    if segments
-        .iter()
-        .any(|s| s.start_ms >= s.end_ms || s.end_ms > duration_ms || s.text.trim().is_empty())
-        || segments
-            .windows(2)
-            .any(|pair| pair[0].end_ms > pair[1].start_ms)
+    if segments.iter().any(|s| s.start_ms >= s.end_ms || s.end_ms > duration_ms || s.text.trim().is_empty())
+        || segments.windows(2).any(|pair| pair[0].end_ms > pair[1].start_ms)
     {
         return Err(format!("invalid transcript timestamps or text on {track}").into());
     }
@@ -223,10 +178,7 @@ fn validate(segments: &[Segment], track: &str, duration_ms: u64) -> Result<()> {
 }
 
 fn required<'a>(settings: &'a Value, key: &str) -> Result<&'a str> {
-    settings[key]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| format!("missing voice setting {key}").into())
+    settings[key].as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("missing voice setting {key}").into())
 }
 
 /// What of this process's environment a worker of voice.toml (a recognizer, a translator,
@@ -244,7 +196,11 @@ pub(crate) fn worker_env(config: &Value) -> Result<Vec<String>> {
         .filter(|a| a.len() <= 16)
         .and_then(|a| {
             a.iter()
-                .map(|x| x.as_str().filter(|n| !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned))
+                .map(|x| {
+                    x.as_str()
+                        .filter(|n| !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+                        .map(str::to_owned)
+                })
                 .collect::<Option<Vec<_>>>()
         })
         .ok_or_else(|| "env lists at most 16 names of variables (A-Z, 0-9, _) the worker is given".into())
@@ -270,11 +226,7 @@ fn main() -> Result<()> {
             return cascade_live::worker(&Cpt::new(exe).extension_settings("voice")?, profile);
         }
         [worker, exe, profile, target] if worker == "translation-worker" => {
-            return translation_live::worker(
-                &Cpt::new(exe).extension_settings("voice")?,
-                profile,
-                target,
-            );
+            return translation_live::worker(&Cpt::new(exe).extension_settings("voice")?, profile, target);
         }
         [flag, exe, verb, days] if flag == "--settings" && verb == "transcripts-expire" => {
             let settings = Cpt::new(exe).extension_settings("voice")?;
@@ -294,24 +246,13 @@ fn main() -> Result<()> {
     let settings = Cpt::new(exe).extension_settings("voice")?;
     let folder = Path::new(Cpt::path_setting(&settings, "folder")?).canonicalize()?;
     let output = match (verb.as_str(), rest) {
-        ("meeting-memo", [query]) => {
-            meeting::memo(exe, &settings, &folder, input, provider, query, None)?
+        ("meeting-memo", [query]) => meeting::memo(exe, &settings, &folder, input, provider, query, None)?,
+        ("meeting-memo", [query, flag, start, end]) if flag == "--window" => {
+            meeting::memo(exe, &settings, &folder, input, provider, query, Some((start.parse()?, end.parse()?)))?
         }
-        ("meeting-memo", [query, flag, start, end]) if flag == "--window" => meeting::memo(
-            exe,
-            &settings,
-            &folder,
-            input,
-            provider,
-            query,
-            Some((start.parse()?, end.parse()?)),
-        )?,
-        ("transcribe-meeting", hint @ ([] | [_, _])) => transcribe(
-            &with_hint(&settings, provider, &folder, hint)?,
-            &meeting::recording(&folder, input)?,
-            provider,
-            None,
-        )?,
+        ("transcribe-meeting", hint @ ([] | [_, _])) => {
+            transcribe(&with_hint(&settings, provider, &folder, hint)?, &meeting::recording(&folder, input)?, provider, None)?
+        }
         ("transcribe-progress", options) => {
             let (mut hint, mut window) = (&[][..], None);
             let mut rest = options;
@@ -328,47 +269,20 @@ fn main() -> Result<()> {
                     _ => return Err("transcribe-progress takes --prompt-file <txt> and --window <start> <end>".into()),
                 }
             }
-            meeting_transcript::progress(
-                exe,
-                &with_hint(&settings, provider, &folder, hint)?,
-                &folder,
-                input,
-                provider,
-                window,
-            )?
+            meeting_transcript::progress(exe, &with_hint(&settings, provider, &folder, hint)?, &folder, input, provider, window)?
         }
-        ("transcribe-timeline", []) => meeting::timeline(
-            &settings,
-            &folder,
-            &meeting::recording(&folder, input)?,
-            provider,
-        )?,
-        ("transcribe-event", hint @ ([] | [_, _])) => meeting::event(
-            &Cpt::new(exe),
-            &with_hint(&settings, provider, &folder, hint)?,
-            &folder,
-            input,
-            provider,
-        )?,
+        ("transcribe-timeline", []) => meeting::timeline(&settings, &folder, &meeting::recording(&folder, input)?, provider)?,
+        ("transcribe-event", hint @ ([] | [_, _])) => {
+            meeting::event(&Cpt::new(exe), &with_hint(&settings, provider, &folder, hint)?, &folder, input, provider)?
+        }
         (verb, args)
             if matches!(
                 verb,
-                "replay-half-duplex"
-                    | "replay-cascade"
-                    | "replay-duplex"
-                    | "replay-translation"
-                    | "live-cascade"
-                    | "live-duplex"
-                    | "live-translation"
+                "replay-half-duplex" | "replay-cascade" | "replay-duplex" | "replay-translation" | "live-cascade" | "live-duplex" | "live-translation"
             ) =>
         {
             let (event, args) = match args {
-                [flag, event, rest @ ..]
-                    if flag == "--event"
-                        && matches!(verb, "replay-duplex" | "replay-translation") =>
-                {
-                    (Some(event.as_str()), rest)
-                }
+                [flag, event, rest @ ..] if flag == "--event" && matches!(verb, "replay-duplex" | "replay-translation") => (Some(event.as_str()), rest),
                 _ => (None, args),
             };
             let (play, args) = if verb.starts_with("live-") {
@@ -384,10 +298,7 @@ fn main() -> Result<()> {
                 [] => None,
                 [flag, name] if flag == "--output" => {
                     let path = Path::new(name);
-                    if path.components().count() != 1
-                        || path.file_name().is_none()
-                        || path.extension().and_then(|ext| ext.to_str()) != Some("wav")
-                    {
+                    if path.components().count() != 1 || path.file_name().is_none() || path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
                         return Err("output must be a WAV filename in the configured folder".into());
                     }
                     Some(folder.join(path))
@@ -395,33 +306,13 @@ fn main() -> Result<()> {
                 _ => return Err("expected --output <wav-filename>".into()),
             };
             if let Some(mode) = verb.strip_prefix("live-") {
-                stream::run(
-                    mode,
-                    &settings,
-                    stream::Source::Device {
-                        cpt: exe,
-                        event: input,
-                        play,
-                    },
-                    provider,
-                    output.as_deref(),
-                )?
+                stream::run(mode, &settings, stream::Source::Device { cpt: exe, event: input, play }, provider, output.as_deref())?
             } else {
                 let input = meeting::recording(&folder, input)?;
                 if verb == "replay-half-duplex" {
                     cascade::replay(&settings, &input, provider, output.as_deref())?
                 } else {
-                    stream::run(
-                        &verb["replay-".len()..],
-                        &settings,
-                        stream::Source::Recording {
-                            path: &input,
-                            cpt: exe,
-                            event,
-                        },
-                        provider,
-                        output.as_deref(),
-                    )?
+                    stream::run(&verb["replay-".len()..], &settings, stream::Source::Recording { path: &input, cpt: exe, event }, provider, output.as_deref())?
                 }
             }
         }
@@ -512,15 +403,11 @@ impl<'a> Stt<'a> {
         };
         let initial_prompt = match config.get("initial_prompt") {
             None => None,
-            Some(_) if weights.is_none() => {
-                return Err("initial_prompt requires whisper-cpp".into())
-            }
+            Some(_) if weights.is_none() => return Err("initial_prompt requires whisper-cpp".into()),
             Some(value) => Some(
                 value
                     .as_str()
-                    .filter(|prompt| {
-                        !prompt.trim().is_empty() && prompt.len() <= 4096 && !prompt.contains('\0')
-                    })
+                    .filter(|prompt| !prompt.trim().is_empty() && prompt.len() <= 4096 && !prompt.contains('\0'))
                     .ok_or("initial_prompt must be nonempty text of at most 4096 bytes")?,
             ),
         };
@@ -528,38 +415,17 @@ impl<'a> Stt<'a> {
         let language = required(config, "language")?;
         let seconds = match config.get("timeout_seconds") {
             None => 600,
-            Some(value) => value
-                .as_u64()
-                .filter(|n| (1..=3600).contains(n))
-                .ok_or("timeout_seconds must be between 1 and 3600")?,
+            Some(value) => value.as_u64().filter(|n| (1..=3600).contains(n)).ok_or("timeout_seconds must be between 1 and 3600")?,
         };
-        Ok(Self {
-            command,
-            weights,
-            initial_prompt,
-            model,
-            language,
-            timeout: Duration::from_secs(seconds),
-            translate: false,
-            env: worker_env(config)?,
-        })
+        Ok(Self { command, weights, initial_prompt, model, language, timeout: Duration::from_secs(seconds), translate: false, env: worker_env(config)? })
     }
 
     async fn translate_to_english(&self, wav: &Path) -> Result<Vec<Segment>> {
-        let weights = self
-            .weights
-            .ok_or("local translation needs a whisper-cpp profile")?;
-        self.transcribe_whisper(weights, wav, "translation", true)
-            .await
+        let weights = self.weights.ok_or("local translation needs a whisper-cpp profile")?;
+        self.transcribe_whisper(weights, wav, "translation", true).await
     }
 
-    async fn transcribe_whisper(
-        &self,
-        weights: &str,
-        wav: &Path,
-        track: &str,
-        translate: bool,
-    ) -> Result<Vec<Segment>> {
+    async fn transcribe_whisper(&self, weights: &str, wav: &Path, track: &str, translate: bool) -> Result<Vec<Segment>> {
         let prefix = wav.with_extension("");
         let mut command = worker(self.command, &self.env);
         if translate {
@@ -577,23 +443,16 @@ impl<'a> Stt<'a> {
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        if !tokio::time::timeout(self.timeout, child.wait())
-            .await
-            .map_err(|_| format!("whisper.cpp timed out on {track}"))??
-            .success()
-        {
+        if !tokio::time::timeout(self.timeout, child.wait()).await.map_err(|_| format!("whisper.cpp timed out on {track}"))??.success() {
             return Err(format!("whisper.cpp failed on {track}").into());
         }
 
         let mut output = Vec::new();
-        std::fs::File::open(prefix.with_extension("json"))?
-            .take(MAX_RESPONSE as u64 + 1)
-            .read_to_end(&mut output)?;
+        std::fs::File::open(prefix.with_extension("json"))?.take(MAX_RESPONSE as u64 + 1).read_to_end(&mut output)?;
         if output.len() > MAX_RESPONSE {
             return Err("whisper.cpp response exceeded 4 MiB".into());
         }
-        let transcript: WhisperTranscript = serde_json::from_slice(&output)
-            .map_err(|_| format!("invalid whisper.cpp JSON on {track}"))?;
+        let transcript: WhisperTranscript = serde_json::from_slice(&output).map_err(|_| format!("invalid whisper.cpp JSON on {track}"))?;
         normalize_whisper(transcript)
     }
 
@@ -603,18 +462,7 @@ impl<'a> Stt<'a> {
         }
         match self.weights {
             Some(weights) => self.transcribe_whisper(weights, wav, track, false).await,
-            None => {
-                transcribe_worker(
-                    self.command,
-                    self.model,
-                    self.language,
-                    wav,
-                    track,
-                    self.timeout,
-                    &self.env,
-                )
-                .await
-            }
+            None => transcribe_worker(self.command, self.model, self.language, wav, track, self.timeout, &self.env).await,
         }
     }
 }
@@ -630,34 +478,18 @@ enum Recording<'a> {
     Split([&'a Path; 2]),
 }
 
-fn transcribe_recording(
-    settings: &Value,
-    input: Recording,
-    provider: &str,
-    vad: Option<u16>,
-) -> Result<Value> {
+fn transcribe_recording(settings: &Value, input: Recording, provider: &str, vad: Option<u16>) -> Result<Value> {
     transcribe_recording_as(settings, input, provider, vad, false)
 }
 
 /// [`transcribe_recording`], or with `translate` its English translation (whisper-cpp's
 /// `-tr` from the provider's language; another adapter refuses it).
-fn transcribe_recording_as(
-    settings: &Value,
-    input: Recording,
-    provider: &str,
-    vad: Option<u16>,
-    translate: bool,
-) -> Result<Value> {
+fn transcribe_recording_as(settings: &Value, input: Recording, provider: &str, vad: Option<u16>, translate: bool) -> Result<Value> {
     let mut stt = Stt::new(&settings["providers"][provider])?;
     stt.translate = translate;
     let padding = settings
         .get("meeting_trim_padding_ms")
-        .map(|value| {
-            value
-                .as_u64()
-                .filter(|ms| *ms <= 2000)
-                .ok_or("meeting_trim_padding_ms must be an integer from 0 to 2000")
-        })
+        .map(|value| value.as_u64().filter(|ms| *ms <= 2000).ok_or("meeting_trim_padding_ms must be an integer from 0 to 2000"))
         .transpose()?;
     let builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -674,14 +506,10 @@ fn transcribe_recording_as(
         Recording::Stereo(input) => split(input, [&mic, &playback])?,
         Recording::Split(tracks) => copy_tracks(tracks, [&mic, &playback])?,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut tracks = Vec::with_capacity(TRACKS.len());
     for (track, wav) in TRACKS.into_iter().zip([mic, playback]) {
-        let activity = vad
-            .map(|threshold| meeting::activity(&wav, threshold))
-            .transpose()?;
+        let activity = vad.map(|threshold| meeting::activity(&wav, threshold)).transpose()?;
         let segments = if activity.as_ref().is_some_and(Vec::is_empty) {
             vec![]
         } else if let (Some(padding), Some(ranges)) = (padding, activity.as_deref()) {

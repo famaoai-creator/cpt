@@ -50,10 +50,7 @@ struct Metrics {
 }
 
 fn measure(items: &[&Work]) -> Metrics {
-    let mut result = Metrics {
-        opened: items.len(),
-        ..Metrics::default()
-    };
+    let mut result = Metrics { opened: items.len(), ..Metrics::default() };
     for item in items {
         result.rework_rounds += u64::from(item.reworks);
         result.handoffs += u64::from(item.handoffs);
@@ -84,37 +81,18 @@ fn observation(cpt: &str, folder: &str, args: &[&str], recipe: &str) -> Result<O
     let response: Observation = serde_json::from_value(answer.value)?;
     if response.schema != "cpt.recipe-observations/1"
         || response.recipe != recipe
-        || response.items.iter().any(|item| {
-            item.opened_seq < response.start_seq || item.opened_seq >= response.cutoff_seq
-        })
+        || response.items.iter().any(|item| item.opened_seq < response.start_seq || item.opened_seq >= response.cutoff_seq)
     {
         return Err("CPT returned observations outside the requested recipe or history".into());
     }
     Ok(response)
 }
 
-fn compare(
-    cpt: &str,
-    folder: &str,
-    baseline: &str,
-    candidate: &str,
-    start: u64,
-    split: u64,
-    cutoff: Option<u64>,
-) -> Result<Value> {
-    let (old_name, old_revision) = baseline
-        .rsplit_once('@')
-        .ok_or("expected baseline recipe@version")?;
-    let (new_name, new_revision) = candidate
-        .rsplit_once('@')
-        .ok_or("expected candidate recipe@version")?;
-    if old_name != new_name
-        || old_revision.parse::<u32>()? >= new_revision.parse::<u32>()?
-        || start >= split
-    {
-        return Err(
-            "compare increasing versions of one recipe over ordered, separate cohorts".into(),
-        );
+fn compare(cpt: &str, folder: &str, baseline: &str, candidate: &str, start: u64, split: u64, cutoff: Option<u64>) -> Result<Value> {
+    let (old_name, old_revision) = baseline.rsplit_once('@').ok_or("expected baseline recipe@version")?;
+    let (new_name, new_revision) = candidate.rsplit_once('@').ok_or("expected candidate recipe@version")?;
+    if old_name != new_name || old_revision.parse::<u32>()? >= new_revision.parse::<u32>()? || start >= split {
+        return Err("compare increasing versions of one recipe over ordered, separate cohorts".into());
     }
     let split_text = split.to_string();
     let cutoff_text = cutoff.map(|v| v.to_string());
@@ -123,17 +101,7 @@ fn compare(
         args.push(cutoff);
     }
     let advanced = observation(cpt, folder, &args, candidate)?;
-    let baseline = observation(
-        cpt,
-        folder,
-        &[
-            "recipe-observations",
-            baseline,
-            &start.to_string(),
-            &advanced.cutoff_seq.to_string(),
-        ],
-        baseline,
-    )?;
+    let baseline = observation(cpt, folder, &["recipe-observations", baseline, &start.to_string(), &advanced.cutoff_seq.to_string()], baseline)?;
     if baseline.compartment != advanced.compartment
         || baseline.managed_root != advanced.managed_root
         || baseline.start_seq != start
@@ -142,20 +110,10 @@ fn compare(
     {
         return Err("comparison observations did not share their scope and audit cutoff".into());
     }
-    let old_rows: Vec<_> = baseline
-        .items
-        .iter()
-        .filter(|item| item.opened_seq < split)
-        .collect();
+    let old_rows: Vec<_> = baseline.items.iter().filter(|item| item.opened_seq < split).collect();
     let new_rows: Vec<_> = advanced.items.iter().collect();
-    let definitions: BTreeSet<_> = new_rows
-        .iter()
-        .map(|item| item.recipe_sha256.as_deref())
-        .collect();
-    let old_definitions: BTreeSet<_> = old_rows
-        .iter()
-        .map(|item| item.recipe_sha256.as_deref())
-        .collect();
+    let definitions: BTreeSet<_> = new_rows.iter().map(|item| item.recipe_sha256.as_deref()).collect();
+    let old_definitions: BTreeSet<_> = old_rows.iter().map(|item| item.recipe_sha256.as_deref()).collect();
     let candidate_sha = match definitions.iter().copied().collect::<Vec<_>>().as_slice() {
         [Some(hash)] => Some(*hash),
         _ => None,
@@ -164,10 +122,7 @@ fn compare(
     let new_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&new_rows)?));
     let old = measure(&old_rows);
     let new = measure(&new_rows);
-    let delta = old
-        .first_pass_rate
-        .zip(new.first_pass_rate)
-        .map(|(prev, next)| 100.0 * (next - prev));
+    let delta = old.first_pass_rate.zip(new.first_pass_rate).map(|(prev, next)| 100.0 * (next - prev));
     Ok(json!({
         "schema": "cpt.recipe-comparison/1", "compartment": advanced.compartment, "managed_root": advanced.managed_root,
         "baseline_cohort_sha256": old_hash, "candidate_cohort_sha256": new_hash,
@@ -183,11 +138,7 @@ fn compare(
 pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Result<()> {
     let client = cpt_client::Cpt::new(cpt).in_dir(folder);
     let load = |scope: &str, digest: &str| -> Result<Value> {
-        if digest.len() != 64
-            || !digest
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        {
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
             return Err("expected a lowercase comparison SHA-256".into());
         }
         let saved = client
@@ -211,9 +162,7 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
                 let scope = report["compartment"].as_str().ok_or("comparison is missing a compartment")?;
                 let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
                 let store = client.store("knowledge", scope).tree_local();
-                if store.cas(&format!("comparison:{digest}"), &report, 0)?.is_none()
-                    && load(scope, &digest)? != report
-                {
+                if store.cas(&format!("comparison:{digest}"), &report, 0)?.is_none() && load(scope, &digest)? != report {
                     return Err("the existing comparison differs from the computed report".into());
                 }
                 println!("{}", json!({"schema":"cpt.saved-comparison/1","sha256":digest,"compartment":scope,"comparison":report}));
@@ -236,8 +185,10 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
                 return Err("comparison changed or lacks decided work and a pinned candidate definition".into());
             }
             let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&recomputed)?));
-            let adoption = client.call(&["knowledge", "adopt-recipe", text("candidate")?,
-                text("candidate_recipe_sha256")?, &digest, &cutoff.to_string()], "cpt.recipe-adoption/1")?;
+            let adoption = client.call(
+                &["knowledge", "adopt-recipe", text("candidate")?, text("candidate_recipe_sha256")?, &digest, &cutoff.to_string()],
+                "cpt.recipe-adoption/1",
+            )?;
             if !adoption.held {
                 return Err("CPT did not record the recipe adoption".into());
             }
@@ -248,13 +199,20 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
             let adoption = source.adoption.as_ref().ok_or("missing recipe adoption")?;
             let hash = adoption["recipe_sha256"].as_str().ok_or("missing adopted definition hash")?;
             let matching: Vec<_> = source.items.iter().filter(|item| item.recipe_sha256.as_deref() == Some(hash)).collect();
-            println!("{}", json!({
-                "schema":"cpt.recipe-followup/1", "compartment":source.compartment, "recipe":recipe,
-                "adoption":adoption, "start_seq":source.start_seq, "cutoff_seq":source.cutoff_seq,
-                "metrics":measure(&matching), "excluded_unmatched_definition":source.items.len() - matching.len(),
-            }));
+            println!(
+                "{}",
+                json!({
+                    "schema":"cpt.recipe-followup/1", "compartment":source.compartment, "recipe":recipe,
+                    "adoption":adoption, "start_seq":source.start_seq, "cutoff_seq":source.cutoff_seq,
+                    "metrics":measure(&matching), "excluded_unmatched_definition":source.items.len() - matching.len(),
+                })
+            );
         }
-        _ => return Err("expected compare <baseline@version> <candidate@version> <start-seq> <split-seq>, adopt <comparison.json>, or measure <recipe@version>".into()),
+        _ => {
+            return Err(
+                "expected compare <baseline@version> <candidate@version> <start-seq> <split-seq>, adopt <comparison.json>, or measure <recipe@version>".into()
+            )
+        }
     }
     Ok(())
 }

@@ -85,45 +85,25 @@ pub struct Installation {
 /// current registration declares; built-in views are checked by the panel itself.
 pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("{}: larger than 1 MiB", path.display()));
     }
-    let c: ContributionFile = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
+    let c: ContributionFile = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
     if c.schema != SCHEMA {
-        return Err(format!(
-            "{}: schema {:?}: {SCHEMA}",
-            path.display(),
-            c.schema
-        ));
+        return Err(format!("{}: schema {:?}: {SCHEMA}", path.display(), c.schema));
     }
     if !config::valid_name(&c.project) {
-        return Err(format!(
-            "{}: project {:?}: lowercase letters, digits and '-'",
-            path.display(),
-            c.project
-        ));
+        return Err(format!("{}: project {:?}: lowercase letters, digits and '-'", path.display(), c.project));
     }
     if c.kind != "static" {
-        return Err(format!(
-            "{}: kind {:?}: only \"static\" is a project panel contribution",
-            path.display(),
-            c.kind
-        ));
+        return Err(format!("{}: kind {:?}: only \"static\" is a project panel contribution", path.display(), c.kind));
     }
     if c.panel.title.trim().is_empty() {
         return Err(format!("{}: panel.title is empty", path.display()));
     }
-    c.panel
-        .check(views)
-        .map_err(|e| format!("{}: panel: {e}", path.display()))?;
-    Ok(Contribution {
-        project: c.project,
-        panel: c.panel,
-    })
+    c.panel.check(views).map_err(|e| format!("{}: panel: {e}", path.display()))?;
+    Ok(Contribution { project: c.project, panel: c.panel })
 }
 
 /// Read and check a batch before any of it is installed. One project may appear once:
@@ -134,11 +114,7 @@ pub fn read_contributions(paths: &[&Path], views: &[String]) -> Result<Vec<Contr
     for path in paths {
         let c = read_contribution(path, views)?;
         if !projects.insert(c.project.clone()) {
-            return Err(format!(
-                "{}: project {:?} is given twice in one install batch",
-                path.display(),
-                c.project
-            ));
+            return Err(format!("{}: project {:?} is given twice in one install batch", path.display(), c.project));
         }
         out.push(c);
     }
@@ -151,18 +127,13 @@ pub fn read_registration(path: &Path) -> Result<String, String> {
     let mut bytes = Vec::new();
     match std::fs::File::open(path) {
         Ok(file) => {
-            file.take(MAX_REGISTRATION_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            file.take(MAX_REGISTRATION_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     }
     if bytes.len() as u64 > MAX_REGISTRATION_BYTES {
-        return Err(format!(
-            "{}: larger than 256 KiB; split the extension registration before installing panels",
-            path.display()
-        ));
+        return Err(format!("{}: larger than 256 KiB; split the extension registration before installing panels", path.display()));
     }
     String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))
 }
@@ -173,12 +144,7 @@ pub fn registered_views(text: &str) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
-    Ok(v.get("view")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_owned))
-        .collect())
+    Ok(v.get("view").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_owned)).collect())
 }
 
 fn normalized_panel(panel: &Panel) -> Result<Vec<u8>, String> {
@@ -192,70 +158,31 @@ fn registered_panel(text: &str, panel: &str) -> Result<Option<toml::Value>, Stri
         return Ok(None);
     }
     let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
-    Ok(v.get("panel")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(panel))
-        .cloned())
+    Ok(v.get("panel").and_then(|v| v.as_array()).into_iter().flatten().find(|p| p.get("name").and_then(|n| n.as_str()) == Some(panel)).cloned())
 }
 
 /// Compare a checked contribution with `ext/console.toml` and the installed asset. This
 /// reads files only; it never changes them.
-pub fn installation_status(
-    c: &Contribution,
-    registration_text: &str,
-    config: &Path,
-) -> Result<Installation, String> {
+pub fn installation_status(c: &Contribution, registration_text: &str, config: &Path) -> Result<Installation, String> {
     let panel = format!("project-{}", c.project);
     let file = format!("console/panels/{}.json", c.project);
     let bytes = normalized_panel(&c.panel)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let Some(registration) = registered_panel(registration_text, &panel)? else {
-        return Ok(Installation {
-            state: InstallState::NotRegistered,
-            panel,
-            file,
-            sha256,
-        });
+        return Ok(Installation { state: InstallState::NotRegistered, panel, file, sha256 });
     };
-    let registered_file = registration
-        .get("file")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
+    let registered_file = registration.get("file").and_then(|v| v.as_str()).unwrap_or_default();
     if registered_file != file {
-        return Ok(Installation {
-            state: InstallState::RegistrationConflict,
-            panel,
-            file,
-            sha256,
-        });
+        return Ok(Installation { state: InstallState::RegistrationConflict, panel, file, sha256 });
     }
     let asset = config.join("ext").join(&file);
     if !asset.is_file() {
-        return Ok(Installation {
-            state: InstallState::AssetMissing,
-            panel,
-            file,
-            sha256,
-        });
+        return Ok(Installation { state: InstallState::AssetMissing, panel, file, sha256 });
     }
     let asset_sha256 = crate::extension::sha256_file(&asset)?;
-    let registered_sha256 = registration
-        .get("sha256")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default();
-    let state = if asset_sha256 == sha256 && registered_sha256.eq_ignore_ascii_case(&sha256) {
-        InstallState::Current
-    } else {
-        InstallState::UpdateAvailable
-    };
-    Ok(Installation {
-        state,
-        panel,
-        file,
-        sha256,
-    })
+    let registered_sha256 = registration.get("sha256").and_then(|v| v.as_str()).unwrap_or_default();
+    let state = if asset_sha256 == sha256 && registered_sha256.eq_ignore_ascii_case(&sha256) { InstallState::Current } else { InstallState::UpdateAvailable };
+    Ok(Installation { state, panel, file, sha256 })
 }
 
 fn doc(text: &str) -> Result<DocumentMut, String> {
@@ -263,20 +190,10 @@ fn doc(text: &str) -> Result<DocumentMut, String> {
 }
 
 /// `ext/console.toml` with exactly one `[[panel]]` for this project panel.
-pub fn registration_text(
-    text: &str,
-    panel: &str,
-    title: &str,
-    file: &str,
-    sha256: &str,
-) -> Result<String, String> {
+pub fn registration_text(text: &str, panel: &str, title: &str, file: &str, sha256: &str) -> Result<String, String> {
     let mut d = doc(text)?;
-    let item = d
-        .entry("panel")
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-    let panels = item
-        .as_array_of_tables_mut()
-        .ok_or("panel is not an array of tables")?;
+    let item = d.entry("panel").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let panels = item.as_array_of_tables_mut().ok_or("panel is not an array of tables")?;
     panels.retain(|t| t.get("name").and_then(|n| n.as_str()) != Some(panel));
     let mut t = Table::new();
     t.insert("name", value(panel));
@@ -288,11 +205,7 @@ pub fn registration_text(
 }
 
 fn table_entry<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table, String> {
-    parent
-        .entry(key)
-        .or_insert(Item::Table(Table::new()))
-        .as_table_mut()
-        .ok_or_else(|| format!("{key} is not a table"))
+    parent.entry(key).or_insert(Item::Table(Table::new())).as_table_mut().ok_or_else(|| format!("{key} is not a table"))
 }
 
 /// `console.toml` with the panel present in `[layout.projects]`; returns whether it was added.
@@ -306,29 +219,15 @@ pub fn layout_text(text: &str, panel: &str) -> Result<(String, bool), String> {
     }
     let projects = table_entry(layout, "projects")?;
     if !projects.contains_key("title") {
-        projects.insert(
-            "title",
-            value(if english {
-                "Projects"
-            } else {
-                "プロジェクト"
-            }),
-        );
+        projects.insert("title", value(if english { "Projects" } else { "プロジェクト" }));
     }
     if !projects.contains_key("columns") {
         projects.insert("columns", value(12_i64));
     }
-    let item = projects
-        .entry("panel")
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
-    let panels = item
-        .as_array_of_tables_mut()
-        .ok_or("layout.projects.panel is not an array of tables")?;
+    let item = projects.entry("panel").or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let panels = item.as_array_of_tables_mut().ok_or("layout.projects.panel is not an array of tables")?;
     let use_name = format!("ext:{panel}");
-    if panels
-        .iter()
-        .any(|t| t.get("use").and_then(|n| n.as_str()) == Some(use_name.as_str()))
-    {
+    if panels.iter().any(|t| t.get("use").and_then(|n| n.as_str()) == Some(use_name.as_str())) {
         return Ok((d.to_string(), false));
     }
     let mut t = Table::new();
@@ -342,9 +241,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
         Ok(path.to_path_buf())
     } else {
-        Ok(std::env::current_dir()
-            .map_err(|e| e.to_string())?
-            .join(path))
+        Ok(std::env::current_dir().map_err(|e| e.to_string())?.join(path))
     }
 }
 
@@ -353,9 +250,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension("console-tmp");
-    std::fs::write(&tmp, bytes)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The operator's files, as an install reads and writes them: through cpt (`cpt config get`
@@ -381,11 +276,7 @@ impl OperatorFiles for cpt_client::Cpt {
     }
     fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<PathBuf, String> {
         let v = self.config_put(file, text, if_sha256).map_err(|e| e.message)?;
-        v["path"]
-            .as_str()
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .ok_or(format!("cpt config put did not say where it wrote {file}"))
+        v["path"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from).ok_or(format!("cpt config put did not say where it wrote {file}"))
     }
 }
 
@@ -397,9 +288,7 @@ const REGISTRATION: &str = "ext/console.toml";
 pub fn registration_of(files: &dyn OperatorFiles) -> Result<(String, String), String> {
     let (text, sha256) = files.get(REGISTRATION)?.unwrap_or_default();
     if text.len() as u64 > MAX_REGISTRATION_BYTES {
-        return Err(format!(
-            "{REGISTRATION}: larger than 256 KiB; split the extension registration before installing panels"
-        ));
+        return Err(format!("{REGISTRATION}: larger than 256 KiB; split the extension registration before installing panels"));
     }
     Ok((text, sha256))
 }
@@ -414,12 +303,7 @@ pub fn install(contribution: &Path, settings: &Path, files: &dyn OperatorFiles) 
 }
 
 /// Install one contribution file, choosing whether `[layout.projects]` is also updated.
-pub fn install_with_layout(
-    contribution: &Path,
-    settings: &Path,
-    files: &dyn OperatorFiles,
-    update_layout: bool,
-) -> Result<Installed, String> {
+pub fn install_with_layout(contribution: &Path, settings: &Path, files: &dyn OperatorFiles, update_layout: bool) -> Result<Installed, String> {
     let (old_registration, _) = registration_of(files)?;
     let views = registered_views(&old_registration).map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let c = read_contribution(contribution, &views)?;
@@ -428,12 +312,7 @@ pub fn install_with_layout(
 
 /// Install a contribution that has already been checked. A batch install can check every
 /// file before writing the first one, then call this for each.
-pub fn install_contribution_with_layout(
-    c: &Contribution,
-    settings: &Path,
-    files: &dyn OperatorFiles,
-    update_layout: bool,
-) -> Result<Installed, String> {
+pub fn install_contribution_with_layout(c: &Contribution, settings: &Path, files: &dyn OperatorFiles, update_layout: bool) -> Result<Installed, String> {
     let settings = absolute(settings)?;
     let (old_registration, registration_sha256) = registration_of(files)?;
 
@@ -441,25 +320,16 @@ pub fn install_contribution_with_layout(
     let relative = format!("console/panels/{}.json", c.project);
     let bytes = normalized_panel(&c.panel)?;
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
-    let registration_new = registration_text(
-        &old_registration,
-        &panel,
-        &c.panel.title,
-        &relative,
-        &sha256,
-    )
-    .map_err(|e| format!("{REGISTRATION}: {e}"))?;
+    let registration_new = registration_text(&old_registration, &panel, &c.panel.title, &relative, &sha256).map_err(|e| format!("{REGISTRATION}: {e}"))?;
     let mut settings_new = None;
     let mut layout_added = false;
     if update_layout {
         let old_settings = if settings.is_file() {
-            std::fs::read_to_string(&settings)
-                .map_err(|e| format!("{}: {e}", settings.display()))?
+            std::fs::read_to_string(&settings).map_err(|e| format!("{}: {e}", settings.display()))?
         } else {
             config::DEFAULT.to_owned()
         };
-        let (text, added) = layout_text(&old_settings, &panel)
-            .map_err(|e| format!("{}: {e}", settings.display()))?;
+        let (text, added) = layout_text(&old_settings, &panel).map_err(|e| format!("{}: {e}", settings.display()))?;
         settings_new = Some(text);
         layout_added = added;
     }
@@ -473,15 +343,7 @@ pub fn install_contribution_with_layout(
         write(&settings, text.as_bytes())?;
     }
 
-    Ok(Installed {
-        project: c.project.clone(),
-        panel,
-        asset,
-        registration,
-        settings,
-        layout_added,
-        sha256,
-    })
+    Ok(Installed { project: c.project.clone(), panel, asset, registration, settings, layout_added, sha256 })
 }
 
 #[cfg(test)]
@@ -556,17 +418,8 @@ mod tests {
         let path = contribution(d.path());
         let c = read_contribution(&path, &[]).unwrap();
         assert_eq!(c.project, "documents");
-        std::fs::write(
-            &path,
-            serde_json::to_vec(
-                &json!({"schema": SCHEMA, "project": "../x", "kind": "static", "panel": c.panel}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(read_contribution(&path, &[])
-            .unwrap_err()
-            .contains("project"));
+        std::fs::write(&path, serde_json::to_vec(&json!({"schema": SCHEMA, "project": "../x", "kind": "static", "panel": c.panel})).unwrap()).unwrap();
+        assert!(read_contribution(&path, &[]).unwrap_err().contains("project"));
     }
 
     #[test]
@@ -613,10 +466,7 @@ mod tests {
         assert_eq!(registration.matches("project-documents").count(), 1);
         let settings_text = std::fs::read_to_string(&settings).unwrap();
         let v: toml::Value = toml::from_str(&settings_text).unwrap();
-        assert_eq!(
-            v["layout"]["projects"]["panel"].as_array().unwrap().len(),
-            1
-        );
+        assert_eq!(v["layout"]["projects"]["panel"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -625,13 +475,9 @@ mod tests {
         let source = contribution(d.path());
         let config = d.path().join("config");
         let settings = d.path().join("console.toml");
-        let e = install_with_layout(&source, &settings, &Meanwhile(Folder(config.clone())), false)
-            .unwrap_err();
+        let e = install_with_layout(&source, &settings, &Meanwhile(Folder(config.clone())), false).unwrap_err();
         assert!(e.contains("changed since it was read"), "{e}");
-        assert_eq!(
-            std::fs::read_to_string(config.join(REGISTRATION)).unwrap(),
-            "# the operator's own change\n"
-        );
+        assert_eq!(std::fs::read_to_string(config.join(REGISTRATION)).unwrap(), "# the operator's own change\n");
         // Read again, it installs over the change it now has.
         install_with_layout(&source, &settings, &Folder(config.clone()), false).unwrap();
         let text = std::fs::read_to_string(config.join(REGISTRATION)).unwrap();
@@ -649,14 +495,7 @@ mod tests {
     #[test]
     fn registration_replaces_only_the_same_named_panel() {
         let old = "# operator\n[[panel]]\nname = \"crm\"\ncommand = [\"/bin/crm\"]\nsha256 = \"00\"\n\n[[panel]]\nname = \"project-documents\"\nfile = \"old.json\"\nsha256 = \"11\"\n";
-        let new = registration_text(
-            old,
-            "project-documents",
-            "Documents",
-            "console/panels/documents.json",
-            "22",
-        )
-        .unwrap();
+        let new = registration_text(old, "project-documents", "Documents", "console/panels/documents.json", "22").unwrap();
         assert!(new.starts_with("# operator"));
         assert!(new.contains("name = \"crm\""));
         assert_eq!(new.matches("project-documents").count(), 1);
@@ -668,15 +507,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let source = contribution(d.path());
         let settings = d.path().join("config").join("console.toml");
-        let installed =
-            install_with_layout(&source, &settings, &Folder(d.path().join("config")), false)
-                .unwrap();
+        let installed = install_with_layout(&source, &settings, &Folder(d.path().join("config")), false).unwrap();
         assert!(!installed.layout_added);
         assert!(installed.registration.is_file());
-        assert!(
-            !settings.exists(),
-            "registration alone does not write console.toml"
-        );
+        assert!(!settings.exists(), "registration alone does not write console.toml");
     }
 
     #[test]
@@ -688,41 +522,18 @@ mod tests {
         let settings = d.path().join("settings.toml");
         let registration = config.join("ext").join("console.toml");
 
-        assert_eq!(
-            installation_status(&c, "", &config).unwrap().state,
-            InstallState::NotRegistered
-        );
+        assert_eq!(installation_status(&c, "", &config).unwrap().state, InstallState::NotRegistered);
         install_with_layout(&source, &settings, &Folder(config.clone()), false).unwrap();
         let text = std::fs::read_to_string(&registration).unwrap();
-        assert_eq!(
-            installation_status(&c, &text, &config).unwrap().state,
-            InstallState::Current
-        );
+        assert_eq!(installation_status(&c, &text, &config).unwrap().state, InstallState::Current);
 
         let asset = config.join("ext/console/panels/documents.json");
         std::fs::write(&asset, b"{}\n").unwrap();
-        assert_eq!(
-            installation_status(&c, &text, &config).unwrap().state,
-            InstallState::UpdateAvailable
-        );
+        assert_eq!(installation_status(&c, &text, &config).unwrap().state, InstallState::UpdateAvailable);
         std::fs::remove_file(&asset).unwrap();
-        assert_eq!(
-            installation_status(&c, &text, &config).unwrap().state,
-            InstallState::AssetMissing
-        );
+        assert_eq!(installation_status(&c, &text, &config).unwrap().state, InstallState::AssetMissing);
 
-        let conflict = registration_text(
-            "",
-            "project-documents",
-            "Documents",
-            "elsewhere/documents.json",
-            "00",
-        )
-        .unwrap();
-        assert_eq!(
-            installation_status(&c, &conflict, &config).unwrap().state,
-            InstallState::RegistrationConflict
-        );
+        let conflict = registration_text("", "project-documents", "Documents", "elsewhere/documents.json", "00").unwrap();
+        assert_eq!(installation_status(&c, &conflict, &config).unwrap().state, InstallState::RegistrationConflict);
     }
-
 }

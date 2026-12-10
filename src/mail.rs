@@ -49,7 +49,10 @@ fn dir(root: &Path, run: &str) -> PathBuf {
 
 /// The talk rules of `compartment`, or why its sessions may not talk.
 pub fn rules(root: &Path, compartment: &CompartmentId) -> Result<TalkRules, crate::CptError> {
-    let (_, dir) = crate::run::compartments(root)?.into_iter().find(|(id, _)| id == compartment).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{compartment}'")))?;
+    let (_, dir) = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(id, _)| id == compartment)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{compartment}'")))?;
     let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?;
     Ok(crate::Label::parse(&text)?
         .talk
@@ -277,9 +280,7 @@ pub fn declared(root: &Path, reader: &CompartmentId, list: &[String], today: &st
         }
         let ok = agreements.iter().any(|a| a.id == id && a.owner == owner && &a.reader == reader && a.in_force(today));
         if !ok {
-            return Err(format!(
-                "--carries {item}: no agreement '{id}' in force opens '{owner}''s information to '{reader}'; cpt does not pass it on"
-            ));
+            return Err(format!("--carries {item}: no agreement '{id}' in force opens '{owner}''s information to '{reader}'; cpt does not pass it on"));
         }
         out.insert(origin::Source { agreement: id.to_owned(), owner });
     }
@@ -308,7 +309,10 @@ pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Re
     if text.trim().is_empty() {
         return Err("say something".into());
     }
-    let r = crate::life::runs(root)?.into_iter().find(|r| r.run == to).ok_or_else(|| crate::CptError::not_found(format!("no run '{to}'; cpt sessions lists them")))?;
+    let r = crate::life::runs(root)?
+        .into_iter()
+        .find(|r| r.run == to)
+        .ok_or_else(|| crate::CptError::not_found(format!("no run '{to}'; cpt sessions lists them")))?;
     if r.status != crate::life::RunStatus::Running {
         return Err(format!("the run '{to}' is not running").into());
     }
@@ -350,11 +354,8 @@ pub fn announce(root: &Path, run: &str) -> Result<usize, String> {
     }
     let marker = dir(root, run).join("announced");
     let seen: std::collections::BTreeSet<String> = fs::read_to_string(&marker).unwrap_or_default().lines().map(str::to_owned).collect();
-    let fresh: Vec<String> = new_files(root, run)
-        .iter()
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .filter(|id| !seen.contains(id))
-        .collect();
+    let fresh: Vec<String> =
+        new_files(root, run).iter().filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).filter(|id| !seen.contains(id)).collect();
     if !fresh.is_empty() {
         let mut all: Vec<String> = seen.into_iter().collect();
         all.extend(fresh.iter().cloned());

@@ -276,8 +276,11 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
             r.error = error.clone();
         }
     })?;
-    crate::audit::append(root, &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment,
-        "exit": exit, "error": error, "seconds": finished - started }))?;
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment,
+        "exit": exit, "error": error, "seconds": finished - started }),
+    )?;
     Ok(json!({ "name": l.name, "exit": exit, "error": error, "seconds": finished - started, "failures": r.failures }))
 }
 
@@ -323,9 +326,12 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
         } else {
             format!("no successful run since {}", crate::clock::rfc3339(since))
         };
-        let title = format!("loop {} ({}) has stopped: {what}. cpt loop status {} shows its runs; its output is in the schedule's log", l.name, l.compartment, l.name);
+        let title =
+            format!("loop {} ({}) has stopped: {what}. cpt loop status {} shows its runs; its output is in the schedule's log", l.name, l.compartment, l.name);
         let before = crate::queue::all(state)?.iter().any(|q| q.subject == subject);
-        let id = crate::queue::put_referenced(state, &l.compartment, crate::queue::Kind::Inform, &title, &[], "cpt loop", false, false, now, Some(&subject), true).map_err(|e| e.to_string())?;
+        let id =
+            crate::queue::put_referenced(state, &l.compartment, crate::queue::Kind::Inform, &title, &[], "cpt loop", false, false, now, Some(&subject), true)
+                .map_err(|e| e.to_string())?;
         if !before {
             out.push(id);
         }
@@ -395,7 +401,8 @@ pub fn watch_late(state: &Path, loops: &[Loop], now: i64) -> Option<String> {
     let Some(since) = w.last_at.or(w.installed_at) else {
         return Some("a loop is scheduled but the watch is not: a stall is told only when another cpt run comes by (cpt loop watch schedule install)".into());
     };
-    (now - since > WATCH_LATE_AFTER).then(|| format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show)", now - since))
+    (now - since > WATCH_LATE_AFTER)
+        .then(|| format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show)", now - since))
 }
 
 #[cfg(test)]

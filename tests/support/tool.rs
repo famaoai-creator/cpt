@@ -14,10 +14,5 @@ pub fn install(path: &Path, version: &str) {
         .env("CPT_TEST_TOOL_VERSION", version)
         .output()
         .expect("start rustc for the tool fixture");
-    assert!(
-        output.status.success(),
-        "failed to compile {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "failed to compile {}: {}", path.display(), String::from_utf8_lossy(&output.stderr));
 }

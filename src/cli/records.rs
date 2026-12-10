@@ -14,10 +14,16 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 Ok((v, index_disagreed)) => {
                     if index_disagreed {
                         eprintln!("cpt: the log's index disagreed with the log; rebuilt from the log");
-                        audit::append(&root, &json!({ "tool": "cpt audit verify", "access": "note", "note": "the index of the audit log disagreed with the log and was rebuilt" }))?;
+                        audit::append(
+                            &root,
+                            &json!({ "tool": "cpt audit verify", "access": "note", "note": "the index of the audit log disagreed with the log and was rebuilt" }),
+                        )?;
                     }
-                    print_json("cpt.audit-verify/1", &json!({ "schema": "cpt.audit-verify/1", "ok": true, "log": audit::log_path(&root), "lines": v.lines, "head": v.head,
-                                        "sealed_segments": v.segments, "kept_segments": v.kept }));
+                    print_json(
+                        "cpt.audit-verify/1",
+                        &json!({ "schema": "cpt.audit-verify/1", "ok": true, "log": audit::log_path(&root), "lines": v.lines, "head": v.head,
+                                        "sealed_segments": v.segments, "kept_segments": v.kept }),
+                    );
                     Ok(ExitCode::SUCCESS)
                 }
                 Err(e) => {
@@ -136,10 +142,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let config = config_dir().ok_or("HOME is not set")?;
             let gate = cpt::gate::load(&config)?;
             cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
-            print_json(
-                "cpt.gate-command/1",
-                &json!({"sha256":expected,"points":["launch","tool"]}),
-            );
+            print_json("cpt.gate-command/1", &json!({"sha256":expected,"points":["launch","tool"]}));
             Ok(ExitCode::SUCCESS)
         }
         ["gate", "replay", rest @ ..] => {
@@ -211,7 +214,12 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                 h.conversations.iter().map(|c| c.records.len()).sum::<usize>()
             );
             for x in &h.held {
-                eprintln!("cpt:   {} {}{}", x.kind, x.path.display(), if x.also.is_empty() { String::new() } else { format!(" (also carries {} other tag(s))", x.also.len()) });
+                eprintln!(
+                    "cpt:   {} {}{}",
+                    x.kind,
+                    x.path.display(),
+                    if x.also.is_empty() { String::new() } else { format!(" (also carries {} other tag(s))", x.also.len()) }
+                );
             }
             for c in &h.conversations {
                 for r in &c.records {

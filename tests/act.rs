@@ -142,7 +142,10 @@ impl T {
         drop(stdin);
         let o = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
-        out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == 9).unwrap_or_else(|| panic!("no answer: {out} {}", String::from_utf8_lossy(&o.stderr)))
+        out.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["id"] == 9)
+            .unwrap_or_else(|| panic!("no answer: {out} {}", String::from_utf8_lossy(&o.stderr)))
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
@@ -275,7 +278,6 @@ fn a_matters_write_is_allowed_in_its_state_and_its_answer_moves_the_matter() {
     let a = t.call("r1", "create_issue", json!({}));
     assert!(a["error"]["message"].as_str().unwrap().contains("no longer active"), "{a}");
 }
-
 
 #[test]
 fn a_cedar_pack_reads_the_state_of_the_matter_a_write_is_asked_in() {
@@ -434,11 +436,14 @@ fn a_matters_message_is_its_send_action_and_its_delivery_moves_the_matter() {
     let t = T::new();
     t.use_process(ANNOUNCE);
     let prog = t.base.join("chan.py");
-    fs::write(&prog, "import json, sys\nreq = json.load(sys.stdin)\nprint(json.dumps({\"id\": \"m-1\"} if req[\"op\"] == \"send\" else {\"messages\": []}))\n").unwrap();
+    fs::write(&prog, "import json, sys\nreq = json.load(sys.stdin)\nprint(json.dumps({\"id\": \"m-1\"} if req[\"op\"] == \"send\" else {\"messages\": []}))\n")
+        .unwrap();
     let py = cpt::platform::Facts::host().find("python3").unwrap();
-    fs::write(t.config.join("channels.toml"), format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string())).unwrap();
+    fs::write(t.config.join("channels.toml"), format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()))
+        .unwrap();
     let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
-    fs::write(t.root.join("b/.label.toml"), format!("{label}[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\", \"elsewhere\"]\n")).unwrap();
+    fs::write(t.root.join("b/.label.toml"), format!("{label}[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\", \"elsewhere\"]\n"))
+        .unwrap();
     t.opened();
     let c = cpt::CompartmentId::new("company-b").unwrap();
     // The state allows send:hook to room only.
@@ -552,7 +557,14 @@ fn an_operators_filter_program_holds_what_it_finds_and_a_failing_one_holds_too()
     let t = T::new();
     let (prog, sha) = script(&t, "conf-filter", "f=$(/usr/bin/grep -o '\"content\":\"[^\"]*\"' \"$1\" | /usr/bin/sed 's/\"content\":\"//; s/\"$//')\n\
          if /usr/bin/grep -q CONFIDENTIAL \"$f\"; then echo '{\"verdict\":\"hold\",\"findings\":[{\"kind\":\"confidential\",\"note\":\"marked\"}]}'; else echo '{\"verdict\":\"pass\"}'; fi");
-    fs::write(t.config.join("filters.toml"), format!("[filter.builtin]\nstages = [\"act\"]\n[filter.conf]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nstages = [\"act\", \"intake\"]\n", prog.display())).unwrap();
+    fs::write(
+        t.config.join("filters.toml"),
+        format!(
+            "[filter.builtin]\nstages = [\"act\"]\n[filter.conf]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nstages = [\"act\", \"intake\"]\n",
+            prog.display()
+        ),
+    )
+    .unwrap();
     let doc = t.base.join("doc.txt");
     fs::write(&doc, "CONFIDENTIAL: the price").unwrap();
     let (ok, v, all) = t.cpt(&["filter", "check", "company-b", doc.to_str().unwrap(), "--stage", "act"]);
@@ -572,8 +584,14 @@ fn an_operators_filter_program_holds_what_it_finds_and_a_failing_one_holds_too()
 fn a_rule_that_wants_its_keys_record_stays_in_the_shadow_asking_them_until_they_have_it() {
     let t = T::new();
     let (judge, sha) = script(&t, "judge-yes", "echo '{\"value\": 0.9, \"confidence\": 0.7, \"reason\": \"looks routine\"}'");
-    fs::write(t.config.join("judges.toml"), format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display())).unwrap();
-    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\nkey_record = { settled = 1, agreement = 1.0 }\n");
+    fs::write(
+        t.config.join("judges.toml"),
+        format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
+    )
+    .unwrap();
+    t.policy(
+        "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\nkey_record = { settled = 1, agreement = 1.0 }\n",
+    );
     let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"a\"}"]);
     assert!(ok && v["done"] == false, "{all}");
     let id = v["act"].as_str().unwrap().to_owned();
@@ -601,7 +619,11 @@ fn a_rule_that_wants_its_keys_record_stays_in_the_shadow_asking_them_until_they_
     assert_eq!(t.seen().len(), 1);
     // A judge whose score falls short keeps the next one for the person.
     let (judge2, sha2) = script(&t, "judge-low", "echo '{\"value\": 0.3}'");
-    fs::write(t.config.join("judges.toml"), format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha2}\"\nkind = \"score\"\npass_at = 0.8\n", judge2.display())).unwrap();
+    fs::write(
+        t.config.join("judges.toml"),
+        format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha2}\"\nkind = \"score\"\npass_at = 0.8\n", judge2.display()),
+    )
+    .unwrap();
     let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"c\"}"]);
     assert!(ok, "{all}");
     let state = t.state.clone();
@@ -642,7 +664,6 @@ fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_th
     assert_eq!(v["done"]["withdrawn"], true, "{v}");
     assert!(t.seen().is_empty());
 }
-
 
 #[test]
 fn a_states_do_is_asked_again_after_its_first_request_failed_before_recording() {

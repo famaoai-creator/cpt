@@ -12,7 +12,9 @@
 //! Its hooks get the call as `toolCall {name, args}` (cpt reads them as Claude Code's) and
 //! refuse with `{"decision": "deny"}`.
 
-use crate::{strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, McpLoading, Launch, Reach, Refusals, Rules, Usage, UsageSource};
+use crate::{
+    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -20,7 +22,17 @@ use std::path::Path;
 pub struct Agy;
 
 /// Keys of `settings.json` cpt writes.
-const RESERVED: &[&str] = &["hooks", "mcpServers", "permissions", "trustedWorkspaces", "allowNonWorkspaceAccess", "model", "modelProvider", "statusLine", "includeDefaultCustomizations"];
+const RESERVED: &[&str] = &[
+    "hooks",
+    "mcpServers",
+    "permissions",
+    "trustedWorkspaces",
+    "allowNonWorkspaceAccess",
+    "model",
+    "modelProvider",
+    "statusLine",
+    "includeDefaultCustomizations",
+];
 
 const SHELL: &[&str] = &["run_command", "manage_task", "send_command_input", "command_status", "read_terminal"];
 const SUBAGENTS: &[&str] = &["invoke_subagent", "manage_subagents", "browser_subagent"];
@@ -43,9 +55,27 @@ impl Adapter for Agy {
             refusals: Refusals {
                 subcommands: strings(&["install", "mcp", "plugin", "plugins", "remote-control", "mic-serve", "update"]),
                 flags: strings(&[
-                    "--add-dir", "--agent", "--dangerously-skip-permissions", "--mode", "--model", "--effort", "--new-project", "--project",
-                    "--remote-agent", "--remote-control", "--sandbox", "--settings", "--gemini_dir", "--gemini-dir", "--app_data_dir",
-                    "--app-data-dir", "--cli_dir_name", "--cloud_code_endpoint", "--ide-mcp-port", "--ide_mcp_port", "--include-default-customizations",
+                    "--add-dir",
+                    "--agent",
+                    "--dangerously-skip-permissions",
+                    "--mode",
+                    "--model",
+                    "--effort",
+                    "--new-project",
+                    "--project",
+                    "--remote-agent",
+                    "--remote-control",
+                    "--sandbox",
+                    "--settings",
+                    "--gemini_dir",
+                    "--gemini-dir",
+                    "--app_data_dir",
+                    "--app-data-dir",
+                    "--cli_dir_name",
+                    "--cloud_code_endpoint",
+                    "--ide-mcp-port",
+                    "--ide_mcp_port",
+                    "--include-default-customizations",
                 ]),
                 // Its ACP server, for cpt ask.
                 ask_only: strings(&["acp"]),

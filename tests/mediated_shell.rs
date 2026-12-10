@@ -63,7 +63,8 @@ fn agy_gets_the_mediated_shell_and_it_runs_in_the_box() {
     let s = server(&t);
     assert!(list(&s).iter().any(|n| n == "shell"), "agy sees the shell tool: {:?}", list(&s));
     // Reads its own folder, writes in work/, cannot read company-a.
-    let (err, out) = call(&s, "shell", json!({"command": "cat hello.txt; echo ---; cat ../a/secret.txt 2>&1; echo ---; echo x > work/from-shell.txt && echo wrote"}));
+    let (err, out) =
+        call(&s, "shell", json!({"command": "cat hello.txt; echo ---; cat ../a/secret.txt 2>&1; echo ---; echo x > work/from-shell.txt && echo wrote"}));
     assert!(!err, "{out}");
     assert!(out.contains("hello-in-b"), "{out}");
     assert!(!out.contains("company-a secret"), "the box hides company-a: {out}");
@@ -96,8 +97,11 @@ fn the_gate_can_refuse_the_mediated_shell() {
         command: Vec::new(),
         timeout_ms: 5000,
         points: vec!["tool".into()],
-        cedar: Some(r#"@id("no-shell") @reason("no shell this week")
-            forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#.into()),
+        cedar: Some(
+            r#"@id("no-shell") @reason("no shell this week")
+            forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#
+                .into(),
+        ),
         store: None,
     };
     let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate))].into_iter().collect();
@@ -157,7 +161,11 @@ fn a_terminal_keeps_running_asks_and_answers_in_the_box() {
 
     // Stopping ends what it started in the background too.
     let marker = t.root.join("b/work/alive");
-    let (_, out) = call(&s, "terminal_start", json!({ "command": "(while true; do touch work/alive; sleep 0.1; done) & echo started; wait", "until": "started", "wait_seconds": 10 }));
+    let (_, out) = call(
+        &s,
+        "terminal_start",
+        json!({ "command": "(while true; do touch work/alive; sleep 0.1; done) & echo started; wait", "until": "started", "wait_seconds": 10 }),
+    );
     let id = if out.contains("terminal t2") { "t2" } else { panic!("{out}") };
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(marker.exists());
@@ -176,7 +184,10 @@ fn a_terminal_keeps_running_asks_and_answers_in_the_box() {
     // Recorded by hash: start, each input, the end; never the text itself.
     let log = std::fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
     let events: Vec<&str> = log.lines().filter(|l| l.contains("\"tool\":\"terminal\"")).collect();
-    assert!(events.iter().any(|l| l.contains("\"started\"")) && events.iter().any(|l| l.contains("\"input\"")) && events.iter().any(|l| l.contains("\"stopped\"")), "{log}");
+    assert!(
+        events.iter().any(|l| l.contains("\"started\"")) && events.iter().any(|l| l.contains("\"input\"")) && events.iter().any(|l| l.contains("\"stopped\"")),
+        "{log}"
+    );
     assert!(!log.contains("qzwalter"), "what is typed is recorded by hash only");
 }
 
@@ -191,8 +202,11 @@ fn the_gate_is_asked_of_what_is_typed_into_a_terminal() {
         command: Vec::new(),
         timeout_ms: 5000,
         points: vec!["tool".into()],
-        cedar: Some(r#"@id("no-shell") @reason("no shell this week")
-            forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#.into()),
+        cedar: Some(
+            r#"@id("no-shell") @reason("no shell this week")
+            forbid (principal, action == Cpt::Action::"tool", resource) when { context.shell };"#
+                .into(),
+        ),
         store: None,
     };
     let more: serde_json::Map<String, Value> = [("gate".to_owned(), json!(gate))].into_iter().collect();
@@ -220,7 +234,11 @@ fn a_terminal_takes_ctrl_c_and_never_holds_the_server_up() {
     let t = tree("agy");
     let s = server(&t);
     // Its pseudo-terminal is its controlling terminal: Ctrl-C reaches it.
-    let (_, out) = call(&s, "terminal_start", json!({ "command": "trap 'echo got-int; exit 7' INT; echo ready; while :; do sleep 0.1; done", "until": "ready", "wait_seconds": 10 }));
+    let (_, out) = call(
+        &s,
+        "terminal_start",
+        json!({ "command": "trap 'echo got-int; exit 7' INT; echo ready; while :; do sleep 0.1; done", "until": "ready", "wait_seconds": 10 }),
+    );
     assert!(out.contains("ready"), "{out}");
     let (_, out) = call(&s, "terminal_write", json!({ "id": "t1", "text": "\u{3}", "enter": false, "until": "got-int", "wait_seconds": 10 }));
     assert!(out.contains("got-int"), "{out}");
@@ -250,7 +268,11 @@ fn a_boxed_command_has_no_terminal_of_the_persons() {
     let t = tree("agy");
     let s = server(&t);
     // Its own session: /dev/tty is nobody's (TIOCSTI into the person's terminal is not possible).
-    let (_, out) = call(&s, "shell", json!({ "command": "if : </dev/tty 2>/dev/null; then echo has-tty; else echo no-tty; fi; [ \"$(ps -o sess= -p $$)\" = \"$(ps -o sess= -p $PPID)\" ] && echo same-session || echo own-session" }));
+    let (_, out) = call(
+        &s,
+        "shell",
+        json!({ "command": "if : </dev/tty 2>/dev/null; then echo has-tty; else echo no-tty; fi; [ \"$(ps -o sess= -p $$)\" = \"$(ps -o sess= -p $PPID)\" ] && echo same-session || echo own-session" }),
+    );
     assert!(out.contains("no-tty"), "{out}");
 }
 

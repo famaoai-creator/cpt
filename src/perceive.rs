@@ -15,12 +15,12 @@ use crate::hook::{self, Who};
 use crate::label::LABEL_FILE;
 use crate::origin::{self, Origin, Source};
 use crate::policy::{merge_traced, Merged};
+use crate::runtime::{Registry, Used};
+use cpt_adapter::driver::{Driver, Host, Job, Plan, ToolView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use crate::runtime::{Registry, Used};
-use cpt_adapter::driver::{Driver, Host, Job, Plan, ToolView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -243,21 +243,13 @@ pub fn builtin() -> Vec<Engine> {
             "document",
             Read,
             &[
-                "pptx", "docx", "xlsx", "xlsm", "doc", "xls", "ppt", "pdf", "html", "htm", "txt",
-                "md", "markdown", "csv", "tsv", "json", "toml", "yaml", "yml", "log",
+                "pptx", "docx", "xlsx", "xlsm", "doc", "xls", "ppt", "pdf", "html", "htm", "txt", "md", "markdown", "csv", "tsv", "json", "toml", "yaml",
+                "yml", "log",
             ],
             &["internal:document"],
             &[],
         ),
-        e(
-            "text",
-            Read,
-            &[
-                "txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log",
-            ],
-            &["internal:text"],
-            &[],
-        ),
+        e("text", Read, &["txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log"], &["internal:text"], &[]),
         e("ooxml", Read, &["pptx", "xlsx"], &["internal:ooxml"], &[crate::platform::zip_list_argv(crate::platform::Os::host(), Path::new(""))[0].as_str()]),
     ];
     let mut out = own;
@@ -304,8 +296,7 @@ pub fn engines(config_dir: Option<&Path>) -> Result<Vec<Engine>, String> {
 }
 
 fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
 }
 
 /// Whether `e` can run here: its platform, its tools (through `tools`, when given), the
@@ -359,14 +350,7 @@ pub struct Failed {
 
 /// The engines for `verb` and `ext` that are installed and that `rule` lets the data go
 /// to: those `named`, in that order, or else all of them (the operator's first).
-pub fn candidates<'a>(
-    all: &'a [Engine],
-    verb: Verb,
-    ext: &str,
-    rule: &Merged,
-    tools: Option<&Registry>,
-    named: &[String],
-) -> Result<Candidates<'a>, String> {
+pub fn candidates<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, tools: Option<&Registry>, named: &[String]) -> Result<Candidates<'a>, String> {
     candidates_admitted(all, verb, ext, rule, tools, named, |_| Ok(()))
 }
 
@@ -414,15 +398,9 @@ fn candidates_admitted<'a>(
     let (mut ok, mut excluded) = (Vec::new(), Vec::new());
     for e in fits {
         if !permitted(e) {
-            excluded.push(Failed {
-                engine: e.name.clone(),
-                why: "not in the data's allow list".into(),
-            });
+            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
         } else if let Err(why) = admit(e).and_then(|_| usable(e, tools)) {
-            excluded.push(Failed {
-                engine: e.name.clone(),
-                why,
-            });
+            excluded.push(Failed { engine: e.name.clone(), why });
         } else {
             ok.push(e);
         }
@@ -495,12 +473,7 @@ pub struct WrittenImage {
 /// Extract a document's embedded raster images into `dir`, with every directory/file
 /// write judged and recorded before bytes are written. Package member names are never
 /// used as output paths; `cpt-document` supplies generated safe names and bounded bytes.
-pub fn write_extracted_images(
-    input: &Path,
-    dir: &Path,
-    cwd: &Path,
-    who: &Who,
-) -> Result<Vec<WrittenImage>, crate::CptError> {
+pub fn write_extracted_images(input: &Path, dir: &Path, cwd: &Path, who: &Who) -> Result<Vec<WrittenImage>, crate::CptError> {
     let tool = "cpt read --images";
     let extracted = cpt_document::extract_images(input)?;
     if extracted.images.is_empty() {
@@ -515,8 +488,7 @@ pub fn write_extracted_images(
         return Err(format!("{} is not a directory", dir_target.path.display()).into());
     }
     if !dir_target.path.exists() {
-        std::fs::create_dir_all(&dir_target.path)
-            .map_err(|e| format!("{}: {e}", dir_target.path.display()))?;
+        std::fs::create_dir_all(&dir_target.path).map_err(|e| format!("{}: {e}", dir_target.path.display()))?;
     }
     if !dir_target.path.is_dir() {
         return Err(format!("{} is not a directory", dir_target.path.display()).into());
@@ -530,10 +502,7 @@ pub fn write_extracted_images(
             return Err("image output path did not resolve inside the requested directory".into());
         }
         if target.path.exists() {
-            return Err(format!(
-                "{} already exists; image extraction does not overwrite",
-                path.display()
-            ).into());
+            return Err(format!("{} already exists; image extraction does not overwrite", path.display()).into());
         }
         if !decision.allowed {
             hook::record(tool, who, Access::Write, &target, &decision, cwd)?;
@@ -545,14 +514,9 @@ pub fn write_extracted_images(
     let mut written = Vec::new();
     for (image, target, decision) in planned {
         hook::record(tool, who, Access::Write, &target, &decision, cwd)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target.path)
-            .map_err(|e| format!("{}: {e}", target.path.display()))?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&target.path).map_err(|e| format!("{}: {e}", target.path.display()))?;
         use std::io::Write;
-        file.write_all(&image.bytes)
-            .map_err(|e| format!("{}: {e}", target.path.display()))?;
+        file.write_all(&image.bytes).map_err(|e| format!("{}: {e}", target.path.display()))?;
         let sha256 = crate::audit::sha256_hex(&image.bytes);
         if let Some(root) = target.location.root() {
             crate::audit::append(
@@ -594,30 +558,21 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
         // A session's fetch is the session compartment's connection: judge it by that
         // compartment's own label wherever the operator happens to run the command.
         let allowed = (|| -> Result<bool, String> {
-            let root = root
-                .clone()
-                .ok_or("the session is outside every managed tree")?;
+            let root = root.clone().ok_or("the session is outside every managed tree")?;
             let (_, dir) = crate::run::compartments(&root)?
                 .into_iter()
                 .find(|(id, _)| id == session)
-                .ok_or_else(|| {
-                    format!(
-                        "compartment '{session}' has no folder under {}",
-                        root.display()
-                    )
-                })?;
-            let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE))
-                .map_err(|e| format!("cannot read label: {e}"))?;
-            Ok(crate::label::Label::parse(&text)?
-                .allow
-                .iter()
-                .any(|n| crate::label::covers(n, "web")))
+                .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
+            let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
+            Ok(crate::label::Label::parse(&text)?.allow.iter().any(|n| crate::label::covers(n, "web")))
         })();
         match allowed {
             Ok(true) => {}
             verdict => {
                 let reason = match verdict {
-                    Ok(false) => format!("compartment '{session}' does not allow the connection 'web'. Put 'web' in the label's allow, or read a downloaded copy"),
+                    Ok(false) => {
+                        format!("compartment '{session}' does not allow the connection 'web'. Put 'web' in the label's allow, or read a downloaded copy")
+                    }
                     Err(e) => format!("the 'web' connection cannot be judged, so the fetch is refused: {e}"),
                     _ => unreachable!(),
                 };
@@ -650,23 +605,14 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
                 "redirects": fetched.redirects.len() }),
         )?;
     }
-    let ext = crate::webread::extension_for(&fetched).ok_or_else(|| {
-        format!(
-            "{}: cannot tell what document this is (content type {:?})",
-            fetched.final_url, fetched.content_type
-        )
-    })?;
+    let ext = crate::webread::extension_for(&fetched)
+        .ok_or_else(|| format!("{}: cannot tell what document this is (content type {:?})", fetched.final_url, fetched.content_type))?;
     let scratch = Scratch(new_scratch(env)?);
     let file = scratch.0.join(format!("url-document.{ext}"));
     std::fs::write(&file, &fetched.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
     let read = cpt_document::read_path(&file).map_err(|e| format!("{}: {e}", fetched.final_url))?;
     let mut document = read.document;
-    document.warnings.push(format!(
-        "read from {} ({} bytes, sha256 {})",
-        fetched.final_url,
-        fetched.bytes.len(),
-        &sha256[..16]
-    ));
+    document.warnings.push(format!("read from {} ({} bytes, sha256 {})", fetched.final_url, fetched.bytes.len(), &sha256[..16]));
     Ok(Acted {
         verb: Verb::Read,
         strategy: Strategy::First,
@@ -693,14 +639,8 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
 /// in the same box a standalone image read would use. Nothing is written outside
 /// cpt's scratch folders.
 pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> Result<(), String> {
-    let ext = input
-        .extension()
-        .and_then(|x| x.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !cpt_document::supported_extension(&ext)
-        || !matches!(ext.as_str(), "pdf" | "pptx" | "docx" | "xlsx" | "xlsm")
-    {
+    let ext = input.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !cpt_document::supported_extension(&ext) || !matches!(ext.as_str(), "pdf" | "pptx" | "docx" | "xlsx" | "xlsm") {
         return Err(format!("cpt read --ocr reads documents with images (pdf, pptx, docx, xlsx); .{ext} has no embedded images to recognize"));
     }
     let registry = Registry::load(env.config_dir, env.state_dir)?;
@@ -713,17 +653,8 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
     let input_owned = input.to_path_buf();
     let mut callback = |image: &cpt_document::OcrImage| -> Result<Option<String>, String> {
         let scratch = Scratch(new_scratch(env)?);
-        let format: String = image
-            .format
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(8)
-            .collect();
-        let format = if format.is_empty() {
-            "png".to_string()
-        } else {
-            format
-        };
+        let format: String = image.format.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        let format = if format.is_empty() { "png".to_string() } else { format };
         let file = scratch.0.join(format!("image.{format}"));
         std::fs::write(&file, &image.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(root) = &root {
@@ -794,7 +725,8 @@ pub fn read_local_into(input: &Path, output: &Path, cwd: &Path, who: &Who, env: 
             || target.path != nominal
             || target.location.root() != Some(root.as_path())
             || target.location.compartment() != Some(&label.compartment)
-            || !target.path.starts_with(&work) || target.path == work
+            || !target.path.starts_with(&work)
+            || target.path == work
             || target.path.symlink_metadata().is_ok()
             || !target.path.parent().is_some_and(Path::is_dir)
         {
@@ -816,11 +748,14 @@ pub fn read_local_into(input: &Path, output: &Path, cwd: &Path, who: &Who, env: 
         return Err("artifact destination changed during extraction".into());
     }
     let hash = crate::audit::sha256_hex(bytes);
-    crate::audit::append(&root, &json!({
-        "tool": "cpt read --into", "access": "write", "allowed": true, "event": "document-extraction",
-        "path": target, "compartment": label.compartment, "content_sha256": hash,
-        "derived_from": read.derived_from, "input": read.input, "engine": result.engine, "by": by,
-    }))?;
+    crate::audit::append(
+        &root,
+        &json!({
+            "tool": "cpt read --into", "access": "write", "allowed": true, "event": "document-extraction",
+            "path": target, "compartment": label.compartment, "content_sha256": hash,
+            "derived_from": read.derived_from, "input": read.input, "engine": result.engine, "by": by,
+        }),
+    )?;
     crate::platform::publish_new_work_file(&root, &target, bytes).map_err(|err| err.to_string())?;
     Ok(json!({
         "artifact": { "path": target, "sha256": hash, "bytes": bytes.len(), "compartment": label.compartment },
@@ -843,9 +778,7 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
         let Location::Compartment { label, root, .. } = locate(cwd, cwd)?.location else {
             return Err("local document reading requires a compartment".into());
         };
-        if who.session != Some(&label.compartment) || label.status != crate::label::Status::Active
-            || target.location.root() != Some(root.as_path())
-        {
+        if who.session != Some(&label.compartment) || label.status != crate::label::Status::Active || target.location.root() != Some(root.as_path()) {
             return Err("local document reading requires an active scope in the same managed tree".into());
         }
     }
@@ -871,24 +804,16 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     let ext = target.path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
     let all = if local_only { builtin() } else { engines(env.config_dir)? };
     let registry = Registry::load(env.config_dir, env.state_dir)?;
-    let c = candidates_admitted(
-        &all,
-        verb,
-        &ext,
-        &merged,
-        Some(&registry),
-        &pick.engines,
-        |engine| {
-            if let Some(registration) = &engine.generation_registration {
-                crate::ext::require_accepted_file(
-                    env.state_dir,
-                    &format!("{}/{}.json", crate::generation_registry::DIR, engine.name),
-                    &registration.manifest_sha256,
-                )?;
-            }
-            Ok(())
-        },
-    )?;
+    let c = candidates_admitted(&all, verb, &ext, &merged, Some(&registry), &pick.engines, |engine| {
+        if let Some(registration) = &engine.generation_registration {
+            crate::ext::require_accepted_file(
+                env.state_dir,
+                &format!("{}/{}.json", crate::generation_registry::DIR, engine.name),
+                &registration.manifest_sha256,
+            )?;
+        }
+        Ok(())
+    })?;
     let chosen: Vec<&Engine> = match pick.strategy {
         Strategy::First => vec![c.usable[0]],
         Strategy::Chain | Strategy::All => c.usable.clone(),
@@ -953,14 +878,19 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     if let (Some(agreement), Some(owner)) = (d.agreement, &compartment) {
         derived_from.insert(Source { agreement, owner: owner.clone() });
     }
-    Ok(Acted {
-        verb, strategy: pick.strategy, input: target.path, compartment, derived_from,
-        results, failed, excluded: c.excluded,
-    })
+    Ok(Acted { verb, strategy: pick.strategy, input: target.path, compartment, derived_from, results, failed, excluded: c.excluded })
 }
 
 /// Run one engine on the input, recorded before it runs.
-fn run_one(engine: &Engine, tool: &str, target: &crate::locate::Resolved, out: Option<&Path>, who: &Who, env: &Env, registry: &Registry) -> Result<Perceived, String> {
+fn run_one(
+    engine: &Engine,
+    tool: &str,
+    target: &crate::locate::Resolved,
+    out: Option<&Path>,
+    who: &Who,
+    env: &Env,
+    registry: &Registry,
+) -> Result<Perceived, String> {
     let used = registry.ready(&engine.tools)?;
     let prepared = match &engine.driver {
         Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
@@ -1001,7 +931,6 @@ fn run_one(engine: &Engine, tool: &str, target: &crate::locate::Resolved, out: O
         tools: used,
     })
 }
-
 
 /// A driver, built in or a module of the operator's.
 fn load_driver(engine: &Engine, config_dir: Option<&Path>) -> Result<(Box<dyn Driver>, String), String> {
@@ -1125,7 +1054,14 @@ pub fn prepare_with(
         for (k, v) in &step.env {
             let up = k.to_ascii_uppercase();
             let moved = crate::platform::job_env_moved(reg.facts.os).iter().any(|(m, _)| m.eq_ignore_ascii_case(&up));
-            if moved || up == "PATH" || up.starts_with("LD_") || up.starts_with("DYLD_") || up.starts_with("CPT_") || up == "PYTHONPATH" || up.starts_with("XDG_") {
+            if moved
+                || up == "PATH"
+                || up.starts_with("LD_")
+                || up.starts_with("DYLD_")
+                || up.starts_with("CPT_")
+                || up == "PYTHONPATH"
+                || up.starts_with("XDG_")
+            {
                 return Err(crate::CptError::refused(format!("engine '{}': a step may not set {k}", engine.name)));
             }
             check_text("an environment value", v)?;
@@ -1253,7 +1189,12 @@ pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf
     let real = |p: &Path| p.canonicalize().ok();
     let home = reg.facts.home_vars.iter().find_map(std::env::var_os).map(PathBuf::from);
     let mut hide: Vec<PathBuf> = crate::platform::data_roots(reg.facts.os).iter().filter_map(|d| real(Path::new(d))).collect();
-    hide.extend([home.clone(), root.map(Path::to_path_buf), env.config_dir.map(Path::to_path_buf), Some(env.state_dir.to_path_buf())].into_iter().flatten().filter_map(|p| real(&p)));
+    hide.extend(
+        [home.clone(), root.map(Path::to_path_buf), env.config_dir.map(Path::to_path_buf), Some(env.state_dir.to_path_buf())]
+            .into_iter()
+            .flatten()
+            .filter_map(|p| real(&p)),
+    );
     hide.sort();
     hide.dedup();
     // A folder is too wide to reopen if it holds a closed place (or is one).
@@ -1272,17 +1213,33 @@ pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf
     read.extend(engine.options.values().map(Path::new).filter(|p| p.is_absolute()).filter_map(real));
     read.sort();
     read.dedup();
-    crate::platform::Confine { hide, read, write: vec![scratch.to_path_buf()], private: Vec::new(), network: engine.network, egress_proxy: None, workdir: Some(scratch.to_path_buf()), writes_only: false }
+    crate::platform::Confine {
+        hide,
+        read,
+        write: vec![scratch.to_path_buf()],
+        private: Vec::new(),
+        network: engine.network,
+        egress_proxy: None,
+        workdir: Some(scratch.to_path_buf()),
+        writes_only: false,
+    }
 }
 
 /// For an engine with `hosts`: open cpt's egress proxy for this job, leave its port as the
 /// box's one opening and point the job's HTTP(S) at it. The door lives as long as the
 /// returned value. Passages are recorded in the tree, so a job outside one is refused.
-fn door(engine: &Engine, root: Option<&Path>, c: &mut crate::platform::Confine, vars: &mut Vec<(String, std::ffi::OsString)>) -> Result<Option<crate::egress::Door>, String> {
+fn door(
+    engine: &Engine,
+    root: Option<&Path>,
+    c: &mut crate::platform::Confine,
+    vars: &mut Vec<(String, std::ffi::OsString)>,
+) -> Result<Option<crate::egress::Door>, String> {
     if engine.hosts.is_empty() {
         return Ok(None);
     }
-    let root = root.ok_or_else(|| format!("engine '{}' reaches hosts through cpt's door, whose passages are recorded in a managed tree: run it on a file inside one", engine.name))?;
+    let root = root.ok_or_else(|| {
+        format!("engine '{}' reaches hosts through cpt's door, whose passages are recorded in a managed tree: run it on a file inside one", engine.name)
+    })?;
     let run = format!("engine:{}:{}", engine.name, crate::clock::now_unix());
     let d = crate::egress::Door::open(&engine.hosts, root, &run)?;
     c.network = false;
@@ -1310,38 +1267,18 @@ struct EngineOutput {
 
 impl EngineOutput {
     fn text(text: String) -> Self {
-        Self {
-            text,
-            document: None,
-        }
+        Self { text, document: None }
     }
 }
 
-fn run_engine(
-    engine: &Engine,
-    input: &Path,
-    out: Option<&Path>,
-    env: &Env,
-    reg: &Registry,
-    root: Option<&Path>,
-) -> Result<EngineOutput, String> {
+fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry, root: Option<&Path>) -> Result<EngineOutput, String> {
     match engine.command.first().map(String::as_str) {
-        Some("internal:text") => {
-            return std::fs::read_to_string(input)
-                .map(EngineOutput::text)
-                .map_err(|e| format!("{}: {e}", input.display()))
-        }
+        Some("internal:text") => return std::fs::read_to_string(input).map(EngineOutput::text).map_err(|e| format!("{}: {e}", input.display())),
         Some("internal:document") => {
             return match cpt_document::read_path(input) {
-                Ok(read) => Ok(EngineOutput {
-                    text: read.markdown,
-                    document: Some(read.document),
-                }),
+                Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document) }),
                 Err(error)
-                    if input
-                        .extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                    if input.extension().and_then(|x| x.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
                         && !error.contains("password-protected") =>
                 {
                     let ext = input.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -1355,9 +1292,8 @@ fn run_engine(
                                 "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "hosts": fallback.hosts, "why": error.clone() }),
                         )?;
                     }
-                    run_engine(&fallback, input, out, env, reg, root).map_err(|fallback_error| {
-                        format!("{error}; {} fallback failed: {fallback_error}", fallback.name)
-                    })
+                    run_engine(&fallback, input, out, env, reg, root)
+                        .map_err(|fallback_error| format!("{error}; {} fallback failed: {fallback_error}", fallback.name))
                 }
                 Err(error) => Err(error),
             }
@@ -1395,17 +1331,10 @@ fn run_engine(
         Some(h) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
         _ => program_of(engine, reg).or_else(|| reg.facts.find(&argv[0])).ok_or_else(|| format!("cannot find {}", argv[0]))?,
     };
-    if let Some(pin) = engine
-        .generation_registration
-        .as_ref()
-        .and_then(|record| record.command_sha256.as_deref())
-    {
+    if let Some(pin) = engine.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref()) {
         let hash = crate::runtime::sha256_file(&program)?;
         if hash != pin {
-            return Err(format!(
-                "generation extension '{}': executable SHA-256 changed",
-                engine.name
-            ));
+            return Err(format!("generation extension '{}': executable SHA-256 changed", engine.name));
         }
     }
     extra.push(program.clone());
@@ -1424,9 +1353,7 @@ fn run_engine(
     if let (Some(from), Some(to)) = (&made, out) {
         deliver(from, to)?;
     }
-    Ok(EngineOutput::text(
-        String::from_utf8_lossy(&o.stdout).into_owned(),
-    ))
+    Ok(EngineOutput::text(String::from_utf8_lossy(&o.stdout).into_owned()))
 }
 
 /// Text of a .pptx (slide by slide) or .xlsx (sheet by sheet, tab-separated).
@@ -1470,10 +1397,7 @@ fn ooxml(path: &Path) -> Result<String, String> {
             }
         }
     } else {
-        let shared: Vec<String> = entry("xl/sharedStrings.xml")?
-            .split("</si>")
-            .map(|si| elements(si, "t").concat())
-            .collect();
+        let shared: Vec<String> = entry("xl/sharedStrings.xml")?.split("</si>").map(|si| elements(si, "t").concat()).collect();
         for (i, sheet) in numbered("xl/worksheets/sheet")?.iter().enumerate() {
             out.push_str(&format!("## sheet {}\n", i + 1));
             for row in entry(sheet)?.split("</row>") {

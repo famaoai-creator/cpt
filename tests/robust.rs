@@ -134,7 +134,8 @@ fn the_command_line_helps_and_says_what_went_wrong() {
     assert_eq!((j["schema"].as_str(), j["kind"].as_str()), (Some("cpt.error/1"), Some("usage")));
 
     // A refusal is an answer: exit 1, kind people_only.
-    let refused = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["release", "x", "--reason", "y"]).current_dir(&root).env("CPT_SESSION", "company-b").output().unwrap();
+    let refused =
+        Command::new(env!("CARGO_BIN_EXE_cpt")).args(["release", "x", "--reason", "y"]).current_dir(&root).env("CPT_SESSION", "company-b").output().unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("\"kind\":\"people_only\""));
     // Stopping a run that has ended is no error.
@@ -150,7 +151,9 @@ fn the_command_line_helps_and_says_what_went_wrong() {
     let e = cpt(&["agreement", "list"], outside.path());
     assert!(String::from_utf8_lossy(&e.stderr).contains("touch <folder>/.cpt-root.toml"));
 
-    for (args, schema) in [(&["which", "company-a"][..], "cpt.which/1"), (&["agreement", "list"][..], "cpt.agreements/1"), (&["sessions"][..], "cpt.sessions/1")] {
+    for (args, schema) in
+        [(&["which", "company-a"][..], "cpt.which/1"), (&["agreement", "list"][..], "cpt.agreements/1"), (&["sessions"][..], "cpt.sessions/1")]
+    {
         let out = cpt(args, &root);
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         let j: Value = serde_json::from_slice(&out.stdout).unwrap();

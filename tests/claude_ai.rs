@@ -43,7 +43,11 @@ fn tree(allow: &str) -> T {
         fs::create_dir_all(root.join(c)).unwrap();
         fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n")).unwrap();
     }
-    fs::write(root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\nallow = [{allow}]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\nllms = []\n")).unwrap();
+    fs::write(
+        root.join("company-b/.label.toml"),
+        format!("compartment = \"company-b\"\nallow = [{allow}]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\nllms = []\n"),
+    )
+    .unwrap();
     fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
     let state = base.join("state");
     fs::create_dir_all(state.join("agents/company-b")).unwrap();

@@ -75,7 +75,10 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             return Err("a rule does not give an entry a calendar reference (--ref intake:...): calendar entries come from cpt agenda accept".into());
         }
         if rule && calendared && matches!(verb, "reopen" | "change") {
-            return Err(format!("a rule does not {verb} an entry its calendar made (it has an intake: reference): bringing it back or moving it is the person's").into());
+            return Err(format!(
+                "a rule does not {verb} an entry its calendar made (it has an intake: reference): bringing it back or moving it is the person's"
+            )
+            .into());
         }
         if rule && a_capture {
             return Err(format!("a rule does not {verb} an entry marked for capture (it has a capture: reference): what is recorded is the person's").into());
@@ -91,7 +94,11 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             // An agent's session reads its own compartment's agenda only; outside sessions (the
             // person, the console) every compartment's.
             let in_session = env_session.is_some_and(|s| !s.is_empty()) || under_a_session();
-            let own = if in_session { Some(hook::session_for(env_session, cwd)?.ok_or("cpt agenda: a session reads its own compartment's agenda; this one has none")?) } else { None };
+            let own = if in_session {
+                Some(hook::session_for(env_session, cwd)?.ok_or("cpt agenda: a session reads its own compartment's agenda; this one has none")?)
+            } else {
+                None
+            };
             let mut compartments = match (one("compartment"), one("here")) {
                 (Some(_), Some(_)) => return Err("cpt agenda: --compartment or --here, not both".into()),
                 (Some(c), None) => Some(vec![cpt::label::CompartmentId::new(&c)?]),
@@ -121,7 +128,10 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             let state = state_dir().ok_or("HOME is not set")?;
             let all: Vec<cpt::label::CompartmentId> = cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).collect();
             let proposals = cpt::agenda_in::waiting(&state, w.compartments.as_deref().unwrap_or(&all))?;
-            print_json("cpt.agenda/1", &json!({ "now": cpt::clock::rfc3339(now), "from": w.from.map(cpt::clock::rfc3339), "to": w.to.map(cpt::clock::rfc3339), "items": items, "proposals": proposals }));
+            print_json(
+                "cpt.agenda/1",
+                &json!({ "now": cpt::clock::rfc3339(now), "from": w.from.map(cpt::clock::rfc3339), "to": w.to.map(cpt::clock::rfc3339), "items": items, "proposals": proposals }),
+            );
             Ok(ExitCode::SUCCESS)
         }
         ("accept", [pid]) => {
@@ -175,51 +185,23 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
         }
         (words, flags)
     };
-    let one = |k: &str| -> Option<String> {
-        flags
-            .iter()
-            .rev()
-            .find(|(f, _)| f == k)
-            .map(|(_, v)| v.clone())
-    };
-    let many = |k: &str| -> Vec<String> {
-        flags
-            .iter()
-            .filter(|(f, _)| f == k)
-            .map(|(_, v)| v.clone())
-            .collect()
-    };
+    let one = |k: &str| -> Option<String> { flags.iter().rev().find(|(f, _)| f == k).map(|(_, v)| v.clone()) };
+    let many = |k: &str| -> Vec<String> { flags.iter().filter(|(f, _)| f == k).map(|(_, v)| v.clone()).collect() };
     let need = |k: &str| -> Result<String, String> { one(k).ok_or(format!("--{k} is required")) };
     let allowed: &[&str] = match verb {
         "list" => &["as-of", "known-at", "all"],
         "show" => &["as-of", "known-at"],
         "raise" => &["title", "subject", "ref"],
         "propose" => &["value", "reason"],
-        "decide" => &[
-            "value",
-            "by",
-            "role",
-            "at",
-            "via",
-            "evidence",
-            "options",
-            "supersedes",
-            "change",
-            "reason",
-        ],
+        "decide" => &["value", "by", "role", "at", "via", "evidence", "options", "supersedes", "change", "reason"],
         "confirm" => &["at", "evidence", "by", "role", "via"],
         "reopen" | "withdraw" => &["at", "reason"],
-        "correct" => &[
-            "reason", "title", "value", "by", "role", "at", "via", "evidence",
-        ],
+        "correct" => &["reason", "title", "value", "by", "role", "at", "via", "evidence"],
         "affected" | "policy" => &[],
         _ => return Err(usage_of(&["decisions", verb])),
     };
     if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(&f.as_str())) {
-        return Err(format!(
-            "cpt decisions {verb} takes no --{f}; {}",
-            usage_of(&["decisions", verb])
-        ).into());
+        return Err(format!("cpt decisions {verb} takes no --{f}; {}", usage_of(&["decisions", verb])).into());
     }
     if ledger::PERSON_ONLY.contains(&match verb {
         "decide" => "decided",
@@ -237,112 +219,41 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
         extensions_ok(cwd, env_session)?;
     }
     let pol = || ledger::policy(config.as_deref(), &p.compartment);
-    let time = |k: &str| -> Result<Option<i64>, String> {
-        one(k).map(|t| ledger::when(&t).map(|(_, s)| s)).transpose()
-    };
-    let view = || -> Result<View, String> {
-        Ok(View {
-            as_of: time("as-of")?,
-            known_at: time("known-at")?,
-        })
-    };
-    let evidence = |pol: &ledger::Policy| -> Result<Vec<ledger::Evidence>, String> {
-        many("evidence")
-            .iter()
-            .map(|e| ledger::evidence(&p, pol, e))
-            .collect()
-    };
-    let actor = |k: &str| -> Result<Option<Actor>, String> {
-        one(k)
-            .map(|a| Actor::parse(&a, one("role").as_deref()))
-            .transpose()
-    };
+    let time = |k: &str| -> Result<Option<i64>, String> { one(k).map(|t| ledger::when(&t).map(|(_, s)| s)).transpose() };
+    let view = || -> Result<View, String> { Ok(View { as_of: time("as-of")?, known_at: time("known-at")? }) };
+    let evidence = |pol: &ledger::Policy| -> Result<Vec<ledger::Evidence>, String> { many("evidence").iter().map(|e| ledger::evidence(&p, pol, e)).collect() };
+    let actor = |k: &str| -> Result<Option<Actor>, String> { one(k).map(|a| Actor::parse(&a, one("role").as_deref())).transpose() };
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match (verb, words.as_slice()) {
         ("list", w @ ([] | [_])) => {
             let issues = ledger::issues(&p.root, &p.compartment, w.first().copied(), view()?)?;
-            let shown: Vec<&ledger::Issue> = issues
-                .iter()
-                .filter(|i| one("all").is_some() || i.state != "withdrawn")
-                .collect();
-            let carries: cpt::Origin = shown
-                .iter()
-                .flat_map(|i| i.carries.iter().cloned())
-                .collect();
-            ledger::note_read(
-                &p.root,
-                &p.compartment,
-                run.as_deref(),
-                "cpt decisions",
-                &carries,
-            )?;
-            print_json(
-                "cpt.decisions/1",
-                &json!(shown.iter().map(|i| ledger::summary(i)).collect::<Vec<_>>()),
-            );
+            let shown: Vec<&ledger::Issue> = issues.iter().filter(|i| one("all").is_some() || i.state != "withdrawn").collect();
+            let carries: cpt::Origin = shown.iter().flat_map(|i| i.carries.iter().cloned()).collect();
+            ledger::note_read(&p.root, &p.compartment, run.as_deref(), "cpt decisions", &carries)?;
+            print_json("cpt.decisions/1", &json!(shown.iter().map(|i| ledger::summary(i)).collect::<Vec<_>>()));
         }
         ("show", [case, issue]) => {
             let issues = ledger::issues(&p.root, &p.compartment, Some(case), view()?)?;
-            let i = issues
-                .into_iter()
-                .find(|i| &i.issue == issue)
-                .ok_or(format!("no issue {issue} in case {case} (at that time)"))?;
-            ledger::note_read(
-                &p.root,
-                &p.compartment,
-                run.as_deref(),
-                "cpt decisions",
-                &i.carries,
-            )?;
-            print_json(
-                "cpt.decision-issue/1",
-                &serde_json::to_value(&i).map_err(|e| e.to_string())?,
-            );
+            let i = issues.into_iter().find(|i| &i.issue == issue).ok_or(format!("no issue {issue} in case {case} (at that time)"))?;
+            ledger::note_read(&p.root, &p.compartment, run.as_deref(), "cpt decisions", &i.carries)?;
+            print_json("cpt.decision-issue/1", &serde_json::to_value(&i).map_err(|e| e.to_string())?);
         }
         ("raise", [case]) => {
             let carries = ledger::session_carries(&p.root, &p.compartment, run.as_deref())?;
-            let issue = ledger::raise(
-                &p,
-                case,
-                &need("title")?,
-                one("subject").as_deref(),
-                one("ref").as_deref(),
-                &by,
-                carries,
-            )?;
-            print_json(
-                "cpt.decision-event/1",
-                &json!({ "case": case, "issue": issue, "event": "raised" }),
-            );
+            let issue = ledger::raise(&p, case, &need("title")?, one("subject").as_deref(), one("ref").as_deref(), &by, carries)?;
+            print_json("cpt.decision-event/1", &json!({ "case": case, "issue": issue, "event": "raised" }));
         }
         ("propose", [case, issue]) => {
             let carries = ledger::session_carries(&p.root, &p.compartment, run.as_deref())?;
-            let id = ledger::propose(
-                &p,
-                case,
-                issue,
-                ledger::value(&need("value")?)?,
-                one("reason").as_deref(),
-                &by,
-                carries,
-            )?;
-            print_json(
-                "cpt.decision-event/1",
-                &json!({ "case": case, "issue": issue, "id": id, "event": "proposed" }),
-            );
+            let id = ledger::propose(&p, case, issue, ledger::value(&need("value")?)?, one("reason").as_deref(), &by, carries)?;
+            print_json("cpt.decision-event/1", &json!({ "case": case, "issue": issue, "id": id, "event": "proposed" }));
         }
         ("decide", [case, issue]) => {
             let pol = pol()?;
             let d = ledger::Decide {
                 value: ledger::value(&need("value")?)?,
-                options: one("options")
-                    .map(|o| {
-                        serde_json::from_str(&o).map_err(|e| format!("--options is JSON: {e}"))
-                    })
-                    .transpose()?,
-                decided_by: actor("by")?.ok_or(
-                    "--by <kind:id> is required: who decided (customer:acme/suzuki, member:taro)",
-                )?,
+                options: one("options").map(|o| serde_json::from_str(&o).map_err(|e| format!("--options is JSON: {e}"))).transpose()?,
+                decided_by: actor("by")?.ok_or("--by <kind:id> is required: who decided (customer:acme/suzuki, member:taro)")?,
                 decided_at: need("at")?,
                 via: one("via"),
                 evidence: evidence(&pol)?,
@@ -359,37 +270,12 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
         }
         ("confirm", [case, issue]) => {
             let pol = pol()?;
-            let id = ledger::confirm(
-                &p,
-                &pol,
-                case,
-                issue,
-                actor("by")?,
-                &need("at")?,
-                one("via").as_deref(),
-                evidence(&pol)?,
-                &by,
-            )?;
-            print_json(
-                "cpt.decision-event/1",
-                &json!({ "case": case, "issue": issue, "id": id, "event": "confirmed" }),
-            );
+            let id = ledger::confirm(&p, &pol, case, issue, actor("by")?, &need("at")?, one("via").as_deref(), evidence(&pol)?, &by)?;
+            print_json("cpt.decision-event/1", &json!({ "case": case, "issue": issue, "id": id, "event": "confirmed" }));
         }
         ("reopen" | "withdraw", [case, issue]) => {
-            let kind = if verb == "reopen" {
-                "reopened"
-            } else {
-                "withdrawn"
-            };
-            let id = ledger::reopen_or_withdraw(
-                &p,
-                case,
-                issue,
-                kind,
-                &need("at")?,
-                &need("reason")?,
-                &by,
-            )?;
+            let kind = if verb == "reopen" { "reopened" } else { "withdrawn" };
+            let id = ledger::reopen_or_withdraw(&p, case, issue, kind, &need("at")?, &need("reason")?, &by)?;
             print_json(
                 "cpt.decision-event/1",
                 &json!({ "case": case, "issue": issue, "id": id, "event": kind,
@@ -404,11 +290,7 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
                 decided_by: actor("by")?,
                 decided_at: one("at"),
                 via: one("via"),
-                evidence: if many("evidence").is_empty() {
-                    None
-                } else {
-                    Some(evidence(&pol)?)
-                },
+                evidence: if many("evidence").is_empty() { None } else { Some(evidence(&pol)?) },
             };
             let id = ledger::correct(&p, &pol, case, event, c, &need("reason")?, &by)?;
             print_json(
@@ -417,14 +299,8 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
                 "affected": ledger::affected(&p.root, &p.compartment)? }),
             );
         }
-        ("affected", []) => print_json(
-            "cpt.decisions-affected/1",
-            &json!(ledger::affected(&p.root, &p.compartment)?),
-        ),
-        ("policy", []) => print_json(
-            "cpt.decisions-policy/1",
-            &serde_json::to_value(pol()?).map_err(|e| e.to_string())?,
-        ),
+        ("affected", []) => print_json("cpt.decisions-affected/1", &json!(ledger::affected(&p.root, &p.compartment)?)),
+        ("policy", []) => print_json("cpt.decisions-policy/1", &serde_json::to_value(pol()?).map_err(|e| e.to_string())?),
         _ => return Err(usage_of(&["decisions", verb])),
     }
     Ok(ExitCode::SUCCESS)

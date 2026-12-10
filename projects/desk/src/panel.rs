@@ -127,16 +127,8 @@ fn lane_of(status: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn program(
-    panel: &str,
-    label: &str,
-    name: String,
-    fields: Value,
-    confirm: Option<String>,
-    tone: &str,
-) -> Value {
-    let mut a =
-        json!({ "kind": "program", "label": label, "panel": panel, "name": name, "tone": tone });
+fn program(panel: &str, label: &str, name: String, fields: Value, confirm: Option<String>, tone: &str) -> Value {
+    let mut a = json!({ "kind": "program", "label": label, "panel": panel, "name": name, "tone": tone });
     if fields.as_array().is_some_and(|f| !f.is_empty()) {
         a["fields"] = fields;
     }
@@ -157,10 +149,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
     let db: &Dbs = &store;
     db.migrate(&steps())?;
     let rows = db.query(sql("SELECT id, title, role, status, turns, report, updated FROM threads WHERE status <> 'closed' ORDER BY updated DESC, id"), &[])?;
-    let watches = db.query(
-        sql("SELECT thread, source FROM watches ORDER BY thread, source"),
-        &[],
-    )?;
+    let watches = db.query(sql("SELECT thread, source FROM watches ORDER BY thread, source"), &[])?;
     let mut out = Vec::new();
     for r in rows {
         let id = r["id"].as_str().unwrap_or_default().to_owned();
@@ -168,19 +157,11 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
         let (lane, tone) = lane_of(status);
         let mut badges = vec![
             r["role"].as_str().unwrap_or_default().to_owned(),
-            format!(
-                "{} {}",
-                r["turns"].as_i64().unwrap_or_default(),
-                t(req, "ターン", "turns")
-            ),
+            format!("{} {}", r["turns"].as_i64().unwrap_or_default(), t(req, "ターン", "turns")),
             status_word(req, status).to_owned(),
         ];
         for w in watches.iter().filter(|w| w["thread"] == r["id"]) {
-            badges.push(format!(
-                "{} {}",
-                t(req, "見張り", "watches"),
-                w["source"].as_str().unwrap_or_default()
-            ));
+            badges.push(format!("{} {}", t(req, "見張り", "watches"), w["source"].as_str().unwrap_or_default()));
         }
         let mut actions = Vec::new();
         if matches!(status, "idle" | "failed" | "interrupted") {
@@ -199,10 +180,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
                 t(req, "閉じる", "Close"),
                 format!("close:{c}:{id}"),
                 json!([]),
-                Some(format!(
-                    "{} {id}",
-                    t(req, "このスレッドを閉じます：", "Close thread")
-                )),
+                Some(format!("{} {id}", t(req, "このスレッドを閉じます：", "Close thread"))),
                 "warn",
             ));
         }
@@ -220,16 +198,8 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
             }),
         ));
     }
-    let last = db.query(
-        sql("SELECT text FROM log WHERE who = 'desk' ORDER BY seq DESC LIMIT 1"),
-        &[],
-    )?;
-    Ok((
-        out,
-        last.first()
-            .and_then(|r| r["text"].as_str())
-            .map(|t| format!("{c}: {}", clip(t, 600))),
-    ))
+    let last = db.query(sql("SELECT text FROM log WHERE who = 'desk' ORDER BY seq DESC LIMIT 1"), &[])?;
+    Ok((out, last.first().and_then(|r| r["text"].as_str()).map(|t| format!("{c}: {}", clip(t, 600)))))
 }
 
 fn status_word<'a>(req: &Value, status: &'a str) -> &'a str {
@@ -249,15 +219,8 @@ fn status_word<'a>(req: &Value, status: &'a str) -> &'a str {
 /// Carry out the panel's action `name` with `input`: what came of it (for the hint).
 fn act(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, input: &Value) -> Result<String> {
     let mut parts = name.splitn(3, ':');
-    let (verb, c, id) = (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-        parts.next(),
-    );
-    let (_, folder, settings) = desks
-        .iter()
-        .find(|(d, _, _)| d == c)
-        .ok_or_else(|| format!("no desk for {c:?}"))?;
+    let (verb, c, id) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next());
+    let (_, folder, settings) = desks.iter().find(|(d, _, _)| d == c).ok_or_else(|| format!("no desk for {c:?}"))?;
     let s = Settings::from(settings)?;
     let client = base.clone().in_dir(folder);
     let store = client.store(EXT, &s.compartment);
@@ -285,35 +248,16 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, input: &
         }
         ("continue", Some(id)) => {
             let say_text = text("say")?;
-            let done = apply(
-                db,
-                &host,
-                &s,
-                &Action::Continue {
-                    thread: id.to_owned(),
-                    say: say_text.clone(),
-                },
-            )?;
+            let done = apply(db, &host, &s, &Action::Continue { thread: id.to_owned(), say: say_text.clone() })?;
             match done {
                 Ok(d) => {
-                    log(
-                        db,
-                        BY_HAND,
-                        &format!("continued {id} from the console: {}", clip(&say_text, 200)),
-                    )?;
+                    log(db, BY_HAND, &format!("continued {id} from the console: {}", clip(&say_text, 200)))?;
                     Ok(d)
                 }
                 Err(e) => Err(e.into()),
             }
         }
-        ("close", Some(id)) => match apply(
-            db,
-            &host,
-            &s,
-            &Action::Close {
-                thread: id.to_owned(),
-            },
-        )? {
+        ("close", Some(id)) => match apply(db, &host, &s, &Action::Close { thread: id.to_owned() })? {
             Ok(d) => {
                 log(db, BY_HAND, &format!("closed {id} from the console"))?;
                 Ok(d)
@@ -480,18 +424,8 @@ mod tests {
         assert_eq!(lane_of("idle"), ("idle", "ok"));
         let ja_req = json!({});
         assert_eq!(status_word(&ja_req, "interrupted"), "途中で止まった");
-        assert_eq!(
-            status_word(&json!({"locale": "en"}), "interrupted"),
-            "interrupted"
-        );
-        let a = program(
-            "desk",
-            "x",
-            "close:acme:t1".into(),
-            json!([]),
-            Some("sure?".into()),
-            "warn",
-        );
+        assert_eq!(status_word(&json!({"locale": "en"}), "interrupted"), "interrupted");
+        let a = program("desk", "x", "close:acme:t1".into(), json!([]), Some("sure?".into()), "warn");
         assert_eq!(a["kind"], "program");
         assert!(a.get("fields").is_none() && a["confirm"] == "sure?");
     }

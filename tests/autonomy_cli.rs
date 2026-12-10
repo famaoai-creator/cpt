@@ -146,7 +146,10 @@ fn a_key_must_be_a_role_that_only_reads() {
 #[test]
 fn a_microphone_is_never_a_rules_and_close_keeps_data_unless_the_rule_says() {
     let t = T::new();
-    t.w(&t.root.join("self/.label.toml"), "compartment = \"self\"\npersonal = true\nallow = []\n[intake.mic]\nkind = \"device\"\ndevice = \"microphone\"\nseconds = 5\n");
+    t.w(
+        &t.root.join("self/.label.toml"),
+        "compartment = \"self\"\npersonal = true\nallow = []\n[intake.mic]\nkind = \"device\"\ndevice = \"microphone\"\nseconds = 5\n",
+    );
     t.policy("[[rule]]\ndecision = \"capture\"\nmode = \"live\"\n[[rule]]\ndecision = \"close\"\nmode = \"live\"\n");
     let (ok, _, err) = t.cpt(&["device", "capture", "mic"]);
     assert!(!ok && err.contains("microphone or a camera"), "{err}");
@@ -211,7 +214,8 @@ fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_th
     assert!(given.note.contains("inbox/minutes.md") && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
     // What needs the person's decision stays the person's, and is not asked again.
     assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
-    let words: Vec<String> = t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
+    let words: Vec<String> =
+        t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
     assert_eq!(words, ["answer", "escalate"]);
     t.cpt(&["queue", "auto"]);
     assert_eq!(t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").count(), 2);
@@ -227,7 +231,8 @@ fn a_keys_reply_that_does_not_start_with_answer_stays_the_persons() {
     let (ok, _, err) = t.cpt(&["queue", "auto"]);
     assert!(ok, "{err}");
     assert_eq!(question(&t, &q).state, cpt::queue::State::Open);
-    let words: Vec<String> = t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
+    let words: Vec<String> =
+        t.log().iter().filter(|l| l["event"] == "key" && l["decision"] == "answer").map(|l| l["word"].as_str().unwrap().to_owned()).collect();
     assert_eq!(words, ["escalate"]);
 }
 
@@ -289,15 +294,30 @@ fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, Strin
 fn an_agenda_rule_never_marks_an_entry_for_capture_even_beside_a_record_rule() {
     let t = T::new();
     let add = |r: Option<&str>| {
-        let mut a = vec!["agenda", "add", "--compartment", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
+        let mut a = vec![
+            "agenda",
+            "add",
+            "--compartment",
+            "company-b",
+            "--kind",
+            "event",
+            "--title",
+            "review",
+            "--at",
+            "2026-12-08T10:00+09:00",
+            "--end",
+            "2026-12-08T11:00+09:00",
+        ];
         if let Some(r) = r {
             a.extend(["--ref", r]);
         }
         t.cpt_in(".", &a, None)
     };
     assert!(!add(None).0, "no rule: the person's");
-    t.policy("[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-b\"\nmode = \"live\"\n\
-              [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\nmode = \"live\"\n");
+    t.policy(
+        "[[rule]]\ndecision = \"agenda\"\ncompartment = \"company-b\"\nmode = \"live\"\n\
+              [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\nmode = \"live\"\n",
+    );
     let (ok, out, err) = add(None);
     assert!(ok, "{err}");
     assert!(out.contains("policy:"), "{out}");

@@ -80,47 +80,47 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 work::basis(&p, &id, &decisions, &by)?;
             }
             let w = work::show(&p, &id)?;
-            print_json("cpt.work-open/1", &json!({
-                "work": id, "compartment": p.compartment, "managed_root": p.root,
-                "opened_sha256": w.opened_sha256, "source": w.source,
-            }));
+            print_json(
+                "cpt.work-open/1",
+                &json!({
+                    "work": id, "compartment": p.compartment, "managed_root": p.root,
+                    "opened_sha256": w.opened_sha256, "source": w.source,
+                }),
+            );
         }
         ["basis", id, decisions @ ..] if !decisions.is_empty() => {
             let d: Vec<String> = decisions.iter().map(|x| x.to_string()).collect();
             work::basis(&p, id, &d, &by)?;
-            print_json(
-                "cpt.work/1",
-                &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
-            );
+            print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?);
         }
         ["list"] => {
-            let items: Vec<serde_json::Value> = work::load(&p.root, &p.compartment)?
-                .values()
-                .map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal }))
-                .collect();
+            let items: Vec<serde_json::Value> =
+                work::load(&p.root, &p.compartment)?.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
             print_json("cpt.work-list/1", &json!(items));
         }
-        ["show", id] => print_json(
-            "cpt.work/1",
-            &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?,
-        ),
+        ["show", id] => print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?),
         ["scope"] => {
             operator_program("cpt work scope", env_session)?;
-            print_json(
-                "cpt.work-scope/1",
-                &json!({ "compartment": p.compartment, "managed_root": p.root }),
-            );
+            print_json("cpt.work-scope/1", &json!({ "compartment": p.compartment, "managed_root": p.root }));
         }
         ["inventory"] => {
             if env_session.is_some() || under_a_session() {
                 return Err(cpt::CptError::people_only("cpt work inventory is for an operator process"));
             }
-            let items: Vec<_> = work::load(&p.root, &p.compartment)?.into_values().map(|w| json!({
-                "work": w.id, "status": w.status, "revision": w.reworks, "opened_sha256": w.opened_sha256,
-            })).collect();
-            print_json("cpt.work-inventory/1", &json!({
-                "compartment": p.compartment, "managed_root": p.root, "items": items,
-            }));
+            let items: Vec<_> = work::load(&p.root, &p.compartment)?
+                .into_values()
+                .map(|w| {
+                    json!({
+                        "work": w.id, "status": w.status, "revision": w.reworks, "opened_sha256": w.opened_sha256,
+                    })
+                })
+                .collect();
+            print_json(
+                "cpt.work-inventory/1",
+                &json!({
+                    "compartment": p.compartment, "managed_root": p.root, "items": items,
+                }),
+            );
         }
         ["accepted-artifacts", specs @ ..] => {
             if env_session.is_some() || under_a_session() || specs.is_empty() || specs.len() > 128 {
@@ -140,13 +140,21 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 return Err(cpt::CptError::people_only("cpt work fingerprint is for an operator process"));
             }
             let w = work::show(&p, id)?;
-            let hashes = w.criteria.iter().enumerate().filter_map(|(n, c)| match c {
-                Criterion::Artifact(path) => Some((n, work::fingerprint_artifact(path).ok().map(|(hash, _)| hash))),
-                _ => None,
-            }).collect::<std::collections::BTreeMap<_, _>>();
-            print_json("cpt.work-fingerprint/1", &json!({
-                "work": w.id, "revision": w.reworks, "hashes": hashes,
-            }));
+            let hashes = w
+                .criteria
+                .iter()
+                .enumerate()
+                .filter_map(|(n, c)| match c {
+                    Criterion::Artifact(path) => Some((n, work::fingerprint_artifact(path).ok().map(|(hash, _)| hash))),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
+            print_json(
+                "cpt.work-fingerprint/1",
+                &json!({
+                    "work": w.id, "revision": w.reworks, "hashes": hashes,
+                }),
+            );
         }
         ["evidence", id, n, args @ ..] => {
             let n: usize = n.parse().map_err(|_| "criterion must be a number")?;
@@ -342,12 +350,20 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
         eprintln!("sent back last time: {r}");
     }
     if let Some(plan) = &w.plan {
-        let steps: Vec<String> = plan["steps"].as_array().map(|a| a.iter().map(|s| format!("{} ({})", s["id"].as_str().unwrap_or("?"), s["role"].as_str().unwrap_or("?"))).collect()).unwrap_or_default();
+        let steps: Vec<String> = plan["steps"]
+            .as_array()
+            .map(|a| a.iter().map(|s| format!("{} ({})", s["id"].as_str().unwrap_or("?"), s["role"].as_str().unwrap_or("?"))).collect())
+            .unwrap_or_default();
         eprintln!("planned by {}: {}", plan["role"].as_str().unwrap_or("?"), steps.join(" → "));
         for s in &w.steps {
             let what = match s["event"].as_str() {
-                Some("step") => format!("step {} by {}: {}{}", s["step"].as_str().unwrap_or("?"), s["role"].as_str().unwrap_or("?"), s["outcome"].as_str().unwrap_or("?"),
-                    if s["mode"] == "direct" { " (directed)" } else { "" }),
+                Some("step") => format!(
+                    "step {} by {}: {}{}",
+                    s["step"].as_str().unwrap_or("?"),
+                    s["role"].as_str().unwrap_or("?"),
+                    s["outcome"].as_str().unwrap_or("?"),
+                    if s["mode"] == "direct" { " (directed)" } else { "" }
+                ),
                 Some("direct") => "the plan failed: the orchestrator directed the team".to_owned(),
                 _ => format!("planned again{}", s["error"].as_str().map(|e| format!(" (refused: {e})")).unwrap_or_default()),
             };
@@ -455,7 +471,14 @@ pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<
     if !std::io::stdin().is_terminal() {
         let owners: Vec<String> = tags.iter().map(|t| t.owner.to_string()).collect();
         let subject = r.path.display().to_string();
-        let a = cpt::autonomy::Ask { decision: "release", compartment: label.compartment.as_str(), subject: &subject, what: "release", owners: owners.clone(), ..Default::default() };
+        let a = cpt::autonomy::Ask {
+            decision: "release",
+            compartment: label.compartment.as_str(),
+            subject: &subject,
+            what: "release",
+            owners: owners.clone(),
+            ..Default::default()
+        };
         let task = key_task(&r.path, &format!("its tags are cleared: it is said to hold no information from {}", owners.join(", ")));
         let (by, _) = person_or_rule("cpt release", &a, env_session, root, Some((&label.compartment, task)))?;
         let released = cpt::origin::release(root, &r.path, &label.compartment, &by, reason)?;

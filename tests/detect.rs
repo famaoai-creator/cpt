@@ -69,8 +69,24 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
         }
     }
     let was = [
-        "CLAUDECODE", "CLAUDE_", "CODEX_", "CPT_", "ANTHROPIC_", "OPENAI_", "AZURE_OPENAI", "AWS_", "GEMINI_", "GOOGLE_API_KEY",
-        "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX", "XAI_", "OPENROUTER_", "DEVIN_", "WINDSURF_", "CODEIUM_", "CURSOR_",
+        "CLAUDECODE",
+        "CLAUDE_",
+        "CODEX_",
+        "CPT_",
+        "ANTHROPIC_",
+        "OPENAI_",
+        "AZURE_OPENAI",
+        "AWS_",
+        "GEMINI_",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "VERTEX",
+        "XAI_",
+        "OPENROUTER_",
+        "DEVIN_",
+        "WINDSURF_",
+        "CODEIUM_",
+        "CURSOR_",
     ];
     let mut now = inherited.clone();
     now.sort();

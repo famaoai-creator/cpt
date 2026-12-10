@@ -57,10 +57,8 @@ pub fn merge_traced(inputs: &[Resolved]) -> Result<Merged, String> {
         }
         let all = crate::run::compartments(root)?;
         for s in &found {
-            let (_, dir) = all
-                .iter()
-                .find(|(id, _)| id == &s.owner)
-                .ok_or_else(|| format!("{} came from '{}', whose folder is gone", input.path.display(), s.owner))?;
+            let (_, dir) =
+                all.iter().find(|(id, _)| id == &s.owner).ok_or_else(|| format!("{} came from '{}', whose folder is gone", input.path.display(), s.owner))?;
             let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?;
             labels.push(Label::parse(&text)?);
         }

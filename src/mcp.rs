@@ -70,23 +70,40 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value
 
 fn talk_tools() -> Vec<Value> {
     vec![
-        tool("talk_sessions", "The other running agent sessions of this compartment you may message, the sessions you \
-              started, and the LLMs you may start a session with.", json!({}), &[]),
-        tool("talk_send", "Send a message to another session of this compartment: a session id from talk_sessions, or \
+        tool(
+            "talk_sessions",
+            "The other running agent sessions of this compartment you may message, the sessions you \
+              started, and the LLMs you may start a session with.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "talk_send",
+            "Send a message to another session of this compartment: a session id from talk_sessions, or \
               the name of a session you started. Replies arrive in talk_inbox. What you have read goes with your words: \
               the receiver's files carry the same tags.",
-             json!({ "to": { "type": "string", "description": "a session id from talk_sessions, or the name you gave a session in talk_start" },
-                     "text": { "type": "string", "description": "your message" } }), &["to", "text"]),
-        tool("talk_inbox", "Messages other sessions sent you, and replies of sessions you started. wait_seconds (at most \
+            json!({ "to": { "type": "string", "description": "a session id from talk_sessions, or the name you gave a session in talk_start" },
+                     "text": { "type": "string", "description": "your message" } }),
+            &["to", "text"],
+        ),
+        tool(
+            "talk_inbox",
+            "Messages other sessions sent you, and replies of sessions you started. wait_seconds (at most \
               50) waits for one when none is there.",
-             json!({ "wait_seconds": { "type": "integer", "description": "0 to 50: how long to wait for a message when none is there" } }), &[]),
-        tool("talk_start", "Start another agent session of this compartment to talk with (when the label allows), give \
+            json!({ "wait_seconds": { "type": "integer", "description": "0 to 50: how long to wait for a message when none is there" } }),
+            &[],
+        ),
+        tool(
+            "talk_start",
+            "Start another agent session of this compartment to talk with (when the label allows), give \
               it a first message, and name it. It works under the same rules; its replies arrive in talk_inbox.",
-             json!({ "name": { "type": "string", "description": "a short name you choose for it: letters, digits, - and _" },
+            json!({ "name": { "type": "string", "description": "a short name you choose for it: letters, digits, - and _" },
                      "llm": { "type": "string", "description": "one of the LLMs talk_sessions lists" },
                      "text": { "type": "string", "description": "its first message" },
                      "model": { "type": "string", "description": "optional: a model of that LLM" },
-                     "effort": { "type": "string", "description": "optional: an effort that LLM takes" } }), &["name", "llm", "text"]),
+                     "effort": { "type": "string", "description": "optional: an effort that LLM takes" } }),
+            &["name", "llm", "text"],
+        ),
         tool("talk_end", "End a session you started.", json!({ "name": { "type": "string", "description": "the name you gave it in talk_start" } }), &["name"]),
     ]
 }
@@ -135,57 +152,103 @@ fn tools() -> Value {
     let note = json!({ "type": "string" });
     let list = json!({ "type": "array", "items": { "type": "string" } });
     json!([
-        tool("read", "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). \
+        tool(
+            "read",
+            "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). \
               The engine is chosen to respect the data's label; access is checked and logged.",
-             json!({ "path": path }), &["path"]),
-        tool("list", "The files under a folder you may read (default: the session folder), with their sizes: \
+            json!({ "path": path }),
+            &["path"]
+        ),
+        tool(
+            "list",
+            "The files under a folder you may read (default: the session folder), with their sizes: \
               to find what to read when you have no shell. depth: how many folder levels to go down \
               (1-8, default 3). Folders you may not read are left out; access is checked and logged.",
-             json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
-                     "depth": { "type": "integer" } }), &[]),
-        tool("inspect", "The form of a file in your compartment, without its text: bytes, sha256, byte order mark \
+            json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
+                     "depth": { "type": "integer" } }),
+            &[]
+        ),
+        tool(
+            "inspect",
+            "The form of a file in your compartment, without its text: bytes, sha256, byte order mark \
               (utf-8, utf-16le, utf-16be or none), whether it is valid UTF-8, lines, line endings (lf, crlf, cr), \
               whether it ends with a line ending, NUL bytes. To check what you wrote (a CSV with a BOM, CRLF) when \
               you have no shell. Access is checked and logged.",
-             json!({ "path": path }), &["path"]),
-        tool("listen", "Transcript of an audio or video file, by an engine the data's label allows.",
-             json!({ "path": path }), &["path"]),
-        tool("speak", "Read a text file aloud into an audio file in your compartment.",
-             json!({ "path": path, "out": { "type": "string", "description": "the audio file to write, inside your compartment's work/ (e.g. work/notes.aiff)" } }), &["path", "out"]),
-        tool("generate", "Make an image, a video or music from a prompt you wrote in a text file in your compartment, \
+            json!({ "path": path }),
+            &["path"]
+        ),
+        tool("listen", "Transcript of an audio or video file, by an engine the data's label allows.", json!({ "path": path }), &["path"]),
+        tool(
+            "speak",
+            "Read a text file aloud into an audio file in your compartment.",
+            json!({ "path": path, "out": { "type": "string", "description": "the audio file to write, inside your compartment's work/ (e.g. work/notes.aiff)" } }),
+            &["path", "out"]
+        ),
+        tool(
+            "generate",
+            "Make an image, a video or music from a prompt you wrote in a text file in your compartment, \
               with engines the data's label allows. engine: only these, in this order; try: first (default), \
               chain (the next when one fails) or all (every one, a file each: <name>.<engine>.<ext>).",
-             json!({ "kind": { "type": "string", "enum": ["image", "video", "music"] }, "path": path,
+            json!({ "kind": { "type": "string", "enum": ["image", "video", "music"] }, "path": path,
                      "out": { "type": "string", "description": "the file to write, inside your compartment's work/ (e.g. work/cover.png)" },
-                     "engine": list, "try": { "type": "string", "enum": ["first", "chain", "all"] } }), &["kind", "path", "out"]),
-        tool("work_open", "Open a work item: a goal and the criteria that will show it is done. \
+                     "engine": list, "try": { "type": "string", "enum": ["first", "chain", "all"] } }),
+            &["kind", "path", "out"]
+        ),
+        tool(
+            "work_open",
+            "Open a work item: a goal and the criteria that will show it is done. \
               artifacts: files you will produce; checks: shell commands the reviewer will run; \
               asks: questions the reviewer will answer.",
-             json!({ "goal": { "type": "string" }, "artifacts": list, "checks": list, "asks": list }), &["goal"]),
+            json!({ "goal": { "type": "string" }, "artifacts": list, "checks": list, "asks": list }),
+            &["goal"]
+        ),
         tool("work_list", "Work items of this compartment.", json!({}), &[]),
-        tool("definitions", "The definitions installed in this compartment (and in common): typed data a person placed \
+        tool(
+            "definitions",
+            "The definitions installed in this compartment (and in common): typed data a person placed \
               for its work (a design, a glossary, format rules, where information comes from). Without name: the list, \
               of one type if given (e.g. cpt.glossary/1). With type and name: that one, its text and content. Read only.",
-             json!({ "type": { "type": "string", "description": "cpt.<type>/<version>" }, "name": { "type": "string" },
-                     "compartment": { "type": "string", "description": "this compartment (the default) or common" } }), &[]),
-        tool("context", "How full your context is: tokens the model was given in your last call, the model's window, \
+            json!({ "type": { "type": "string", "description": "cpt.<type>/<version>" }, "name": { "type": "string" },
+                     "compartment": { "type": "string", "description": "this compartment (the default) or common" } }),
+            &[]
+        ),
+        tool(
+            "context",
+            "How full your context is: tokens the model was given in your last call, the model's window, \
               the share, and how often it was compacted. Use it to decide when to wrap up and leave a brief.",
-             json!({}), &[]),
-        tool("decisions", "The compartment's decisions ledger. Without issue: every issue of the case (or of all cases), \
+            json!({}),
+            &[]
+        ),
+        tool(
+            "decisions",
+            "The compartment's decisions ledger. Without issue: every issue of the case (or of all cases), \
               folded: the decision that stands, who decided, when, how (via, evidence), stated or confirmed. With case and \
               issue: its whole history (proposals, overturns, corrections). as_of / known_at: a date or time with zone.",
-             json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "as_of": { "type": "string" }, "known_at": { "type": "string" } }), &[]),
-        tool("raise_issue", "Raise an issue in a case of the decisions ledger: a question that someone must decide. \
+            json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "as_of": { "type": "string" }, "known_at": { "type": "string" } }),
+            &[]
+        ),
+        tool(
+            "raise_issue",
+            "Raise an issue in a case of the decisions ledger: a question that someone must decide. \
               ref: the requirement's or ticket's own number, if it has one.",
-             json!({ "case": { "type": "string" }, "title": { "type": "string" }, "subject": { "type": "string" }, "ref": { "type": "string" } }), &["case", "title"]),
-        tool("propose_decision", "Propose a value for an issue. It decides nothing: the person records decisions \
+            json!({ "case": { "type": "string" }, "title": { "type": "string" }, "subject": { "type": "string" }, "ref": { "type": "string" } }),
+            &["case", "title"]
+        ),
+        tool(
+            "propose_decision",
+            "Propose a value for an issue. It decides nothing: the person records decisions \
               (theirs, or what a customer decided) at a terminal. Give why, and where it comes from.",
-             json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }), &["case", "issue", "value", "reason"]),
+            json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }),
+            &["case", "issue", "value", "reason"]
+        ),
         tool("work_show", "One work item with its criteria and evidence.", json!({ "id": id }), &["id"]),
-        tool("work_evidence", "Record evidence for an artifact criterion: cpt hashes the file itself.",
-             json!({ "id": id, "criterion": { "type": "integer", "description": "which criterion, counting from 0 as work_show lists them (an artifact criterion)" }, "note": note }), &["id", "criterion"]),
-        tool("work_deliver", "Hand the work to the person for review. Every artifact needs current evidence.",
-             json!({ "id": id, "note": note }), &["id"]),
+        tool(
+            "work_evidence",
+            "Record evidence for an artifact criterion: cpt hashes the file itself.",
+            json!({ "id": id, "criterion": { "type": "integer", "description": "which criterion, counting from 0 as work_show lists them (an artifact criterion)" }, "note": note }),
+            &["id", "criterion"]
+        ),
+        tool("work_deliver", "Hand the work to the person for review. Every artifact needs current evidence.", json!({ "id": id, "note": note }), &["id"]),
     ])
 }
 
@@ -205,17 +268,28 @@ fn hosted_tools(si: &SignIn, which: &str) -> Vec<Value> {
         " No model is used and no tool is called.".to_owned()
     };
     vec![
-        tool(&list, &format!(
-            "This compartment's {noun}s (its {display} sign-in's) that you may use: {which}. Without connector: lists them, \
+        tool(
+            &list,
+            &format!(
+                "This compartment's {noun}s (its {display} sign-in's) that you may use: {which}. Without connector: lists them, \
              connected or not. With connector: its tools, each marked read_only or not ({call} calls only read_only ones: a tool \
-             is read_only when {}).{listing}", si.hosted.read_only_by),
-             json!({ "connector": connector }), &[]),
-        tool(&call, &format!(
-            "Call one read_only tool of one of this compartment's {noun}s ({which}) and get its raw result. {how}, so the \
-             arguments and the result pass through {provider}. Tools that change something are refused. Each call is recorded."),
-             json!({ "connector": connector,
+             is read_only when {}).{listing}",
+                si.hosted.read_only_by
+            ),
+            json!({ "connector": connector }),
+            &[],
+        ),
+        tool(
+            &call,
+            &format!(
+                "Call one read_only tool of one of this compartment's {noun}s ({which}) and get its raw result. {how}, so the \
+             arguments and the result pass through {provider}. Tools that change something are refused. Each call is recorded."
+            ),
+            json!({ "connector": connector,
                      "tool": { "type": "string", "description": format!("the tool's name, as {list} lists it") },
-                     "arguments": { "type": "object", "description": "the tool's arguments" } }), &["connector", "tool"]),
+                     "arguments": { "type": "object", "description": "the tool's arguments" } }),
+            &["connector", "tool"],
+        ),
     ]
 }
 
@@ -306,17 +380,9 @@ impl Server {
         // they carry from other compartments goes into the run, as a read would.
         if let (Some(s), Ok(root)) = (&self.session, self.root()) {
             match crate::ledger::digest(&root, s) {
-                Ok(Some((digest, carries))) => match crate::ledger::note_read(
-                    &root,
-                    s,
-                    self.run.as_deref(),
-                    "cpt mcp",
-                    &carries,
-                ) {
+                Ok(Some((digest, carries))) => match crate::ledger::note_read(&root, s, self.run.as_deref(), "cpt mcp", &carries) {
                     Ok(()) => text.push_str(&format!("\n\n{digest}")),
-                    Err(e) => {
-                        text.push_str(&format!("\n\n(The decisions could not be given: {e})"))
-                    }
+                    Err(e) => text.push_str(&format!("\n\n(The decisions could not be given: {e})")),
                 },
                 Ok(None) => {}
                 Err(e) => text.push_str(&format!("\n\n(The decisions could not be read: {e})")),
@@ -371,10 +437,22 @@ impl Server {
         let h = crate::handoff::Agent::ask(&launcher, &c.dir, role, None, &t, &format!("work:{}/{}:delegate:{n}", g.compartment, g.work));
         let after: Vec<Option<String>> = files.iter().map(|f| hash(f)).collect();
         let wrote: Vec<&String> = writes.iter().zip(before.iter().zip(&after)).filter(|(_, (b, a))| a.is_some() && b != a).map(|(w, _)| w).collect();
-        let outcome = if wrote.len() == writes.len() { "done" } else if after.iter().any(Option::is_none) { "no_evidence" } else { "unchanged" };
+        let outcome = if wrote.len() == writes.len() {
+            "done"
+        } else if after.iter().any(Option::is_none) {
+            "no_evidence"
+        } else {
+            "unchanged"
+        };
         let place = work::Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.clone() };
-        work::event(&place, &g.work, "step", &work::actor(false, self.run.as_deref()), json!({ "step": format!("delegate-{n}"), "role": role, "llm": h.llm,
-            "run": h.run, "conversation": h.conversation, "outcome": outcome, "error": h.error, "mode": "direct" }))?;
+        work::event(
+            &place,
+            &g.work,
+            "step",
+            &work::actor(false, self.run.as_deref()),
+            json!({ "step": format!("delegate-{n}"), "role": role, "llm": h.llm,
+            "run": h.run, "conversation": h.conversation, "outcome": outcome, "error": h.error, "mode": "direct" }),
+        )?;
         let answer: String = h.answer.chars().take(2000).collect();
         Ok(format!(
             "[{role}: {outcome}; wrote {}; {left} delegations left]{}\n{answer}",
@@ -413,7 +491,12 @@ impl Server {
                 json!({ "id": id, "text": { "type": "string" }, "enter": { "type": "boolean" }, "wait_seconds": wait, "until": until }),
                 &["id", "text"],
             ));
-            list.push(tool("terminal_read", "The output of a terminal since the last read, and whether it still runs.", json!({ "id": id, "wait_seconds": wait, "until": until }), &["id"]));
+            list.push(tool(
+                "terminal_read",
+                "The output of a terminal since the last read, and whether it still runs.",
+                json!({ "id": id, "wait_seconds": wait, "until": until }),
+                &["id"],
+            ));
             list.push(tool("terminal_stop", "Stop a terminal and everything it started.", json!({ "id": id }), &["id"]));
             list.push(tool("terminal_list", "The open terminals.", json!({}), &[]));
         }
@@ -564,10 +647,8 @@ impl Server {
     /// The label of the session's compartment, read now.
     fn label(&self) -> Result<crate::label::Label, String> {
         let me = self.session.as_ref().ok_or("no session")?;
-        let (_, dir) = crate::run::compartments(&self.root()?)?
-            .into_iter()
-            .find(|(id, _)| id == me)
-            .ok_or_else(|| format!("compartment '{me}' has no folder"))?;
+        let (_, dir) =
+            crate::run::compartments(&self.root()?)?.into_iter().find(|(id, _)| id == me).ok_or_else(|| format!("compartment '{me}' has no folder"))?;
         let text = std::fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
         crate::label::Label::parse(&text)
     }
@@ -580,7 +661,9 @@ impl Server {
         let allows = |n: &str| label.allow.iter().any(|x| crate::label::covers(x, n));
         let llm = h.llm.as_str();
         let mut why = if !allows(conn) {
-            Some(format!("compartment '{me}' does not allow the connection '{conn}'. Do the task without it, or tell the person it needs '{conn}' in the label's allow"))
+            Some(format!(
+                "compartment '{me}' does not allow the connection '{conn}'. Do the task without it, or tell the person it needs '{conn}' in the label's allow"
+            ))
         } else if !allows(llm) {
             Some(format!(
                 "compartment '{me}' allows '{conn}' but not '{llm}', the sign-in it runs through. Tell the person it needs '{llm}' in \
@@ -603,7 +686,17 @@ impl Server {
     /// Record a call of another sign-in's connector, allowed or not, with a hash of its
     /// arguments (never the arguments). After the call: its outcome ("ok" or the error).
     #[allow(clippy::too_many_arguments)]
-    fn hosted_record(&self, via: &str, tool: &str, conn: &str, args: &Value, allowed: bool, reason: Option<&str>, outcome: Option<&str>, cost: Option<f64>) -> Result<(), String> {
+    fn hosted_record(
+        &self,
+        via: &str,
+        tool: &str,
+        conn: &str,
+        args: &Value,
+        allowed: bool,
+        reason: Option<&str>,
+        outcome: Option<&str>,
+        cost: Option<f64>,
+    ) -> Result<(), String> {
         let me = self.session.as_ref().expect("checked");
         let event = json!({
             "tool": tool, "access": "connect", "connection": conn, "allowed": allowed,
@@ -731,8 +824,10 @@ impl Server {
                 let peers = self.talks.peers.lock().map_err(|_| "poisoned")?;
                 let mine: Vec<Value> = peers
                     .iter()
-                    .map(|(n, p)| json!({ "name": n, "llm": p.llm, "session": *p.run.lock().unwrap_or_else(|e| e.into_inner()),
-                                          "state": *p.state.lock().unwrap_or_else(|e| e.into_inner()) }))
+                    .map(|(n, p)| {
+                        json!({ "name": n, "llm": p.llm, "session": *p.run.lock().unwrap_or_else(|e| e.into_inner()),
+                                          "state": *p.state.lock().unwrap_or_else(|e| e.into_inner()) })
+                    })
                     .collect();
                 let started = *self.talks.started.lock().map_err(|_| "poisoned")?;
                 let may_start = if self.peer_of.is_some() { 0 } else { rules.peers.saturating_sub(started) };
@@ -854,7 +949,11 @@ impl Server {
         };
         let join = std::thread::spawn(move || job.drive(rx));
         tx.send(PeerCmd::Say(text.to_owned())).map_err(|_| "the session did not start")?;
-        self.talks.peers.lock().map_err(|_| "poisoned")?.insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join) });
+        self.talks
+            .peers
+            .lock()
+            .map_err(|_| "poisoned")?
+            .insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join) });
         Ok(format!("starting '{name}' ({llm}); its reply arrives in talk_inbox"))
     }
 
@@ -1020,7 +1119,10 @@ impl Server {
             // A gate that cannot be read refuses: it is never taken for no gate.
             let gate = match l.start["gate"].as_object() {
                 None => None,
-                Some(_) => Some(serde_json::from_value::<crate::gate::Gate>(l.start["gate"].clone()).map_err(|e| format!("the gate of this launch cannot be read, so the command is refused: {e}"))?),
+                Some(_) => Some(
+                    serde_json::from_value::<crate::gate::Gate>(l.start["gate"].clone())
+                        .map_err(|e| format!("the gate of this launch cannot be read, so the command is refused: {e}"))?,
+                ),
             };
             if let Some(g) = gate {
                 if g.at("tool") {
@@ -1132,7 +1234,12 @@ impl Server {
                 // it can read now (more may have come since the terminal started).
                 self.shell_checks(&text)?;
                 self.terminals.write(&owner, id, &text)?;
-                let r = self.terminals.read(&owner, id, Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(1.0).clamp(0.0, 60.0)), a["until"].as_str())?;
+                let r = self.terminals.read(
+                    &owner,
+                    id,
+                    Duration::from_secs_f64(a["wait_seconds"].as_f64().unwrap_or(1.0).clamp(0.0, 60.0)),
+                    a["until"].as_str(),
+                )?;
                 Ok(show(r, id))
             }
             "terminal_read" => Ok(show(self.terminals.read(&owner, id, wait, a["until"].as_str())?, id)),
@@ -1162,9 +1269,8 @@ impl Server {
             return self.terminal(name, a);
         }
         let s = |k: &str| a[k].as_str().ok_or(format!("missing '{k}'"));
-        let strings = |k: &str| -> Vec<String> {
-            a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default()
-        };
+        let strings =
+            |k: &str| -> Vec<String> { a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         let by = work::actor(false, self.run.as_deref());
         let env = perceive::Env { config_dir: self.config_dir.as_deref(), state_dir: &self.state_dir };
         match name {
@@ -1228,11 +1334,27 @@ impl Server {
                     let action = format!("send:{}", s("channel")?);
                     crate::act::matter_allows(&root, &config, &self.state_dir, me, m, &action, &serde_json::json!({ "to": s("to")? }))?;
                 }
-                let e = crate::channel::compose_for(&root, &self.state_dir, me, s("channel")?, s("to")?, a["thread"].as_str(), &text, origin, &by, crate::clock::now_unix(), matter.as_deref())?;
+                let e = crate::channel::compose_for(
+                    &root,
+                    &self.state_dir,
+                    me,
+                    s("channel")?,
+                    s("to")?,
+                    a["thread"].as_str(),
+                    &text,
+                    origin,
+                    &by,
+                    crate::clock::now_unix(),
+                    matter.as_deref(),
+                )?;
                 Ok(format!(
                     "envelope {} written: not sent yet. cpt sends it when the person or a rule decides{}",
                     e.id,
-                    if e.derived_from.iter().any(|x| &x.owner != me) { " (it carries another compartment's information: a person must release it first)" } else { "" }
+                    if e.derived_from.iter().any(|x| &x.owner != me) {
+                        " (it carries another compartment's information: a person must release it first)"
+                    } else {
+                        ""
+                    }
                 ))
             }
             "propose_knowledge" => {
@@ -1255,7 +1377,15 @@ impl Server {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("propose_label_change needs a cpt run launch")?;
                 let root = self.root()?;
-                let p = crate::proposal::propose_label(&root, &self.state_dir, me.as_str(), s("text")?, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                let p = crate::proposal::propose_label(
+                    &root,
+                    &self.state_dir,
+                    me.as_str(),
+                    s("text")?,
+                    s("why")?,
+                    &format!("agent:{run}"),
+                    crate::clock::now_unix(),
+                )?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject", p.id))
             }
@@ -1264,7 +1394,17 @@ impl Server {
                 let run = self.run.as_deref().ok_or("propose_extension_grant needs a cpt run launch")?;
                 let root = self.root()?;
                 let config = self.config_dir.as_deref().ok_or("no config folder")?;
-                let p = crate::proposal::propose_ext(&root, config, &self.state_dir, me, s("name")?, s("text")?, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                let p = crate::proposal::propose_ext(
+                    &root,
+                    config,
+                    &self.state_dir,
+                    me,
+                    s("name")?,
+                    s("text")?,
+                    s("why")?,
+                    &format!("agent:{run}"),
+                    crate::clock::now_unix(),
+                )?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; nothing is active until then", p.id))
             }
@@ -1273,7 +1413,16 @@ impl Server {
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
                 // A session that read another compartment's information may put it in its question.
                 let carries = crate::origin::of_session(&self.root()?, run)?.iter().any(|x| &x.owner != me);
-                let id = crate::queue::put(&self.state_dir, me, crate::queue::Kind::Answer, s("question")?, &strings("options"), &format!("run:{run}"), carries, crate::clock::now_unix())?;
+                let id = crate::queue::put(
+                    &self.state_dir,
+                    me,
+                    crate::queue::Kind::Answer,
+                    s("question")?,
+                    &strings("options"),
+                    &format!("run:{run}"),
+                    carries,
+                    crate::clock::now_unix(),
+                )?;
                 Ok(format!("asked as {id}; the answer is not here yet (ask_answers shows it when it comes)"))
             }
             "ask_answers" => {
@@ -1309,8 +1458,7 @@ impl Server {
             }
             "work_list" => {
                 let works = work::load(&self.place()?.root, self.session.as_ref().expect("checked"))?;
-                let rows: Vec<Value> =
-                    works.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
+                let rows: Vec<Value> = works.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
                 Ok(pretty(&rows))
             }
             "work_show" => Ok(pretty(&work::show(&self.place()?, s("id")?)?)),
@@ -1339,34 +1487,19 @@ impl Server {
                 use crate::ledger::{self, View};
                 let me = self.session.as_ref().expect("checked");
                 let root = self.root()?;
-                let t = |k: &str| -> Result<Option<i64>, String> {
-                    a[k].as_str()
-                        .map(|x| ledger::when(x).map(|(_, s)| s))
-                        .transpose()
-                };
-                let view = View {
-                    as_of: t("as_of")?,
-                    known_at: t("known_at")?,
-                };
+                let t = |k: &str| -> Result<Option<i64>, String> { a[k].as_str().map(|x| ledger::when(x).map(|(_, s)| s)).transpose() };
+                let view = View { as_of: t("as_of")?, known_at: t("known_at")? };
                 let issues = ledger::issues(&root, me, a["case"].as_str(), view)?;
                 match a["issue"].as_str() {
                     Some(i) => {
-                        let one = issues
-                            .into_iter()
-                            .find(|x| x.issue == i)
-                            .ok_or(format!("no issue {i} (at that time)"))?;
+                        let one = issues.into_iter().find(|x| x.issue == i).ok_or(format!("no issue {i} (at that time)"))?;
                         ledger::note_read(&root, me, self.run.as_deref(), "cpt mcp", &one.carries)?;
                         Ok(pretty(&one))
                     }
                     None => {
-                        let carries: crate::Origin = issues
-                            .iter()
-                            .flat_map(|x| x.carries.iter().cloned())
-                            .collect();
+                        let carries: crate::Origin = issues.iter().flat_map(|x| x.carries.iter().cloned()).collect();
                         ledger::note_read(&root, me, self.run.as_deref(), "cpt mcp", &carries)?;
-                        Ok(pretty(
-                            &issues.iter().map(ledger::summary).collect::<Vec<_>>(),
-                        ))
+                        Ok(pretty(&issues.iter().map(ledger::summary).collect::<Vec<_>>()))
                     }
                 }
             }
@@ -1374,15 +1507,7 @@ impl Server {
                 let me = self.session.as_ref().expect("checked");
                 let p = self.place()?;
                 let carries = crate::ledger::session_carries(&p.root, me, self.run.as_deref())?;
-                let i = crate::ledger::raise(
-                    &p,
-                    s("case")?,
-                    s("title")?,
-                    a["subject"].as_str(),
-                    a["ref"].as_str(),
-                    &by,
-                    carries,
-                )?;
+                let i = crate::ledger::raise(&p, s("case")?, s("title")?, a["subject"].as_str(), a["ref"].as_str(), &by, carries)?;
                 Ok(format!("raised {i}"))
             }
             "propose_decision" => {
@@ -1394,15 +1519,7 @@ impl Server {
                     Value::Null => return Err("missing 'value'".into()),
                     other => crate::ledger::value(&other.to_string())?,
                 };
-                let id = crate::ledger::propose(
-                    &p,
-                    s("case")?,
-                    s("issue")?,
-                    v,
-                    Some(s("reason")?),
-                    &by,
-                    carries,
-                )?;
+                let id = crate::ledger::propose(&p, s("case")?, s("issue")?, v, Some(s("reason")?), &by, carries)?;
                 Ok(format!("proposed as {id}: it waits for the person, who records decisions with cpt decisions decide"))
             }
             "work_evidence" => {
@@ -1434,8 +1551,8 @@ impl Server {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let args = &msg["params"]["arguments"];
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args)))
-                    .unwrap_or_else(|_| Err("cpt crashed on this call".into()));
+                let r =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
                 Ok(match r {
                     Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
                     Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),

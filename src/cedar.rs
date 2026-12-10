@@ -13,7 +13,10 @@
 //!   in the shadow (cpt records what it would do; the person decides).
 //! * `@reason("...")`: the text a refusal gives.
 
-use cedar_policy::{ActionConstraint, Authorizer, Context, Decision, Effect, Entities, EntityId, EntityTypeName, EntityUid, Policy, PolicyId, PolicySet, Request, ResourceConstraint, Schema, ValidationMode, Validator};
+use cedar_policy::{
+    ActionConstraint, Authorizer, Context, Decision, Effect, Entities, EntityId, EntityTypeName, EntityUid, Policy, PolicyId, PolicySet, Request,
+    ResourceConstraint, Schema, ValidationMode, Validator,
+};
 use serde_json::Value;
 use std::str::FromStr;
 
@@ -121,7 +124,8 @@ impl Forbids {
     pub fn check(&self, principal: (&str, &str), action: &str, resource: (&str, &str), context: Value) -> Result<Option<Forbidden>, String> {
         let a = uid("Cpt::Action", action)?;
         let ctx = Context::from_json_value(context, Some((&self.schema, &a))).map_err(|e| format!("Cedar context for {action}: {e}"))?;
-        let req = Request::new(uid(principal.0, principal.1)?, a, uid(resource.0, resource.1)?, ctx, Some(&self.schema)).map_err(|e| format!("Cedar request for {action}: {e}"))?;
+        let req = Request::new(uid(principal.0, principal.1)?, a, uid(resource.0, resource.1)?, ctx, Some(&self.schema))
+            .map_err(|e| format!("Cedar request for {action}: {e}"))?;
         let r = Authorizer::new().is_authorized(&req, &self.set, &Entities::empty());
         let errors: Vec<String> = r.diagnostics().errors().map(|e| e.to_string()).collect();
         if !errors.is_empty() {

@@ -66,9 +66,7 @@ pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Va
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let transcript = name.ends_with("-transcript.json")
-            || name.ends_with("-transcript.lock")
-            || (name.contains("-transcript.") && name.ends_with(".md"));
+        let transcript = name.ends_with("-transcript.json") || name.ends_with("-transcript.lock") || (name.contains("-transcript.") && name.ends_with(".md"));
         let meta = entry.path().symlink_metadata()?;
         if !transcript || !meta.is_file() || meta.modified()? >= before {
             continue;
@@ -128,13 +126,7 @@ fn config(settings: &Value, provider: &str) -> Result<Config> {
         .get("meeting_transcript")
         .filter(|t| t.is_object())
         .ok_or("transcribe-progress needs [meeting_transcript] in ext/voice.toml (utc_offset_minutes, languages)")?;
-    if let Some(key) = table
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, _)| k)
-        .find(|k| !matches!(k.as_str(), "utc_offset_minutes" | "languages"))
-    {
+    if let Some(key) = table.as_object().into_iter().flatten().map(|(k, _)| k).find(|k| !matches!(k.as_str(), "utc_offset_minutes" | "languages")) {
         return Err(format!("[meeting_transcript] has no key {key}").into());
     }
     let offset_minutes = table["utc_offset_minutes"]
@@ -145,15 +137,11 @@ fn config(settings: &Value, provider: &str) -> Result<Config> {
     let source = p["language"].as_str().ok_or("no such voice provider, or it has no language")?;
     let languages: Vec<String> = match table.get("languages") {
         None => vec![source.to_owned()],
-        Some(v) => serde_json::from_value(v.clone())
-            .map_err(|_| "[meeting_transcript] languages is a list of language codes")?,
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| "[meeting_transcript] languages is a list of language codes")?,
     };
     let unique: BTreeSet<&String> = languages.iter().collect();
     if !(1..=2).contains(&languages.len()) || unique.len() != languages.len() || languages[0] != source {
-        return Err(format!(
-            "[meeting_transcript] languages: the provider's language ({source}) first, and at most one more (en)"
-        )
-        .into());
+        return Err(format!("[meeting_transcript] languages: the provider's language ({source}) first, and at most one more (en)").into());
     }
     if let Some(other) = languages.get(1) {
         // Whisper translates into English only, from the language it hears.
@@ -182,8 +170,7 @@ pub(super) fn compartment_fillers(cpt: &Cpt, folder: &Path, compartment: &str) -
             let name = item["name"].as_str().ok_or("definition without a name")?;
             let def = cpt.call_bounded(&["def", "show", compartment, kind, name], "cpt.def-show/1", MAX_RESPONSE)?;
             let Some(list) = def.value["content"].get("fillers") else { continue };
-            let words: Vec<String> = serde_json::from_value(list.clone())
-                .map_err(|_| format!("{kind} {name}: fillers is a list of words"))?;
+            let words: Vec<String> = serde_json::from_value(list.clone()).map_err(|_| format!("{kind} {name}: fillers is a list of words"))?;
             for word in words {
                 let n = word.trim().chars().count();
                 if n == 0 || n > 32 || word.chars().any(char::is_control) {
@@ -201,14 +188,7 @@ pub(super) fn compartment_fillers(cpt: &Cpt, folder: &Path, compartment: &str) -
 
 /// Transcribe the closed segments of `event` not yet transcribed, and write its transcripts.
 /// With `window`, cpt's evidence must be of that occurrence (start and end).
-pub(super) fn progress(
-    exe: &str,
-    settings: &Value,
-    folder: &Path,
-    event: &str,
-    provider: &str,
-    window: Option<(u64, u64)>,
-) -> Result<Value> {
+pub(super) fn progress(exe: &str, settings: &Value, folder: &Path, event: &str, provider: &str, window: Option<(u64, u64)>) -> Result<Value> {
     // Checked before cpt is asked: a misconfiguration says so before anything is read.
     config(settings, provider)?;
     let cpt = Cpt::new(exe);
@@ -269,13 +249,7 @@ fn load(folder: &Path, name: &str, event: &str, start_unix: u64) -> Result<State
     Ok(state)
 }
 
-pub(super) fn progress_with(
-    settings: &Value,
-    folder: &Path,
-    evidence: &Value,
-    provider: &str,
-    fillers: &[String],
-) -> Result<Value> {
+pub(super) fn progress_with(settings: &Value, folder: &Path, evidence: &Value, provider: &str, fillers: &[String]) -> Result<Value> {
     let config = config(settings, provider)?;
     let cleaner = Cleaner::new(fillers);
     let event = evidence["event"].as_str().ok_or("missing meeting event")?;
@@ -295,9 +269,7 @@ pub(super) fn progress_with(
     // removed it between the open and the lock, and another run then made and holds a new one.
     match lock.try_lock() {
         Ok(()) if names(&lock_path, &lock)? => {}
-        Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {
-            return Ok(json!({"schema":"cpt.meeting-transcript-progress/1","event":event,"status":"busy"}))
-        }
+        Ok(()) | Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"schema":"cpt.meeting-transcript-progress/1","event":event,"status":"busy"})),
         Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
     }
     let state_name = format!("{prefix}.json");
@@ -310,11 +282,7 @@ pub(super) fn progress_with(
             if state.segments.iter().any(|d| d.key == key && &d.language == language) {
                 continue;
             }
-            let manifest = Timeline {
-                schema: "cpt.voice-timeline/1".into(),
-                vad_peak: vad,
-                captures: vec![capture.clone()],
-            };
+            let manifest = Timeline { schema: "cpt.voice-timeline/1".into(), vad_peak: vad, captures: vec![capture.clone()] };
             // The first language is the recording's own; the second Whisper's English of it.
             let out = match transcribe_intervals(settings, folder, manifest, provider, index > 0) {
                 Ok(out) => out,
@@ -467,8 +435,26 @@ fn render_clean(head: &Head, raw: &str, lines: &[Line]) -> String {
 /// (between punctuation); single English words wherever they stand. `はい` is not one: a
 /// repeated `はい` is folded into one, and a lone `はい` (an answer) stays.
 const FILLERS: &[&str] = &[
-    "えー", "えーと", "えーっと", "えっと", "ええと", "あのー", "あの", "そのー", "まあ", "まぁ", "なんか",
-    "うーん", "んー", "あー", "um", "uh", "uhm", "erm", "hmm", "you know",
+    "えー",
+    "えーと",
+    "えーっと",
+    "えっと",
+    "ええと",
+    "あのー",
+    "あの",
+    "そのー",
+    "まあ",
+    "まぁ",
+    "なんか",
+    "うーん",
+    "んー",
+    "あー",
+    "um",
+    "uh",
+    "uhm",
+    "erm",
+    "hmm",
+    "you know",
 ];
 
 /// Lines Whisper writes over silence or noise (whole lines only).
@@ -510,7 +496,11 @@ fn normalize(s: &str) -> String {
 fn stem(s: &str) -> String {
     let n = normalize(s);
     let cut = n.trim_end_matches('ー');
-    if cut.chars().count() >= 2 { cut.to_owned() } else { n }
+    if cut.chars().count() >= 2 {
+        cut.to_owned()
+    } else {
+        n
+    }
 }
 
 /// The deterministic pass that writes the clean transcript from the raw lines.
@@ -557,19 +547,13 @@ impl Cleaner {
                 run = end;
             }
         }
-        lines
-            .iter()
-            .zip(keep)
-            .filter(|(_, k)| *k)
-            .filter_map(|(line, _)| self.text(&line.text).map(|text| Line { text, ..line.clone() }))
-            .collect()
+        lines.iter().zip(keep).filter(|(_, k)| *k).filter_map(|(line, _)| self.text(&line.text).map(|text| Line { text, ..line.clone() })).collect()
     }
 
     fn hallucination(text: &str) -> bool {
         let t = text.trim();
-        let bracketed = [('[', ']'), ('(', ')'), ('（', '）'), ('【', '】'), ('♪', '♪')]
-            .iter()
-            .any(|(open, close)| t.starts_with(*open) && t.ends_with(*close));
+        let bracketed =
+            [('[', ']'), ('(', ')'), ('（', '）'), ('【', '】'), ('♪', '♪')].iter().any(|(open, close)| t.starts_with(*open) && t.ends_with(*close));
         let bare = normalize(t.trim_end_matches(|c: char| is_punct(c) || c.is_whitespace()));
         bracketed || HALLUCINATIONS.contains(&bare.as_str())
     }
@@ -782,9 +766,7 @@ mod tests {
 
     #[test]
     fn languages_are_the_recordings_own_and_at_most_english() {
-        let s = |langs: Value, adapter: &str| {
-            json!({"providers":{"p":{"adapter":adapter,"language":"ja"}},"meeting_transcript":{"utc_offset_minutes":540,"languages":langs}})
-        };
+        let s = |langs: Value, adapter: &str| json!({"providers":{"p":{"adapter":adapter,"language":"ja"}},"meeting_transcript":{"utc_offset_minutes":540,"languages":langs}});
         assert!(config(&s(json!(["ja", "en"]), "whisper-cpp"), "p").is_ok());
         assert!(config(&s(json!(["en", "ja"]), "whisper-cpp"), "p").is_err());
         assert!(config(&s(json!(["ja", "fr"]), "whisper-cpp"), "p").is_err());
@@ -870,7 +852,8 @@ mod tests {
             for track in ["mic", "loopback"] {
                 let file = format!("m-1060-{track}.wav");
                 let sha = wav(&dir.join(&file), 1);
-                artifacts.push(json!({"kind":"audio","slot":1060,"track":track,"file":file,"status":"verified","sha256":sha,"capture_requested_unix_ms":1_060_000}));
+                artifacts
+                    .push(json!({"kind":"audio","slot":1060,"track":track,"file":file,"status":"verified","sha256":sha,"capture_requested_unix_ms":1_060_000}));
             }
             Meeting { _t: t, dir, settings, artifacts }
         }
@@ -957,17 +940,32 @@ mod tests {
 
         /// A stub cpt: the meeting's evidence (exit `code`), and a glossary adding a filler.
         fn cpt(m: &Meeting, code: u8) -> PathBuf {
-            std::fs::write(m.dir.join("evidence.json"), serde_json::to_vec(&json!({"schema":"cpt.capture-audio/1"}).as_object().unwrap().clone().into_iter()
-                .chain(m.evidence(&m.artifacts, true).as_object().unwrap().clone()).collect::<serde_json::Map<_, _>>()).unwrap()).unwrap();
+            std::fs::write(
+                m.dir.join("evidence.json"),
+                serde_json::to_vec(
+                    &json!({"schema":"cpt.capture-audio/1"})
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                        .into_iter()
+                        .chain(m.evidence(&m.artifacts, true).as_object().unwrap().clone())
+                        .collect::<serde_json::Map<_, _>>(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             let exe = m.dir.join("cpt-stub");
-            executable(&exe, &format!(
-                "#!/bin/sh\ncase \"$1 $2\" in\n\
+            executable(
+                &exe,
+                &format!(
+                    "#!/bin/sh\ncase \"$1 $2\" in\n\
                  'capture-audio evidence') /bin/cat {d}/evidence.json; exit {code};;\n\
                  'def list') printf '{{\"schema\":\"cpt.def-list/1\",\"items\":[{{\"type\":\"cpt.glossary/1\",\"name\":\"staff\",\"error\":null}}]}}';;\n\
                  'def show') printf '{{\"schema\":\"cpt.def-show/1\",\"content\":{{\"fillers\":[\"こんにちは\"]}}}}';;\n\
                  *) exit 2;;\nesac\n",
-                d = m.dir.display()
-            ));
+                    d = m.dir.display()
+                ),
+            );
             exe
         }
 

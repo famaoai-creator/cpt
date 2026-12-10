@@ -34,10 +34,14 @@ fn a_chatgpt_tool_is_found_by_its_listed_name_and_called_once_in_a_thread() {
     let Step::Request { method, .. } = codex.hosted_step(&find("x"), &[], "/r").unwrap() else { panic!() };
     assert_eq!(method, "app/installed");
     let so_far = [installed.clone(), read.clone(), tools.clone()];
-    let Step::Done { answer: Answer::Found { connector, tool } } = codex.hosted_step(&find("mcp__codex_apps__google_drive__search"), &so_far, "/r").unwrap() else {
+    let Step::Done { answer: Answer::Found { connector, tool } } = codex.hosted_step(&find("mcp__codex_apps__google_drive__search"), &so_far, "/r").unwrap()
+    else {
         panic!("found")
     };
-    assert_eq!((connector.allow.as_str(), tool.name.as_str(), tool.shown.as_str(), tool.read_only), ("chatgpt:google_drive", "search", "google_drive.search", true));
+    assert_eq!(
+        (connector.allow.as_str(), tool.name.as_str(), tool.shown.as_str(), tool.read_only),
+        ("chatgpt:google_drive", "search", "google_drive.search", true)
+    );
     let Step::Done { answer: Answer::Found { tool, .. } } = codex.hosted_step(&find("delete_file"), &so_far, "/r").unwrap() else { panic!() };
     assert!(!tool.read_only, "OpenAI does not mark it read-only: the caller refuses it");
     assert!(codex.hosted_step(&find("nope"), &so_far, "/r").unwrap_err().contains("not a tool of Google Drive"));
@@ -107,7 +111,11 @@ fn where_an_agent_installs_itself_is_its_adapters_to_say() {
 fn an_mcp_server_given_by_url_takes_its_programs_own_default_transport() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join(".gemini")).unwrap();
-    fs::write(home.path().join(".gemini/settings.json"), r#"{"mcpServers": {"g": {"url": "https://g.example/sse"}, "h": {"httpUrl": "https://h.example/mcp"}}}"#).unwrap();
+    fs::write(
+        home.path().join(".gemini/settings.json"),
+        r#"{"mcpServers": {"g": {"url": "https://g.example/sse"}, "h": {"httpUrl": "https://h.example/mcp"}}}"#,
+    )
+    .unwrap();
     fs::write(home.path().join(".claude.json"), r#"{"mcpServers": {"c": {"url": "https://c.example/mcp"}}}"#).unwrap();
     let found = cpt::mcp_find::local(home.path(), None);
     let transport = |n: &str| found.iter().find(|f| f.name == n).map(|f| (f.source.clone(), f.transport.clone())).unwrap();
@@ -209,7 +217,10 @@ fn a_claude_ai_call_runs_only_a_tool_of_its_own_connector() {
     assert!(call("mcp__claude_ai_Gmail__x y").is_err());
     // The answer is read for the same tool.
     let done = json!({ "stdout": "", "stderr": "", "code": 0 });
-    assert!(claude.hosted_step(&Op::Call { connector: gmail, tool: "mcp__other__t".into(), args: json!({}) }, &[done], "/r").unwrap_err().contains("not a tool of"));
+    assert!(claude
+        .hosted_step(&Op::Call { connector: gmail, tool: "mcp__other__t".into(), args: json!({}) }, &[done], "/r")
+        .unwrap_err()
+        .contains("not a tool of"));
 }
 
 #[derive(Debug)]

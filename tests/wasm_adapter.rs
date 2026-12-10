@@ -79,7 +79,11 @@ fn only_the_pinned_bytes_load() {
 #[test]
 fn a_module_that_imports_anything_is_refused() {
     let t = tempfile::tempdir().unwrap();
-    let (p, h) = module(t.path(), "imports.wasm", r#"(module (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32))) (memory (export "memory") 1))"#);
+    let (p, h) = module(
+        t.path(),
+        "imports.wasm",
+        r#"(module (import "wasi_snapshot_preview1" "fd_write" (func (param i32 i32 i32 i32) (result i32))) (memory (export "memory") 1))"#,
+    );
     let e = WasmAdapter::load(&p, &h).unwrap_err();
     assert!(e.contains("imports"), "{e}");
 }
@@ -171,7 +175,15 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         r#"{"type":"assistant","sessionId":"s","requestId":"r","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":7}}}"#.to_owned(),
         r#"{"sessionId":"s","turns":[{"turnNumber":1,"endedAt":"2026-12-05T10:00:00Z","modelUsage":{"grok-4.7":{"inputTokens":10,"outputTokens":2,"cachedReadTokens":4}}}]}"#.to_owned(),
     ];
-    for (name, agent) in [("claude", Agent::Builtin("claude")), ("codex", Agent::Builtin("codex")), ("devin", Agent::Builtin("devin")), ("grok", Agent::Builtin("grok")), ("cursor", Agent::Builtin("cursor")), ("agy", Agent::Builtin("agy")), ("api", Agent::Builtin("api"))] {
+    for (name, agent) in [
+        ("claude", Agent::Builtin("claude")),
+        ("codex", Agent::Builtin("codex")),
+        ("devin", Agent::Builtin("devin")),
+        ("grok", Agent::Builtin("grok")),
+        ("cursor", Agent::Builtin("cursor")),
+        ("agy", Agent::Builtin("agy")),
+        ("api", Agent::Builtin("api")),
+    ] {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{name}-wasm.wasm"));
         let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
         let b = adapter::for_agent(agent).unwrap();
@@ -216,7 +228,11 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
             assert_eq!(json!(w.hosted_step(&op, &so_far, "/r").ok()), json!(b.hosted_step(&op, &so_far, "/r").ok()), "{name}: {op:?}");
         }
         let claude_json = r#"{"mcpServers":{"x":{"command":"x"}}}"#;
-        assert_eq!(w.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), b.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json), "{name}: guard");
+        assert_eq!(
+            w.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json),
+            b.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json),
+            "{name}: guard"
+        );
     }
 }
 

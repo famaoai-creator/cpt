@@ -25,7 +25,11 @@ struct Slack {
 }
 
 fn redact(s: &str, secret: &str) -> String {
-    if secret.is_empty() { s.to_owned() } else { s.replace(secret, "<token>") }
+    if secret.is_empty() {
+        s.to_owned()
+    } else {
+        s.replace(secret, "<token>")
+    }
 }
 
 impl Slack {
@@ -166,9 +170,10 @@ fn answer(req: &Value) -> Result<Value, String> {
     if req["schema"] != "cpt.channel/1" {
         return Err("expected a cpt.channel/1 request on stdin".into());
     }
-    let token = std::env::var(cpt_client::env::CHANNEL_TOKEN).ok().filter(|t| !t.is_empty()).ok_or(
-        "a slack channel needs its token: name the compartment's secret in the label (token = \"...\") and set it with cpt secret set",
-    )?;
+    let token = std::env::var(cpt_client::env::CHANNEL_TOKEN)
+        .ok()
+        .filter(|t| !t.is_empty())
+        .ok_or("a slack channel needs its token: name the compartment's secret in the label (token = \"...\") and set it with cpt secret set")?;
     let slack = Slack {
         base: api_base(&std::env::var("CPT_SLACK_API").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "https://slack.com/api".into()))?,
         agent: ureq::Agent::config_builder()

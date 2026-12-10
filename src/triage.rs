@@ -183,7 +183,8 @@ fn subject(item: &str) -> String {
 pub fn record(state: &Path, c: &CompartmentId, item: &str, path: &str, came_from: &str, t: &Triage, now: i64) -> Result<Option<String>, String> {
     let question = if t.mine() {
         let due = t.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
-        let title = format!("to do (you){due}: {} — {item} ({path}); when it is done: cpt intake triage done {item}", t.todo.as_deref().unwrap_or("see the item"));
+        let title =
+            format!("to do (you){due}: {} — {item} ({path}); when it is done: cpt intake triage done {item}", t.todo.as_deref().unwrap_or("see the item"));
         Some(crate::queue::put_referenced(state, c, crate::queue::Kind::Inform, &title, &[], "cpt triage", false, false, now, Some(&subject(item)), true)?)
     } else {
         None

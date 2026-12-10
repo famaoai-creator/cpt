@@ -108,7 +108,7 @@ pub fn new_compartment(parent: &Path, id: &CompartmentId, by: &str) -> Result<Pa
                  allow = []\n"
             ),
         )
-            .map_err(|e| format!("cannot write {}: {e}", label.display()))?;
+        .map_err(|e| format!("cannot write {}: {e}", label.display()))?;
         event(&root, json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by }))?;
     }
     Ok(dir)
@@ -155,15 +155,7 @@ pub fn close(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, 
 
 /// [`close`], with `meanwhile` run between the first look at the runs and the label's
 /// change (for tests: a launch recording its start right then).
-fn close_with(
-    root: &Path,
-    id: &CompartmentId,
-    agents: &Path,
-    config_dir: &Path,
-    delete_data: bool,
-    by: &str,
-    meanwhile: &dyn Fn(),
-) -> Result<Closed, String> {
+fn close_with(root: &Path, id: &CompartmentId, agents: &Path, config_dir: &Path, delete_data: bool, by: &str, meanwhile: &dyn Fn()) -> Result<Closed, String> {
     let dir = folder_of(root, id)?;
     let label = read_label(&dir)?;
     if label.status == Status::Closed {
@@ -217,8 +209,7 @@ fn close_with(
         }
     }
     if delete_data {
-        let nested: Vec<PathBuf> =
-            crate::run::compartments(root)?.into_iter().filter(|(c, d)| c != id && d.starts_with(&dir)).map(|(_, d)| d).collect();
+        let nested: Vec<PathBuf> = crate::run::compartments(root)?.into_iter().filter(|(c, d)| c != id && d.starts_with(&dir)).map(|(_, d)| d).collect();
         for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
             let p = entry.path();
             if p.file_name().is_some_and(|n| n == LABEL_FILE) || nested.iter().any(|n| n.starts_with(&p)) {
@@ -340,7 +331,11 @@ pub fn launch(root: &Path, run: &str) -> Result<Option<Launch>, String> {
 pub fn stop(root: &Path, run: &str, reason: &str, by: &str) -> Result<bool, crate::CptError> {
     let r = run_info(root, run)?.ok_or_else(|| crate::CptError::not_found(format!("no run '{run}' under {}; cpt sessions lists them", root.display())))?;
     if r.status != RunStatus::Running {
-        return Err(format!("the run '{run}' is not running (it is {})", serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()).into());
+        return Err(format!(
+            "the run '{run}' is not running (it is {})",
+            serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+        )
+        .into());
     }
     if reason.trim().is_empty() {
         return Err("give a reason".into());
@@ -375,14 +370,12 @@ pub fn run_info(root: &Path, run: &str) -> Result<Option<Run>, String> {
 
 /// Every session recorded under `root`, oldest first.
 pub fn runs(root: &Path) -> Result<Vec<Run>, String> {
-    crate::index::load(root)?.launches()?.into_iter()
-        .map(|(run, entry)| run_from_entry(run, entry)).collect()
+    crate::index::load(root)?.launches()?.into_iter().map(|(run, entry)| run_from_entry(run, entry)).collect()
 }
 
 /// Recorded unfinished sessions; callers may check whether each OS process is alive.
 pub fn unfinished_runs(root: &Path) -> Result<Vec<Run>, String> {
-    crate::index::load(root)?.running()?.into_iter()
-        .map(|(run, entry)| run_from_entry(run, entry)).collect()
+    crate::index::load(root)?.running()?.into_iter().map(|(run, entry)| run_from_entry(run, entry)).collect()
 }
 
 /// When process `pid` started, if it runs (see [`crate::platform::started`]).
@@ -447,7 +440,11 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
             continue;
         }
         let mut any = false;
-        for f in [state_dir.join("broken").join(&run), state_dir.join("snapshots").join(format!("{run}.json")), state_dir.join("snapshots").join(format!("{run}.lock"))] {
+        for f in [
+            state_dir.join("broken").join(&run),
+            state_dir.join("snapshots").join(format!("{run}.json")),
+            state_dir.join("snapshots").join(format!("{run}.lock")),
+        ] {
             any |= fs::remove_file(f).is_ok();
         }
         any |= fs::remove_dir_all(root.join(audit::AUDIT_DIR).join("mail").join(&run)).is_ok();
@@ -488,7 +485,16 @@ fn version_for(dest: &Path, bytes: &[u8]) -> (PathBuf, bool) {
 /// Copy `src` to `dest` (or its next version) and record the write with `tags`. `expect`:
 /// the sha256 of the content that was decided on; other bytes are not copied.
 #[allow(clippy::too_many_arguments)]
-fn place(root: &Path, compartment: &CompartmentId, src: &Path, dest: &Path, tags: &Origin, tool: &str, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
+fn place(
+    root: &Path,
+    compartment: &CompartmentId,
+    src: &Path,
+    dest: &Path,
+    tags: &Origin,
+    tool: &str,
+    by: &str,
+    expect: Option<&str>,
+) -> Result<PathBuf, String> {
     let bytes = crate::work::read_artifact(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
     if expect.is_some_and(|h| h != audit::sha256_hex(&bytes)) {
         return Err(format!("{} changed since its evidence was recorded: nothing is copied; record its evidence again", src.display()));
@@ -525,10 +531,8 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
     if fixed_area(dir, src).is_some_and(|a| a.0 == OUT) {
         return Ok(src.to_path_buf());
     }
-    let rel = src
-        .strip_prefix(dir.join(WORK))
-        .or_else(|_| src.strip_prefix(dir))
-        .map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
+    let rel =
+        src.strip_prefix(dir.join(WORK)).or_else(|_| src.strip_prefix(dir)).map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
     let tags = origin::of_path(root, src)?;
     place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by, expect)
 }

@@ -76,7 +76,10 @@ pub fn grant(root: &Path, state: &Path, pid: u32, hours: u64, by: &str) -> Resul
     let dir = state.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     write_private(&path(state, &id), serde_json::to_string_pretty(&g).map_err(|e| e.to_string())?.as_bytes())?;
-    crate::audit::append(&root, &json!({ "tool": "cpt console", "access": "person", "event": "console-grant", "grant": id, "pid": pid, "by": by, "hours": hours, "allowed": true }))?;
+    crate::audit::append(
+        &root,
+        &json!({ "tool": "cpt console", "access": "person", "event": "console-grant", "grant": id, "pid": pid, "by": by, "hours": hours, "allowed": true }),
+    )?;
     Ok((g, format!("{id}.{secret}")))
 }
 

@@ -25,11 +25,8 @@ pub struct Finding {
 const SLIDE_TEXT_DENSE: usize = 1200;
 /// A table whose rows disagree about width is almost always a parse or author error.
 fn uneven(rows: &[&str]) -> bool {
-    let widths: Vec<usize> = rows
-        .iter()
-        .filter(|l| l.starts_with('|') && !l.replace(['|', '-', ' ', ':'], "").is_empty())
-        .map(|l| l.matches('|').count())
-        .collect();
+    let widths: Vec<usize> =
+        rows.iter().filter(|l| l.starts_with('|') && !l.replace(['|', '-', ' ', ':'], "").is_empty()).map(|l| l.matches('|').count()).collect();
     widths.iter().max().is_some_and(|max| widths.iter().any(|w| *w + 1 < *max))
 }
 
@@ -53,12 +50,7 @@ pub fn check_read(read: &ReadOutput) -> Vec<Finding> {
         // "## slide N", sheets at "## <name>". What follows, up to the next
         // same-level heading, is the body this check measures.
         let marker = format!("## {} {}", section.kind, section.index);
-        let body = read
-            .markdown
-            .split(&marker)
-            .nth(1)
-            .map(|rest| rest.split("\n## ").next().unwrap_or(rest))
-            .unwrap_or("");
+        let body = read.markdown.split(&marker).nth(1).map(|rest| rest.split("\n## ").next().unwrap_or(rest)).unwrap_or("");
         let body_text: String = body.lines().filter(|l| !l.starts_with('#') && !l.starts_with('>')).collect();
         let visible = body_text.trim();
         if visible.is_empty() && section.kind == "slide" {

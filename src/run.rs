@@ -117,10 +117,9 @@ pub fn own_mcp_servers(adapter: &dyn crate::adapter::Adapter, agent_home: &Path)
     // What the folder may not hold is the adapter's to say (its hosted connectors' guard).
     match adapter.hosted() {
         Some(h) => crate::hosted::guard(adapter, &h, agent_home),
-        None => Err(format!(
-            "the adapter '{}' launches its agent loading MCP servers besides cpt's but declares no guard for its own",
-            adapter.describe().name
-        )),
+        None => {
+            Err(format!("the adapter '{}' launches its agent loading MCP servers besides cpt's but declares no guard for its own", adapter.describe().name))
+        }
     }
 }
 
@@ -325,7 +324,10 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
         let stored = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?;
         if !stored.iter().any(|s| s.name == name) {
-            return Err(format!("{llm_name} takes its key from the secret '{name}' of '{me}', which is not stored: a person stores it with: cpt secret set {me} {name}").into());
+            return Err(format!(
+                "{llm_name} takes its key from the secret '{name}' of '{me}', which is not stored: a person stores it with: cpt secret set {me} {name}"
+            )
+            .into());
         }
     }
     if let Some(r) = llm_settings.keys().find(|k| described.reserved_settings.contains(k)) {
@@ -420,10 +422,8 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let protected: Vec<PathBuf> = described.protected.iter().map(|p| agent_home.join(p.trim_end_matches('/'))).collect();
     deny_write.extend(protected.iter().filter(|p| !p.to_string_lossy().contains('*')).map(|p| s(p)));
     notes.push(format!("memory:     {} (this compartment's {display} config)", agent_home.display()));
-    notes.push(format!(
-        "closed:     ~/.claude, ~/.claude.json, ~/.codex, Devin's folders, other compartments' memory, {} (cpt config)",
-        i.config_dir.display()
-    ));
+    notes
+        .push(format!("closed:     ~/.claude, ~/.claude.json, ~/.codex, Devin's folders, other compartments' memory, {} (cpt config)", i.config_dir.display()));
     // The file tools: the hook closes `private` except `agent_home`; these rules repeat it
     // for every place that has no exception.
     let mut tool_closed_dirs: Vec<String> = [home.join(".claude"), i.config_dir.to_path_buf()].iter().flat_map(|p| both(p)).map(|p| s(&p)).collect();
@@ -466,8 +466,10 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
             // Which secrets it starts with, and whether a person has stored them.
             let names = connect::secret_names(def);
             if !names.is_empty() {
-                let stored: Vec<String> = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?.into_iter().map(|i| i.name).collect();
-                let state: Vec<String> = names.iter().map(|n| if stored.contains(n) { n.clone() } else { format!("{n} (missing: cpt secret set {me} {n})") }).collect();
+                let stored: Vec<String> =
+                    crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?.into_iter().map(|i| i.name).collect();
+                let state: Vec<String> =
+                    names.iter().map(|n| if stored.contains(n) { n.clone() } else { format!("{n} (missing: cpt secret set {me} {n})") }).collect();
                 notes.push(format!("connector:  {name} starts with the secrets {}", state.join(", ")));
             }
         }
@@ -536,14 +538,14 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     env.extend(hook_env.iter().cloned());
 
     // Settings the agent reads from the working directory up that would sit above cpt's.
-    let found = described.refusals.project_files.iter().find_map(|f| {
-        cwd.ancestors().take_while(|d| d.starts_with(&root)).map(|d| d.join(f)).find(|p| p.exists())
-    });
+    let found =
+        described.refusals.project_files.iter().find_map(|f| cwd.ancestors().take_while(|d| d.starts_with(&root)).map(|d| d.join(f)).find(|p| p.exists()));
     if let Some(f) = found {
         return Err(format!(
             "{} is {display} project settings, which could widen the compartment's rules; move it out of the tree to run {display} here",
             f.display()
-        ).into());
+        )
+        .into());
     }
 
     let rules = crate::adapter::Rules {

@@ -104,17 +104,9 @@ fn resolve_panel_file(file: &Path, base: Option<&Path>) -> Result<PathBuf, Strin
         return Ok(file.to_path_buf());
     }
     if !file.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!(
-            "panel file {}: a relative path inside the extension's folder",
-            file.display()
-        ));
+        return Err(format!("panel file {}: a relative path inside the extension's folder", file.display()));
     }
-    let base = base.ok_or_else(|| {
-        format!(
-            "panel file {}: relative paths need the registration file's location",
-            file.display()
-        )
-    })?;
+    let base = base.ok_or_else(|| format!("panel file {}: relative paths need the registration file's location", file.display()))?;
     Ok(base.join(file))
 }
 
@@ -123,10 +115,7 @@ fn valid_pin(pin: &str) -> bool {
 }
 
 fn settings_file_base(v: &Value) -> Option<PathBuf> {
-    v["file"]
-        .as_str()
-        .and_then(|file| Path::new(file).parent())
-        .map(Path::to_path_buf)
+    v["file"].as_str().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
 }
 
 pub fn sha256_file(p: &Path) -> Result<String, String> {
@@ -151,9 +140,7 @@ fn read_static_panel(p: &Path) -> Result<(Vec<u8>, String), String> {
     let mut bytes = Vec::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("{}: {e}", p.display()))?;
+        let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", p.display()))?;
         if n == 0 {
             break;
         }
@@ -163,10 +150,7 @@ fn read_static_panel(p: &Path) -> Result<(Vec<u8>, String), String> {
         h.update(&buf[..n]);
         bytes.extend_from_slice(&buf[..n]);
     }
-    Ok((
-        bytes,
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
-    ))
+    Ok((bytes, h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 impl Extensions {
@@ -175,12 +159,7 @@ impl Extensions {
         let v = match src.json(None, &["settings", name], "cpt.settings/1") {
             Ok(v) => v,
             Err(e) if e.contains("not registered") => return Extensions::default(),
-            Err(e) => {
-                return Extensions {
-                    problems: vec![format!("ext/{name}.toml: {e}")],
-                    ..Extensions::default()
-                }
-            }
+            Err(e) => return Extensions { problems: vec![format!("ext/{name}.toml: {e}")], ..Extensions::default() },
         };
         let base = settings_file_base(&v);
         Extensions::from_settings_at(&v, base.as_deref())
@@ -193,11 +172,7 @@ impl Extensions {
     /// Read the settings cpt gave, resolving a static panel's relative `file` beside the
     /// registration file (`<config>/ext`). Relative paths may not climb out of it.
     pub fn from_settings_at(v: &Value, base: Option<&Path>) -> Extensions {
-        let mut x = Extensions {
-            registered: true,
-            surface: v["surface"] == true,
-            ..Extensions::default()
-        };
+        let mut x = Extensions { registered: true, surface: v["surface"] == true, ..Extensions::default() };
         let s: Settings = match serde_json::from_value(v["settings"].clone()) {
             Ok(s) => s,
             Err(e) => {
@@ -211,19 +186,14 @@ impl Extensions {
                 (None, Some(command)) if Path::new(command).is_absolute() => Ok(None),
                 (None, Some(_)) => Err(format!("panel {}: command[0] is an absolute path", p.name)),
                 (None, None) => Err(format!("panel {}: file or command is needed", p.name)),
-                (Some(_), Some(_)) => Err(format!(
-                    "panel {}: file and command are alternatives, not both",
-                    p.name
-                )),
+                (Some(_), Some(_)) => Err(format!("panel {}: file and command are alternatives, not both", p.name)),
             };
             if !crate::config::valid_name(&p.name) {
-                x.problems
-                    .push(format!("panel {:?}: a name of a-z, 0-9, -", p.name));
+                x.problems.push(format!("panel {:?}: a name of a-z, 0-9, -", p.name));
                 continue;
             }
             if !valid_pin(&p.sha256) {
-                x.problems
-                    .push(format!("panel {}: sha256 is 64 hexadecimal digits", p.name));
+                x.problems.push(format!("panel {}: sha256 is 64 hexadecimal digits", p.name));
                 continue;
             }
             match source {
@@ -238,27 +208,16 @@ impl Extensions {
         }
         for w in s.view {
             if !valid_pin(&w.sha256) {
-                x.problems
-                    .push(format!("view {}: sha256 is 64 hexadecimal digits", w.name));
-            } else if !crate::config::valid_name(&w.name)
-                || crate::model::VIEWS.contains(&w.name.as_str())
-            {
-                x.problems.push(format!(
-                    "view {:?}: a new type's name (a-z, 0-9, -), not one the console draws",
-                    w.name
-                ));
+                x.problems.push(format!("view {}: sha256 is 64 hexadecimal digits", w.name));
+            } else if !crate::config::valid_name(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) {
+                x.problems.push(format!("view {:?}: a new type's name (a-z, 0-9, -), not one the console draws", w.name));
             } else if !w.script.is_absolute() {
-                x.problems
-                    .push(format!("view {}: script is an absolute path", w.name));
+                x.problems.push(format!("view {}: script is an absolute path", w.name));
             } else {
                 x.views.push(w);
             }
         }
-        x.terminal = s.terminal.filter(|t| {
-            t.command
-                .first()
-                .is_some_and(|c| Path::new(c).is_absolute())
-        });
+        x.terminal = s.terminal.filter(|t| t.command.first().is_some_and(|c| Path::new(c).is_absolute()));
         x
     }
 
@@ -268,21 +227,11 @@ impl Extensions {
 
     /// A view script's bytes, if it still is what was pinned.
     pub fn view_script(&self, name: &str) -> Result<Vec<u8>, String> {
-        let v = self
-            .views
-            .iter()
-            .find(|v| v.name == name)
-            .ok_or(format!("no view {name}"))?;
+        let v = self.views.iter().find(|v| v.name == name).ok_or(format!("no view {name}"))?;
         let bytes = std::fs::read(&v.script).map_err(|e| format!("{}: {e}", v.script.display()))?;
-        let h: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let h: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         if !h.eq_ignore_ascii_case(&v.sha256) {
-            return Err(format!(
-                "view {name}: {} changed since it was pinned (sha256 {h})",
-                v.script.display()
-            ));
+            return Err(format!("view {name}: {} changed since it was pinned (sha256 {h})", v.script.display()));
         }
         Ok(bytes)
     }
@@ -300,10 +249,7 @@ impl Extensions {
             Some(path) => {
                 let (bytes, digest) = read_static_panel(path)?;
                 if !digest.eq_ignore_ascii_case(&p.sha256) {
-                    return Err(format!(
-                        "panel {name}: {} changed since it was pinned (sha256 {digest})",
-                        path.display()
-                    ));
+                    return Err(format!("panel {name}: {} changed since it was pinned (sha256 {digest})", path.display()));
                 }
                 bytes
             }
@@ -312,11 +258,8 @@ impl Extensions {
         if bytes.len() > 1 << 20 {
             return Err(format!("panel {name} exceeds 1 MiB"));
         }
-        let mut panel: Panel = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("panel {name}: not cpt.panel/1: {e}"))?;
-        panel
-            .check(&self.view_names())
-            .map_err(|e| format!("panel {name}: {e}"))?;
+        let mut panel: Panel = serde_json::from_slice(&bytes).map_err(|e| format!("panel {name}: not cpt.panel/1: {e}"))?;
+        panel.check(&self.view_names()).map_err(|e| format!("panel {name}: {e}"))?;
         if panel.title.trim().is_empty() {
             panel.title = p.title.clone().unwrap_or_else(|| name.to_owned());
         }
@@ -328,18 +271,10 @@ impl Extensions {
         let exe = Path::new(&p.command[0]);
         let h = sha256_file(exe)?;
         if !h.eq_ignore_ascii_case(&p.sha256) {
-            return Err(format!(
-                "{} is not the program that was pinned (sha256 {h}): it does not run",
-                exe.display()
-            ));
+            return Err(format!("{} is not the program that was pinned (sha256 {h}): it does not run", exe.display()));
         }
         let mut cmd = Command::new(exe);
-        cmd.args(&p.command[1..])
-            .current_dir(&src.root)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        cmd.args(&p.command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         // What a program for cpt keeps (so it may call cpt in the same configuration).
         cmd.envs(cpt_client::kept_env());
         let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -381,10 +316,7 @@ mod tests {
 
     #[test]
     fn a_relative_panel_file_is_based_on_the_registration_files_folder() {
-        assert_eq!(
-            settings_file_base(&json!({ "file": "/config/ext/console.toml" })),
-            Some(PathBuf::from("/config/ext"))
-        );
+        assert_eq!(settings_file_base(&json!({ "file": "/config/ext/console.toml" })), Some(PathBuf::from("/config/ext")));
         assert_eq!(settings_file_base(&json!({})), None);
     }
 }

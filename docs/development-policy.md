@@ -84,7 +84,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 ## 6. テストと文書
 
 - 振る舞いを一つ変えたら、それを文で表したテストを一つ足します（例：`a_rule_narrows_a_label_and_only_the_person_widens_it`）。許すことと断ることの両方を確かめます。
-- `cargo test` と `cargo clippy --all-targets` を通してからコミットします。
+- `cargo fmt --all`（書式は `rustfmt.toml`。CI が `--check` で確かめます）をかけ、`cargo test` と `cargo clippy --all-targets` を通してからコミットします。
 - 開発したら、形式手法でモデル検査をします（[docs/formal](formal/README.md)）。
   - 対象：並行に動くもの（ロック、借用、トランザクション、再試行）、時刻や回数に関わるもの、状態の遷移、コンパートメントの境界や権限を変えたとき。文言や表示だけの変更は除きます。
   - その範囲のモデル（`docs/formal/<範囲>/`）を、コードに合わせて直すか足します。並行や状態は `explore.py` で到達できるすべての状態をたどり、時刻や数は Z3 で性質の否定が unsat になることを示します。

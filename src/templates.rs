@@ -46,13 +46,16 @@ pub fn all() -> Vec<Template> {
 /// The files of template `name` for `owner` in time zone `tz`: (path under the config
 /// folder, text).
 pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>, String> {
-    let (_, _, packs) = ALL.iter().find(|(n, _, _)| *n == name).ok_or_else(|| {
-        format!("no template {name:?}: {}", ALL.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(", "))
-    })?;
+    let (_, _, packs) = ALL
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .ok_or_else(|| format!("no template {name:?}: {}", ALL.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(", ")))?;
     if owner.trim().is_empty() || owner.chars().count() > 100 || owner.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
         return Err("--owner names the person who answers for the rules (1 to 100 characters, no quotes)".into());
     }
-    let tz_ok = tz.len() == 6 && (tz.starts_with('+') || tz.starts_with('-')) && tz.as_bytes()[3] == b':'
+    let tz_ok = tz.len() == 6
+        && (tz.starts_with('+') || tz.starts_with('-'))
+        && tz.as_bytes()[3] == b':'
         && tz[1..3].bytes().chain(tz[4..].bytes()).all(|b| b.is_ascii_digit());
     if !tz_ok {
         return Err("--tz is an offset such as +09:00".into());
@@ -107,7 +110,9 @@ pub fn install(config: &Path, name: &str, owner: &str, tz: &str, replace: bool, 
         std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| format!("{e}"))?;
         std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
     }
-    Ok(json!({ "template": name, "written": files.iter().map(|(r, t)| json!({ "file": config.join(r), "sha256": crate::audit::sha256_hex(t.as_bytes()) })).collect::<Vec<_>>(), "kept_aside": moved }))
+    Ok(
+        json!({ "template": name, "written": files.iter().map(|(r, t)| json!({ "file": config.join(r), "sha256": crate::audit::sha256_hex(t.as_bytes()) })).collect::<Vec<_>>(), "kept_aside": moved }),
+    )
 }
 
 #[cfg(test)]

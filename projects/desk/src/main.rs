@@ -259,13 +259,7 @@ impl Agent for Cpt {
 impl Host for Cpt {
     fn holds(&self) -> Result<Vec<String>> {
         let a = self.0.call(&["hold", "list"], "cpt.holds/1")?.value;
-        Ok(a["items"]
-            .as_array()
-            .or(a.as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|h| h["scope"].as_str().map(str::to_owned))
-            .collect())
+        Ok(a["items"].as_array().or(a.as_array()).into_iter().flatten().filter_map(|h| h["scope"].as_str().map(str::to_owned)).collect())
     }
     fn log_end(&self) -> Result<i64> {
         let text = self.0.call_text(&["audit", "show", "-n", "1"], 1 << 20)?;
@@ -492,10 +486,7 @@ fn plan_of(answer: &str) -> (String, Vec<Value>) {
         .and_then(|(a, b)| serde_json::from_str::<Value>(&answer[a..=b]).ok())
         .filter(|v| v.is_object());
     match parsed {
-        Some(v) => (
-            v["reply"].as_str().unwrap_or_default().to_owned(),
-            v["actions"].as_array().cloned().unwrap_or_default(),
-        ),
+        Some(v) => (v["reply"].as_str().unwrap_or_default().to_owned(), v["actions"].as_array().cloned().unwrap_or_default()),
         None => (answer.trim().to_owned(), Vec::new()),
     }
 }
@@ -526,7 +517,10 @@ fn action_of(v: &Value, s: &Settings) -> std::result::Result<Action, String> {
         if let Some(w) = v.get(key) {
             let (thread, source) = (text_of(w, "thread", 16)?, text_of(w, "source", 64)?);
             if !s.sources.contains(&source) {
-                return Err(format!("{source:?} is not an intake source of the compartment ({})", if s.sources.is_empty() { "it has none".to_owned() } else { s.sources.join(", ") }));
+                return Err(format!(
+                    "{source:?} is not an intake source of the compartment ({})",
+                    if s.sources.is_empty() { "it has none".to_owned() } else { s.sources.join(", ") }
+                ));
             }
             return Ok(if watch { Action::Watch { thread, source } } else { Action::Unwatch { thread, source } });
         }
@@ -635,20 +629,35 @@ fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::res
                     Statement::new(sql("DELETE FROM wakes WHERE thread = ?1")).param(id.as_str()),
                 ])?
                 .committed;
-            if done { Ok(format!("closed {id}")) } else { Err(format!("{id}: no such thread, or it is running")) }
+            if done {
+                Ok(format!("closed {id}"))
+            } else {
+                Err(format!("{id}: no such thread, or it is running"))
+            }
         }
         Action::Watch { thread: id, source } => {
             let done = db
                 .tx(&[
                     Statement::new(sql("SELECT id FROM threads WHERE id = ?1 AND status <> 'closed'")).param(id.as_str()).rows(true),
-                    Statement::new(sql("INSERT INTO watches (thread, source) VALUES (?1, ?2) ON CONFLICT DO NOTHING")).param(id.as_str()).param(source.as_str()),
+                    Statement::new(sql("INSERT INTO watches (thread, source) VALUES (?1, ?2) ON CONFLICT DO NOTHING"))
+                        .param(id.as_str())
+                        .param(source.as_str()),
                 ])?
                 .committed;
-            if done { Ok(format!("{id} watches {source}")) } else { Err(format!("no open thread {id}")) }
+            if done {
+                Ok(format!("{id} watches {source}"))
+            } else {
+                Err(format!("no open thread {id}"))
+            }
         }
         Action::Unwatch { thread: id, source } => {
-            let done = one(db, Statement::new(sql("DELETE FROM watches WHERE thread = ?1 AND source = ?2")).param(id.as_str()).param(source.as_str()).changed(1))?;
-            if done { Ok(format!("{id} no longer watches {source}")) } else { Err(format!("{id} does not watch {source}")) }
+            let done =
+                one(db, Statement::new(sql("DELETE FROM watches WHERE thread = ?1 AND source = ?2")).param(id.as_str()).param(source.as_str()).changed(1))?;
+            if done {
+                Ok(format!("{id} no longer watches {source}"))
+            } else {
+                Err(format!("{id} does not watch {source}"))
+            }
         }
     })
 }
@@ -707,10 +716,8 @@ fn backing_off(db: &Dbs) -> Result<bool> {
 }
 
 fn found(db: &Dbs) -> Result<Vec<String>> {
-    let rows = db.query(
-        sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"),
-        &[json!(FOUND)],
-    )?;
+    let rows = db
+        .query(sql("SELECT text FROM log WHERE who = ?1 AND seq > (SELECT coalesce(max(seq), 0) FROM log WHERE who = 'desk') ORDER BY seq"), &[json!(FOUND)])?;
     Ok(rows.iter().filter_map(|r| r["text"].as_str().map(str::to_owned)).collect())
 }
 
@@ -727,9 +734,7 @@ fn desk_scopes(s: &Settings) -> Vec<String> {
 fn run_threads(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut ran = Vec::new();
     let since = now() - 86_400;
-    let today = db.query(sql("SELECT count(*) AS n FROM log WHERE who LIKE 'thread:%' AND at >= ?1"), &[json!(since)])?[0]["n"]
-        .as_i64()
-        .unwrap_or_default();
+    let today = db.query(sql("SELECT count(*) AS n FROM log WHERE who LIKE 'thread:%' AND at >= ?1"), &[json!(since)])?[0]["n"].as_i64().unwrap_or_default();
     let budget = (s.daily_turns - today).clamp(0, s.max_turns as i64) as usize;
     let queued = db.query(sql("SELECT * FROM threads WHERE status = 'queued' ORDER BY updated, id"), &[])?;
     if budget < queued.len().min(s.max_turns) {
@@ -890,11 +895,13 @@ fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
         let say = clip(&format!("{body}\n\nThis came in for what you watch. Do what your goal needs with it, if anything."), MAX_TEXT);
         let queued = db
             .tx(&[
-                Statement::new(sql("UPDATE threads SET status = 'queued', pending = ?2, updated = ?3 WHERE id = ?1 AND status IN ('idle', 'failed', 'interrupted')"))
-                    .param(id.as_str())
-                    .param(say.as_str())
-                    .param(now())
-                    .changed(1),
+                Statement::new(sql(
+                    "UPDATE threads SET status = 'queued', pending = ?2, updated = ?3 WHERE id = ?1 AND status IN ('idle', 'failed', 'interrupted')",
+                ))
+                .param(id.as_str())
+                .param(say.as_str())
+                .param(now())
+                .changed(1),
                 Statement::new(sql("DELETE FROM wakes WHERE thread = ?1 AND seq <= ?2")).param(id.as_str()).param(upto),
             ])?
             .committed;
@@ -907,10 +914,7 @@ fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
 }
 
 fn ledger(db: &Dbs) -> Result<String> {
-    let rows = db.query(
-        sql("SELECT id, title, role, status, turns, report FROM threads WHERE status <> 'closed' ORDER BY id"),
-        &[],
-    )?;
+    let rows = db.query(sql("SELECT id, title, role, status, turns, report FROM threads WHERE status <> 'closed' ORDER BY id"), &[])?;
     let watches = db.query(sql("SELECT thread, source FROM watches ORDER BY thread, source"), &[])?;
     let watching = |id: &Value| -> Option<String> {
         let w: Vec<&str> = watches.iter().filter(|w| w["thread"] == *id).filter_map(|w| w["source"].as_str()).collect();
@@ -1059,7 +1063,13 @@ fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     for r in db.query(sql("SELECT line, channel FROM heard WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
         let (Some(line), Some(channel)) = (r["line"].as_i64(), r["channel"].as_str()) else { continue };
         let text = format!("a message on {channel} (audit line {line}) was being answered when its process ended: it was not answered");
-        if db.tx(&[Statement::new(sql("UPDATE heard SET status = 'failed' WHERE line = ?1 AND status = 'answering'")).param(line).changed(1), line_statement(&text)])?.committed {
+        if db
+            .tx(&[
+                Statement::new(sql("UPDATE heard SET status = 'failed' WHERE line = ?1 AND status = 'answering'")).param(line).changed(1),
+                line_statement(&text),
+            ])?
+            .committed
+        {
             let _ = host.inform(&format!("heard:{line}"), &format!("The desk of {} could not answer your message on {channel}: {text}.", s.compartment));
             out.push(json!({"line": line, "status": "failed"}));
         }
@@ -1086,7 +1096,10 @@ fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                     st.push(line_statement(&format!("a message on {channel} (audit line {line}) was not taken: {e}")));
                 }
                 if db.tx(&st)?.committed && gone {
-                    let _ = host.inform(&format!("heard:{line}"), &format!("The desk of {} did not take a message on {channel} (audit line {line}): {e}", s.compartment));
+                    let _ = host.inform(
+                        &format!("heard:{line}"),
+                        &format!("The desk of {} did not take a message on {channel} (audit line {line}): {e}", s.compartment),
+                    );
                 }
                 out.push(json!({"line": line, "status": status, "why": e.to_string()}));
                 continue;
@@ -1095,14 +1108,13 @@ fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         let (place, said) = (m["place"].as_str().unwrap_or_default(), m["text"].as_str().unwrap_or_default());
         // The reply goes into the message's thread, or starts one under the message.
         let thread = m["thread"].as_str().or(m["id"].as_str()).unwrap_or_default().to_owned();
-        let mut claim = vec![
-            Statement::new(sql("UPDATE heard SET status = 'answering', logged = 1, place = ?2, thread = ?3, at = ?4 WHERE line = ?1 AND status = 'new'"))
+        let mut claim =
+            vec![Statement::new(sql("UPDATE heard SET status = 'answering', logged = 1, place = ?2, thread = ?3, at = ?4 WHERE line = ?1 AND status = 'new'"))
                 .param(line)
                 .param(place)
                 .param(thread.as_str())
                 .param(now())
-                .changed(1),
-        ];
+                .changed(1)];
         if r["logged"].as_i64() == Some(0) {
             claim.push(log_statement(&format!("person:{channel}"), said));
         }
@@ -1173,7 +1185,10 @@ fn tell_origins(db: &Dbs, host: &dyn Host, ran: &[Value], text: &str) -> Result<
     let threads: Vec<&str> = ran.iter().filter(|r| r.get("report").is_some()).filter_map(|r| r["thread"].as_str()).collect();
     let mut places = std::collections::BTreeSet::new();
     for t in threads {
-        for h in db.query(sql("SELECT h.channel, h.place, h.thread FROM origins o JOIN heard h ON h.line = o.heard WHERE o.thread = ?1 AND h.place IS NOT NULL"), &[json!(t)])? {
+        for h in db.query(
+            sql("SELECT h.channel, h.place, h.thread FROM origins o JOIN heard h ON h.line = o.heard WHERE o.thread = ?1 AND h.place IS NOT NULL"),
+            &[json!(t)],
+        )? {
             if let (Some(c), Some(p), Some(th)) = (h["channel"].as_str(), h["place"].as_str(), h["thread"].as_str()) {
                 places.insert((c.to_owned(), p.to_owned(), th.to_owned()));
             }
@@ -1202,36 +1217,40 @@ fn say(db: &Dbs, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> 
     };
     // The lane is kept while this process works, however long (its beat); a killed
     // process's lane is free after LANE_SECONDS.
-    with_beat(BEAT, || lane.renew(), || -> Result<Value> {
-        let interrupted = sweep(db)?;
-        let woke = wake(db, host, &s.channels)?;
-        log(db, "person", message)?;
-        let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
-        log(db, "desk", &reply)?;
-        let ran = run_threads(db, host, s)?;
-        let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
-        let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
-        if !interrupted.is_empty() {
-            answer["interrupted"] = json!(interrupted);
-        }
-        // The coordinator hears back when a thread reported or an action was refused.
-        if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
-            // The person's reply and the threads' work stand even if this turn fails.
-            match coordinate(db, host, s, Heard::Reports, &reports(&ran, &refused)) {
-                Ok((report, later)) => {
-                    log(db, "desk", &report)?;
-                    let told = tell_origins(db, host, &ran, &report)?;
-                    if !told.is_empty() {
-                        answer["told"] = json!(told);
-                    }
-                    answer["report"] = json!(report);
-                    answer["queued"] = json!(later);
-                }
-                Err(e) => answer["report_error"] = json!(e.to_string()),
+    with_beat(
+        BEAT,
+        || lane.renew(),
+        || -> Result<Value> {
+            let interrupted = sweep(db)?;
+            let woke = wake(db, host, &s.channels)?;
+            log(db, "person", message)?;
+            let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
+            log(db, "desk", &reply)?;
+            let ran = run_threads(db, host, s)?;
+            let refused: Vec<Value> = actions.iter().filter(|a| a.get("refused").is_some()).cloned().collect();
+            let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "reply": reply, "actions": actions, "woke": woke, "ran": ran});
+            if !interrupted.is_empty() {
+                answer["interrupted"] = json!(interrupted);
             }
-        }
-        Ok(answer)
-    })
+            // The coordinator hears back when a thread reported or an action was refused.
+            if ran.iter().any(|r| r.get("report").is_some()) || !refused.is_empty() {
+                // The person's reply and the threads' work stand even if this turn fails.
+                match coordinate(db, host, s, Heard::Reports, &reports(&ran, &refused)) {
+                    Ok((report, later)) => {
+                        log(db, "desk", &report)?;
+                        let told = tell_origins(db, host, &ran, &report)?;
+                        if !told.is_empty() {
+                            answer["told"] = json!(told);
+                        }
+                        answer["report"] = json!(report);
+                        answer["queued"] = json!(later);
+                    }
+                    Err(e) => answer["report_error"] = json!(e.to_string()),
+                }
+            }
+            Ok(answer)
+        },
+    )
 }
 
 /// The improvement loop's step, in a tick (see [`Improve`]). It opens at most one thread per
@@ -1255,14 +1274,19 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     };
     let mut judged = Vec::new();
     // 1. Changes waiting for their outcome.
-    let waiting = db.query(sql("SELECT seq, recipe, kind, thread, baseline, since_line, settled, at FROM improvements WHERE outcome IS NULL ORDER BY seq"), &[])?;
+    let waiting =
+        db.query(sql("SELECT seq, recipe, kind, thread, baseline, since_line, settled, at FROM improvements WHERE outcome IS NULL ORDER BY seq"), &[])?;
     for w in &waiting {
-        let (Some(seq), Some(recipe), Some(base), Some(since)) = (w["seq"].as_i64(), w["recipe"].as_str(), w["baseline"].as_f64(), w["since_line"].as_i64()) else { continue };
+        let (Some(seq), Some(recipe), Some(base), Some(since)) = (w["seq"].as_i64(), w["recipe"].as_str(), w["baseline"].as_f64(), w["since_line"].as_i64())
+        else {
+            continue;
+        };
         let thread_id = w["thread"].as_str().unwrap_or_default();
         let kind = w["kind"].as_str().unwrap_or_default();
         // Given up after expire_days (the recipe may have a new version by now).
         if w["at"].as_i64().unwrap_or(0) < now() - imp.expire_days * 86_400 {
-            let text = format!("the change {thread_id} made to the procedure of {recipe} ({kind}) was not judged: too few works came in {} days", imp.expire_days);
+            let text =
+                format!("the change {thread_id} made to the procedure of {recipe} ({kind}) was not judged: too few works came in {} days", imp.expire_days);
             db.tx(&[
                 Statement::new(sql("UPDATE improvements SET outcome = 'expired' WHERE seq = ?1 AND outcome IS NULL")).param(seq).changed(1),
                 line_statement(&text),
@@ -1280,7 +1304,9 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         // The change is in place from here: what opens from now on counts for after (works
         // opened while the thread was at it ran by the old procedure, or half of it).
         if w["settled"].as_i64() == Some(0) {
-            db.tx(&[Statement::new(sql("UPDATE improvements SET settled = 1, since_line = ?2 WHERE seq = ?1 AND settled = 0")).param(seq).param(host.log_end()?)])?;
+            db.tx(&[Statement::new(sql("UPDATE improvements SET settled = 1, since_line = ?2 WHERE seq = ?1 AND settled = 0"))
+                .param(seq)
+                .param(host.log_end()?)])?;
             continue;
         }
         let Some(row) = stats(Some(since), recipe)? else { continue };
@@ -1290,7 +1316,11 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         let judge = |outcome: &str, how: &str| {
             let text = format!("the change {thread_id} made to the procedure of {recipe} ({kind}): first-time acceptance {base:.2} before, {after:.2} over the {n} works decided since: {how}");
             vec![
-                Statement::new(sql("UPDATE improvements SET after = ?2, outcome = ?3 WHERE seq = ?1 AND outcome IS NULL")).param(seq).param(after).param(outcome).changed(1),
+                Statement::new(sql("UPDATE improvements SET after = ?2, outcome = ?3 WHERE seq = ?1 AND outcome IS NULL"))
+                    .param(seq)
+                    .param(after)
+                    .param(outcome)
+                    .changed(1),
                 line_statement(&text),
             ]
         };
@@ -1319,7 +1349,10 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             }
             (true, _) => {
                 let mut all = judge("worse", "worse even after the undo: the desk stops improving it and asks the person");
-                all.push(stop_statement(recipe, &format!("an undo by {thread_id} did not bring first-time acceptance back ({base:.2} before, {after:.2} after)")));
+                all.push(stop_statement(
+                    recipe,
+                    &format!("an undo by {thread_id} did not bring first-time acceptance back ({base:.2} before, {after:.2} after)"),
+                ));
                 (all, json!({"stopped": true}))
             }
         };
@@ -1339,7 +1372,10 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         .filter_map(|r| r["recipe"].as_str().map(str::to_owned))
         .collect();
     // Works since the recipe's last change only: what came before it was already judged.
-    let last: Vec<Value> = db.query(sql("SELECT recipe, max(since_line) AS since, sum(CASE WHEN kind = 'improve' THEN 1 ELSE 0 END) AS attempts FROM improvements GROUP BY recipe"), &[])?;
+    let last: Vec<Value> = db.query(
+        sql("SELECT recipe, max(since_line) AS since, sum(CASE WHEN kind = 'improve' THEN 1 ELSE 0 END) AS attempts FROM improvements GROUP BY recipe"),
+        &[],
+    )?;
     let all = host.work_stats(None)?;
     for row in &all {
         let Some(recipe) = row["recipe"].as_str() else { continue };
@@ -1380,7 +1416,10 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         );
         match change(db, host, s, imp, recipe, "improve", r, &goal)? {
             Ok((id, mut st)) => {
-                st.push(line_statement(&format!("works of {recipe} were accepted the first time {r:.2} of the time (under {:.2}): thread {id} was opened to improve its procedure", imp.below)));
+                st.push(line_statement(&format!(
+                    "works of {recipe} were accepted the first time {r:.2} of the time (under {:.2}): thread {id} was opened to improve its procedure",
+                    imp.below
+                )));
                 if db.tx(&st)?.committed {
                     out.push(json!({"recipe": recipe, "kind": "improve", "thread": id, "before": r}));
                 }
@@ -1411,7 +1450,16 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
 /// waiting (two ticks at once, as when a lane ran out, ask once), and never a thread without
 /// its record or a record without its thread. `Err`: no thread may open now (max_open).
 #[allow(clippy::too_many_arguments)]
-fn change(db: &Dbs, host: &dyn Host, s: &Settings, imp: &Improve, recipe: &str, kind: &str, baseline: f64, goal: &str) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
+fn change(
+    db: &Dbs,
+    host: &dyn Host,
+    s: &Settings,
+    imp: &Improve,
+    recipe: &str,
+    kind: &str,
+    baseline: f64,
+    goal: &str,
+) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
     let title = clip(&format!("{kind} procedure of {recipe}"), 80);
     let (id, open) = match open_thread(db, s, &title, &imp.role, goal)? {
         Ok(x) => x,
@@ -1470,60 +1518,64 @@ fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
     };
     // The lane is kept while this process works, however long (its beat); a killed
     // process's lane is free after LANE_SECONDS.
-    with_beat(BEAT, || lane.renew(), || -> Result<Value> {
-        let interrupted = sweep(db)?;
-        if !interrupted.is_empty() {
-            answer["interrupted"] = json!(interrupted);
-        }
-        answer["woke"] = json!(wake(db, host, &s.channels)?);
-        let asked = answer_asks(db, host, s)?;
-        // A model that could not answer now is not asked again in the same tick.
-        let model_out = asked.iter().any(|a| a.get("error").is_some());
-        if !asked.is_empty() {
-            answer["asked"] = json!(asked);
-        }
-        let heard = hear(db, host, s)?;
-        if !heard.is_empty() {
-            answer["heard"] = json!(heard);
-        }
-        // The improvement loop is extra: when it cannot read the stats, the threads still run.
-        match improve(db, host, s) {
-            Ok(improved) if !improved.is_empty() => answer["improve"] = json!(improved),
-            Ok(_) => {}
-            Err(e) => answer["improve_error"] = json!(e.to_string()),
-        }
-        let ran = run_threads(db, host, s)?;
-        answer["ran"] = json!(ran);
-        // The coordinator hears of reports, and of turns cut off (told once: also those a
-        // failed answer left untold), even when no thread ran.
-        // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
-        // tick, but after 1, 2, 4 ... minutes, at most an hour.
-        let reported = ran.iter().any(|r| r.get("report").is_some());
-        if reported || (!found(db)?.is_empty() && !backing_off(db)?) {
-            let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
-                Ok(x) => x,
-                Err(e) => {
-                    log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
-                    return Err(e);
+    with_beat(
+        BEAT,
+        || lane.renew(),
+        || -> Result<Value> {
+            let interrupted = sweep(db)?;
+            if !interrupted.is_empty() {
+                answer["interrupted"] = json!(interrupted);
+            }
+            answer["woke"] = json!(wake(db, host, &s.channels)?);
+            let asked = answer_asks(db, host, s)?;
+            // A model that could not answer now is not asked again in the same tick.
+            let model_out = asked.iter().any(|a| a.get("error").is_some());
+            if !asked.is_empty() {
+                answer["asked"] = json!(asked);
+            }
+            let heard = hear(db, host, s)?;
+            if !heard.is_empty() {
+                answer["heard"] = json!(heard);
+            }
+            // The improvement loop is extra: when it cannot read the stats, the threads still run.
+            match improve(db, host, s) {
+                Ok(improved) if !improved.is_empty() => answer["improve"] = json!(improved),
+                Ok(_) => {}
+                Err(e) => answer["improve_error"] = json!(e.to_string()),
+            }
+            let ran = run_threads(db, host, s)?;
+            answer["ran"] = json!(ran);
+            // The coordinator hears of reports, and of turns cut off (told once: also those a
+            // failed answer left untold), even when no thread ran.
+            // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
+            // tick, but after 1, 2, 4 ... minutes, at most an hour.
+            let reported = ran.iter().any(|r| r.get("report").is_some());
+            if reported || (!found(db)?.is_empty() && !backing_off(db)?) {
+                let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                        return Err(e);
+                    }
+                };
+                log(db, "desk", &report)?;
+                let told = tell_origins(db, host, &ran, &report)?;
+                if !told.is_empty() {
+                    answer["told"] = json!(told);
                 }
-            };
-            log(db, "desk", &report)?;
-            let told = tell_origins(db, host, &ran, &report)?;
-            if !told.is_empty() {
-                answer["told"] = json!(told);
+                answer["report"] = json!(report);
+                answer["queued"] = json!(later);
             }
-            answer["report"] = json!(report);
-            answer["queued"] = json!(later);
-        }
-        // What the person said while this tick ran: answered now, not at the next tick.
-        if !model_out {
-            let more = answer_asks(db, host, s)?;
-            if !more.is_empty() {
-                answer["asked_later"] = json!(more);
+            // What the person said while this tick ran: answered now, not at the next tick.
+            if !model_out {
+                let more = answer_asks(db, host, s)?;
+                if !more.is_empty() {
+                    answer["asked_later"] = json!(more);
+                }
             }
-        }
-        Ok(answer)
-    })
+            Ok(answer)
+        },
+    )
 }
 
 /// The person's words from a screen, queued (`ask`, from the console's panel): the screen
@@ -1537,7 +1589,10 @@ fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     for r in db.query(sql("SELECT id FROM asks WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
         let Some(id) = r["id"].as_i64() else { continue };
         let text = format!("what the person said on the screen (ask {id}) was being answered when its process ended: it was not answered");
-        if db.tx(&[Statement::new(sql("UPDATE asks SET status = 'failed' WHERE id = ?1 AND status = 'answering'")).param(id).changed(1), line_statement(&text)])?.committed {
+        if db
+            .tx(&[Statement::new(sql("UPDATE asks SET status = 'failed' WHERE id = ?1 AND status = 'answering'")).param(id).changed(1), line_statement(&text)])?
+            .committed
+        {
             let _ = host.inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said: {text}.", s.compartment));
             out.push(json!({"ask": id, "status": "failed"}));
         }
@@ -1564,7 +1619,8 @@ fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                     .param(if gone { "failed" } else { "new" })])?;
                 log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
                 if gone {
-                    let _ = host.inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said ({HEARD_ATTEMPTS} tries): {e}", s.compartment));
+                    let _ = host
+                        .inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said ({HEARD_ATTEMPTS} tries): {e}", s.compartment));
                 }
                 out.push(json!({"ask": id, "status": if gone { "failed" } else { "new" }, "error": e.to_string()}));
                 break;
@@ -1601,10 +1657,8 @@ fn check_coordinator(client: &cpt_client::Cpt, s: &mut Settings) -> Result<()> {
         .find(|i| i["compartment"] == s.compartment.as_str())
         .ok_or_else(|| format!("no compartment {}", s.compartment))?;
     let roles: Vec<&Value> = mine["label"]["roles"].as_array().into_iter().flatten().collect();
-    let role = roles
-        .iter()
-        .find(|r| r["name"] == s.coordinator.as_str())
-        .ok_or_else(|| format!("the label of {} has no role {}", s.compartment, s.coordinator))?;
+    let role =
+        roles.iter().find(|r| r["name"] == s.coordinator.as_str()).ok_or_else(|| format!("the label of {} has no role {}", s.compartment, s.coordinator))?;
     let writes = role["write"].as_array().is_none_or(|w| !w.is_empty());
     if writes || role["shell"] != false {
         return Err(format!("role {} must not write or use a shell (write = [], shell = false): it only coordinates", s.coordinator).into());
@@ -1624,7 +1678,11 @@ fn check_coordinator(client: &cpt_client::Cpt, s: &mut Settings) -> Result<()> {
 /// "writer: writes work/; no shell" from a label role.
 fn reach_of(name: &str, role: &Value) -> String {
     let write: Vec<&str> = role["write"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let write = if write.is_empty() { "writes nothing".to_owned() } else { format!("writes {}", write.iter().map(|w| format!("{}/", w.trim_end_matches('/'))).collect::<Vec<_>>().join(", ")) };
+    let write = if write.is_empty() {
+        "writes nothing".to_owned()
+    } else {
+        format!("writes {}", write.iter().map(|w| format!("{}/", w.trim_end_matches('/'))).collect::<Vec<_>>().join(", "))
+    };
     let shell = if role["shell"] == true { "has a shell" } else { "no shell" };
     format!("{name}: {write}; {shell}")
 }
@@ -1663,11 +1721,7 @@ fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
 /// the person is asked. Never a guess, never one signal over another.
 fn route(desks: &[(String, String)], to: Option<&str>, at: Option<&str>, cwd: &std::path::Path) -> std::result::Result<String, String> {
     let names: Vec<&str> = desks.iter().map(|(c, _)| c.as_str()).collect();
-    let here = desks
-        .iter()
-        .filter(|(_, f)| cwd.starts_with(f))
-        .max_by_key(|(_, f)| f.len())
-        .map(|(c, _)| c.as_str());
+    let here = desks.iter().filter(|(_, f)| cwd.starts_with(f)).max_by_key(|(_, f)| f.len()).map(|(c, _)| c.as_str());
     let signals: Vec<&str> = [to, at, here].into_iter().flatten().collect();
     if let Some(bad) = signals.iter().find(|s| !names.contains(s)) {
         return Err(format!("no desk for {bad:?} (desks: {})", names.join(", ")));
@@ -1940,8 +1994,10 @@ mod tests {
             }
             Ok(by
                 .into_iter()
-                .map(|(r, (n, first))| json!({"recipe": r, "accepted": n, "rejected": 0, "reworks": n - first,
-                    "accepted_first_time": first as f64 / n as f64, "review_notes": ["w1: verdict rework: wrong tone"]}))
+                .map(|(r, (n, first))| {
+                    json!({"recipe": r, "accepted": n, "rejected": 0, "reworks": n - first,
+                    "accepted_first_time": first as f64 / n as f64, "review_notes": ["w1: verdict rework: wrong tone"]})
+                })
                 .collect())
         }
     }
@@ -1963,7 +2019,10 @@ mod tests {
         fn said(&self, channel: &str, id: &str, text: &str, real: bool) -> i64 {
             let mut log = self.log.borrow_mut();
             let line = log.len() as i64 + 1;
-            log.push((line, json!({"tool": "cpt channel", "event": "received", "compartment": "tenant", "channel": channel, "path": format!("inbox/chat/{id}.json")})));
+            log.push((
+                line,
+                json!({"tool": "cpt channel", "event": "received", "compartment": "tenant", "channel": channel, "path": format!("inbox/chat/{id}.json")}),
+            ));
             if real {
                 self.messages.borrow_mut().insert(line, json!({"channel": channel, "place": "C-OPS", "from": "U1", "id": id, "thread": null, "text": text}));
             }
@@ -1972,7 +2031,10 @@ mod tests {
         fn landed(&self, source: &str, path: &str) {
             let mut log = self.log.borrow_mut();
             let line = log.len() as i64 + 1;
-            log.push((line, json!({"tool": "cpt intake", "event": "poll", "compartment": "tenant", "source": source, "landed": [{"path": path, "sha256": "ab"}]})));
+            log.push((
+                line,
+                json!({"tool": "cpt intake", "event": "poll", "compartment": "tenant", "source": source, "landed": [{"path": path, "sha256": "ab"}]}),
+            ));
         }
     }
 
@@ -1997,7 +2059,8 @@ mod tests {
         let abs = |x: &str| if cfg!(windows) { format!("C:{x}") } else { x.to_owned() };
         let one = desks_of(&json!({"folder": abs("/t/acme"), "compartment": "acme", "roles": ["w"]})).unwrap();
         assert_eq!(one.len(), 1);
-        let many = desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "roles": ["w"]}, "beta": {"folder": abs("/t/beta"), "roles": ["w"]}}})).unwrap();
+        let many =
+            desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "roles": ["w"]}, "beta": {"folder": abs("/t/beta"), "roles": ["w"]}}})).unwrap();
         assert_eq!(many.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["acme", "beta"]);
         assert!(desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "compartment": "beta"}}})).is_err());
         assert!(desks_of(&json!({"desks": {"acme": {"folder": "rel"}}})).is_err());
@@ -2009,7 +2072,10 @@ mod tests {
         let mut s = settings();
         s.sources = vec!["mail".into()];
         let host = Scripted::new(&[
-            ("coordinator", r#"{"reply": "A writer will answer the mail as it comes.", "actions": [{"open": {"title": "Mail", "role": "writer", "goal": "Answer customer mail"}}, {"watch": {"thread": "t1", "source": "mail"}}, {"watch": {"thread": "t1", "source": "fax"}}]}"#),
+            (
+                "coordinator",
+                r#"{"reply": "A writer will answer the mail as it comes.", "actions": [{"open": {"title": "Mail", "role": "writer", "goal": "Answer customer mail"}}, {"watch": {"thread": "t1", "source": "mail"}}, {"watch": {"thread": "t1", "source": "fax"}}]}"#,
+            ),
             ("writer", "Ready; nothing yet."),
             ("coordinator", r#"{"reply": "Waiting for mail.", "actions": []}"#),
         ]);
@@ -2023,10 +2089,8 @@ mod tests {
         // Mail comes: the next tick wakes t1 with it, once.
         host.landed("mail", "inbox/mail/1.eml");
         host.landed("calendar", "inbox/cal/x.ics");
-        *host.answers.borrow_mut() = vec![
-            ("coordinator".into(), r#"{"reply": "Answered.", "actions": []}"#.into()),
-            ("writer".into(), "Answered 1.eml.".into()),
-        ];
+        *host.answers.borrow_mut() =
+            vec![("coordinator".into(), r#"{"reply": "Answered.", "actions": []}"#.into()), ("writer".into(), "Answered 1.eml.".into())];
         let a = tick(&db, &host, &s).unwrap();
         assert_eq!(a["woke"], json!([{"thread": "t1", "events": 1}]), "{a}");
         assert!(host.told.borrow().iter().any(|t| t.0 == "writer" && t.2.contains("inbox/mail/1.eml") && !t.2.contains("x.ics")));
@@ -2066,7 +2130,10 @@ mod tests {
         let db = db();
         let s = settings();
         let host = Scripted::new(&[
-            ("coordinator", r#"Sure. {"reply": "I'll have a writer draft it.", "actions": [{"open": {"title": "Draft", "role": "writer", "goal": "Draft the memo"}}]}"#),
+            (
+                "coordinator",
+                r#"Sure. {"reply": "I'll have a writer draft it.", "actions": [{"open": {"title": "Draft", "role": "writer", "goal": "Draft the memo"}}]}"#,
+            ),
             ("writer", "Drafted work/memo.md. Left: numbers. Need: nothing."),
             ("coordinator", r#"{"reply": "The draft is in work/memo.md.", "actions": []}"#),
         ]);
@@ -2467,7 +2534,8 @@ mod tests {
     #[test]
     fn thread_turns_run_at_once_up_to_parallel_and_each_keeps_its_own_report() {
         let db = db();
-        let s = Settings::from(&json!({"compartment": "tenant", "roles": ["writer"], "max_open": 8, "max_turns": 4, "daily_turns": 50, "parallel": 3})).unwrap();
+        let s =
+            Settings::from(&json!({"compartment": "tenant", "roles": ["writer"], "max_open": 8, "max_turns": 4, "daily_turns": 50, "parallel": 3})).unwrap();
         for (i, goal) in ["a", "b", "c", "d"].iter().enumerate() {
             apply(&db, &Scripted::new(&[]), &s, &Action::Open { title: format!("T{i}"), role: "writer".into(), goal: (*goal).into() }).unwrap().unwrap();
         }
@@ -2489,15 +2557,19 @@ mod tests {
     fn a_beat_renews_while_the_work_runs_and_stops_with_it() {
         let n = std::sync::atomic::AtomicUsize::new(0);
         // The work goes on until it has seen three beats (however slow the machine).
-        let out = with_beat(std::time::Duration::from_millis(20), || {
-            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }, || {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while n.load(std::sync::atomic::Ordering::SeqCst) < 3 && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            7
-        });
+        let out = with_beat(
+            std::time::Duration::from_millis(20),
+            || {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+            || {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while n.load(std::sync::atomic::Ordering::SeqCst) < 3 && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                7
+            },
+        );
         assert_eq!(out, 7);
         let beats = n.load(std::sync::atomic::Ordering::SeqCst);
         assert!(beats >= 3, "{beats}");

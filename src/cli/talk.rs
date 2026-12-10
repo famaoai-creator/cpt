@@ -15,7 +15,10 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let (mut order, mut turns, mut until, mut stdin, mut rest) = (None, 6usize, None, false, args);
     let (mut ext_ref, mut carries): (Option<&str>, Vec<String>) = (None, Vec::new());
     let pair = |s: &str| -> Result<(String, String), String> {
-        s.split_once('=').map(|(a, b)| (a.to_owned(), b.to_owned())).filter(|(a, b)| !a.is_empty() && !b.is_empty()).ok_or_else(|| format!("'{s}': give <name>=<value>"))
+        s.split_once('=')
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .filter(|(a, b)| !a.is_empty() && !b.is_empty())
+            .ok_or_else(|| format!("'{s}': give <name>=<value>"))
     };
     loop {
         match rest {

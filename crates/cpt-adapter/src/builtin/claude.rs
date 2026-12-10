@@ -5,8 +5,8 @@
 //! process it starts; the hook covers the file tools, which run outside it.
 
 use crate::{
-    claude_deny, glob_reach, mcp_server_of, path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut,
-    Launch, McpLoading, ModelLimit, Reach, Refusals, Rules, Usage, UsageSource,
+    claude_deny, glob_reach, mcp_server_of, path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading,
+    ModelLimit, Reach, Refusals, Rules, Usage, UsageSource,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -16,8 +16,16 @@ pub struct Claude;
 
 /// Settings an LLM contract may not set.
 const RESERVED: &[&str] = &[
-    "hooks", "permissions", "sandbox", "mcpServers", "enabledMcpjsonServers", "disableAllHooks", "model", "effortLevel",
-    "syncClaudeAiSkills", "syncClaudeAiPlugins",
+    "hooks",
+    "permissions",
+    "sandbox",
+    "mcpServers",
+    "enabledMcpjsonServers",
+    "disableAllHooks",
+    "model",
+    "effortLevel",
+    "syncClaudeAiSkills",
+    "syncClaudeAiPlugins",
 ];
 
 /// Tools that reach nothing outside the session: the shell (confined by the sandbox),
@@ -27,8 +35,20 @@ const RESERVED: &[&str] = &[
 const SHELL: &[&str] = &["Bash", "BashOutput", "KillShell"];
 
 const INSIDE: &[&str] = &[
-    "Task", "Agent", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
-    "TaskOutput", "TaskStop", "TodoWrite", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion", "ToolSearch", "Skill",
+    "Task",
+    "Agent",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "TaskOutput",
+    "TaskStop",
+    "TodoWrite",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "AskUserQuestion",
+    "ToolSearch",
+    "Skill",
 ];
 
 /// Context windows of the Claude models (platform.claude.com, models overview, 2026-12):
@@ -98,10 +118,28 @@ impl Adapter for Claude {
             refusals: Refusals {
                 subcommands: strings(&["mcp", "gateway", "install", "update", "upgrade", "ultrareview", "attach", "respawn"]),
                 flags: strings(&[
-                    "--settings", "--setting-sources", "--mcp-config", "--dangerously-skip-permissions",
-                    "--allow-dangerously-skip-permissions", "--add-dir", "--bare", "--safe-mode", "--plugin-dir", "--plugin-url",
-                    "--chrome", "--ide", "--cloud", "--teleport", "--remote-control", "--desktop", "--bg", "--background",
-                    "--environment", "--model", "--effort", "--fallback-model",
+                    "--settings",
+                    "--setting-sources",
+                    "--mcp-config",
+                    "--dangerously-skip-permissions",
+                    "--allow-dangerously-skip-permissions",
+                    "--add-dir",
+                    "--bare",
+                    "--safe-mode",
+                    "--plugin-dir",
+                    "--plugin-url",
+                    "--chrome",
+                    "--ide",
+                    "--cloud",
+                    "--teleport",
+                    "--remote-control",
+                    "--desktop",
+                    "--bg",
+                    "--background",
+                    "--environment",
+                    "--model",
+                    "--effort",
+                    "--fallback-model",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would leave them (other settings or MCP \
                       servers, no hooks or permissions, more folders, the browser, the IDE, cloud or background \
@@ -124,7 +162,13 @@ impl Adapter for Claude {
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&[
-                "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/skills", ".claude/agents", ".claude/commands",
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                ".claude/CLAUDE.md",
+                ".claude/rules",
+                ".claude/skills",
+                ".claude/agents",
+                ".claude/commands",
             ]),
             model_limits: CLAUDE_MODELS.iter().map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o) }).collect(),
             // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
@@ -143,12 +187,14 @@ impl Adapter for Claude {
     /// Anthropic API.
     fn detect(&self) -> Vec<crate::detect::Sign> {
         use crate::detect::Sign;
-        let server = |name: &str, port: u16, path: &str| Sign::Server {
+        let server = |name: &str, port: u16, path: &str| {
+            Sign::Server {
             name: name.into(),
             port,
             path: path.into(),
             detail: "model '${model}' on localhost:${port} (data stays on this machine; Claude Code needs the server's Anthropic-compatible API)".into(),
             connection: "[${name}]\nkind = \"llm\"\nenv = { ANTHROPIC_BASE_URL = \"http://localhost:${port}\", ANTHROPIC_AUTH_TOKEN = \"${server}\" }\nmodel = \"${model}\"\nmodels = [\"${model}\"]\n".into(),
+        }
         };
         vec![
             Sign::Env {
@@ -257,10 +303,7 @@ impl Adapter for Claude {
         // Only the compartment's own user settings (in its agent folder, which sessions do
         // not write) and cpt's: settings files in the project folders, which a session can
         // write, would otherwise be merged in at the next start (hooks, env, sandbox paths).
-        let mut args = vec![
-            "--settings".into(), settings_file, "--setting-sources".into(), "user".into(),
-            "--mcp-config".into(), mcp_file,
-        ];
+        let mut args = vec!["--settings".into(), settings_file, "--setting-sources".into(), "user".into(), "--mcp-config".into(), mcp_file];
         // Only cpt's servers: --strict-mcp-config. It also drops the claude.ai connectors
         // (verified with Claude Code 2.1.337), so when the label keeps them it is left out
         // and cpt run refuses to start while other server definitions are there (a
@@ -280,12 +323,8 @@ impl Adapter for Claude {
     fn classify(&self, tool: &str, ti: &Value, cwd: &Path) -> Result<Reach, String> {
         Ok(match tool {
             "Read" => Reach::Files(vec![(Access::Read, path_in(ti, &["file_path"]).ok_or("Read without file_path")?)]),
-            "Write" | "Edit" | "MultiEdit" => {
-                Reach::Files(vec![(Access::Write, path_in(ti, &["file_path"]).ok_or("write tool without file_path")?)])
-            }
-            "NotebookEdit" => {
-                Reach::Files(vec![(Access::Write, path_in(ti, &["notebook_path"]).ok_or("NotebookEdit without notebook_path")?)])
-            }
+            "Write" | "Edit" | "MultiEdit" => Reach::Files(vec![(Access::Write, path_in(ti, &["file_path"]).ok_or("write tool without file_path")?)]),
+            "NotebookEdit" => Reach::Files(vec![(Access::Write, path_in(ti, &["notebook_path"]).ok_or("NotebookEdit without notebook_path")?)]),
             "Grep" => Reach::Files(vec![(Access::Read, path_in(ti, &["path"]).unwrap_or_else(|| cwd.to_path_buf()))]),
             "Glob" => glob_reach(path_in(ti, &["path"]).unwrap_or_else(|| cwd.to_path_buf()), ti["pattern"].as_str()),
             "WebFetch" | "WebSearch" => Reach::Connection(crate::WEB.into()),

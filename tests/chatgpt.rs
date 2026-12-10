@@ -150,8 +150,15 @@ fn the_label_must_allow_codex_too() {
 #[test]
 fn codex_sessions_get_apps_only_when_allowed_and_each_app_is_judged() {
     use cpt::adapter::{builtin::codex::Codex, Adapter, Reach, Rules};
-    let r = Rules { compartment: "company-b".into(), agent_home: "/s/b.codex".into(), dir: "/t/b".into(), hook_command: "'/bin/cpt' hook codex".into(), ..Rules::default() };
-    let config = |r: &Rules| -> toml::Table { toml::from_str(&Codex.launch(r).unwrap().files.iter().find(|f| f.0.ends_with("config.toml")).unwrap().1).unwrap() };
+    let r = Rules {
+        compartment: "company-b".into(),
+        agent_home: "/s/b.codex".into(),
+        dir: "/t/b".into(),
+        hook_command: "'/bin/cpt' hook codex".into(),
+        ..Rules::default()
+    };
+    let config =
+        |r: &Rules| -> toml::Table { toml::from_str(&Codex.launch(r).unwrap().files.iter().find(|f| f.0.ends_with("config.toml")).unwrap().1).unwrap() };
     assert_eq!(config(&r)["features"]["apps"].as_bool(), Some(false));
     let on = Rules { chatgpt: true, ..r.clone() };
     assert_eq!(config(&on)["features"]["apps"].as_bool(), Some(true));

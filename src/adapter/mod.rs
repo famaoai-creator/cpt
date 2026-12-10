@@ -125,7 +125,8 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     if !builtin && (by_name(&d.name).is_some() || ["cpt", "llm", "web", "claude-ai"].contains(&d.name.as_str())) {
         return Err(format!("adapter name '{}' is taken", d.name));
     }
-    let suffix_ok = d.home_suffix.strip_prefix('.').is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+    let suffix_ok =
+        d.home_suffix.strip_prefix('.').is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
     if !(suffix_ok || builtin && d.home_suffix.is_empty()) {
         return Err(format!("adapter '{}': its folder suffix must be '.' and a name, not {:?}", d.name, d.home_suffix));
     }

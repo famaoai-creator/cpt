@@ -1,0 +1,4 @@
+# The repository's style: long lines, short constructs kept on one line.
+# CI checks it (cargo fmt --all -- --check).
+max_width = 160
+use_small_heuristics = "Max"

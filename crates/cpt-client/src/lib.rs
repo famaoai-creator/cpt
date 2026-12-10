@@ -111,8 +111,25 @@ const FOLDERS: &[&str] = &[env::CONFIG_DIR, env::STATE_DIR, env::SECRET_BACKEND,
 /// The user's basics, and where the desktop's display and sound are (cpt's drivers record,
 /// play and capture through them: on Linux without these there is no screen or audio).
 const BASICS: &[&str] = &[
-    "PATH", "HOME", "USERPROFILE", "USER", "USERNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM", "TMPDIR", "TEMP", "SystemRoot",
-    "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS",
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "USER",
+    "USERNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TZ",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "SystemRoot",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "PULSE_SERVER",
+    "DBUS_SESSION_BUS_ADDRESS",
 ];
 
 /// The variables a cpt call keeps (the rest is cleared): the basics, cpt's folders, and a
@@ -284,8 +301,7 @@ impl Cpt {
         };
         let diagnostics = drain(child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?);
         let mut stdout = Vec::new();
-        let read = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?
-            .take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout);
+        let read = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout);
         if read.is_err() || stdout.len() > max_bytes {
             let _ = child.kill();
         }
@@ -294,8 +310,7 @@ impl Cpt {
             // A cpt that stopped reading (it refused early) says why on stderr.
             let _ = w.join();
         }
-        let stderr = diagnostics.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?
-            .map_err(|e| err("spawn", e.to_string()))?;
+        let stderr = diagnostics.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?.map_err(|e| err("spawn", e.to_string()))?;
         read.map_err(|e| err("spawn", e.to_string()))?;
         if stdout.len() > max_bytes {
             return Err(err("protocol", "CPT response exceeds the output size limit"));
@@ -375,7 +390,8 @@ impl Cpt {
     fn at_terminal(&self, args: &[&str], request: &Value, schema: &str) -> Result<Answer, Error> {
         let dir = std::env::temp_dir();
         let path = dir.join(format!("cpt-request-{}-{}.json", std::process::id(), nonce()));
-        write_private(&path, &serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?).map_err(|e| err("spawn", format!("{}: {e}", path.display())))?;
+        write_private(&path, &serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?)
+            .map_err(|e| err("spawn", format!("{}: {e}", path.display())))?;
         let p = path.to_string_lossy().into_owned();
         let mut a: Vec<&str> = args.to_vec();
         a.extend(["--in", p.as_str()]);
@@ -879,7 +895,9 @@ impl Store {
         let a = self.go(&r)?.value;
         Ok(a["items"]
             .as_array()
-            .map(|xs| xs.iter().map(|x| (x["key"].as_str().unwrap_or_default().to_owned(), x["value"].clone(), x["version"].as_i64().unwrap_or_default())).collect())
+            .map(|xs| {
+                xs.iter().map(|x| (x["key"].as_str().unwrap_or_default().to_owned(), x["value"].clone(), x["version"].as_i64().unwrap_or_default())).collect()
+            })
             .unwrap_or_default())
     }
 
@@ -1111,7 +1129,11 @@ impl Dialog {
         r["person_only"] = json!(q.person_only);
         r["carries"] = json!(q.carries);
         // The person is at this terminal: cpt asks there.
-        let a = if std::io::stdin().is_terminal() { self.cpt.at_terminal(&["dialog"], &r, "cpt.dialog/1")? } else { self.cpt.send(&["dialog"], &r, "cpt.dialog/1")? };
+        let a = if std::io::stdin().is_terminal() {
+            self.cpt.at_terminal(&["dialog"], &r, "cpt.dialog/1")?
+        } else {
+            self.cpt.send(&["dialog"], &r, "cpt.dialog/1")?
+        };
         Ok(asked(&a.value))
     }
 

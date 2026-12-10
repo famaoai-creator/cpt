@@ -10,7 +10,9 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
     let state = state_dir().ok_or("HOME is not set")?;
     let config = config_dir().ok_or("HOME is not set")?;
     let loops = cpt::loops::read(&config)?;
-    let find = |name: &str| loops.iter().find(|l| l.name == name).cloned().ok_or_else(|| CptError::from(format!("no loop {name:?} in {}", config.join(cpt::loops::FILE).display())));
+    let find = |name: &str| {
+        loops.iter().find(|l| l.name == name).cloned().ok_or_else(|| CptError::from(format!("no loop {name:?} in {}", config.join(cpt::loops::FILE).display())))
+    };
     let now = cpt::clock::now_unix();
     match rest {
         [] | ["list"] | ["status"] => {

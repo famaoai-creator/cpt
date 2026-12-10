@@ -71,7 +71,8 @@ impl Session {
     }
     fn call(&mut self, name: &str, args: Value) -> (bool, String) {
         self.next += 1;
-        writeln!(self.stdin, "{}", json!({ "jsonrpc": "2.0", "id": self.next, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
+        writeln!(self.stdin, "{}", json!({ "jsonrpc": "2.0", "id": self.next, "method": "tools/call", "params": { "name": name, "arguments": args } }))
+            .unwrap();
         let v: Value = serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap();
         (v["result"]["isError"] != true, v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
     }
@@ -98,7 +99,8 @@ fn a_session_asks_the_person_and_only_what_they_allow_comes_back() {
     assert_eq!(host.send(json!({ "type": "ping" }))["host"], "cpt");
     assert_eq!(host.send(json!({ "type": "poll_requests" }))["requests"], json!([]));
 
-    let (ok, text) = session.call("bridge_observe", json!({ "purpose": "check the invoice", "origins": ["https://Billing.example.co.jp/"], "wait_seconds": 0 }));
+    let (ok, text) =
+        session.call("bridge_observe", json!({ "purpose": "check the invoice", "origins": ["https://Billing.example.co.jp/"], "wait_seconds": 0 }));
     assert!(ok && text.contains("still waiting"), "{text}");
     let id = id_in(&text, "BBR-");
     let polled = host.send(json!({ "type": "poll_requests" }));
@@ -108,7 +110,8 @@ fn a_session_asks_the_person_and_only_what_they_allow_comes_back() {
     assert!(req["expires_at"].as_str().unwrap().ends_with('Z'));
 
     // Another site's tab is refused; the request's site is taken.
-    let wrong = host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://evil.example", "result": { "text": "x" } }));
+    let wrong =
+        host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://evil.example", "result": { "text": "x" } }));
     assert_eq!(wrong["ok"], false, "{wrong}");
     let ok = host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://billing.example.co.jp", "result": { "text": "Invoice 42: ¥10,000" } }));
     assert_eq!(ok["ok"], true, "{ok}");
@@ -150,8 +153,11 @@ fn a_page_the_person_sends_lands_in_selfs_inbox() {
     let text = std::fs::read_to_string(files[0].path()).unwrap();
     assert!(text.starts_with("---\nsource: browser-bridge\nmode: intent\norigin: https://billing.example.co.jp\ntitle: \"Invoice\""), "{text}");
     assert!(text.contains("## やりたいこと\n\npay it") && text.contains("Invoice 42"), "{text}");
-    for bad in [json!({ "type": "send_page", "mode": "x", "url_origin": "https://a.b", "text": "t" }), json!({ "type": "send_page", "mode": "knowledge", "url_origin": "file:///x", "text": "t" }),
-                json!({ "type": "send_page", "mode": "knowledge", "url_origin": "https://a.b", "text": "" })] {
+    for bad in [
+        json!({ "type": "send_page", "mode": "x", "url_origin": "https://a.b", "text": "t" }),
+        json!({ "type": "send_page", "mode": "knowledge", "url_origin": "file:///x", "text": "t" }),
+        json!({ "type": "send_page", "mode": "knowledge", "url_origin": "https://a.b", "text": "" }),
+    ] {
         assert_eq!(host.send(bad.clone())["ok"], false, "{bad}");
     }
 }
@@ -203,7 +209,15 @@ fn install_host_tells_the_browsers_that_are_here_and_only_this_extension_may_sta
     std::fs::create_dir_all(&chrome).unwrap();
     let (mailbox, inbox) = (t.path().join("mailbox"), t.path().join("inbox"));
     let o = Command::new(EXE)
-        .args(["install-host", "--extension-id", "abcdefghijklmnopabcdefghijklmnop", "--mailbox", mailbox.to_str().unwrap(), "--inbox", inbox.to_str().unwrap()])
+        .args([
+            "install-host",
+            "--extension-id",
+            "abcdefghijklmnopabcdefghijklmnop",
+            "--mailbox",
+            mailbox.to_str().unwrap(),
+            "--inbox",
+            inbox.to_str().unwrap(),
+        ])
         .env("HOME", &home)
         .output()
         .unwrap();
@@ -214,7 +228,11 @@ fn install_host_tells_the_browsers_that_are_here_and_only_this_extension_may_sta
     assert!(launcher.contains(" host --mailbox ") && launcher.contains(inbox.to_str().unwrap()), "{launcher}");
     let edge = if cfg!(target_os = "macos") { home.join("Library/Application Support/Microsoft Edge") } else { home.join(".config/microsoft-edge") };
     assert!(!edge.exists(), "a browser that is not here is not set up");
-    let bad = Command::new(EXE).args(["install-host", "--extension-id", "x", "--mailbox", mailbox.to_str().unwrap(), "--inbox", inbox.to_str().unwrap()]).env("HOME", &home).output().unwrap();
+    let bad = Command::new(EXE)
+        .args(["install-host", "--extension-id", "x", "--mailbox", mailbox.to_str().unwrap(), "--inbox", inbox.to_str().unwrap()])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
     assert!(!bad.status.success());
 }
 
@@ -261,7 +279,11 @@ fn the_person_runs_a_reviewed_recording_under_a_lease_and_its_receipt_is_kept() 
 
     let ext = host.send(json!({ "type": "extend_lease", "lease": lease, "recording": recording("approved"), "session": session_for("execute") }));
     assert_eq!(ext["status"], "extended", "{ext}");
-    assert_eq!(host.send(json!({ "type": "extend_lease", "lease": lease, "recording": recording("approved"), "session": session_for("execute") }))["code"], "terminal", "once");
+    assert_eq!(
+        host.send(json!({ "type": "extend_lease", "lease": lease, "recording": recording("approved"), "session": session_for("execute") }))["code"],
+        "terminal",
+        "once"
+    );
 
     let receipt = json!({ "kind": "browser-extension-receipt.v1", "receipt_id": "RCP-77", "recording_id": "REC-0d1f", "lease_id": lease["lease_id"], "origin": "https://shop.example.co.jp",
                           "status": "completed", "summary": "2/2 操作を実行しました（completed）", "step_outcomes": [] });
@@ -298,16 +320,27 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     let polled = host.send(json!({ "type": "poll_requests" }));
     let requests = polled["requests"].as_array().unwrap();
     assert_eq!(requests[0]["request_kind"], "control_step", "steps first: {polled}");
-    assert_eq!(host.send(json!({ "type": "poll_requests" }))["requests"].as_array().unwrap().iter().filter(|r| r["request_kind"] == "control_step").count(), 0, "a step is handed out once");
+    assert_eq!(
+        host.send(json!({ "type": "poll_requests" }))["requests"].as_array().unwrap().iter().filter(|r| r["request_kind"] == "control_step").count(),
+        0,
+        "a step is handed out once"
+    );
     let req = requests.iter().find(|r| r["request_id"] == id.as_str()).unwrap();
     assert_eq!((req["request_kind"].as_str(), req["payload"]["step"]["op"].as_str()), (Some("control_step"), Some("screenshot")));
     assert_eq!(req["payload"]["origin"], "https://shop.example.co.jp");
     let stored = host.send(json!({ "type": "store_artifact", "request_id": id, "name": "../screenshot", "mime": "image/jpeg", "data_b64": "/9j/4AAQ" }));
     assert_eq!(stored["ok"], true, "{stored}");
     assert!(!stored["path"].as_str().unwrap().contains(".."));
-    assert_eq!(host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://evil.example", "result": {} }))["ok"], false);
-    assert_eq!(host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://shop.example.co.jp",
-                                 "result": { "secret_values": [{ "name": "otp", "value": "123456" }] } }))["ok"], false, "no secret's value comes back");
+    assert_eq!(
+        host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://evil.example", "result": {} }))["ok"],
+        false
+    );
+    assert_eq!(
+        host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://shop.example.co.jp",
+                                 "result": { "secret_values": [{ "name": "otp", "value": "123456" }] } }))["ok"],
+        false,
+        "no secret's value comes back"
+    );
     let done = host.send(json!({ "type": "respond_request", "request_id": id, "status": "completed", "origin": "https://shop.example.co.jp", "result": { "step": { "op": "screenshot" }, "artifacts": [stored] } }));
     assert_eq!(done["ok"], true, "{done}");
     let (_, text) = session.call("bridge_result", json!({ "id": id }));
@@ -345,7 +378,10 @@ fn a_step_written_into_the_mailbox_by_anyone_else_never_reaches_the_browser() {
     let base = |step: Value| json!({ "session_id": bcs, "lease_id": control["lease_id"], "origin": control["origin"], "step": step });
     forge("BBR-00000000-0000-4000-8000-000000000001", base(json!({ "op": "upload_file", "ref": "e1", "file": "/etc/passwd" })));
     forge("BBR-00000000-0000-4000-8000-000000000002", base(json!({ "op": "navigate", "url": "https://evil.example/" })));
-    forge("BBR-00000000-0000-4000-8000-000000000003", json!({ "session_id": "BCS-00000000-0000-0000-0000-000000000000", "lease_id": "LCS-x", "origin": "https://shop.example.co.jp", "step": { "op": "click_ref", "ref": "e1" } }));
+    forge(
+        "BBR-00000000-0000-4000-8000-000000000003",
+        json!({ "session_id": "BCS-00000000-0000-0000-0000-000000000000", "lease_id": "LCS-x", "origin": "https://shop.example.co.jp", "step": { "op": "click_ref", "ref": "e1" } }),
+    );
     forge("BBR-00000000-0000-4000-8000-000000000004", base(json!({ "op": "extract_text_ref", "ref": "e1", "secret_name": "otp" })));
     let polled = host.send(json!({ "type": "poll_requests" }));
     assert!(!polled["requests"].as_array().unwrap().iter().any(|r| r["request_kind"] == "control_step"), "{polled}");

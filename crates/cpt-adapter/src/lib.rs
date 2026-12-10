@@ -532,7 +532,11 @@ pub fn unix_of_rfc3339(s: &str) -> Option<i64> {
         "Z" | "z" | "" => 0,
         o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && &o[3..4] == ":" => {
             let v = o[1..3].parse::<i64>().ok()? * 3600 + o[4..6].parse::<i64>().ok()? * 60;
-            if o.starts_with('+') { v } else { -v }
+            if o.starts_with('+') {
+                v
+            } else {
+                -v
+            }
         }
         _ => return None,
     };

@@ -55,27 +55,17 @@ const MAX_LINE: usize = 4000;
 const MAX_ROUNDS: usize = 999;
 
 fn sha256_hex(b: &[u8]) -> String {
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn id_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && !s.starts_with('-')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:@-".contains(c))
+    !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:@-".contains(c))
 }
 
 /// Text of up to `max` characters, without control characters (tabs and, if `lines`, new
 /// lines aside).
 fn text_ok(s: &str, max: usize, what: &str, lines: bool) -> Result<String, String> {
-    if s.chars().count() > max
-        || s.chars()
-            .any(|c| c.is_control() && c != '\t' && !(lines && c == '\n'))
-    {
+    if s.chars().count() > max || s.chars().any(|c| c.is_control() && c != '\t' && !(lines && c == '\n')) {
         return Err(format!("{what}: text of up to {max} characters"));
     }
     Ok(s.to_owned())
@@ -98,10 +88,7 @@ pub struct Target {
 
 impl Target {
     fn rel(&self, p: &Path) -> String {
-        p.strip_prefix(&self.folder)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .replace('\\', "/")
+        p.strip_prefix(&self.folder).unwrap_or(p).to_string_lossy().replace('\\', "/")
     }
 }
 
@@ -115,9 +102,7 @@ fn inside(folder: &Path, others: &[PathBuf], p: &Path) -> Option<PathBuf> {
 
 /// The name a Work's id has in a file name (`:` and the like are `_`).
 fn file_id(work: &str) -> String {
-    work.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "._@-".contains(c) { c } else { '_' })
-        .collect()
+    work.chars().map(|c| if c.is_ascii_alphanumeric() || "._@-".contains(c) { c } else { '_' }).collect()
 }
 
 /// Work `work` of `compartment`, as cpt answers for it: its first Markdown artifact, the
@@ -126,13 +111,8 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
     if !id_ok(work) {
         return Err(format!("{work:?} is not a work id"));
     }
-    let folder = src
-        .folder(compartment)
-        .ok_or(format!("no compartment {compartment}"))?
-        .to_path_buf();
-    let folder = folder
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let folder = src.folder(compartment).ok_or(format!("no compartment {compartment}"))?.to_path_buf();
+    let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     // Compartments nested in this one's folder, as the console knows them and as cpt reads
     // the labels now: what is in them is theirs.
     let others: Vec<PathBuf> = src
@@ -145,11 +125,7 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         .filter(|d| d != &folder && d.starts_with(&folder))
         .collect();
     let w = src.json(Some(&folder), &["work", "show", work], "cpt.work/1")?;
-    let w = if w.get("criteria").is_some() {
-        w
-    } else {
-        w["work"].clone()
-    };
+    let w = if w.get("criteria").is_some() { w } else { w["work"].clone() };
     let artifact = w["criteria"]
         .as_array()
         .into_iter()
@@ -165,9 +141,7 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
             }
         })
         .find(|p| p.extension().is_some_and(|x| x == "md"))
-        .ok_or(format!(
-            "work {work} names no Markdown artifact (artifact = [\"....md\"] in its recipe)"
-        ))?;
+        .ok_or(format!("work {work} names no Markdown artifact (artifact = [\"....md\"] in its recipe)"))?;
     let artifact = inside(&folder, &others, &artifact).ok_or(format!(
         "{} is not there yet, or not in {compartment}'s folder (a compartment nested in it is not {compartment}'s): review it once it is delivered",
         artifact.display()
@@ -176,19 +150,11 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| id_ok(s))
-        .ok_or(format!(
-            "{}: its name is not a plain id (letters, digits, . _ : @ -)",
-            artifact.display()
-        ))?;
+        .ok_or(format!("{}: its name is not a plain id (letters, digits, . _ : @ -)", artifact.display()))?;
     let rendered = inside(&folder, &others, &artifact.with_extension("html"));
     let log = artifact.with_file_name(format!("{stem}.review-log.md"));
     let status = src.json(None, &["intake", "status"], "cpt.intake-status/1")?;
-    let rows = status
-        .get("items")
-        .and_then(Value::as_array)
-        .or(status.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let rows = status.get("items").and_then(Value::as_array).or(status.as_array()).cloned().unwrap_or_default();
     let drop_into = rows
         .iter()
         .find(|r| r["compartment"] == compartment && r["source"] == SOURCE && r["kind"] == "drop")
@@ -203,30 +169,13 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         None if !drop_into.exists()
             && drop_into.starts_with(&folder)
             && !others.iter().any(|o| drop_into.starts_with(o))
-            && !drop_into
-                .components()
-                .any(|c| c == std::path::Component::ParentDir) =>
+            && !drop_into.components().any(|c| c == std::path::Component::ParentDir) =>
         {
             drop_into
         }
-        None => {
-            return Err(format!(
-                "{}: the drop folder is not in {compartment}'s folder",
-                drop_into.display()
-            ))
-        }
+        None => return Err(format!("{}: the drop folder is not in {compartment}'s folder", drop_into.display())),
     };
-    Ok(Target {
-        compartment: compartment.to_owned(),
-        work: work.to_owned(),
-        folder,
-        others,
-        artifact,
-        rendered,
-        stem,
-        drop_into,
-        log,
-    })
+    Ok(Target { compartment: compartment.to_owned(), work: work.to_owned(), folder, others, artifact, rendered, stem, drop_into, log })
 }
 
 /// The file `p` of `t`'s compartment, up to `max` bytes, read where it is now: not a link,
@@ -234,13 +183,7 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
 /// file opened is the one checked (a link swapped in meanwhile is refused).
 fn read_inside(t: &Target, p: &Path, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let moved = || {
-        format!(
-            "{}: not a file in {}'s folder now (moved, or a link put in its place): open the review again",
-            p.display(),
-            t.compartment
-        )
-    };
+    let moved = || format!("{}: not a file in {}'s folder now (moved, or a link put in its place): open the review again", p.display(), t.compartment);
     let before = std::fs::symlink_metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
     if !before.file_type().is_file() {
         return Err(moved());
@@ -248,19 +191,14 @@ fn read_inside(t: &Target, p: &Path, max: u64) -> Result<Vec<u8>, String> {
     let c = inside(&t.folder, &t.others, p).ok_or_else(moved)?;
     let f = std::fs::File::open(&c).map_err(|e| format!("{}: {e}", p.display()))?;
     let m = f.metadata().map_err(|e| format!("{}: {e}", p.display()))?;
-    if !m.is_file()
-        || !same_file(&before, &m)
-        || inside(&t.folder, &t.others, p).as_ref() != Some(&c)
-    {
+    if !m.is_file() || !same_file(&before, &m) || inside(&t.folder, &t.others, p).as_ref() != Some(&c) {
         return Err(moved());
     }
     if m.len() > max {
         return Err(format!("{}: larger than {max} bytes", p.display()));
     }
     let mut b = Vec::new();
-    f.take(max + 1)
-        .read_to_end(&mut b)
-        .map_err(|e| format!("{}: {e}", p.display()))?;
+    f.take(max + 1).read_to_end(&mut b).map_err(|e| format!("{}: {e}", p.display()))?;
     if b.len() as u64 > max {
         return Err(format!("{}: larger than {max} bytes", p.display()));
     }
@@ -297,12 +235,7 @@ pub fn blocks(text: &str) -> Vec<Block> {
             continue;
         }
         let t = line.trim_start();
-        let split = |n: usize| {
-            (
-                line[..line.len() - t.len() + n].to_owned(),
-                t[n..].to_owned(),
-            )
-        };
+        let split = |n: usize| (line[..line.len() - t.len() + n].to_owned(), t[n..].to_owned());
         let (kind, (prefix, body)) = if t.starts_with("```") {
             fence = !fence;
             ("meta", (line.to_owned(), String::new()))
@@ -310,9 +243,7 @@ pub fn blocks(text: &str) -> Vec<Block> {
             ("code", split(0))
         } else if let Some(n) = (1..=6).find(|n| t.starts_with(&format!("{} ", "#".repeat(*n)))) {
             (["h1", "h2", "h3", "h4", "h5", "h6"][n - 1], split(n + 1))
-        } else if t.starts_with("<!--")
-            || (t.starts_with('|') && t.trim_matches(|c| "|:- ".contains(c)).is_empty())
-        {
+        } else if t.starts_with("<!--") || (t.starts_with('|') && t.trim_matches(|c| "|:- ".contains(c)).is_empty()) {
             ("meta", (line.to_owned(), String::new()))
         } else if t.starts_with('|') {
             ("row", split(0))
@@ -320,20 +251,12 @@ pub fn blocks(text: &str) -> Vec<Block> {
             ("quote", split(t.len() - r.len()))
         } else if t.starts_with("- ") || t.starts_with("* ") {
             ("li", split(2))
-        } else if let Some(d) = t
-            .find(". ")
-            .filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit()))
-        {
+        } else if let Some(d) = t.find(". ").filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit())) {
             ("li", split(d + 2))
         } else {
             ("p", split(0))
         };
-        out.push(Block {
-            line: i + 1,
-            kind,
-            prefix,
-            text: body,
-        });
+        out.push(Block { line: i + 1, kind, prefix, text: body });
     }
     out
 }
@@ -367,10 +290,7 @@ fn rounds(t: &Target) -> Vec<(u32, PathBuf, Value)> {
                         Some(n) => (n, true),
                         None => (number(&name, &older)?, false),
                     };
-                    let r: Value = read_inside(t, &e.path(), 4 << 20)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice(&b).ok())
-                        .unwrap_or(Value::Null);
+                    let r: Value = read_inside(t, &e.path(), 4 << 20).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
                     let mine = r["work"] == t.work.as_str() && r["artifact"] == artifact.as_str();
                     (mine || (named && r.is_null())).then(|| (n, e.path(), r))
                 })
@@ -383,10 +303,7 @@ fn rounds(t: &Target) -> Vec<(u32, PathBuf, Value)> {
 
 /// The log's text (empty when there is none, or it is not a file of the compartment).
 fn log_text(t: &Target) -> String {
-    read_inside(t, &t.log, 4 << 20)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default()
+    read_inside(t, &t.log, 4 << 20).ok().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
 /// The round headings of the log (`## Round N`).
@@ -394,14 +311,8 @@ pub fn answered(log: &str) -> Vec<u32> {
     log.lines()
         .filter_map(|l| {
             let r = l.trim().strip_prefix("##")?.trim_start();
-            let r = r
-                .strip_prefix("Round")
-                .or_else(|| r.strip_prefix("round"))?;
-            let n: String = r
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
+            let r = r.strip_prefix("Round").or_else(|| r.strip_prefix("round"))?;
+            let n: String = r.trim_start().chars().take_while(char::is_ascii_digit).collect();
             n.parse().ok()
         })
         .collect()
@@ -445,12 +356,8 @@ pub fn reason(t: &Target, n: u32, file: &str, comments: usize, edits: usize, ja:
 pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Value, String> {
     let t = target(src, compartment, work)?;
     let bytes = read_inside(&t, &t.artifact, MAX_ARTIFACT)?;
-    let text = String::from_utf8(bytes.clone())
-        .map_err(|_| format!("{}: not UTF-8 text", t.artifact.display()))?;
-    let bs: Vec<Value> = blocks(&text)
-        .into_iter()
-        .map(|b| json!({ "line": b.line, "kind": b.kind, "prefix": b.prefix, "text": b.text }))
-        .collect();
+    let text = String::from_utf8(bytes.clone()).map_err(|_| format!("{}: not UTF-8 text", t.artifact.display()))?;
+    let bs: Vec<Value> = blocks(&text).into_iter().map(|b| json!({ "line": b.line, "kind": b.kind, "prefix": b.prefix, "text": b.text })).collect();
     let h = history(&t);
     let latest = h["rounds"].as_array().and_then(|r| r.last()).cloned();
     let note = latest.as_ref().map(|r| {
@@ -463,46 +370,20 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
             ja,
         )
     });
-    let rendered = t.rendered.as_ref().and_then(|p| {
-        read_inside(&t, p, MAX_RENDERED)
-            .ok()
-            .map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) }))
-    });
-    let ask = crate::panels::Ask {
-        locale: if ja { "ja" } else { "en" }.into(),
-        person: src.person.is_some(),
-        ..Default::default()
-    };
+    let rendered = t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) })));
+    let ask = crate::panels::Ask { locale: if ja { "ja" } else { "en" }.into(), person: src.person.is_some(), ..Default::default() };
     let mut actions: Vec<Action> = Vec::new();
     if src.person.is_some() {
-        actions.push(crate::panels::review_action(
-            &ask,
-            work,
-            compartment,
-            note.clone(),
-        ));
+        actions.push(crate::panels::review_action(&ask, work, compartment, note.clone()));
     } else {
         actions.push(Action::Terminal {
-            label: if ja {
-                "端末で判定する"
-            } else {
-                "Review at the terminal"
-            }
-            .into(),
+            label: if ja { "端末で判定する" } else { "Review at the terminal" }.into(),
             argv: vec!["work".into(), "review".into(), work.into()],
             compartment: Some(compartment.into()),
         });
     }
     if let Some(n) = &note {
-        actions.push(Action::Copy {
-            label: if ja {
-                "差し戻しの理由をコピー"
-            } else {
-                "Copy the rework note"
-            }
-            .into(),
-            text: n.clone(),
-        });
+        actions.push(Action::Copy { label: if ja { "差し戻しの理由をコピー" } else { "Copy the rework note" }.into(), text: n.clone() });
     }
     Ok(json!({
         "schema": VIEW,
@@ -519,14 +400,7 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
 
 /// Save one review round from the page's `input`:
 /// `{artifact_sha256, comments: [{line, quote, note}], edits: [{line, text}]}`.
-pub fn save(
-    src: &Source,
-    compartment: &str,
-    work: &str,
-    input: &Value,
-    now: &str,
-    ja: bool,
-) -> Result<Value, String> {
+pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &str, ja: bool) -> Result<Value, String> {
     if src.person.is_none() {
         return Err("this console acts for no one: a review is the person's; start cpt-console gui at a terminal to save one".into());
     }
@@ -540,9 +414,7 @@ pub fn save(
     let bs = blocks(&text);
     let block = |line: &Value| -> Result<&Block, String> {
         let n = line.as_u64().ok_or("line: a number")? as usize;
-        bs.iter()
-            .find(|b| b.line == n && b.kind != "meta")
-            .ok_or(format!("line {n} is not a block of the artifact"))
+        bs.iter().find(|b| b.line == n && b.kind != "meta").ok_or(format!("line {n} is not a block of the artifact"))
     };
     let list = |k: &str| -> Result<Vec<Value>, String> {
         let v = input[k].as_array().cloned().unwrap_or_default();
@@ -555,12 +427,7 @@ pub fn save(
     let mut after_of = std::collections::BTreeMap::new();
     for e in list("edits")? {
         let b = block(&e["line"])?;
-        let new = text_ok(
-            e["text"].as_str().ok_or("an edit's text")?,
-            MAX_LINE,
-            "an edit",
-            false,
-        )?;
+        let new = text_ok(e["text"].as_str().ok_or("an edit's text")?, MAX_LINE, "an edit", false)?;
         if new == b.text {
             continue;
         }
@@ -572,26 +439,13 @@ pub fn save(
     let mut comments = Vec::new();
     for c in list("comments")? {
         let b = block(&c["line"])?;
-        let quote = text_ok(
-            c["quote"].as_str().unwrap_or_default().trim(),
-            MAX_QUOTE,
-            "a quote",
-            true,
-        )?;
-        let note = text_ok(
-            c["note"].as_str().unwrap_or_default().trim(),
-            MAX_NOTE,
-            "a comment",
-            true,
-        )?;
+        let quote = text_ok(c["quote"].as_str().unwrap_or_default().trim(), MAX_QUOTE, "a quote", true)?;
+        let note = text_ok(c["note"].as_str().unwrap_or_default().trim(), MAX_NOTE, "a comment", true)?;
         if note.is_empty() {
             return Err(format!("the comment on line {} is empty", b.line));
         }
         let edited = after_of.get(&b.line);
-        if !quote.is_empty()
-            && !b.text.contains(&quote)
-            && !edited.is_some_and(|a| a.contains(&quote))
-        {
+        if !quote.is_empty() && !b.text.contains(&quote) && !edited.is_some_and(|a| a.contains(&quote)) {
             return Err(format!("the quote {quote:?} is not in line {}", b.line));
         }
         let context: String = b.text.chars().take(300).collect();
@@ -600,27 +454,14 @@ pub fn save(
     if comments.is_empty() && edits.is_empty() {
         return Err("nothing to save: no comment and no edit".into());
     }
-    let rendered = t.rendered.as_ref().and_then(|p| {
-        read_inside(&t, p, MAX_RENDERED)
-            .ok()
-            .map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) }))
-    });
-    let not_ours = || {
-        format!(
-            "{}: the drop folder is not in {compartment}'s folder",
-            t.drop_into.display()
-        )
-    };
+    let rendered = t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) })));
+    let not_ours = || format!("{}: the drop folder is not in {compartment}'s folder", t.drop_into.display());
     // Checked before a folder is made, and again after: nothing is made through a link.
     let mut there = t.drop_into.as_path();
     while std::fs::symlink_metadata(there).is_err() {
         there = there.parent().ok_or_else(not_ours)?;
     }
-    if inside(&t.folder, &t.others, there).is_none()
-        || t.drop_into
-            .components()
-            .any(|c| c == std::path::Component::ParentDir)
-    {
+    if inside(&t.folder, &t.others, there).is_none() || t.drop_into.components().any(|c| c == std::path::Component::ParentDir) {
         return Err(not_ours());
     }
     std::fs::create_dir_all(&t.drop_into).map_err(|e| format!("{}: {e}", t.drop_into.display()))?;
@@ -630,19 +471,10 @@ pub fn save(
     let (nc, ne) = (comments.len(), edits.len());
     // After every round there is and every round the log answered: a round the inbox's
     // retention removed is not numbered again (its answer in the log would count for it).
-    let mut n = rounds(&t)
-        .iter()
-        .map(|(n, _, _)| *n)
-        .chain(answered(&log_text(&t)))
-        .max()
-        .unwrap_or(0)
-        + 1;
+    let mut n = rounds(&t).iter().map(|(n, _, _)| *n).chain(answered(&log_text(&t))).max().unwrap_or(0) + 1;
     for _ in 0..8 {
         if n as usize > MAX_ROUNDS {
-            return Err(format!(
-                "{} has {MAX_ROUNDS} rounds: no more are numbered",
-                t.stem
-            ));
+            return Err(format!("{} has {MAX_ROUNDS} rounds: no more are numbered", t.stem));
         }
         let record = json!({
             "schema": RECORD,
@@ -654,10 +486,7 @@ pub fn save(
             "comments": comments, "edits": edits,
         });
         let path = t.drop_into.join(round_name(&t, n));
-        match write_new(
-            &path,
-            (serde_json::to_string_pretty(&record).unwrap_or_default() + "\n").as_bytes(),
-        ) {
+        match write_new(&path, (serde_json::to_string_pretty(&record).unwrap_or_default() + "\n").as_bytes()) {
             Ok(()) => {
                 let file = t.rel(&path);
                 let note = reason(&t, n, &file, nc, ne, ja);
@@ -677,16 +506,10 @@ pub fn save(
 /// Write `data` at `path`, which must not exist: through a dot-file (intake skips those)
 /// and a hard link, which fails if the name is taken.
 fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut nonce = [0u8; 6];
     let _ = getrandom::getrandom(&mut nonce);
-    let tmp = path.with_file_name(format!(
-        ".{name}.{}.tmp",
-        nonce.iter().map(|x| format!("{x:02x}")).collect::<String>()
-    ));
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", nonce.iter().map(|x| format!("{x:02x}")).collect::<String>()));
     std::fs::write(&tmp, data)?;
     let r = std::fs::hard_link(&tmp, path);
     let _ = std::fs::remove_file(&tmp);
@@ -700,11 +523,7 @@ const TICKET_LIFE: Duration = Duration::from_secs(60);
 
 /// A one-use address for the rendered page of `t` (the frame cannot send the console's key).
 pub fn frame_ticket(t: &Target) -> Result<String, String> {
-    let p = t.rendered.clone().ok_or(format!(
-        "no rendered page beside {} ({}.html)",
-        t.rel(&t.artifact),
-        t.stem
-    ))?;
+    let p = t.rendered.clone().ok_or(format!("no rendered page beside {} ({}.html)", t.rel(&t.artifact), t.stem))?;
     let mut b = [0u8; 24];
     getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
     let ticket: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -723,13 +542,7 @@ pub fn frame_page(ticket: &str) -> Result<Vec<u8>, String> {
     all.retain(|(_, _, _, at)| at.elapsed() < TICKET_LIFE);
     let i = all
         .iter()
-        .position(|(t, _, _, _)| {
-            t.len() == ticket.len()
-                && t.bytes()
-                    .zip(ticket.bytes())
-                    .fold(0u8, |a, (x, y)| a | (x ^ y))
-                    == 0
-        })
+        .position(|(t, _, _, _)| t.len() == ticket.len() && t.bytes().zip(ticket.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0)
         .ok_or("this address was used or is too old: open the review again")?;
     let (_, t, p, _) = all.remove(i);
     drop(all);
@@ -809,9 +622,6 @@ mod tests {
 
     #[test]
     fn the_log_says_which_rounds_were_answered() {
-        assert_eq!(
-            answered("# log\n## Round 1\n- c1: done\n##  round 3 (2026-12-08)\n### Round 9\n"),
-            [1, 3]
-        );
+        assert_eq!(answered("# log\n## Round 1\n- c1: done\n##  round 3 (2026-12-08)\n### Round 9\n"), [1, 3]);
     }
 }

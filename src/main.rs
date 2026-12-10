@@ -601,10 +601,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["audit", ..] => audit_cmd(&a, &cwd, env_session.as_deref()),
         ["policy", paths @ ..] if !paths.is_empty() => {
-            let inputs = paths
-                .iter()
-                .map(|p| locate(&PathBuf::from(p), &cwd))
-                .collect::<Result<Vec<_>, _>>()?;
+            let inputs = paths.iter().map(|p| locate(&PathBuf::from(p), &cwd)).collect::<Result<Vec<_>, _>>()?;
             print_json("cpt.policy/1", &serde_json::to_value(merge_traced(&inputs)?).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
@@ -627,8 +624,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 // saying the event is over is not the rule's mistake and does not.
                 let done = *verb == "done";
                 let mut report = cpt::capture::stop(&config, &state, &place, event, &caller(), done)?;
-                if let (true, false, Some(rule), true) = (person(env_session.as_deref()), done, report["rule"].as_str().map(str::to_owned), report["early"] == true) {
-                    cpt::autonomy::hold(&place.root, &state, &format!("rule:{rule}"), &format!("breaker: the person stopped recording {event}, which the rule started, before the event ended"), "breaker")?;
+                if let (true, false, Some(rule), true) =
+                    (person(env_session.as_deref()), done, report["rule"].as_str().map(str::to_owned), report["early"] == true)
+                {
+                    cpt::autonomy::hold(
+                        &place.root,
+                        &state,
+                        &format!("rule:{rule}"),
+                        &format!("breaker: the person stopped recording {event}, which the rule started, before the event ended"),
+                        "breaker",
+                    )?;
                     report["held"] = json!(format!("rule:{rule}"));
                     report["next"] = json!(format!("cpt unhold rule:{rule} lets the rule decide again"));
                     eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; cpt capture-audio done says the event is over without holding it");
@@ -670,8 +675,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 return Err(CptError::people_only("cpt stop is the operator's; a session does not stop others"));
             }
             let root = root_of(None, &cwd)?;
-            let r = cpt::life::run_info(&root, run)?
-                .ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
+            let r = cpt::life::run_info(&root, run)?.ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
             if r.status != cpt::life::RunStatus::Running {
                 // Ended before the stop came: nothing to stop, and no error to a program that lost the race.
                 print_json("cpt.stop/1", &json!({ "run": run, "stopped": false, "signalled": false, "status": r.status }));
@@ -743,7 +747,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         // The box's probe: exit 0 if a connection to host:port can be made.
         ["__netprobe", addr] => {
-            let ok = addr.parse::<std::net::SocketAddr>().ok().is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok());
+            let ok =
+                addr.parse::<std::net::SocketAddr>().ok().is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok());
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["secret", rest @ ..] => secret_cmd(rest, env_session.as_deref(), &cwd),
@@ -757,8 +762,15 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["__with-secrets", compartment, "--", program, args @ ..] => with_secrets(compartment, program, args),
         ["__egress-proxy"] => {
             // The one door out of a confined network: hidden, spawn it through `cpt run` only.
-            let list = std::env::var("CPT_EGRESS_ALLOW").unwrap_or_default().split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-            let (run, root) = (std::env::var("CPT_RUN").unwrap_or_default(), std::env::var("CPT_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| cwd.clone()));
+            let list = std::env::var("CPT_EGRESS_ALLOW")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let (run, root) =
+                (std::env::var("CPT_RUN").unwrap_or_default(), std::env::var("CPT_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|_| cwd.clone()));
             cpt::egress::run(&list, &root, &run)?;
             Ok(ExitCode::SUCCESS)
         }
@@ -821,7 +833,14 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 return Err(CptError::not_found(format!("{} is in no compartment", r.path.display())));
             };
             let subject = format!("{}->{to}", r.path.display());
-            let a = cpt::autonomy::Ask { decision: "share", compartment: from.as_str(), subject: &subject, what: "share", to: Some(to.as_str()), ..Default::default() };
+            let a = cpt::autonomy::Ask {
+                decision: "share",
+                compartment: from.as_str(),
+                subject: &subject,
+                what: "share",
+                to: Some(to.as_str()),
+                ..Default::default()
+            };
             let task = key_task(&r.path, &format!("it is shown to the compartment '{to}'"));
             let (by, _) = person_or_rule("cpt share", &a, env_session.as_deref(), root, Some((&from, task)))?;
             let dest = cpt::life::share(&r.path, &to, &cwd, &by)?;
@@ -907,10 +926,7 @@ fn caller() -> String {
 }
 
 fn valid_sha256(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// An id of the caller's own (`--ref`): a Kyberion task, a ticket.
@@ -924,7 +940,10 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
     let root = find_root(cwd);
     if let Some(s) = cpt::ext::require(root.as_deref(), &config, &state, person(env_session))? {
         let what: Vec<&String> = s.added.iter().chain(&s.changed).chain(&s.removed).collect();
-        eprintln!("cpt: the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept", what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", "));
+        eprintln!(
+            "cpt: the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
+            what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+        );
     }
     Ok(())
 }
@@ -1012,8 +1031,7 @@ fn session_evidence() -> Option<&'static str> {
         return Some("variables");
     }
     let root = std::env::current_dir().ok().and_then(|d| find_root(&d))?;
-    let running: Vec<u32> =
-        cpt::life::unfinished_runs(&root).unwrap_or_default().into_iter().filter(cpt::life::running).map(|r| r.pid).collect();
+    let running: Vec<u32> = cpt::life::unfinished_runs(&root).unwrap_or_default().into_iter().filter(cpt::life::running).map(|r| r.pid).collect();
     if running.is_empty() {
         return None;
     }
@@ -1029,10 +1047,7 @@ fn ask(prompt: &str) -> Result<String, CptError> {
 
 /// The operator's configuration: `$CPT_CONFIG_DIR`, else `~/.config/cpt`.
 fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("CPT_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| home().map(|h| h.join(".config/cpt")))
-        .map(|p| settled(&p))
+    std::env::var_os("CPT_CONFIG_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config/cpt"))).map(|p| settled(&p))
 }
 
 /// The user's home: `HOME`, else (Windows) `USERPROFILE`.
@@ -1042,10 +1057,7 @@ fn home() -> Option<PathBuf> {
 
 /// Where sessions are pinned: `$CPT_STATE_DIR`, else `~/.local/state/cpt`.
 fn state_dir() -> Option<PathBuf> {
-    std::env::var_os("CPT_STATE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| home().map(|h| h.join(".local/state/cpt")))
-        .map(|p| settled(&p))
+    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".local/state/cpt"))).map(|p| settled(&p))
 }
 
 /// A folder as the rules compare it: absolute, links resolved, no `.` or `..` (the part
@@ -1093,10 +1105,7 @@ fn known_compartment(id: &str, cwd: &Path) -> Result<(), CptError> {
 
 /// The error for a folder outside every managed tree, with what to do.
 fn not_managed(dir: &Path) -> CptError {
-    CptError::not_found(format!(
-        "no {ROOT_FILE} at or above {}: cd into your managed tree, or make one with `touch <folder>/{ROOT_FILE}`",
-        dir.display()
-    ))
+    CptError::not_found(format!("no {ROOT_FILE} at or above {}: cd into your managed tree, or make one with `touch <folder>/{ROOT_FILE}`", dir.display()))
 }
 
 /// Print what a command answers, as JSON that names its form (`schema`, see schemas/): an

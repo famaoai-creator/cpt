@@ -169,9 +169,7 @@ impl Talk {
                  others will read. ",
             );
             m.push_str(crate::mail::FENCE_RULE);
-            m.push_str(
-                "\n\nThe topic, from the person who started the talk:\n",
-            );
+            m.push_str("\n\nThe topic, from the person who started the talk:\n");
             m.push_str(&self.topic);
             m.push_str("\n\n");
         }
@@ -247,14 +245,7 @@ impl Talk {
         let seat = &mut self.seats[i];
         seat.heard = heard;
         seat.spoke = true;
-        let said = Said {
-            turn: self.said.len() + 1,
-            by: name.to_owned(),
-            text: t.answer,
-            seconds: t.seconds,
-            note: note.map(str::to_owned),
-            error: t.error,
-        };
+        let said = Said { turn: self.said.len() + 1, by: name.to_owned(), text: t.answer, seconds: t.seconds, note: note.map(str::to_owned), error: t.error };
         let run = self.seats[i].session.run();
         audit::append(
             &self.root,

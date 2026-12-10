@@ -61,11 +61,18 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     // Mine: one, with what and by when, and a note in the queue under company-c.
     let mine = triage::list(&root, &state, None, Filter::Mine).unwrap();
     assert_eq!(mine.len(), 1, "{mine:?}");
-    assert_eq!((mine[0]["compartment"].as_str(), mine[0]["todo"].as_str(), mine[0]["due"].as_str()), (Some("company-c"), Some("計画を承認する"), Some("2026-12-10")));
+    assert_eq!(
+        (mine[0]["compartment"].as_str(), mine[0]["todo"].as_str(), mine[0]["due"].as_str()),
+        (Some("company-c"), Some("計画を承認する"), Some("2026-12-10"))
+    );
     let qs = cpt::queue::sync(&root, &state, 1001).unwrap();
     let notes: Vec<_> = qs.iter().filter(|q| q.decision == "inform" && q.state == cpt::queue::State::Open).collect();
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].title.contains("計画を承認する") && notes[0].title.contains("due 2026-12-10") && notes[0].compartment.as_str() == "company-c", "{}", notes[0].title);
+    assert!(
+        notes[0].title.contains("計画を承認する") && notes[0].title.contains("due 2026-12-10") && notes[0].compartment.as_str() == "company-c",
+        "{}",
+        notes[0].title
+    );
     // Someone else's: kept to follow up, not in the person's queue.
     let others = triage::list(&root, &state, None, Filter::Others).unwrap();
     assert_eq!((others.len(), others[0]["who"].as_str()), (1, Some("法務部")));

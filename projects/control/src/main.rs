@@ -344,7 +344,17 @@ fn approve_work(db: &dyn Db, a: WorkApproval<'_>, time: i64) -> Result<Value> {
                 JOIN project_work w ON w.project=p.id AND w.managed_root=p.managed_root AND w.compartment=p.compartment
              WHERE c.id=?5 AND p.id=?6 AND c.role=?7 AND w.work=?8 AND w.opened_sha256=?9
                    AND c.expires>=?2 AND c.revoked IS NULL",
-            vec![json!(a.reference), json!(a.expires), json!(a.actor), json!(a.task_sha256), json!(a.charter), json!(a.project), json!(a.role), json!(a.work), json!(a.opening)],
+            vec![
+                json!(a.reference),
+                json!(a.expires),
+                json!(a.actor),
+                json!(a.task_sha256),
+                json!(a.charter),
+                json!(a.project),
+                json!(a.role),
+                json!(a.work),
+                json!(a.opening),
+            ],
         )
         .changed(1),
         statement("INSERT INTO approval_work (reference, work, opened_sha256) VALUES (?1, ?2, ?3)", vec![json!(a.reference), json!(a.work), json!(a.opening)]),
@@ -423,7 +433,11 @@ fn main() -> Result<()> {
                 return Err("project must refer to the outermost CPT managed root".into());
             }
             let root = root.to_str().ok_or("managed root must be UTF-8")?;
-            if !one(db, "INSERT INTO projects VALUES (?1, ?2, ?3, ?4, ?5)", vec![json!(id), json!(tenant), json!(organization), json!(compartment), json!(root)])? {
+            if !one(
+                db,
+                "INSERT INTO projects VALUES (?1, ?2, ?3, ?4, ?5)",
+                vec![json!(id), json!(tenant), json!(organization), json!(compartment), json!(root)],
+            )? {
                 return Err("the project was not recorded".into());
             }
             json!({"schema":"cpt.control/1","project":id,"compartment":compartment,"managed_root":root})
@@ -580,7 +594,17 @@ mod tests {
         bind_work(&db, "p", "w1", &opening, "operator", 10).unwrap();
         let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&("p", &opening)).unwrap()));
         let reference = format!("workflow:project:{identity}:{}", "f".repeat(32));
-        let issue = |project, charter, role| WorkApproval { project, role, work: "w1", opening: &opening, reference: &reference, charter, actor: "operator", task_sha256: &task, expires: 80 };
+        let issue = |project, charter, role| WorkApproval {
+            project,
+            role,
+            work: "w1",
+            opening: &opening,
+            reference: &reference,
+            charter,
+            actor: "operator",
+            task_sha256: &task,
+            expires: 80,
+        };
         assert!(approve_work(&db, issue("other", "wrong", "writer"), 40).is_err());
         assert!(approve_work(&db, issue("p", "pilot", "reader"), 40).is_err());
         assert_eq!((count(&db, "approvals"), count(&db, "approval_work")), (0, 0), "a refused approval leaves nothing");

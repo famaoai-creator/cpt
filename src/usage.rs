@@ -82,7 +82,9 @@ fn files(home: &Path, source: &UsageSource, since: i64) -> Vec<(PathBuf, String)
             if meta.is_dir() {
                 stack.push((e.path(), r));
             } else if meta.is_file() && glob(&pattern, &r.split('/').collect::<Vec<_>>()) {
-                let secs = |m: std::io::Result<std::time::SystemTime>| m.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                let secs = |m: std::io::Result<std::time::SystemTime>| {
+                    m.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+                };
                 // A database in WAL mode takes new rows in its `-wal` file first.
                 let wal = std::fs::symlink_metadata(e.path().with_file_name(format!("{}-wal", e.file_name().to_string_lossy())));
                 let modified = secs(meta.modified()).max(wal.map_or(0, |w| secs(w.modified())));

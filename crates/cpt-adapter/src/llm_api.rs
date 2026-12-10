@@ -145,7 +145,11 @@ impl Protocol for Anthropic {
         let calls = content
             .iter()
             .filter(|b| b["type"] == "tool_use")
-            .map(|b| Call { id: b["id"].as_str().unwrap_or_default().to_owned(), name: b["name"].as_str().unwrap_or_default().to_owned(), input: b["input"].clone() })
+            .map(|b| Call {
+                id: b["id"].as_str().unwrap_or_default().to_owned(),
+                name: b["name"].as_str().unwrap_or_default().to_owned(),
+                input: b["input"].clone(),
+            })
             .collect();
         let u = &v["usage"];
         let h1 = t(&u["cache_creation"]["ephemeral_1h_input_tokens"]);
@@ -183,7 +187,15 @@ impl Protocol for Anthropic {
             format!("the model declined ({})", d["category"].as_str().or(d["explanation"].as_str()).unwrap_or("refusal"))
         });
         // `compaction`: paused after a summary (pause_after_compaction); asked again.
-        Ok(Reply { message: json!({ "role": "assistant", "content": content }), text, calls, refused, paused: stop == "pause_turn" || stop == "compaction", usage, compactions })
+        Ok(Reply {
+            message: json!({ "role": "assistant", "content": content }),
+            text,
+            calls,
+            refused,
+            paused: stop == "pause_turn" || stop == "compaction",
+            usage,
+            compactions,
+        })
     }
 }
 

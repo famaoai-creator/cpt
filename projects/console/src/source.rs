@@ -22,40 +22,21 @@ pub struct Source {
 /// The cpt to run: the one named, else beside this program, else on PATH.
 pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = named {
-        return if p.is_absolute() && p.is_file() {
-            Ok(p.to_path_buf())
-        } else {
-            Err(format!(
-                "--cpt {}: an absolute path to the cpt program",
-                p.display()
-            ))
-        };
+        return if p.is_absolute() && p.is_file() { Ok(p.to_path_buf()) } else { Err(format!("--cpt {}: an absolute path to the cpt program", p.display())) };
     }
     let exe = if cfg!(windows) { "cpt.exe" } else { "cpt" };
-    if let Some(beside) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join(exe)))
-        .filter(|p| p.is_file())
-    {
+    if let Some(beside) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(exe))).filter(|p| p.is_file()) {
         return Ok(beside);
     }
     std::env::var_os("PATH")
-        .and_then(|p| {
-            std::env::split_paths(&p)
-                .map(|d| d.join(exe))
-                .find(|p| p.is_file() && p.is_absolute())
-        })
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|p| p.is_file() && p.is_absolute()))
         .ok_or_else(|| "cpt was not found: give it (--cpt /absolute/path/cpt), or put it beside cpt-console or on PATH".into())
 }
 
 /// The managed tree: the one named, else the one `from` is in (cpt's rule, `cpt_client::layout`).
 pub fn find_root(named: Option<&Path>, from: &Path) -> Result<PathBuf, String> {
     if let Some(r) = named {
-        return if r.join(ROOT_FILE).is_file() {
-            Ok(r.to_path_buf())
-        } else {
-            Err(format!("root = {}: not a managed tree", r.display()))
-        };
+        return if r.join(ROOT_FILE).is_file() { Ok(r.to_path_buf()) } else { Err(format!("root = {}: not a managed tree", r.display())) };
     }
     cpt_client::layout::managed_root(from)
         .map_err(|e| e.to_string())?
@@ -64,13 +45,8 @@ pub fn find_root(named: Option<&Path>, from: &Path) -> Result<PathBuf, String> {
 
 /// Where cpt keeps the operator's configuration (the console's settings file is there).
 pub fn config_folder(exe: &Path) -> Result<PathBuf, String> {
-    let v = cpt_client::Cpt::new(exe)
-        .call(&["ext", "files"], "cpt.ext-files/1")
-        .map_err(|e| e.to_string())?;
-    v.value["config"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| "cpt did not say where its configuration is".into())
+    let v = cpt_client::Cpt::new(exe).call(&["ext", "files"], "cpt.ext-files/1").map_err(|e| e.to_string())?;
+    v.value["config"].as_str().map(PathBuf::from).ok_or_else(|| "cpt did not say where its configuration is".into())
 }
 
 /// The compartments of the tree, as cpt reads its labels (`cpt label show`): every labeled
@@ -81,9 +57,7 @@ pub fn compartments(exe: &Path, root: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn labeled(exe: &Path, root: &Path) -> Result<Vec<(String, PathBuf)>, cpt_client::Error> {
-    let answer = cpt_client::Cpt::new(exe)
-        .in_dir(root)
-        .call_bounded(&["label", "show"], "cpt.labels/1", 16 << 20)?;
+    let answer = cpt_client::Cpt::new(exe).in_dir(root).call_bounded(&["label", "show"], "cpt.labels/1", 16 << 20)?;
     let mut out: Vec<(String, PathBuf)> = answer.value["items"]
         .as_array()
         .into_iter()
@@ -97,19 +71,11 @@ fn labeled(exe: &Path, root: &Path) -> Result<Vec<(String, PathBuf)>, cpt_client
 impl Source {
     pub fn new(exe: PathBuf, root: PathBuf) -> Source {
         let compartments = compartments(&exe, &root);
-        Source {
-            exe,
-            root,
-            compartments,
-            person: None,
-        }
+        Source { exe, root, compartments, person: None }
     }
 
     pub fn folder(&self, compartment: &str) -> Option<&Path> {
-        self.compartments
-            .iter()
-            .find(|(c, _)| c == compartment)
-            .map(|(_, d)| d.as_path())
+        self.compartments.iter().find(|(c, _)| c == compartment).map(|(_, d)| d.as_path())
     }
 
     pub fn client(&self, dir: Option<&Path>) -> cpt_client::Cpt {
@@ -118,10 +84,7 @@ impl Source {
 
     /// `cpt <args>` in the tree (or `dir`), answering `schema`.
     pub fn json(&self, dir: Option<&Path>, args: &[&str], schema: &str) -> Result<Value, String> {
-        self.client(dir)
-            .call_bounded(args, schema, 8 << 20)
-            .map(|a| a.value)
-            .map_err(|e| e.to_string())
+        self.client(dir).call_bounded(args, schema, 8 << 20).map(|a| a.value).map_err(|e| e.to_string())
     }
 
     /// Ask cpt for a grant for this console (`cpt console grant --pid <this>`), at the
@@ -129,26 +92,14 @@ impl Source {
     pub fn ask_grant(&mut self, hours: u64) -> Result<(), String> {
         let pid = std::process::id().to_string();
         let hours = hours.to_string();
-        let mut cmd = self
-            .client(None)
-            .command(&["console", "grant", "--pid", &pid, "--hours", &hours]);
-        cmd.stdin(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let out = cmd
-            .output()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        let mut cmd = self.client(None).command(&["console", "grant", "--pid", &pid, "--hours", &hours]);
+        cmd.stdin(Stdio::inherit()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = cmd.output().map_err(|e| format!("{}: {e}", self.exe.display()))?;
         if !out.status.success() {
             return Err(error_of(&out.stderr));
         }
-        let v: Value =
-            serde_json::from_slice(&out.stdout).map_err(|e| format!("cpt console grant: {e}"))?;
-        self.person = Some(
-            v["token"]
-                .as_str()
-                .ok_or("cpt console grant gave no token")?
-                .to_owned(),
-        );
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cpt console grant: {e}"))?;
+        self.person = Some(v["token"].as_str().ok_or("cpt console grant gave no token")?.to_owned());
         Ok(())
     }
 
@@ -162,31 +113,18 @@ impl Source {
     }
 
     /// `cpt <args>` as the person, with `input` (JSON) on its standard input.
-    pub fn person_send(
-        &self,
-        dir: Option<&Path>,
-        args: &[&str],
-        input: &Value,
-    ) -> Result<Value, String> {
+    pub fn person_send(&self, dir: Option<&Path>, args: &[&str], input: &Value) -> Result<Value, String> {
         use std::io::Write;
-        let token = self.person.as_deref().ok_or(
-            "this console acts for no one: start it at a terminal (cpt-console gui) to act from it",
-        )?;
+        let token = self.person.as_deref().ok_or("this console acts for no one: start it at a terminal (cpt-console gui) to act from it")?;
         let mut cmd = self.client(dir).command(args);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env(CONSOLE_GRANT, token);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env(CONSOLE_GRANT, token);
+        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", self.exe.display()))?;
         if let Some(mut i) = child.stdin.take() {
             let _ = i.write_all(input.to_string().as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if out.status.success() {
-            serde_json::from_slice(&out.stdout)
-                .map_err(|e| format!("cpt's answer is not JSON: {e}"))
+            serde_json::from_slice(&out.stdout).map_err(|e| format!("cpt's answer is not JSON: {e}"))
         } else {
             Err(error_of(&out.stderr))
         }
@@ -194,34 +132,19 @@ impl Source {
 
     /// `cpt <args>` with `input` on its standard input, answering `schema` (not as the person).
     pub fn send(&self, args: &[&str], input: &Value, schema: &str) -> Result<Value, String> {
-        self.client(None)
-            .send(args, input, schema)
-            .map(|a| a.value)
-            .map_err(|e| e.to_string())
+        self.client(None).send(args, input, schema).map(|a| a.value).map_err(|e| e.to_string())
     }
 
     /// `cpt <args>` as the person (with the grant), in the tree or `dir`: cpt's answer (JSON
     /// when it gave JSON, else its text), or its error.
     pub fn person_run(&self, dir: Option<&Path>, args: &[&str]) -> Result<Value, String> {
-        let token = self.person.as_deref().ok_or(
-            "this console acts for no one: start it at a terminal (cpt-console gui) to act from it",
-        )?;
+        let token = self.person.as_deref().ok_or("this console acts for no one: start it at a terminal (cpt-console gui) to act from it")?;
         let mut cmd = self.client(dir).command(args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env(CONSOLE_GRANT, token);
-        let out = cmd
-            .output()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env(CONSOLE_GRANT, token);
+        let out = cmd.output().map_err(|e| format!("{}: {e}", self.exe.display()))?;
         let text = String::from_utf8_lossy(&out.stdout);
         let v = serde_json::from_str::<Value>(&text)
-            .or_else(|_| {
-                text.lines()
-                    .rev()
-                    .find_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .ok_or(())
-            })
+            .or_else(|_| text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()).ok_or(()))
             .unwrap_or_else(|_| Value::String(text.trim().to_owned()));
         if out.status.success() {
             Ok(v)
@@ -232,10 +155,7 @@ impl Source {
 
     /// `cpt <args>` that answers one JSON per line, each `schema`.
     pub fn lines(&self, args: &[&str], schema: &str) -> Result<Vec<Value>, String> {
-        self.client(None)
-            .lines(args, schema, 8 << 20)
-            .and_then(|lines| lines.collect())
-            .map_err(|e| e.message)
+        self.client(None).lines(args, schema, 8 << 20).and_then(|lines| lines.collect()).map_err(|e| e.message)
     }
 }
 

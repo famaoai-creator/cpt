@@ -228,9 +228,7 @@ pub fn args_bound(want: &BTreeMap<String, Value>, args: &Value, vars: &BTreeMap<
             None => w.clone(),
         };
         let got = args.get(k).ok_or_else(|| format!("argument {k:?} must be {w}, and is missing"))?;
-        let same = got == &w
-            || (got.is_number() && w.as_str() == Some(&got.to_string()))
-            || (w.is_number() && got.as_str() == Some(&w.to_string()));
+        let same = got == &w || (got.is_number() && w.as_str() == Some(&got.to_string())) || (w.is_number() && got.as_str() == Some(&w.to_string()));
         if !same {
             // What was sent is not repeated (it may be anything); what is bound is the
             // declaration's or the matter's own.
@@ -255,7 +253,14 @@ pub fn args_filled(want: &BTreeMap<String, Value>, vars: &BTreeMap<String, Strin
 
 /// `<connection>:<tool>`.
 pub fn action_ok(a: &str) -> bool {
-    a.split_once(':').is_some_and(|(c, t)| !c.is_empty() && !t.is_empty() && a.len() <= 128 && a.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.:".contains(ch)) && !c.contains(':') && !t.contains(':'))
+    a.split_once(':').is_some_and(|(c, t)| {
+        !c.is_empty()
+            && !t.is_empty()
+            && a.len() <= 128
+            && a.chars().all(|ch| ch.is_ascii_alphanumeric() || "-_.:".contains(ch))
+            && !c.contains(':')
+            && !t.contains(':')
+    })
 }
 
 /// Where the fact comes from, as declared.
@@ -381,7 +386,10 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
             }
             for (k, v) in &a.args {
                 let ok = match v {
-                    Value::String(t) => t.chars().count() <= 256 && (!t.contains("{matter.") || t.strip_prefix("{matter.").and_then(|x| x.strip_suffix('}')).is_some_and(var_ok)),
+                    Value::String(t) => {
+                        t.chars().count() <= 256
+                            && (!t.contains("{matter.") || t.strip_prefix("{matter.").and_then(|x| x.strip_suffix('}')).is_some_and(var_ok))
+                    }
                     Value::Bool(_) | Value::Number(_) => true,
                     _ => false,
                 };
@@ -400,7 +408,9 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("state {n:?}: do = {d:?}: cpt does not write messages itself; a work's session does"));
             }
         }
-        if p.is_final(n) && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || s.slots.is_some() || !s.actions.is_empty()) {
+        if p.is_final(n)
+            && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || s.slots.is_some() || !s.actions.is_empty())
+        {
             bad(format!("state {n:?} is final: nothing happens in it"));
         }
         if let Some(t) = &s.timeout {
@@ -466,7 +476,9 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
         if let Some(f) = &e.cause.fact {
             match p.fact.get(f).map(FactDecl::origin) {
                 None => bad(format!("{at}: fact {f:?} is not declared ([fact.\"{f}\"] from = ...)")),
-                Some(Ok(From::Any)) if !p.is_final(&e.to) => bad(format!("{at}: fact {f:?} is asserted (from = \"any\"): it may only end a matter, not move it")),
+                Some(Ok(From::Any)) if !p.is_final(&e.to) => {
+                    bad(format!("{at}: fact {f:?} is asserted (from = \"any\"): it may only end a matter, not move it"))
+                }
                 _ => {}
             }
         }
@@ -643,7 +655,10 @@ impl Use {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("process '{name}': {}: {e}", path.display()))?;
         let sha = crate::audit::sha256_hex(text.as_bytes());
         if !sha.eq_ignore_ascii_case(&self.sha256) {
-            return Err(format!("process '{name}': {} changed since the label pinned it (sha256 {sha}); a person checks it and pins the new one", path.display()));
+            return Err(format!(
+                "process '{name}': {} changed since the label pinned it (sha256 {sha}); a person checks it and pins the new one",
+                path.display()
+            ));
         }
         let p = Process::parse(&text).map_err(|e| format!("process '{name}': {e}"))?;
         if p.name != name {

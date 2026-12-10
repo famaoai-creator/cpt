@@ -381,10 +381,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
     // allowed access is recorded (so a refused write is not in the log as written).
     let gate = match launch.as_ref().map(|l| &l.start["gate"]) {
         None | Some(Value::Null) => None,
-        Some(g) => Some(
-            serde_json::from_value::<crate::gate::Gate>(g.clone())
-                .map_err(|e| format!("the launch's gate cannot be read ({e}); refused"))?,
-        ),
+        Some(g) => Some(serde_json::from_value::<crate::gate::Gate>(g.clone()).map_err(|e| format!("the launch's gate cannot be read ({e}); refused"))?),
     };
     let answer: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
     let ask_gate = || -> Option<String> {
@@ -518,9 +515,7 @@ fn tool_call(
                     if let (Access::Write, Some(s)) = (access, session.as_ref()) {
                         if let Some((name, r)) = role_of(env, s, &cwd)? {
                             if r.write.is_some() {
-                                return Ok(Some(format!(
-                                    "the role '{name}' does not write the agent's memory; put what you would keep in your reply instead"
-                                )));
+                                return Ok(Some(format!("the role '{name}' does not write the agent's memory; put what you would keep in your reply instead")));
                             }
                         }
                     }
@@ -588,8 +583,11 @@ fn continue_conversation(root: &Path, run: &str, conv: &str, session: Option<&Co
     let earlier: Vec<String> = runs.iter().filter(|r| r.as_str() != run).cloned().collect();
     let linked = runs.contains(run);
     if !linked {
-        audit::append(root, &json!({ "tool": "SessionStart", "access": "session", "event": "conversation",
-                                      "run": run, "claude_session": conv, "compartment": session }))?;
+        audit::append(
+            root,
+            &json!({ "tool": "SessionStart", "access": "session", "event": "conversation",
+                                      "run": run, "claude_session": conv, "compartment": session }),
+        )?;
     }
     let mut carried = crate::origin::of_session(root, conv)?;
     for r in &earlier {
@@ -600,11 +598,14 @@ fn continue_conversation(root: &Path, run: &str, conv: &str, session: Option<&Co
     if carried.is_empty() {
         return Ok(());
     }
-    audit::append(root, &json!({
-        "tool": "SessionStart", "access": "read", "allowed": true, "run": run, "claude_session": conv,
-        "session": session, "compartment": session, "derived_from": carried, "continues": earlier,
-        "reason": "a continued conversation keeps what it read before",
-    }))
+    audit::append(
+        root,
+        &json!({
+            "tool": "SessionStart", "access": "read", "allowed": true, "run": run, "claude_session": conv,
+            "session": session, "compartment": session, "derived_from": carried, "continues": earlier,
+            "reason": "a continued conversation keeps what it read before",
+        }),
+    )
     .map(|_| ())
 }
 
@@ -614,7 +615,9 @@ fn covers(pattern: &Path, path: &Path) -> bool {
     fn part(p: &str, s: &str) -> bool {
         match p.split_once('*') {
             None => p == s,
-            Some((head, rest)) => s.starts_with(head) && (0..=s.len() - head.len()).any(|i| s.is_char_boundary(head.len() + i) && part(rest, &s[head.len() + i..])),
+            Some((head, rest)) => {
+                s.starts_with(head) && (0..=s.len() - head.len()).any(|i| s.is_char_boundary(head.len() + i) && part(rest, &s[head.len() + i..]))
+            }
         }
     }
     let (mut a, mut b) = (pattern.components(), path.components());
@@ -651,21 +654,14 @@ fn private_rule(env: &HookEnv, path: &Path, access: Access) -> Option<(Decision,
     let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     if access == Access::Write {
         if let Some(p) = env.protected.iter().find(|p| covers(&canon_pattern(p), path) || covers(p, path)) {
-            return Some((
-                Decision::deny(format!("{} is the agent's settings ({}); cpt writes them, sessions do not", path.display(), p.display())),
-                false,
-            ));
+            return Some((Decision::deny(format!("{} is the agent's settings ({}); cpt writes them, sessions do not", path.display(), p.display())), false));
         }
     }
     if env.agent_home.is_some_and(|h| path.starts_with(canon(h))) {
         return Some((Decision::allow("this compartment's own Claude Code config"), true));
     }
     env.private.iter().find(|p| path.starts_with(canon(p))).map(|p| {
-        (Decision::deny(format!(
-            "{} is closed to compartment sessions (other sessions' memory or cpt's config, under {})",
-            path.display(),
-            p.display()
-        )), false)
+        (Decision::deny(format!("{} is closed to compartment sessions (other sessions' memory or cpt's config, under {})", path.display(), p.display())), false)
     })
 }
 
@@ -983,10 +979,8 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
     let reads = match env.reads {
         Some(v) if !v.is_null() => v,
         _ => {
-            from_config = crate::secrets::config_dir_from_env()
-                .and_then(|c| crate::connect::Connections::load(&c).ok())
-                .map(|c| json!(c.reads))
-                .unwrap_or(Value::Null);
+            from_config =
+                crate::secrets::config_dir_from_env().and_then(|c| crate::connect::Connections::load(&c).ok()).map(|c| json!(c.reads)).unwrap_or(Value::Null);
             &from_config
         }
     };
@@ -1054,9 +1048,7 @@ fn session_pinned(env: &HookEnv, claude_session: Option<&str>, cwd: &Path) -> Re
             Ok(now)
         }
         // Another hook call of the same session pinned it first: use that.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            parse(&std::fs::read_to_string(&pin).map_err(|e| e.to_string())?)
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => parse(&std::fs::read_to_string(&pin).map_err(|e| e.to_string())?),
         Err(e) => Err(format!("cannot pin session at {}: {e}", pin.display())),
     }
 }
@@ -1072,14 +1064,7 @@ pub struct Who<'a> {
     pub session: Option<&'a CompartmentId>,
 }
 
-pub fn record(
-    tool: &str,
-    who: &Who,
-    access: Access,
-    target: &Resolved,
-    d: &Decision,
-    cwd: &Path,
-) -> Result<(), String> {
+pub fn record(tool: &str, who: &Who, access: Access, target: &Resolved, d: &Decision, cwd: &Path) -> Result<(), String> {
     let root = match target.location.root() {
         Some(r) => r.to_path_buf(),
         None if !d.allowed => match find_root(cwd) {

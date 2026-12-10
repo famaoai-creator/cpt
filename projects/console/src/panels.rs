@@ -84,12 +84,7 @@ pub const BUILTIN: &[Builtin] = &[
         filters: &["compartment", "status"],
     },
     Builtin {
-        name: "sessions",
-        ja: "セッション",
-        en: "Sessions",
-        hint_ja: "エージェントの実行",
-        hint_en: "Agent runs",
-        filters: &["compartment", "status"],
+        name: "sessions", ja: "セッション", en: "Sessions", hint_ja: "エージェントの実行", hint_en: "Agent runs", filters: &["compartment", "status"]
     },
     Builtin {
         name: "context",
@@ -115,14 +110,7 @@ pub const BUILTIN: &[Builtin] = &[
         hint_en: "What compartments may show each other",
         filters: &["compartment"],
     },
-    Builtin {
-        name: "holds",
-        ja: "保留",
-        en: "Holds",
-        hint_ja: "止めている自動の判断",
-        hint_en: "Automatic decisions held",
-        filters: &[],
-    },
+    Builtin { name: "holds", ja: "保留", en: "Holds", hint_ja: "止めている自動の判断", hint_en: "Automatic decisions held", filters: &[] },
     Builtin {
         name: "cost",
         ja: "使った分",
@@ -140,12 +128,7 @@ pub const BUILTIN: &[Builtin] = &[
         filters: &["compartment", "kind"],
     },
     Builtin {
-        name: "audit",
-        ja: "監査ログ",
-        en: "Audit log",
-        hint_ja: "記録の新しい順",
-        hint_en: "The latest records",
-        filters: &["compartment", "allowed"],
+        name: "audit", ja: "監査ログ", en: "Audit log", hint_ja: "記録の新しい順", hint_en: "The latest records", filters: &["compartment", "allowed"]
     },
     Builtin {
         name: "extensions",
@@ -186,19 +169,10 @@ impl Ask {
         }
     }
     fn compartment(&self) -> Option<&str> {
-        self.compartment
-            .as_deref()
-            .or(self.filter.get("compartment").map(String::as_str))
+        self.compartment.as_deref().or(self.filter.get("compartment").map(String::as_str))
     }
     fn go(&self, layout: &str, label: &str) -> Option<Action> {
-        self.layouts
-            .iter()
-            .any(|l| l == layout)
-            .then(|| Action::Go {
-                label: label.into(),
-                layout: layout.into(),
-                filter: Map::new(),
-            })
+        self.layouts.iter().any(|l| l == layout).then(|| Action::Go { label: label.into(), layout: layout.into(), filter: Map::new() })
     }
 }
 
@@ -211,10 +185,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     let Some(b) = builtin(&ask.kind) else {
         return Panel::error(&ask.kind, format!("no built-in panel {:?}", ask.kind), None);
     };
-    let title = ask
-        .title
-        .clone()
-        .unwrap_or_else(|| ask.t(b.ja, b.en).to_owned());
+    let title = ask.title.clone().unwrap_or_else(|| ask.t(b.ja, b.en).to_owned());
     let made = match b.name {
         "summary" => summary(src, ask),
         "today" => day::today(src, ask),
@@ -237,7 +208,19 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     };
     let mut p = match made {
         Ok(p) => p,
-        Err(e) => return Panel::error(&title, e, Some(ask.t("cpt の設定（console.toml の cpt / root）と、cpt がこの画面から動くかを確かめてください", "Check cpt and root in console.toml, and that cpt runs from here").into())),
+        Err(e) => {
+            return Panel::error(
+                &title,
+                e,
+                Some(
+                    ask.t(
+                        "cpt の設定（console.toml の cpt / root）と、cpt がこの画面から動くかを確かめてください",
+                        "Check cpt and root in console.toml, and that cpt runs from here",
+                    )
+                    .into(),
+                ),
+            )
+        }
     };
     p.title = title;
     // What the panel says of itself now (errors, the period read) over what it is.
@@ -262,18 +245,11 @@ pub(crate) fn when(v: &Value) -> Value {
 }
 
 fn col(key: &str, label: &str, kind: &str) -> Column {
-    Column {
-        key: key.into(),
-        label: label.into(),
-        kind: kind.into(),
-    }
+    Column { key: key.into(), label: label.into(), kind: kind.into() }
 }
 
 fn cells(pairs: &[(&str, Value)]) -> Map<String, Value> {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), v.clone()))
-        .collect()
+    pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
 }
 
 fn s(v: &Value) -> String {
@@ -294,22 +270,11 @@ fn short(v: &Value, n: usize) -> String {
 }
 
 fn table(columns: Vec<Column>, rows: Vec<Row>, empty: &str) -> View {
-    View::Table {
-        columns,
-        rows,
-        empty: Some(empty.into()),
-    }
+    View::Table { columns, rows, empty: Some(empty.into()) }
 }
 
 fn panel(view: View, badge: Option<u64>) -> Panel {
-    Panel {
-        schema: crate::model::SCHEMA.into(),
-        title: String::new(),
-        badge,
-        hint: None,
-        view,
-        actions: vec![],
-    }
+    Panel { schema: crate::model::SCHEMA.into(), title: String::new(), badge, hint: None, view, actions: vec![] }
 }
 
 fn items(v: &Value) -> Vec<Value> {
@@ -317,30 +282,16 @@ fn items(v: &Value) -> Vec<Value> {
 }
 
 fn copy(label: &str, text: impl Into<String>) -> Action {
-    Action::Copy {
-        label: label.into(),
-        text: text.into(),
-    }
+    Action::Copy { label: label.into(), text: text.into() }
 }
 
 fn terminal(label: &str, argv: &[&str], compartment: Option<&str>) -> Action {
-    Action::Terminal {
-        label: label.into(),
-        argv: argv.iter().map(|x| x.to_string()).collect(),
-        compartment: compartment.map(str::to_owned),
-    }
+    Action::Terminal { label: label.into(), argv: argv.iter().map(|x| x.to_string()).collect(), compartment: compartment.map(str::to_owned) }
 }
 
 // ---- the panels ----
 
-fn person(
-    label: &str,
-    argv: &[&str],
-    compartment: Option<&str>,
-    fields: Vec<Field>,
-    confirm: Option<String>,
-    tone: &str,
-) -> Action {
+fn person(label: &str, argv: &[&str], compartment: Option<&str>, fields: Vec<Field>, confirm: Option<String>, tone: &str) -> Action {
     Action::Person {
         label: label.into(),
         argv: argv.iter().map(|x| x.to_string()).collect(),
@@ -377,15 +328,9 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
             (k, _) => k.to_owned(),
         };
         let subject = s(&q["subject"]);
-        let options: Vec<String> = q["options"]
-            .as_array()
-            .map(|o| o.iter().map(s).collect())
-            .unwrap_or_default();
+        let options: Vec<String> = q["options"].as_array().map(|o| o.iter().map(s).collect()).unwrap_or_default();
         let mut actions = Vec::new();
-        let work = subject
-            .strip_prefix("work:")
-            .and_then(|r| r.split_once(':'))
-            .map(|(_, w)| w.to_owned());
+        let work = subject.strip_prefix("work:").and_then(|r| r.split_once(':')).map(|(_, w)| w.to_owned());
         if a.person {
             if let Some(w) = &work {
                 actions.push(review_action(a, w, &c, None));
@@ -395,61 +340,23 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
                     Field::new("word", a.t("答え", "Answer"), "textarea").required()
                 } else {
                     let o: Vec<&str> = options.iter().map(String::as_str).collect();
-                    Field::new("word", a.t("答え", "Answer"), "choice")
-                        .options(&o)
-                        .required()
+                    Field::new("word", a.t("答え", "Answer"), "choice").options(&o).required()
                 };
                 let note = Field::new("note", a.t("補足", "Note"), "text");
-                let fields = if options.is_empty() {
-                    vec![word]
-                } else {
-                    vec![word, note]
-                };
-                actions.push(person(
-                    a.t("答える", "Answer"),
-                    &["queue", "answer", &id],
-                    None,
-                    fields,
-                    None,
-                    "ok",
-                ));
+                let fields = if options.is_empty() { vec![word] } else { vec![word, note] };
+                actions.push(person(a.t("答える", "Answer"), &["queue", "answer", &id], None, fields, None, "ok"));
             } else {
-                actions.push(person(
-                    a.t("確認した", "Seen"),
-                    &["queue", "answer", &id],
-                    None,
-                    vec![],
-                    None,
-                    "ok",
-                ));
+                actions.push(person(a.t("確認した", "Seen"), &["queue", "answer", &id], None, vec![], None, "ok"));
             }
         } else {
             let from_ext = s(&q["from"]).starts_with("ext:");
-            if from_ext
-                && !carries
-                && q["person_only"] != true
-                && kind == "answer"
-                && a.surface.is_some()
-            {
-                actions.push(Action::Answer {
-                    label: a.t("答える", "Answer").into(),
-                    id: id.clone(),
-                    text: options.is_empty(),
-                    options: options.clone(),
-                });
+            if from_ext && !carries && q["person_only"] != true && kind == "answer" && a.surface.is_some() {
+                actions.push(Action::Answer { label: a.t("答える", "Answer").into(), id: id.clone(), text: options.is_empty(), options: options.clone() });
             }
             if let Some(w) = &work {
-                actions.push(terminal(
-                    a.t("端末で判定する", "Review at the terminal"),
-                    &["work", "review", w],
-                    Some(&c),
-                ));
+                actions.push(terminal(a.t("端末で判定する", "Review at the terminal"), &["work", "review", w], Some(&c)));
             } else if actions.is_empty() {
-                actions.push(terminal(
-                    a.t("端末で答える", "Answer at the terminal"),
-                    &["queue"],
-                    None,
-                ));
+                actions.push(terminal(a.t("端末で答える", "Answer at the terminal"), &["queue"], None));
             }
         }
         actions.push(copy(a.t("ID をコピー", "Copy id"), id.clone()));
@@ -489,33 +396,15 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("created", a.t("いつから", "Since"), "time"),
         col("from", a.t("から", "From"), "code"),
     ];
-    Ok(panel(
-        table(
-            cols,
-            rows,
-            a.t("待っていることはありません", "Nothing waits on you"),
-        ),
-        Some(n),
-    ))
+    Ok(panel(table(cols, rows, a.t("待っていることはありません", "Nothing waits on you")), Some(n)))
 }
 
 /// The review form of work `w`: its questions, the verdict, a note (filled with `note`, such
 /// as the rework note of the artifact's latest review round).
 pub(crate) fn review_action(a: &Ask, w: &str, c: &str, note: Option<String>) -> Action {
     let mut fields = vec![
-        Field::new("verdict", a.t("判定", "Verdict"), "choice")
-            .flag("--verdict")
-            .options(&["accept", "rework", "reject"])
-            .required(),
-        Field::new(
-            "note",
-            a.t(
-                "メモ（差し戻すときは直してほしいこと）",
-                "Note (what to fix, when sent back)",
-            ),
-            "textarea",
-        )
-        .flag("--note"),
+        Field::new("verdict", a.t("判定", "Verdict"), "choice").flag("--verdict").options(&["accept", "rework", "reject"]).required(),
+        Field::new("note", a.t("メモ（差し戻すときは直してほしいこと）", "Note (what to fix, when sent back)"), "textarea").flag("--note"),
     ];
     if let Some(n) = note {
         fields[1] = fields[1].clone().value(n);
@@ -524,16 +413,12 @@ pub(crate) fn review_action(a: &Ask, w: &str, c: &str, note: Option<String>) -> 
         Field::new("answer", a.t("受理条件の質問への答え（番号=yes|no を1行ずつ）", "Answers to the criteria's questions (i=yes|no, one a line)"), "textarea")
             .flag("--answer")
             .multi()
-            .hint(a.t("例: 2=yes。質問は詳細の「元のデータ」の criteria にあります。エージェントが書いた検査コマンドはここでは動かしません", "e.g. 2=yes. The questions are the criteria in the raw data. The agent's checks are not run from here")),
+            .hint(a.t(
+                "例: 2=yes。質問は詳細の「元のデータ」の criteria にあります。エージェントが書いた検査コマンドはここでは動かしません",
+                "e.g. 2=yes. The questions are the criteria in the raw data. The agent's checks are not run from here",
+            )),
     );
-    person(
-        a.t("判定する", "Review"),
-        &["work", "review", w],
-        Some(c),
-        fields,
-        None,
-        "warn",
-    )
+    person(a.t("判定する", "Review"), &["work", "review", w], Some(c), fields, None, "warn")
 }
 
 fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -550,41 +435,21 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
             None,
         ));
     };
-    let pending = src
-        .client(None)
-        .dialog(ext)
-        .pending()
-        .map_err(|e| e.to_string())?;
+    let pending = src.client(None).dialog(ext).pending().map_err(|e| e.to_string())?;
     let mut rows = Vec::new();
     for q in &pending {
         let id = s(&q["id"]);
         let c = s(&q["scope"]);
         let answerable = q["answerable"] == true;
-        let options: Vec<String> = q["options"]
-            .as_array()
-            .map(|o| o.iter().map(s).collect())
-            .unwrap_or_default();
+        let options: Vec<String> = q["options"].as_array().map(|o| o.iter().map(s).collect()).unwrap_or_default();
         let mut actions = Vec::new();
         if answerable {
-            actions.push(Action::Answer {
-                label: a.t("答える", "Answer").into(),
-                id: id.clone(),
-                text: options.is_empty(),
-                options,
-            });
+            actions.push(Action::Answer { label: a.t("答える", "Answer").into(), id: id.clone(), text: options.is_empty(), options });
         } else {
-            actions.push(terminal(
-                a.t("端末で答える", "Answer at the terminal"),
-                &["queue"],
-                None,
-            ));
+            actions.push(terminal(a.t("端末で答える", "Answer at the terminal"), &["queue"], None));
         }
         let prompt = if q["prompt"].is_null() {
-            a.t(
-                "（ほかのコンパートメントの情報を含みます）",
-                "(holds another compartment's information)",
-            )
-            .to_owned()
+            a.t("（ほかのコンパートメントの情報を含みます）", "(holds another compartment's information)").to_owned()
         } else {
             s(&q["prompt"])
         };
@@ -611,10 +476,7 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("from", a.t("から", "From"), "code"),
         col("created", a.t("いつから", "Since"), "time"),
     ];
-    Ok(panel(
-        table(cols, rows, a.t("質問はありません", "No questions")),
-        Some(n),
-    ))
+    Ok(panel(table(cols, rows, a.t("質問はありません", "No questions")), Some(n)))
 }
 
 fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -636,19 +498,11 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             let st = s(&w["status"]);
             let mut actions = Vec::new();
             if st == "delivered" {
-                actions.push(Action::Review {
-                    label: a.t("レビューする", "Review the artifact").into(),
-                    compartment: c.clone(),
-                    work: id.clone(),
-                });
+                actions.push(Action::Review { label: a.t("レビューする", "Review the artifact").into(), compartment: c.clone(), work: id.clone() });
                 actions.push(if a.person {
                     review_action(a, &id, &c, None)
                 } else {
-                    terminal(
-                        a.t("端末で判定する", "Review at the terminal"),
-                        &["work", "review", &id],
-                        Some(&c),
-                    )
+                    terminal(a.t("端末で判定する", "Review at the terminal"), &["work", "review", &id], Some(&c))
                 });
             }
             actions.push(copy(a.t("ID をコピー", "Copy id"), s(&w["id"])));
@@ -688,10 +542,7 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("next", a.t("次", "Next"), "text"),
         col("round", a.t("回", "Round"), "number"),
     ];
-    Ok(panel(
-        table(cols, rows, a.t("作業はありません", "No works")),
-        Some(n),
-    ))
+    Ok(panel(table(cols, rows, a.t("作業はありません", "No works")), Some(n)))
 }
 
 fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -710,11 +561,8 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
                     argv: vec!["stop".into(), run.clone(), "--reason".into()],
                     ask: Some(a.t("止める理由", "Why stop it").into()),
                     confirm: Some(
-                        a.t(
-                            "このセッションを止めます。以後のツール呼び出しはすべて拒否されます。",
-                            "This session stops: every further tool call is refused.",
-                        )
-                        .into(),
+                        a.t("このセッションを止めます。以後のツール呼び出しはすべて拒否されます。", "This session stops: every further tool call is refused.")
+                            .into(),
                     ),
                 });
             }
@@ -744,10 +592,7 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
         })
         .collect();
     rows.reverse();
-    let n = rows
-        .iter()
-        .filter(|r| r.cells["status"] == "running")
-        .count() as u64;
+    let n = rows.iter().filter(|r| r.cells["status"] == "running").count() as u64;
     let cols = vec![
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("run", "run", "code"),
@@ -756,10 +601,7 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("started", a.t("開始", "Started"), "time"),
         col("reason", a.t("理由", "Reason"), "text"),
     ];
-    Ok(panel(
-        table(cols, rows, a.t("セッションはありません", "No sessions")),
-        Some(n),
-    ))
+    Ok(panel(table(cols, rows, a.t("セッションはありません", "No sessions")), Some(n)))
 }
 
 fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -786,14 +628,7 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
                     ("ratio", Value::Null),
                     ("compactions", Value::Null),
                 ]),
-                tone: Some(
-                    if sn["error"].is_null() {
-                        "muted"
-                    } else {
-                        "bad"
-                    }
-                    .into(),
-                ),
+                tone: Some(if sn["error"].is_null() { "muted" } else { "bad" }.into()),
                 compartment: Some(c.clone()),
                 actions: vec![],
                 detail: sn.clone(),
@@ -827,24 +662,15 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
                         label: a.t("止める", "Stop").into(),
                         argv: vec!["stop".into(), run.clone(), "--reason".into()],
                         ask: Some(a.t("止める理由", "Why stop it").into()),
-                        confirm: Some(
-                            a.t("このセッションを止めます。", "This session stops.")
-                                .into(),
-                        ),
+                        confirm: Some(a.t("このセッションを止めます。", "This session stops.").into()),
                     },
-                    copy(
-                        a.t("締めくくりを促すコマンド", "Copy a wrap-up message"),
-                        format!("cpt tell {run} --carries-nothing "),
-                    ),
+                    copy(a.t("締めくくりを促すコマンド", "Copy a wrap-up message"), format!("cpt tell {run} --carries-nothing ")),
                 ],
                 detail: json!({ "run": sn, "conversation": cv }),
             });
         }
     }
-    let n = rows
-        .iter()
-        .filter(|r| r.tone.as_deref() == Some("warn") || r.tone.as_deref() == Some("bad"))
-        .count() as u64;
+    let n = rows.iter().filter(|r| r.tone.as_deref() == Some("warn") || r.tone.as_deref() == Some("bad")).count() as u64;
     let cols = vec![
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("run", "run", "code"),
@@ -854,14 +680,7 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("ratio", a.t("割合", "Share"), "ratio"),
         col("compactions", a.t("要約", "Compactions"), "number"),
     ];
-    Ok(panel(
-        table(
-            cols,
-            rows,
-            a.t("動いているセッションはありません", "No session runs"),
-        ),
-        Some(n),
-    ))
+    Ok(panel(table(cols, rows, a.t("動いているセッションはありません", "No session runs")), Some(n)))
 }
 
 fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -870,25 +689,15 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut head = Vec::new();
     let today = crate::clock_today();
     let at = || {
-        Field::new(
-            "at",
-            a.t(
-                "いつ（決まった時。YYYY-MM-DD か時刻とゾーン）",
-                "When it was decided (YYYY-MM-DD, or a time with its zone)",
-            ),
-            "text",
-        )
-        .flag("--at")
-        .value(today.clone())
-        .required()
+        Field::new("at", a.t("いつ（決まった時。YYYY-MM-DD か時刻とゾーン）", "When it was decided (YYYY-MM-DD, or a time with its zone)"), "text")
+            .flag("--at")
+            .value(today.clone())
+            .required()
     };
     let evidence = || {
         Field::new(
             "evidence",
-            a.t(
-                "証拠（コンパートメントのフォルダのファイル。path=種類、1行ずつ）",
-                "Evidence (files of the compartment's folder, path=kind, one a line)",
-            ),
+            a.t("証拠（コンパートメントのフォルダのファイル。path=種類、1行ずつ）", "Evidence (files of the compartment's folder, path=kind, one a line)"),
             "textarea",
         )
         .flag("--evidence")
@@ -904,17 +713,9 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
                 &["decisions", "raise"],
                 Some(c),
                 vec![
-                    Field::new(
-                        "case",
-                        a.t("案件（req-x など）", "Case (req-x, ...)"),
-                        "text",
-                    )
-                    .required(),
-                    Field::new("title", a.t("課題", "Issue"), "text")
-                        .flag("--title")
-                        .required(),
-                    Field::new("subject", a.t("対象（任意）", "Subject (optional)"), "text")
-                        .flag("--subject"),
+                    Field::new("case", a.t("案件（req-x など）", "Case (req-x, ...)"), "text").required(),
+                    Field::new("title", a.t("課題", "Issue"), "text").flag("--title").required(),
+                    Field::new("subject", a.t("対象（任意）", "Subject (optional)"), "text").flag("--subject"),
                 ],
                 None,
                 "ok",
@@ -941,77 +742,30 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
             let case = s(&i["case"]);
             let issue = s(&i["issue"]);
             let decision = s(&i["decision"]);
-            let by = if i["decided_by"].is_null() {
-                String::new()
-            } else {
-                format!(
-                    "{}:{}",
-                    s(&i["decided_by"]["kind"]),
-                    s(&i["decided_by"]["id"])
-                )
-            };
+            let by = if i["decided_by"].is_null() { String::new() } else { format!("{}:{}", s(&i["decided_by"]["kind"]), s(&i["decided_by"]["id"])) };
             let mut actions = Vec::new();
             if a.person {
                 let standing = state == "decided";
                 let mut f = vec![
-                    Field::new("value", a.t("決めたこと", "What was decided"), "textarea")
-                        .flag("--value")
+                    Field::new("value", a.t("決めたこと", "What was decided"), "textarea").flag("--value").required(),
+                    Field::new("by", a.t("決めた人（customer:acme/suzuki、person:me など）", "Who decided (customer:acme/suzuki, person:me, ...)"), "text")
+                        .flag("--by")
                         .required(),
-                    Field::new(
-                        "by",
-                        a.t(
-                            "決めた人（customer:acme/suzuki、person:me など）",
-                            "Who decided (customer:acme/suzuki, person:me, ...)",
-                        ),
-                        "text",
-                    )
-                    .flag("--by")
-                    .required(),
                     at(),
-                    Field::new(
-                        "via",
-                        a.t(
-                            "どうやって（meeting、mail など。任意）",
-                            "How (meeting, mail, ...; optional)",
-                        ),
-                        "text",
-                    )
-                    .flag("--via"),
+                    Field::new("via", a.t("どうやって（meeting、mail など。任意）", "How (meeting, mail, ...; optional)"), "text").flag("--via"),
                     evidence(),
                 ];
                 if standing {
                     f.push(
-                        Field::new(
-                            "supersedes",
-                            a.t("覆す決定", "The decision it replaces"),
-                            "text",
-                        )
-                        .flag("--supersedes")
-                        .value(decision.clone())
-                        .required(),
+                        Field::new("supersedes", a.t("覆す決定", "The decision it replaces"), "text").flag("--supersedes").value(decision.clone()).required(),
                     );
                     f.push(
-                        Field::new(
-                            "change",
-                            a.t("覆す／変える", "Overturn or change"),
-                            "choice",
-                        )
-                        .flag("--change")
-                        .options(&["overturn", "change"])
-                        .required(),
+                        Field::new("change", a.t("覆す／変える", "Overturn or change"), "choice").flag("--change").options(&["overturn", "change"]).required(),
                     );
-                    f.push(
-                        Field::new("reason", a.t("理由", "Reason"), "text")
-                            .flag("--reason")
-                            .required(),
-                    );
+                    f.push(Field::new("reason", a.t("理由", "Reason"), "text").flag("--reason").required());
                 }
                 actions.push(person(
-                    if standing {
-                        a.t("決め直す", "Decide again")
-                    } else {
-                        a.t("決定を記録", "Record the decision")
-                    },
+                    if standing { a.t("決め直す", "Decide again") } else { a.t("決定を記録", "Record the decision") },
                     &["decisions", "decide", &case, &issue],
                     Some(c),
                     f,
@@ -1030,32 +784,19 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
                                 e.required = true;
                                 e
                             },
-                            Field::new(
-                                "by",
-                                a.t("確認した人（任意）", "Who confirmed (optional)"),
-                                "text",
-                            )
-                            .flag("--by"),
+                            Field::new("by", a.t("確認した人（任意）", "Who confirmed (optional)"), "text").flag("--by"),
                         ],
                         None,
                         "ok",
                     ));
                 }
                 if standing {
-                    for (verb, label) in [
-                        ("reopen", a.t("再開する", "Reopen")),
-                        ("withdraw", a.t("取り下げる", "Withdraw")),
-                    ] {
+                    for (verb, label) in [("reopen", a.t("再開する", "Reopen")), ("withdraw", a.t("取り下げる", "Withdraw"))] {
                         actions.push(person(
                             label,
                             &["decisions", verb, &case, &issue],
                             Some(c),
-                            vec![
-                                at(),
-                                Field::new("reason", a.t("理由", "Reason"), "text")
-                                    .flag("--reason")
-                                    .required(),
-                            ],
+                            vec![at(), Field::new("reason", a.t("理由", "Reason"), "text").flag("--reason").required()],
                             None,
                             "warn",
                         ));
@@ -1067,37 +808,17 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
                         &["decisions", "correct", &case, &decision],
                         Some(c),
                         vec![
-                            Field::new("reason", a.t("何が誤りか", "What was wrong"), "text")
-                                .flag("--reason")
-                                .required(),
-                            Field::new(
-                                "value",
-                                a.t("正しい内容（任意）", "The right value (optional)"),
-                                "textarea",
-                            )
-                            .flag("--value"),
-                            Field::new(
-                                "by",
-                                a.t("正しい決めた人（任意）", "The right decider (optional)"),
-                                "text",
-                            )
-                            .flag("--by"),
-                            Field::new(
-                                "at",
-                                a.t("正しい時（任意）", "The right time (optional)"),
-                                "text",
-                            )
-                            .flag("--at"),
+                            Field::new("reason", a.t("何が誤りか", "What was wrong"), "text").flag("--reason").required(),
+                            Field::new("value", a.t("正しい内容（任意）", "The right value (optional)"), "textarea").flag("--value"),
+                            Field::new("by", a.t("正しい決めた人（任意）", "The right decider (optional)"), "text").flag("--by"),
+                            Field::new("at", a.t("正しい時（任意）", "The right time (optional)"), "text").flag("--at"),
                         ],
                         None,
                         "bad",
                     ));
                 }
             }
-            actions.push(copy(
-                a.t("課題をコピー", "Copy the issue"),
-                format!("{case} {issue}"),
-            ));
+            actions.push(copy(a.t("課題をコピー", "Copy the issue"), format!("{case} {issue}")));
             rows.push(Row {
                 key: format!("{c}/{case}/{issue}"),
                 cells: cells(&[
@@ -1126,15 +847,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
             });
         }
     }
-    let n = rows
-        .iter()
-        .filter(|r| {
-            matches!(
-                r.cells["state"].as_str(),
-                Some("open" | "proposed" | "reopened")
-            )
-        })
-        .count() as u64;
+    let n = rows.iter().filter(|r| matches!(r.cells["state"].as_str(), Some("open" | "proposed" | "reopened"))).count() as u64;
     let cols = vec![
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("issue", a.t("課題", "Issue"), "code"),
@@ -1146,20 +859,8 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("assurance", a.t("確かさ", "Assurance"), "badge"),
         col("changes", a.t("変更", "Changes"), "number"),
     ];
-    let empty = if errors.is_empty() {
-        a.t("決定の記録はありません", "No decisions recorded")
-            .to_owned()
-    } else {
-        errors.join("; ")
-    };
-    let mut p = panel(
-        View::Table {
-            columns: cols,
-            rows,
-            empty: Some(empty),
-        },
-        Some(n),
-    );
+    let empty = if errors.is_empty() { a.t("決定の記録はありません", "No decisions recorded").to_owned() } else { errors.join("; ") };
+    let mut p = panel(View::Table { columns: cols, rows, empty: Some(empty) }, Some(n));
     p.actions = head;
     if !errors.is_empty() {
         p.hint = Some(errors.join("; "));
@@ -1167,12 +868,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
     Ok(p)
 }
 
-fn generic(
-    list: &[Value],
-    compartment_key: &str,
-    tone: impl Fn(&Value) -> &'static str,
-    empty: &str,
-) -> View {
+fn generic(list: &[Value], compartment_key: &str, tone: impl Fn(&Value) -> &'static str, empty: &str) -> View {
     let mut keys: Vec<String> = Vec::new();
     for v in list.iter().take(20) {
         for (k, x) in v.as_object().into_iter().flatten() {
@@ -1185,10 +881,7 @@ fn generic(
         .iter()
         .enumerate()
         .map(|(i, v)| Row {
-            key: v["id"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| i.to_string()),
+            key: v["id"].as_str().map(str::to_owned).unwrap_or_else(|| i.to_string()),
             cells: keys.iter().map(|k| (k.clone(), v[k].clone())).collect(),
             tone: Some(tone(v).into()),
             compartment: v[compartment_key].as_str().map(str::to_owned),
@@ -1196,25 +889,13 @@ fn generic(
             detail: v.clone(),
         })
         .collect();
-    table(
-        keys.iter().map(|k| col(k, k, "text")).collect(),
-        rows,
-        empty,
-    )
+    table(keys.iter().map(|k| col(k, k, "text")).collect(), rows, empty)
 }
 
 fn agreements(src: &Source, a: &Ask) -> Result<Panel, String> {
     let list = items(&src.json(None, &["agreement", "list"], "cpt.agreements/1")?);
     let n = list.iter().filter(|x| x["in_force"] == true).count() as u64;
-    let mut p = panel(
-        generic(
-            &list,
-            "reader",
-            |v| if v["in_force"] == true { "ok" } else { "muted" },
-            a.t("契約はありません", "No agreements"),
-        ),
-        Some(n),
-    );
+    let mut p = panel(generic(&list, "reader", |v| if v["in_force"] == true { "ok" } else { "muted" }, a.t("契約はありません", "No agreements")), Some(n));
     // The owner's side is the compartment's too.
     if let (Some(c), View::Table { rows, .. }) = (a.compartment(), &mut p.view) {
         for r in rows.iter_mut() {
@@ -1239,21 +920,13 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
                     &["unhold", &scope],
                     None,
                     vec![],
-                    Some(format!(
-                        "{} {scope}",
-                        a.t("保留を解きます:", "Lift the hold on")
-                    )),
+                    Some(format!("{} {scope}", a.t("保留を解きます:", "Lift the hold on"))),
                     "warn",
                 ));
             }
             Row {
                 key: scope.clone(),
-                cells: cells(&[
-                    ("scope", json!(scope)),
-                    ("reason", h["reason"].clone()),
-                    ("by", h["by"].clone()),
-                    ("at", when(&h["at"])),
-                ]),
+                cells: cells(&[("scope", json!(scope)), ("reason", h["reason"].clone()), ("by", h["by"].clone()), ("at", when(&h["at"]))]),
                 tone: Some("warn".into()),
                 compartment: None,
                 actions,
@@ -1268,25 +941,14 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("by", a.t("誰が", "By"), "code"),
         col("at", a.t("いつ", "When"), "time"),
     ];
-    let mut p = panel(
-        table(cols, rows, a.t("保留はありません", "Nothing is held")),
-        Some(n),
-    );
+    let mut p = panel(table(cols, rows, a.t("保留はありません", "Nothing is held")), Some(n));
     if a.person {
         p.actions.push(Action::Person {
             label: a.t("すべて保留する", "Hold everything").into(),
             argv: vec!["hold".into(), "all".into()],
             compartment: None,
-            fields: vec![Field::new("reason", a.t("理由", "Reason"), "text")
-                .flag("--reason")
-                .required()],
-            confirm: Some(
-                a.t(
-                    "任せている判断と自動の引き継ぎを、すべて止めます。",
-                    "Every delegated decision and automatic handoff stops.",
-                )
-                .into(),
-            ),
+            fields: vec![Field::new("reason", a.t("理由", "Reason"), "text").flag("--reason").required()],
+            confirm: Some(a.t("任せている判断と自動の引き継ぎを、すべて止めます。", "Every delegated decision and automatic handoff stops.").into()),
             tone: Some("bad".into()),
         });
     }
@@ -1294,11 +956,7 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
 }
 
 fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
-    let v = src.json(
-        None,
-        &["cost", "--by", "compartment,llm,model"],
-        "cpt.cost/1",
-    )?;
+    let v = src.json(None, &["cost", "--by", "compartment,llm,model"], "cpt.cost/1")?;
     let rows: Vec<Row> = v["rows"]
         .as_array()
         .into_iter()
@@ -1306,16 +964,7 @@ fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
         .enumerate()
         .map(|(i, r)| {
             let t = &r["tokens"];
-            let total = [
-                "input",
-                "output",
-                "cache_read",
-                "cache_write",
-                "cache_write_1h",
-            ]
-            .iter()
-            .map(|k| t[k].as_u64().unwrap_or(0))
-            .sum::<u64>();
+            let total = ["input", "output", "cache_read", "cache_write", "cache_write_1h"].iter().map(|k| t[k].as_u64().unwrap_or(0)).sum::<u64>();
             Row {
                 key: i.to_string(),
                 cells: cells(&[
@@ -1341,52 +990,23 @@ fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("tokens", a.t("トークン", "Tokens"), "tokens"),
         col("cost", a.t("定価", "List price"), "number"),
     ];
-    Ok(panel(
-        table(
-            cols,
-            rows,
-            a.t("記録はまだありません", "Nothing recorded yet"),
-        ),
-        None,
-    ))
+    Ok(panel(table(cols, rows, a.t("記録はまだありません", "Nothing recorded yet")), None))
 }
 
 fn audit(src: &Source, a: &Ask) -> Result<Panel, String> {
-    let n = a
-        .options
-        .get("lines")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 1000)
-        .to_string();
+    let n = a.options.get("lines").and_then(Value::as_u64).unwrap_or(50).clamp(1, 1000).to_string();
     let lines = src.lines(&["audit", "show", "-n", &n], "cpt.audit-show/1")?;
     let mut events: Vec<Event> = lines
         .iter()
         .filter_map(|l| {
             let e = &l["event"];
             let allowed = e["allowed"].as_bool();
-            if a.filter
-                .get("allowed")
-                .is_some_and(|w| Some(w == "true") != allowed)
-            {
+            if a.filter.get("allowed").is_some_and(|w| Some(w == "true") != allowed) {
                 return None;
             }
-            let what = [s(&e["tool"]), s(&e["event"]), s(&e["access"])]
-                .into_iter()
-                .filter(|x| !x.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let body = [
-                s(&e["path"]),
-                s(&e["work"]),
-                s(&e["run"]),
-                s(&e["by"]),
-                s(&e["reason"]),
-            ]
-            .into_iter()
-            .filter(|x| !x.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ");
+            let what = [s(&e["tool"]), s(&e["event"]), s(&e["access"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            let body =
+                [s(&e["path"]), s(&e["work"]), s(&e["run"]), s(&e["by"]), s(&e["reason"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ");
             Some(Event {
                 time: s(&e["time"]),
                 title: format!("#{} {what}", l["line"]),
@@ -1405,31 +1025,28 @@ fn audit(src: &Source, a: &Ask) -> Result<Panel, String> {
         })
         .collect();
     events.reverse();
-    Ok(panel(
-        View::Timeline {
-            events,
-            empty: Some(a.t("記録はありません", "No records").into()),
-        },
-        None,
-    ))
+    Ok(panel(View::Timeline { events, empty: Some(a.t("記録はありません", "No records").into()) }, None))
 }
 
 fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
     let st = src.json(None, &["ext", "status"], "cpt.ext-status/1")?;
     let accepted = st["accepted"] == true;
     let mut list = Vec::new();
-    let changed: Vec<String> = ["added", "changed", "removed"]
-        .iter()
-        .flat_map(|k| st[k].as_array().cloned().unwrap_or_default())
-        .map(|v| s(&v))
-        .collect();
+    let changed: Vec<String> = ["added", "changed", "removed"].iter().flat_map(|k| st[k].as_array().cloned().unwrap_or_default()).map(|v| s(&v)).collect();
     let accept = || {
         person(
             a.t("承認する", "Accept"),
             &["ext", "accept"],
             None,
             vec![],
-            Some(format!("{} {}", a.t("運用者のファイルを今の内容で承認します。止まっていた自動の処理が動きます。変わったファイル:", "Accept the operator's files as they are now: what stopped runs again. Changed:"), changed.join(", "))),
+            Some(format!(
+                "{} {}",
+                a.t(
+                    "運用者のファイルを今の内容で承認します。止まっていた自動の処理が動きます。変わったファイル:",
+                    "Accept the operator's files as they are now: what stopped runs again. Changed:"
+                ),
+                changed.join(", ")
+            )),
             "warn",
         )
     };
@@ -1438,35 +1055,16 @@ fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
         actions.push(if a.person {
             accept()
         } else {
-            terminal(
-                a.t(
-                    "端末で確かめて承認する",
-                    "Review and accept at the terminal",
-                ),
-                &["ext", "status"],
-                None,
-            )
+            terminal(a.t("端末で確かめて承認する", "Review and accept at the terminal"), &["ext", "status"], None)
         });
     }
     list.push(Item {
         title: if accepted {
-            a.t(
-                "運用者のファイルは承認どおりです",
-                "The operator's files are as accepted",
-            )
-            .into()
+            a.t("運用者のファイルは承認どおりです", "The operator's files are as accepted").into()
         } else {
-            a.t(
-                "承認後に変わったファイルがあります",
-                "Files changed since they were accepted",
-            )
-            .into()
+            a.t("承認後に変わったファイルがあります", "Files changed since they were accepted").into()
         },
-        subtitle: Some(if changed.is_empty() {
-            format!("{} {}", a.t("承認:", "accepted by"), s(&st["by"]))
-        } else {
-            changed.join(", ")
-        }),
+        subtitle: Some(if changed.is_empty() { format!("{} {}", a.t("承認:", "accepted by"), s(&st["by"])) } else { changed.join(", ") }),
         tone: Some(if accepted { "ok" } else { "bad" }.into()),
         badges: vec![],
         compartment: None,
@@ -1496,9 +1094,7 @@ fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
                 actions: vec![Action::Go {
                     label: a.t("設定で開く", "Open in settings").into(),
                     layout: "settings:operator".into(),
-                    filter: [("file".to_owned(), f["file"].clone())]
-                        .into_iter()
-                        .collect(),
+                    filter: [("file".to_owned(), f["file"].clone())].into_iter().collect(),
                 }],
                 detail: f.clone(),
             });
@@ -1522,18 +1118,10 @@ fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
             });
         }
     }
-    let mut p = panel(
-        View::List {
-            items: list,
-            empty: None,
-        },
-        Some(u64::from(!accepted)),
-    );
+    let mut p = panel(View::List { items: list, empty: None }, Some(u64::from(!accepted)));
     p.actions = actions;
     p.actions.push(Action::Go {
-        label: a
-            .t("運用者のファイルを編集", "Edit the operator's files")
-            .into(),
+        label: a.t("運用者のファイルを編集", "Edit the operator's files").into(),
         layout: "settings:operator".into(),
         filter: Map::new(),
     });
@@ -1554,23 +1142,13 @@ fn agenda_fields(a: &Ask, compartments: Option<Vec<String>>, e: Option<&Value>) 
     }
     let title = Field::new("title", a.t("件名", "Title"), "text").flag("--title");
     f.push(if e.is_none() { title.required() } else { title });
-    let mut at = Field::new(
-        "at",
-        a.t(
-            "日時（時刻は省略できます）",
-            "When (the time may be left out)",
-        ),
-        "datetime",
-    )
-    .flag("--at");
+    let mut at = Field::new("at", a.t("日時（時刻は省略できます）", "When (the time may be left out)"), "datetime").flag("--at");
     if e.is_none() {
         at = at.required();
     }
     f.push(at);
     f.push(Field::new("end", a.t("終わり（任意）", "Ends (optional)"), "datetime").flag("--end"));
-    let kind = Field::new("kind", a.t("種類", "Kind"), "choice")
-        .flag("--kind")
-        .options(&["due", "event", "reminder"]);
+    let kind = Field::new("kind", a.t("種類", "Kind"), "choice").flag("--kind").options(&["due", "event", "reminder"]);
     f.push(match v("kind") {
         Some(k) => kind.value(k),
         None if e.is_none() => kind.value("due"),
@@ -1579,10 +1157,7 @@ fn agenda_fields(a: &Ask, compartments: Option<Vec<String>>, e: Option<&Value>) 
     f.push(
         Field::new(
             "ref",
-            a.t(
-                "関係するもの（work:w1、capture:<録音のイベントID> など、1行に1つ）",
-                "About (work:w1, capture:<recording event id>, ..., one a line)",
-            ),
+            a.t("関係するもの（work:w1、capture:<録音のイベントID> など、1行に1つ）", "About (work:w1, capture:<recording event id>, ..., one a line)"),
             "textarea",
         )
         .flag("--ref")
@@ -1601,13 +1176,7 @@ fn agenda_fields(a: &Ask, compartments: Option<Vec<String>>, e: Option<&Value>) 
 fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut args = vec!["agenda"];
     // The panel's options may widen what it reads (cpt's default: a week back, 90 days on).
-    let opt = |k: &str| {
-        a.options
-            .get(k)
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-    };
+    let opt = |k: &str| a.options.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
     let (from, to) = (opt("from"), opt("to"));
     if let Some(f) = &from {
         args.extend(["--from", f.as_str()]);
@@ -1616,9 +1185,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         args.extend(["--to", t.as_str()]);
     }
     let v = src.json(None, &args, "cpt.agenda/1")?;
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let list = items(&v);
     let kind_word = |k: &str| {
         match k {
@@ -1641,11 +1208,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         let c = s(&e["compartment"]);
         let overdue = e["overdue"] == true;
         // Due within a day (times are compared, not dates: the person's day is not cpt's UTC one).
-        let soon = kind == "due"
-            && e["state"] == "open"
-            && e["start_unix"]
-                .as_i64()
-                .is_some_and(|t| t <= now_unix + 86_400);
+        let soon = kind == "due" && e["state"] == "open" && e["start_unix"].as_i64().is_some_and(|t| t <= now_unix + 86_400);
         if overdue || soon {
             hot += 1;
         }
@@ -1667,49 +1230,24 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         if let Some(w) = e["work"].as_str() {
             badges.push(format!("work {w}"));
         }
-        let meeting = e["refs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find_map(|r| r.as_str()?.strip_prefix("capture:"));
+        let meeting = e["refs"].as_array().into_iter().flatten().find_map(|r| r.as_str()?.strip_prefix("capture:"));
         if let Some(m) = meeting {
             badges.push(format!("{} {m}", a.t("録音", "recording")));
         }
         let mut actions = vec![];
         if a.person && e["source"] == "person" {
-            actions.push(person(
-                a.t("済みにする", "Mark done"),
-                &["agenda", "done", &id],
-                None,
-                vec![],
-                None,
-                "ok",
-            ));
-            actions.push(person(
-                a.t("変える", "Change"),
-                &["agenda", "change", &id],
-                None,
-                agenda_fields(a, None, Some(e)),
-                None,
-                "info",
-            ));
+            actions.push(person(a.t("済みにする", "Mark done"), &["agenda", "done", &id], None, vec![], None, "ok"));
+            actions.push(person(a.t("変える", "Change"), &["agenda", "change", &id], None, agenda_fields(a, None, Some(e)), None, "info"));
             actions.push(person(
                 a.t("取りやめる", "Cancel"),
                 &["agenda", "cancel", &id],
                 None,
-                vec![Field::new("reason", a.t("理由", "Reason"), "text")
-                    .flag("--reason")
-                    .required()],
+                vec![Field::new("reason", a.t("理由", "Reason"), "text").flag("--reason").required()],
                 None,
                 "bad",
             ));
         }
-        for r in e["refs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for r in e["refs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if r.starts_with("work:") {
                 if let Some(g) = a.go("work", a.t("作業へ", "Works")) {
                     actions.push(g);
@@ -1749,62 +1287,32 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         if a.person {
             let mut fields = vec![];
             if action != "cancel" {
-                fields.push(
-                    Field::new("title", a.t("件名", "Title"), "text")
-                        .flag("--title")
-                        .value(s(&x["title"])),
-                );
-                fields.push(
-                    Field::new("at", a.t("日時", "When"), "datetime")
-                        .flag("--at")
-                        .value(s(&x["start"])),
-                );
-                let end = Field::new("end", a.t("終わり（任意）", "Ends (optional)"), "datetime")
-                    .flag("--end");
+                fields.push(Field::new("title", a.t("件名", "Title"), "text").flag("--title").value(s(&x["title"])));
+                fields.push(Field::new("at", a.t("日時", "When"), "datetime").flag("--at").value(s(&x["start"])));
+                let end = Field::new("end", a.t("終わり（任意）", "Ends (optional)"), "datetime").flag("--end");
                 fields.push(match x["end"].as_str() {
                     Some(e) => end.value(e),
                     None => end,
                 });
             }
-            actions.push(person(
-                a.t("受け入れる", "Accept"),
-                &["agenda", "accept", &id],
-                None,
-                fields,
-                None,
-                "ok",
-            ));
+            actions.push(person(a.t("受け入れる", "Accept"), &["agenda", "accept", &id], None, fields, None, "ok"));
             actions.push(person(
                 a.t("見送る", "Decline"),
                 &["agenda", "decline", &id],
                 None,
-                vec![
-                    Field::new("reason", a.t("理由（任意）", "Reason (optional)"), "text")
-                        .flag("--reason"),
-                ],
+                vec![Field::new("reason", a.t("理由（任意）", "Reason (optional)"), "text").flag("--reason")],
                 None,
                 "bad",
             ));
         }
         if !a.person {
             // This face cannot act for the person: the command for the terminal.
-            actions.push(copy(
-                a.t("受け入れるコマンドをコピー", "Copy the accept command"),
-                format!("cpt agenda accept {id}"),
-            ));
-            actions.push(copy(
-                a.t("見送るコマンドをコピー", "Copy the decline command"),
-                format!("cpt agenda decline {id}"),
-            ));
+            actions.push(copy(a.t("受け入れるコマンドをコピー", "Copy the accept command"), format!("cpt agenda accept {id}")));
+            actions.push(copy(a.t("見送るコマンドをコピー", "Copy the decline command"), format!("cpt agenda decline {id}")));
         }
         let was = &x["was"];
         let subtitle = match action.as_str() {
-            "change" => Some(format!(
-                "{} {} → {}",
-                a.t("いま：", "now:"),
-                s(&was["start"]),
-                s(&x["start"])
-            )),
+            "change" => Some(format!("{} {} → {}", a.t("いま：", "now:"), s(&was["start"]), s(&x["start"]))),
             _ => None,
         };
         entries.push(Entry {
@@ -1822,13 +1330,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         });
     }
     entries.sort_by(|x, y| x.start.cmp(&y.start));
-    let mut p = panel(
-        View::Calendar {
-            entries,
-            empty: Some(a.t("予定はありません", "Nothing on the agenda").into()),
-        },
-        Some(hot),
-    );
+    let mut p = panel(View::Calendar { entries, empty: Some(a.t("予定はありません", "Nothing on the agenda").into()) }, Some(hot));
     if a.person {
         let compartments: Vec<String> = match a.compartment() {
             Some(c) => vec![c.to_owned()],
@@ -1848,92 +1350,25 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
 
 fn summary(src: &Source, a: &Ask) -> Result<Panel, String> {
     // Each tile is another panel's badge (what waits, what is open), never a count of its own.
-    let tile = |label: &str,
-                kind: &str,
-                filter: &[(&str, &str)],
-                tone: &'static str,
-                go: Option<Action>| {
-        let ask = Ask {
-            kind: kind.into(),
-            title: None,
-            filter: filter
-                .iter()
-                .map(|(k, v)| ((*k).into(), (*v).into()))
-                .collect(),
-            ..a.clone()
-        };
+    let tile = |label: &str, kind: &str, filter: &[(&str, &str)], tone: &'static str, go: Option<Action>| {
+        let ask = Ask { kind: kind.into(), title: None, filter: filter.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(), ..a.clone() };
         let p = build(src, &ask);
         let (value, hint, tone) = match (&p.view, p.badge) {
             (View::Error { message, .. }, _) => (json!("—"), Some(message.clone()), "muted"),
             (_, Some(n)) => (json!(n), None, if n > 0 { tone } else { "ok" }),
             (_, None) => (json!("—"), None, "muted"),
         };
-        Tile {
-            label: label.into(),
-            value,
-            tone: Some(tone.into()),
-            hint,
-            go,
-            panel: None,
-        }
+        Tile { label: label.into(), value, tone: Some(tone.into()), hint, go, panel: None }
     };
     let tiles = vec![
-        tile(
-            a.t("待っていること", "Waiting on you"),
-            "queue",
-            &[],
-            "warn",
-            a.go("overview", a.t("見る", "Open")),
-        ),
-        tile(
-            a.t("判定を待つ作業", "Works to review"),
-            "works",
-            &[("status", "delivered")],
-            "warn",
-            a.go("work", a.t("作業へ", "Works")),
-        ),
-        tile(
-            a.t("動いているセッション", "Sessions running"),
-            "sessions",
-            &[("status", "running")],
-            "info",
-            a.go("sessions", a.t("セッションへ", "Sessions")),
-        ),
-        tile(
-            a.t("コンテクスト 75% 超", "Context over 75%"),
-            "context",
-            &[],
-            "warn",
-            a.go("sessions", a.t("セッションへ", "Sessions")),
-        ),
-        tile(
-            a.t("決まっていない課題", "Issues not decided"),
-            "decisions",
-            &[],
-            "info",
-            a.go("decisions", a.t("決定へ", "Decisions")),
-        ),
-        tile(
-            a.t("予定：期限と候補", "Agenda: due, proposed"),
-            "agenda",
-            &[],
-            "warn",
-            a.go("agenda", a.t("予定へ", "Agenda")),
-        ),
-        tile(
-            a.t("保留", "Holds"),
-            "holds",
-            &[],
-            "warn",
-            a.go("work", a.t("作業へ", "Works")),
-        ),
-        tile(
-            a.t("承認待ちの設定変更", "Settings to accept"),
-            "extensions",
-            &[],
-            "bad",
-            a.go("audit", a.t("統制へ", "Controls")),
-        ),
+        tile(a.t("待っていること", "Waiting on you"), "queue", &[], "warn", a.go("overview", a.t("見る", "Open"))),
+        tile(a.t("判定を待つ作業", "Works to review"), "works", &[("status", "delivered")], "warn", a.go("work", a.t("作業へ", "Works"))),
+        tile(a.t("動いているセッション", "Sessions running"), "sessions", &[("status", "running")], "info", a.go("sessions", a.t("セッションへ", "Sessions"))),
+        tile(a.t("コンテクスト 75% 超", "Context over 75%"), "context", &[], "warn", a.go("sessions", a.t("セッションへ", "Sessions"))),
+        tile(a.t("決まっていない課題", "Issues not decided"), "decisions", &[], "info", a.go("decisions", a.t("決定へ", "Decisions"))),
+        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go("agenda", a.t("予定へ", "Agenda"))),
+        tile(a.t("保留", "Holds"), "holds", &[], "warn", a.go("work", a.t("作業へ", "Works"))),
+        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go("audit", a.t("統制へ", "Controls"))),
     ];
     Ok(panel(View::Tiles { tiles }, None))
 }

@@ -29,10 +29,7 @@ impl T {
 
     /// One loop `x`: `sh -c <script>`, and the person's accept of the operator's files.
     fn define(&self, script: &str, extra: &str) {
-        let text = format!(
-            "[loop.x]\ncompartment = \"acme\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", {:?}, \"{{cpt}}\"]\nevery = \"5m\"\n{extra}",
-            script
-        );
+        let text = format!("[loop.x]\ncompartment = \"acme\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", {:?}, \"{{cpt}}\"]\nevery = \"5m\"\n{extra}", script);
         fs::write(self.config.join("loops.toml"), text).unwrap();
         cpt::ext::accept(Some(&self.root), &self.config, &self.state, "person:test").unwrap();
     }
@@ -100,7 +97,14 @@ fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
     let (ok, _, err) = t.cpt(&["loop", "schedule", "x", "install"]);
     assert!(!ok && err.contains("for a person"), "{err}");
     // A session does not run loops.
-    let o = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).env("CPT_SESSION", "acme").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["loop", "run", "x"])
+        .current_dir(&t.root)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_SESSION", "acme")
+        .output()
+        .unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("outside cpt run"));
 }
 
@@ -109,7 +113,14 @@ fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
     let t = T::new();
     let mark = t.mark();
     t.define(&format!("echo start >> {m}; sleep 3; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
-    let first = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).env_remove("CPT_SESSION").spawn().unwrap();
+    let first = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        .args(["loop", "run", "x"])
+        .current_dir(&t.root)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env_remove("CPT_SESSION")
+        .spawn()
+        .unwrap();
     // Wait until the first has started its program.
     for _ in 0..100 {
         if lines(&mark) > 0 {

@@ -289,7 +289,9 @@ pub fn snapshots(root: &Path, config: &Path, state: &Path, run: Option<&str>, on
             ratio: None,
             error: None,
         };
-        match crate::usage::agent_of(&l, config, state).and_then(|(adapter, home)| crate::usage::collect(&*adapter, &home, l.start, l.end.unwrap_or(now), &l.conversations)) {
+        match crate::usage::agent_of(&l, config, state)
+            .and_then(|(adapter, home)| crate::usage::collect(&*adapter, &home, l.start, l.end.unwrap_or(now), &l.conversations))
+        {
             Ok(mut u) => {
                 u.retain(|u| u.run.as_ref().is_none_or(|r| *r == l.run));
                 s.conversations = conversations(&u, &limits);
@@ -307,7 +309,16 @@ mod tests {
     use super::*;
 
     fn call(conv: &str, id: &str, t: i64, model: &str, input: u64, read: u64, out: u64) -> Usage {
-        Usage { conversation: Some(conv.into()), id: Some(id.into()), time: Some(t), model: Some(model.into()), input, cache_read: read, output: out, ..Usage::default() }
+        Usage {
+            conversation: Some(conv.into()),
+            id: Some(id.into()),
+            time: Some(t),
+            model: Some(model.into()),
+            input,
+            cache_read: read,
+            output: out,
+            ..Usage::default()
+        }
     }
 
     #[test]

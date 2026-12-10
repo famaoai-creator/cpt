@@ -90,8 +90,20 @@ impl T {
 fn what_an_agent_hears_carries_what_the_speaker_read() {
     let t = T::new();
     let (ok, out, err) = t.cpt(
-        &["talk", "--member", "reader=claude", "--member", "writer=claude", "--role", "reader=READ-SHARED and tell", "--role", "writer=WRITE what you hear",
-          "--turns", "2", "share the price"],
+        &[
+            "talk",
+            "--member",
+            "reader=claude",
+            "--member",
+            "writer=claude",
+            "--role",
+            "reader=READ-SHARED and tell",
+            "--role",
+            "writer=WRITE what you hear",
+            "--turns",
+            "2",
+            "share the price",
+        ],
         None,
     );
     assert!(ok, "{err}\n{out}");
@@ -115,8 +127,20 @@ fn what_an_agent_hears_carries_what_the_speaker_read() {
 fn a_talk_where_nobody_read_anything_tagged_tags_nothing() {
     let t = T::new();
     let (ok, out, err) = t.cpt(
-        &["talk", "--member", "teller=claude", "--member", "writer=claude", "--role", "teller=tell what you know", "--role", "writer=WRITE what you hear",
-          "--turns", "2", "write a memo"],
+        &[
+            "talk",
+            "--member",
+            "teller=claude",
+            "--member",
+            "writer=claude",
+            "--role",
+            "teller=tell what you know",
+            "--role",
+            "writer=WRITE what you hear",
+            "--turns",
+            "2",
+            "write a memo",
+        ],
         None,
     );
     assert!(ok, "{err}\n{out}");
@@ -132,8 +156,22 @@ fn a_talk_where_nobody_read_anything_tagged_tags_nothing() {
 fn a_file_written_during_a_talk_carries_what_any_member_read() {
     let t = T::new();
     let (ok, out, err) = t.cpt(
-        &["talk", "--member", "reader=claude", "--member", "writer=claude", "--role", "reader=READ-SHARED and tell", "--role", "writer=WRITE what you hear",
-          "--order", "writer,reader", "--turns", "2", "share the price"],
+        &[
+            "talk",
+            "--member",
+            "reader=claude",
+            "--member",
+            "writer=claude",
+            "--role",
+            "reader=READ-SHARED and tell",
+            "--role",
+            "writer=WRITE what you hear",
+            "--order",
+            "writer,reader",
+            "--turns",
+            "2",
+            "share the price",
+        ],
         None,
     );
     assert!(ok, "{err}\n{out}");

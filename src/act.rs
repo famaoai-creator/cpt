@@ -155,7 +155,11 @@ fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
 }
 
 fn folder(root: &Path, c: &CompartmentId) -> Result<PathBuf, crate::CptError> {
-    crate::run::compartments(root)?.into_iter().find(|(id, _)| id == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not a compartment of this tree")))
+    crate::run::compartments(root)?
+        .into_iter()
+        .find(|(id, _)| id == c)
+        .map(|(_, d)| d)
+        .ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not a compartment of this tree")))
 }
 
 pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
@@ -197,7 +201,15 @@ pub struct MatterCtx {
 }
 
 /// Why a matter's write may not be asked for now; the matter's state when it may.
-pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId, matter: &str, action: &str, args: &Value) -> Result<MatterCtx, crate::CptError> {
+pub fn matter_allows(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    matter: &str,
+    action: &str,
+    args: &Value,
+) -> Result<MatterCtx, crate::CptError> {
     let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
     if m.status != crate::matter::Status::Active {
         return Err(format!("matter {matter} is no longer active").into());
@@ -211,16 +223,29 @@ pub fn matter_allows(root: &Path, config: &Path, state: &Path, c: &CompartmentId
         return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state).into());
     };
     crate::process::args_bound(&allowed.args, args, &m.vars).map_err(|why| format!("matter {matter}, state {}: {action}: {why}", m.state))?;
-    Ok(MatterCtx { id: m.id.clone(), process: m.process.clone(), state: m.state.clone(), visited: m.visits.keys().cloned().collect(), vars: m.vars.clone(), entered_seq: m.entered_seq })
+    Ok(MatterCtx {
+        id: m.id.clone(),
+        process: m.process.clone(),
+        state: m.state.clone(),
+        visited: m.visits.keys().cloned().collect(),
+        vars: m.vars.clone(),
+        entered_seq: m.entered_seq,
+    })
 }
 
 /// The decision for one write, before anything is called.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     /// Call it now; the envelope is recorded as executing.
-    Inline { act: String, by: String },
+    Inline {
+        act: String,
+        by: String,
+    },
     /// Written down; cpt calls it when a person or a rule decides.
-    Deferred { act: String, why: String },
+    Deferred {
+        act: String,
+        why: String,
+    },
     Refused(String),
 }
 
@@ -253,7 +278,14 @@ pub fn flags_now(state: &Path, e: &Envelope) -> Vec<String> {
 
 /// What a write's session or matter was given to read, as the filters see it: the item of
 /// the matter, and the item of the work the session was handed.
-fn input_outcomes(root: &Path, config: &Path, state: &Path, c: &CompartmentId, run: Option<&str>, matter: Option<&str>) -> Result<Vec<crate::filter::Outcome>, String> {
+fn input_outcomes(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    run: Option<&str>,
+    matter: Option<&str>,
+) -> Result<Vec<crate::filter::Outcome>, String> {
     let dir = folder(root, c)?;
     let mut items: Vec<String> = Vec::new();
     if let Some(m) = matter.and_then(|m| crate::matter::load(root, c).ok()?.remove(m)) {
@@ -309,7 +341,15 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
         None => None,
     };
     // What the filters say about the arguments, and about what the session was given.
-    let mut filtered = vec![crate::filter::check(r.root, r.config, r.state, r.compartment, "act", args_text.as_bytes(), json!({ "connection": r.connection, "tool": r.tool, "matter": r.matter }))?];
+    let mut filtered = vec![crate::filter::check(
+        r.root,
+        r.config,
+        r.state,
+        r.compartment,
+        "act",
+        args_text.as_bytes(),
+        json!({ "connection": r.connection, "tool": r.tool, "matter": r.matter }),
+    )?];
     filtered.extend(input_outcomes(r.root, r.config, r.state, r.compartment, r.run, r.matter)?);
     filtered.retain(|o| o.verdict != crate::filter::Verdict::Pass);
     if filtered.first().is_some_and(|o| o.stage == "act" && o.effective() == crate::filter::Verdict::Refuse) {
@@ -318,7 +358,10 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
     let (strongest, flags) = crate::filter::strongest(&filtered);
     // Unique whatever the clock: the time to the nanosecond and a counter of this process.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nonce = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default(), ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let nonce = (
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default(),
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
     let seed = format!("{}\n{action}\n{args_text}\n{}\n{:?}\n{}\n{nonce:?}", r.compartment, r.now, r.run, std::process::id());
     let id = format!("a-{}", &audit::sha256_hex(seed.as_bytes())[..16]);
     let e = Envelope {
@@ -372,7 +415,19 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already").into());
                 }
-                f.insert(id.clone(), Fate { status: Status::Executing, at: Some(r.now), by: Some(by.clone()), outcome: None, inline: true, shadowed: false, why: None, sha256: sha256.clone() });
+                f.insert(
+                    id.clone(),
+                    Fate {
+                        status: Status::Executing,
+                        at: Some(r.now),
+                        by: Some(by.clone()),
+                        outcome: None,
+                        inline: true,
+                        shadowed: false,
+                        why: None,
+                        sha256: sha256.clone(),
+                    },
+                );
                 Ok(())
             })?;
             log(r.root, &e, "executing", json!({ "inline": true, "by": by }))?;
@@ -383,7 +438,19 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already").into());
                 }
-                f.insert(id.clone(), Fate { status: Status::Pending, at: None, by: None, outcome: None, inline: false, shadowed: false, why: Some(why.clone()), sha256: sha256.clone() });
+                f.insert(
+                    id.clone(),
+                    Fate {
+                        status: Status::Pending,
+                        at: None,
+                        by: None,
+                        outcome: None,
+                        inline: false,
+                        shadowed: false,
+                        why: Some(why.clone()),
+                        sha256: sha256.clone(),
+                    },
+                );
                 Ok(())
             })?;
             log(r.root, &e, "asked", json!({ "why": why, "derived_from": e.derived_from }))?;
@@ -422,7 +489,9 @@ pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, S
         return Err(format!("'{connection}' is not a connector of connections.toml"));
     }
     conns.effects.get(connection).and_then(|t| effect_of(t, tool)).ok_or_else(|| {
-        format!("'{tool}' of '{connection}' is not among its declared effects (connections.toml effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})")
+        format!(
+            "'{tool}' of '{connection}' is not among its declared effects (connections.toml effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})"
+        )
     })
 }
 
@@ -466,8 +535,13 @@ pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &R
         fate.at = Some(now.max(crate::clock::now_unix()));
         Ok(fate.sha256.as_ref().is_none_or(|s| s == &seen))
     })?;
-    log(root, &e, "done", json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
-                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }))?;
+    log(
+        root,
+        &e,
+        "done",
+        json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
+                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }),
+    )?;
     // An envelope changed since it was asked names no matter cpt trusts: none is told.
     if !same {
         return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer").into());
@@ -506,7 +580,11 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
             if f.status == Status::Pending {
                 let held = e.as_ref().and_then(|e| crate::filter::person_only_any(&filtered_now(state, e)));
                 row["waits"] = json!(held.clone().or_else(|| f.why.clone()));
-                row["next"] = json!(if held.is_some() { "cpt queue (or cpt filter pass), then cpt act deliver".to_owned() } else { format!("cpt act deliver {c}/{id}, or cpt act withdraw {c}/{id}") });
+                row["next"] = json!(if held.is_some() {
+                    "cpt queue (or cpt filter pass), then cpt act deliver".to_owned()
+                } else {
+                    format!("cpt act deliver {c}/{id}, or cpt act withdraw {c}/{id}")
+                });
             }
             row
         })
@@ -522,7 +600,16 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
 /// is a connector the label does not allow. Recorded with the hashes of the arguments
 /// and the answer, never their text.
 #[allow(clippy::too_many_arguments)]
-pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, by: &str) -> Result<Value, crate::CptError> {
+pub fn read_now(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    connection: &str,
+    tool: &str,
+    args: &Value,
+    by: &str,
+) -> Result<Value, crate::CptError> {
     let args_text = args.to_string();
     if !args.is_object() {
         return Err("--args is a JSON object".into());
@@ -536,12 +623,18 @@ pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, con
     }
     let reads = conns.reads.get(connection).map(Vec::as_slice).unwrap_or_default();
     if !crate::connect::reads_tool(reads, tool) {
-        return Err(format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request").into());
+        return Err(
+            format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request").into()
+        );
     }
     if conns.effects.get(connection).and_then(|t| effect_of(t, tool)).is_some() {
         return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)").into());
     }
-    let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
+    let dir = crate::run::compartments(root)?
+        .into_iter()
+        .find(|(x, _)| x == c)
+        .map(|(_, d)| d)
+        .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
     let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
     if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
         return Err(crate::CptError::refused(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow")));
@@ -561,7 +654,9 @@ pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, con
     )?;
     let error = match &answer {
         Err(e) => Some(e.clone()),
-        Ok(v) if outcome == "error" => Some(v["error"]["message"].as_str().or_else(|| v["result"]["content"][0]["text"].as_str()).unwrap_or("the connector answered with an error").to_owned()),
+        Ok(v) if outcome == "error" => Some(
+            v["error"]["message"].as_str().or_else(|| v["result"]["content"][0]["text"].as_str()).unwrap_or("the connector answered with an error").to_owned(),
+        ),
         Ok(_) => None,
     };
     // What came in from outside is checked as an inbox item is (stage intake): a filter may
@@ -577,7 +672,11 @@ pub fn read_now(root: &Path, config: &Path, state: &Path, c: &CompartmentId, con
                "answer_sha256": audit::sha256_hex(body.as_bytes()),
                "values": if kept_out { Value::Null } else { answer.as_ref().map(answer_values).unwrap_or(Value::Null) }, "error": error, "flags": flags });
     if kept_out {
-        v["error"] = json!(format!("a filter keeps the answer out ({}): a person lets it through with cpt filter pass {c} {}", flags.join(", "), audit::sha256_hex(body.as_bytes())));
+        v["error"] = json!(format!(
+            "a filter keeps the answer out ({}): a person lets it through with cpt filter pass {c} {}",
+            flags.join(", "),
+            audit::sha256_hex(body.as_bytes())
+        ));
     }
     Ok(v)
 }

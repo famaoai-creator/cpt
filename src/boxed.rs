@@ -62,7 +62,8 @@ impl Prepared {
             // Its own process group: what it leaves running in the background ends with it.
             self.cmd.process_group(0);
         }
-        let mut child = self.cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
+        let mut child =
+            self.cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
         // stdout and stderr are read on threads so a full pipe cannot hold the command.
         let out = child.stdout.take().expect("piped");
         let err = child.stderr.take().expect("piped");
@@ -130,7 +131,12 @@ fn kill_group(child: &mut Child) {
         // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
         // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
         // its watcher then ends the rest of its group.
-        let _ = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{}", child.id())]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
     let _ = child.kill();
 }
@@ -183,12 +189,7 @@ pub fn shell_hosts(root: &Path, dir: &Path, config: &Path) -> Result<Vec<String>
     let label = crate::label::Label::parse(&text)?;
     let connections = crate::connect::Connections::load(config)?;
     let _ = root;
-    Ok(connections
-        .resolve(&label)?
-        .into_iter()
-        .filter(|(_, k)| *k == crate::connect::Kind::Host)
-        .map(|(n, _)| n)
-        .collect())
+    Ok(connections.resolve(&label)?.into_iter().filter(|(_, k)| *k == crate::connect::Kind::Host).map(|(n, _)| n).collect())
 }
 
 /// Prepare `shell_cmd` boxed for the compartment at `dir` in `root`: the Confine as the
@@ -233,7 +234,11 @@ pub fn sessioned(exe: &Path, command: &str, tty: bool, lifetime: u64) -> String 
 pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &Path, run: &str, tty: bool, lifetime: u64) -> Result<Prepared, String> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let work = ensure_work(dir)?;
-    let scratch = work.join(".box").join(format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()));
+    let scratch = work.join(".box").join(format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
+    ));
     std::fs::create_dir_all(&scratch).map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
     let exe = exe()?;
     let mut read = vec![real(dir)];
@@ -257,7 +262,9 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     let door = if hosts.is_empty() {
         None
     } else {
-        let compartment = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).unwrap_or_default()).map(|l| l.compartment.to_string()).unwrap_or_default();
+        let compartment = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).unwrap_or_default())
+            .map(|l| l.compartment.to_string())
+            .unwrap_or_default();
         Some(crate::egress::Door::open_with(&exe, &hosts, root, run, &compartment)?)
     };
     c.egress_proxy = door.as_ref().map(|d| d.port);

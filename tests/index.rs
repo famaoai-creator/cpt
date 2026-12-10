@@ -11,7 +11,8 @@ fn tree() -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 fn read_event(root: &std::path::Path, run: &str, owner: &str) {
-    audit::append(root, &json!({ "tool": "Read", "access": "read", "allowed": true, "run": run, "path": "/x", "compartment": owner, "agreement": "nda" })).unwrap();
+    audit::append(root, &json!({ "tool": "Read", "access": "read", "allowed": true, "run": run, "path": "/x", "compartment": owner, "agreement": "nda" }))
+        .unwrap();
 }
 
 #[test]

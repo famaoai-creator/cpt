@@ -285,4 +285,3 @@ pub fn check(file: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
         "reader_warnings": read.document.warnings,
     }))
 }
-

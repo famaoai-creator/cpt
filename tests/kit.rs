@@ -85,7 +85,7 @@ impl T {
         fs::write(kit.join("kit.toml"), KIT).unwrap();
         fs::write(kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
         fs::write(kit.join("bin/gh-checks"), "#!/bin/sh\necho '{\"facts\":[]}'\n").unwrap();
-    fs::write(kit.join("bin/dev-tool"), "# connector helper\n").unwrap();
+        fs::write(kit.join("bin/dev-tool"), "# connector helper\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(kit.join("bin/gh-checks"), fs::Permissions::from_mode(0o755)).unwrap();
         T { _t: t, base, root, config, state, kit }
@@ -171,7 +171,6 @@ fn a_kit_that_pins_its_own_programs_or_reaches_outside_its_folder_is_refused() {
     let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
     assert!(!ok && all.contains("without '..'"), "{all}");
 }
-
 
 #[test]
 fn kit_check_catches_a_label_or_connector_request_that_would_not_run() {

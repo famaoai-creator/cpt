@@ -58,7 +58,12 @@ fn a_search_and_a_download_stay_inside_the_granted_folder() {
     let r = calls(
         t.path(),
         "100",
-        &[("box_search", json!({ "query": "週次定例" })), ("box_download", json!({ "id": "1001" })), ("box_download", json!({ "id": "2001" })), ("box_search", json!({ "query": "x", "folder": "200" }))],
+        &[
+            ("box_search", json!({ "query": "週次定例" })),
+            ("box_download", json!({ "id": "1001" })),
+            ("box_download", json!({ "id": "2001" })),
+            ("box_search", json!({ "query": "x", "folder": "200" })),
+        ],
     );
     let found = r[0].as_ref().unwrap();
     assert_eq!(found["items"].as_array().unwrap().len(), 1, "only the granted folder's file: {found}");

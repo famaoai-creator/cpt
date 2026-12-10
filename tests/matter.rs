@@ -102,7 +102,12 @@ impl T {
 
     fn cpt(&self, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
         let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args).current_dir(&self.root).env("HOME", &self.base).env("CPT_CONFIG_DIR", &self.config).env("CPT_STATE_DIR", &self.state).env_remove("CPT_SESSION");
+        c.args(args)
+            .current_dir(&self.root)
+            .env("HOME", &self.base)
+            .env("CPT_CONFIG_DIR", &self.config)
+            .env("CPT_STATE_DIR", &self.state)
+            .env_remove("CPT_SESSION");
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
@@ -126,7 +131,8 @@ impl T {
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn answer(&self, status: &str) {
-        fs::write(self.base.join("bin/answer.json"), format!("{{\"facts\":[{{\"name\":\"gh.checks\",\"value\":{{\"status\":\"{status}\",\"pr\":\"12\"}}}}]}}")).unwrap();
+        fs::write(self.base.join("bin/answer.json"), format!("{{\"facts\":[{{\"name\":\"gh.checks\",\"value\":{{\"status\":\"{status}\",\"pr\":\"12\"}}}}]}}"))
+            .unwrap();
     }
 
     /// Deliver and accept the matter's current work, as a person reviewing it would.
@@ -264,7 +270,11 @@ fn a_source_with_hosts_observes_through_the_door() {
     let script = t.base.join("bin/gh-facts");
     fs::write(&script, format!("#!/bin/sh\nexec /usr/bin/curl -fsS --max-time 10 http://127.0.0.1:{port}/checks\n")).unwrap();
     let sha = cpt::runtime::sha256_file(&script).unwrap();
-    fs::write(t.config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nhosts = [\"127.0.0.1\"]\nevery = \"0s\"\n", script.display())).unwrap();
+    fs::write(
+        t.config.join("sources.toml"),
+        format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nhosts = [\"127.0.0.1\"]\nevery = \"0s\"\n", script.display()),
+    )
+    .unwrap();
     t.issue("6");
     t.tick();
     t.accept("m1");
@@ -362,7 +372,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     t.answer("failure");
     t.tick(); // implement -> wait_ci
     t.tick(); // failure: back to implement
-    // The same declaration replays the same.
+              // The same declaration replays the same.
     let live = t.config.join("processes/fix-issue.toml");
     let (ok, v, all) = t.cpt(&["process", "replay", live.to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(ok && v["same"] == true, "{all} {}", t.matter("m1"));
@@ -381,11 +391,8 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     // Pinned as the shadow: each tick replays it; a divergence is audited once.
     let sha = cpt::audit::sha256_hex(cand.as_bytes());
     let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
-    fs::write(
-        t.root.join("b/.label.toml"),
-        format!("{}shadow = {{ file = \"fix-issue-v2.toml\", sha256 = \"{sha}\" }}\n", label.trim_end().to_owned() + "\n"),
-    )
-    .unwrap();
+    fs::write(t.root.join("b/.label.toml"), format!("{}shadow = {{ file = \"fix-issue-v2.toml\", sha256 = \"{sha}\" }}\n", label.trim_end().to_owned() + "\n"))
+        .unwrap();
     let v = t.tick();
     let s = &v["items"][0]["shadow"];
     assert_eq!((s["agree"].as_u64(), s["new_divergences"].as_array().map(Vec::len)), (Some(0), Some(1)), "{v}");
@@ -431,7 +438,11 @@ fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_recei
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let sha = cpt::runtime::sha256_file(&script).unwrap();
-    fs::write(t.config.join("sources.toml"), format!("[source.ci]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"1h\"\nevents = \"ci\"\n", script.display())).unwrap();
+    fs::write(
+        t.config.join("sources.toml"),
+        format!("[source.ci]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"1h\"\nevents = \"ci\"\n", script.display()),
+    )
+    .unwrap();
     fs::create_dir_all(t.root.join("b/inbox/ci")).unwrap();
     fs::write(
         t.root.join("b/.label.toml"),
@@ -453,7 +464,6 @@ fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_recei
     assert_eq!(m["state"], "done", "{m}");
     assert_eq!(m["facts"][0]["level"], "received");
 }
-
 
 #[test]
 fn a_broken_label_is_reported_instead_of_disappearing_from_matter_and_process_views() {

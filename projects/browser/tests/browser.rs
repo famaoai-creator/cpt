@@ -134,8 +134,17 @@ fn with_a_door_the_browser_asks_it_for_everything() {
     });
     let t = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_cpt-browser"))
-        .args(["--profile", t.path().join("p").to_str().unwrap(), "--out", t.path().join("o").to_str().unwrap(), "--browser", browser, "--headless",
-               "--proxy", &format!("http://127.0.0.1:{proxy_port}")])
+        .args([
+            "--profile",
+            t.path().join("p").to_str().unwrap(),
+            "--out",
+            t.path().join("o").to_str().unwrap(),
+            "--browser",
+            browser,
+            "--headless",
+            "--proxy",
+            &format!("http://127.0.0.1:{proxy_port}"),
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -177,7 +186,11 @@ fn a_page_cannot_relabel_what_the_agent_sees_or_move_its_references() {
         for mut s in l.incoming().flatten() {
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
-            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HOSTILE}", HOSTILE.len());
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HOSTILE}",
+                HOSTILE.len()
+            );
         }
     });
     let t = tempfile::tempdir().unwrap();

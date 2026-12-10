@@ -56,7 +56,11 @@ fn e(name: &str, verb: &str, exts: &[&str], command: &[&str]) -> BuiltinEngine {
 
 /// The built-in engines that run tools, in the order cpt tries them.
 pub fn table() -> Vec<Entry> {
-    let pdftotext = BuiltinEngine { tools: strings(&["poppler"]), roles: strings(&["fallback"]), ..e("pdftotext", "read", &["pdf"], &["pdftotext", "-layout", "-enc", "UTF-8", "{in}", "-"]) };
+    let pdftotext = BuiltinEngine {
+        tools: strings(&["poppler"]),
+        roles: strings(&["fallback"]),
+        ..e("pdftotext", "read", &["pdf"], &["pdftotext", "-layout", "-enc", "UTF-8", "{in}", "-"])
+    };
     let textutil = BuiltinEngine {
         platforms: strings(&["darwin"]),
         ..e("textutil", "read", &["doc", "docx", "rtf", "rtfd", "html", "htm", "odt", "webarchive"], &["textutil", "-convert", "txt", "-stdout", "{in}"])
@@ -68,7 +72,11 @@ pub fn table() -> Vec<Entry> {
         roles: strings(&["ocr"]),
         ..e("apple-vision", "read", IMAGES, &["{helper:ocr}", "{in}"])
     };
-    let tesseract = BuiltinEngine { tools: strings(&["tesseract"]), roles: strings(&["ocr"]), ..e("tesseract", "read", IMAGES, &["tesseract", "{in}", "stdout", "-l", "jpn+eng"]) };
+    let tesseract = BuiltinEngine {
+        tools: strings(&["tesseract"]),
+        roles: strings(&["ocr"]),
+        ..e("tesseract", "read", IMAGES, &["tesseract", "{in}", "stdout", "-l", "jpn+eng"])
+    };
     let say = BuiltinEngine { platforms: strings(&["darwin"]), ..e("say", "speak", &["txt", "md"], &["say", "-f", "{in}", "-o", "{out}"]) };
     let espeak = BuiltinEngine { tools: strings(&["espeak_ng"]), ..e("espeak-ng", "speak", &["txt", "md"], &["espeak-ng", "-f", "{in}", "-w", "{out}"]) };
     vec![Entry::Tool(pdftotext), Entry::Tool(textutil), Entry::Tool(vision), Entry::Tool(tesseract), Entry::Drivers, Entry::Tool(say), Entry::Tool(espeak)]

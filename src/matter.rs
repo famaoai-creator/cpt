@@ -216,7 +216,16 @@ fn record(root: &Path, c: &CompartmentId, matter: &str, event: &str, mut row: Va
 /// Note that a write the matter asked for was done (by [`crate::act`]). `value`: the plain
 /// values of its answer, kept for edges that look at them.
 #[allow(clippy::too_many_arguments)]
-pub fn record_act(root: &Path, c: &CompartmentId, matter: &str, act: &str, action: &str, outcome: &str, value: &Value, asked_in: Option<&str>) -> Result<(), String> {
+pub fn record_act(
+    root: &Path,
+    c: &CompartmentId,
+    matter: &str,
+    act: &str,
+    action: &str,
+    outcome: &str,
+    value: &Value,
+    asked_in: Option<&str>,
+) -> Result<(), String> {
     let value = plain_values(value);
     record(root, c, matter, "act", json!({ "act": act, "action": action, "outcome": outcome, "value": value, "asked_in": asked_in }))
 }
@@ -366,7 +375,16 @@ pub fn check_value(v: &Value) -> Result<Map<String, Value>, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_fact(root: &Path, c: &CompartmentId, m: &Matter, name: &str, level: &str, by: &str, value: Map<String, Value>, extra: Value) -> Result<String, String> {
+fn record_fact(
+    root: &Path,
+    c: &CompartmentId,
+    m: &Matter,
+    name: &str,
+    level: &str,
+    by: &str,
+    value: Map<String, Value>,
+    extra: Value,
+) -> Result<String, String> {
     let n = m.facts.len() + 1;
     let id = format!("f{n}");
     let mut row = json!({ "fact": id, "name": name, "level": level, "by": by, "value": value,
@@ -389,7 +407,17 @@ pub enum Recorder {
 /// declared `person` or `any`, a program only `any` (asserted). A source's facts come only
 /// from cpt running the source.
 #[allow(clippy::too_many_arguments)]
-pub fn give_fact(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, name: &str, value: &Value, who: Recorder, by: &str) -> Result<String, crate::CptError> {
+pub fn give_fact(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    matter: &str,
+    name: &str,
+    value: &Value,
+    who: Recorder,
+    by: &str,
+) -> Result<String, crate::CptError> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
     let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {}", c.id)))?;
@@ -456,13 +484,23 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
     fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| e.to_string())?;
     let real = |p: &Path| p.canonicalize().ok();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> = [Some(root.to_path_buf()), Some(config.to_path_buf()), Some(state.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
+    let mut hide: Vec<PathBuf> =
+        [Some(root.to_path_buf()), Some(config.to_path_buf()), Some(state.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
     hide.sort();
     hide.dedup();
     let mut read: Vec<PathBuf> = [program.parent().map(Path::to_path_buf), Some(item.clone())].into_iter().flatten().filter_map(|p| real(&p)).collect();
     read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
     read.extend(events.iter().filter_map(|p| real(p)));
-    let mut confine = crate::platform::Confine { hide, read, write: vec![scratch_dir.clone()], private: Vec::new(), network: false, egress_proxy: None, workdir: Some(scratch_dir.clone()), writes_only: true };
+    let mut confine = crate::platform::Confine {
+        hide,
+        read,
+        write: vec![scratch_dir.clone()],
+        private: Vec::new(),
+        network: false,
+        egress_proxy: None,
+        workdir: Some(scratch_dir.clone()),
+        writes_only: true,
+    };
     let mut vars: Vec<(String, std::ffi::OsString)> = vec![
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("HOME".into(), scratch_dir.clone().into()),
@@ -513,8 +551,16 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
             return Err(format!("source '{id}' answered a fact it was not asked for ({name:?})"));
         }
         let value = check_value(&f["value"]).map_err(|e| format!("source '{id}', fact {name:?}: {e}"))?;
-        let fid = record_fact(root, &c.id, &fresh, name, level, &format!("source:{id}"), value.clone(),
-            json!({ "source": id, "program": program, "program_sha256": actual, "run": run, "flags": flags }))?;
+        let fid = record_fact(
+            root,
+            &c.id,
+            &fresh,
+            name,
+            level,
+            &format!("source:{id}"),
+            value.clone(),
+            json!({ "source": id, "program": program, "program_sha256": actual, "run": run, "flags": flags }),
+        )?;
         fresh.facts.push(FactRec { id: fid, name: name.into(), level: level.into(), by: format!("source:{id}"), value, seq: 0 });
         n += 1;
     }
@@ -599,7 +645,11 @@ fn cause_for<'a>(root: &Path, p: &'a Process, m: &'a Matter, works: &BTreeMap<St
             Kind::Act => {
                 let name = e.cause.act.as_deref()?;
                 // A write asked in an earlier state, answered late, does not move this one.
-                for a in m.acts.iter().filter(|a| a.seq > m.entered_seq && a.action == name && a.outcome == "ok" && a.asked_in.as_deref().is_none_or(|s| s == m.state)) {
+                for a in m
+                    .acts
+                    .iter()
+                    .filter(|a| a.seq > m.entered_seq && a.action == name && a.outcome == "ok" && a.asked_in.as_deref().is_none_or(|s| s == m.state))
+                {
                     let key = format!("act:{}", a.act);
                     if !m.used.contains(&key) && matches(m, &e.cause.is, &a.value) {
                         return Some((i, e, key, Some(a.value.clone())));
@@ -680,8 +730,12 @@ fn would_pass(root: &Path, p: &Process, m: &Matter, from: &str, to: &str, cause:
                 let end = rest.rsplit(':').next()?;
                 e.cause.work.is_some_and(|w| format!("{w:?}").eq_ignore_ascii_case(end))
             }
-            "fact" => m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value)),
-            "act" => m.acts.iter().find(|a| a.act == rest).is_some_and(|a| e.cause.act.as_deref() == Some(a.action.as_str()) && matches(m, &e.cause.is, &a.value)),
+            "fact" => {
+                m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value))
+            }
+            "act" => {
+                m.acts.iter().find(|a| a.act == rest).is_some_and(|a| e.cause.act.as_deref() == Some(a.action.as_str()) && matches(m, &e.cause.is, &a.value))
+            }
             "decision" => {
                 let (case, id) = rest.split_once('/')?;
                 let issue = CompartmentId::new(&m.compartment)
@@ -723,9 +777,12 @@ fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str)
         for (n, s) in m["steps"].as_array().into_iter().flatten().enumerate().filter(|(_, s)| s["same"] == false) {
             let key = format!("{sha}:{id}:{n}");
             if seen.insert(key) {
-                crate::audit::append(root, &json!({ "tool": "cpt matter", "access": "process-shadow", "allowed": true, "compartment": c.id.as_str(),
+                crate::audit::append(
+                    root,
+                    &json!({ "tool": "cpt matter", "access": "process-shadow", "allowed": true, "compartment": c.id.as_str(),
                     "process": name, "candidate_sha256": sha, "candidate_version": cand.version, "matter": id,
-                    "from": s["from"], "to": s["to"], "cause": s["cause"], "candidate": s["candidate"] }))?;
+                    "from": s["from"], "to": s["to"], "cause": s["cause"], "candidate": s["candidate"] }),
+                )?;
                 new.push(json!({ "matter": id, "from": s["from"], "to": s["to"], "candidate": s["candidate"] }));
             }
         }
@@ -785,7 +842,10 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     // after the matter's hold is lifted. An unknown answer is never repeated: whether the
     // write happened is not known.
     for (e, f) in do_acts(root, state, c, m, tool)? {
-        let retriable = f.status == crate::act::Status::Done && f.outcome.as_deref() == Some("error") && e.effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?;
+        let retriable = f.status == crate::act::Status::Done
+            && f.outcome.as_deref() == Some("error")
+            && e.effect == crate::act::Effect::Reversible
+            && unheld_after(root, c, m, f.at)?;
         if !retriable {
             return Ok(true);
         }
@@ -870,7 +930,15 @@ pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value,
     Ok(json!(out))
 }
 
-fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str, srcs: Result<&BTreeMap<String, Source>, String>, now: i64) -> Result<Value, String> {
+fn tick_one(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    name: &str,
+    srcs: Result<&BTreeMap<String, Source>, String>,
+    now: i64,
+) -> Result<Value, String> {
     let (p, sha) = declaration(config, c, name)?;
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("process:{}/{name}", c.id)])? {
         return Ok(json!({ "compartment": c.id.as_str(), "process": name, "held": h.scope }));
@@ -891,8 +959,14 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
         }
         count += 1;
         let id = format!("m{count}");
-        record(root, &c.id, &id, "open", json!({ "process": name, "version": p.version, "process_sha256": sha, "state": p.start,
-                                                 "source": p.open_on.inbox, "item": item, "cause": format!("item:{item}"), "by": "cpt" }))?;
+        record(
+            root,
+            &c.id,
+            &id,
+            "open",
+            json!({ "process": name, "version": p.version, "process_sha256": sha, "state": p.start,
+                                                 "source": p.open_on.inbox, "item": item, "cause": format!("item:{item}"), "by": "cpt" }),
+        )?;
         let m = load(root, &c.id)?.remove(&id).ok_or("the matter just opened is not in the log")?;
         if let Err(e) = enter(root, c, &p, &m, None) {
             errors.push(json!({ "matter": id, "error": e }));
@@ -966,8 +1040,11 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
             }
             pulled.insert(key, now);
             let r = pull(root, config, state, c, &m, &sid, &src, &wanted);
-            audit::append(root, &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
-                                         "matter": id, "source": sid, "facts": r.as_ref().ok(), "error": r.as_ref().err().map(|e| crate::intake::error_class(e)) }))?;
+            audit::append(
+                root,
+                &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
+                                         "matter": id, "source": sid, "facts": r.as_ref().ok(), "error": r.as_ref().err().map(|e| crate::intake::error_class(e)) }),
+            )?;
             if let Err(e) = r {
                 errors.push(json!({ "matter": id, "source": sid, "error": e }));
             }
@@ -1015,8 +1092,14 @@ fn tick_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &st
                 hold(root, state, &c.id, &id, &why)?;
                 break;
             }
-            record(root, &c.id, &id, "move", json!({ "from": m.state, "to": e.to, "edge": i + 1, "cause": cause, "vars": vars,
-                                                     "final": p.is_final(&e.to), "by": "cpt", "process_sha256": sha }))?;
+            record(
+                root,
+                &c.id,
+                &id,
+                "move",
+                json!({ "from": m.state, "to": e.to, "edge": i + 1, "cause": cause, "vars": vars,
+                                                     "final": p.is_final(&e.to), "by": "cpt", "process_sha256": sha }),
+            )?;
             moved.push(json!({ "matter": id, "from": m.state, "to": e.to, "cause": cause }));
             let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
             if let Err(err) = enter(root, c, &p, &m, e.note.as_deref()) {
@@ -1056,8 +1139,14 @@ pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, ma
         let can: Vec<&str> = p.leaving(&m.state).filter(|(_, e)| e.cause.person).map(|(_, e)| e.to.as_str()).collect();
         format!("no edge for a person from {} to {to} (a person may go to: {})", m.state, if can.is_empty() { "nowhere".into() } else { can.join(", ") })
     })?;
-    record(root, &c.id, matter, "move", json!({ "from": m.state, "to": to, "edge": i + 1, "cause": format!("person:{by}:{}", crate::clock::now_unix()),
-                                                "reason": reason, "vars": {}, "final": p.is_final(to), "by": by, "process_sha256": sha }))?;
+    record(
+        root,
+        &c.id,
+        matter,
+        "move",
+        json!({ "from": m.state, "to": to, "edge": i + 1, "cause": format!("person:{by}:{}", crate::clock::now_unix()),
+                                                "reason": reason, "vars": {}, "final": p.is_final(to), "by": by, "process_sha256": sha }),
+    )?;
     let m = load(root, &c.id)?.remove(matter).ok_or("a matter left the log")?;
     enter(root, c, &p, &m, e.note.as_deref())?;
     on_enter(root, config, state, c, &p, &m)?;

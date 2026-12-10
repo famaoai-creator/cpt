@@ -305,7 +305,5 @@ pub fn fill(store: &Store, id: &CompartmentId, text: &str) -> Result<String, Str
 /// cpt's config folder as the agent process finds it: `CPT_CONFIG_DIR`, else
 /// `~/.config/cpt`.
 pub fn config_dir_from_env() -> Option<PathBuf> {
-    std::env::var_os("CPT_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/cpt")))
+    std::env::var_os("CPT_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/cpt")))
 }

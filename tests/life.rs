@@ -26,11 +26,8 @@ impl T {
             let dir = life::new_compartment(&t.root, &CompartmentId::new(c).unwrap(), "person:me").unwrap();
             fs::write(dir.join(LABEL_FILE), format!("compartment = \"{c}\"\nallow = [\"claude\", \"local\"]\n")).unwrap();
         }
-        fs::write(
-            t.root.join(AGREEMENTS_FILE),
-            "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"share/company-b\"\n",
-        )
-        .unwrap();
+        fs::write(t.root.join(AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"share/company-b\"\n")
+            .unwrap();
         t
     }
     fn p(&self, rel: &str) -> PathBuf {
@@ -275,9 +272,7 @@ fn memory_passes_tags_on_to_the_next_session() {
                               "tool_name": tool, "tool_input": { "file_path": path, "content": "x" } });
         hook::pre_tool_use(&payload.to_string(), &env)
     };
-    let tags_of = |rel: &str| -> Vec<String> {
-        origin::of_path(&t.root, &t.p(rel)).unwrap().iter().map(|s| s.owner.to_string()).collect()
-    };
+    let tags_of = |rel: &str| -> Vec<String> { origin::of_path(&t.root, &t.p(rel)).unwrap().iter().map(|s| s.owner.to_string()).collect() };
     t.w("company-a/share/company-b/price.md", "A price");
     let memo = home.join("projects/m/memory/MEMORY.md");
 
