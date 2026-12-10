@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-cover/1",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "out",
+    "sha256",
+    "design",
+    "ignored_tokens",
+    "slides"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-cover/1"
+    },
+    "out": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "design": {
+      "type": "string"
+    },
+    "ignored_tokens": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignored_fields": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "logo_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "slides": {
+      "const": 1
+    }
+  },
+  "additionalProperties": true
+}

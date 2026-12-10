@@ -1,18 +1,18 @@
 schema = "cpt.kit/2"
 name = "meeting-minutes"
-version = 1
+version = 2
 description = "Meeting minutes: a transcript dropped in inbox/transcripts/ opens one minutes Work; the writer drafts Markdown minutes that cite times, the checker reviews them, minutes-lint checks the minutes against the format deterministically, render-minutes turns the accepted minutes into self-contained HTML (and editions); segment-monitor warns about silent or missing segments while recording; materials-prep brings a meeting's materials in only as the compartment's source ledger says, and meeting-hint turns the glossary into the recognizer's prompt; the person's review rounds (cpt-console, one new file per round in inbox/reviews/) rework the same minutes Work, the writer answers each round in a review log, and minutes-lint checks every comment was answered."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/minutes-writer", "skills/minutes-check", "skills/materials-prep"]
 # Placed under <config>/kits/meeting-minutes/. Programs run outside sessions (the person,
 # a scheduler); they read only cpt's JSON answers and the files they are given.
 # bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
-programs = ["bin/cpt_client.py", "bin/kitlib.py", "bin/render-minutes.py", "bin/segment-monitor.py", "bin/minutes-lint.py", "bin/materials-prep.py", "bin/meeting-hint.py"]
+programs = ["bin/cpt_client.py", "bin/kitlib.py", "bin/brand.py", "bin/render-design-note.py", "bin/render-cover.py", "bin/render-minutes.py", "bin/segment-monitor.py", "bin/minutes-lint.py", "bin/materials-prep.py", "bin/meeting-hint.py"]
 
 # Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
 [requires]
 "cpt.minutes-format/1" = { need = "required", why = "how this compartment's minutes are written: sections, attendees, time citations, decision rules" }
-"cpt.design/1" = { need = "optional", why = "colors and fonts of the rendered HTML; without it render-minutes writes plain HTML" }
+"cpt.design/1" = { need = "optional", why = "colors, fonts and the optional pinned logo for HTML, PowerPoint and DESIGN.md" }
 "cpt.glossary/1" = { need = "optional", why = "spelling of people's names and terms the transcript gets wrong" }
 "cpt.edition/1" = { need = "optional", why = "internal and official editions: what each leaves out" }
 "cpt.source-ledger/1" = { need = "optional", why = "where the materials for a meeting may be taken from (materials-prep)" }

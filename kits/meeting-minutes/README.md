@@ -127,7 +127,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
      work/minutes/<sid>.md out/minutes-<sid>.html --design design.json
    ```
 
-   デザインが無ければ素の HTML です。出力は外部のものを何も読み込みません（スタイルシート、スクリプト、フォント、画像へのリンクなし。Content-Security-Policy で読み込みを禁止。議事録の中のリンクは文字として出します）。`url(`、`@import`、`://` を含むデザインの値は使わず、`ignored_tokens` に出します。結果は `cpt.minutes-render/1`（出力のパスと SHA-256）です。
+   デザインが無ければ素の HTML です。議事録の中のリンクは文字として出し、Content-Security-Policy で外部リソースをブロックします。ピン留めしたロゴがある場合は、`--assets` に画像の基準ディレクトリを渡すと HTML 内に埋め込みます。外部参照を含むデザインの値は使わず、`ignored_tokens` に出します。結果は `cpt.minutes-render/1`（出力のパスと SHA-256）です。
 7. **版**：`--edition <cpt.edition/1 の定義>` で、社内版・公式版を作ります。`drop_sections` の節、`<!-- internal -->`〜`<!-- /internal -->` のように印を付けた部分を外し、`redact_terms` を伏せ（強調やコードで語が分かれていても、読める文字の上で伏せます。例：`プロジェクト**青葉**`）、`banner` を上に出します。版も同じ成果物からの派生で、版ごとの Work はありません。社外へ出すのは、今までどおり `cpt release` などの判断を通します。
 
 ### 会議の後：レビューと更新
@@ -200,3 +200,41 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 | `examples/*` | 例 | 架空の `example-co` の定義と議事録の例 |
 
 プログラムは Python 3 の標準ライブラリだけを使い、cpt の JSON の答えと渡されたファイルだけを読みます。cpt の状態や監査ログのファイルを直接読みません。
+
+## デザイン定義から議事録・PowerPoint 表紙・参照ノートを生成する
+
+3つの出力は同じ [`cpt.design/1` 定義](types/design.md) を読みます。ロゴ、文体の指針、承認済み作例の参照は任意です。`DESIGN.md` は YAML 1.2 のフロントマターに色と書体を出し、本文に指針と参照を記載します。変更は元の定義に入れて再生成してください。
+
+旧版をインストール済みの環境では、運用者が既存の `bin/render-minutes.py` を退避してからキットを再インストールし、`cpt ext accept` で更新を受け入れます。
+
+次は架空データの例です。定義を登録し、 `cpt def show <compartment> cpt.design/1 <name>` の JSON を渡します。
+
+```sh
+KIT="$PWD/kits/meeting-minutes"
+"$CPT" def add "$OWNER" "$KIT/examples/branded-design.toml"
+DESIGN="$PWD/brand-definition.json"
+"$CPT" def show "$OWNER" cpt.design/1 aoba-brand > "$DESIGN"
+ASSETS="$KIT/examples/assets"
+mkdir -p out
+
+python3 "$KIT/bin/render-design-note.py" "$DESIGN" out/DESIGN.md --assets "$ASSETS"
+python3 "$KIT/bin/render-minutes.py" "$KIT/examples/minutes.md" out/minutes.html \
+  --design "$DESIGN" --assets "$ASSETS"
+python3 "$KIT/bin/render-cover.py" "$CPT" "$DESIGN" out/cover.pptx \
+  --assets "$ASSETS" --title '業務改善のご提案' --subtitle 'プロジェクト青葉'
+"$CPT" document check out/cover.pptx
+```
+
+`$CPT` は絶対パスで指定します。表紙のテキストは PowerPoint で編集できます。デザインにロゴがある場合は `--assets` を渡します。3つのコマンドはそれぞれ、使用したロゴの SHA-256 を結果に含めます。
+
+ノートを担当エージェントに渡す場合は、運用者が生成した `DESIGN.md` を対象コンパートメントの `knowledge/` に置き、Knowledge の検索結果から所有者・ノート名・SHA-256 を選びます。Workflow の `--knowledge` で明示的に渡します。スケジュールやレシピへの自動注入はありません。
+
+```sh
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" search 'DESIGN.md'
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" \
+  run w1 writer --knowledge "$OWNER" DESIGN.md "$NOTE_SHA256"
+```
+
+この引き渡しは、サンドボックス付き Claude Code シェルを使える Workflow 役割が対象です。版を指定したノートは、その版の内容を担当セッションから照合して読めます。作例の参照先も読みたい場合は、各参照先を別に確認してください。実際に利用したことは受理後に確認できます。
+
+開発時の検証は `CPT_TEST_BIN="$PWD/target/debug/cpt" python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v` で実行できます。
