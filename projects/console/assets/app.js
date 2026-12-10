@@ -79,7 +79,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
 
   // ---------------------------------------------------------------- words
   const WORDS = {
-    ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新",
+    ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新", live: "ライブ", liveHint: "変わるとすぐ読み直します（cpt の記録を見ています）",
       settings: "設定", theme: "テーマ", palette: "コマンド", help: "キー操作", close: "閉じる", cancel: "やめる", ok: "実行", save: "保存", filter: "絞り込み…",
       nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
       reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
@@ -102,7 +102,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       labelSaved: "ラベルを書きました（監査ログに残ります）", unset: "（なし）", month: "月", week: "週", listView: "一覧", today: "今日", prev: "前へ", next: "次へ", ahead: "これから", view: "表示",
       when: "いつ", ends: "終わり", noteWord: "メモ", timeOptional: "時刻（任意）", style: "デザイン", styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま", behaviour: "動き",
       allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます", },
-    en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated",
+    en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
       nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
       reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
@@ -690,7 +690,8 @@ function drawChrome() {
   setStatus();
 }
 function setStatus() {
-  $("status").textContent = S.paused ? T.paused : S.lastUpdate ? `${T.updated} ${S.lastUpdate.toLocaleTimeString()}` : "";
+  $("status").textContent = (S.paused ? T.paused : S.lastUpdate ? `${T.updated} ${S.lastUpdate.toLocaleTimeString()}` : "") + (S.live && !S.paused ? ` · ${T.live}` : "");
+  $("status").title = S.live ? T.liveHint : "";
   const who = $("who");
   if (who && S.desc) {
     who.replaceChildren(badgeEl(S.desc.person ? T.acting : T.viewOnly, S.desc.person ? "success" : "neutral"));
@@ -773,6 +774,55 @@ function renderFrame(f) {
 const countOf = (v) => v.lanes ? v.lanes.reduce((n, l) => n + (l.items || []).length, 0) : (v.rows || v.items || v.events || v.entries || []).length;
 function rerenderAll() { for (const f of S.frames) renderFrame(f); }
 function refreshAll() { for (const f of S.frames) loadPanel(f); }
+
+// ---------------------------------------------------------------- live
+// The server says when cpt's record changed, and in which compartments (GET /api/events,
+// server-sent events read through fetch so the key goes in a header). The panels then read
+// again at once, as on a refresh: the stream carries no content. Bursts are folded into one
+// read; a panel still reading is read once more after it.
+function reloadLive(v) {
+  if (S.paused || document.hidden) { S.missed = true; return; }
+  if (S.compartment && !v.all && v.compartments.length && !v.compartments.includes(S.compartment)) return;
+  clearTimeout(S.liveTimer);
+  S.liveTimer = setTimeout(() => {
+    for (const f of S.frames) {
+      if (f.reading) { f.again = true; continue; }
+      f.reading = true;
+      loadPanel(f).finally(() => { f.reading = false; if (f.again) { f.again = false; reloadLive({ all: true, compartments: [] }); } });
+    }
+  }, 300);
+}
+async function live() {
+  for (let wait = 1000; ; ) {
+    try {
+      const r = await fetch("/api/events", { headers: { "X-Cpt-Console": KEY }, cache: "no-store" });
+      if (!r.ok || !r.body) throw new Error(String(r.status));
+      const rd = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { value, done } = await rd.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const kind = (chunk.match(/^event: (.*)$/m) || [])[1];
+          const data = chunk.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6)).join("");
+          if (!kind || !data) continue;
+          let v;
+          try { v = JSON.parse(data); } catch { continue; }
+          if (kind === "hello") { S.live = !!v.following; wait = 1000; setStatus(); }
+          if (kind === "changed") { if (!S.live) { S.live = true; setStatus(); } reloadLive(v); }
+        }
+      }
+    } catch { /* the console ended, or is restarting: try again */ }
+    if (S.live) { S.live = false; setStatus(); }
+    await new Promise((r) => setTimeout(r, wait));
+    wait = Math.min(wait * 2, 30000);
+  }
+}
 
 function setFocus(i, scroll = true) {
   S.focus = i;
@@ -1160,7 +1210,7 @@ async function start() {
   $("btn-settings").onclick = () => openSettings();
   $("drawer-close").onclick = closeDrawer;
   $("scrim").onclick = closeDrawer;
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && !S.paused && S.frames.length) refreshAll(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && !S.paused && S.frames.length) { S.missed = false; refreshAll(); } });
   try { S.desc = await api("GET", "/api/console"); } catch (e) {
     $("grid").replaceChildren(h("div", { class: "panel" }, callout("danger", e.message)));
     return;
@@ -1174,5 +1224,6 @@ async function start() {
   const want = p.get("layout");
   S.layout = want && S.desc.config.layout[want] ? want : S.desc.config.start;
   drawChrome(); loadLayout();
+  live();
 }
 start();

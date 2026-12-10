@@ -14,6 +14,7 @@
 pub mod actions;
 pub mod config;
 pub mod extension;
+pub mod live;
 pub mod model;
 pub mod panels;
 pub mod project_panel;

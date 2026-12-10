@@ -356,6 +356,13 @@ fn steps() -> Vec<(i64, Sql)> {
                  attempts INTEGER NOT NULL DEFAULT 0, logged INTEGER NOT NULL DEFAULT 0, place TEXT, thread TEXT, envelope TEXT, at INTEGER NOT NULL); \
                  CREATE TABLE origins (thread TEXT PRIMARY KEY, heard INTEGER NOT NULL)"),
         ),
+        (
+            5,
+            // What the person said on a screen, answered in the background (a screen does
+            // not wait for a model): new -> answering -> answered | failed, as heard.
+            sql("CREATE TABLE asks (id INTEGER PRIMARY KEY, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', \
+                 attempts INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)"),
+        ),
     ]
 }
 
@@ -1381,6 +1388,12 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
         answer["interrupted"] = json!(interrupted);
     }
     answer["woke"] = json!(wake(db, host, &s.channels)?);
+    let asked = answer_asks(db, host, s)?;
+    // A model that could not answer now is not asked again in the same tick.
+    let model_out = asked.iter().any(|a| a.get("error").is_some());
+    if !asked.is_empty() {
+        answer["asked"] = json!(asked);
+    }
     let heard = hear(db, host, s)?;
     if !heard.is_empty() {
         answer["heard"] = json!(heard);
@@ -1414,7 +1427,78 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
         answer["report"] = json!(report);
         answer["queued"] = json!(later);
     }
+    // What the person said while this tick ran: answered now, not at the next tick.
+    if !model_out {
+        let more = answer_asks(db, host, s)?;
+        if !more.is_empty() {
+            answer["asked_later"] = json!(more);
+        }
+    }
     Ok(answer)
+}
+
+/// The person's words from a screen, queued (`ask`, from the console's panel): the screen
+/// returns at once, the coordinator answers in a tick (the one the panel starts, else the
+/// loop's), and its answer shows in the conversation. The rows go as heard does (model
+/// F12, without an envelope): claimed before the turn, so answered at most once; a turn that
+/// fails is tried at the next ticks, HEARD_ATTEMPTS times, then told to the person; one left
+/// answering by a killed process is given up after HEARD_CUT and told, never answered twice.
+fn answer_asks(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for r in db.query(sql("SELECT id FROM asks WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
+        let Some(id) = r["id"].as_i64() else { continue };
+        let text = format!("what the person said on the screen (ask {id}) was being answered when its process ended: it was not answered");
+        if db.tx(&[Statement::new(sql("UPDATE asks SET status = 'failed' WHERE id = ?1 AND status = 'answering'")).param(id).changed(1), line_statement(&text)])?.committed {
+            let _ = host.inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said: {text}.", s.compartment));
+            out.push(json!({"ask": id, "status": "failed"}));
+        }
+    }
+    let rows = db.query(sql("SELECT id, text, attempts FROM asks WHERE status = 'new' ORDER BY id"), &[])?;
+    for r in rows.into_iter().take(MAX_HEARD) {
+        let (Some(id), Some(said), attempts) = (r["id"].as_i64(), r["text"].as_str(), r["attempts"].as_i64().unwrap_or(0)) else { continue };
+        let claim = Statement::new(sql("UPDATE asks SET status = 'answering', at = ?2 WHERE id = ?1 AND status = 'new'")).param(id).param(now()).changed(1);
+        if !db.tx(&[claim])?.committed {
+            continue;
+        }
+        match coordinate(db, host, s, Heard::Person, &format!("The person says:\n{said}")) {
+            Ok((reply, actions)) => {
+                db.tx(&[
+                    log_statement("desk", &reply),
+                    Statement::new(sql("UPDATE asks SET status = 'answered' WHERE id = ?1 AND status = 'answering'")).param(id),
+                ])?;
+                out.push(json!({"ask": id, "status": "answered", "reply": reply, "actions": actions}));
+            }
+            Err(e) => {
+                let gone = attempts + 1 >= HEARD_ATTEMPTS;
+                db.tx(&[Statement::new(sql("UPDATE asks SET status = ?2, attempts = attempts + 1 WHERE id = ?1 AND status = 'answering'"))
+                    .param(id)
+                    .param(if gone { "failed" } else { "new" })])?;
+                log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                if gone {
+                    let _ = host.inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said ({HEARD_ATTEMPTS} tries): {e}", s.compartment));
+                }
+                out.push(json!({"ask": id, "status": if gone { "failed" } else { "new" }, "error": e.to_string()}));
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Queue the person's words for the coordinator (see answer_asks): logged at once, so the
+/// conversation shows them; answered in a tick.
+fn ask(db: &dyn Db, s: &Settings, message: &str) -> Result<i64> {
+    db.migrate(&steps())?;
+    let t = now();
+    let done = db.tx(&[
+        log_statement("person", message),
+        Statement::new(sql("INSERT INTO asks (id, text, at) SELECT coalesce(max(id), 0) + 1, ?1, ?2 FROM asks")).param(message).param(t).changed(1),
+    ])?;
+    if !done.committed {
+        return Err(format!("the desk of {} could not take it", s.compartment).into());
+    }
+    let id = db.query(sql("SELECT max(id) AS id FROM asks"), &[])?.first().and_then(|r| r["id"].as_i64()).unwrap_or_default();
+    Ok(id)
 }
 
 /// The coordinator's role may only answer: no writes, no shell (the person's label says).
@@ -2234,6 +2318,32 @@ mod tests {
         assert!(put[0].2.starts_with("# Console: the desk panel is slow!\n\nIt takes 30 s to open."));
         assert!(a["actions"][0]["done"].as_str().unwrap().starts_with("filed issues/desk-"));
         assert!(Settings::from(&json!({"compartment": "c", "roles": ["w"], "issues": "a b"})).is_err());
+    }
+
+    #[test]
+    fn words_from_a_screen_are_shown_at_once_and_answered_in_a_tick_once() {
+        let db = db();
+        let s = settings();
+        let host = Scripted::new(&[("coordinator", r#"{"reply": "Hello.", "actions": []}"#)]);
+        // Queued and logged at once; no model turn on the screen.
+        assert_eq!(ask(&db, &s, "hi there").unwrap(), 1);
+        assert!(host.told.borrow().is_empty());
+        let who = |w: &str| db.query(sql("SELECT text FROM log WHERE who = ?1"), &[json!(w)]).unwrap();
+        assert_eq!(who("person"), vec![json!({"text": "hi there"})]);
+        let a = tick(&db, &host, &s).unwrap();
+        assert_eq!(a["asked"][0]["status"], "answered", "{a}");
+        assert_eq!(who("desk"), vec![json!({"text": "Hello."})]);
+        assert!(host.told.borrow()[0].2.contains("The person says:\nhi there"));
+        // Answered once.
+        assert!(tick(&db, &host, &s).unwrap().get("asked").is_none());
+        // A model that cannot answer: tried at the next ticks, then told, once.
+        ask(&db, &s, "still there?").unwrap();
+        for n in 1..=3 {
+            let a = tick(&db, &host, &s).unwrap();
+            assert_eq!(a["asked"][0]["status"], if n < 3 { "new" } else { "failed" }, "{a}");
+        }
+        assert_eq!(host.informed.borrow().iter().filter(|(r, _)| r == "ask:2").count(), 1);
+        assert!(tick(&db, &host, &s).unwrap().get("asked").is_none());
     }
 
     #[test]

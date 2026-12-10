@@ -1,5 +1,6 @@
 """F12 cpt-desk answers the person's words on a channel (projects/desk/src/main.rs: wake,
-hear, tell_origins).
+hear, tell_origins), and, the same way without the envelope, what they said on a screen
+(answer_asks: the answer is a line of the conversation instead of an envelope).
 
 One message cpt took from a channel. Two desk processes may run hear at once (a lane that
 ran out while a tick was still at it). Each claims the message (new -> answering), runs the

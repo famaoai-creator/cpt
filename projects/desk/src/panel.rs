@@ -85,10 +85,23 @@ fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Val
             let store = base.clone().in_dir(folder).store(EXT, &s.compartment);
             let db: &dyn Db = &store;
             db.migrate(&steps())?;
-            Ok(db.query(sql("SELECT at, who, text FROM log ORDER BY seq DESC LIMIT 60"), &[])?)
+            let waiting = db.query(sql("SELECT status, at FROM asks WHERE status IN ('new', 'answering') ORDER BY id"), &[])?;
+            Ok((db.query(sql("SELECT at, who, text FROM log ORDER BY seq DESC LIMIT 60"), &[])?, waiting))
         });
         match lines {
-            Ok(rows) => {
+            Ok((rows, waiting)) => {
+                // What the desk is still to answer: on top, until its answer comes.
+                if let Some(w) = waiting.last() {
+                    let thinking = waiting.iter().any(|w| w["status"] == "answering");
+                    let body = match (thinking, waiting.len()) {
+                        (true, 1) => t(req, "考えています…", "Thinking…").to_owned(),
+                        (true, n) => format!("{}{}", t(req, "考えています…　ほかに待っているもの：", "Thinking… also waiting: "), n - 1),
+                        (false, n) => format!("{}{n}", t(req, "順番を待っています：", "Waiting its turn: ")),
+                    };
+                    let title = if desks.len() > 1 { format!("{} · {c}", t(req, "窓口", "Desk")) } else { t(req, "窓口", "Desk").to_owned() };
+                    let at = w["at"].as_i64().unwrap_or_default();
+                    events.push((i64::MAX, json!({ "time": rfc3339(at), "title": title, "body": body, "tone": "info", "compartment": c })));
+                }
                 for r in rows {
                     let (who, text) = (r["who"].as_str().unwrap_or_default(), r["text"].as_str().unwrap_or_default());
                     let (title, tone) = speaker(req, who);
@@ -234,7 +247,7 @@ fn status_word<'a>(req: &Value, status: &'a str) -> &'a str {
 }
 
 /// Carry out the panel's action `name` with `input`: what came of it (for the hint).
-fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Result<String> {
+fn act(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, input: &Value) -> Result<String> {
     let mut parts = name.splitn(3, ':');
     let (verb, c, id) = (
         parts.next().unwrap_or_default(),
@@ -245,7 +258,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
         .iter()
         .find(|(d, _, _)| d == c)
         .ok_or_else(|| format!("no desk for {c:?}"))?;
-    let mut s = Settings::from(settings)?;
+    let s = Settings::from(settings)?;
     let client = base.clone().in_dir(folder);
     let store = client.store(EXT, &s.compartment);
     let db: &dyn Db = &store;
@@ -260,11 +273,15 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
     };
     match (verb, id) {
         ("say", None) => {
-            check_coordinator(&client, &mut s)?;
-            // The thread turns wait for the next tick: a screen does not wait for them.
-            s.max_turns = 0;
-            let a = say(db, &host, &s, &text("text")?)?;
-            Ok(a["reply"].as_str().unwrap_or_default().to_owned())
+            // A screen does not wait for a model: the words are queued (and shown at once),
+            // the coordinator answers in a tick started now, and the answer shows in the
+            // conversation (the console reads it again when cpt's record changes).
+            if let Some(h) = held(&host, &desk_scopes(&s))? {
+                return Err(format!("the desk is held ({h})").into());
+            }
+            ask(db, &s, &text("text")?)?;
+            start_tick(c);
+            Ok(t(req, "受け付けました。窓口が考えています。答えは会話に出ます", "Taken: the desk is thinking; its answer shows in the conversation").to_owned())
         }
         ("continue", Some(id)) => {
             let say_text = text("say")?;
@@ -308,6 +325,24 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
 }
 
 /// The panel for `req` (after its action, if it has one).
+/// Start one tick of desk `c` in the background, to answer what was just queued. It lives
+/// on after the panel ends (the console waits for the panel only); a tick already running
+/// takes the words instead (it looks again before it ends), else the desk's loop does.
+fn start_tick(c: &str) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    // The same cpt this panel was given (`--settings <cpt>`).
+    let args: Vec<String> = std::env::args().collect();
+    let Some(cpt) = args.iter().position(|a| a == "--settings").and_then(|i| args.get(i + 1)) else { return };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--settings", cpt.as_str(), "--to", c, "tick"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let _ = cmd.spawn();
+}
+
 /// The talk actions: one per desk.
 fn say_actions(desks: &[Desk], req: &Value, name: &str) -> Vec<Value> {
     desks
@@ -356,7 +391,7 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, view: V
     let mut notice = None;
     if let Some(a) = req.get("action").filter(|a| !a.is_null()) {
         let n = a["name"].as_str().unwrap_or_default();
-        notice = Some(match act(base, desks, n, &a["input"]) {
+        notice = Some(match act(base, desks, req, n, &a["input"]) {
             Ok(m) => m,
             Err(e) => format!("{}{e}", t(req, "できませんでした：", "Not done: ")),
         });
