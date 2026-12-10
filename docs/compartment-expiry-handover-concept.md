@@ -22,12 +22,24 @@ compartment = "company-c"
 allow = ["claude"]
 until = "2027-03-31"     # 最終日（UTC、当日を含む）。契約の until と同じ書き方と数え方
 warn = "14d"             # 何日前から知らせるか（既定 14d）
-end = "close"            # 期限が来たら：stop（既定）| close | handover
+grace = "3d"             # 期限のあとの、読むだけの猶予（既定はなし）
+end = "close"            # 猶予が終わったら：stop（既定）| close | handover
 ```
 
 - **書き方と数え方は、契約の `until` と同じにします。** 「今日」は、監査ログの最後の行の日付より前にしません（時計を戻しても、期限の切れたコンパートメントは戻りません）。判定には、契約と同じ `clock::today`（`src/clock.rs`）を使います。
 - **`status` は増やしません。** 期限が切れたかどうかは、`status = active` と `until` から、使うたびに決めます。期限切れは「active でない」と同じ扱いになります。どのセッションも読み書きできず、このコンパートメントが持ち主・読む側のどちらである契約も止まります。今あるアクセスの判定（`access.rs`）に条件を1つ足すだけで済みます。
-- **すでに動いているセッション**も、日付が変わったあとのツール呼び出しはフックが断ります。期限は日付で前もって分かるので、警告（下記）で十分に間に合わせられます。ここは、予算（動いているセッションは止めない）とは違う扱いです。予算は使った額で後から決まりますが、期限は情報を扱ってよい期間そのものだからです。
+- **すでに動いているセッション**も、日付が変わったあとのツール呼び出しはフックが断ります（猶予があれば、読むだけに狭めます）。期限は日付で前もって分かるので、警告（下記）で十分に間に合わせられます。ここは、予算（動いているセッションは止めない）とは違う扱いです。予算は使った額で後から決まりますが、期限は情報を扱ってよい期間そのものだからです。
+
+### 読むだけの猶予（`grace`）
+
+`grace` を書くと、`until` の翌日から `grace` の日数のあいだ、コンパートメントは「読むだけ」になります。引き渡すものを確かめる、やり残しを見つけるといった、閉じる前の確認のための期間です。
+
+- **猶予のあいだのセッションは、読むだけの役割と同じ扱いにします。** `shell = false`、`write = []`、接続先は LLM だけ（コネクタ、`web`、通信先は使えない）です。今ある役割の「狭める」判定をそのまま当てるので、新しい判定は作りません。新しく起動するセッションも、すでに動いているセッションも同じです。
+- **契約は猶予のあいだも止まります。** 持ち主としても、読む側としても止まります。猶予は、自分のコンパートメントの中を見るためだけのものです。
+- **cpt の判断は続けられます。** 提出済みの作業の accept（`out/` に版で残す）、`cpt share`、`cpt handover pack` は、猶予のあいだも、人か規則が行えます。期限の前に deliver された成果物を確定して渡せるようにするためです。セッションが新しく書くことはできません。
+- **`end` の処理は猶予が終わってから行います。** 猶予が無ければ `until` の翌日です。
+- 猶予を足す・延ばすのは、アクセスできる期間を広げる変更なので人だけです（提案に乗る）。縮める・消すのは規則でもできます。統制パックの `grace_max` で上限を決められます。
+- 監査ログには、猶予に入ったこと（`compartment-grace`）と、猶予が終わったこと（`compartment-expired`）を1回ずつ残します。
 
 ### 誰が書けるか
 
@@ -36,9 +48,11 @@ end = "close"            # 期限が来たら：stop（既定）| close | handov
 | `until` を足す・早める | 人、または `label` の規則 | 狭める変更なので、今の `cpt label set` の規則でそのまま任せられる |
 | `until` を延ばす・消す | 人だけ（エージェントやプログラムは提案） | 広げる変更なので、今の提案（`cpt queue` の `apply` / `reject`）に乗る |
 | `cpt new <名前> --until …` | 人、または `new` の規則 | 期限付きで作る。規則に `until_max = "90d"` を書けば、規則で作るものには必ず期限を付けさせられる |
-| `end` を変える | `label` と同じ | `stop` → `close` → `handover` の順に「締める」とみなす（下記の「決めていないこと」） |
+| `grace` を足す・延ばす | 人だけ（提案） | 読める期間を広げる変更のため |
+| `grace` を縮める・消す | 人、または `label` の規則 | 狭める変更 |
+| `end` を変える | `label` と同じ | `stop` → `close` → `handover` の順に「締める」とみなす。`handover` の宛先は別に人がラベルに書くので、`end` を変えるだけでは渡す先は増えない |
 
-統制パックには `until_max`（規則で作る・延ばすときの上限）を足せるようにします。パックは締める方向にだけ働きます。
+統制パックには `until_max`（規則で作るときの期限の上限）と `grace_max`（猶予の上限）を足せるようにします。パックは締める方向にだけ働きます。
 
 ### 知らせる
 
@@ -48,7 +62,7 @@ end = "close"            # 期限が来たら：stop（既定）| close | handov
 
 ### 期限が来たら
 
-`cpt autonomy tick` が、期限の切れたコンパートメントごとに `end` の指定どおりに進めます。
+`cpt autonomy tick` が、猶予の終わったコンパートメントごとに `end` の指定どおりに進めます（猶予が無ければ、期限の翌日から）。
 
 | `end` | すること |
 |---|---|
@@ -56,7 +70,7 @@ end = "close"            # 期限が来たら：stop（既定）| close | handov
 | `close` | `close` の規則があれば `cpt close`（規則の `delete_data` に従う）。規則が無ければ `stop` と同じ問いを置く |
 | `handover` | 引き渡し（下記の2）を済ませてから `close`。済んでいなければ、引き渡しを待つ問いを置く |
 
-- 監査ログには、期限が切れたことを `compartment-expired`（コンパートメント、最終日、ラベルの SHA-256）として1回だけ残します。
+- 監査ログには、期限と猶予が終わったことを `compartment-expired`（コンパートメント、最終日、猶予、ラベルの SHA-256）として1回だけ残します。
 - 動いているセッションがあれば、`cpt close` は今と同じく断ります。tick は次の回にもう一度試みます。
 
 ## 2. 引き渡し（`cpt handover`）
@@ -133,20 +147,36 @@ handover = true     # 置かれたフォルダを cpt.handover/1 として検証
 ## 3. 期限と引き渡しをつなぐ（`end = "handover"`）
 
 ```
-active ──until 到来──▶（アクセス停止）──handover pack──▶ 受領の確認 ──▶ cpt close [--delete-data]
+active ──until 到来──▶ 猶予（読むだけ。handover pack はここでもできる）──猶予の終わり──▶（アクセス停止）──handover pack──▶ 受領の確認 ──▶ cpt close [--delete-data]
 ```
 
-- tick は、`handover` の規則で束を作ります。規則が無ければ、人に問います。
+- 猶予のあいだに束を作っておけば、猶予の終わりにそのまま close へ進めます。作っていなければ、tick が `handover` の規則で束を作ります。規則が無ければ、人に問います。
 - `close` に進む条件は、**最後の束が、そのときの `out/` の中身をすべて含んでいること**です。束を作ったあとで `out/` が増えていれば、もう一度作ります。アクセスはもう止まっているので、ふつうは増えません。
 - 受領の確認（`cpt handover ack <id>`）は、任せる判断 `handover` の一部として規則でも記録できます。確認が要るかは、ラベルの `[handover.<名前>] ack = true` で決めます。ack を求めない宛先なら、束を置いた時点で close に進みます。
+
+### 引き渡す前に規則でデータを消させない
+
+統制パックに `close_requires_handover = true` を書くと、**引き渡しの記録が無いまま、規則が `cpt close --delete-data` を行うこと**を断ります。
+
+- 「引き渡しの記録がある」とは、上の close の条件と同じです。最後の束が、そのときの `out/` の中身をすべて含み、宛先が `ack` を求めるなら受領の確認も記録されていることです。
+- 断るのは規則による `--delete-data` だけです。`--delete-data` を付けない close（記憶と認証情報を消すだけ）は、今までどおり規則で行えます。データはフォルダに残るので、後から引き渡せます。
+- 人が端末で行う `cpt close --delete-data` は断りません（パックは規則を締めるもので、人の責任ある判断は止めない）。ただし、引き渡しの記録が無ければ、その旨を表示し、確認の入力を求めます。
+- Cedar でも書けるように、`close` の判断の `context` に `handed_over`（真偽）を足します。パックの欄は、次の `forbid` と同じ意味です。
+
+  ```cedar
+  forbid (principal, action == Cpt::Action::"close", resource)
+  when { context.delete_data && !context.handed_over };
+  ```
+- パックの欄は締める方向にだけ働きます。パックに書いていなくても、ラベルの `end = "handover"` が付いたコンパートメントでは、引き渡しの前に close へ進みません（上の条件）。
 
 ## 足すもの（まとめ）
 
 | 置き場所 | 足すもの |
 |---|---|
-| `src/label.rs` | `until`、`warn`、`end`、`[handover.<名前>]` の欄と検査（`keep.rs` と同じく、別の小さなモジュールで検査する） |
-| `src/access.rs` | 期限切れを「active でない」とみなす条件を1つ（今の `status != Active` の判定の隣） |
-| `src/autonomy.rs` | 判断 `handover`、tick での期限の処理、パックの `until_max`・`keys_min.handover` |
+| `src/label.rs` | `until`、`warn`、`grace`、`end`、`[handover.<名前>]` の欄と検査（`keep.rs` と同じく、別の小さなモジュールで検査する） |
+| `src/access.rs` | 期限切れを「active でない」とみなす条件を1つ（今の `status != Active` の判定の隣）。猶予のあいだは、読むだけの役割と同じ狭め方を当てる |
+| `src/autonomy.rs` | 判断 `handover`、tick での期限と猶予の処理、パックの `until_max`・`grace_max`・`keys_min.handover`・`close_requires_handover` |
+| `src/cedar.rs`、`schemas/cpt-decisions.cedarschema` | `close` の `context.handed_over`、`handover` の `context`（`to`、`include`、`files`、`refused`） |
 | `src/agenda.rs` | コンパートメントの `until` を `expires` として出す |
 | `src/handover.rs`（新） | plan / pack / verify / list。印の確かめは `share`、フィルタは `send` の段のものを使う |
 | `src/intake.rs` | `drop` の源の `handover = true` |
@@ -170,13 +200,21 @@ active ──until 到来──▶（アクセス停止）──handover pack─
 - `a_handover_rule_needs_its_keys_to_agree`
 - `verify_finds_a_file_changed_after_pack`
 - `a_drop_source_refuses_a_bundle_whose_manifest_does_not_match`
+- `during_grace_a_session_reads_but_never_writes_or_reaches_out`
+- `during_grace_agreements_stay_stopped`
+- `during_grace_a_delivered_work_can_still_be_accepted_and_handed_over`
+- `only_the_person_lengthens_grace`
+- `end_runs_after_grace_not_at_until`
 - `end_handover_closes_only_after_the_last_bundle_covers_out`
+- `close_requires_handover_refuses_a_rule_deleting_data_before_handover`
+- `close_requires_handover_still_lets_a_rule_close_without_deleting_data`
+- `a_person_may_delete_data_before_handover_after_confirming`
 
 許すことと断ることの両方を確かめます。
 
-## 決めていないこと
+## 決めたこと
 
-- **抜粋した監査ログの証明力。** 抜粋の行だけでは、ハッシュの鎖を受け取った側で検証できません（間の行が無いため）。今の案では、証明は送った側のログに残る manifest の SHA-256 が担います。受け取った側だけで検証できるようにするなら、抜粋と一緒に封印の情報と、間の行のハッシュだけを並べた列を渡す方法があります。大きさとの兼ね合いで決めます。
-- **`end` を変えることは「締める」か。** `close` を `handover` に変えると、渡すことが増えます。ただし宛先は別に人がラベルに書くので、ここでは締める扱いにしています。迷うなら、`end` の変更はすべて人の操作にします。
-- **期限切れの日の扱い。** 日付が変わった瞬間に、動いているセッションのツール呼び出しを断る今の案で、実際の作業に支障が無いか。必要なら `grace = "1d"`（閉じる前の、読むだけの猶予）を足します。
-- **引き渡しのあとのデータ。** 束を置いたあと `cpt close --delete-data` まで進めるかどうかは、今は `close` の規則の `delete_data` に任せています。引き渡しの記録が無いまま `--delete-data` を規則で行うことを、パックで禁じられるようにするかを決めます。
+- **抜粋した監査ログの証明力：提案のまま。** 引き渡しの証明は、送った側の監査ログに残る manifest の SHA-256 が担います。抜粋（`audit.jsonl`）は読むための写しで、受け取った側だけでハッシュの鎖を検証できることは求めません。受け取った側だけで検証できる形（封印の情報と間の行のハッシュの列を付ける）は、要るときに足します。
+- **`end` を変えることは「締める」とみなす。** 渡す先は `[handover.<名前>]` として別に人が書くので、`end` を変えるだけでは渡す先は増えないためです。
+- **読むだけの猶予を設ける（`grace`）。** 上の「読むだけの猶予」の節のとおりです。既定はなし（期限の翌日にアクセスを止める）で、足す・延ばすのは人だけです。
+- **引き渡す前のデータの削除は、パックで規則から禁じられるようにする（`close_requires_handover`）。** 上の「引き渡す前に規則でデータを消させない」の節のとおりです。
