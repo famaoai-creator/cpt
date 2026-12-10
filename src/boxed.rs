@@ -131,12 +131,7 @@ fn kill_group(child: &mut Child) {
         // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
         // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
         // its watcher then ends the rest of its group.
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        crate::platform::stop(child.id(), crate::platform::Stop::Tree);
     }
     let _ = child.kill();
 }

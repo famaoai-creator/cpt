@@ -60,12 +60,24 @@ pub struct ManagedBinary {
     /// the managed folder and installed by the system installer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
+    /// Trusted operator-supplied command plan for an archive in this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_driver: Option<cpt_adapter::driver::archives::ArchiveDriver>,
     /// For `pkg` (cpt's): text the package's first signing certificate must contain (the
     /// signer's team ID, say); the package must also be notarized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<String>,
     /// Keyed `{os}-{arch}`: `darwin-arm64`, `linux-x64`, `win32-x64`.
     pub artifacts: BTreeMap<String, Artifact>,
+}
+
+impl ManagedBinary {
+    fn driver(&self, kind: &str, os: Os) -> Result<cpt_adapter::driver::archives::ArchiveDriver, String> {
+        self.archive_driver
+            .clone()
+            .or_else(|| cpt_adapter::driver::archives::for_format(kind, os.name()))
+            .ok_or_else(|| format!("no archive driver for {kind:?}"))
+    }
 }
 
 /// One tool, in Kyberion's record format.
@@ -180,11 +192,15 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
         inside(&r.subpath()).map_err(|e| format!("{from}: managed_env_subpath {e}"))?;
         if let Some(mb) = &r.managed_binary {
             inside(&mb.relative_path).map_err(|e| format!("{from}: relative_path {e}"))?;
-            match (mb.archive.as_deref(), mb.signer.as_deref()) {
-                (None | Some("tar.gz" | "zip"), _) => {}
-                (Some("pkg"), Some(s)) if !s.trim().is_empty() => {}
-                (Some("pkg"), _) => return Err(format!("{from}: a pkg installs as the administrator, so it names its signer")),
-                (Some(other), _) => return Err(format!("{from}: archive {other:?}: use tar.gz, zip or pkg")),
+            match mb.archive.as_deref() {
+                None | Some("pkg") if mb.archive_driver.is_some() => return Err(format!("{from}: archive_driver requires an archive format other than pkg")),
+                None => {}
+                Some("pkg") if mb.signer.as_deref().is_none_or(|s| s.trim().is_empty()) => {
+                    return Err(format!("{from}: a pkg installs as the administrator, so it names its signer"))
+                }
+                Some("pkg") => {}
+                Some(kind) if !kind.trim().is_empty() => mb.driver(kind, Os::host()).and_then(|d| d.validate()).map_err(|e| format!("{from}: {e}"))?,
+                Some(_) => return Err(format!("{from}: empty archive format")),
             }
             for (k, a) in &mb.artifacts {
                 if !a.url.starts_with("https://") {
@@ -569,9 +585,15 @@ impl Registry {
                     note: Some(format!("{} {} (asks for the administrator password)", r.display_name, mb.version)),
                 });
             }
+            let mut steps = vec![vec!["download".into(), a.url.clone(), format!("sha256={}", a.sha256)]];
+            if let Some(kind) = mb.archive.as_deref() {
+                let driver = mb.driver(kind, self.facts.os)?;
+                steps.push(driver.list("{download}"));
+                steps.push(driver.extract("{download}", &target.parent().ok_or("no target folder")?.to_string_lossy()));
+            }
             return Ok(Plan {
                 origin: "managed_binary".into(),
-                steps: vec![vec!["download".into(), a.url.clone(), format!("sha256={}", a.sha256)]],
+                steps,
                 target: self.managed_binary_path(r),
                 env: BTreeMap::new(),
                 note: Some(format!("{} {} for {}-{}", r.display_name, mb.version, self.facts.os.name(), self.arch)),
@@ -703,7 +725,7 @@ impl Registry {
         std::fs::write(&staging, &data).map_err(|e| e.to_string())?;
         let result = match mb.archive.as_deref() {
             None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
-            Some(kind) => extract(kind, &staging, &dir),
+            Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract(&driver, &staging, &dir)),
         };
         let _ = std::fs::remove_file(&staging);
         result?;
@@ -782,14 +804,10 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 /// An archive's entries are checked to stay in `dir` before anything is extracted.
-fn extract(kind: &str, archive: &Path, dir: &Path) -> Result<(), String> {
-    let os = Os::host();
-    let a = archive.display().to_string();
-    let (list, unpack): (Vec<String>, Vec<String>) = match kind {
-        "tar.gz" => (vec!["tar".into(), "-tzf".into(), a.clone()], vec!["tar".into(), "-xzf".into(), a, "-C".into(), dir.display().to_string()]),
-        "zip" => (crate::platform::zip_list_argv(os, archive), crate::platform::zip_extract_argv(os, archive, dir)),
-        other => return Err(format!("unknown archive kind {other:?}")),
-    };
+fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path, dir: &Path) -> Result<(), String> {
+    let archive_name = archive.to_string_lossy();
+    let list = driver.list(&archive_name);
+    let unpack = driver.extract(&archive_name, &dir.to_string_lossy());
     let o = Command::new(&list[0]).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
     if !o.status.success() {
         return Err(format!("cannot list {}", archive.display()));
@@ -867,6 +885,38 @@ pub fn output_within(mut c: Command, limit: Duration) -> Result<std::process::Ou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_operator_archive_driver_lists_before_extracting() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("archive reader");
+        std::fs::write(&program, "#!/bin/sh\ncase $1 in list) cat \"$2\";; unpack) touch \"$3/extracted\";; esac\n").unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let mut record: serde_json::Value =
+            serde_json::from_str(cpt_adapter::driver::runtimes::BUNDLED.iter().find(|(id, _)| *id == "apple_container").unwrap().1).unwrap();
+        let managed = &mut record["tools"][0]["managed_binary"];
+        managed["archive_driver"] = serde_json::json!({"program": program, "list":["list","{archive}"], "extract":["unpack","{archive}","{directory}"]});
+        managed["archive"] = "pkg".into();
+        assert!(parse(&record.to_string(), "test").unwrap_err().contains("other than pkg"));
+        record["tools"][0]["managed_binary"]["archive"] = "custom".into();
+        let record_dir = dir.path().join(DIR);
+        std::fs::create_dir(&record_dir).unwrap();
+        std::fs::write(record_dir.join("custom.json"), record.to_string()).unwrap();
+        let registry = Registry::load_for(Some(dir.path()), dir.path(), Facts::of(Os::Darwin), "arm64").unwrap();
+        let record = registry.get("apple_container").unwrap();
+        let plan = registry.plan(record).unwrap();
+        let driver = record.managed_binary.as_ref().unwrap().archive_driver.as_ref().unwrap();
+        assert_eq!(plan.steps[1], driver.list("{download}"));
+        assert_eq!(plan.steps[2], driver.extract("{download}", &plan.target.unwrap().parent().unwrap().to_string_lossy()));
+        let archive = dir.path().join("archive file");
+        std::fs::write(&archive, "../outside").unwrap();
+        assert!(extract(driver, &archive, dir.path()).unwrap_err().contains("nothing was extracted"));
+        assert!(!dir.path().join("extracted").exists());
+        std::fs::write(&archive, "./entry").unwrap();
+        extract(driver, &archive, dir.path()).unwrap();
+        assert!(dir.path().join("extracted").is_file());
+    }
 
     #[test]
     fn the_bundled_records_parse_and_pick_their_platform() {

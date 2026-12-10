@@ -1,0 +1,33 @@
+//! Host command plans for process control. UNIX execution uses native signals.
+/// How to stop a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Ask it to end (SIGTERM; a plain `taskkill` on Windows).
+    Ask,
+    /// End it now (SIGKILL; `taskkill /F`).
+    Force,
+    /// End it and everything it started (its process group; `taskkill /F /T`).
+    Tree,
+}
+
+/// Argv that stops `pid` on `os`. For [`Stop::Tree`] on POSIX, `pid` leads its own
+/// process group.
+pub fn stop_argv(os: &str, pid: u32, how: Stop) -> Vec<String> {
+    let p = pid.to_string();
+    match (os, how) {
+        ("win32", Stop::Ask) => vec!["taskkill".into(), "/PID".into(), p],
+        ("win32", Stop::Force) => vec!["taskkill".into(), "/F".into(), "/PID".into(), p],
+        ("win32", Stop::Tree) => vec!["taskkill".into(), "/F".into(), "/T".into(), "/PID".into(), p],
+        (_, Stop::Ask) => vec!["/bin/kill".into(), "-TERM".into(), p],
+        (_, Stop::Force) => vec!["/bin/kill".into(), "-KILL".into(), p],
+        (_, Stop::Tree) => vec!["/bin/kill".into(), "-KILL".into(), format!("-{p}")],
+    }
+}
+
+/// Argv that tells whether `pid` runs (macOS; Linux reads /proc).
+pub fn alive_argv(os: &str, pid: u32) -> Vec<String> {
+    match os {
+        "win32" => vec!["tasklist".into(), "/FI".into(), format!("PID eq {pid}"), "/NH".into(), "/FO".into(), "CSV".into()],
+        _ => vec!["/bin/kill".into(), "-0".into(), pid.to_string()],
+    }
+}

@@ -207,37 +207,14 @@ impl Facts {
 // Each OS asks about and stops processes its own way. The argv each one needs is built by
 // a plain function of the OS (so it is tested on any machine); `host` runs it here.
 
-/// How to stop a process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
-    /// Ask it to end (SIGTERM; a plain `taskkill` on Windows).
-    Ask,
-    /// End it now (SIGKILL; `taskkill /F`).
-    Force,
-    /// End it and everything it started (its process group; `taskkill /F /T`).
-    Tree,
-}
+pub use cpt_adapter::driver::process::Stop;
 
-/// Argv that stops `pid` on `os`. For [`Stop::Tree`] on POSIX, `pid` leads its own
-/// process group (see [`isolate`]).
 pub fn stop_argv(os: Os, pid: u32, how: Stop) -> Vec<String> {
-    let p = pid.to_string();
-    match (os, how) {
-        (Os::Win32, Stop::Ask) => vec!["taskkill".into(), "/PID".into(), p],
-        (Os::Win32, Stop::Force) => vec!["taskkill".into(), "/F".into(), "/PID".into(), p],
-        (Os::Win32, Stop::Tree) => vec!["taskkill".into(), "/F".into(), "/T".into(), "/PID".into(), p],
-        (_, Stop::Ask) => vec!["/bin/kill".into(), "-TERM".into(), p],
-        (_, Stop::Force) => vec!["/bin/kill".into(), "-KILL".into(), p],
-        (_, Stop::Tree) => vec!["/bin/kill".into(), "-KILL".into(), format!("-{p}")],
-    }
+    cpt_adapter::driver::process::stop_argv(os.name(), pid, how)
 }
 
-/// Argv that tells whether `pid` runs (macOS; Linux reads /proc).
 pub fn alive_argv(os: Os, pid: u32) -> Vec<String> {
-    match os {
-        Os::Win32 => vec!["tasklist".into(), "/FI".into(), format!("PID eq {pid}"), "/NH".into(), "/FO".into(), "CSV".into()],
-        _ => vec!["/bin/kill".into(), "-0".into(), pid.to_string()],
-    }
+    cpt_adapter::driver::process::alive_argv(os.name(), pid)
 }
 
 /// Argv printing when `pid` started (macOS, Windows; Linux reads /proc).
@@ -293,6 +270,9 @@ pub fn alive(pid: u32) -> bool {
     match Os::host() {
         Os::Linux => proc_stat(pid).and_then(|s| proc_stat_fields(&s).map(|f| f.first() != Some(&"Z"))).unwrap_or(false),
         Os::Win32 => quiet(&alive_argv(Os::Win32, pid)).is_some_and(|o| tasklist_has(&String::from_utf8_lossy(&o.stdout), pid)),
+        #[cfg(unix)]
+        _ => i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| rustix::process::test_kill_process(p).is_ok()),
+        #[cfg(not(unix))]
         os => quiet(&alive_argv(os, pid)).is_some_and(|o| o.status.success()),
     }
 }
@@ -346,7 +326,21 @@ pub fn parents(pid: u32, max: usize) -> Vec<u32> {
 
 /// Stop process `pid`. True if the OS took the order.
 pub fn stop(pid: u32, how: Stop) -> bool {
-    pid != 0 && quiet(&stop_argv(Os::host(), pid, how)).is_some_and(|o| o.status.success())
+    #[cfg(unix)]
+    {
+        use rustix::process::{kill_process, kill_process_group, Pid, Signal};
+        let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else { return false };
+        match how {
+            Stop::Ask => kill_process(pid, Signal::TERM),
+            Stop::Force => kill_process(pid, Signal::KILL),
+            Stop::Tree => kill_process_group(pid, Signal::KILL),
+        }
+        .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        pid != 0 && quiet(&stop_argv(Os::host(), pid, how)).is_some_and(|o| o.status.success())
+    }
 }
 
 /// Start `cmd` as the head of its own group, so [`Stop::Tree`] ends what it starts too.
@@ -482,30 +476,16 @@ pub fn mark_moved(p: &Path) {
     let _ = p;
 }
 
-/// Argv listing a zip archive's entries, one per line, and argv printing one entry.
-/// `unzip` on POSIX; Windows' own `tar` (bsdtar) reads zip files.
 pub fn zip_list_argv(os: Os, archive: &Path) -> Vec<String> {
-    let a = archive.display().to_string();
-    match os {
-        Os::Win32 => vec!["tar".into(), "-tf".into(), a],
-        _ => vec!["unzip".into(), "-Z1".into(), a],
-    }
+    cpt_adapter::driver::archives::zip(os.name()).list(&archive.to_string_lossy())
 }
 
 pub fn zip_entry_argv(os: Os, archive: &Path, entry: &str) -> Vec<String> {
-    let a = archive.display().to_string();
-    match os {
-        Os::Win32 => vec!["tar".into(), "-xOf".into(), a, entry.into()],
-        _ => vec!["unzip".into(), "-p".into(), a, entry.into()],
-    }
+    cpt_adapter::driver::archives::zip_entry(os.name(), &archive.to_string_lossy(), entry)
 }
 
 pub fn zip_extract_argv(os: Os, archive: &Path, dir: &Path) -> Vec<String> {
-    let (a, d) = (archive.display().to_string(), dir.display().to_string());
-    match os {
-        Os::Win32 => vec!["tar".into(), "-xf".into(), a, "-C".into(), d],
-        _ => vec!["unzip".into(), "-o".into(), a, "-d".into(), d],
-    }
+    cpt_adapter::driver::archives::zip(os.name()).extract(&archive.to_string_lossy(), &dir.to_string_lossy())
 }
 
 // ---- the OS's credential stores --------------------------------------------------------

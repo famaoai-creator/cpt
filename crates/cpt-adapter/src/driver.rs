@@ -16,9 +16,11 @@
 //! ([`export_driver!`](crate::export_driver)), loaded like an adapter: pinned by hash,
 //! importing nothing, fresh for every call.
 
+pub mod archives;
 pub mod devices;
 pub mod engines;
 pub mod media;
+pub mod process;
 pub mod runtimes;
 
 use serde::{Deserialize, Serialize};
