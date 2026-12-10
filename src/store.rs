@@ -92,16 +92,13 @@ struct CptPart {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty()
-        && n.len() <= 63
-        && n.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    crate::name::ok(n)
 }
 
 /// The registration of extension `name`, from `<config>/ext/<name>.toml`.
 pub fn registered(config: &Path, name: &str) -> Result<Registered, crate::CptError> {
     if !valid_name(name) {
-        return Err(format!("invalid extension name {name:?}: lowercase letters, digits and '-'").into());
+        return Err(format!("invalid extension name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63").into());
     }
     let file = config.join(EXT_DIR).join(format!("{name}.toml"));
     let bytes = match std::fs::read(&file) {
@@ -118,7 +115,7 @@ pub fn registered(config: &Path, name: &str) -> Result<Registered, crate::CptErr
 /// names it in errors). A proposed registration (`cpt ext propose`) is checked with this too.
 pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Registered, String> {
     if !valid_name(name) {
-        return Err(format!("invalid extension name {name:?}: lowercase letters, digits and '-'"));
+        return Err(format!("invalid extension name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
     }
     if bytes.len() > 256 << 10 {
         return Err(format!("{}: larger than 256 KiB", file.display()));

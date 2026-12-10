@@ -75,13 +75,9 @@ pub struct Store {
     backend: Backend,
 }
 
-/// A secret's name: letters, digits, `-` and `_`, at most 64.
+/// A secret's name: a name as [`crate::name::ok`] takes it.
 pub fn valid_name(name: &str) -> Result<(), String> {
-    if !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        Ok(())
-    } else {
-        Err(format!("secret name {name:?}: letters, digits, - and _ (at most 64)"))
-    }
+    crate::name::check("secret name", name)
 }
 
 /// The service a compartment's secrets are kept under in the OS store: `cpt:<id>` for the

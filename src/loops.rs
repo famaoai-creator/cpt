@@ -60,7 +60,7 @@ impl Loop {
 
 /// Whether `name` may name a loop (also in a hold scope and an OS job's name).
 pub fn name_ok(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 48 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    crate::name::ok(name)
 }
 
 /// The loops of `<config>/loops.toml` (none if there is no file).
@@ -87,7 +87,7 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
     for (name, l) in loops {
         let bad = |what: &str| format!("loop {name}: {what}");
         if !name_ok(name) {
-            return Err(bad("a name is 1 to 48 lowercase letters, digits and '-'"));
+            return Err(bad("a name is lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
         }
         let l = l.as_table().ok_or_else(|| bad("a table"))?;
         for k in l.keys() {
@@ -364,7 +364,7 @@ pub struct Watch {
 }
 
 fn watch_path(state: &Path) -> PathBuf {
-    // Not a loop's name: names are lowercase letters, digits and '-'.
+    // Not a loop's name: a name starts with a letter or a digit (crate::name::ok).
     dir(state).join("_watch.json")
 }
 

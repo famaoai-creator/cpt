@@ -415,7 +415,7 @@ impl Config {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 63 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    cpt_client::name::ok(n)
 }
 
 pub fn is_color(s: &str) -> bool {

@@ -291,7 +291,7 @@ fn new_id() -> String {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    crate::name::id_ok(id)
 }
 
 impl Agent {

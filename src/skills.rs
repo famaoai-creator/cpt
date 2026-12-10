@@ -136,12 +136,7 @@ pub fn fingerprint(src: &Path) -> Result<(Vec<PathBuf>, String), String> {
 pub fn knowledge_path_ok(rel: &str) -> bool {
     let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     let named = |s: &str| !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    parts.len() == 2
-        && (parts[0] == DIR
-            || parts[0]
-                .strip_prefix(&format!("{DIR}-"))
-                .is_some_and(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')))
-        && named(parts[1])
+    parts.len() == 2 && (parts[0] == DIR || parts[0].strip_prefix(&format!("{DIR}-")).is_some_and(crate::name::ok)) && named(parts[1])
 }
 
 /// Copy a skill folder (its own files, permissions kept) to `dst`.

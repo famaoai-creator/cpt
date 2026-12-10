@@ -73,6 +73,8 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
+pub mod name;
+
 pub mod env {
     /// cpt's configuration folder (else `~/.config/cpt`).
     pub const CONFIG_DIR: &str = "CPT_CONFIG_DIR";

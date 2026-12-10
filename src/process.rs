@@ -326,8 +326,10 @@ impl FactDecl {
     }
 }
 
+/// A name in a process declaration (the process, a state, a variable, a fact as
+/// `<source>.<fact>`): names joined by `.`.
 pub fn name_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c))
+    crate::name::dotted_ok(s)
 }
 
 /// A value a matter keeps: short, and of characters that read as an identifier (a number,
@@ -404,7 +406,7 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
     let mut failed = Vec::new();
     let mut bad = |s: String| failed.push(s);
     if !name_ok(&p.name) {
-        bad(format!("name {:?}: lowercase letters, digits, '-', '_' and '.'", p.name));
+        bad(format!("name {:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63", p.name));
     }
     if p.version == 0 {
         bad("version starts at 1".into());
@@ -418,7 +420,7 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
     let names = p.names();
     for n in &names {
         if !name_ok(n) || *n == ABANDONED || *n == "*" {
-            bad(format!("state {n:?}: a name of lowercase letters, digits, '-', '_' and '.' (not {ABANDONED:?}, cpt's own)"));
+            bad(format!("state {n:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63 (not {ABANDONED:?}, cpt's own)"));
         }
     }
     for (n, s) in &p.state {
@@ -485,7 +487,7 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
     }
     for (name, f) in &p.fact {
         if !name_ok(name) {
-            bad(format!("fact {name:?}: lowercase letters, digits, '-', '_' and '.'"));
+            bad(format!("fact {name:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63"));
         }
         if let Err(e) = f.origin() {
             bad(format!("fact {name:?}: {e}"));
@@ -553,7 +555,7 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("{at}: binds id: the matter's own id is {{matter.id}}, not bound"));
             }
             if !name_ok(var) || !name_ok(key) {
-                bad(format!("{at}: binds {var:?} = {key:?}: names of letters, digits, '-', '_' and '.'"));
+                bad(format!("{at}: binds {var:?} = {key:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63"));
             }
         }
         if e.note.as_ref().is_some_and(|n| n.chars().count() > 300 || n.chars().any(char::is_control)) {
@@ -675,7 +677,7 @@ impl Use {
     pub fn check(&self, name: &str) -> Result<(), String> {
         let bad = |why: &str| Err(format!("process '{name}': {why}"));
         if !name_ok(name) {
-            return bad("use lowercase letters, digits, '-', '_' and '.' in its name");
+            return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
         }
         let p = Path::new(&self.file);
         if self.file.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {

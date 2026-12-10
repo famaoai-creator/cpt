@@ -50,7 +50,7 @@ pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>
         .iter()
         .find(|(n, _, _)| *n == name)
         .ok_or_else(|| format!("no template {name:?}: {}", ALL.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(", ")))?;
-    if owner.trim().is_empty() || owner.chars().count() > 100 || owner.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
+    if !crate::name::line_ok(owner, 100) || owner.contains(['"', '\\']) {
         return Err("--owner names the person who answers for the rules (1 to 100 characters, no quotes)".into());
     }
     // An offset (+09:00) or a time zone name (Asia/Tokyo), as the policy reads it; nothing

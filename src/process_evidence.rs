@@ -9,7 +9,7 @@ pub(crate) fn recipe_hash(recipe: &crate::intake::Recipe) -> Result<String, Stri
 
 fn recipe_ref(reference: &str) -> Result<(&str, u32), String> {
     let (name, version) = reference.rsplit_once('@').ok_or("expected recipe@version")?;
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) {
+    if !crate::name::id_ok(name) {
         return Err("invalid recipe name".into());
     }
     let number = version.parse::<u32>().map_err(|_| "invalid recipe version")?;

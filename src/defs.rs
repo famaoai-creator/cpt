@@ -4,7 +4,7 @@
 //!
 //! ```toml
 //! schema = "cpt.glossary/1"   # cpt.<type>/<version>
-//! name = "staff"              # lowercase letters, digits, '-' and '_'
+//! name = "staff"              # lowercase letters, digits, '-' and '_' (crate::name::ok)
 //! description = "names of the people we work with"   # optional
 //! # ...anything the type needs
 //! ```
@@ -47,12 +47,9 @@ pub fn type_ok(s: &str) -> bool {
 }
 
 /// Whether `s` is a definition name: lowercase letters, digits, '-' and '_', a letter or digit
-/// first, at most 64.
+/// first, at most 63 ([`crate::name::ok`]).
 pub fn name_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    crate::name::ok(s)
 }
 
 /// What cpt reads of a definition: its type, name and description.
@@ -76,7 +73,7 @@ pub fn check(text: &str) -> Result<Head, String> {
     }
     let name = t.get("name").and_then(toml::Value::as_str).ok_or("a definition has a name: name = \"<name>\"")?;
     if !name_ok(name) {
-        return Err(format!("name {name:?}: lowercase letters, digits, '-' and '_', at most 64"));
+        return Err(format!("name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
     }
     let description = match t.get("description") {
         None => None,
@@ -171,7 +168,7 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, kind: Option<&s
 /// does not read it).
 pub fn show(root: &Path, c: &CompartmentId, kind: &str, name: &str) -> Result<Value, crate::CptError> {
     if !type_ok(kind) || !name_ok(name) {
-        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)").into());
+        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, '-' and '_', a letter or digit first, at most 63").into());
     }
     let dir = folder(root, c, false)?;
     no_links(&dir, kind)?;
@@ -299,7 +296,7 @@ pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Re
 /// Remove definition `kind`/`name` of active compartment `c`, decided by `by`.
 pub fn remove(root: &Path, c: &CompartmentId, kind: &str, name: &str, by: &str) -> Result<Value, crate::CptError> {
     if !type_ok(kind) || !name_ok(name) {
-        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, - or _ (at most 64)").into());
+        return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, '-' and '_', a letter or digit first, at most 63").into());
     }
     let dir = folder(root, c, true)?;
     no_links(&dir, kind)?;

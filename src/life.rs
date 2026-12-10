@@ -516,7 +516,7 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
         if e.finished.is_none() || !old(e.ended_at.as_deref()) {
             continue;
         }
-        let safe = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let safe = crate::name::id_ok(&run);
         if !safe {
             continue;
         }
