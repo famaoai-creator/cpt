@@ -1,6 +1,7 @@
 //! The programs built on cpt (`projects/*`) reach cpt only as a program: through its CLI and
 //! versioned JSON (crates/cpt-client), never its internals or its files. Kept so, they can
 //! move to a repository of their own at any time.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -318,7 +319,7 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("/v1/messages", "a protocol's path"),
         ("/chat/completions", "a protocol's path"),
         ("tool_use_id", "a protocol's message"),
-        // Recording, playing and speaking are the drivers' (driver::devices, ::meeting_audio).
+        // Recording, playing and speaking are the drivers' (driver::devices, ::media).
         ("\"ffmpeg", "a media tool"),
         ("\"ffplay", "a media tool"),
         ("FFmpeg", "a media tool"),
@@ -385,4 +386,214 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         }
     }
     assert!(found.is_empty(), "the core names a tool an extension point serves; move it behind the adapter, driver or program (or list it here with its reason):\n{}", found.join("\n"));
+}
+
+/// The commands of cpt (the first word), as its usage lists them (`  cpt read|listen ...`).
+/// A command its usage does not list is not one a program should build on.
+fn core_commands() -> BTreeSet<String> {
+    let main = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    main.lines()
+        .filter_map(|l| l.strip_prefix("  cpt "))
+        .filter_map(|l| l.split([' ', '\t']).next())
+        .flat_map(|w| w.split('|'))
+        .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The commands docs/core-surface.md calls stable (between its core-surface markers).
+fn stable_commands() -> BTreeSet<String> {
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/core-surface.md")).unwrap();
+    let (_, rest) = doc.split_once("<!-- core-surface:begin -->").expect("docs/core-surface.md: core-surface:begin");
+    let (list, _) = rest.split_once("<!-- core-surface:end -->").expect("docs/core-surface.md: core-surface:end");
+    list.split_whitespace().filter(|w| !w.starts_with("```")).map(str::to_owned).collect()
+}
+
+/// The flags a program outside the core may pass to each stable command
+/// (docs/core-surface.md, between `core-surface-flags` markers): command → flags.
+fn stable_flags() -> BTreeMap<String, BTreeSet<String>> {
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/core-surface.md")).unwrap();
+    let (_, rest) = doc.split_once("<!-- core-surface-flags:begin -->").expect("docs/core-surface.md: core-surface-flags:begin");
+    let (list, _) = rest.split_once("<!-- core-surface-flags:end -->").expect("docs/core-surface.md: core-surface-flags:end");
+    list.lines()
+        .filter(|l| !l.starts_with("```") && !l.trim().is_empty())
+        .map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next().unwrap().to_owned(), w.map(str::to_owned).collect())
+        })
+        .collect()
+}
+
+/// The (command, flag) pairs a program outside the core passes in one list of arguments
+/// (`["work", "stats", "--compartment", c]`): the flags in the same brackets as the command.
+fn flags_passed(dir: &Path, commands: &BTreeSet<String>, out: &mut BTreeMap<(String, String), String>) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !["target", "tests", "eval", ".venv", "__pycache__"].contains(&name.as_str()) {
+                flags_passed(&p, commands, out);
+            }
+            continue;
+        }
+        if !(name.ends_with(".rs") || name.ends_with(".py")) {
+            continue;
+        }
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        let text = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for (i, _) in text.match_indices("[\"") {
+            if text[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ']' || c == ')') {
+                continue;
+            }
+            let after = &text[i + 2..];
+            let word: String = after.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+            if !after[word.len()..].starts_with('"') || !commands.contains(&word) {
+                continue;
+            }
+            let inside = &after[..after.find(']').unwrap_or(after.len())];
+            for (j, _) in inside.match_indices("\"--") {
+                let flag: String = inside[j + 1..].chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+                if inside[j + 1 + flag.len()..].starts_with('"') {
+                    out.entry((word.clone(), flag)).or_insert_with(|| p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(&p).display().to_string());
+                }
+            }
+        }
+    }
+}
+
+/// The text of the core's code, for a flag it handles (`"--since-line"`).
+fn core_text(dir: &Path, out: &mut String) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            core_text(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push_str(&fs::read_to_string(&p).unwrap_or_default());
+        }
+    }
+}
+
+/// The flags programs outside the core pass are pinned too: each is listed for its command,
+/// and each listed one is still handled by the core (matched as "--name", or taken by name by
+/// a flag parser and shown in the command's usage).
+#[test]
+fn projects_pass_only_the_stable_flags() {
+    let commands = core_commands();
+    let stable = stable_commands();
+    let flags = stable_flags();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut src = String::new();
+    core_text(&base.join("src"), &mut src);
+    let mut gone = Vec::new();
+    for (c, fs_) in &flags {
+        assert!(stable.contains(c), "docs/core-surface.md lists flags of {c}, which is not a stable command");
+        // Handled: the core matches "--name", or its flag parser takes "name" and the usage
+        // of the command shows --name.
+        let usage: String = src.lines().filter(|l| l.starts_with(&format!("  cpt {c} "))).collect();
+        let handled = |f: &str| src.contains(&format!("\"{f}\"")) || (src.contains(&format!("\"{}\"", &f[2..])) && usage.contains(f));
+        gone.extend(fs_.iter().filter(|f| !handled(f)).map(|f| format!("{c} {f}")));
+    }
+    assert!(gone.is_empty(), "flags in docs/core-surface.md the core no longer handles:\n{}", gone.join("\n"));
+    let mut passed = BTreeMap::new();
+    for dir in ["projects", "kits", "adapters"] {
+        flags_passed(&base.join(dir), &commands, &mut passed);
+    }
+    assert!(passed.contains_key(&("work".to_owned(), "--compartment".to_owned())), "{passed:?}");
+    let unlisted: Vec<_> = passed
+        .iter()
+        .filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f)))
+        .map(|((c, f), p)| format!("{c} {f} (in {p})"))
+        .collect();
+    assert!(unlisted.is_empty(), "programs outside the core pass flags not in docs/core-surface.md:\n{}", unlisted.join("\n"));
+}
+
+/// The cpt commands a program outside the core calls: the first word of each list of
+/// arguments it builds (`&["work", ...]`, `vec!["ask", ...]`, Python `["agenda", ...]`) that
+/// is a command of cpt. Tests (a `tests/` folder, Rust after `#[cfg(test)]`) are left out.
+fn commands_called(dir: &Path, commands: &BTreeSet<String>, out: &mut BTreeMap<String, String>) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !["target", "tests", "eval", ".venv", "__pycache__"].contains(&name.as_str()) {
+                commands_called(&p, commands, out);
+            }
+            continue;
+        }
+        if !(name.ends_with(".rs") || name.ends_with(".py")) {
+            continue;
+        }
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        let text = text.split("#[cfg(test)]").next().unwrap_or_default();
+        let mut rest = text;
+        while let Some(at) = rest.find("[\"") {
+            let after = &rest[at + 2..];
+            let word: String = after.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
+            // `["word"` opens a list (an argument list), not an index into a value (`v["word"]`).
+            let indexes = text[..text.len() - rest.len() + at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ']' || c == ')');
+            if !indexes && after[word.len()..].starts_with('"') && commands.contains(&word) {
+                out.entry(word).or_insert_with(|| p.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(&p).display().to_string());
+            }
+            rest = &rest[at + 2..];
+        }
+    }
+}
+
+/// Programs outside the core call only the commands docs/core-surface.md calls stable, and
+/// that list names only commands cpt has.
+#[test]
+fn projects_call_only_the_stable_core_surface() {
+    let commands = core_commands();
+    assert!(commands.len() > 30 && commands.contains("work") && commands.contains("loop"), "{commands:?}");
+    let stable = stable_commands();
+    let unknown: Vec<_> = stable.difference(&commands).collect();
+    assert!(unknown.is_empty(), "docs/core-surface.md lists commands cpt does not have: {unknown:?}");
+    let mut called = BTreeMap::new();
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["projects", "kits", "adapters"] {
+        commands_called(&base.join(dir), &commands, &mut called);
+    }
+    assert!(called.contains_key("work") && called.contains_key("ask"), "{called:?}");
+    let outside: Vec<_> = called.iter().filter(|(c, _)| !stable.contains(*c)).map(|(c, f)| format!("{c} (in {f})")).collect();
+    assert!(
+        outside.is_empty(),
+        "programs outside the core call commands that are not in the stable surface: add them to docs/core-surface.md (with a schema for their output) or use a stable one:\n{}",
+        outside.join("\n")
+    );
+}
+
+/// The core holds no business: what is done around a meeting (when to record it, its
+/// minutes, its transcript, its tick) is the projects' (`projects/voice`,
+/// `projects/playground`, the meeting-minutes kit). The core keeps the generic,
+/// host-enforced capture of a granted or scheduled agenda event (`cpt capture-audio`,
+/// `capture-camera`, `capture-window`, the `record` decision), named without the business
+/// it serves. Comments and unit tests count too: a word there is where the next business
+/// branch starts. Nor does the core define functions named after one agent (`claude_…`):
+/// the agents are the adapters'.
+#[test]
+fn the_core_speaks_no_business_and_names_no_agent_in_its_functions() {
+    // (text a line may hold, why): none today. An entry needs its reason and a review.
+    let allowed: &[(&str, &str)] = &[];
+    let words = ["meeting"];
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    assert!(files.len() > 50, "the core's code was not read");
+    let mut found = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&src).unwrap().display().to_string();
+        for (i, line) in fs::read_to_string(&f).unwrap().lines().enumerate() {
+            let lower = line.to_lowercase();
+            let excused = allowed.iter().any(|(a, _)| line.contains(a));
+            for w in words {
+                if lower.contains(w) && !excused {
+                    found.push(format!("src/{rel}:{}: {w}: {}", i + 1, line.trim()));
+                }
+            }
+            if line.contains("fn claude_") && !excused {
+                found.push(format!("src/{rel}:{}: a function named after an agent: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the core speaks of a business or names an agent in a function (move it to projects/ or an adapter, or list it with its reason):\n{}", found.join("\n"));
 }

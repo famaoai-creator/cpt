@@ -53,7 +53,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
      --compartment <c> --event <イベント>          # 管理ツリーの中で、セッションの外から
    ```
 
-   - **会議**：予定（`cpt agenda`）の `meeting:<イベント>` か `intake:<源>/<イベント>` の項目です。台帳の `args` の `{title}`、`{date}`、`{event}` にその値が入ります。
+   - **会議**：予定（`cpt agenda`）の `capture:<イベント>` か `intake:<源>/<イベント>` の項目です。台帳の `args` の `{title}`、`{date}`、`{event}` にその値が入ります。
    - **取り方**：`connector:<接続>:<道具>` は `cpt act read` で、そのコンパートメントとして、接続の `reads` の道具だけを呼びます（ラベルの `allow` が許す接続だけ。サインインはコンパートメントの秘密）。見つけた1件ずつを `fetch` の道具で取ります。Box は読み取り専用の [`cpt-box`](../../projects/box/README.md)（許したフォルダの中だけ）で読みます。`file` はコンパートメントの中のファイルをハッシュだけ記録し、`person` は人に頼む一覧に出すだけです。
    - **人が確かめる**：`confirm = true` の資料は、探す前に人の質問キューに確認が入り（`cpt dialog`。`<config>/ext/materials-prep.toml` に `[cpt] scopes = ["<c>"]` の登録が要ります。`cpt ext propose` で案を出せます）、人が `cpt queue` で yes と答えるまで何もしません。答えたらもう一度実行します。no なら取りません。
    - **置き場所**：取ったファイルは、そのコンパートメントの `inbox/materials/<イベント>--<種類>--<名前>` に、記録は `inbox/materials/<イベント>--materials.json`（`cpt.materials/1`：何を、どの接続と道具で、元の ID、sha256、大きさ）に置きます。ほかの場所には書きません。`cpt intake poll` が取り込み（ハッシュを監査ログに残す）、`[intake.materials]` にはレシピが無いので Work は開きません。資料は議事録の Work の材料です（書き手は `inbox/materials/` を読んで出典を書けます）。
@@ -64,7 +64,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
 ### 会議の最中
 
-1. **録音**：人が `cpt meeting-audio capture <イベント>` で始めるか、`record` の規則が始めます（本体 README「会議の録音を規則で始める」）。規則で録る場合は、人が受け入れた `meeting-audio.toml` に `rule_record = true` を書き、`autonomy.toml` に規則を足します（最初は影モード）。
+1. **録音**：人が `cpt capture-audio capture <イベント>` で始めるか、`record` の規則が始めます（本体 README「会議の録音を規則で始める」）。規則で録る場合は、人が受け入れた `capture.toml` に `rule_record = true` を書き、`autonomy.toml` に規則を足します（最初は影モード）。
 
    ```toml
    [[rule]]
@@ -78,18 +78,18 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
    Playground の `meeting-tick` に `calendar_agenda = true` と `calendar_sources = ["cal"]` を書くと、OS のタイマーから区間ごとに録ります（`projects/playground/README.md`）。オンライン会議は相手の声が再生音（右トラック、loopback）に入るように出力先を確かめてから始めます。
 
-   区間は `segment_seconds` で300秒まで長くでき、`tracks = "split"` でマイクと再生音を別々のモノラル WAV に残せます（本体 README「録音の区間とトラック」）。会議が予定より早く終わったら `cpt meeting-audio done <イベント>` を実行します。録音中の区間を閉じて残し、証拠をその時点で確定するので、`meeting-tick` は予定の終わりを待たずにメモへ回します。録音だけを止めたいとき（会議は続く）は `cpt meeting-audio stop <イベント>` です（規則が始めた録音を人が `stop` するとブレーカーが働き、`done` では働きません）。
-2. **画面**：会議のウィンドウ（Teams、Zoom など）を、前面に無くても一定の間隔で撮れます（`cpt meeting-audio screen`、本体 README「会議の画面を撮る」）。撮ってよいアプリと間隔は、人が受け入れた `meeting-audio.toml` の `[screen]` が決め、同じスライドが映っている間は新しい画像を残しません。規則が始めた録音で撮るのは、人が `rule_screenshots = true` と書いたときだけです。Playground の `meeting-tick` は `[screen]` があれば録音と一緒に頼みます。
+   区間は `segment_seconds` で300秒まで長くでき、`tracks = "split"` でマイクと再生音を別々のモノラル WAV に残せます（本体 README「録音の区間とトラック」）。会議が予定より早く終わったら `cpt capture-audio done <イベント>` を実行します。録音中の区間を閉じて残し、証拠をその時点で確定するので、`meeting-tick` は予定の終わりを待たずにメモへ回します。録音だけを止めたいとき（会議は続く）は `cpt capture-audio stop <イベント>` です（規則が始めた録音を人が `stop` するとブレーカーが働き、`done` では働きません）。
+2. **画面**：会議のウィンドウ（Teams、Zoom など）を、前面に無くても一定の間隔で撮れます（`cpt capture-audio screen`、本体 README「会議の画面を撮る」）。撮ってよいアプリと間隔は、人が受け入れた `capture.toml` の `[screen]` が決め、同じスライドが映っている間は新しい画像を残しません。規則が始めた録音で撮るのは、人が `rule_screenshots = true` と書いたときだけです。Playground の `meeting-tick` は `[screen]` があれば録音と一緒に頼みます。
 3. **区間の見張り**：閉じた区間ごとに、無音と欠けを早く見つけます。タイマーで録音の後に続けて呼びます。
 
    ```sh
-   cpt meeting-audio evidence <イベント> \
+   cpt capture-audio evidence <イベント> \
      | python3 <config>/kits/meeting-minutes/bin/segment-monitor.py --last 3
    ```
 
    cpt が監査ログで確かめた区間（`verified`）だけを、ハッシュを確かめ直してから読み、トラックごとのピークと RMS（dBFS）を返します（`cpt.segment-monitor/1`）。ステレオの区間も、トラック別（`split`）の区間も読みます。長さ（`seconds`）はファイルのサンプリング周波数で計ります。トラック別では、同じ枠の2つのファイルを1つの区間として見て（`layout = "split"`）、片方しか無ければ `incomplete` とします。両トラックとも `--silence-dbfs`（既定 -50）より小さい区間は `silent`、片方だけなら `one-track-silent`（マイクの消音や、再生音が録れていない）、もう過ぎたのに録れていない枠は `missing_slots` として `warnings` に出します。見張るだけで、録音を始めたり止めたりはしません。`--strict` を付けると、警告があるとき終了コード1です（タイマーから知らせに回すとき）。
 4. **録音しながら文字起こし**：閉じた区間を、会議の終わりを待たずに文字起こしします（Voice の `transcribe-progress`、`projects/voice/README.md`「録音しながらの文字起こし」）。Playground の `meeting-tick` に `[meeting_tick.transcribe]` を書けば、録音のたびに続けて呼びます。区間ごとにハッシュで覚えて一度だけ、言語ごとに（`languages = ["ja", "en"]`。英語は Whisper が日本語の音声から訳したもの）、原本 `<イベント>-<開始>-transcript.<言語>.md` と整形版 `….<言語>.clean.md` を録音と同じ場所に書き足します。行は `[HH:MM:SS] mic|loopback: …`（その日の時刻と、マイク・再生音のトラック）です。整形版は、言いよどみ（えー、あのー、まあ、um など。コンパートメントの `cpt.glossary/1` か `cpt.minutes-format/1` の `fillers` で足せます）、続けて繰り返した句、同じ行の繰り返し、無音で出る定型文（「ご視聴ありがとうございました」）を機械的に除いたもので、返事の「はい」は残します。原本は記録としてそのまま残ります。
-5. **スリープ防止**：キットではなく、会議音声のドライバーがします（機器と OS は seam を通すため）。人が受け入れた `meeting-audio.toml` に `keep_awake = "/usr/bin/caffeinate"` を書くと、区間を録っている間だけ Mac のアイドルスリープを止め、区間が終われば戻します。始めと終わりは監査ログに `meeting-audio-keep-awake` として残ります（本体 README「録音の区間とトラック」）。蓋を閉じたときのスリープは止めません。
+5. **スリープ防止**：キットではなく、会議音声のドライバーがします（機器と OS は seam を通すため）。人が受け入れた `capture.toml` に `keep_awake = "/usr/bin/caffeinate"` を書くと、区間を録っている間だけ Mac のアイドルスリープを止め、区間が終われば戻します。始めと終わりは監査ログに `capture-audio-keep-awake` として残ります（本体 README「録音の区間とトラック」）。蓋を閉じたときのスリープは止めません。
 
 ### 会議の後
 
@@ -106,7 +106,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 2. **文字起こし**：録音しながら文字起こしした場合は、`meeting-tick` の結果が `complete`（または `already-transcribed`）になってから、整形版 `<イベント>-<開始>-transcript.ja.clean.md` を、そのコンパートメントの `inbox/transcripts/<イベント>.md` に置きます。これが議事録の **Work を1つ** 開きます。原本（`.ja.md`）と英語（`.en.md`、`.en.clean.md`）は `inbox/materials/<イベント>--transcript.<言語>.md` のように置きます（レシピが無いので Work は開きません）。置くのは人か、セッションの外のプログラムです。
 
    録音しながら文字起こししていない場合は、`cpt-voice --settings "$CPT" transcribe-event <イベント> <プロバイダー>` の結果（`cpt.meeting-transcript` 系の JSON。欠測区間つき）を `inbox/transcripts/<イベント>.json` に置きます。どちらも、文字起こしは記録の原本で、議事録とは別のファイルのまま残します。
-3. **画面の一覧**（撮った場合）：`cpt meeting-audio evidence <イベント> > <c>/inbox/materials/<イベント>--screens.json` を、人かセッションの外のプログラムが置きます（`inbox/materials` にはレシピが無いので Work は開きません）。書き手はこれを読み、映っていたスライドを時刻つきで引けます。
+3. **画面の一覧**（撮った場合）：`cpt capture-audio evidence <イベント> > <c>/inbox/materials/<イベント>--screens.json` を、人かセッションの外のプログラムが置きます（`inbox/materials` にはレシピが無いので Work は開きません）。書き手はこれを読み、映っていたスライドを時刻つきで引けます。
 4. **minutes-writer**：`[recipe.minutes]` が Work を開き、書き手が `cpt.minutes-format/1` と `cpt.glossary/1` に沿って `work/minutes/<sid>.md` を書きます。
 5. **minutes-check**：確認役が文字起こしと突き合わせ、受理か懸念を返します（`rounds = 2`）。受理は人か、人が書いた規則です。
    受理の前に、機械で決められる点を `minutes-lint.py` で確かめます（セッションの外で。確認役にはシェルを渡していません）。

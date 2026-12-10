@@ -253,8 +253,11 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
                                            (due: waits for its agent; stuck: handed on, nothing came;
                                            delivered: waits for your review), its round, the advice,
                                            and what to run next. Ids as compartment:w3, which run takes
-  cpt work stats [--compartment <c>] [<dir>]   each recipe version: accepted the first time, reworks,
+  cpt work stats [--compartment <c>] [--since-line <n>] [<dir>]
+                                           each recipe version: accepted the first time, reworks,
                                            rejects, the reviewers' notes, works stuck after a handoff
+                                           (--since-line: only works opened at or after that audit
+                                           log line, to compare before and after a change)
   cpt unhold <scope>                       lift a hold
   cpt autonomy check <n> agree|disagree [--note <text>...]
                                            your check of a sampled decision (a disagreement can trip the
@@ -321,17 +324,19 @@ Documents and media (engines the data's label allows; checked and logged):
                                            any of these: only these engines, in this order; first (the
                                            default): the first usable one; chain: the next when one
                                            fails; all: every one (a file each, <name>.<engine>.<ext>)
-  cpt meeting-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> | play <event-id> | stop <event-id> | done <event-id>
-                                           select and record approved macOS audio inputs; stop: stop recording
-                                           (early, it holds the rule that started it); done: the meeting is over
-  cpt meeting-audio evidence <event-id>    the verified segments and screenshots of a meeting (JSON)
-  cpt meeting-audio screen <event-id> [--app <app-id>] [--title <text>]
-                                           a picture of the meeting's window, in front or not
-                                           ([screen] in meeting-audio.toml)
-  cpt meeting-audio expire                 remove the recordings and screenshots cpt wrote longer ago
-                                           than keep_days (meeting-audio.toml); others' files stay
-  cpt meeting-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
+  cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> | play <event-id> | stop <event-id> | done <event-id>
+                                           record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
+                                           (early, it holds the rule that started it); done: the event is over
+  cpt capture-audio evidence <event-id>    the verified segments and screenshots of an event (JSON)
+  cpt capture-audio screen <event-id> [--app <app-id>] [--title <text>]
+                                           a picture of the app window the event is held in, in front or not
+                                           ([screen] in capture.toml)
+  cpt capture-audio expire                 remove the recordings and screenshots cpt wrote longer ago
+                                           than keep_days (capture.toml); others' files stay
+  cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
                                            select and capture an approved macOS camera frame
+  cpt capture-window capture <event-id> --window <start> <end>
+                                           a picture of the front window during a granted or scheduled agenda event
   cpt engines [<dir>]                      the perception engines, and which are installed
   cpt box                                  the box agents' checks run in (<config>/box.toml), and
                                            whether it holds (a probe tries to break out of it)
@@ -370,12 +375,17 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
 Loops (<config>/loops.toml [loop.<name>]: a program the OS runs for a compartment, such as an
 extension's tick; held by all, compartment:<c> or loop:<name>):
   cpt loop [list]                          each loop: its last runs and whether it stalled
-  cpt loop status [<name>]                 the same; exit 1 if one stalled
+  cpt loop status [<name>]                 the same; exit 1 if one stalled or the watch is late
   cpt loop run <name>                      what the OS runs: one run (skipped when held or still
                                            running; stopped past its timeout), recorded; a loop
                                            that stalled is told in its compartment's queue
   cpt loop schedule <name> [show]          the OS's scheduled run of cpt loop run <name>
-  cpt loop schedule <name> install|remove  put it in place or take it away  [person]
+  cpt loop schedule <name> install|remove  put it in place or take it away  [person, or a schedule
+                                           rule]; the first install also installs the watch
+  cpt loop watch                           what the watch's OS job runs: tells each stalled loop in
+                                           its compartment's queue (once per stall), starts nothing
+  cpt loop watch schedule [show|install|remove]
+                                           the watch's own OS job (every 10 minutes)
 
 The person's devices (collected in the compartment whose label says personal = true; device
 sources [intake.<name>] kind = device, device = screen, window, microphone or camera; a compartment
@@ -535,11 +545,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             | ["store", ..]
             | ["dialog", ..]
             | ["settings", ..]
-            | ["meeting-audio" | "meeting-camera" | "meeting-window", ..]
+            | ["capture-audio" | "capture-camera" | "capture-window", ..]
     ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
-    // Stopping a recording, or saying a meeting is over, only narrows: a timer may do it
+    // Stopping a recording, or saying an event is over, only narrows: a timer may do it
     // while the operator's files wait for the person's accept.
-    let governed = governed && !matches!(a.as_slice(), ["meeting-audio", "stop" | "done", ..]);
+    let governed = governed && !matches!(a.as_slice(), ["capture-audio", "stop" | "done", ..]);
     if governed {
         extensions_ok(&cwd, env_session.as_deref())?;
     }
@@ -589,10 +599,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             print_json("cpt.policy/1", &serde_json::to_value(merge_traced(&inputs)?).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
-        [device @ ("meeting-audio" | "meeting-camera" | "meeting-window"), rest @ ..] => {
+        [device @ ("capture-audio" | "capture-camera" | "capture-window"), rest @ ..] => {
             let tool = format!("cpt {device}");
-            let camera = *device == "meeting-camera";
-            let window = *device == "meeting-window";
+            let camera = *device == "capture-camera";
+            let window = *device == "capture-window";
             operator_program(&tool, env_session.as_deref())?;
             if rest.first() == Some(&"select") {
                 people_only(&format!("{tool} select"), env_session.as_deref())?;
@@ -602,26 +612,26 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let scope = hook::session_for(None, &cwd)?;
             let place = cpt::work::place(scope.as_ref(), &cwd)?;
             if let (false, false, [verb @ ("stop" | "done"), event]) = (camera, window, rest) {
-                // Anyone outside a session stops a recording, or says the meeting is over
+                // Anyone outside a session stops a recording, or says the event is over
                 // (`done`: it only narrows, and the evidence is final sooner). The person
-                // stopping what a rule started before the meeting ended trips its breaker;
-                // saying the meeting is over is not the rule's mistake and does not.
+                // stopping what a rule started before the event ended trips its breaker;
+                // saying the event is over is not the rule's mistake and does not.
                 let done = *verb == "done";
-                let mut report = cpt::meeting_audio::stop(&config, &state, &place, event, &caller(), done)?;
+                let mut report = cpt::capture::stop(&config, &state, &place, event, &caller(), done)?;
                 if let (true, false, Some(rule), true) = (person(env_session.as_deref()), done, report["rule"].as_str().map(str::to_owned), report["early"] == true) {
-                    cpt::autonomy::hold(&place.root, &state, &format!("rule:{rule}"), &format!("breaker: the person stopped recording {event}, which the rule started, before the meeting ended"), "breaker")?;
+                    cpt::autonomy::hold(&place.root, &state, &format!("rule:{rule}"), &format!("breaker: the person stopped recording {event}, which the rule started, before the event ended"), "breaker")?;
                     report["held"] = json!(format!("rule:{rule}"));
                     report["next"] = json!(format!("cpt unhold rule:{rule} lets the rule decide again"));
-                    eprintln!("cpt: rule {rule} started this recording; stopping it before the meeting ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; cpt meeting-audio done says the meeting is over without holding it");
+                    eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; cpt capture-audio done says the event is over without holding it");
                 }
-                print_json("cpt.meeting-audio/1", &report);
+                print_json("cpt.capture-audio/1", &report);
                 return Ok(ExitCode::SUCCESS);
             }
             let start = |event: &str, c: &cpt::agenda_in::Calendared| record_start(&place, event, c, env_session.as_deref());
             let goes_on = |event: &str, c: &cpt::agenda_in::Calendared| record_goes_on(&place, event, c, env_session.as_deref());
             let accepted = |reg: &cpt::store::Registered| cpt::ext::registration_accepted(&state, reg, person(env_session.as_deref()));
-            let rule_hook = cpt::meeting_audio::RuleHook { start: &start, goes_on: &goes_on, accepted: &accepted, started: Default::default() };
-            let report = cpt::meeting_audio::run(&config, &state, &place, rest, camera, window, Some(&rule_hook));
+            let rule_hook = cpt::capture::RuleHook { start: &start, goes_on: &goes_on, accepted: &accepted, started: Default::default() };
+            let report = cpt::capture::run(&config, &state, &place, rest, camera, window, Some(&rule_hook));
             // What a rule started counts toward its breaker: failures in a row hold the rule.
             if let Some(rule) = rule_hook.started.take() {
                 let policy = cpt::autonomy::load(&config)?;
@@ -631,11 +641,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if !matches!(rest.first(), Some(&("stream" | "stream-mono"))) {
                 print_json(
                     if camera {
-                        "cpt.meeting-camera/1"
+                        "cpt.capture-camera/1"
                     } else if window {
-                        "cpt.meeting-window/1"
+                        "cpt.capture-window/1"
                     } else {
-                        "cpt.meeting-audio/1"
+                        "cpt.capture-audio/1"
                     },
                     &report,
                 );

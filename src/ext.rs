@@ -125,8 +125,8 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         out.push(json!({ "kind": "channel", "id": id, "command": command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
     }
     let devices = crate::seam::Config::load(Some(config))?;
-    if let Some(audio) = devices.meeting_audio {
-        out.push(json!({ "kind": "driver", "id": "meeting-audio", "file": audio.driver, "sha256": audio.sha256, "pinned": true }));
+    if let Some(audio) = devices.media {
+        out.push(json!({ "kind": "driver", "id": "media", "file": audio.driver, "sha256": audio.sha256, "pinned": true }));
     }
     for b in devices.backends {
         if let crate::seam::How::Command { command, .. } = &b.how {
@@ -426,7 +426,7 @@ pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Res
     Ok(before)
 }
 
-/// The person accepts one operator's file (`relative`, e.g. `ext/meeting-audio.toml`) as it
+/// The person accepts one operator's file (`relative`, e.g. `ext/capture.toml`) as it
 /// is now, and nothing else: what `cpt ext accept` records for that file. Other files keep
 /// the standing they had (a change the person has not looked at stays unaccepted). Used when
 /// the person applies a proposed extension grant (`cpt ext propose`): `expected` is the sha256

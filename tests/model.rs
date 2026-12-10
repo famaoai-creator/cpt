@@ -225,7 +225,7 @@ fn hook(t: &Tree, cwd: &Path, session: Option<&str>, tool: &str, input: serde_js
         "session_id": "s", "hook_event_name": "PreToolUse", "cwd": cwd,
         "tool_name": tool, "tool_input": input,
     });
-    hook::claude_pre_tool_use(&payload.to_string(), session)
+    hook::pre_tool_use_unpinned(&payload.to_string(), session)
 }
 
 fn is_deny(out: &Option<String>) -> bool {
@@ -269,7 +269,7 @@ fn hook_fails_closed_and_ignores_other_tools() {
     let t = Tree::new();
     let cwd = t.p("a");
     assert_eq!(hook(&t, &cwd, None, "Bash", json!({"command": "ls"})), None, "shell is out of scope");
-    assert!(is_deny(&hook::claude_pre_tool_use("not json", None)));
+    assert!(is_deny(&hook::pre_tool_use_unpinned("not json", None)));
     assert!(is_deny(&hook(&t, &cwd, None, "Read", json!({}))));
     assert!(is_deny(&hook(&t, &cwd, Some("Bad Name"), "Read", json!({"file_path": "secret.md"}))));
 }
@@ -293,7 +293,7 @@ fn pinned(t: &Tree, state: &Path, id: &str, event: &str, cwd: &Path, tool_input:
         payload["tool_name"] = json!("Read");
         payload["tool_input"] = ti;
     }
-    hook::claude(&payload.to_string(), &hook::HookEnv { session: None, state_dir: Some(state), run: None, ..Default::default() })
+    hook::pre_tool_use(&payload.to_string(), &hook::HookEnv { session: None, state_dir: Some(state), run: None, ..Default::default() })
 }
 
 #[test]

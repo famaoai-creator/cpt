@@ -472,6 +472,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                     c.config.surface.as_deref(),
                     &action,
                     &b["input"],
+                    &c.config.locale,
                 ) {
                     Ok(v) => ok_json(v),
                     Err(e) => err(409, e),

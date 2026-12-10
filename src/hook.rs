@@ -82,14 +82,14 @@ fn broken_mark(env: &HookEnv) -> Option<PathBuf> {
     safe.then(|| state.join("broken").join(run))
 }
 
-/// Like [`claude`], with no state directory (no pinning).
-pub fn claude_pre_tool_use(input: &str, env_session: Option<&str>) -> Option<String> {
-    claude(input, &HookEnv { session: env_session, ..HookEnv::default() })
+/// Like [`pre_tool_use`], with no state directory (no pinning).
+pub fn pre_tool_use_unpinned(input: &str, env_session: Option<&str>) -> Option<String> {
+    pre_tool_use(input, &HookEnv { session: env_session, ..HookEnv::default() })
 }
 
-/// Evaluate one hook payload for Claude Code. Returns the JSON to print, or `None` to
+/// Evaluate one hook payload in the built-in default agent's JSON (Claude Code's). Returns the JSON to print, or `None` to
 /// stay silent and leave the decision to Claude Code's normal permission flow.
-pub fn claude(input: &str, env: &HookEnv) -> Option<String> {
+pub fn pre_tool_use(input: &str, env: &HookEnv) -> Option<String> {
     let cwd = std::env::current_dir().unwrap_or_default();
     check(&crate::adapter::builtin::claude::Claude, input, env, &cwd).map(|r| deny(&r))
 }

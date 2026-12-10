@@ -390,8 +390,9 @@ fn settle(place: &Place, id: &str, before: &[Option<String>], by: &str) -> Resul
 }
 
 /// How the works of each recipe version went: what to look at when changing a recipe or
-/// its role's instructions.
-pub fn stats(root: &Path, only: Option<&CompartmentId>) -> Result<Vec<Value>, String> {
+/// its role's instructions. `since`: only works opened at or after that audit log line (as
+/// `cpt audit show` and `follow` number them), to compare before and after a change.
+pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> Result<Vec<Value>, String> {
     #[derive(Default)]
     struct S {
         opened: u32,
@@ -412,7 +413,7 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>) -> Result<Vec<Value>, St
     let mut rows = Vec::new();
     for c in compartments(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
         let mut by: BTreeMap<String, S> = BTreeMap::new();
-        for w in work::load(root, &c.id)?.into_values() {
+        for w in work::load(root, &c.id)?.into_values().filter(|w| since.is_none_or(|l| w.opened_seq + 1 >= l)) {
             let key = w.from.as_ref().map(|f| f.recipe.clone()).unwrap_or_else(|| "(by hand)".into());
             let s = by.entry(key).or_default();
             s.opened += 1;

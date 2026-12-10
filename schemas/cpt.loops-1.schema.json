@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.loops/1",
+  "title": "cpt loop list/status result",
+  "description": "Each loop of <config>/loops.toml, its runs and whether it stalled, and the watch's standing (cpt loop [list] | status [<name>]; status exits 1 when a loop it shows stalled or the watch is late).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.loops/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "compartment",
+          "program",
+          "every_seconds",
+          "stall_after_seconds",
+          "record",
+          "stalled"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "program": {
+            "type": "string"
+          },
+          "every_seconds": {
+            "type": "integer"
+          },
+          "stall_after_seconds": {
+            "type": "integer"
+          },
+          "record": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "installed_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "finished_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ok_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "failures": {
+                "type": "integer"
+              },
+              "runs": {
+                "type": "integer"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "skipped": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "stalled": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "watch": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "every_seconds",
+        "installed_at",
+        "last_at",
+        "late"
+      ],
+      "properties": {
+        "every_seconds": {
+          "type": "integer"
+        },
+        "installed_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "late": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "why the watch cannot be counted on: a loop is scheduled but no watch is, or it has not run for three of its periods"
+        }
+      }
+    }
+  }
+}

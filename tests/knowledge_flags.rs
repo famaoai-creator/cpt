@@ -43,7 +43,7 @@ fn a_flag_lands_in_the_inbox_with_what_the_session_read_and_opens_the_curators_w
     life::start_with(&t.root, &b(), "run-f", "claude", 0, serde_json::Map::new()).unwrap();
     let read = json!({ "cwd": t.root.join("b"), "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read",
                        "tool_input": { "file_path": t.root.join("a/to-b/price.md") } });
-    assert_eq!(hook::claude(&read.to_string(), &hook::HookEnv { session: Some("company-b"), run: Some("run-f"), ..Default::default() }), None);
+    assert_eq!(hook::pre_tool_use(&read.to_string(), &hook::HookEnv { session: Some("company-b"), run: Some("run-f"), ..Default::default() }), None);
 
     let said = knowledge::flag(&t.root, &b(), "run-f", "skills/fix-ci", "stale", "the column is now arr_usd", Some("use arr_usd"), None, 1_000).unwrap();
     assert!(said.contains("curator"), "{said}");

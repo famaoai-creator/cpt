@@ -1,6 +1,6 @@
 # 形式手法によるモデル検査：拡張（projects/）と拡張の受け入れ・機器の許可
 
-`projects/` の拡張（workflow、console、playground の会議 tick）と、拡張の登録の受け入れ（`src/ext.rs`）、会議の機器の許可（`src/meeting_audio.rs`）のうち、並行に動く部分と時刻に関わる部分をモデルにして検査したものです。方法は [../README.md](../README.md) と同じです。M1〜M4 で検査済みのもの（文字起こしのロック、`record` の決定、録音中の hold、`decided_today`）は扱いません。
+`projects/` の拡張（workflow、console、playground の会議 tick）と、拡張の登録の受け入れ（`src/ext.rs`）、会議の機器の許可（`src/capture.rs`）のうち、並行に動く部分と時刻に関わる部分をモデルにして検査したものです。方法は [../README.md](../README.md) と同じです。M1〜M4 で検査済みのもの（文字起こしのロック、`record` の決定、録音中の hold、`decided_today`）は扱いません。
 
 ## 実行
 
@@ -26,14 +26,15 @@ python3 f10_desk_front.py
 |---|---|---|---|
 | F1 | `projects/workflow/src/main.rs` の `run`（`start_attempt`、`cpt ask --ref`、`ready` の更新）と `retry`（`attempt` の読み取り、`cpt sessions --ref`、`retire_attempt` の読み直しと store の `tx`） | 同じ Work の版の起動が、同時に2つ動くことはない（結果の分からない起動の裏で、もう一度起動しない）。成功が記録された試行（`ready`）は退役させない | 誤りを見つけたので直しました（下記）。表を cpt の store に移した後のコードで、9,496 状態すべてで成り立ちます。空の監査で退役させる版、実行中を終了とみなす版では8手、`tx` で参照だけを見て消す版では、読み直しと `tx` の間に `ready` が入る8手の反例が出ます |
 | F2 | `projects/console/src/server.rs` の `write_operator`（運用者のファイル、`ext/console.toml` の `[[panel]]` など）と `save_settings` | パスで読めるのは、だれかが書いた丸ごとの文面だけ（書きかけや混ざったものは読めない） | 誤りを見つけたので直しました（下記）。直した後は 43 状態すべてで成り立ちます |
-| F3 | `src/ext.rs`（`require`、`accept_file`、`registration_accepted`）、`src/main.rs` の `extensions_ok`、`cpt store`・`dialog`・`settings`・`act read --ext`、`meeting_audio::run`、`src/proposal.rs` の拡張の許可の適用 | (a) ひとりでに動くものは、人が受け入れた登録しか使わない。(b) 受け入れたものに、人が見ていない内容は入らない | (a)(b) とも誤りを見つけたので直しました（下記）。直した後は 37 状態、19 状態すべてで成り立ちます |
-| F4 | `src/meeting_audio.rs` の `limit`、`run`（録音・カメラの区間）、`screen`（会議のウィンドウ） | 機器を使うのは、許可の時間 [start, end) の中だけ | 区間はどんな時刻・区間の長さでも成り立つことを証明しました（`min(end, …)` を外すと反例）。スクリーンショットは誤りを見つけたので直しました（下記）。直した後は証明できます |
-| F5 | `projects/playground/src/meeting_tick.rs` から呼ぶ `meeting-audio capture`・`screen`、`Memo::submit` → Voice の `meeting::memo` → `cpt work open --ref` | 2つの tick が同時に動いても、1つの枠の録音・スクリーンショットは1回、1つの会議のメモの Work は1つ | 20 状態、45 状態すべてで成り立ちます。存在の確認をロックの前にした版、参照で Work を探さない版では反例が出ます |
+| F3 | `src/ext.rs`（`require`、`accept_file`、`registration_accepted`）、`src/main.rs` の `extensions_ok`、`cpt store`・`dialog`・`settings`・`act read --ext`、`capture::run`、`src/proposal.rs` の拡張の許可の適用 | (a) ひとりでに動くものは、人が受け入れた登録しか使わない。(b) 受け入れたものに、人が見ていない内容は入らない | (a)(b) とも誤りを見つけたので直しました（下記）。直した後は 37 状態、19 状態すべてで成り立ちます |
+| F4 | `src/capture.rs` の `limit`、`run`（録音・カメラの区間）、`screen`（会議のウィンドウ） | 機器を使うのは、許可の時間 [start, end) の中だけ | 区間はどんな時刻・区間の長さでも成り立つことを証明しました（`min(end, …)` を外すと反例）。スクリーンショットは誤りを見つけたので直しました（下記）。直した後は証明できます |
+| F5 | `projects/playground/src/meeting_tick.rs` から呼ぶ `capture-audio capture`・`screen`、`Memo::submit` → Voice の `capture::memo` → `cpt work open --ref` | 2つの tick が同時に動いても、1つの枠の録音・スクリーンショットは1回、1つの会議のメモの Work は1つ | 20 状態、45 状態すべてで成り立ちます。存在の確認をロックの前にした版、参照で Work を探さない版では反例が出ます |
 | F6 | `projects/workflow/src/main.rs` の `add_dependency`、`dependency_inputs` → `plan`・`start_attempt`（store の `tx` と `dependencies_are`） | 試行の依頼は、その Work の前工程すべてから作られている（その後も前工程は増えない） | 165 状態すべてで成り立ちます。数の確かめが無い版、試行があっても前工程を足せる版では、3手の反例が出ます |
 | F7 | `projects/operator/src/main.rs` の `TickLease`（store の `kv.get`・`kv.cas`） | 同じプロジェクトの tick は、借用の期限内に2つ同時に動かない（期限を過ぎて動き続けた tick とは重なりうる。同じ版の二重起動は F1 が防ぐ） | 21,337 状態すべてで成り立ちます。版を見ずに置く版では4手、返すときにキーを消す版では10手の反例（期限切れの tick が次の tick の借用を消す）が出ます |
-| F8 | `projects/desk/src/main.rs` の `run_threads`・`sweep`・`apply`（スレッドの番を取る・記録する・取り残しを中断にする） | 頼まれていない番は動かない（途中で落ちた番は `interrupted` になり、ひとりでにやり直さない）。同じスレッドの番は、取った期限の内に2つ同時に動かない。記録に残るのは、そのとき番を持っていた番の報告だけ | 984 状態すべてで成り立ちます。状態を見ずに番を取る版では2手、番を確かめずに記録する版では10手（期限切れの番の報告が、後の番の報告を上書きする）、取り残しを待ち行列に戻す版では6手の反例が出ます |
+| F8 | `projects/desk/src/main.rs` の `run_threads`・`sweep`・`apply`（スレッドの番を取る・記録する・取り残しを中断にしてまとめ役に伝える） | 頼まれていない番は動かない（途中で落ちた番は `interrupted` になり、ひとりでにやり直さない）。同じスレッドの番は、取った期限の内に2つ同時に動かない。記録に残るのは、そのとき番を持っていた番の報告だけ | 996 状態すべてで成り立ちます。状態を見ずに番を取る版では2手、番を確かめずに記録する版では10手（期限切れの番の報告が、後の番の報告を上書きする）、取り残しを待ち行列に戻す版では6手の反例が出ます。中断にしたことは、同じトランザクションでまとめ役への1行として残し、中断1つにつき1行だけになることも確かめます。1行を別のトランザクションで書く版では、その間に落ちると誰にも伝わらない反例が6手で出ます |
 | F9 | `projects/desk/src/main.rs` の `wake`（見張る取り込み元の出来事でスレッドを起こす） | 監査ログの出来事は、見張るスレッドを一度だけ起こし、取りこぼさない（カーソルは読んだ位置と比べて動かし、起こす記録と同じトランザクションで動かす。届けるときは、スレッドを待ち行列に入れるのと起こす記録を消すのを同じトランザクションでする） | 726 状態すべてで成り立ちます。カーソルを比べずに動かす版では5手（2つの処理が同じ出来事を記録する）、カーソルを先に別のトランザクションで動かす版では6手（その間に落ちると出来事を失う）、起こす記録を別に消す版では4手の反例が出ます |
 | F10 | `projects/desk/src/main.rs` の `route`（いくつもの窓口のうち、どれに渡すか） | 発言は、人が指した窓口にだけ届く（`--to`、先頭の `@名前`、いるフォルダのすべてが同じ窓口を指すときだけ渡し、食い違えば断る）。手がかりがなく窓口が2つ以上なら、聞き返して何も渡さない。設定にない窓口には渡さない | 171 状態すべてで成り立ちます。`--to` を `@` より優先する版、フォルダを名前より優先する版では4手（人が指したのとは別の窓口に届く）、手がかりがないとき最初の窓口に渡す版では4手の反例が出ます |
+| F11 | `projects/desk/src/main.rs` の `improve`・`change`（改善のループ） | 1つのレシピについて、待っている改善は同時に1つ（2つの tick が重なっても）。改善の記録と改善役のスレッドは、どちらか片方だけにならない。改善は1度だけ判定し、まとめ役への1行も1度だけ。判定に数えるのは、スレッドが終わって落ち着いた（settled）後に開いた作業だけ | 68 状態すべてで成り立ちます。`NOT EXISTS` のない挿入では2つの改善が同時に待ち（4手）、スレッドを別のトランザクションで開くと記録だけが残り（3手）、`outcome IS NULL` のない判定では2度伝え（8手）、落ち着く前に判定すると改善前の作業で判定する（3手）反例が出ます。時間をかけたループ（`cycle_model`）では、1つのレシピに頼む改善は3回まで、戻しても良くならなければそれ以上頼まないことを確かめます（13 状態）。回数の上限のない版（最初の版：直す、悪化、戻す、また直す、を繰り返す）と、戻しても良くならないのに止まらない版では反例が出ます |
 
 ## 見つかったもの
 
@@ -61,7 +62,7 @@ python3 f10_desk_front.py
 
 ### F3 (a)：コマンドの始めに確かめた後の登録の変更を使う（直しました）
 
-ひとりでに動くコマンドは、始めに `extensions_ok` で運用者のファイルが受け入れたとおりかを確かめ、その後で `store::registered` が `<config>/ext/<名前>.toml` を読みます。その間にファイルが変わると、受け入れていない登録（scopes、設定、会議の録音の許可）を使っていました（4手）。読んだ登録の sha256 を、使う前に受け入れたものと比べる `ext::registration_accepted` を、`cpt store`、`cpt dialog`、`cpt settings <名前>`、`cpt act read --ext`、`cpt meeting-audio|meeting-camera|meeting-window`（`RuleHook::accepted`）に入れました。端末の人は、これまでどおり知らされたうえで進みます（テスト `a_registration_read_for_a_use_is_used_only_as_the_person_accepted_it`）。
+ひとりでに動くコマンドは、始めに `extensions_ok` で運用者のファイルが受け入れたとおりかを確かめ、その後で `store::registered` が `<config>/ext/<名前>.toml` を読みます。その間にファイルが変わると、受け入れていない登録（scopes、設定、会議の録音の許可）を使っていました（4手）。読んだ登録の sha256 を、使う前に受け入れたものと比べる `ext::registration_accepted` を、`cpt store`、`cpt dialog`、`cpt settings <名前>`、`cpt act read --ext`、`cpt capture-audio|capture-camera|capture-window`（`RuleHook::accepted`）に入れました。端末の人は、これまでどおり知らされたうえで進みます（テスト `a_registration_read_for_a_use_is_used_only_as_the_person_accepted_it`）。
 
 ### F3 (b)：適用した許可の後に書かれた内容を受け入れる（直しました）
 

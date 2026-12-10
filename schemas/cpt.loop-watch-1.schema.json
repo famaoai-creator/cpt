@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.loop-watch/1",
+  "title": "cpt loop watch result",
+  "description": "One run of the watch: the loops stalled now and the questions it put (once per stall).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "at",
+    "loop_count",
+    "stalled",
+    "informed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.loop-watch/1"
+    },
+    "at": {
+      "type": "integer"
+    },
+    "stalled": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "informed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "loop_count": {
+      "type": "integer"
+    }
+  }
+}

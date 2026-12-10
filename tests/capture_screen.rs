@@ -1,5 +1,5 @@
-//! Screenshots of a meeting's window (`cpt meeting-audio screen`): a window of an app the
-//! person's grant names (`[screen] apps` in meeting-audio.toml), taken whether it is in front
+//! Screenshots of a meeting's window (`cpt capture-audio screen`): a window of an app the
+//! person's grant names (`[screen] apps` in capture.toml), taken whether it is in front
 //! or not, through the `app-window` seam; on its own cadence (`interval_seconds`, 10–600 s),
 //! dropping a picture near-identical to the last one kept; of a meeting a `record` rule
 //! started only when the person's grant says `rule_screenshots = true`. The window backend is
@@ -76,7 +76,7 @@ impl T {
         let start = now - now % 10;
         let grants = if grant { format!("[[grants]]\nevent = \"e1\"\nstart_unix = {start}\nend_unix = {}\n", start + 3600) } else { String::new() };
         t.w(
-            &t.config.join("ext/meeting-audio.toml"),
+            &t.config.join("ext/capture.toml"),
             &format!(
                 "folder = \"{}\"\nffmpeg = \"{}\"\noutput = \"work/meetings\"\nsegment_seconds = 60\nrule_record = true\nmicrophone = {{ uid = \"mic\" }}\nloopback = {{ uid = \"loop\" }}\n{}\n{grants}\n[cpt]\nscopes = [\"company-a\"]\n",
                 t.root.join("company-a").display(),
@@ -107,7 +107,7 @@ impl T {
         (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned())
     }
     fn screen(&self, event: &str, extra: &[&str]) -> (bool, Value, String) {
-        let mut args = vec!["meeting-audio", "screen", event];
+        let mut args = vec!["capture-audio", "screen", event];
         args.extend(extra);
         self.cpt(&args)
     }
@@ -205,16 +205,16 @@ fn a_frame_like_the_last_kept_one_is_dropped_a_changed_one_kept_and_the_audit_ha
     assert_eq!(t.pictures(), 2);
 
     // The evidence lists the kept pictures with their times, and counts the dropped one.
-    let (ok, ev, err) = t.cpt(&["meeting-audio", "evidence", "e1"]);
+    let (ok, ev, err) = t.cpt(&["capture-audio", "evidence", "e1"]);
     assert!(ok, "{err}");
     assert_eq!((ev["screens"]["kept"].as_u64(), ev["screens"]["skipped"].as_u64()), (Some(2), Some(1)), "{ev}");
     let shots: Vec<&Value> = ev["artifacts"].as_array().unwrap().iter().filter(|a| a["kind"] == "screen").collect();
     assert!(shots.iter().all(|a| a["status"] == "verified" && a["captured_unix"].is_i64() && a["file"].as_str().unwrap().ends_with("-screen.png")), "{ev}");
 
     // The audit log: hashes and fingerprints, never the picture or the window's title.
-    let rows: Vec<Value> = t.log().into_iter().filter(|r| r["event"].as_str().is_some_and(|e| e.starts_with("meeting-screen"))).collect();
-    assert_eq!(rows.iter().filter(|r| r["event"] == "meeting-screen-skipped").count(), 1);
-    for r in rows.iter().filter(|r| r["event"] != "meeting-screen-start") {
+    let rows: Vec<Value> = t.log().into_iter().filter(|r| r["event"].as_str().is_some_and(|e| e.starts_with("capture-screen"))).collect();
+    assert_eq!(rows.iter().filter(|r| r["event"] == "capture-screen-skipped").count(), 1);
+    for r in rows.iter().filter(|r| r["event"] != "capture-screen-start") {
         assert!(r["sha256"].as_str().is_some_and(|h| h.len() == 64) && r["fingerprint"].as_str().is_some_and(|f| f.len() == 16), "{r}");
     }
     let text = serde_json::to_string(&rows).unwrap();
@@ -226,20 +226,20 @@ fn a_frame_like_the_last_kept_one_is_dropped_a_changed_one_kept_and_the_audit_ha
 fn a_rules_recording_takes_no_screenshots_unless_the_persons_grant_allows_it() {
     let t = T::new(false, &format!("[screen]\napps = [\"{TEAMS}\"]\n"));
     let m = t.meeting("weekly@a");
-    let (ok, v, err) = t.cpt(&["meeting-audio", "capture", &m]);
+    let (ok, v, err) = t.cpt(&["capture-audio", "capture", &m]);
     assert!(ok && v["status"] == "recorded", "{err}");
     let (ok, _, err) = t.screen(&m, &[]);
     assert!(!ok && err.contains("rule_screenshots"), "{err}");
     assert_eq!((t.calls().as_str(), t.pictures()), ("", 0));
 
     // The person allows it: the rule's recording now takes them.
-    let file = t.config.join("ext/meeting-audio.toml");
+    let file = t.config.join("ext/capture.toml");
     t.w(&file, &fs::read_to_string(&file).unwrap().replace("[screen]\n", "[screen]\nrule_screenshots = true\n"));
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:t").unwrap();
     let (ok, v, err) = t.screen(&m, &[]);
     assert!(ok, "{err}");
     assert_eq!(v["status"], "recorded", "{v}");
-    let row = t.log().into_iter().find(|r| r["event"] == "meeting-screen-recorded").unwrap();
+    let row = t.log().into_iter().find(|r| r["event"] == "capture-screen-recorded").unwrap();
     assert!(row["rule"].as_str().is_some_and(|r| r.starts_with("r-")), "{row}");
 
     // A hold on the rule stops its screenshots too.
@@ -284,7 +284,7 @@ fn the_window_is_taken_only_inside_the_grant_and_a_slow_backend_is_stopped_at_it
     // The grant ends in 2 seconds and the backend takes 6: it is stopped at the grant's end.
     let t = T::new(true, &screen);
     let now = cpt::clock::now_unix();
-    let file = t.config.join("ext/meeting-audio.toml");
+    let file = t.config.join("ext/capture.toml");
     let text = fs::read_to_string(&file).unwrap();
     let grant = text.lines().skip_while(|l| !l.starts_with("start_unix")).take(2).collect::<Vec<_>>().join("\n");
     t.w(&file, &text.replace(&grant, &format!("start_unix = {}\nend_unix = {}", now - 10, now + 2)));

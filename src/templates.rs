@@ -57,10 +57,15 @@ pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>
     if !tz_ok {
         return Err("--tz is an offset such as +09:00".into());
     }
-    let mut policy = BASE.replace("{owner}", owner).replace("{tz}", tz);
+    // The templates are written with \n; a checkout may have given them \r\n (Windows).
+    let mut policy = BASE.replace("\r\n", "\n").replace("{owner}", owner).replace("{tz}", tz);
     if !packs.is_empty() {
         let list = packs.iter().map(|(n, _)| format!("{n:?}")).collect::<Vec<_>>().join(", ");
-        policy = policy.replacen(&format!("tz = \"{tz}\"\n"), &format!("tz = \"{tz}\"\npacks = [{list}]\n"), 1);
+        let at = format!("tz = \"{tz}\"\n");
+        if !policy.contains(&at) {
+            return Err(format!("template {name:?} has no tz line to put its packs after"));
+        }
+        policy = policy.replacen(&at, &format!("{at}packs = [{list}]\n"), 1);
     }
     let mut files = vec![(crate::autonomy::POLICY_FILE.to_owned(), policy)];
     files.extend(packs.iter().map(|(n, t)| (format!("controls/{n}.toml"), (*t).to_owned())));

@@ -178,7 +178,7 @@ fn an_agent_that_writes_nothing_or_fails_leaves_the_work_open_and_shown() {
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].work, "w2");
     assert!(t.run(Pick::Due(3), &Fake::new(true)).is_empty());
-    let st = handoff::stats(&t.root, None).unwrap();
+    let st = handoff::stats(&t.root, None, None).unwrap();
     assert_eq!(st[0]["stuck"], json!(["w1"]));
 }
 
@@ -198,7 +198,7 @@ fn stats_tell_each_recipe_version_apart() {
     fs::write(t.root.join("company-b/.label.toml"), LABEL.replace("rounds = 2", "rounds = 2\nversion = 2")).unwrap();
     t.drop_doc("c.txt", "three");
     work::open(&p, "by hand", vec![work::Criterion::Ask("ok?".into())], "person:test").unwrap();
-    let st = handoff::stats(&t.root, None).unwrap();
+    let st = handoff::stats(&t.root, None, None).unwrap();
     let row = |r: &str| st.iter().find(|x| x["recipe"] == r).unwrap().clone();
     let v1 = row("reply@1");
     assert_eq!((v1["accepted"].clone(), v1["accepted_first_time"].clone(), v1["reworks"].clone()), (json!(2), json!(0.5), json!(1)));
@@ -206,6 +206,12 @@ fn stats_tell_each_recipe_version_apart() {
     let v2 = row("reply@2");
     assert_eq!((v2["opened"].clone(), v2["due"].clone()), (json!(1), json!(1)), "items that land from now on open works of the new version");
     assert_eq!(row("(by hand)")["opened"], 1);
+    // From an audit log line on: only the works opened since (a change compared with before).
+    let end = cpt::audit::read(&t.root, None, None).unwrap().len() as u64 + 1;
+    t.drop_doc("d.txt", "four");
+    let since = handoff::stats(&t.root, None, Some(end)).unwrap();
+    assert_eq!(since.len(), 1, "{since:?}");
+    assert_eq!((since[0]["recipe"].clone(), since[0]["opened"].clone()), (json!("reply@2"), json!(1)));
 }
 
 #[test]
@@ -276,7 +282,7 @@ fn a_reviewing_agent_advises_the_person_and_decides_nothing() {
     assert!(!serde_json::to_string(&log).unwrap().contains("forgets the date"), "the log keeps no advice text");
     // The worker's conversation is still the one rework continues.
     assert_eq!(w.conversation.as_deref(), Some("conv-1"));
-    let st = handoff::stats(&t.root, None).unwrap();
+    let st = handoff::stats(&t.root, None, None).unwrap();
     assert_eq!((st[0]["advised"].clone(), st[0]["advice_concerns"].clone()), (json!(1), json!(1)));
 }
 

@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.desk-improve/1",
+  "title": "cpt-desk improve result",
+  "description": "The desk's improvement loop: its changes and the recipes it stopped improving (cpt-desk improve list), or what improve stop / resume did.",
+  "x-owner": "projects/desk",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.desk-improve/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "seq",
+          "recipe",
+          "kind",
+          "thread",
+          "baseline",
+          "outcome"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "improve",
+              "undo"
+            ]
+          },
+          "thread": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": "number",
+            "description": "first-time acceptance before the change"
+          },
+          "after": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "kept",
+              "worse",
+              "expired",
+              null
+            ]
+          },
+          "settled": {
+            "type": "integer"
+          },
+          "at": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "stopped": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "recipe": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "at": {
+                "type": "integer"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "resumed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

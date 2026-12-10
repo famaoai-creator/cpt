@@ -9,12 +9,16 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         ["run", args @ ..] => return work_run(args, cwd, env_session),
         ["list", args @ ..] if env_session.is_none() && !under_a_session() => return work_list(args, cwd),
         ["stats", args @ ..] => {
-            let (mut compartment, mut dir) = (None, None);
+            let (mut compartment, mut dir, mut since) = (None, None, None);
             let mut it = args.iter();
             while let Some(a) = it.next() {
                 match (*a, it.clone().next()) {
                     ("--compartment", Some(v)) => {
                         compartment = Some(cpt::CompartmentId::new(v)?);
+                        it.next();
+                    }
+                    ("--since-line", Some(v)) => {
+                        since = Some(v.parse::<u64>().ok().filter(|n| *n >= 1).ok_or("--since-line is an audit log line, from 1")?);
                         it.next();
                     }
                     (w, _) if !w.starts_with("--") && dir.is_none() => dir = Some(w),
@@ -25,7 +29,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 return Err("cpt work stats reads every compartment's works: run it outside cpt run".into());
             }
             let root = root_of(dir, cwd)?;
-            print_json("cpt.work-stats/1", &json!(cpt::handoff::stats(&root, compartment.as_ref())?));
+            print_json("cpt.work-stats/1", &json!(cpt::handoff::stats(&root, compartment.as_ref(), since)?));
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}

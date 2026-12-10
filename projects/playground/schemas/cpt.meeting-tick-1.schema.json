@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.meeting-tick/1",
   "title": "Playground meeting tick result",
-  "description": "One pass of the Playground meeting tick: per calendar event, whether it is recorded/transcribed (it calls cpt meeting-audio and Voice).",
+  "description": "One pass of the Playground meeting tick: per calendar event, whether it is recorded/transcribed (it calls cpt capture-audio and Voice).",
   "x-owner": "projects/playground",
   "type": "object",
   "required": [
@@ -37,7 +37,7 @@
     },
     "expired": {
       "type": "object",
-      "description": "with live and keep_days: cpt meeting-audio expire's answer, or a not-authorized / not-expired status"
+      "description": "with live and keep_days: cpt capture-audio expire's answer, or a not-authorized / not-expired status"
     },
     "transcripts_expired": {
       "type": "object",

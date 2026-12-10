@@ -36,7 +36,7 @@ fn call(t: &Tree, event: &str, tool: &str, file: Option<PathBuf>) -> Option<Stri
     let payload = json!({ "cwd": t.root.join("b"), "session_id": "conv-1234abcd", "hook_event_name": event, "tool_name": tool,
                           "tool_input": { "file_path": file } });
     let env = hook::HookEnv { session: Some("company-b"), run: Some("run-d"), agent_home: Some(&t.home), ..Default::default() };
-    hook::claude(&payload.to_string(), &env)
+    hook::pre_tool_use(&payload.to_string(), &env)
 }
 
 fn session(t: &Tree) {

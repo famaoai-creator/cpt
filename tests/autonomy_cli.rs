@@ -284,9 +284,9 @@ fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, Strin
 }
 
 #[test]
-/// A rule never marks a meeting (`meeting:`) on the agenda, even beside a record rule: a
+/// A rule never marks an entry for capture (`capture:`) on the agenda, even beside a record rule: a
 /// record rule starts only from the entry a calendar made (tests/rule_recording.rs).
-fn an_agenda_rule_never_puts_a_meeting_on_it_even_beside_a_record_rule() {
+fn an_agenda_rule_never_marks_an_entry_for_capture_even_beside_a_record_rule() {
     let t = T::new();
     let add = |r: Option<&str>| {
         let mut a = vec!["agenda", "add", "--compartment", "company-b", "--kind", "event", "--title", "review", "--at", "2026-12-08T10:00+09:00", "--end", "2026-12-08T11:00+09:00"];
@@ -301,8 +301,8 @@ fn an_agenda_rule_never_puts_a_meeting_on_it_even_beside_a_record_rule() {
     let (ok, out, err) = add(None);
     assert!(ok, "{err}");
     assert!(out.contains("policy:"), "{out}");
-    let (ok, _, err) = add(Some("meeting:weekly"));
-    assert!(!ok && err.contains("meeting"), "{err}");
+    let (ok, _, err) = add(Some("capture:weekly"));
+    assert!(!ok && err.contains("capture:"), "{err}");
     // Another compartment's agenda is not this rule's.
     assert!(!t.cpt_in(".", &["agenda", "add", "--compartment", "company-c", "--kind", "event", "--title", "x", "--at", "2026-12-08T10:00+09:00"], None).0);
     // A meeting the person put on the agenda is not cancelled by the rule.
@@ -311,12 +311,12 @@ fn an_agenda_rule_never_puts_a_meeting_on_it_even_beside_a_record_rule() {
         title: Some("weekly".into()),
         at: Some("2026-12-09T10:00+09:00".into()),
         end: Some("2026-12-09T11:00+09:00".into()),
-        refs: Some(vec!["meeting:weekly".into()]),
+        refs: Some(vec!["capture:weekly".into()]),
         note: None,
     };
     let id = cpt::agenda::add(&t.root, "company-b", &spec, "person:me").unwrap();
     let (ok, _, err) = t.cpt_in(".", &["agenda", "cancel", &id, "--reason", "moved"], None);
-    assert!(!ok && err.contains("meeting"), "{err}");
+    assert!(!ok && err.contains("capture:"), "{err}");
 }
 
 #[test]

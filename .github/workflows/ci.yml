@@ -52,8 +52,32 @@ jobs:
 
       - name: Test libraries and binaries (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable test --locked --workspace --lib --bins
+        run: cargo +stable test --locked --workspace --lib --bins --no-fail-fast
 
       - name: Test managed tool runtimes (Windows)
         if: runner.os == 'Windows'
         run: cargo +stable test --locked -p cpt --test tools
+
+  core-churn:
+    # How many core lines this change needed for what it changed outside the core
+    # (docs/core-surface.md). Shown, not enforced.
+    name: Core churn
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Core lines changed for outside work
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          {
+            echo '## Core churn'
+            echo '```'
+            python3 eval/core-churn.py "$BASE..HEAD"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

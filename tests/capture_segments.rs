@@ -1,4 +1,4 @@
-//! Recording segments of a granted meeting: up to 300 s, never past the grant's end, kept as
+//! Recording segments of a granted event: up to 300 s, never past the grant's end, kept as
 //! one stereo WAV or one mono WAV per track, closed early (and kept) by a stop, finalized by
 //! `done`, and the machine kept awake while one is captured. FFmpeg is a stand-in script.
 #![cfg(target_os = "macos")]
@@ -39,7 +39,7 @@ struct T {
 
 impl T {
     /// A compartment whose meeting `m1` is granted from a second ago for `seconds`; `extra`
-    /// goes into meeting-audio.toml.
+    /// goes into capture.toml.
     fn new(segment: u32, seconds: i64, extra: &str) -> T {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
@@ -60,7 +60,7 @@ impl T {
     fn grant(&self, segment: u32, seconds: i64, extra: &str) {
         let now = cpt::clock::now_unix();
         self.w(
-            &self.config.join("ext/meeting-audio.toml"),
+            &self.config.join("ext/capture.toml"),
             &format!(
                 "folder = \"{}\"\nffmpeg = \"{}\"\noutput = \"work/meetings\"\nsegment_seconds = {segment}\nmicrophone = {{ uid = \"mic\" }}\nloopback = {{ uid = \"loop\" }}\n{extra}\n[[grants]]\nevent = \"m1\"\nstart_unix = {}\nend_unix = {}\n\n[[grants]]\nevent = \"later\"\nstart_unix = {}\nend_unix = {}\n\n[cpt]\nscopes = [\"company-a\"]\n",
                 self.root.join("company-a").display(),
@@ -95,10 +95,10 @@ impl T {
         (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned())
     }
     fn capture(&self) -> (bool, Value, String) {
-        self.cpt(&["meeting-audio", "capture", "m1"])
+        self.cpt(&["capture-audio", "capture", "m1"])
     }
     fn evidence(&self) -> Value {
-        let (ok, v, err) = self.cpt(&["meeting-audio", "evidence", "m1"]);
+        let (ok, v, err) = self.cpt(&["capture-audio", "evidence", "m1"]);
         assert!(ok, "{err}");
         v
     }
@@ -118,18 +118,18 @@ impl T {
         names
     }
     /// Start a capture, wait until the stand-in has given its second (it runs on), and run
-    /// `cpt meeting-audio <verb> m1` meanwhile. The capture's answer, and how long it took
+    /// `cpt capture-audio <verb> m1` meanwhile. The capture's answer, and how long it took
     /// after the verb.
     fn capture_then(&self, verb: &str) -> ((bool, Value, String), Duration) {
         self.w(&self.bin.join("slow"), "");
-        let child = self.command(&["meeting-audio", "capture", "m1"]).spawn().unwrap();
+        let child = self.command(&["capture-audio", "capture", "m1"]).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         while fs::read_dir(&self.bin).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("given-")).count() < 2 {
             assert!(Instant::now() < deadline, "the stand-in never gave its second");
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(200));
-        let (ok, _, err) = self.cpt(&["meeting-audio", verb, "m1"]);
+        let (ok, _, err) = self.cpt(&["capture-audio", verb, "m1"]);
         assert!(ok, "{err}");
         let after = Instant::now();
         let out = child.wait_with_output().unwrap();
@@ -164,7 +164,7 @@ fn a_long_segment_ends_at_the_end_of_its_grant() {
     assert!(ok, "{err}");
     let frames = v["frames"].as_u64().unwrap();
     assert!(frames > 0 && frames <= 10 * 16000, "{v}");
-    let start = t.log().into_iter().find(|l| l["event"] == "meeting-audio-start").unwrap();
+    let start = t.log().into_iter().find(|l| l["event"] == "capture-audio-start").unwrap();
     let grant_end = start["expires"].as_i64().unwrap();
     assert!(grant_end - start["slot"].as_i64().unwrap() <= 11, "the segment is cut at the grant's end: {start}");
 }
@@ -242,7 +242,7 @@ fn done_closes_the_segment_and_makes_the_evidence_final_at_once() {
     let finished = ev["finished_unix"].as_i64().unwrap();
     let missing = ev["missing_audio_slots"].as_array().unwrap();
     assert!(missing.iter().all(|s| s.as_i64().unwrap() < finished), "no slot after done is missing: {ev}");
-    let row = t.log().into_iter().find(|l| l["event"] == "meeting-audio-done").unwrap();
+    let row = t.log().into_iter().find(|l| l["event"] == "capture-audio-done").unwrap();
     assert_eq!(row["finished_unix"].as_i64(), Some(finished));
     t.nothing_more_is_recorded();
 }
@@ -250,11 +250,11 @@ fn done_closes_the_segment_and_makes_the_evidence_final_at_once() {
 #[test]
 fn a_meeting_that_has_not_begun_is_not_done() {
     let t = T::new(30, 600, "");
-    let (ok, _, err) = t.cpt(&["meeting-audio", "done", "later"]);
+    let (ok, _, err) = t.cpt(&["capture-audio", "done", "later"]);
     assert!(!ok && err.contains("begins at"), "{err}");
-    let (ok, _, err) = t.cpt(&["meeting-audio", "done", "unknown"]);
-    assert!(!ok && err.contains("no calendar meeting or recording grant"), "{err}");
-    assert!(t.log().iter().all(|l| l["event"] != "meeting-audio-done"));
+    let (ok, _, err) = t.cpt(&["capture-audio", "done", "unknown"]);
+    assert!(!ok && err.contains("no calendar event or recording grant"), "{err}");
+    assert!(t.log().iter().all(|l| l["event"] != "capture-audio-done"));
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn the_machine_is_kept_awake_only_while_a_segment_is_captured() {
     let rows: Vec<(bool, String)> = t
         .log()
         .into_iter()
-        .filter(|l| l["event"] == "meeting-audio-keep-awake")
+        .filter(|l| l["event"] == "capture-audio-keep-awake")
         .map(|l| (l["on"].as_bool().unwrap(), l["status"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(rows, [(true, "on".to_owned()), (false, "off".to_owned())]);
@@ -281,7 +281,7 @@ fn the_machine_is_kept_awake_only_while_a_segment_is_captured() {
     let t = T::new(30, 12, "");
     assert!(t.capture().0);
     assert!(!t.bin.join("awake").exists());
-    assert!(t.log().iter().all(|l| l["event"] != "meeting-audio-keep-awake"));
+    assert!(t.log().iter().all(|l| l["event"] != "capture-audio-keep-awake"));
     // A keep_awake that is not an absolute program is refused before anything opens.
     t.grant(30, 12, "keep_awake = \"caffeinate\"\n");
     let (ok, _, err) = t.capture();

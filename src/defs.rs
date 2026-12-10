@@ -5,7 +5,7 @@
 //! ```toml
 //! schema = "cpt.glossary/1"   # cpt.<type>/<version>
 //! name = "staff"              # lowercase letters, digits, '-' and '_'
-//! description = "names of the people in our meetings"   # optional
+//! description = "names of the people we work with"   # optional
 //! # ...anything the type needs
 //! ```
 //!

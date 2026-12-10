@@ -1,4 +1,4 @@
-//! Bounded recording using explicitly registered input devices, through the meeting media
+//! Bounded recording using explicitly registered input devices, through the capture media
 //! seam's approved device driver (`crate::seam::audio`).
 use crate::seam::audio::Input;
 use crate::{audit, platform, store, work};
@@ -56,10 +56,10 @@ struct Settings {
     camera_fps: Option<u32>,
     grants: Vec<Grant>,
     /// The person's standing grant: a live `record` rule may start audio recordings of this
-    /// compartment's calendar meetings without a grant per event (audio only, to `output`).
+    /// compartment's calendar events without a grant per event (audio only, to `output`).
     #[serde(default)]
     rule_record: bool,
-    /// The person's grant of screenshots of the meeting's window (`cpt meeting-audio screen`).
+    /// The person's grant of screenshots of the event's window (`cpt capture-audio screen`).
     screen: Option<ScreenGrant>,
     /// How a segment is kept: one stereo WAV (left microphone, right loopback), or one mono
     /// WAV per track (`-mic.wav`, `-loopback.wav`), each hashed on its own.
@@ -68,8 +68,8 @@ struct Settings {
     /// The program the device driver's keep-awake plan runs while a segment is captured
     /// (macOS: `/usr/bin/caffeinate`). None: the machine may sleep as it would.
     keep_awake: Option<PathBuf>,
-    /// How many days what this compartment's meetings recorded (audio, screenshots, window
-    /// and camera pictures) is kept, counted from its slot; `cpt meeting-audio expire`
+    /// How many days what this compartment's events recorded (audio, screenshots, window
+    /// and camera pictures) is kept, counted from its slot; `cpt capture-audio expire`
     /// removes what is older. None: kept until someone removes it.
     keep_days: Option<u32>,
 }
@@ -87,10 +87,10 @@ enum Tracks {
 
 /// The length of a recording segment (`segment_seconds`).
 pub const SEGMENT_SECONDS: std::ops::RangeInclusive<u32> =
-    3..=cpt_adapter::driver::meeting_audio::SEGMENT_SECONDS_MAX;
+    3..=cpt_adapter::driver::media::SEGMENT_SECONDS_MAX;
 
-/// `[screen]` in meeting-audio.toml: which apps' windows may be taken during this
-/// compartment's granted or started meetings, how often, and what counts as the same picture.
+/// `[screen]` in capture.toml: which apps' windows may be taken during this
+/// compartment's granted or started events, how often, and what counts as the same picture.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScreenGrant {
@@ -101,7 +101,7 @@ struct ScreenGrant {
     /// A picture this close (bits of 64 of its fingerprint) to the last kept one is not kept.
     #[serde(default = "screen_distance")]
     dedupe_distance: u32,
-    /// Screenshots of meetings a `record` rule started. Off unless the person says so: the
+    /// Screenshots of events a `record` rule started. Off unless the person says so: the
     /// rule's grant (`rule_record`) is audio only.
     #[serde(default)]
     rule_screenshots: bool,
@@ -128,7 +128,7 @@ fn window_text_ok(text: &str) -> bool {
     text.len() <= 256 && !text.chars().any(char::is_control)
 }
 
-/// How `capture` starts a meeting that has no grant of its own: the caller decides, as the
+/// How `capture` starts an event that has no grant of its own: the caller decides, as the
 /// person or a `record` rule (see `cpt::autonomy`), on the agenda entry its calendar made.
 pub struct RuleHook<'a> {
     pub start: &'a dyn Fn(&str, &crate::agenda_in::Calendared) -> Result<RuleStart, crate::CptError>,
@@ -142,7 +142,7 @@ pub struct RuleHook<'a> {
     pub started: std::cell::RefCell<Option<String>>,
 }
 
-/// Who starts a calendar meeting's recording, and how far around its scheduled time.
+/// Who starts a calendar event's recording, and how far around its scheduled time.
 pub struct RuleStart {
     pub by: String,
     /// The rule (None: the person).
@@ -164,7 +164,7 @@ struct Stopped {
 }
 
 fn stopped_path(state: &Path) -> PathBuf {
-    state.join("meeting-audio").join("stopped.json")
+    state.join("capture-audio").join("stopped.json")
 }
 
 fn stop_key(place: &work::Place, event: &str) -> Result<String, String> {
@@ -187,22 +187,22 @@ fn stopped(state: &Path, place: &work::Place, event: &str) -> Result<bool, Strin
 }
 
 /// Stop recording `event` in this compartment: what records it (a rule's segments, or the
-/// person's grant) refuses from now until the meeting is over, and a segment under way
+/// person's grant) refuses from now until the event is over, and a segment under way
 /// closes at its next check, keeping what it recorded until then. Anyone outside a session
 /// may stop (it only narrows). Says which rule started it, and whether it was stopped before
-/// the meeting's scheduled end.
+/// the event's scheduled end.
 ///
-/// `done`: the meeting is over (`cpt meeting-audio done`), not only its recording: the same
-/// stop, and the evidence of the meeting is final from now (`finished_unix`, `ended`), so
-/// what waits for the meeting to end (a memo) need not wait for its scheduled end. Only
-/// once the meeting has begun.
+/// `done`: the event is over (`cpt capture-audio done`), not only its recording: the same
+/// stop, and the evidence of the event is final from now (`finished_unix`, `ended`), so
+/// what waits for the event to end (a memo) need not wait for its scheduled end. Only
+/// once the event has begun.
 pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &str, done: bool) -> Result<Value, String> {
     if event.is_empty() || event.len() > 64 || !event.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
         return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})"));
     }
     let now = crate::clock::now_unix();
     let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event).ok();
-    let granted: Vec<Value> = store::registered(config, "meeting-audio")
+    let granted: Vec<Value> = store::registered(config, "capture")
         .ok()
         .and_then(|r| r.settings["grants"].as_array().cloned())
         .into_iter()
@@ -218,9 +218,9 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
             .into_iter()
             .chain(granted.iter().filter_map(|g| g["start_unix"].as_i64()))
             .min()
-            .ok_or("no calendar meeting or recording grant of this event: there is no meeting to mark done (cpt meeting-audio stop stops a recording)")?;
+            .ok_or("no calendar event or recording grant of this event: there is no event to mark done (cpt capture-audio stop stops a recording)")?;
         if now < begun {
-            return Err(format!("the meeting begins at {}: done closes a meeting under way or over; to not record it, use cpt meeting-audio stop", crate::clock::rfc3339(begun)));
+            return Err(format!("the event begins at {}: done closes an event under way or over; to not record it, use cpt capture-audio stop", crate::clock::rfc3339(begun)));
         }
     }
     let until = [scheduled_end.map(|e| e + i64::from(crate::autonomy::RECORD_OVERRUN_MAX) * 60), granted_end]
@@ -229,24 +229,24 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
         .max()
         .unwrap_or(now + 12 * 3600)
         .max(now + 60);
-    // The rule that started this recording: the last start row of this meeting (a rule that
+    // The rule that started this recording: the last start row of this event (a rule that
     // recorded it at an earlier time, before the calendar moved it, is not the one stopped).
     let rule = record_started(place, event)?.and_then(|(_, _, rule)| rule);
     let early = scheduled_end.is_none_or(|end| now < end);
     let key = stop_key(place, event)?;
-    platform::create_private_dir(&state.join("meeting-audio")).map_err(|e| e.to_string())?;
+    platform::create_private_dir(&state.join("capture-audio")).map_err(|e| e.to_string())?;
     // One stop at a time: two at once must not drop one of them.
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(state.join("meeting-audio").join(".stopped.lock"))
+        .open(state.join("capture-audio").join(".stopped.lock"))
         .map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| format!("cannot lock the stopped recordings: {e}"))?;
     let mut all: Vec<Stopped> = stops(state)?.into_iter().filter(|s| s.until > now && s.key != key).collect();
     all.push(Stopped { key, until, at: now, by: by.into() });
     crate::channel::write_json(&stopped_path(state), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
-    let mut row = json!({"tool":"cpt meeting-audio","access":"capture","event":if done {"meeting-audio-done"} else {"meeting-audio-stop"},"meeting":event,
+    let mut row = json!({"tool":"cpt capture-audio","access":"capture","event":if done {"capture-audio-done"} else {"capture-audio-stop"},"event_id":event,
         "compartment":place.compartment,"until":until,"rule":rule,"early":early,"by":by});
     if done {
         row["finished_unix"] = json!(now);
@@ -465,7 +465,7 @@ pub fn run(
         }
         _ => (args, None),
     };
-    let reg = store::registered(config, "meeting-audio")?;
+    let reg = store::registered(config, "capture")?;
     if let Some(hook) = hook {
         (hook.accepted)(&reg)?;
     }
@@ -473,29 +473,29 @@ pub fn run(
     let crate::locate::Location::Compartment { label, .. } =
         crate::locate::locate(&place.dir, &place.dir)?.location
     else {
-        return Err("meeting audio requires a compartment".into());
+        return Err("capture requires a compartment".into());
     };
     if label.status != crate::label::Status::Active {
-        return Err("meeting audio requires an active compartment".into());
+        return Err("capture requires an active compartment".into());
     }
     let backend: Backend =
         serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| e.to_string())? != place.dir {
-        return Err("meeting audio settings need the current compartment folder".into());
+        return Err("capture settings need the current compartment folder".into());
     }
     // The programs the device driver's plans run, each under its tool's name.
     let programs = crate::seam::audio::programs(&reg.settings)?;
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || {
-        crate::seam::audio::MeetingDevices::here(
+        crate::seam::audio::CaptureDevices::here(
             config,
-            seams.meeting_audio.as_ref(),
+            seams.media.as_ref(),
             &programs,
             camera,
         )
     };
     if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
-        return Err("expected meeting-window capture <event-id>".into());
+        return Err("expected capture-window capture <event-id>".into());
     }
     if args == ["devices"] {
         let inputs = devices()?.devices(camera)?;
@@ -519,7 +519,7 @@ pub fn run(
     }
     let settings: Settings = serde_json::from_value(own).map_err(|e| e.to_string())?;
     if !SEGMENT_SECONDS.contains(&settings.segment_seconds) {
-        return Err(format!("meeting audio segments must be {}–{} seconds", SEGMENT_SECONDS.start(), SEGMENT_SECONDS.end()).into());
+        return Err(format!("capture segments must be {}–{} seconds", SEGMENT_SECONDS.start(), SEGMENT_SECONDS.end()).into());
     }
     if settings.keep_awake.as_deref().is_some_and(|p| !p.is_absolute() || !p.is_file()) {
         return Err("keep_awake must be the absolute path of the program that keeps the machine awake".into());
@@ -535,7 +535,7 @@ pub fn run(
             return Err(format!("[screen] interval_seconds must be {}–{} seconds", SCREEN_INTERVAL.start(), SCREEN_INTERVAL.end()).into());
         }
         if screen.title.as_deref().is_some_and(|t| t.trim().is_empty() || !window_text_ok(t)) {
-            return Err("[screen] title is the text the meeting's window title holds: not blank, at most 256 characters, without control characters".into());
+            return Err("[screen] title is the text the event's window title holds: not blank, at most 256 characters, without control characters".into());
         }
         if screen.dedupe_distance > SCREEN_DISTANCE_MAX {
             return Err(format!("[screen] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
@@ -589,7 +589,7 @@ pub fn run(
         }
         ["probe", event] => (*event, None, true, None),
         ["select", event, options @ ..] => (*event, Some(options), false, None),
-        _ => return Err("expected devices | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help meeting-audio)".into()),
+        _ => return Err("expected devices | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
     if event.is_empty()
         || event.len() > 64
@@ -600,7 +600,7 @@ pub fn run(
         return Err(format!("event id: 1 to 64 ASCII letters, digits, - or _ (got {event:?})").into());
     }
     let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
-    // A meeting without a grant of its own: a calendar meeting the person or a `record`
+    // An event without a grant of its own: a calendar event the person or a `record`
     // rule starts, under the person's standing grant (`rule_record`), audio only.
     let synthesized;
     let mut ruled: Option<RuleStart> = None;
@@ -612,14 +612,14 @@ pub fn run(
         (Some(grant), _) => grant,
         (None, Some(hook)) if !camera && !window && matches!(args, ["capture", _]) => {
             if !settings.rule_record {
-                return Err("no recording grant for this event, and meeting-audio.toml gives no standing grant for rules (rule_record = true)".into());
+                return Err("no recording grant for this event, and capture.toml gives no standing grant for rules (rule_record = true)".into());
             }
             if stopped(state, place, event)? {
-                return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over").into());
+                return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
             }
             let calendared =
                 crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
-            // Two meetings are never one recording: a lead starts only once the meeting
+            // Two events are never one recording: a lead starts only once the event
             // before it is over (as scheduled, and as recorded), an overrun stops at the
             // next one's scheduled start. Refused before deciding, so no rule decides early.
             let floor = calendared.start_unix.min(
@@ -631,10 +631,10 @@ pub fn run(
                     .unwrap_or(i64::MIN),
             );
             if crate::clock::now_unix() < floor {
-                return Err(format!("the meeting before it is scheduled or recorded until {}: this one is not recorded before then", crate::clock::rfc3339(floor)).into());
+                return Err(format!("the event before it is scheduled or recorded until {}: this one is not recorded before then", crate::clock::rfc3339(floor)).into());
             }
             // A span no recording can have is refused before deciding: a rule's decision
-            // (and `daily`) is never spent on a meeting that cannot be recorded.
+            // (and `daily`) is never spent on an event that cannot be recorded.
             let most = 12 * 3600 - i64::from(crate::autonomy::RECORD_LEAD_MAX + crate::autonomy::RECORD_OVERRUN_MAX) * 60;
             if calendared.end_unix <= calendared.start_unix || calendared.end_unix - calendared.start_unix > most {
                 return Err(format!(
@@ -666,7 +666,7 @@ pub fn run(
                 // person's recordings have, with who started it.
                 audit::append(
                     &place.root,
-                    &json!({"tool":"cpt meeting-audio","access":"capture","event":"meeting-record-start","meeting":event,
+                    &json!({"tool":"cpt capture-audio","access":"capture","event":"capture-record-start","event_id":event,
                     "compartment":place.compartment,"entry":calendared.entry,"calendar":calendared.source,
                     "scheduled_start":calendared.start_unix,"scheduled_end":calendared.end_unix,"from":synthesized.start_unix,"until":synthesized.end_unix,
                     "rule":start.rule,"by":start.by,"policy_sha256":start.policy_sha256,"registration_sha256":reg.sha256}),
@@ -678,7 +678,7 @@ pub fn run(
             ruled = Some(start);
             &synthesized
         }
-        // The evidence of a meeting started without a grant of its own: only while the
+        // The evidence of an event started without a grant of its own: only while the
         // person's standing grant stands, and only for the span the verified audit log says
         // its start (person or live rule) recorded.
         (None, _) if matches!(args, ["evidence", _]) && settings.rule_record => {
@@ -698,7 +698,7 @@ pub fn run(
             };
             &synthesized
         }
-        // Screenshots of a meeting without a grant of its own: only while the recording
+        // Screenshots of an event without a grant of its own: only while the recording
         // started under the standing grant runs, and of one a rule started only when the
         // person's [screen] says rule_screenshots = true (the rule's grant is audio only).
         (None, _) if matches!(args, ["screen", ..]) && settings.rule_record => {
@@ -706,9 +706,9 @@ pub fn run(
                 .ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
             if let Some(rule) = &rule {
                 if !settings.screen.as_ref().is_some_and(|s| s.rule_screenshots) {
-                    return Err(format!("rule {rule} started this recording, and meeting-audio.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
+                    return Err(format!("rule {rule} started this recording, and capture.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
                 }
-                let hook = hook.ok_or("only cpt meeting-audio decides whether a rule's recording goes on")?;
+                let hook = hook.ok_or("only cpt capture-audio decides whether a rule's recording goes on")?;
                 let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
                 (hook.goes_on)(event, &calendared)?;
                 screen_rule = Some(rule.clone());
@@ -758,7 +758,7 @@ pub fn run(
         return Err("an event requires a unique recording grant of at most 12 hours".into());
     }
     if matches!(args, ["evidence", _]) {
-        return meeting_evidence(place, grant, &settings, None);
+        return capture_evidence(place, grant, &settings, None);
     }
     if let ["screen", _, options @ ..] = args {
         return Ok(screen(config, state, place, &reg.sha256, grant, &settings, options, screen_rule.as_deref())?);
@@ -828,8 +828,8 @@ pub fn run(
                 audit::append(
                     &place.root,
                     &json!({
-                        "tool":"cpt meeting-audio", "access":"send", "event":"voice-replay-start",
-                        "meeting":event,"compartment":place.compartment,"destination":destination,
+                        "tool":"cpt capture-audio", "access":"send", "event":"capture-replay-start",
+                        "event_id":event,"compartment":place.compartment,"destination":destination,
                         "file":relative,"registration_sha256":reg.sha256,
                     }),
                 )?;
@@ -841,13 +841,13 @@ pub fn run(
         );
     }
     let tool = if window {
-        "cpt meeting-window"
+        "cpt capture-window"
     } else if camera {
-        "cpt meeting-camera"
+        "cpt capture-camera"
     } else {
-        "cpt meeting-audio"
+        "cpt capture-audio"
     };
-    let lock_dir = state.join("meeting-audio");
+    let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
     let identity =
         serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
@@ -893,8 +893,8 @@ pub fn run(
         }
         audit::append(
             &place.root,
-            &json!({"tool":tool,"event":"meeting-device-selected",
-            "meeting":event,"compartment":place.compartment,"selection_sha256":audit::sha256_hex(&serde_json::to_vec(&value).map_err(|e| e.to_string())?)}),
+            &json!({"tool":tool,"event":"capture-device-selected",
+            "event_id":event,"compartment":place.compartment,"selection_sha256":audit::sha256_hex(&serde_json::to_vec(&value).map_err(|e| e.to_string())?)}),
         )?;
         crate::channel::write_json(&selection_path, &value)?;
         return Ok(response);
@@ -928,7 +928,7 @@ pub fn run(
         return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
     }
     if expected_authorization.is_some_and(|expected| expected != (slot, end, reg.sha256.as_str())) {
-        return Err("meeting audio authorization changed before the device opened".into());
+        return Err("capture authorization changed before the device opened".into());
     }
     let targets = if probe || streaming || playing {
         None
@@ -991,7 +991,7 @@ pub fn run(
         return Err("the recording compartment is held".into());
     }
     if stopped(state, place, event)? {
-        return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over").into());
+        return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
     }
     let now = crate::clock::now_unix();
     let remaining = end - now;
@@ -1004,12 +1004,12 @@ pub fn run(
     // (it reads the policy), so a hold or a forbid stops the segment, not only the next one.
     let rule_goes_on = hook.zip(ruled_calendared.as_ref());
     let rule_checked = std::cell::Cell::new(None::<std::time::Instant>);
-    // What keeps a segment authorized while it runs. A stop (`cpt meeting-audio stop` or
+    // What keeps a segment authorized while it runs. A stop (`cpt capture-audio stop` or
     // `done`) is not among them: it closes the segment, keeping what it recorded until then.
     let running = || -> Result<(), String> {
         let current = crate::locate::locate(&place.dir, &place.dir)?;
         if current.location.root() != Some(place.root.as_path()) {
-            return Err("meeting capture tree changed".into());
+            return Err("capture tree changed".into());
         }
         let crate::locate::Location::Compartment { label, .. } = current.location else {
             return Err("audio compartment is unavailable".into());
@@ -1019,9 +1019,9 @@ pub fn run(
             || !destination_allowed(&label)
             || !(slot..end).contains(&crate::clock::now_unix())
             || crate::autonomy::held(state, &scope)?.is_some()
-            || store::registered(config, "meeting-audio")?.sha256 != reg.sha256
+            || store::registered(config, "capture")?.sha256 != reg.sha256
         {
-            return Err("meeting capture authorization expired or was revoked".into());
+            return Err("capture authorization expired or was revoked".into());
         }
         if let Some((hook, calendared)) = rule_goes_on {
             if rule_checked.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
@@ -1034,7 +1034,7 @@ pub fn run(
     let authorize = || -> Result<(), String> {
         running()?;
         if stopped(state, place, event)? {
-            return Err("meeting capture authorization expired or was revoked".into());
+            return Err("capture authorization expired or was revoked".into());
         }
         Ok(())
     };
@@ -1044,14 +1044,14 @@ pub fn run(
             .window
             .as_ref()
             .ok_or("this event does not have a window grant")?;
-        let evidence = meeting_evidence(place, grant, &settings, Some((slot, &reg.sha256)))?;
+        let evidence = capture_evidence(place, grant, &settings, Some((slot, &reg.sha256)))?;
         let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| {
             artifacts
                 .iter()
                 .any(|artifact| artifact["status"] == "verified")
         });
         if !verified
-            || !crate::intake::confirm_meeting_window(
+            || !crate::intake::confirm_front_window(
                 &expected.app,
                 &expected.title,
                 Duration::from_secs(((end - crate::clock::now_unix()).max(1) as u64).min(3)),
@@ -1061,8 +1061,8 @@ pub fn run(
         }
         authorize()?;
     }
-    let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"meeting-audio-play-start"} else if streaming {"meeting-audio-stream-start"} else if probe {"meeting-device-probe-start"} else if camera {"meeting-camera-start"} else if window {"meeting-window-start"} else {"meeting-audio-start"},
-        "meeting":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
+    let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
+        "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
     if let Some(start) = &ruled {
         start_row["by"] = json!(start.by);
         start_row["rule"] = json!(start.rule);
@@ -1130,8 +1130,8 @@ pub fn run(
             audit::append(
                 &place.root,
                 &json!({
-                    "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"meeting-audio-play-end"} else {"meeting-audio-stream-end"},
-                    "meeting": event, "compartment": place.compartment, "ok": result.is_ok(),
+                    "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
+                    "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
                     "frames": result.as_ref().ok(), "input_track": mono,
                 }),
             )?;
@@ -1140,7 +1140,7 @@ pub fn run(
     }
     let timeout = Duration::from_secs((budget - 1) as u64);
     if let Some(expected) = window_target {
-        let shot = crate::intake::capture_meeting_window(
+        let shot = crate::intake::capture_front_window(
             &expected.app,
             &expected.title,
             timeout.min(Duration::from_secs(6)),
@@ -1150,7 +1150,7 @@ pub fn run(
         };
         authorize()?;
         if shot.ext != "png" {
-            return Err("meeting window capture was not a PNG".into());
+            return Err("app window capture was not a PNG".into());
         }
         let target = target.ok_or("missing capture destination")?;
         let hash = audit::sha256_hex(&shot.bytes);
@@ -1158,8 +1158,8 @@ pub fn run(
             .map_err(|e| e.to_string())?;
         audit::append(
             &place.root,
-            &json!({"tool":"cpt meeting-window","access":"write","event":"meeting-window-recorded",
-            "meeting":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash,
+            &json!({"tool":"cpt capture-window","access":"write","event":"capture-window-recorded",
+            "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash,
             "registration_sha256":reg.sha256}),
         )?;
         return Ok(
@@ -1241,7 +1241,7 @@ pub fn run(
                         };
                         audit::append(
                             &place.root,
-                            &json!({"tool":tool,"access":"capture","event":"meeting-audio-keep-awake","meeting":event,
+                            &json!({"tool":tool,"access":"capture","event":"capture-audio-keep-awake","event_id":event,
                             "compartment":place.compartment,"slot":slot,"on":on.is_some(),"status":status}),
                         )?;
                         on
@@ -1255,7 +1255,7 @@ pub fn run(
                     drop(awake);
                     audit::append(
                         &place.root,
-                        &json!({"tool":tool,"access":"capture","event":"meeting-audio-keep-awake","meeting":event,
+                        &json!({"tool":tool,"access":"capture","event":"capture-audio-keep-awake","event_id":event,
                         "compartment":place.compartment,"slot":slot,"on":false,"status":"off"}),
                     )?;
                 }
@@ -1330,8 +1330,8 @@ pub fn run(
         report["slot"] = json!(slot);
         audit::append(
             &place.root,
-            &json!({"tool":tool,"access":"capture","event":"meeting-device-probe",
-            "meeting":event,"compartment":place.compartment,"slot":slot,"status":report["status"],"saved":false}),
+            &json!({"tool":tool,"access":"capture","event":"capture-device-probe",
+            "event_id":event,"compartment":place.compartment,"slot":slot,"status":report["status"],"saved":false}),
         )?;
         return Ok(report);
     }
@@ -1351,8 +1351,8 @@ pub fn run(
     for ((track, bytes), (_, target)) in files.iter().zip(&targets) {
         let hash = audit::sha256_hex(bytes);
         platform::publish_new_work_file(&place.root, target, bytes).map_err(|e| e.to_string())?;
-        let mut row = json!({"tool":tool,"access":"write","event":if camera {"meeting-camera-recorded"} else {"meeting-audio-recorded"},
-            "meeting":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
+        let mut row = json!({"tool":tool,"access":"write","event":if camera {"capture-camera-recorded"} else {"capture-audio-recorded"},
+            "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
         if !camera {
             row["capture_requested_unix_ms"] = details["capture_requested_unix_ms"].clone();
             row["frames"] = details["frames"].clone();
@@ -1376,8 +1376,8 @@ pub fn run(
     Ok(details)
 }
 
-/// `cpt meeting-audio screen <event> [--app <id>] [--title <text>]`: one picture of the
-/// meeting's window, in front or not, through the `app-window` seam, once per
+/// `cpt capture-audio screen <event> [--app <id>] [--title <text>]`: one picture of the
+/// event's window, in front or not, through the `app-window` seam, once per
 /// `[screen] interval_seconds` slot of the grant's span. A picture near-identical to the last
 /// one kept is not kept (`unchanged`); the audit log has its SHA-256 and fingerprint, never
 /// the picture. `rule`: the `record` rule that started the recording, if one did.
@@ -1393,7 +1393,7 @@ fn screen(
     rule: Option<&str>,
 ) -> Result<Value, String> {
     let shots = settings.screen.as_ref().ok_or(
-        "meeting-audio.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken",
+        "capture.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken",
     )?;
     let (mut app, mut title, mut rest) = (None, "", options);
     loop {
@@ -1410,7 +1410,7 @@ fn screen(
     let any_window = title.is_empty();
     let app = app.unwrap_or(shots.apps[0].as_str());
     if !shots.apps.iter().any(|allowed| allowed == app) {
-        return Err(format!("{app:?} is not among the apps whose windows meeting-audio.toml lets cpt take ([screen] apps)"));
+        return Err(format!("{app:?} is not among the apps whose windows capture.toml lets cpt take ([screen] apps)"));
     }
     if !window_text_ok(title) {
         return Err("the window title to look for is at most 256 characters, without control characters".into());
@@ -1428,15 +1428,15 @@ fn screen(
             return Err("the recording compartment is held".into());
         }
         if stopped(state, place, event)? {
-            return Err(format!("recording of {event} was stopped (cpt meeting-audio stop or done); it stays stopped until the meeting is over"));
+            return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over"));
         }
-        if crate::clock::now_unix() >= grant.end_unix || store::registered(config, "meeting-audio")?.sha256 != registration {
-            return Err("meeting capture authorization expired or was revoked".into());
+        if crate::clock::now_unix() >= grant.end_unix || store::registered(config, "capture")?.sha256 != registration {
+            return Err("capture authorization expired or was revoked".into());
         }
         Ok(())
     };
     authorize()?;
-    let lock_dir = state.join("meeting-audio");
+    let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -1461,14 +1461,14 @@ fn screen(
     let wanted = audit::sha256_hex(title.as_bytes());
     audit::append(
         &place.root,
-        &json!({"tool":"cpt meeting-audio","access":"capture","event":"meeting-screen-start","meeting":event,"any_window":any_window,
+        &json!({"tool":"cpt capture-audio","access":"capture","event":"capture-screen-start","event_id":event,"any_window":any_window,
         "compartment":place.compartment,"slot":slot,"app":app,"title_sha256":wanted,"rule":rule,"registration_sha256":registration}),
     )?;
     // The window is taken inside the grant: the backend is stopped at its end (a shot taken
     // after it would be dropped below, but the screen would have been read).
     let left = grant.end_unix - crate::clock::now_unix();
     if left < 1 {
-        return Err("meeting capture authorization expired or was revoked".into());
+        return Err("capture authorization expired or was revoked".into());
     }
     let Some(shot) = crate::intake::capture_app_window(app, title, Duration::from_secs(left.min(15) as u64))? else {
         return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
@@ -1476,14 +1476,14 @@ fn screen(
     authorize()?;
     let fingerprint = cpt_document::image_fingerprint(&shot.bytes)?;
     let hash = audit::sha256_hex(&shot.bytes);
-    let mut row = json!({"tool":"cpt meeting-audio","meeting":event,"compartment":place.compartment,"slot":slot,
+    let mut row = json!({"tool":"cpt capture-audio","event_id":event,"compartment":place.compartment,"slot":slot,
         "sha256":hash,"fingerprint":format!("{fingerprint:016x}"),"captured_unix":now,"app":app,
         "title_sha256":shot.window.as_ref().map(|w| audit::sha256_hex(w.title.as_bytes())),"rule":rule,"registration_sha256":registration});
     if let Some((kept_slot, previous)) = last {
         let distance = (previous ^ fingerprint).count_ones();
         if distance <= shots.dedupe_distance {
             row["access"] = json!("capture");
-            row["event"] = json!("meeting-screen-skipped");
+            row["event"] = json!("capture-screen-skipped");
             row["distance"] = json!(distance);
             row["same_as_slot"] = json!(kept_slot);
             audit::append(&place.root, &row)?;
@@ -1492,33 +1492,33 @@ fn screen(
     }
     platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
     row["access"] = json!("write");
-    row["event"] = json!("meeting-screen-recorded");
+    row["event"] = json!("capture-screen-recorded");
     row["path"] = json!(target);
     audit::append(&place.root, &row)?;
     Ok(json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash,"captured_unix":now,"any_window":any_window}))
 }
 
-/// The lines `cpt meeting-audio` wrote for this compartment's meetings (of `event`, or of
+/// The lines `cpt capture-audio` wrote for this compartment's events (of `event`, or of
 /// all), oldest first. From the audit log's index, which checks each line's chain as it
 /// takes it in: what the person's own `cpt audit verify` would trust, without reading the
 /// whole log again on every segment and screenshot.
-fn meeting_log(place: &work::Place, event: Option<&str>) -> Result<Vec<Value>, String> {
-    crate::index::load(&place.root)?.meetings(place.compartment.as_str(), event)
+fn capture_log(place: &work::Place, event: Option<&str>) -> Result<Vec<Value>, String> {
+    crate::index::load(&place.root)?.captures(place.compartment.as_str(), event)
 }
 
-/// Remove what this compartment's meetings recorded longer ago than the person's
-/// `keep_days`: only files cpt wrote (a `meeting-*-recorded` line names them), only in the
-/// recording folder, each removal audited (`meeting-artifact-expired`: path, SHA-256, slot).
+/// Remove what this compartment's events recorded longer ago than the person's
+/// `keep_days`: only files cpt wrote (a `capture-*-recorded` line names them), only in the
+/// recording folder, each removal audited (`capture-artifact-expired`: path, SHA-256, slot).
 /// Nothing without `keep_days`. A file already gone is passed over.
 fn expire(place: &work::Place, settings: &Settings, now: i64) -> Result<Value, String> {
     let Some(days) = settings.keep_days else {
-        return Ok(json!({"status":"kept","removed":[],"why":"meeting-audio.toml names no keep_days: what was recorded is kept"}));
+        return Ok(json!({"status":"kept","removed":[],"why":"capture.toml names no keep_days: what was recorded is kept"}));
     };
     let directory = output_directory(place, &settings.output)?;
     let before = now - i64::from(days) * 86_400;
     let mut removed = Vec::new();
-    for row in meeting_log(place, None)? {
-        let recorded = row["event"].as_str().is_some_and(|e| e.starts_with("meeting-") && e.ends_with("-recorded"));
+    for row in capture_log(place, None)? {
+        let recorded = row["event"].as_str().is_some_and(|e| e.starts_with("capture-") && e.ends_with("-recorded"));
         let (Some(slot), Some(path)) = (row["slot"].as_i64(), row["path"].as_str().map(Path::new)) else { continue };
         if !recorded || slot >= before || path.parent() != Some(directory.as_path()) {
             continue;
@@ -1530,10 +1530,10 @@ fn expire(place: &work::Place, settings: &Settings, now: i64) -> Result<Value, S
         std::fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
         audit::append(
             &place.root,
-            &json!({"tool":"cpt meeting-audio","access":"write","event":"meeting-artifact-expired","meeting":row["meeting"],"compartment":place.compartment,
+            &json!({"tool":"cpt capture-audio","access":"write","event":"capture-artifact-expired","event_id":row["event_id"],"compartment":place.compartment,
                 "slot":slot,"path":path,"sha256":row["sha256"],"keep_days":days}),
         )?;
-        removed.push(json!({"meeting":row["meeting"],"slot":slot,"path":path}));
+        removed.push(json!({"event_id":row["event_id"],"slot":slot,"path":path}));
     }
     Ok(json!({"status":"expired","keep_days":days,"before_unix":before,"removed":removed}))
 }
@@ -1545,9 +1545,9 @@ type ScreenHistory = (Vec<i64>, Option<(i64, u64)>);
 /// slot and fingerprint of the last picture kept.
 fn screen_history(place: &work::Place, grant: &Grant) -> Result<ScreenHistory, String> {
     let (mut taken, mut last) = (Vec::new(), None);
-    for row in meeting_log(place, Some(&grant.event))? {
-        let kept = row["event"] == "meeting-screen-recorded";
-        if !kept && row["event"] != "meeting-screen-skipped" {
+    for row in capture_log(place, Some(&grant.event))? {
+        let kept = row["event"] == "capture-screen-recorded";
+        if !kept && row["event"] != "capture-screen-skipped" {
             continue;
         }
         let Some(slot) = row["slot"].as_i64().filter(|s| (grant.start_unix..grant.end_unix).contains(s)) else { continue };
@@ -1576,28 +1576,28 @@ fn output_directory(place: &work::Place, relative: &Path) -> Result<PathBuf, cra
     Ok(directory)
 }
 
-/// The span the last `meeting-record-start` of `event` in this compartment recorded, read
+/// The span the last `capture-record-start` of `event` in this compartment recorded, read
 /// from the verified part of the audit log (a start under the standing grant: the person's,
 /// or a live `record` rule's). None when there is none.
 fn record_started(place: &work::Place, event: &str) -> Result<Option<(i64, i64, Option<String>)>, String> {
-    Ok(meeting_log(place, Some(event))?
+    Ok(capture_log(place, Some(event))?
         .iter()
         .rev()
-        .filter(|row| row["event"] == "meeting-record-start")
+        .filter(|row| row["event"] == "capture-record-start")
         .find_map(|row| Some((row["from"].as_i64()?, row["until"].as_i64()?, row["rule"].as_str().map(str::to_owned)))))
 }
 
-/// The latest end of what was recorded under the standing grant for the other meetings of
+/// The latest end of what was recorded under the standing grant for the other events of
 /// this compartment scheduled to start before `start` (verified audit log).
 fn recorded_until_before(place: &work::Place, event: &str, start: i64) -> Result<Option<i64>, String> {
-    Ok(meeting_log(place, None)?
+    Ok(capture_log(place, None)?
         .iter()
-        .filter(|row| row["event"] == "meeting-record-start" && row["meeting"] != event && row["scheduled_start"].as_i64().is_some_and(|s| s < start))
+        .filter(|row| row["event"] == "capture-record-start" && row["event_id"] != event && row["scheduled_start"].as_i64().is_some_and(|s| s < start))
         .filter_map(|row| row["until"].as_i64())
         .max())
 }
 
-fn meeting_evidence(
+fn capture_evidence(
     place: &work::Place,
     grant: &Grant,
     settings: &Settings,
@@ -1619,31 +1619,31 @@ fn meeting_evidence(
     let segment = i64::from(settings.segment_seconds);
     let mut artifacts = std::collections::BTreeMap::new();
     let mut screens_skipped = 0u64;
-    // When the person (or anyone outside a session) said the meeting was over (`done`).
+    // When the person (or anyone outside a session) said the event was over (`done`).
     let mut finished: Option<i64> = None;
-    for row in meeting_log(place, Some(&grant.event))? {
-        if row["meeting"] != grant.event || row["compartment"] != place.compartment.as_str() {
+    for row in capture_log(place, Some(&grant.event))? {
+        if row["event_id"] != grant.event || row["compartment"] != place.compartment.as_str() {
             continue;
         }
         let track = match (row["event"].as_str(), row["track"].as_str()) {
-            (Some("meeting-audio-done"), _) => {
+            (Some("capture-audio-done"), _) => {
                 if let Some(at) = row["finished_unix"].as_i64().filter(|at| (grant.start_unix..grant.end_unix).contains(at)) {
                     finished = Some(at);
                 }
                 continue;
             }
-            (Some("meeting-audio-recorded"), Some("mic")) => "mic",
-            (Some("meeting-audio-recorded"), Some("loopback")) => "loopback",
-            (Some("meeting-audio-recorded"), Some(_)) => return Err("a meeting recording names an unknown track".into()),
+            (Some("capture-audio-recorded"), Some("mic")) => "mic",
+            (Some("capture-audio-recorded"), Some("loopback")) => "loopback",
+            (Some("capture-audio-recorded"), Some(_)) => return Err("a recording names an unknown track".into()),
             _ => "",
         };
         let (kind, suffix) = match row["event"].as_str() {
-            Some("meeting-audio-recorded") if track.is_empty() => ("audio", ".wav".to_owned()),
-            Some("meeting-audio-recorded") => ("audio", format!("-{track}.wav")),
-            Some("meeting-window-recorded") => ("window", "-window.png".into()),
-            Some("meeting-camera-recorded") => ("camera", "-camera.jpg".into()),
-            Some("meeting-screen-recorded") => ("screen", "-screen.png".into()),
-            Some("meeting-screen-skipped") => {
+            Some("capture-audio-recorded") if track.is_empty() => ("audio", ".wav".to_owned()),
+            Some("capture-audio-recorded") => ("audio", format!("-{track}.wav")),
+            Some("capture-window-recorded") => ("window", "-window.png".into()),
+            Some("capture-camera-recorded") => ("camera", "-camera.jpg".into()),
+            Some("capture-screen-recorded") => ("screen", "-screen.png".into()),
+            Some("capture-screen-skipped") => {
                 if window_slot.is_none() && row["slot"].as_i64().is_some_and(|s| (grant.start_unix..grant.end_unix).contains(&s)) {
                     screens_skipped += 1;
                 }
@@ -1651,7 +1651,7 @@ fn meeting_evidence(
             }
             _ => continue,
         };
-        let slot = row["slot"].as_i64().ok_or("meeting artifact has no slot")?;
+        let slot = row["slot"].as_i64().ok_or("capture artifact has no slot")?;
         if window_slot.is_some_and(|(expected_slot, registration)| {
             kind != "window" || slot != expected_slot || row["registration_sha256"] != registration
         }) {
@@ -1666,11 +1666,11 @@ fn meeting_evidence(
         let filename = format!("{}-{slot}{suffix}", grant.event);
         let path = directory.join(&filename);
         if row["path"].as_str().map(std::path::Path::new) != Some(path.as_path()) {
-            return Err("audit path does not match the granted meeting artifact".into());
+            return Err("audit path does not match the granted capture artifact".into());
         }
         let expected = row["sha256"]
             .as_str()
-            .ok_or("meeting artifact has no SHA-256")?;
+            .ok_or("capture artifact has no SHA-256")?;
         let status = match path.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
             Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 * 1024 => {
@@ -1716,7 +1716,7 @@ fn meeting_evidence(
         artifacts.insert((slot, kind, track), artifact);
     }
     // A slot is recorded when its stereo file, or both its track files, are verified. Slots
-    // after the meeting was marked done are not missing.
+    // after the event was marked done are not missing.
     let verified_at = |slot: i64, track: &'static str| {
         artifacts
             .get(&(slot, "audio", track))
@@ -1742,7 +1742,7 @@ mod tests {
 
     #[test]
     fn select_audio_by_uid_ignoring_video_and_ambiguous_display_names() {
-        use cpt_adapter::driver::meeting_audio::{AvFoundation, INVENTORY};
+        use cpt_adapter::driver::media::{AvFoundation, INVENTORY};
         use cpt_adapter::driver::{Driver, Job};
         let job = Job {
             verb: INVENTORY.into(),

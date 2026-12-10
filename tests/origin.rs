@@ -71,7 +71,7 @@ impl Tree {
             "cwd": self.p(dir), "session_id": sid, "hook_event_name": "PreToolUse",
             "tool_name": tool, "tool_input": { "file_path": self.p(file) },
         });
-        let out = hook::claude(&payload.to_string(), &hook::HookEnv { session: Some(who), state_dir: None, run: None, ..Default::default() })?;
+        let out = hook::pre_tool_use(&payload.to_string(), &hook::HookEnv { session: Some(who), state_dir: None, run: None, ..Default::default() })?;
         let v: Value = serde_json::from_str(&out).unwrap();
         Some(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned())
     }
@@ -114,7 +114,7 @@ fn derived_data_is_not_passed_on_to_a_third_compartment() {
         "cwd": t.p("c"), "session_id": "c1", "tool_name": "Grep",
         "tool_input": { "pattern": "x", "path": t.p("b/to-c") },
     });
-    let out = hook::claude(&payload.to_string(), &hook::HookEnv { session: Some("company-c"), state_dir: None, run: None, ..Default::default() });
+    let out = hook::pre_tool_use(&payload.to_string(), &hook::HookEnv { session: Some("company-c"), state_dir: None, run: None, ..Default::default() });
     assert!(out.is_some_and(|o| o.contains("\"deny\"")));
 }
 
@@ -273,7 +273,7 @@ fn instructions_an_agent_loads_by_itself_carry_their_origin() {
         assert_eq!(t.call("company-b", "s1", "Read", "a/to-b/price.md"), None);
         t.write("company-b", "s1", file);
         let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
-        assert_eq!(hook::claude(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
+        assert_eq!(hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
         t.write("company-b", "s2", "b/out.md");
         assert_eq!(t.last()["derived_from"], json!([{ "agreement": "nda-ab", "owner": "company-a" }]), "{file}");
         // A session that never started with them: clean.
@@ -296,7 +296,7 @@ fn skills_and_agent_definitions_an_agent_loads_carry_their_origin() {
         assert_eq!(t.call("company-b", "s1", "Read", "a/to-b/price.md"), None);
         t.write("company-b", "s1", file);
         let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
-        assert_eq!(hook::claude(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
+        assert_eq!(hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
         t.write("company-b", "s2", "b/out.md");
         assert_eq!(t.last()["derived_from"], json!([{ "agreement": "nda-ab", "owner": "company-a" }]), "{file}");
         t.write("company-b", "s3", "b/clean.md");
@@ -310,6 +310,6 @@ fn a_skill_that_links_to_another_compartment_stops_the_session_start() {
     fs::create_dir_all(t.p("b/.claude/skills/peek")).unwrap();
     std::os::unix::fs::symlink(t.p("c/plan.md"), t.p("b/.claude/skills/peek/SKILL.md")).unwrap();
     let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
-    let out = hook::claude(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() });
+    let out = hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() });
     assert!(out.is_some_and(|o| o.contains("SKILL.md")), "the start is refused");
 }

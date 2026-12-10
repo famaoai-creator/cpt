@@ -14,18 +14,24 @@ fires twice, a person running it by hand). One run is, each step atomic:
            unless one with that subject exists
 
 Meanwhile anyone may hold the loop, and the person may install its schedule, which sets
-`installed_at` in the same record (under the records lock).
+`installed_at` in the same record (under the records lock). The watch (`cpt loop watch`, its
+own OS job) looks at any time, as often as it likes: it runs the same inform as a run's end,
+so a stall is told even when no run of any loop comes by after it.
 
 Invariants:
   * at most one program of the loop runs at once;
   * after a hold, at most the run that had already passed its check starts its program;
   * no program runs past its timeout;
-  * a stall is told at most once (per stall: its since and failures);
+  * a stall is told at most once (per stall: its since and failures), the watch and the
+    runs telling at once included;
+  * a stall the watch looked at is told;
   * a record update is not lost (installed_at survives a run finishing at the same time).
 
 Known-bad variants: the hold checked before the lock (the code's first version: two runs
 past the check both start after a hold, one after the other), no run lock, no timeout,
-inform without the subject check, a record updated without its lock (read, then write).
+inform without the subject check, a record updated without its lock (read, then write), a
+watch that looks without telling (the code before `cpt loop watch`: no one tells a stall
+that no later run sees).
 """
 import os
 import sys
@@ -38,20 +44,31 @@ TIMEOUT = 2
 MAX_CLOCK = 4
 
 
-def model(run_lock=True, timeout=True, inform_dedupe=True, record_lock=True, hold_under_lock=True):
+def model(run_lock=True, timeout=True, inform_dedupe=True, record_lock=True, hold_under_lock=True, watch=True):
     # state: clock, held, lock owner, record (installed, failures), told (subjects, count),
     # per run: (pc, started_at, my snapshot of the record for a lock-less update, ok)
     # installer: (pc, snapshot)
-    init = (0, False, None, (False, 0), ((), 0), tuple(("check", None, None) for _ in RUNS), ("idle", None), 0, None)
+    init = (0, False, None, (False, 0), ((), 0), tuple(("check", None, None) for _ in RUNS), ("idle", None), 0, None, False)
 
     def actions(s):
-        clock, held, owner, rec, told, runs, inst, starts_after_hold, held_at = s
+        clock, held, owner, rec, told, runs, inst, starts_after_hold, held_at, looked = s
         out = []
 
         def st(**kw):
-            d = dict(clock=clock, held=held, owner=owner, rec=rec, told=told, runs=runs, inst=inst, sah=starts_after_hold, held_at=held_at)
+            d = dict(clock=clock, held=held, owner=owner, rec=rec, told=told, runs=runs, inst=inst, sah=starts_after_hold, held_at=held_at, looked=looked)
             d.update(kw)
-            return (d["clock"], d["held"], d["owner"], d["rec"], d["told"], d["runs"], d["inst"], d["sah"], d["held_at"])
+            return (d["clock"], d["held"], d["owner"], d["rec"], d["told"], d["runs"], d["inst"], d["sah"], d["held_at"], d["looked"])
+
+        # The watch: one look, atomic under the queue's lock (the subject check and the put).
+        if rec[1] >= 2:
+            subjects, count = told
+            subject = ("x", min(rec[1], 2))
+            if not watch:
+                out.append(("watch looks (and tells nothing)", st(looked=True)))
+            elif subject in subjects and inform_dedupe:
+                out.append(("watch: already told", st(looked=True)))
+            else:
+                out.append(("watch tells the person", st(looked=True, told=(tuple(set(subjects) | {subject}), count + 1))))
 
         # cpt's watch: with a timeout, a program at its deadline is stopped before time
         # goes on (launch polls every 200ms).
@@ -126,7 +143,7 @@ def model(run_lock=True, timeout=True, inform_dedupe=True, record_lock=True, hol
         return out
 
     def invariant(s):
-        clock, held, owner, rec, told, runs, inst, starts_after_hold, held_at = s
+        clock, held, owner, rec, told, runs, inst, starts_after_hold, held_at, looked = s
         running = [RUNS[k] for k in range(len(RUNS)) if runs[k][0] == "program"]
         if len(running) > 1:
             return f"two programs run at once: {running}"
@@ -139,6 +156,8 @@ def model(run_lock=True, timeout=True, inform_dedupe=True, record_lock=True, hol
             return f"a stall told {told[1]} times"
         if inst[0] == "done" and not rec[0]:
             return "installed_at lost"
+        if looked and rec[1] >= 2 and not told[0]:
+            return "the watch looked at a stall and no one told it"
         return None
 
     return init, actions, invariant
@@ -152,5 +171,6 @@ if __name__ == "__main__":
     ok &= not report("no timeout (expect a counterexample)", check(*model(timeout=False)))
     ok &= not report("inform without the subject check (expect a counterexample)", check(*model(inform_dedupe=False)))
     ok &= not report("record written without its lock (expect a counterexample)", check(*model(record_lock=False)))
-    ok &= report("cpt loop run as in src/loops.rs", check(*model()))
+    ok &= not report("a watch that tells nothing (expect a counterexample)", check(*model(watch=False)))
+    ok &= report("cpt loop run and cpt loop watch as in src/loops.rs", check(*model()))
     sys.exit(0 if ok else 1)

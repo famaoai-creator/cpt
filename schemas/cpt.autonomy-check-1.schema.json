@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy-check/1",
+  "title": "cpt autonomy check result",
+  "description": "The person's check of a sampled decision (cpt autonomy check <n> agree|disagree): held is the rule hold a disagreement set, if any. People only. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "n",
+    "agreed",
+    "held"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.autonomy-check/1"
+    },
+    "n": {
+      "type": "integer"
+    },
+    "agreed": {
+      "type": "boolean"
+    },
+    "held": {}
+  }
+}

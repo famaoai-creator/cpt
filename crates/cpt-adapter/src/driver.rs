@@ -18,7 +18,7 @@
 
 pub mod devices;
 pub mod engines;
-pub mod meeting_audio;
+pub mod media;
 pub mod runtimes;
 
 use serde::{Deserialize, Serialize};

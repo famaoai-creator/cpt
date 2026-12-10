@@ -60,7 +60,7 @@ pub mod mcp;
 pub mod mcp_bridge;
 pub mod mcp_find;
 pub mod matter;
-pub mod meeting_audio;
+pub mod capture;
 pub mod orchestrate;
 pub mod origin;
 pub mod perceive;

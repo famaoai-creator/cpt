@@ -41,7 +41,7 @@ impl Tree {
     fn call(&self, run: &str, role: Option<&str>, tool: &str, input: Value) -> Option<String> {
         let payload = json!({ "cwd": self.p("b"), "session_id": format!("c-{run}"), "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input });
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), role, ..Default::default() };
-        let out = hook::claude(&payload.to_string(), &env)?;
+        let out = hook::pre_tool_use(&payload.to_string(), &env)?;
         Some(hook::denied_reason(&out).unwrap_or(out))
     }
     fn write(&self, run: &str, rel: &str) -> Option<String> {

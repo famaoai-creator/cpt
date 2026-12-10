@@ -312,7 +312,7 @@ pub(super) fn run(
 
                 let mut player = if let Some((cpt, event, true)) = device {
                     let mut command =
-                        Cpt::new(cpt).async_command(&["meeting-audio", "play-controlled", event]);
+                        Cpt::new(cpt).async_command(&["capture-audio", "play-controlled", event]);
                     if let Some(authorization) = &authorized {
                         authorization.bind(&mut command);
                     }
@@ -457,7 +457,7 @@ pub(super) fn run(
         "schema": "cpt.voice-stream-report/1",
         "session_id": id,
         "input_stream_id": if device.is_some() { input_track.unwrap_or("microphone") } else { "microphone" },
-        "input_source": if device.is_some() { "cpt-meeting-audio" } else { "recording" },
+        "input_source": if device.is_some() { "cpt-capture-audio" } else { "recording" },
         "output_stream_id": if mode == "translation" { "translation" } else { "response" },
         "mode": mode,
         "provider": provider,
@@ -520,14 +520,14 @@ impl ExternalPermit<'_> {
             (Some(_), false) => "check-replay",
             (None, _) => "check-stream",
         };
-        let mut args = vec!["meeting-audio", verb, self.event, "--to", self.host];
+        let mut args = vec!["capture-audio", verb, self.event, "--to", self.host];
         if let Some(path) = self.path {
             args.extend(["--file", path.to_str().ok_or("replay path must be UTF-8")?]);
         }
         // cpt is stopped when the check times out (the future is dropped).
         let answer = tokio::time::timeout(
             Duration::from_secs(1),
-            Cpt::new(self.cpt).call_async(&args, "cpt.meeting-audio/1", 64 * 1024),
+            Cpt::new(self.cpt).call_async(&args, "cpt.capture-audio/1", 64 * 1024),
         )
         .await
         .map_err(|_| "CPT audio authorization check timed out")?;
@@ -543,7 +543,7 @@ impl ExternalPermit<'_> {
                 .into());
             }
         };
-        if response["schema"] != "cpt.meeting-audio/1"
+        if response["schema"] != "cpt.capture-audio/1"
             || response["event"] != self.event
             || response["destination"] != self.host
             || response["authorized"] != true
@@ -599,9 +599,9 @@ async fn send_device(
 ) -> Result<(u64, u64)> {
     let mut command = match input_track {
         Some(track) => {
-            Cpt::new(cpt).async_command(&["meeting-audio", "stream-mono", event, track])
+            Cpt::new(cpt).async_command(&["capture-audio", "stream-mono", event, track])
         }
-        None => Cpt::new(cpt).async_command(&["meeting-audio", "stream", event]),
+        None => Cpt::new(cpt).async_command(&["capture-audio", "stream", event]),
     };
     if let Some(host) = destination {
         command.args(["--to", host]);

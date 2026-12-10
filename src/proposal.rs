@@ -14,7 +14,7 @@
 //! Proposals live in `<state>/proposals.json`, outside the tree: sessions cannot read or write
 //! them there.
 //!
-//! An **extension grant** (`<config>/ext/<name>.toml`, e.g. a meeting-audio grant) may be
+//! An **extension grant** (`<config>/ext/<name>.toml`, e.g. a capture-audio grant) may be
 //! proposed too (`cpt ext propose`), for the proposer's own compartment only: the proposed
 //! file's `[cpt] scopes` must be exactly that compartment (not `*`, not `operator`, not
 //! another), it is no surface, and a file it replaces must be scoped the same way. It is
