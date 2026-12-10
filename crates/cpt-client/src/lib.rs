@@ -1195,8 +1195,14 @@ mod tests {
         p
     }
 
+    /// One stand-in at a time: a test that starts a program while another still has its
+    /// script open for writing hands the child that open file, and running the script then
+    /// fails ("text file busy", seen as a `spawn` error).
+    static STAND_IN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_call_at_the_terminal_keeps_the_kind_cpt_wrote_to_its_error_file() {
+        let _one = STAND_IN.lock().unwrap_or_else(|e| e.into_inner());
         let exe = failing("not_found", 2);
         let c = Cpt::new(&exe).in_dir(std::env::temp_dir());
         let e = Cpt::finish(c.with_terminal(&["work", "show", "w9"]).unwrap(), "cpt.work/1").unwrap_err();
@@ -1208,6 +1214,7 @@ mod tests {
 
     #[test]
     fn a_refusal_at_the_terminal_is_a_refusal_not_an_answer() {
+        let _one = STAND_IN.lock().unwrap_or_else(|e| e.into_inner());
         let exe = failing("people_only", 1);
         let c = Cpt::new(&exe).in_dir(std::env::temp_dir());
         let e = c.at_terminal(&["queue", "answer"], &json!({}), "cpt.queue/1").unwrap_err();
