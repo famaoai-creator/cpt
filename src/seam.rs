@@ -53,7 +53,7 @@ impl InputFormat {
 }
 
 pub(crate) fn name_ok(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 40 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    crate::name::ok(name)
 }
 
 /// What a backend builds a command for.
@@ -303,15 +303,15 @@ impl Config {
         let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
         for name in f.class.keys() {
             if !name_ok(name) || DEVICES.contains(&name.as_str()) {
-                return Err(format!("device class '{name}': use a new name of at most 40 lowercase letters, digits, '-' or '_'"));
+                return Err(format!("device class '{name}': use a new name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
             }
         }
         let known = |name: &str| DEVICES.contains(&name) || f.class.contains_key(name);
         let mut backends = Vec::new();
         for (id, d) in f.backend {
             let bad = |why: String| Err(format!("backend '{id}': {why}"));
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-                return bad("use lowercase letters, digits, '-' and '_' in its name".into());
+            if !name_ok(&id) {
+                return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
             }
             if !known(&d.device) {
                 return bad(format!("device '{}': use a built-in device or declare a class", d.device));

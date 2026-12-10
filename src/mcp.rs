@@ -97,7 +97,7 @@ fn talk_tools() -> Vec<Value> {
             "talk_start",
             "Start another agent session of this compartment to talk with (when the label allows), give \
               it a first message, and name it. It works under the same rules; its replies arrive in talk_inbox.",
-            json!({ "name": { "type": "string", "description": "a short name you choose for it: letters, digits, - and _" },
+            json!({ "name": { "type": "string", "description": "a short name you choose for it: lowercase letters, digits, - and _" },
                      "llm": { "type": "string", "description": "one of the LLMs talk_sessions lists" },
                      "text": { "type": "string", "description": "its first message" },
                      "model": { "type": "string", "description": "optional: a model of that LLM" },
@@ -930,8 +930,8 @@ impl Server {
         if self.peer_of.is_some() {
             return Err("a session started to talk does not start others".into());
         }
-        if name.is_empty() || name.len() > 32 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            return Err("name: letters, digits, '-' and '_'".into());
+        if !crate::name::ok(name) {
+            return Err("name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
         }
         {
             let mut started = self.talks.started.lock().map_err(|_| "poisoned")?;

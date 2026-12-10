@@ -118,9 +118,9 @@ pub fn of_llm(config_dir: &Path, name: &str) -> Result<Handle, String> {
 /// What cpt requires of an adapter's description. A loaded adapter may not reuse a
 /// built-in name nor share the folders of the compartments or of another agent.
 pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
-    let ok_name = !d.name.is_empty() && d.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let ok_name = crate::name::ok(&d.name);
     if !ok_name {
-        return Err(format!("adapter name {:?}: use lower-case letters, digits and '-'", d.name));
+        return Err(format!("adapter name {:?}: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", d.name));
     }
     if !builtin && (by_name(&d.name).is_some() || ["cpt", "llm", "web", "claude-ai"].contains(&d.name.as_str())) {
         return Err(format!("adapter name '{}' is taken", d.name));

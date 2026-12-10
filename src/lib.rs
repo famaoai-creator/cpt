@@ -8,6 +8,9 @@
 //! every decision in a hash-chained log under `<root>/.cpt/`.
 #![forbid(unsafe_code)]
 
+/// The rules for names, the same for cpt and the programs built on it.
+pub use cpt_client::name;
+
 pub mod access;
 pub mod act;
 pub mod adapter;
@@ -44,6 +47,7 @@ pub mod filter;
 pub mod gate;
 pub mod generation_registry;
 pub mod handoff;
+pub mod handover;
 pub mod hook;
 pub mod hosted;
 pub mod index;

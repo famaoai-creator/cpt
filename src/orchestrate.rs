@@ -86,9 +86,9 @@ pub fn check(plan: &Plan, b: &Bounds) -> Result<(), String> {
     let mut seen: Vec<&str> = b.done.iter().map(String::as_str).collect();
     let mut writes: Vec<PathBuf> = Vec::new();
     for s in &plan.steps {
-        let ok_id = !s.id.is_empty() && s.id.len() <= 32 && s.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        let ok_id = crate::name::ok(&s.id);
         if !ok_id || seen.contains(&s.id.as_str()) {
-            return Err(format!("step id {:?}: lowercase letters, digits, - and _, each once", s.id));
+            return Err(format!("step id {:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63, each once", s.id));
         }
         if !b.team.contains(&s.role) {
             return Err(format!("step {}: role '{}' is not of the team ({})", s.id, s.role, b.team.join(", ")));

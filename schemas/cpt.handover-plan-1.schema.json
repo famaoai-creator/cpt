@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.handover-plan/1",
+  "title": "cpt handover plan result",
+  "description": "What a bundle to a place would hold now, and what stays and why.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "to",
+    "path",
+    "include",
+    "files",
+    "refused"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.handover-plan/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "out",
+          "knowledge",
+          "work",
+          "inbox",
+          "agenda",
+          "audit"
+        ]
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the bundle folder: files/<area>/..., agenda.json or audit.jsonl"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "out_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

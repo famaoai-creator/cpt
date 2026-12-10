@@ -12,7 +12,10 @@ One rule (the code, step by step):
   fold   sample = max(rule, packs' sample_min); daily = min(rule, packs' daily_max) (None:
          no cap); windows = the rule's and every pack's hours; shadowed_by when a pack has
          live = false and the rule is live; shadow_agreed_min = max of the packs'
-  consider  held -> Person; a window does not hold -> Person; decided today >= daily ->
+         until_max_days = min(rule, packs') for new (None: no limit)
+  matches   new: an until_max_days the request has no until within -> no rule (Person)
+  consider  close: a pack's close_requires_handover, data deleted, not handed over -> Person;
+         held -> Person; a window does not hold -> Person; decided today >= daily ->
          Person; each Cedar pack in order: an error -> Person, a forbid -> Person, a forbid
          that is all @then("shadow") -> Shadow; the keys' record short -> Shadow;
          shadowed_by -> Shadow; agreed in a row < shadow_agreed_min -> Shadow
@@ -43,17 +46,20 @@ def pack_vars(i):
         in_hours=Bool(f"in_hours{i}"), has_agmin=Bool(f"has_agmin{i}"), agmin=Int(f"agmin{i}"),
         has_fail=Bool(f"has_fail{i}"), fail=Int(f"fail{i}"),
         cedar_err=Bool(f"cedar_err{i}"), cedar_forbid=Bool(f"cedar_forbid{i}"), cedar_shadow=Bool(f"cedar_shadow{i}"),
+        has_umax=Bool(f"has_umax{i}"), umax=Int(f"umax{i}"), crh=Bool(f"crh{i}"),
     )
 
 
 def domain(s, rule, packs, req):
     s.add(rule["sample"] >= 0, rule["sample"] <= 1, rule["daily"] >= 1, rule["keys"] >= 0)
     for p in packs:
+        s.add(p["umax"] >= 0)
         s.add(p["keys_min"] >= 0, p["sample_min"] >= 0, p["sample_min"] <= 1, p["dmax"] >= 0, p["agmin"] >= 0, p["fail"] >= 1)
+    s.add(rule["umax"] >= 0, req["until_days"] >= 0)
     s.add(req["decided"] >= 0, req["agreed"] >= 0, req["hash"] >= 0, req["hash"] < 1, req["fail_policy"] >= 1)
 
 
-def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed"):
+def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", until_fold="min"):
     """The rank, and the breaker's failures limit, with the packs `present` (z3 Bools)."""
     dropped = Or([And(on, Or(p["forbid"], rule["keys"] < p["keys_min"])) for p, on in zip(packs, present)])
     # fold
@@ -65,7 +71,11 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed"):
     fail_has, fail = req["has_fail_policy"], req["fail_policy"]
     if breaker_fold == "fixed":  # Some(failures().min(n)): against the default 3
         fail_has, fail = BoolVal(True), If(fail_has, fail, 3)
+    has_um, um = rule["has_umax"], rule["umax"]
     for p, on in zip(packs, present):
+        pick_u = (lambda d, m: If(d < m, d, m)) if until_fold == "min" else (lambda d, m: If(d > m, d, m))
+        um = If(And(on, p["has_umax"]), If(has_um, pick_u(um, p["umax"]), p["umax"]), um)
+        has_um = Or(has_um, And(on, p["has_umax"]))
         sample = If(And(on, p["sample_min"] > sample), p["sample_min"], sample)
         pick = (lambda d, m: If(d < m, d, m)) if daily_fold == "min" else (lambda d, m: If(d > m, d, m))
         daily = If(And(on, p["has_dmax"]), If(has_daily, pick(daily, p["dmax"]), p["dmax"]), daily)
@@ -78,6 +88,10 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed"):
         fail_has = Or(fail_has, And(on, p["has_fail"]))
     # consider
     person = Or(dropped, req["held"], Not(windows), And(has_daily, req["decided"] >= daily))
+    # matches (new): the until is within the folded until_max_days
+    person = Or(person, And(req["is_new"], has_um, Or(Not(req["has_until"]), req["until_days"] > um)))
+    # consider (close): a pack's close_requires_handover
+    person = Or(person, Or([And(on, p["crh"], req["close_delete"], Not(req["handed_over"])) for p, on in zip(packs, present)]))
     live = rule["live"]
     for p, on in zip(packs, present):  # Cedar packs in order
         person = Or(person, And(on, p["cedar_err"]), And(on, Not(p["cedar_err"]), p["cedar_forbid"], Not(p["cedar_shadow"])))
@@ -89,19 +103,22 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed"):
     return rank, If(fail_has, fail, 3)  # Breaker::failures(): unwrap_or(3)
 
 
-def one_rule(daily_fold="min", breaker_fold="fixed"):
+def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
     rule = dict(live=Bool("r_live"), sample=Real("r_sample"), has_daily=Bool("r_has_daily"), daily=Int("r_daily"),
-                in_hours=Bool("r_in_hours"), keys=Int("r_keys"), keyrec_short=Bool("r_keyrec_short"))
+                in_hours=Bool("r_in_hours"), keys=Int("r_keys"), keyrec_short=Bool("r_keyrec_short"),
+                has_umax=Bool("r_has_umax"), umax=Int("r_umax"))
     req = dict(held=Bool("held"), decided=Int("decided"), agreed=Int("agreed"), hash=Real("hash"),
-               has_fail_policy=Bool("has_fail_policy"), fail_policy=Int("fail_policy"))
+               has_fail_policy=Bool("has_fail_policy"), fail_policy=Int("fail_policy"),
+               is_new=Bool("is_new"), has_until=Bool("has_until"), until_days=Int("until_days"),
+               close_delete=Bool("close_delete"), handed_over=Bool("handed_over"))
     packs = [pack_vars(i) for i in range(NPACKS)]
     before = [Bool(f"in_before{i}") for i in range(NPACKS)]
     after = [Bool(f"in_after{i}") for i in range(NPACKS)]
     s = Solver()
     domain(s, rule, packs, req)
     s.add(And([Implies(b, a) for b, a in zip(before, after)]))  # after: more packs
-    r0, f0 = outcome(rule, packs, before, req, daily_fold, breaker_fold)
-    r1, f1 = outcome(rule, packs, after, req, daily_fold, breaker_fold)
+    r0, f0 = outcome(rule, packs, before, req, daily_fold, breaker_fold, until_fold)
+    r1, f1 = outcome(rule, packs, after, req, daily_fold, breaker_fold, until_fold)
     s.add(Or(r1 > r0, f1 > f0))
     return s.check()
 
@@ -152,6 +169,9 @@ if __name__ == "__main__":
     ok &= r == sat
     r = one_rule("max")
     print(f"  {'OK  ' if r == sat else 'FAIL'} mutation: daily folded with max (expect a counterexample): {'found' if r == sat else 'none?'}")
+    ok &= r == sat
+    r = one_rule(until_fold="max")
+    print(f"  {'OK  ' if r == sat else 'FAIL'} mutation: until_max_days folded with max (expect a counterexample): {'found' if r == sat else 'none?'}")
     ok &= r == sat
     r, m, (k1, k2, n, live1, live2) = first_match()
     if r == sat:

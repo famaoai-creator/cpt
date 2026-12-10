@@ -574,7 +574,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         agent_home: s(&agent_home),
         agent_home_forms: both(&agent_home).iter().map(|p| s(p)).collect(),
         // A built-in adapter's hook is named on the command line; a loaded one's is found
-        // through its connection (names are letters, digits, '-' and '_').
+        // through its connection (names are as crate::name::ok takes them).
         hook_command: match agent {
             Agent::Wasm => format!("'{exe}' hook llm {llm_name}"),
             _ => format!("'{exe}' hook {}", described.name),

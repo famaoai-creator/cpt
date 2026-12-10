@@ -112,7 +112,7 @@ fn now() -> Result<i64> {
 }
 
 fn token(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+    cpt_client::name::reference_ok(s)
 }
 
 fn valid_hash(hash: &str) -> bool {

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.handover/1",
+  "title": "A handover bundle's manifest",
+  "description": "manifest.json of a bundle cpt handover pack made: every file it holds with its size and SHA-256. cpt handover verify and an intake drop source with handover = true check a bundle against it; the sending tree's audit log records its SHA-256.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "to",
+    "at",
+    "by",
+    "include",
+    "files"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.handover/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string",
+      "description": "The label's [handover.<name>]"
+    },
+    "at": {
+      "type": "string",
+      "description": "RFC 3339"
+    },
+    "by": {
+      "type": "string"
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "out",
+          "knowledge",
+          "work",
+          "inbox",
+          "agenda",
+          "audit"
+        ]
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the bundle folder: files/<area>/..., agenda.json or audit.jsonl"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many files stayed (another compartment's information, a filter)"
+    },
+    "out_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The digest of the whole of out/, when all of it went"
+    }
+  }
+}

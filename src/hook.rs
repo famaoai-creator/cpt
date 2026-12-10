@@ -80,7 +80,7 @@ fn tree(env: &HookEnv, cwd: &Path) -> Option<PathBuf> {
 /// leaves its mark: from then on every tool call of the launch is refused.
 fn broken_mark(env: &HookEnv) -> Option<PathBuf> {
     let (Some(state), Some(run)) = (env.state_dir, env.run) else { return None };
-    let safe = !run.is_empty() && run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let safe = crate::name::id_ok(run);
     safe.then(|| state.join("broken").join(run))
 }
 
@@ -1070,7 +1070,7 @@ fn session_pinned(env: &HookEnv, claude_session: Option<&str>, cwd: &Path) -> Re
     let (Some(dir), Some(id)) = (env.state_dir, claude_session) else {
         return session_for(None, cwd);
     };
-    let safe = !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let safe = crate::name::id_ok(id);
     if !safe {
         return Err(format!("unexpected session_id {id:?}"));
     }

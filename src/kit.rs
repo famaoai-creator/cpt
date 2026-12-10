@@ -149,7 +149,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     let text = fs::read_to_string(dir.join("kit.toml")).map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
     let k = parse(&text)?;
     if !crate::process::name_ok(&k.name) {
-        return Err("kit.toml: name is lowercase letters, digits, '-', '_' and '.'".into());
+        return Err("kit.toml: name is names of lowercase letters, digits, '-' and '_' joined by '.', at most 63".into());
     }
     let mut processes = Vec::new();
     let mut declarations = Vec::new();
@@ -168,7 +168,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     let mut sources = Vec::new();
     for (id, s) in &k.source {
         if !crate::process::name_ok(id) {
-            return Err(format!("kit.toml: source {id:?}: a name of lowercase letters, digits, '-', '_' and '.'"));
+            return Err(format!("kit.toml: source {id:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63"));
         }
         let prog = s
             .get("command")
@@ -456,7 +456,7 @@ fn says(have: &toml::Value, want: &toml::Value) -> bool {
 /// `compartment`: whose label to compare the label request with.
 pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
     if !crate::process::name_ok(name) {
-        return Err(format!("{name:?} is not a kit name (letters, digits, - and _)"));
+        return Err(format!("{name:?} is not a kit name (names of lowercase letters, digits, '-' and '_' joined by '.', at most 63)"));
     }
     let home = installed_dir(config, name);
     let (k, info) = load_installed(&home)?;

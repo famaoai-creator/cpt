@@ -158,12 +158,12 @@ fn toml_str(s: &str) -> String {
     toml::Value::String(s.to_owned()).to_string()
 }
 
-/// A secret's name for `conn`'s `part`: at most 64 characters, as `cpt secret` takes. A
+/// A secret's name for `conn`'s `part`: at most 63 characters, as `cpt secret` takes. A
 /// part that does not fit is cut and given a short hash of the whole, so two long names
 /// never become one secret.
 fn secret_name_for(conn: &str, part: &str) -> String {
     let p = conn_name(part);
-    let room = 63usize.saturating_sub(conn.len());
+    let room = (crate::name::NAME_MAX - 1).saturating_sub(conn.len());
     if p.len() <= room {
         return format!("{conn}-{p}");
     }

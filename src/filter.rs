@@ -152,7 +152,7 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Filter>, String> {
     for (id, d) in &f.filter {
         let bad = |why: &str| Err(format!("{}: filter '{id}': {why}", p.display()));
         if !crate::process::name_ok(id) {
-            return bad("a name of lowercase letters, digits, '-', '_' and '.'");
+            return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
         }
         if let Some(s) = d.stages.iter().find(|s| !STAGES.contains(&s.as_str())) {
             return bad(&format!("stage {s:?} is one of {}", STAGES.join(", ")));

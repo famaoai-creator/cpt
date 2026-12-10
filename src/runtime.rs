@@ -183,7 +183,7 @@ fn inside(rel: &str) -> Result<&Path, String> {
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    crate::name::id_ok(id)
 }
 
 fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {

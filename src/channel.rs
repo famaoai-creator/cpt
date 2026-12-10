@@ -82,7 +82,7 @@ impl<'de> Deserialize<'de> for Kind {
             "program" => Ok(Kind::Program),
             _ if program_id(&n) => Ok(Kind::Bundled(n)),
             _ => Err(serde::de::Error::custom(format!(
-                "kind {n:?}: http, program, or the name of a channel program bundled with cpt (cpt-channel-<name>; lowercase letters, digits and '-')"
+                "kind {n:?}: http, program, or the name of a channel program bundled with cpt (cpt-channel-<name>; lowercase letters, digits, '-' and '_', a letter or digit first, at most 63)"
             ))),
         }
     }
@@ -90,7 +90,7 @@ impl<'de> Deserialize<'de> for Kind {
 
 /// A name a bundled program may have (`cpt-channel-<name>`).
 fn program_id(n: &str) -> bool {
-    n.len() <= 40 && n.starts_with(|c: char| c.is_ascii_lowercase()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    crate::name::ok(n)
 }
 
 /// `[channel.<name>]` in a label.
@@ -154,15 +154,15 @@ impl Channel {
 }
 
 fn plain(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 200 && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+    crate::name::word_ok(s, 200)
 }
 
 /// The checks of a label's channels (called by `Label::parse`).
 pub fn check(l: &Label) -> Result<(), String> {
     for (name, c) in &l.channel {
         let bad = |why: String| Err(format!("channel '{name}': {why}"));
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-            return bad("use lowercase letters, digits, '-' and '_' in its name".into());
+        if !crate::name::ok(name) {
+            return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
         }
         if let Some(x) = c.to.iter().chain(&c.listen).chain(&c.speakers).chain(&c.person).chain(&c.questions).find(|x| !plain(x)) {
             return bad(format!("{x:?} is not a destination or id (no spaces, at most 200 characters)"));
@@ -683,7 +683,7 @@ pub fn compose_draft(
     now: i64,
     reference: &str,
 ) -> Result<Envelope, crate::CptError> {
-    if reference.is_empty() || reference.len() > 128 || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b)) {
+    if !crate::name::reference_ok(reference) {
         return Err("draft requires a stable reference of up to 128 identifier characters".into());
     }
     compose_inner(root, state, c, ComposeRequest { channel, to, thread, text, derived_from, by, now, reference: Some(reference), artifact: None, matter: None })

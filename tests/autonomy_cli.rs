@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "support/tree.rs"]
+mod support;
+
 /// The stand-in key: reads the file the task names and says CONCERNS if it holds LEAK.
 const AGENT: &str = r#"
 import json, os, re, sys
@@ -21,7 +24,8 @@ for line in sys.stdin:
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
         continue
     m = re.search(r"Read the file (.+?)\. Its contents", msg)
-    body = open(m.group(1)).read() if m else ""
+    paths = [m.group(1)] if m else re.findall(r"^- (/.+)$", msg, re.M)
+    body = "".join(open(p).read() for p in paths)
     answer = "CONCERNS: it leaks" if "LEAK" in body else "OK, nothing to hold back"
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
 "#;
@@ -354,4 +358,85 @@ fn a_rule_narrows_a_label_and_only_the_person_widens_it() {
     let (ok, _, err) = set(&wider);
     assert!(!ok && err.contains("widens"), "{err}");
     assert_eq!(fs::read_to_string(&label).unwrap(), narrower);
+}
+
+/// company-b, with a place outside the tree to hand over to.
+fn with_place(t: &T, extra: &str) -> PathBuf {
+    let place = t.root.parent().unwrap().join("handover/customer");
+    t.w(
+        &t.root.join("company-b/.label.toml"),
+        &format!("compartment = \"company-b\"\nallow = [\"claude\"]\n{extra}[role.checker]\n{READER}[handover.customer]\npath = '{}'\n", place.display()),
+    );
+    place
+}
+
+#[test]
+fn a_handover_rule_needs_its_keys_to_agree() {
+    let t = T::new();
+    let place = with_place(&t, "");
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.policy("[[rule]]\ndecision = \"handover\"\ncompartment = \"company-b\"\nto = [\"customer\"]\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["handover", "pack", "company-b", "customer"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(place.join(v["id"].as_str().unwrap()).join("files/out/clean.md").is_file());
+    assert!(t.log().iter().any(|l| l["event"] == "handover-pack" && l["by"].as_str().unwrap().starts_with("policy:r-")));
+    // A file the key has concerns about stops the whole bundle.
+    t.w(&t.root.join("company-b/out/leak.md"), "LEAK: the other compartment's price\n");
+    let (ok, _, err) = t.cpt(&["handover", "pack", "company-b", "customer"]);
+    assert!(!ok && err.contains("did not say OK"), "{err}");
+    assert_eq!(t.log().iter().filter(|l| l["event"] == "handover-pack").count(), 1);
+    // Only to the places the rule names; never from a session.
+    let (ok, _, err) = t.cpt(&["handover", "pack", "company-b", "elsewhere"]);
+    assert!(!ok && err.contains("no handover place 'elsewhere'"), "{err}");
+    let (ok, _, err) = t.cpt_in("company-b", &["handover", "pack", "company-b", "customer"], Some("company-b"));
+    assert!(!ok && err.contains("a session never hands a compartment over"), "{err}");
+}
+
+#[test]
+fn close_requires_handover_refuses_a_rule_deleting_data_before_handover() {
+    let t = T::new();
+    with_place(&t, "");
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.w(&t.config.join("controls/keep.toml"), "close_requires_handover = true\n");
+    t.policy("packs = [\"keep\"]\n[[rule]]\ndecision = \"close\"\ndelete_data = true\nmode = \"live\"\n[[rule]]\ndecision = \"handover\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["close", "company-b", "--delete-data"]);
+    assert!(!ok && err.contains("close_requires_handover"), "{err}");
+    assert!(t.root.join("company-b/out/clean.md").is_file());
+    // Handed over: the rule deletes the data.
+    let (ok, _, err) = t.cpt(&["handover", "pack", "company-b", "customer"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = t.cpt(&["close", "company-b", "--delete-data"]);
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn close_requires_handover_still_lets_a_rule_close_without_deleting_data() {
+    let t = T::new();
+    with_place(&t, "");
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.w(&t.config.join("controls/keep.toml"), "close_requires_handover = true\n");
+    t.policy("packs = [\"keep\"]\n[[rule]]\ndecision = \"close\"\ndelete_data = true\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["close", "company-b"]);
+    assert!(ok, "{err}");
+    assert!(t.root.join("company-b/out/clean.md").is_file(), "the data stays to be handed over later");
+}
+
+#[test]
+fn a_tick_hands_over_an_ended_compartment_then_closes_it() {
+    let t = T::new();
+    let ended = support::day(-3);
+    let place = with_place(&t, &format!("until = \"{ended}\"\nend = \"handover\"\n"));
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.policy("[[rule]]\ndecision = \"close\"\nmode = \"live\"\n");
+    // No handover rule: nothing is closed, and the person is asked.
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("not handed over"), "{out}");
+    assert!(!fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("closed"));
+    t.policy("[[rule]]\ndecision = \"close\"\nmode = \"live\"\n[[rule]]\ndecision = \"handover\"\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(fs::read_dir(&place).unwrap().count() == 1, "one bundle: {out}");
+    assert!(fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("status = \"closed\""), "{out}");
 }

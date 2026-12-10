@@ -95,6 +95,9 @@ pub struct Label {
     /// What follows the end of its grace.
     #[serde(default)]
     pub end: crate::expiry::End,
+    /// Places outside the tree its things may be handed to (see [`crate::handover`]).
+    #[serde(default)]
+    pub handover: std::collections::BTreeMap<String, crate::handover::Dest>,
 }
 
 /// The variable that names the role a session was started as.
@@ -243,7 +246,7 @@ impl fmt::Display for Status {
 impl Label {
     pub fn parse(text: &str) -> Result<Self, String> {
         let l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        if let Some(bad) = l.allow.iter().find(|n| n.trim().is_empty() || n.contains(char::is_whitespace)) {
+        if let Some(bad) = l.allow.iter().find(|n| !crate::name::word_ok(n, 253)) {
             return Err(format!("allow has an invalid name {bad:?}"));
         }
         if let Some(bad) = l.inner.iter().find(|f| !clean_relative(f)) {
@@ -251,8 +254,8 @@ impl Label {
         }
         for (name, r) in &l.role {
             let bad = |why: String| Err(format!("role '{name}': {why}"));
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-                return bad("use lowercase letters, digits, '-' and '_' in its name".into());
+            if !crate::name::ok(name) {
+                return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
             }
             for n in r.llms.iter().chain(&r.connections).flatten() {
                 if !l.allow.iter().any(|a| covers(a, n)) {
@@ -270,6 +273,7 @@ impl Label {
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
         crate::expiry::check(&l)?;
+        crate::handover::check(&l)?;
         for (name, u) in &l.process {
             u.check(name)?;
         }
@@ -290,21 +294,18 @@ impl Label {
     }
 }
 
-/// A compartment name: lowercase ASCII letters, digits and `-`.
+/// A compartment name, as [`crate::name::ok`] takes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CompartmentId(String);
 
 impl CompartmentId {
     pub fn new(s: &str) -> Result<Self, String> {
-        let ok = !s.is_empty()
-            && s.len() <= 64
-            && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        let ok = crate::name::ok(s);
         if ok {
             Ok(Self(s.to_owned()))
         } else {
-            Err(format!("invalid compartment id {s:?}: use lowercase letters, digits and '-'"))
+            Err(format!("invalid compartment id {s:?}: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"))
         }
     }
     pub fn as_str(&self) -> &str {
@@ -492,6 +493,9 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     }
     if !kept(&new.process, &old.process) {
         return say("process");
+    }
+    if !kept(&new.handover, &old.handover) {
+        return say("handover");
     }
     crate::expiry::wider(old, new).map(str::to_owned)
 }
