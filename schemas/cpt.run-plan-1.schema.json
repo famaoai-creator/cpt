@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.run-plan/1",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "agent",
+    "settings",
+    "notes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.run-plan/1"
+    },
+    "agent": {
+      "type": "string"
+    },
+    "settings": {},
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

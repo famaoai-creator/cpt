@@ -1,5 +1,7 @@
 # CPT Workflow
 
+`cpt-workflow --help` で設定ファイルを用意する前に呼び出し形式を確認できます。
+
 Rust 製の業務進行 CLI。CPT の内部ライブラリへの依存はなく、既存の CPT CLI と版付き JSON を使います。CPT は Work、成果物の証跡、提出と人による受理を管理します。Workflow は CPT の Work の版と実行試行を、cpt の store（拡張 `workflow`、Work のコンパートメントの範囲）の表で関連付けます。
 
 ## 実行
@@ -33,6 +35,26 @@ cd /path/to/compartment
 ## 業務承認が必要な実行
 
 `plan <work-id> <role>` は起動前に試行の参照と依頼の SHA-256 を返します。計画後の `run` は、役割と依頼が保存済みの計画と一致する場合にその試行を使います。[CPT Control](../control/README.md) に承認を登録すると、CPT の gate が起動時にも照合します。
+
+## 検索したノートの版を指定する
+
+```sh
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" search '契約更新手続き'
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" plan w1 writer --knowledge team note.md "$SHA256"
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" run w1 writer --knowledge team note.md "$SHA256"
+```
+
+`--knowledge` を省略した場合は従来の実行です。指定する場合は検索結果の `compartment`、`note`、`sha256` をそのまま渡します。対応する実行環境は Unix の CPT 管理下で、Claude Code のサンドボックス付きシェルを利用できる役割です。担当セッションから `cpt-workflow` を実行できるようにします。承認付き起動では、設定したゲートでも担当セッションのシェル操作が許可されている必要があります。
+
+`cpt-knowledge` を別の場所に置く場合は、CPT 設定ディレクトリの `ext/workflow.toml` に絶対パスを設定します。ファイルを変更した場合は、運用者端末で `cpt ext accept` を実行します。
+
+```toml
+knowledge_cli = "/opt/cpt-tools/bin/cpt-knowledge"
+```
+
+この設定は位置引数による呼び出しと `--settings` の両方で有効です。フィールドを省略した場合は `cpt` の実体と同じディレクトリの `cpt-knowledge` を使います。設定済みの CLI を起動できない場合、知識を指定した実行はエラーになり、設定の修正箇所を表示します。
+
+Workflow は対象 Work と版を取得し、CPT の知識取得でノートのアクセスと現行版を確認します。確認に失敗した場合は起動を予約しません。担当タスクにはノートの参照と読み取りコマンドが入り、担当セッションは CPT のシェルを通してこのコマンドを実行します。コマンドは読み取ったバイト列を SHA-256 と照合し、一致した場合だけ本文を返します。CPT はシェルの前にコンパートメントと共通知識の由来をセッションに引き継ぎます。これはノート単位の利用証跡ではありません。受理された成果物で実際にノートを使ったことは、人が確認して `cpt-knowledge used` で記録します。Workflow の表と診断出力に本文は保存されません。
 
 ## Kyberion の既存 WorkItem の引き継ぎ
 

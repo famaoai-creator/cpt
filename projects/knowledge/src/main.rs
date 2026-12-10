@@ -30,6 +30,74 @@ enum Request<'a> {
     Resolve { owner: &'a str, note: &'a str, hash: &'a str, reference: &'a str },
 }
 
+fn is_hiragana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}')
+}
+
+fn is_japanese_word_char(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{20000}'..='\u{323af}' | '\u{30a1}'..='\u{30fa}' | '々' | 'ー')
+}
+
+fn is_particle(text: &str) -> bool {
+    matches!(
+        text,
+        "は" | "が" | "の" | "を" | "に" | "へ" | "と" | "で" | "も" | "や" | "か" | "ね" | "よ" | "から" | "まで" | "より" | "など" | "だけ" | "について"
+    )
+}
+
+// Ignore standalone grammatical particles between Japanese word characters.
+// Keep other hiragana runs intact, including okurigana such as the き in 手続き.
+fn without_medial_particles(text: &str) -> String {
+    let mut key = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    let mut previous = None;
+    while let Some((start, c)) = chars.next() {
+        if is_hiragana(c) {
+            while chars.peek().is_some_and(|&(_, c)| is_hiragana(c)) {
+                chars.next();
+            }
+            let end = chars.peek().map_or(text.len(), |&(i, _)| i);
+            let run = &text[start..end];
+            if !(previous.is_some_and(is_japanese_word_char) && chars.peek().is_some_and(|&(_, c)| is_japanese_word_char(c)) && is_particle(run)) {
+                key.push_str(run);
+            }
+        } else {
+            key.push(c);
+        }
+        previous = Some(c);
+    }
+    key
+}
+
+struct SearchQuery {
+    exact: String,
+    japanese_key: Option<String>,
+    particles_only: bool,
+}
+
+impl SearchQuery {
+    fn new(query: &str) -> Self {
+        let exact = query.to_lowercase();
+        let japanese_key = (exact.chars().filter(|&c| is_japanese_word_char(c)).count() >= 2).then(|| without_medial_particles(&exact));
+        Self { exact, japanese_key, particles_only: query.split_whitespace().all(is_particle) }
+    }
+
+    fn rank(&self, note: &str, text: &str) -> Option<(bool, usize)> {
+        if self.particles_only {
+            return None;
+        }
+        let note = note.to_lowercase();
+        let text = text.to_lowercase();
+        let score = text.matches(&self.exact).count() + 4 * note.matches(&self.exact).count();
+        if score > 0 {
+            return Some((true, score));
+        }
+        let key = self.japanese_key.as_deref()?;
+        let score = without_medial_particles(&text).matches(key).count() + 4 * without_medial_particles(&note).matches(key).count();
+        (score > 0).then_some((false, score))
+    }
+}
+
 /// A snapshot line is at most this long (one note's text and its provenance).
 const MAX_SNAPSHOT_LINE: usize = 16 * 1024 * 1024;
 
@@ -38,9 +106,9 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
     let mut scope = None;
     let mut hits = Vec::new();
     let mut scanned = 0_u64;
-    let needle = match request {
-        Request::Search(query) => query.to_lowercase(),
-        Request::Resolve { .. } => String::new(),
+    let search = match request {
+        Request::Search(query) => Some(SearchQuery::new(query)),
+        Request::Resolve { .. } => None,
     };
 
     for line in snapshot {
@@ -59,19 +127,19 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                 scanned += 1;
                 match request {
                     Request::Search(_) => {
-                        let score = text.to_lowercase().matches(&needle).count() + 4 * note.to_lowercase().matches(&needle).count();
-                        if score == 0 {
+                        let Some(rank) = search.as_ref().and_then(|query| query.rank(&note, &text)) else {
                             continue;
-                        }
+                        };
+                        let (_, score) = rank;
                         let hit = json!({ "compartment": compartment, "note": note, "sha256": sha256,
                             "derived_from": derived_from, "score": score });
-                        let position = hits.partition_point(|(rank, value): &(usize, Value)| {
-                            *rank > score
-                                || (*rank == score
+                        let position = hits.partition_point(|(other_rank, value): &(_, Value)| {
+                            *other_rank > rank
+                                || (*other_rank == rank
                                     && (value["compartment"].as_str(), value["note"].as_str()) < (Some(compartment.as_str()), Some(note.as_str())))
                         });
                         if position < LIMIT {
-                            hits.insert(position, (score, hit));
+                            hits.insert(position, (rank, hit));
                             hits.truncate(LIMIT);
                         }
                     }
@@ -80,7 +148,7 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                             return Err("invalid or ambiguous document revision".into());
                         }
                         hits.push((
-                            0,
+                            (false, 0),
                             json!({
                                 "schema": "cpt.knowledge-retrieval/1", "compartment": viewer,
                                 "ref": reference, "source": { "compartment": compartment, "note": note,
@@ -103,8 +171,24 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
     }
 }
 
+const USAGE: &str = "Usage: cpt-knowledge <absolute-cpt> <compartment-folder> <command> [arguments]
+       cpt-knowledge --settings <absolute-cpt> <command> [arguments]
+
+Commands:
+  search <query>
+  resolve <owner> <note> <sha256> <ref>
+  used <work> <criterion> <owner> <note> <sha256>
+  compare | compare-save <baseline@version> <candidate@version> <start-seq> <split-seq>
+  comparison | adopt-saved <scope> <comparison-sha256>
+  adopt <comparison.json>
+  measure <recipe@version>";
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
             let settings = cpt_client::Cpt::new(cpt).extension_settings("knowledge")?;
@@ -115,7 +199,7 @@ fn main() -> Result<()> {
         _ => args,
     };
     let [cpt, folder, action, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-knowledge <absolute-cpt> <compartment-dir> search <query> | resolve <owner> <note> <sha256> <ref> | used <work> <criterion> <owner> <note> <sha256> | compare | adopt | measure".into());
+        return Err(USAGE.into());
     };
     if !Path::new(cpt).is_absolute() {
         return Err("CPT executable must be an absolute path".into());
@@ -149,4 +233,80 @@ fn main() -> Result<()> {
     output["elapsed_ms"] = json!(start.elapsed().as_millis());
     println!("{output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(compartment: &str, name: &str, text: &str) -> Value {
+        json!({
+            "schema": "cpt.knowledge-snapshot/1", "kind": "note",
+            "compartment": compartment, "note": name, "text": text,
+            "sha256": format!("{:x}", Sha256::digest(text.as_bytes())),
+            "derived_from": []
+        })
+    }
+
+    fn search(query_text: &str, rows: impl IntoIterator<Item = Value>) -> Result<Value> {
+        let scope = json!({
+            "schema": "cpt.knowledge-snapshot/1", "kind": "scope", "compartment": "team"
+        });
+        query(std::iter::once(scope).chain(rows).map(Ok), Request::Search(query_text))
+    }
+
+    #[test]
+    fn japanese_search_ranks_exact_above_particle_variants() {
+        let result = search(
+            "契約更新手続き",
+            [
+                note("common", "契約の更新手続き.md", "契約の更新手続き、契約の更新手続き"),
+                note("team", "exact.md", "契約更新手続き"),
+                note("team", "unrelated.md", "契約の解約手続き、更新を確認"),
+                note("team", "separate.md", "契約。更新手続き"),
+                note("team", "particles.md", "の に は"),
+                note("team", "different-ending.md", "契約の更新手続け"),
+            ],
+        )
+        .unwrap();
+        let matches = result["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0]["note"], "exact.md");
+        assert_eq!(matches[0]["score"], 1);
+        assert_eq!(matches[1]["note"], "契約の更新手続き.md");
+        assert!(matches.iter().all(|entry| entry.get("text").is_none()));
+
+        let reverse = search("契約の更新手続き", [note("team", "exact.md", "契約更新手続き")]).unwrap();
+        assert_eq!(reverse["matches"][0]["note"], "exact.md");
+    }
+
+    #[test]
+    fn particle_only_query_does_not_match() {
+        for text in ["の", "の に", "について"] {
+            let report = search(text, [note("team", "note.md", "契約の更新について")]).unwrap();
+            assert_eq!(report["matches"], json!([]));
+        }
+    }
+
+    #[test]
+    fn english_scoring_ties_and_result_limit_are_preserved() {
+        let mut rows: Vec<_> = (0..22).rev().map(|i| note("team", &format!("{i:02}.md"), "RENEWAL")).collect();
+        rows.push(note("team", "Renewal.md", ""));
+        rows.push(note("common", "z.md", "renewal"));
+        let result = search("rEnEwAl", rows).unwrap();
+        let matches = result["matches"].as_array().unwrap();
+        assert_eq!(result["schema"], "cpt.knowledge-search/1");
+        assert_eq!(result["scanned"], 24);
+        assert_eq!(matches.len(), 20);
+        assert_eq!(matches[0]["note"], "Renewal.md");
+        assert_eq!(matches[0]["score"], 4);
+        assert_eq!(matches[1]["compartment"], "common");
+        assert_eq!(matches[2]["note"], "00.md");
+        assert_eq!(matches[19]["note"], "17.md");
+    }
+
+    #[test]
+    fn search_rejects_snapshot_rows_outside_the_scope() {
+        assert!(search("契約更新手続き", [note("other", "secret.md", "契約更新手続き")]).is_err());
+    }
 }

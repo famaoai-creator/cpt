@@ -56,6 +56,14 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo +stable test --locked --workspace
 
+      - name: Test scheduled intake with the built CPT CLI
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export CPT_TEST_BIN="$PWD/target/debug/cpt"
+          python3 -B -m unittest discover -s tests/kit_cli/scheduled-intake -v
+          python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v
+
       # Some integration fixtures require Unix shell scripts and filesystem APIs.
       - name: Clippy (Windows)
         if: runner.os == 'Windows'

@@ -12,3 +12,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 cpt-client = { path = "../../crates/cpt-client", features = ["local-store"] }
+tempfile = "3"
