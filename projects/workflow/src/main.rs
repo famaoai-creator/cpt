@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod artifact_check;
+mod checker;
+
 use cpt_client::{Db, Sql, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -442,6 +445,12 @@ fn steps() -> Vec<(i64, Sql)> {
             reference TEXT PRIMARY KEY, selection TEXT NOT NULL
         ) WITHOUT ROWID;"),
         ),
+        (
+            3,
+            sql("CREATE TABLE artifact_checks (
+            binding TEXT PRIMARY KEY, result TEXT NOT NULL
+        ) WITHOUT ROWID;"),
+        ),
     ]
 }
 
@@ -777,6 +786,7 @@ Commands:
   plan-project <work-id> <role> <project> [--knowledge <owner> <note> <sha256>]
   run-approved <work-id> <role> <reference> <gate-sha256> <llm> [--knowledge <owner> <note> <sha256>]
   depend <work-id> <predecessor> <criterion>
+  check | review-check <work-id> <check-name>
   status | submit | retry | stop | request-review <work-id>";
 
 fn main() -> Result<()> {
@@ -835,6 +845,11 @@ fn main() -> Result<()> {
     store.migrate(&steps())?;
     let db: &dyn Db = &store;
     match (action.as_str(), tail) {
+        ("check" | "review-check", [name]) => {
+            let result = artifact_check::report(&cpt, db, &work, name, action == "check")?;
+            println!("{result}");
+            return Ok(());
+        }
         ("depend", [predecessor, criterion]) => {
             let predecessor = cpt.work(predecessor)?;
             add_dependency(db, scope, &work, &predecessor, criterion.parse()?)?;
