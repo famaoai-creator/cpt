@@ -1301,7 +1301,7 @@ tz = "Asia/Tokyo"          # hours の時間帯と daily の「1日」。地域�
 packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml）。締める方向にだけ働く
 
 [[rule]]
-decision = "accept"        # accept | rework | dispatch | share | release | send | dispose | prune
+decision = "accept"        # accept | rework | dispatch | share | handover | release | send | dispose | prune
                            # | tools | schedule | new | close | secret-remove | capture | answer
                            # | agenda | knowledge | label | define | record | config
 compartment = "company-b"  # または "*"
@@ -1342,12 +1342,14 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数
   - `until_max_days`、`grace_max_days`：規則が作るコンパートメントの期限と猶予の上限（期限の無いものは規則では作れなくなります）
+  - `close_requires_handover = true`：引き渡しの済んでいないコンパートメントのデータを、規則が消すこと（`cpt close --delete-data`）を断ります。データを残す close は規則のままです。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.handed_over };` と同じです
   - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
 - **端末の操作を任せる：** 次の操作も規則で任せられます。人がターミナルで実行すれば、規則と関係なくその場で決まります。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
   | decision | コマンド | 規則に書ける条件 |
   |---|---|---|
   | share | `cpt share` | `to`（送り先）、`keys` |
+  | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
   | release | `cpt release` | `from`（印を消してよい持ち主）、`keys`（必須） |
   | send | `cpt send deliver`、`cpt queue answer` | `to`（**チャンネル名**。`[channel.<name>]` の name で、チャンネルの中の送り先ではありません）、`keys` |
   | dispose | `cpt agreement dispose`、`cpt autonomy tick` | |
@@ -1355,7 +1357,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | tools | `cpt tools install/pin/remove` | `tools`（id）。install はハッシュで固定したダウンロードだけで、管理者権限の要る pkg は人だけ |
   | schedule | `cpt intake schedule install/remove` | |
   | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
-  | close | `cpt close`、`cpt autonomy tick`（`end = "close"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も |
+  | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば、引き渡しの後だけ） |
   | secret-remove | `cpt secret remove` | |
   | capture | `cpt device capture` | `source`。マイクとカメラは周りの人も写すので人だけ |
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
@@ -2584,6 +2586,7 @@ cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
 |---|---|
 | `cpt new <名前> [--until YYYY-MM-DD] [--grace <n>d] [--end stop\|close]` | ラベル（`allow` は空）と `inbox/ work/ out/ share/ knowledge/` を作る。何度実行しても同じ結果。`--until` などは、新しく作るラベルに書く（下の「期限と猶予」） |
 | `cpt close <名前> [--delete-data]` | 実行中のセッションがあれば断る。記憶（`<state>/agents/<名前>` と、ほかのエージェントの `<state>/agents/<名前>.<エージェント>`：Codex・Devin・Grok・agy などのサインインと会話）、認証情報（`<config>/secrets/<名前>`）、OS の保管庫にあるそのコンパートメントの秘密（`cpt secret`）を消し、`--delete-data` ならラベル以外のデータも消す。ラベルは記録として残す。他のコンパートメントに残っている、このコンパートメント由来のファイルを一覧にする |
+| `cpt handover plan/pack/verify/list/ack` | ラベルの `[handover.<名前>]` へ、`out/` などの写しを manifest 付きの束として渡す（下の「引き渡し」） |
 
 active でないコンパートメントは、どのセッションも読み書きできません（契約による読み取りも止まります）。どちらのコマンドも人だけが実行できます。
 
@@ -2598,7 +2601,7 @@ active でないコンパートメントは、どのセッションも読み書�
 until = "2027-03-31"     # 最終日（UTC、当日を含む）。契約の until と同じ書き方と数え方
 warn = "14d"             # 何日前から知らせるか（既定 14d）
 grace = "3d"             # 期限のあとの、読むだけの猶予（既定はなし）
-end = "close"            # 猶予が終わったら：stop（既定）| close
+end = "close"            # 猶予が終わったら：stop（既定）| close | handover
 ```
 
 ```
@@ -2614,6 +2617,40 @@ active ──until の翌日──▶ 猶予（読むだけ）──猶予の終
 - **期限が来たら：** `cpt autonomy tick` が、猶予に入ったこと（`compartment-grace`）と猶予が終わったこと（`compartment-expired`）を、監査ログに1回ずつ残します。その後は `end` に従います。`stop` なら、閉じるか延ばすかを `cpt queue` で人に知らせます。`close` なら、`close` の規則があれば閉じます（規則の `delete_data` に従います）。規則が無ければ、`stop` と同じく人に知らせます。閉じる直前に、ラベルのロック（`cpt label set` と同じもの）の中でラベルを読み直します。その間に人が延ばしていれば閉じません。
 - **書き換え：** `until` を足す・早める、`grace` を縮める、`end` を `stop` から `close` にする、は狭める変更なので、`label` の規則でも行えます。`until` を延ばす・消す、`grace` を延ばす、`end` を戻す、は人だけです（エージェントやプログラムからは提案になります）。`warn` はどちらにも変えられます。
 - **規則が作るもの：** `new` の規則と統制パックの `until_max_days`・`grace_max_days` で、規則が作るコンパートメントに必ず期限を付けさせられます。
+
+### 引き渡し
+
+コンパートメントの中身を、管理するツリーの外（顧客、別の cpt ツリー、監査人）へ、確かめられる形で渡します。渡す先は、人がラベルに書きます（データを外へ出す先を増やすことは、ラベルを広げる変更なので人だけです）。
+
+```toml
+# company-c/.label.toml
+[handover.customer]
+path = "/Volumes/handover/company-c"   # ツリーの外の絶対パス。ツリーの中へは cpt share を使う
+include = ["out"]                      # 渡してよいもの：out（既定）| knowledge | work | inbox | agenda | audit
+ack = true                             # 相手の受領の確認（cpt handover ack）まで待つ
+```
+
+```sh
+cpt handover plan company-c customer    # 何が入り、何が残るか（cpt.handover-plan/1）
+cpt handover pack company-c customer    # 束を作って置く（人、または handover の規則と鍵）
+cpt handover verify <束のフォルダ>       # manifest と照らす（送った側では監査ログとも）
+cpt handover list [company-c]           # 作った束と受領の確認
+cpt handover ack <束の id>              # 相手が受け取ったことを記録する
+```
+
+- **束：** ふつうのフォルダ `<path>/<コンパートメント>-<日付>-h<n>/` です。`manifest.json`（`cpt.handover/1`）がファイルごとの大きさと SHA-256 を持ちます。`files/<区画>/…` に写し、`agenda` を渡すなら `agenda.json`、`audit` を渡すならこのコンパートメントの監査ログの行を `audit.jsonl` に置きます。秘密、エージェントの記憶、会話の記録はコンパートメントのフォルダの外にあり、束に入ることはありません。
+- **確かめ：** `cpt share` と同じく、他のコンパートメントの印が付いたファイルは入れません（先に `cpt release`）。フィルタの `send` の段が断る・保留にしたものも入れません。どちらも `refused` に理由と一緒に出ます。
+- **証明：** 監査ログに `handover-pack`（id、宛先、`manifest.json` の SHA-256、ファイル数、判定者）を残します。送った側の監査ログが「いつ、誰の判断で、どの中身を渡したか」の証明です。後から束が書き換えられても、`cpt handover verify` が見つけます。
+- **引き渡し済み：** 宛先のどれかで、最後の束がそのときの `out/` をすべて含み（`out/` に残したファイルがあれば含みません）、`ack = true` なら受領の確認も記録されていることです。`out/` が増えれば、もう一度束を作ります。
+- **`end = "handover"`：** 猶予が終わると、`cpt autonomy tick` が `handover` の規則で、まだ `out/` を含まない宛先へ束を作ります。引き渡し済みになってから、`close` の規則で閉じます。どちらかの規則が無いか、受領の確認を待っていれば、人に知らせます。猶予が終わった後はセッションが始まらないので、鍵（`keys`）のある規則はこのときには束を作れません。鍵を使うなら、猶予のあいだに `cpt handover pack` で作っておきます。
+- **データを消す前に：** 統制パックの `close_requires_handover = true` で、引き渡しの前に規則がデータを消すことを断れます。人が端末で `cpt close --delete-data` するときは断りませんが、引き渡していなければその旨を表示してから確認を求めます。消すかどうかを確かめる間と閉じる間は、ラベルのロックを持ちます。受け入れ（`out/` に書く）も同じロックを取るので、確かめた後に入ったものを消すことはありません。
+- **受け取る側（別の cpt ツリー）：** 取り込みの `drop` の源に `handover = true` を書きます。置かれたフォルダごとに `manifest.json` と照らし、合うものだけを取り込みます。作業の出どころは `handover:<束の id>` です。合わない束とフォルダの外の単独のファイルは取り込まず、合わない束は `cpt queue` で人に1回知らせます。
+
+  ```toml
+  [intake.from-old]
+  kind = "drop"
+  handover = true
+  ```
 
 ### セッション
 
@@ -2645,7 +2682,7 @@ work/ で作る ──deliver──▶ 人が accept ──▶ out/ に版で残
 
 - accept すると、成果物は `out/` に `work/` からの相対パスでコピーされます。同じ名前で中身が違えば `name.v2.ext` のように新しい版になり、上書きはしません。由来の印もそのまま引き継ぎます。
 - `defs/` はコンパートメントの定義（`cpt def`）の置き場です。セッションは読めますが書けません。
-- `cpt share <out/ のファイル> <相手>` は、`out/` のものだけを `share/<相手>/` に置きます。相手以外のコンパートメントの情報を含むものは断ります（先に `cpt release`）。人だけが実行できます。
+- `cpt share <out/ のファイル> <相手>` は、`out/` のものだけを `share/<相手>/` に置きます。相手以外のコンパートメントの情報を含むものは断ります（先に `cpt release`）。人か `share` の規則だけが実行できます。ツリーの外へ渡すときは `cpt handover`（上の「引き渡し」）を使います。
 - 相手が読めるようにするには、契約の `path` を `share/<相手>` にします。
 
 ## エージェントの設定を守る

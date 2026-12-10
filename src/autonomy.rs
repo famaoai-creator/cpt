@@ -70,6 +70,7 @@ pub const DELEGABLE: &[&str] = &[
     "rework",
     "dispatch",
     "share",
+    "handover",
     "release",
     "dispose",
     "prune",
@@ -99,7 +100,7 @@ pub const RECORD_DAILY_MAX: u32 = 20;
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the compartment's files.
-pub const KEYED: &[&str] = &["share", "release", "send", "act", "answer", "knowledge"];
+pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge"];
 /// What a policy never delegates: the person answers for these.
 pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin", "ext"];
 
@@ -379,6 +380,10 @@ pub struct Pack {
     /// new: and with at most this many days of grace.
     #[serde(default)]
     pub grace_max_days: Option<u32>,
+    /// close: no rule deletes a compartment's data before it is handed over (see
+    /// [`crate::handover::handed_over`]); a close that keeps the data stays a rule's.
+    #[serde(default)]
+    pub close_requires_handover: bool,
 }
 
 fn yes() -> bool {
@@ -405,6 +410,10 @@ pub struct Effective {
     pub shadowed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_agreed_min: Option<u32>,
+    /// close: a pack that says `close_requires_handover` (its name): the rule deletes no
+    /// data before the compartment is handed over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_handover: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -659,7 +668,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
-            ("to", !r.to.is_empty(), &["share", "send", "act"][..]),
+            ("to", !r.to.is_empty(), &["share", "handover", "send", "act"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
@@ -896,7 +905,11 @@ fn fold(
     let mut windows: Vec<String> = r.hours.iter().cloned().collect();
     let mut shadowed_by = None;
     let mut agreed_min: Option<u32> = None;
+    let mut requires_handover = None;
     for (name, p) in packs {
+        if p.close_requires_handover && decisions.iter().any(|d| d == "close") {
+            requires_handover.get_or_insert_with(|| name.clone());
+        }
         if let (Some(min), Some(k)) = (p.keep_days_min, rule.keep_days) {
             rule.keep_days = Some(k.max(min));
         }
@@ -920,7 +933,7 @@ fn fold(
             agreed_min = Some(agreed_min.map_or(n, |m| m.max(n)));
         }
     }
-    Effective { id, rule, decisions, written_in, bound, windows, shadowed_by, shadow_agreed_min: agreed_min }
+    Effective { id, rule, decisions, written_in, bound, windows, shadowed_by, shadow_agreed_min: agreed_min, requires_handover }
 }
 
 fn cedar_str(s: &str) -> String {
@@ -988,6 +1001,8 @@ pub fn as_cedar(e: &Effective) -> String {
     }
     if !r.delete_data {
         c.push("!context.delete_data".into());
+    } else if e.requires_handover.is_some() {
+        c.push("(!context.delete_data || context.handed_over)".into());
     }
     if let Some(k) = r.keep_days {
         c.push(format!("(context has age_days && context.age_days >= {k})"));
@@ -1145,6 +1160,12 @@ pub struct Ask<'a> {
     pub owners: Vec<String>,
     /// close: the data is deleted too.
     pub delete_data: bool,
+    /// close: the compartment is handed over (see [`crate::handover::handed_over`]).
+    pub handed_over: bool,
+    /// handover: what the place takes, how many files go and how many stay.
+    pub include: Vec<String>,
+    pub files: Option<u32>,
+    pub refused: Option<u32>,
     /// new: how many days ahead the new compartment's until is (`None`: it has none).
     pub until_days: Option<u32>,
     /// new: its days of grace.
@@ -1332,6 +1353,12 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
     let Some(e) = p.rules.iter().find(|e| takes(e)) else {
         return Ok(Considered::Person("no rule delegates it".into()));
     };
+    if let (Some(pack), "close", true, false) = (&e.requires_handover, a.decision, a.delete_data, a.handed_over) {
+        return Ok(Considered::Person(format!(
+            "pack '{pack}' says close_requires_handover: no rule deletes '{}''s data before it is handed over (cpt handover pack)",
+            a.compartment
+        )));
+    }
     let mut scopes = scopes_of(a);
     scopes.push(format!("rule:{}", e.id));
     if let Some(h) = held(state, &scopes)? {
@@ -1423,8 +1450,16 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
         "keys_named": e.rule.keys.len() as i64, "sample_permille": (e.rule.sample * 1000.0).round() as i64,
         "minute": minute as i64, "weekday": (local.div_euclid(86_400) + 4).rem_euclid(7),
         "decided_today": live_today as i64, "agreed_in_a_row": agreed as i64,
-        "owners": a.owners, "delete_data": a.delete_data,
+        "owners": a.owners, "delete_data": a.delete_data, "handed_over": a.handed_over,
     });
+    if a.decision == "handover" {
+        ctx["include"] = json!(a.include);
+        for (k, v) in [("files", a.files), ("refused", a.refused)] {
+            if let Some(v) = v {
+                ctx[k] = json!(v);
+            }
+        }
+    }
     for (k, v) in [("recipe", a.recipe), ("source", a.source), ("advice", a.advice), ("to", a.to), ("tool", a.tool)] {
         if let Some(v) = v {
             ctx[k] = json!(v);

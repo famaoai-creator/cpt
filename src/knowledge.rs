@@ -79,7 +79,7 @@ pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Value, String> {
         }
         let k = dir.join(DIR);
         let mut files = Vec::new();
-        walk(&k, &k, &mut files);
+        files.extend(crate::life::plain_files(&k, usize::MAX));
         for rel in files {
             let p = k.join(&rel);
             let carries: Vec<_> = crate::origin::of_path(root, &p)?.into_iter().filter(|s| s.owner != id).collect();
@@ -87,26 +87,6 @@ pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Value, String> {
         }
     }
     Ok(json!({ "notes": notes }))
-}
-
-fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        match fs::symlink_metadata(&p) {
-            Ok(m) if m.is_dir() => walk(base, &p, out),
-            Ok(m) if m.is_file() => {
-                if let Ok(r) = p.strip_prefix(base) {
-                    out.push(r.to_string_lossy().replace('\\', "/"));
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// The intake source a compartment's knowledge flags land in: `inbox/flags/`, picked up by a
@@ -251,7 +231,7 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
     for (id, dir) in all.iter().filter(|(id, _)| scope.contains(id)) {
         let folder = dir.join(crate::life::INBOX).join(FLAGS);
         let mut files = Vec::new();
-        walk(&folder, &folder, &mut files);
+        files.extend(crate::life::plain_files(&folder, usize::MAX));
         for rel in files {
             let Ok(t) = fs::read_to_string(folder.join(&rel)) else { continue };
             let head: Vec<&str> = t.lines().skip(1).take_while(|l| *l != "---").collect();
@@ -266,7 +246,7 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
     for (owner, dir) in all.iter().filter(|(id, _)| id.is_common() || scope.contains(id)) {
         let k = dir.join(DIR);
         let mut files = Vec::new();
-        walk(&k, &k, &mut files);
+        files.extend(crate::life::plain_files(&k, usize::MAX));
         let mut seen_skills = BTreeSet::new();
         for rel in files {
             let first = rel.split('/').next().unwrap_or_default();
@@ -300,7 +280,7 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
             };
             let changed_at = if kind == "skill" {
                 let mut fs_ = Vec::new();
-                walk(&path, &path, &mut fs_);
+                fs_.extend(crate::life::plain_files(&path, usize::MAX));
                 fs_.iter().map(|r| mtime(&path.join(r))).max().unwrap_or(0).max(mtime(&path))
             } else {
                 mtime(&path)
@@ -489,7 +469,7 @@ fn promote_skill(
     by: &str,
 ) -> Result<Value, crate::CptError> {
     let mut files = Vec::new();
-    walk(src, src, &mut files);
+    files.extend(crate::life::plain_files(src, usize::MAX));
     files.sort();
     let mut hashed = String::new();
     let mut carries: Vec<String> = Vec::new();
@@ -595,7 +575,7 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
                 files.push(note.to_owned());
             }
         } else {
-            walk(&folder, &folder, &mut files);
+            files.extend(crate::life::plain_files(&folder, usize::MAX));
         }
         for note in files {
             let path = folder.join(&note);

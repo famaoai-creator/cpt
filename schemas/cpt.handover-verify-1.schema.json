@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.handover-verify/1",
+  "title": "cpt handover verify result",
+  "description": "A bundle checked against its manifest (and, in the sending tree, its audit log). The exit code is 1 when ok is false.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "path",
+    "ok",
+    "files",
+    "problems"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.handover-verify/1"
+    },
+    "path": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compartment": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "manifest_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recorded": {
+      "enum": [
+        "matches",
+        "differs",
+        "absent",
+        null
+      ]
+    }
+  }
+}

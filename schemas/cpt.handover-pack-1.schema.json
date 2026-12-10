@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.handover-pack/1",
+  "title": "cpt handover pack result",
+  "description": "The bundle made: its id, folder and manifest SHA-256 (as the audit log records it).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "to",
+    "path",
+    "manifest_sha256",
+    "files",
+    "refused"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.handover-pack/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "out_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

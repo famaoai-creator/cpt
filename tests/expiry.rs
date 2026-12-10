@@ -2,17 +2,15 @@
 
 use cpt::*;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::PathBuf;
+
+#[path = "support/tree.rs"]
+mod support;
+use support::day;
 
 struct Tree {
     _tmp: tempfile::TempDir,
     root: PathBuf,
-}
-
-/// A day relative to today (UTC): `day(-1)` is yesterday.
-fn day(n: i64) -> String {
-    clock::date(clock::now_unix() + n * 86_400)
 }
 
 impl Tree {
@@ -31,9 +29,7 @@ impl Tree {
         t
     }
     fn w(&self, rel: &str, text: &str) {
-        let p = self.root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
+        support::write(&self.root, rel, text);
     }
     fn p(&self, rel: &str) -> PathBuf {
         self.root.join(rel)

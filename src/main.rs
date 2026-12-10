@@ -242,6 +242,11 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
 <config>/autonomy.toml delegates it: see Autonomy):
   cpt close <compartment> [--delete-data]  remove its memory and credentials (and data); keep the label
   cpt share <file in out/> <compartment>   show an accepted result to another compartment (share/<it>/)
+  cpt handover plan <compartment> <place>  what a bundle to the label's [handover.<place>] would hold, and what stays
+  cpt handover pack <compartment> <place>  make the bundle there (a person, or a handover rule with its keys)
+  cpt handover verify <bundle folder>      check a bundle against its manifest (and this tree's log)
+  cpt handover list [<compartment>]        the bundles made and acknowledged
+  cpt handover ack <bundle id>             record that the other side has it
   cpt release <file> --reason <text>       clear the tags of a file you have read and found clean
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
@@ -873,6 +878,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
         ["llms", ..] => llms_cmd(&a, &cwd, env_session.as_deref()),
         ["sessions", ..] => sessions_cmd(&a, &cwd, env_session.as_deref()),
+        ["handover", rest @ ..] => handover_cmd(rest, &cwd, env_session.as_deref()),
         ["share", file, to] => {
             let to = cpt::CompartmentId::new(to)?;
             let r = locate(Path::new(file), &cwd)?;
