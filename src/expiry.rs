@@ -25,10 +25,13 @@ pub enum End {
     Stop,
     /// `cpt close`, when a `close` rule decides it (else the person is asked, as for `stop`).
     Close,
+    /// A bundle to its `[handover.*]` place first (`cpt handover pack`, by a `handover`
+    /// rule), then `close` once it is handed over (see [`crate::handover::handed_over`]).
+    Handover,
 }
 
 impl End {
-    /// `stop` < `close`: a later one holds the compartment tighter, so a rule may move it on,
+    /// `stop` < `close` < `handover`: a later one holds the compartment tighter, so a rule may move it on,
     /// and only the person moves it back.
     pub fn rank(self) -> u8 {
         self as u8
@@ -86,6 +89,9 @@ pub fn check(l: &Label) -> Result<(), String> {
     }
     if l.end != End::Stop && l.until.is_none() {
         return Err("end follows until: give the compartment an until too".into());
+    }
+    if l.end == End::Handover && !l.handover.values().any(|d| d.include.contains(&crate::handover::Part::Out)) {
+        return Err("end = \"handover\" needs a place that takes out/: a person writes [handover.<name>] in the label".into());
     }
     Ok(())
 }
@@ -213,7 +219,8 @@ fn inform(state: &std::path::Path, c: &crate::label::CompartmentId, subject: &st
 /// * past its grace, the log says so once (`compartment-expired`), and its `end` follows:
 ///   `stop` tells the person to close or extend it; `close` asks `close` (a rule: see
 ///   `cpt autonomy tick`), which answers with what it did or why it did not, and the
-///   person is told when no rule closes it.
+///   person is told when no rule closes it; `handover` asks `close` as well, which hands
+///   it over first (see `cpt autonomy tick`).
 pub fn tick(
     root: &std::path::Path,
     state: &std::path::Path,
@@ -278,11 +285,11 @@ pub fn tick(
                             out.push(serde_json::json!({ "compartment": id, "end": "stop", "question": q }));
                         }
                     }
-                    End::Close => match close(&id, &l) {
-                        Ok(done) => out.push(serde_json::json!({ "compartment": id, "end": "close", "closed": done })),
+                    End::Close | End::Handover => match close(&id, &l) {
+                        Ok(done) => out.push(serde_json::json!({ "compartment": id, "end": l.end, "closed": done })),
                         Err(why) => {
                             let q = ask_person(&format!("No rule closed it: {why}"))?;
-                            out.push(serde_json::json!({ "compartment": id, "end": "close", "not_done": why, "question": q }));
+                            out.push(serde_json::json!({ "compartment": id, "end": l.end, "not_done": why, "question": q }));
                         }
                     },
                 }

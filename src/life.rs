@@ -559,6 +559,9 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
     let rel =
         src.strip_prefix(dir.join(WORK)).or_else(|_| src.strip_prefix(dir)).map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
     let tags = origin::of_path(root, src)?;
+    // Under the label's lock: a close that has just found out/ handed over (see
+    // crate::handover::handed_over) deletes nothing that lands meanwhile.
+    let _lock = crate::label::lock(root, compartment.as_str())?;
     place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by, expect)
 }
 

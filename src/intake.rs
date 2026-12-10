@@ -140,6 +140,11 @@ pub struct Source {
     /// agenda, for a person to accept (`[intake.<name>.agenda]`, see `crate::agenda_in`).
     #[serde(default)]
     pub agenda: Option<crate::agenda_in::Map>,
+    /// For a drop source: what is dropped is bundles another tree handed over (`cpt handover
+    /// pack`, [`crate::handover::SCHEMA`]): each is checked against its manifest first, and
+    /// one that does not match stays out and is told to the person.
+    #[serde(default)]
+    pub handover: bool,
 }
 
 fn fifty() -> u32 {
@@ -396,6 +401,9 @@ pub fn check(l: &Label) -> Result<(), String> {
             if secs < least {
                 return bad(format!("every {e}: at least {}m for this source", least / 60));
             }
+        }
+        if s.handover && (s.kind != Kind::Drop || s.agenda.is_some()) {
+            return bad("handover is for a drop source of plain files (no agenda): bundles dropped into it".into());
         }
         match s.kind {
             Kind::Device => {
@@ -1288,6 +1296,8 @@ pub struct Outcome {
     pub to_classify: usize,
     /// Dropped files not taken: their names have control characters or are too long.
     pub refused_names: usize,
+    /// handover: bundles (or loose files) that did not match a manifest and stayed out.
+    pub refused_bundles: usize,
     pub works: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -1578,12 +1588,52 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             return Err(format!("{} holds more than {DROP_FILES} files: move the done ones out", folder.display()));
         }
         files.sort();
+        // Handed-over bundles: each top folder checked against its manifest, once a poll.
+        let mut bundles: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+        if s.handover {
+            for f in &files {
+                let Some((top, _)) = f.split_once('/') else { continue };
+                if !bundles.contains_key(top) {
+                    let v = crate::handover::verify(&folder.join(top), None)?;
+                    bundles.insert(
+                        top.to_owned(),
+                        match (v.ok, v.id) {
+                            (true, Some(id)) => Ok(id),
+                            (_, _) => Err(format!("{}; {}", v.manifest_sha256.unwrap_or_default(), v.problems.join("; "))),
+                        },
+                    );
+                }
+            }
+            for (top, why) in bundles.iter().filter_map(|(t, b)| b.as_ref().err().map(|w| (t, w))) {
+                o.refused_bundles += 1;
+                let sha = why.split(';').next().unwrap_or_default();
+                let subject = format!("handover:refused:{}:{name}:{top}:{sha}", c.id);
+                if !crate::queue::asked(ctx.state, &subject)? {
+                    let title = format!("A bundle dropped in {}/{name}/{top} does not match its manifest and stays out:{}", c.id, &why[sha.len() + 1..]);
+                    crate::queue::put_referenced(ctx.state, &c.id, crate::queue::Kind::Inform, &title, &[], "cpt", false, false, ctx.now, Some(&subject), true)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
         let baseline = ledger.last_success.is_none() && s.first() == First::Baseline;
         let mut present: Vec<(String, String)> = Vec::new();
         for rel in files {
             if !drop_name_ok(&rel) {
                 o.refused_names += 1;
                 continue;
+            }
+            // From a handed-over bundle: only what its manifest names, from where it says.
+            let mut from_bundle = None;
+            if s.handover {
+                match rel.split_once('/').map(|(top, rest)| (bundles.get(top), rest)) {
+                    Some((Some(Ok(id)), rest)) if rest != crate::handover::MANIFEST => from_bundle = Some(format!("handover:{id}")),
+                    Some((Some(Ok(_)), _)) => continue,
+                    Some((Some(Err(_)), _)) => continue,
+                    _ => {
+                        o.refused_bundles += 1;
+                        continue;
+                    }
+                }
             }
             let p = folder.join(&rel);
             let Ok(m) = fs::symlink_metadata(&p) else { continue };
@@ -1614,7 +1664,8 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
                 continue;
             }
             let rel_path = format!("{}/{name}/{rel}", crate::life::INBOX);
-            match land(ctx, c, name, &rel, &hash, None, &rel_path, &format!("intake:{}/{name}", c.id)) {
+            let by = from_bundle.unwrap_or_else(|| format!("intake:{}/{name}", c.id));
+            match land(ctx, c, name, &rel, &hash, None, &rel_path, &by) {
                 Ok(l) => {
                     o.landed += 1;
                     o.works.extend(l.works.iter().map(|w| format!("{}:{w}", c.id)));
@@ -1657,7 +1708,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         Ok(()) => o.ok = true,
         Err(e) => o.error = Some(e),
     }
-    if o.landed > 0 || o.error.is_some() || o.refused_names > 0 {
+    if o.landed > 0 || o.error.is_some() || o.refused_names > 0 || o.refused_bundles > 0 {
         record(ctx, c, name, &o, &landed);
     }
     o
@@ -1706,7 +1757,7 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, o: &Outcome, landed: &[(String
         &json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": c.id, "source": name,
                  "allowed": o.ok, "items": o.items, "new": o.new, "changed": o.changed, "baseline": o.baseline,
                  "routed": o.routed, "refused_routes": o.refused_routes, "ambiguous": o.ambiguous,
-                 "failed": o.failed, "set_aside": o.set_aside, "refused_names": o.refused_names,
+                 "failed": o.failed, "set_aside": o.set_aside, "refused_names": o.refused_names, "refused_bundles": o.refused_bundles,
                  "landed": rows(by_place.get(own.as_str()).map(Vec::as_slice).unwrap_or_default()), "error": o.error.as_deref().map(error_class) }),
     );
     for (place, ls) in by_place.iter().filter(|(p, _)| **p != own) {

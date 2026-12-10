@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.handovers/1",
+  "title": "cpt handover list result",
+  "description": "The audit log's handover-pack and handover-ack lines. print_json wraps a JSON array as {schema, items}.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.handovers/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "event",
+          "compartment",
+          "id"
+        ],
+        "properties": {
+          "event": {
+            "enum": [
+              "handover-pack",
+              "handover-ack"
+            ]
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

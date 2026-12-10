@@ -22,10 +22,14 @@ namespace Cpt {
     agreed_in_a_row: Long,     // shadow/sampled decisions the person agreed with, in a row
     owners: Set<String>,       // release: whose tags are cleared
     delete_data: Bool,         // close: the data goes too
+    handed_over: Bool,         // close: the compartment is handed over (cpt handover; false for the other decisions)
     recipe?: String,
     source?: String,
     advice?: String,           // the reviewer's word: ok, concerns, none
-    to?: String,               // share: the compartment it goes to; send: the channel
+    to?: String,               // share: the compartment it goes to; send: the channel; handover: the label's place
+    include?: Set<String>,     // handover: what the place takes (out, knowledge, work, inbox, agenda, audit)
+    files?: Long,              // handover: how many files go
+    refused?: Long,            // handover: how many stay (another compartment's information, a filter)
     age_days?: Long,           // prune: how old the newest line removed is
     until_days?: Long,         // new: how many days ahead the new compartment's until is (absent: it has none)
     grace_days?: Long,         // new: the new compartment's days of grace
@@ -50,7 +54,7 @@ namespace Cpt {
     visited: Set<String>,
   };
 
-  action "accept", "rework", "dispatch", "share", "release", "dispose", "prune",
+  action "accept", "rework", "dispatch", "share", "handover", "release", "dispose", "prune",
          "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer",
          "agenda", "knowledge", "label", "define", "record", "config"
     appliesTo { principal: [Actor], resource: [Compartment], context: Decision };

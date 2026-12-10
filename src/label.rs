@@ -95,6 +95,9 @@ pub struct Label {
     /// What follows the end of its grace.
     #[serde(default)]
     pub end: crate::expiry::End,
+    /// Places outside the tree its things may be handed to (see [`crate::handover`]).
+    #[serde(default)]
+    pub handover: std::collections::BTreeMap<String, crate::handover::Dest>,
 }
 
 /// The variable that names the role a session was started as.
@@ -270,6 +273,7 @@ impl Label {
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
         crate::expiry::check(&l)?;
+        crate::handover::check(&l)?;
         for (name, u) in &l.process {
             u.check(name)?;
         }
@@ -492,6 +496,9 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     }
     if !kept(&new.process, &old.process) {
         return say("process");
+    }
+    if !kept(&new.handover, &old.handover) {
+        return say("handover");
     }
     crate::expiry::wider(old, new).map(str::to_owned)
 }

@@ -227,18 +227,52 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         }
     }
     // Compartments near or past their until (see cpt::expiry): told, recorded, closed by a rule.
-    let ends = cpt::expiry::tick(root, &state, &today, cpt::clock::now_unix(), &|id, _label| {
+    let ends = cpt::expiry::tick(root, &state, &today, cpt::clock::now_unix(), &|id, label| {
+        // end = "handover": a bundle to each place first, by a handover rule (pack takes the
+        // label lock itself, so this comes before the lock below).
+        if label.end == cpt::expiry::End::Handover && !cpt::handover::handed_over(root, id)? {
+            let mut why = Vec::new();
+            // Only where the last bundle no longer holds out/ as it is: one waiting on its
+            // ack is not made again.
+            for (to, covers, _) in cpt::handover::standing(root, id)? {
+                if covers {
+                    continue;
+                }
+                if let Err(e) = handover_pack(root, id, &to, None) {
+                    why.push(format!("{to}: {e}"));
+                }
+            }
+            if !cpt::handover::handed_over(root, id)? {
+                let waits = if why.is_empty() { "the other side's ack (cpt handover ack)".to_owned() } else { why.join("; ") };
+                return Err(format!("not closed: '{id}' is not handed over yet: {waits}"));
+            }
+        }
         // A close rule that may delete the data says so; without one the data stays.
         let delete_data =
             policy.rules.iter().any(|r| r.covers("close") && r.rule.delete_data && (r.rule.compartment == "*" || r.rule.compartment == id.as_str()));
-        let a = cpt::autonomy::Ask { decision: "close", compartment: id.as_str(), subject: id.as_str(), what: "close", delete_data, ..Default::default() };
         // The person may have extended its until since the tick read it: read it again under
-        // the lock cpt label set takes, and decide and close only what is still past its grace.
+        // the lock cpt label set takes, and decide and close only what is still past its grace
+        // (and, for a handover, still handed over: out/ as the last bundle holds it).
         let _lock = cpt::label::lock(root, id.as_str())?;
         let (l, phase) = cpt::expiry::of(root, id)?;
         if phase != cpt::expiry::Phase::Ended {
             return Err(format!("not closed: '{id}' is {} now (until {})", serde_json::json!(phase), l.until.as_deref().unwrap_or("none")));
         }
+        let handed_over = cpt::handover::handed_over(root, id)?;
+        if l.end == cpt::expiry::End::Handover && !handed_over {
+            return Err(format!("not closed: '{id}''s out/ changed since its last bundle"));
+        }
+        // A pack that wants a handover before the data goes: without one, close keeps the data.
+        let delete_data = delete_data && (handed_over || !policy.rules.iter().any(|r| r.covers("close") && r.requires_handover.is_some()));
+        let a = cpt::autonomy::Ask {
+            decision: "close",
+            compartment: id.as_str(),
+            subject: id.as_str(),
+            what: "close",
+            delete_data,
+            handed_over,
+            ..Default::default()
+        };
         let by = by_rule("close", &a, root, None).map_err(|e| e.to_string())?;
         let r = cpt::life::close(root, id, &state.join("agents"), &config, delete_data, &by)?;
         serde_json::to_value(&r).map_err(|e| e.to_string())
