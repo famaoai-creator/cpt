@@ -138,6 +138,13 @@ pub struct Actor {
     pub role: Option<String>,
 }
 
+impl std::fmt::Display for Actor {
+    /// `<kind>:<id>`, as it was given.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.kind, self.id)
+    }
+}
+
 impl Actor {
     pub fn parse(s: &str, role: Option<&str>) -> Result<Actor, String> {
         let (kind, id) = s.split_once(':').ok_or(format!("{s:?}: who decided is <kind>:<id>, e.g. customer:acme/suzuki or member:taro"))?;
@@ -711,14 +718,20 @@ pub fn decision_ref(s: &str) -> Result<(String, String), String> {
 
 /// Whether `<case>/<E-id>` is a decision that stands now; `Err` says why not.
 pub fn stands(root: &Path, c: &CompartmentId, reference: &str) -> Result<Result<(), String>, String> {
+    Ok(standing(root, c, reference)?.map(|_| ()))
+}
+
+/// The decision `<case>/<E-id>` as it stands now (who decided, how sure: corrections and
+/// confirmations folded in); `Err` says why it does not stand.
+pub fn standing(root: &Path, c: &CompartmentId, reference: &str) -> Result<Result<Decision, String>, String> {
     let (case, id) = decision_ref(reference)?;
     let folded = issues(root, c, Some(&case), View::default())?;
-    for i in &folded {
+    for i in folded {
         if let Some(h) = i.history.iter().find(|h| h["id"] == id.as_str() && h["type"] == "decided") {
-            return Ok(match (&i.current, i.state.as_str()) {
+            return Ok(match (i.current, i.state.as_str()) {
                 (_, "withdrawn") => Err(format!("{} was withdrawn", i.issue)),
                 (_, "reopened") => Err(format!("{} was reopened", i.issue)),
-                (Some(d), _) if d.event == id => Ok(()),
+                (Some(d), _) if d.event == id => Ok(d),
                 _ => Err(format!("superseded by {}", h["superseded_by"].as_str().unwrap_or("a later decision"))),
             });
         }

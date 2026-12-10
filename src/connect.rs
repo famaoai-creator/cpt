@@ -574,7 +574,8 @@ pub fn for_session(
     launch_env.insert("CPT_MCP_NAME".into(), json!(name));
     launch_env.insert("CPT_RUN".into(), json!(run));
     launch_env.insert("CPT_ROOT".into(), json!(root.to_string_lossy()));
-    for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str())) {
+    // The launch's key goes with its name: the bridge shows it as the session does.
+    for (k, val) in pass_env.iter().filter(|(k, _)| STORE_ENV.contains(&k.as_str()) || k == crate::life::KEY_ENV) {
         launch_env.insert(k.clone(), json!(val));
     }
     if v.as_object().is_some_and(|m| m.contains_key("url")) {

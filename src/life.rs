@@ -345,6 +345,62 @@ pub struct Launch {
     pub ended: bool,
 }
 
+/// The variable that holds a launch's key: what a process shows to be taken for the launch
+/// `CPT_RUN` names. cpt gives it to the agent it starts and to what that agent starts.
+pub const KEY_ENV: &str = "CPT_RUN_KEY";
+
+/// A new launch key: 32 random bytes, in hex. The launch's record keeps only its SHA-256
+/// (`key_sha256`), so the log does not let its reader be the launch.
+pub fn new_key() -> Result<String, String> {
+    let mut b = [0u8; 32];
+    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// What a launch's record keeps of its key.
+pub fn key_sha256(key: &str) -> String {
+    crate::audit::sha256_hex(key.as_bytes())
+}
+
+impl Launch {
+    /// Whether `key` is this launch's: a launch's name (`run-<time>-<pid>`) is no secret,
+    /// its key is. A launch recorded without a key (before cpt gave one) has none to show.
+    pub fn holds_key(&self, key: Option<&str>) -> Result<(), String> {
+        let Some(want) = self.start["key_sha256"].as_str() else { return Ok(()) };
+        let run = self.start["run"].as_str().unwrap_or_default();
+        match key.filter(|k| !k.is_empty()) {
+            None => Err(format!("this says it is the launch {run} but does not show its key ({KEY_ENV}); refused")),
+            Some(k) if key_sha256(k) != want => Err(format!("this says it is the launch {run} but its key is another's; refused")),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Whether what says it is this launch may act as it: it holds the launch's key, the
+    /// launch has not ended, and the compartment and role it names are the recorded ones.
+    pub fn claimed(&self, key: Option<&str>, compartment: Option<&str>, role: Option<&str>) -> Result<(), String> {
+        self.holds_key(key)?;
+        let run = self.start["run"].as_str().unwrap_or_default();
+        if self.ended {
+            return Err(format!("the launch {run} has ended: nothing acts as it any more; refused"));
+        }
+        if let (Some(said), Some(was)) = (compartment.filter(|s| !s.is_empty()), self.start["compartment"].as_str()) {
+            if said != was {
+                return Err(format!("this says it acts for '{said}' but the launch {run} was started for '{was}'; refused"));
+            }
+        }
+        if let Some(said) = role.filter(|r| !r.is_empty()) {
+            let was = self.start["role"].as_str();
+            if was != Some(said) {
+                return Err(format!(
+                    "this says it is the role '{said}' but the launch {run} was started {}; refused",
+                    was.map_or("without a role".to_owned(), |w| format!("as '{w}'"))
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The launch `run`, if the log has its start.
 pub fn launch(root: &Path, run: &str) -> Result<Option<Launch>, String> {
     let index = crate::index::load(root)?;

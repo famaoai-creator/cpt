@@ -482,7 +482,8 @@ pub fn advise(p: &Place, state: &Path, id: &str, h: &Handed, by: &str) -> Result
         (None, Some(v)) => v,
         _ => "none",
     };
-    let j = crate::judgment::of_word(&h.role, word, &text, h.run.clone(), h.error.clone());
+    let mut j = crate::judgment::of_word(&h.role, word, &text, h.run.clone(), h.error.clone());
+    j.engine = crate::judgment::engine_of_run(&p.root, h.run.as_deref());
     crate::judgment::record(&p.root, &p.compartment, "accept", &format!("{}:{id}", p.compartment), None, &j)
 }
 

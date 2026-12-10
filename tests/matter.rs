@@ -362,6 +362,57 @@ fn a_ledger_decision_that_stands_moves_a_matter_and_a_withdrawn_one_does_not() {
     assert_eq!(t.matter("m3")["state"], "wait");
 }
 
+#[test]
+fn a_decision_moves_a_matter_only_when_the_one_named_decided_it_and_it_is_confirmed() {
+    use cpt::ledger::{self, Actor, Decide, Policy};
+    let t = T::new();
+    let text = APPROVAL.replace("decision = \"req/I-0001\"", "decision = \"req/I-0001\", by = \"member:sales/*\", confirmed = true");
+    fs::write(t.config.join("processes/approval.toml"), &text).unwrap();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\n[intake.issues]\nkind = \"drop\"\n[process.approval]\nfile = \"approval.toml\"\nsha256 = \"{}\"\n",
+            cpt::audit::sha256_hex(text.as_bytes())
+        ),
+    )
+    .unwrap();
+    fs::write(t.root.join("b/inbox/issues/a.md"), "approve?").unwrap();
+    fs::create_dir_all(t.root.join("b/work")).unwrap();
+    fs::write(t.root.join("b/work/approval.eml"), "approved. tanaka").unwrap();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    let pol = Policy::default();
+    let mail = || vec![ledger::evidence(&p, &pol, "work/approval.eml=mail").unwrap()];
+    ledger::raise(&p, "req", "go ahead?", None, None, "person:t", Default::default()).unwrap();
+    t.tick();
+    let decide = |who: &str, evidence, sup: Option<&str>| Decide {
+        value: serde_json::json!("yes"),
+        options: None,
+        decided_by: Actor::parse(who, None).unwrap(),
+        decided_at: "2026-12-01".into(),
+        via: None,
+        evidence,
+        supersedes: sup.map(str::to_owned),
+        change: sup.map(|_| "change".to_owned()),
+        reason: sup.map(|_| "asked the department".to_owned()),
+    };
+    // The one who records it decides it themselves, with evidence: not the one the edge names.
+    let (mine, sure) = ledger::decide(&p, &pol, "req", "I-0001", decide("member:me", mail(), None), "person:t").unwrap();
+    assert_eq!(sure, "confirmed");
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // The department's head decided, as the person says: stated only, so the matter waits.
+    let (theirs, sure) = ledger::decide(&p, &pol, "req", "I-0001", decide("member:sales/tanaka", vec![], Some(&mine)), "person:t").unwrap();
+    assert_eq!(sure, "stated");
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // Confirmed with their mail: now it moves, by that decision.
+    ledger::confirm(&p, &pol, "req", "I-0001", None, "2026-12-02", None, mail(), "person:t").unwrap();
+    t.tick();
+    let m = t.matter("m1");
+    assert_eq!(m["state"], "go");
+    assert!(m.to_string().contains(&format!("decision:req/{theirs}")), "{m}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_differs_once() {

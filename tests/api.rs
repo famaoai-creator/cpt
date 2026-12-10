@@ -197,6 +197,18 @@ fn an_api_agent_works_through_the_hook() {
     assert_eq!(row["launches"], 2, "{cost}");
     assert_eq!(row["tokens"]["input"], 400, "{cost}");
     assert_eq!(row["tokens"]["cache_read"], 200);
+
+    // Each launch got a key of its own: the log has its hash, and the hook took the calls
+    // above only because the agent showed the key.
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    let keys: std::collections::BTreeSet<String> = audit
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["event"] == "start")
+        .map(|l| l["key_sha256"].as_str().expect("a launch has a key").to_owned())
+        .collect();
+    assert_eq!(keys.len(), 2, "one key for each launch");
+    assert!(!audit.contains(cpt::life::KEY_ENV), "the key itself is not in the log");
 }
 
 #[test]

@@ -67,6 +67,10 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 .chain(cpt_adapter::driver::builtin::env_vars())
                 .filter_map(|k| std::env::var(&k).ok().map(|v| (k, v)))
                 .collect();
+            // The launch's key: the agent and what it starts show it to be taken for this
+            // launch; the record keeps its SHA-256.
+            let run_key = cpt::life::new_key()?;
+            pass_env.push((cpt::life::KEY_ENV.to_owned(), run_key.clone()));
             if let Some(d) = delegated_by {
                 // Only a running directing session with a live grant, in this compartment,
                 // for a role of its team.
@@ -255,6 +259,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let written: serde_json::Map<String, serde_json::Value> =
                 plan.files.iter().map(|(f, text)| (f.display().to_string(), json!(cpt::audit::sha256_hex(text.as_bytes())))).collect();
             more.insert("files_sha256".into(), json!(written));
+            more.insert("key_sha256".into(), json!(cpt::life::key_sha256(&run_key)));
             more.insert("protected".into(), json!(plan.protected));
             if !plan.skills.is_empty() {
                 let skills: serde_json::Map<String, serde_json::Value> =
@@ -428,6 +433,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 Ok(_) => {
                     let state_dir = state_dir();
                     let run = std::env::var("CPT_RUN").ok();
+                    let key = std::env::var(cpt::life::KEY_ENV).ok();
                     let agent_home = std::env::var_os(cpt::run::AGENT_HOME_ENV).map(PathBuf::from);
                     let role = std::env::var(cpt::label::ROLE_ENV).ok().filter(|r| !r.is_empty());
                     let tree_root = std::env::var_os(hook::ROOT_ENV).filter(|r| !r.is_empty()).map(PathBuf::from);
@@ -444,6 +450,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                         protected: &[],
                         root: tree_root.as_deref(),
                         reads: None,
+                        key: key.as_deref(),
                     };
                     hook::run(&*adapter, &input, &env, &std::env::current_dir().unwrap_or_default())
                 }

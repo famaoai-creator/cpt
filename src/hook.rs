@@ -64,6 +64,8 @@ pub struct HookEnv<'a> {
     /// The tools of each connection that only read (from the launch's record): the only
     /// connector tools a session calls itself (see `connect::Connections::reads`).
     pub reads: Option<&'a Value>,
+    /// `CPT_RUN_KEY`: the key of the launch `run` names (see [`crate::life::KEY_ENV`]).
+    pub key: Option<&'a str>,
 }
 
 /// The variable that names the launch's managed tree.
@@ -354,6 +356,10 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
                 "this session was stopped from outside ({why}). Every further tool call will be refused: \
                  end your turn now with a short summary"
             )));
+        }
+        // The launch is the one whose key the session holds, not the one it names.
+        if let Err(why) = l.holds_key(env.key) {
+            return Ok(Some(why));
         }
         // The compartment comes from the launch, whatever the session's variables say.
         if let (Some(said), Some(was)) = (env.session.filter(|s| !s.is_empty()), l.start["compartment"].as_str()) {
