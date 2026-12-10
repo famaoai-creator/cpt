@@ -181,7 +181,10 @@ impl Adapter for Claude {
                 ".claude/agents",
                 ".claude/commands",
             ]),
-            model_limits: CLAUDE_MODELS.iter().map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o), tier: Some(claude_tier(m).into()) }).collect(),
+            model_limits: CLAUDE_MODELS
+                .iter()
+                .map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o), tier: Some(claude_tier(m).into()) })
+                .collect(),
             // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
             // starts the servers of .mcp.json files up to / and of its folder's .claude.json.
             mcp: Some(McpLoading {

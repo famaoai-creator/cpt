@@ -69,10 +69,7 @@ impl Form {
     pub fn check(&self) -> Result<(), String> {
         let name = self.file.strip_prefix("ext/").and_then(|f| f.strip_suffix(".toml")).unwrap_or_default();
         if !crate::config::valid_name(name) || name == "console" {
-            return Err(format!(
-                "file {:?}: a form sets one extension's settings, ext/<name>.toml (not ext/console.toml, nor cpt's own files)",
-                self.file
-            ));
+            return Err(format!("file {:?}: a form sets one extension's settings, ext/<name>.toml (not ext/console.toml, nor cpt's own files)", self.file));
         }
         if !(self.title.is_string() || self.title.is_object()) {
             return Err("title: a text, or {\"ja\": ..., \"en\": ...}".into());
@@ -316,7 +313,11 @@ fn one_of(s: &Value, v: &Value, at: &str) -> Result<(), String> {
 
 fn in_range(s: &Value, x: f64, at: &str) -> Result<(), String> {
     if s["minimum"].as_f64().is_some_and(|m| x < m) || s["maximum"].as_f64().is_some_and(|m| x > m) {
-        return Err(format!("{at}: from {} to {}", s["minimum"].as_f64().map_or("…".into(), |m| m.to_string()), s["maximum"].as_f64().map_or("…".into(), |m| m.to_string())));
+        return Err(format!(
+            "{at}: from {} to {}",
+            s["minimum"].as_f64().map_or("…".into(), |m| m.to_string()),
+            s["maximum"].as_f64().map_or("…".into(), |m| m.to_string())
+        ));
     }
     Ok(())
 }
@@ -346,7 +347,12 @@ mod tests {
         let f = voice();
         f.check().unwrap();
         let text = "# mine\nfolder = \"/rec\"\nkeep_days = 30 # kept\n\n[providers.local]\nadapter = \"whisper-cpp\"\nweights = \"/w.bin\"\n";
-        let t = apply(&f, text, &json!({ "providers": { "local": { "language": "ja", "timeout_seconds": "600" }, "cloud": { "adapter": "command", "env": "API_KEY" } } })).unwrap();
+        let t = apply(
+            &f,
+            text,
+            &json!({ "providers": { "local": { "language": "ja", "timeout_seconds": "600" }, "cloud": { "adapter": "command", "env": "API_KEY" } } }),
+        )
+        .unwrap();
         assert!(t.contains("# mine") && t.contains("# kept") && t.contains("weights = \"/w.bin\""), "{t}");
         let v: toml::Table = toml::from_str(&t).unwrap();
         assert_eq!(v["providers"]["local"]["timeout_seconds"].as_integer(), Some(600));

@@ -8,13 +8,22 @@ use serde_json::{json, Value};
 /// One thing an agent did, as cpt tells it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AskEvent {
-    TurnStarted { index: usize },
+    TurnStarted {
+        index: usize,
+    },
     /// A piece of the agent's answer.
     Text(String),
     /// A tool call: its id, what it is (as the agent names it, one line), and how it
     /// stands (`started`, `completed`, `failed`).
-    Tool { id: String, title: String, status: String },
-    TurnEnded { index: usize, error: Option<String> },
+    Tool {
+        id: String,
+        title: String,
+        status: String,
+    },
+    TurnEnded {
+        index: usize,
+        error: Option<String>,
+    },
 }
 
 /// The most of a tool's title an event carries, in characters.
@@ -151,8 +160,12 @@ mod tests {
     #[test]
     fn what_an_agent_does_is_said_in_one_vocabulary_whatever_its_protocol() {
         // ACP: text, a tool call, its end; a plan says nothing.
-        assert_eq!(of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hi" } }))), [AskEvent::Text("hi".into())]);
-        let started = of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read  a.md\n", "status": "pending" })));
+        assert_eq!(
+            of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "hi" } }))),
+            [AskEvent::Text("hi".into())]
+        );
+        let started =
+            of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read  a.md\n", "status": "pending" })));
         assert_eq!(started, [AskEvent::Tool { id: "c1".into(), title: "Read a.md".into(), status: "started".into() }]);
         let done = of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed" })));
         assert_eq!(done[0].json()["status"], "completed");
@@ -167,9 +180,15 @@ mod tests {
         assert_eq!(f.json()["status"], "failed");
         assert!(of(AskProtocol::CodexAppServer, &item("item/completed", json!({ "type": "agentMessage", "id": "i2" }))).is_empty());
         // Claude Code's stream-json: text and a tool use; then the tool's result.
-        let a = of(AskProtocol::ClaudeStreamJson, &json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "hi" }, { "type": "tool_use", "id": "t1", "name": "Bash" }] } }));
+        let a = of(
+            AskProtocol::ClaudeStreamJson,
+            &json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "hi" }, { "type": "tool_use", "id": "t1", "name": "Bash" }] } }),
+        );
         assert_eq!(a, [AskEvent::Text("hi".into()), AskEvent::Tool { id: "t1".into(), title: "Bash".into(), status: "started".into() }]);
-        let u = of(AskProtocol::ClaudeStreamJson, &json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "is_error": true }] } }));
+        let u = of(
+            AskProtocol::ClaudeStreamJson,
+            &json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "is_error": true }] } }),
+        );
         assert_eq!(u[0].json()["status"], "failed");
         // A long title is cut, on a character.
         let long = &of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "x", "title": "あ".repeat(500) })))[0];

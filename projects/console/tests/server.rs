@@ -179,7 +179,8 @@ fn kits_forms_and_voice_ask_cpt_and_act_only_for_the_person() {
     let c = console(d.path());
     // Nothing is adopted or dropped by a console that acts for no one.
     for p in ["/api/kits/adopt", "/api/kits/drop"] {
-        let (s, v) = call(&c, "POST", p, Some(json!({ "kit": "k", "request": "label", "compartment": "company-a", "intake": "x", "name": "a.txt", "text": "t" })));
+        let (s, v) =
+            call(&c, "POST", p, Some(json!({ "kit": "k", "request": "label", "compartment": "company-a", "intake": "x", "name": "a.txt", "text": "t" })));
         assert_eq!(s, 200);
         assert_eq!(v["saved"], false, "{p}: {v}");
         assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{p}: {v}");

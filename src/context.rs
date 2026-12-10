@@ -94,8 +94,10 @@ pub struct Limits {
 /// and change (`cpt models`).
 pub fn windows(config: Option<&Path>) -> Result<serde_json::Value, String> {
     let l = Limits::load(config)?;
-    let set: Vec<serde_json::Value> = l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output, "agent": e.agent, "tier": e.tier })).collect();
-    let builtin: Vec<serde_json::Value> = builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier })).collect();
+    let set: Vec<serde_json::Value> =
+        l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output, "agent": e.agent, "tier": e.tier })).collect();
+    let builtin: Vec<serde_json::Value> =
+        builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier })).collect();
     Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "set": set, "builtin": builtin }))
 }
 

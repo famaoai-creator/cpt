@@ -264,7 +264,8 @@ fn ask_events_say_the_turn_its_tool_calls_and_end_with_the_whole_answer() {
     assert!(ok, "{err}\n{out}");
     let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert!(lines.iter().all(|l| l["schema"] == "cpt.ask-event/1"), "{out}");
-    let kinds: Vec<String> = lines.iter().map(|l| format!("{}{}", l["event"].as_str().unwrap(), l["state"].as_str().map(|s| format!(":{s}")).unwrap_or_default())).collect();
+    let kinds: Vec<String> =
+        lines.iter().map(|l| format!("{}{}", l["event"].as_str().unwrap(), l["state"].as_str().map(|s| format!(":{s}")).unwrap_or_default())).collect();
     assert_eq!(kinds.first().map(String::as_str), Some("turn:started"), "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "tool"), "the Write call is said: {kinds:?}");
     let n = kinds.len();

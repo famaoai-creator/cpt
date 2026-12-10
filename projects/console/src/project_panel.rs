@@ -38,7 +38,9 @@ impl Contribution {
     pub fn title(&self) -> String {
         match &self.body {
             Body::Panel(p) => p.title.clone(),
-            Body::Form(f) => f.title.as_str().map(str::to_owned).or_else(|| f.title["ja"].as_str().or(f.title["en"].as_str()).map(str::to_owned)).unwrap_or_default(),
+            Body::Form(f) => {
+                f.title.as_str().map(str::to_owned).or_else(|| f.title["ja"].as_str().or(f.title["en"].as_str()).map(str::to_owned)).unwrap_or_default()
+            }
         }
     }
 
@@ -155,7 +157,9 @@ pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, 
             form.check().map_err(|e| format!("{}: form: {e}", path.display()))?;
             Ok(Contribution { project: c.project, body: Body::Form(form) })
         }
-        ("static" | "form", _, _) => Err(format!("{}: kind {:?} has its {} and nothing else", path.display(), c.kind, if c.kind == "form" { "form" } else { "panel" })),
+        ("static" | "form", _, _) => {
+            Err(format!("{}: kind {:?} has its {} and nothing else", path.display(), c.kind, if c.kind == "form" { "form" } else { "panel" }))
+        }
         (k, _, _) => Err(format!("{}: kind {k:?}: \"static\" (a panel) or \"form\" (a settings form)", path.display())),
     }
 }
@@ -430,7 +434,8 @@ mod tests {
         assert_eq!(f["check_sha256"].as_str(), Some("b".repeat(64).as_str()));
         assert_eq!(t["form"].as_array().unwrap().len(), 1);
         // A panel's registration is made anew (nothing of a form's is kept there).
-        let p = registration_text_in(&mine.replace("[[form]]", "[[panel]]"), "panel", "project-voice", "Voice", "console/panels/voice.json", &"c".repeat(64)).unwrap();
+        let p = registration_text_in(&mine.replace("[[form]]", "[[panel]]"), "panel", "project-voice", "Voice", "console/panels/voice.json", &"c".repeat(64))
+            .unwrap();
         assert!(!p.contains("check"), "{p}");
     }
 

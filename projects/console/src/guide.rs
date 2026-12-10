@@ -33,7 +33,8 @@ pub fn kit_page(list: &Value, status: Result<&Value, &str>, accepted: bool, comp
     let mut entrances = Vec::new();
     let mut recipes = Vec::new();
     match status {
-        Err(why) => steps.push(json!({ "kind": "kit-adopted", "done": false, "required": true, "title": t("状態を読めません", "Its state cannot be read"), "detail": why })),
+        Err(why) => steps
+            .push(json!({ "kind": "kit-adopted", "done": false, "required": true, "title": t("状態を読めません", "Its state cannot be read"), "detail": why })),
         Ok(st) => {
             for r in st["requests"].as_array().into_iter().flatten() {
                 let what = r["request"].as_str().unwrap_or("label");
@@ -131,7 +132,8 @@ pub fn summary(what: &str, text: &str, ja: bool) -> Vec<String> {
             Some(false) => t("シェルなし", "no shell"),
             _ => t("シェルあり", "shell"),
         };
-        let conns = list(x.get("connections")).map(|c| if c.is_empty() { t("接続なし", "no connections") } else { format!("{}{c}", t("接続：", "connections ")) });
+        let conns =
+            list(x.get("connections")).map(|c| if c.is_empty() { t("接続なし", "no connections") } else { format!("{}{c}", t("接続：", "connections ")) });
         let parts: Vec<String> = [write, Some(shell), conns].into_iter().flatten().collect();
         out.push(format!("{}{k}：{}", t("＋ 役割 ", "+ role "), parts.join(t("・", ", ").as_str())));
     }
@@ -170,7 +172,11 @@ fn merge_table(into: &mut Table, from: &Table, at: &str) -> Result<(), String> {
             }
             (Some(Item::Value(mine)), Item::Value(theirs)) => {
                 if plain_value(mine) != plain_value(theirs) {
-                    return Err(format!("{path}: the file says {}, the kit asks {} — change it yourself if the kit's is wanted", mine.to_string().trim(), theirs.to_string().trim()));
+                    return Err(format!(
+                        "{path}: the file says {}, the kit asks {} — change it yourself if the kit's is wanted",
+                        mine.to_string().trim(),
+                        theirs.to_string().trim()
+                    ));
                 }
             }
             (Some(_), _) => return Err(format!("{path}: the file and the kit give it different shapes")),
@@ -225,7 +231,11 @@ mod tests {
         assert_eq!(p["entrances"][1], json!({ "intake": "transcripts", "opens": ["minutes"] }));
         assert_eq!(p["recipes"], json!(["minutes"]));
         let adopt = p["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "kit-adopted").unwrap();
-        assert!(adopt["summary"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("work/minutes") && l.as_str().unwrap().contains("シェルなし")));
+        assert!(adopt["summary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("work/minutes") && l.as_str().unwrap().contains("シェルなし")));
         assert_eq!(adopt["fix"]["kind"], "adopt");
         // Done only when cpt reads it done.
         let p = kit_page(&list, Ok(&status(true, true)), true, Some("company-a"), true);
