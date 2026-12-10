@@ -11,7 +11,8 @@
 //!
 //! ```toml
 //! owner = "Taro Yamada"      # the person accountable for what the rules decide (required)
-//! tz = "+09:00"              # for `hours`; default +00:00
+//! tz = "Asia/Tokyo"          # for `hours` and the day of `daily`: a name (summer time
+//!                            # followed) or an offset ("+09:00"); default +00:00
 //! packs = ["financial"]      # control packs in <config>/controls/<name>.toml: they only tighten
 //!
 //! [[rule]]
@@ -399,7 +400,7 @@ pub struct Policy {
     pub owner: Option<String>,
     pub tz: String,
     #[serde(skip)]
-    tz_minutes: i64,
+    zone: Zone,
     pub packs: BTreeMap<String, Pack>,
     pub rules: Vec<Effective>,
     /// Rules not used, and why.
@@ -456,19 +457,57 @@ pub fn rule_id(r: &Rule) -> String {
     format!("r-{}", &audit::sha256_hex(text.as_bytes())[..12])
 }
 
-fn parse_tz(tz: &str) -> Result<i64, String> {
-    let bad = || format!("tz is like +09:00 or -05:00; not {tz:?}");
+/// The policy's time zone: a fixed offset, or a named zone whose offset is read for each
+/// moment (summer time). Never one offset taken at load for a named zone: a process that
+/// runs across a change would be an hour off (model A7).
+#[derive(Debug, Clone)]
+pub enum Zone {
+    Fixed(i64),
+    Named(jiff::tz::TimeZone),
+}
+
+impl Default for Zone {
+    fn default() -> Self {
+        Zone::Fixed(0)
+    }
+}
+
+impl Zone {
+    /// The offset from UTC at unix second `at`, in seconds.
+    pub fn offset_at(&self, at: i64) -> i64 {
+        match self {
+            Zone::Fixed(s) => *s,
+            Zone::Named(tz) => jiff::Timestamp::from_second(at).map(|t| tz.to_offset(t).seconds() as i64).unwrap_or(0),
+        }
+    }
+}
+
+impl Policy {
+    /// Unix second `at` moved to the policy's local time (its minute of the day and its day).
+    pub fn local(&self, at: i64) -> i64 {
+        at + self.zone.offset_at(at)
+    }
+}
+
+/// `+09:00` / `-05:30`, or a time zone name of the built-in database (`Asia/Tokyo`).
+pub fn parse_tz(tz: &str) -> Result<Zone, String> {
+    let bad = || format!("tz is an offset like +09:00 or -05:00, or a time zone name like Asia/Tokyo; not {tz:?}");
     let (sign, rest) = match tz.as_bytes().first() {
         Some(b'+') => (1, &tz[1..]),
         Some(b'-') => (-1, &tz[1..]),
-        _ => return Err(bad()),
+        _ => {
+            if tz.is_empty() || tz.len() > 64 || !tz.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b)) {
+                return Err(bad());
+            }
+            return jiff::tz::TimeZone::get(tz).map(Zone::Named).map_err(|_| bad());
+        }
     };
     let (h, m) = rest.split_once(':').ok_or_else(bad)?;
     let (h, m): (i64, i64) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
     if h > 14 || m > 59 {
         return Err(bad());
     }
-    Ok(sign * (h * 60 + m))
+    Ok(Zone::Fixed(sign * (h * 3600 + m * 60)))
 }
 
 /// `HH:MM-HH:MM` in minutes of the day; a window past midnight wraps (22:00-06:00).
@@ -522,7 +561,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
     let sha256 =
         Some(audit::sha256_hex(format!("{}\n--\n{}", fs::read_to_string(&path).unwrap_or_default(), cedar_text.clone().unwrap_or_default()).as_bytes()));
     let tz = f.tz.clone().unwrap_or_else(|| "+00:00".into());
-    let tz_minutes = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
+    let zone = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
     let cedar_rules = match &cedar_text {
         Some(t) => Some(crate::cedar::parse_rules(t, &cedar_path.display().to_string(), DELEGABLE)?),
         None => None,
@@ -800,7 +839,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             Remind { after_secs: after, every_secs: every }
         }
     };
-    Ok(Policy { owner: f.owner, tz, tz_minutes, packs, rules, dropped, breaker, sha256, cedar, cedar_policies, via: f.via, remind })
+    Ok(Policy { owner: f.owner, tz, zone, packs, rules, dropped, breaker, sha256, cedar, cedar_policies, via: f.via, remind })
 }
 
 /// What a record rule must say: one compartment, a calendar source of it, a daily cap, and
@@ -1242,7 +1281,7 @@ pub enum Considered {
 
 /// Whether a rule decides `a` now (holds, hours, counts, shadow), recording nothing.
 pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considered, String> {
-    let local = now + p.tz_minutes * 60;
+    let local = p.local(now);
     let minute = (local.rem_euclid(86_400) / 60) as u32;
     let today = crate::clock::date(local);
     let l = ledger(state)?;
@@ -1390,7 +1429,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     let mut l = ledger(state)?;
     let mut mode = r.mode;
     let mut why = r.why.clone();
-    let today = crate::clock::date(now + p.tz_minutes * 60);
+    let today = crate::clock::date(p.local(now));
     // Again under the lock: another process may have decided, or someone held, since
     // `consider` (keys take minutes).
     if mode == Mode::Live {
@@ -1483,7 +1522,7 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
     // a forbid, or a pack that keeps the rule in the shadow (it is no longer live).
     if !p.cedar.is_empty() {
         let now = crate::clock::now_unix();
-        let local = now + p.tz_minutes * 60;
+        let local = p.local(now);
         let minute = (local.rem_euclid(86_400) / 60) as u32;
         let today = crate::clock::date(local);
         let l = ledger(state)?;
@@ -1683,9 +1722,17 @@ mod tests {
         assert!(in_window("22:00-06:00", 60));
         assert!(!in_window("22:00-06:00", 12 * 60));
         assert!(parse_hours("9-18").is_err());
-        assert_eq!(parse_tz("+09:00").unwrap(), 540);
-        assert_eq!(parse_tz("-05:30").unwrap(), -330);
+        assert_eq!(parse_tz("+09:00").unwrap().offset_at(0), 540 * 60);
+        assert_eq!(parse_tz("-05:30").unwrap().offset_at(0), -330 * 60);
         assert!(parse_tz("09:00").is_err());
+        // A name: its offset at each moment, summer time followed.
+        assert_eq!(parse_tz("Asia/Tokyo").unwrap().offset_at(1_796_000_000), 9 * 3600);
+        let ny = parse_tz("America/New_York").unwrap();
+        assert_eq!(ny.offset_at(1_767_225_600), -5 * 3600, "2026-01-01: standard time");
+        assert_eq!(ny.offset_at(1_782_864_000), -4 * 3600, "2026-07-01: summer time");
+        for bad in ["Mars/Base", "", "Asia/Tokyo\"x", "../../etc/passwd"] {
+            assert!(parse_tz(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -2004,7 +2051,7 @@ mod tests {
         write(&cfg, POLICY_FILE, &format!("packs = [\"one-a-day\"]\n{}mode = \"live\"\n", RECORD.replace("daily = 1", "daily = 5")));
         let p = load(&cfg).unwrap();
         let rule = p.rules[0].id.clone();
-        let local = crate::clock::now_unix() + p.tz_minutes * 60;
+        let local = p.local(crate::clock::now_unix());
         let started = |n: u64, day: String, subject: &str| Decided {
             n,
             at: String::new(),

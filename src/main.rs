@@ -272,7 +272,7 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
 Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shadow):
   cpt autonomy templates                   the policy templates: autonomous (the default: day-to-day
                                            decisions without a person), fsa, nist (control packs over it)
-  cpt autonomy init --owner <name> [--template <t>] [--tz +09:00] [--replace]
+  cpt autonomy init --owner <name> [--template <t>] [--tz +09:00|Asia/Tokyo] [--replace]
                                            write the template's autonomy.toml (and its packs)  [person]
   cpt autonomy [show]                      the policy as it applies (control packs folded in), rules not
                                            used and why, the holds

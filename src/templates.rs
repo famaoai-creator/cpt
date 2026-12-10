@@ -53,13 +53,9 @@ pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>
     if owner.trim().is_empty() || owner.chars().count() > 100 || owner.chars().any(|c| c.is_control() || c == '"' || c == '\\') {
         return Err("--owner names the person who answers for the rules (1 to 100 characters, no quotes)".into());
     }
-    let tz_ok = tz.len() == 6
-        && (tz.starts_with('+') || tz.starts_with('-'))
-        && tz.as_bytes()[3] == b':'
-        && tz[1..3].bytes().chain(tz[4..].bytes()).all(|b| b.is_ascii_digit());
-    if !tz_ok {
-        return Err("--tz is an offset such as +09:00".into());
-    }
+    // An offset (+09:00) or a time zone name (Asia/Tokyo), as the policy reads it; nothing
+    // else goes into the file.
+    crate::autonomy::parse_tz(tz).map_err(|e| format!("--{e}"))?;
     // The templates are written with \n; a checkout may have given them \r\n (Windows).
     let mut policy = BASE.replace("\r\n", "\n").replace("{owner}", owner).replace("{tz}", tz);
     if !packs.is_empty() {
@@ -156,5 +152,7 @@ mod tests {
         assert!(render("autonomous", "a\"b", "+09:00").is_err());
         assert!(render("autonomous", "P", "9").is_err());
         assert!(render("lenient", "P", "+09:00").is_err());
+        assert!(render("autonomous", "P", "Asia/Tokyo").unwrap()[0].1.contains("tz = \"Asia/Tokyo\""));
+        assert!(render("autonomous", "P", "Tokyo\"\n[x]").is_err() && render("autonomous", "P", "09:00").is_err());
     }
 }

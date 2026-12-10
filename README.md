@@ -1255,7 +1255,10 @@ cpt は、人が介在しなくても日々の仕事が進むことを前提に�
 cpt autonomy templates                               # ひな形の一覧
 cpt autonomy init --owner "山田太郎"                 # 既定：autonomous
 cpt autonomy init --owner "山田太郎" --template fsa  # 金融機関向け
+cpt autonomy init --owner "山田太郎" --tz America/New_York   # 時刻帯：地域の名前か時差（既定 +09:00）
 ```
+
+時刻帯（`tz`）は、規則の `hours` と `daily` の「1日」を決めます。地域の名前（`Asia/Tokyo`、`America/New_York`）を書くと、夏時間の切り替えにも従います。時差は判断のたびにその時点で求めるので、切り替えの前から動いているプロセスでもずれません（[形式モデル A7](docs/formal/autonomy/a7_named_zone.py)）。地域のデータは cpt に組み込んだものを使い、OS によって変わりません。
 
 | ひな形 | 中身 | 向いている使い方 |
 |---|---|---|
@@ -1272,7 +1275,7 @@ cpt autonomy init --owner "山田太郎" --template fsa  # 金融機関向け
 
 ```toml
 owner = "山田太郎"         # 規則が決めたことに責任を持つ人（規則があるなら必須）
-tz = "+09:00"              # hours の時間帯
+tz = "Asia/Tokyo"          # hours の時間帯と daily の「1日」。地域の名前（夏時間に従う）か、時差（"+09:00"）
 packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml）。締める方向にだけ働く
 
 [[rule]]
