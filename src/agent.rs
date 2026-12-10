@@ -424,7 +424,7 @@ impl Agent {
     fn save(&self) -> Result<(), String> {
         let p = self.conv_path("json");
         if let Some(d) = p.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let v = json!({ "protocol": self.config.protocol, "model": self.config.model, "messages": self.messages });
         let tmp = p.with_extension("json.tmp");
@@ -557,54 +557,7 @@ impl Drop for Agent {
     }
 }
 
-/// Where an address may not lead: this machine, and private, shared and link-local networks.
-pub fn private_address(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
-    match ip {
-        IpAddr::V4(a) => {
-            let o = a.octets();
-            a.is_loopback()
-                || a.is_private()
-                || a.is_link_local()
-                || a.is_unspecified()
-                || a.is_broadcast()
-                || o[0] == 0
-                || (o[0] == 100 && (64..128).contains(&o[1]))
-        }
-        IpAddr::V6(a) => {
-            let s = a.segments();
-            a.is_loopback()
-                || a.is_unspecified()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || a.to_ipv4_mapped().is_some_and(|v| private_address(IpAddr::V4(v)))
-        }
-    }
-}
-
 /// WebFetch, once the hook has allowed `web`: (text, is_error).
-/// A resolver that gives only the addresses WebFetch checked.
-#[derive(Debug)]
-struct Pinned(Vec<std::net::SocketAddr>);
-
-impl ureq::unversioned::resolver::Resolver for Pinned {
-    fn resolve(
-        &self,
-        _uri: &ureq::http::Uri,
-        _config: &ureq::config::Config,
-        _timeout: ureq::unversioned::transport::NextTimeout,
-    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let mut out = self.empty();
-        for a in self.0.iter().take(16) {
-            out.push(*a);
-        }
-        if self.0.is_empty() {
-            return Err(ureq::Error::HostNotFound);
-        }
-        Ok(out)
-    }
-}
-
 fn web_fetch(a: &Value) -> Result<(String, bool), String> {
     let url = a["url"].as_str().ok_or("WebFetch needs url")?;
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).ok_or("WebFetch takes http and https addresses")?;
@@ -623,13 +576,13 @@ fn web_fetch(a: &Value) -> Result<(String, bool), String> {
     let port = port.unwrap_or(if url.starts_with("https") { 443 } else { 80 });
     use std::net::ToSocketAddrs;
     let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
-    if addrs.is_empty() || addrs.iter().any(|s| private_address(s.ip())) {
+    if addrs.is_empty() || addrs.iter().any(|s| crate::egress::internal(s.ip())) {
         return Err(format!("{host} is on this machine or a private network; WebFetch reaches public addresses only"));
     }
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false).build();
     // Connect to the addresses just checked, not to what a second lookup returns (a host
     // that answers with a public address, then a private one).
-    let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), Pinned(addrs));
+    let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), crate::egress::Pinned(addrs));
     let mut resp = http.get(url).header("user-agent", "cpt-agent").call().map_err(|e| format!("{url}: {e}"))?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
@@ -898,7 +851,7 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
     if !path.ends_with(CONFIG_FILE) {
         return Err(no());
     }
-    let text = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let sha = crate::audit::sha256_hex(&text);
     let root = crate::find_root(Path::new(&c.dir)).ok_or_else(no)?;
     let index = crate::index::load(&root)?;

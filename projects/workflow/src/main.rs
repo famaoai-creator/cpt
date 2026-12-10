@@ -108,7 +108,7 @@ fn verified_note_bytes(folder: &Path, note: &str, hash: &str) -> Result<Vec<u8>>
     }
     let mut data = Vec::new();
     std::fs::File::open(&path).and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut data)).map_err(|_| "cannot read knowledge note")?;
-    if data.len() as u64 > MAX_NOTE_BYTES || std::str::from_utf8(&data).is_err() || format!("{:x}", Sha256::digest(&data)) != hash {
+    if data.len() as u64 > MAX_NOTE_BYTES || std::str::from_utf8(&data).is_err() || cpt_client::sha256_hex(&data) != hash {
         return Err("knowledge note no longer matches the selected revision".into());
     }
     Ok(data)
@@ -196,7 +196,7 @@ impl Cpt {
                 || source["compartment"] != *owner
                 || source["note"] != *note
                 || source["sha256"] != *hash
-                || !row["text"].as_str().is_some_and(|text| text.len() as u64 <= MAX_NOTE_BYTES && format!("{:x}", Sha256::digest(text.as_bytes())) == *hash)
+                || !row["text"].as_str().is_some_and(|text| text.len() as u64 <= MAX_NOTE_BYTES && cpt_client::sha256_hex(text.as_bytes()) == *hash)
             {
                 return Err("unexpected knowledge retrieval".into());
             }
@@ -612,7 +612,7 @@ fn plan(
     }
     let nonce = nonce()?;
     let reference = if let Some(project) = project {
-        let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(project, &work.opened_sha256))?));
+        let identity = cpt_client::sha256_hex(serde_json::to_vec(&(project, &work.opened_sha256))?);
         format!("workflow:project:{identity}:{nonce}")
     } else {
         format!("workflow:{nonce}")
@@ -894,7 +894,7 @@ fn main() -> Result<()> {
                 return Err(format!("prerequisite artifacts are unavailable: {}", json!(blocked)).into());
             }
             let task = cpt.task(&work, &inputs, knowledge.as_ref())?;
-            let hash = format!("{:x}", Sha256::digest(task.as_bytes()));
+            let hash = cpt_client::sha256_hex(task.as_bytes());
             if !launch {
                 plan(db, scope, &work, role, &hash, project, (prerequisites, knowledge.as_ref()))?;
             } else {
@@ -970,7 +970,7 @@ fn main() -> Result<()> {
     };
     let plan_stale = if let Some(state) = state.as_ref().filter(|state| state.phase == "planned" && blocked.is_empty()) {
         let knowledge = planned_knowledge(db, &state.reference)?;
-        let actual = format!("{:x}", Sha256::digest(cpt.task(&current, &inputs, knowledge.as_ref())?.as_bytes()));
+        let actual = cpt_client::sha256_hex(cpt.task(&current, &inputs, knowledge.as_ref())?.as_bytes());
         plan.as_ref().and_then(|row| row["task_sha256"].as_str()) != Some(actual.as_str())
             || plan.as_ref().and_then(|row| row["opened_sha256"].as_str()).is_some_and(|hash| hash != current.opened_sha256)
     } else {
@@ -1022,7 +1022,7 @@ mod tests {
         std::fs::create_dir(&notes).unwrap();
         let path = notes.join("契約.md");
         let original = "\u{feff}契約の更新\r\n".as_bytes();
-        let hash = format!("{:x}", Sha256::digest(original));
+        let hash = cpt_client::sha256_hex(original);
         std::fs::write(&path, original).unwrap();
         assert_eq!(verified_note_bytes(&folder, "契約.md", &hash).unwrap(), original);
         std::fs::write(&path, "別の版").unwrap();

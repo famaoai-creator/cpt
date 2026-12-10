@@ -236,7 +236,7 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
     let rule = record_started(place, event)?.and_then(|(_, _, rule)| rule);
     let early = scheduled_end.is_none_or(|end| now < end);
     let key = stop_key(place, event)?;
-    platform::create_private_dir(&state.join("capture-audio")).map_err(|e| e.to_string())?;
+    platform::create_private_dir(&state.join("capture-audio")).map_err(|e| format!("{}: {e}", state.join("capture-audio").display()))?;
     // One stop at a time: two at once must not drop one of them.
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -429,7 +429,7 @@ pub fn run(
     };
     crate::expiry::allows_now(&place.root, &label, crate::expiry::Use::Any).map_err(|why| format!("capture requires an active compartment: {why}"))?;
     let backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
-    if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| e.to_string())? != place.dir {
+    if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| format!("{}: {e}", backend.folder.display()))? != place.dir {
         return Err("capture settings need the current compartment folder".into());
     }
     // The programs the device driver's plans run, each under its tool's name.
@@ -746,7 +746,7 @@ pub fn run(
         "cpt capture-audio"
     };
     let lock_dir = state.join("capture-audio");
-    platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
+    platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
     let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
     let tag = if camera { "-camera" } else { "" };
     let selection_path = lock_dir.join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
@@ -826,7 +826,7 @@ pub fn run(
             return Err("output must be an existing directory under work/".into());
         }
         let directory = place.dir.join(relative);
-        if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir() {
+        if directory.canonicalize().map_err(|e| format!("{}: {e}", directory.display()))? != directory || !directory.is_dir() {
             return Err(crate::CptError::refused("the recording directory may not traverse a link"));
         }
         let destination = crate::locate::locate(&directory, &place.dir)?;
@@ -1237,13 +1237,10 @@ fn screen(
     };
     authorize()?;
     let lock_dir = state.join("capture-audio");
-    platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_dir.join("screen.lock")).map_err(|e| e.to_string())?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"event":event,"status":"busy","slot":slot})),
-        Err(e) => return Err(e.to_string()),
-    }
+    platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
+    let Some(_lock) = platform::try_lock_file(&lock_dir.join("screen.lock"))? else {
+        return Ok(json!({"event":event,"status":"busy","slot":slot}));
+    };
     let (taken, last) = screen_history(place, grant)?;
     if taken.contains(&slot) {
         return Ok(json!({"event":event,"status":"already-taken","slot":slot}));
@@ -1361,7 +1358,7 @@ fn output_directory(place: &work::Place, relative: &Path) -> Result<PathBuf, cra
         return Err("output must be an existing directory under work/".into());
     }
     let directory = place.dir.join(relative);
-    if directory.canonicalize().map_err(|e| e.to_string())? != directory || !directory.is_dir() {
+    if directory.canonicalize().map_err(|e| format!("{}: {e}", directory.display()))? != directory || !directory.is_dir() {
         return Err(crate::CptError::refused("the recording directory may not traverse a link"));
     }
     let at = crate::locate::locate(&directory, &place.dir)?;
@@ -1398,7 +1395,7 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         return Err("output must be an existing directory under work/".into());
     }
     let directory = place.dir.join(&settings.output);
-    if directory.canonicalize().map_err(|e| e.to_string())? != directory {
+    if directory.canonicalize().map_err(|e| format!("{}: {e}", directory.display()))? != directory {
         return Err(crate::CptError::refused("the recording directory may not traverse a link"));
     }
     let segment = i64::from(settings.segment_seconds);

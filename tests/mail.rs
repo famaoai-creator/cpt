@@ -4,8 +4,7 @@
 use cpt::label::CompartmentId;
 use cpt::origin::{Origin, Source};
 use serde_json::{json, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -13,10 +12,9 @@ struct T {
     b: CompartmentId,
 }
 
-fn w(p: &Path, text: &str) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
+#[path = "support/files.rs"]
+mod files;
+use files::w;
 
 impl T {
     fn new(talk: &str) -> T {

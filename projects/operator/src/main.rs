@@ -2,7 +2,6 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::IsTerminal;
@@ -371,7 +370,7 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
             if live {
                 if next == "run" {
                     let gate = serde_json::to_vec(&(&profile.control, "gate"))?;
-                    let digest = format!("{:x}", Sha256::digest(gate));
+                    let digest = cpt_client::sha256_hex(gate);
                     let gate_check =
                         cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).call(&["gate", "check-command", &digest], "cpt.gate-command/1")?;
                     if !gate_check.held || gate_check.value["sha256"] != digest {

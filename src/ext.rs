@@ -375,8 +375,8 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
                              "removed": removed, "files_sha256": d, "by": "cpt" }),
                 )?;
             }
-            crate::platform::create_private_dir(&state.join("ext")).map_err(|e| e.to_string())?;
-            std::fs::write(&noticed, &d).map_err(|e| e.to_string())?;
+            crate::platform::create_private_dir(&state.join("ext")).map_err(|e| format!("{}: {e}", state.join("ext").display()))?;
+            std::fs::write(&noticed, &d).map_err(|e| format!("{}: {e}", noticed.display()))?;
         }
     }
     Ok(Standing { accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
@@ -584,13 +584,8 @@ pub fn config_put(
     check_config_text(file, text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
     // One writer at a time from the check to the rename: two with the same `if_sha256`
     // would both pass the check otherwise, and the later rename would drop the earlier change.
-    let _lock = {
-        std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-        let l = state.join("config-put.lock");
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&l).map_err(|e| format!("{}: {e}", l.display()))?;
-        f.lock().map_err(|e| format!("cannot lock {}: {e}", l.display()))?;
-        f
-    };
+    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let _lock = crate::platform::lock_file(&state.join("config-put.lock"))?;
     let was = match std::fs::read(&p) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

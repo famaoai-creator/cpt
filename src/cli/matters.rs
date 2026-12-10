@@ -476,12 +476,9 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
     // read the same messages or decide the same envelopes twice.
     let dir = state.join("flows");
     cpt::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({ "skipped": "another round of the flows is running" })),
-        Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock the flows: {e}").into()),
-    }
+    let Some(_lock) = cpt::platform::try_lock_file(&dir.join(".lock"))? else {
+        return Ok(json!({ "skipped": "another round of the flows is running" }));
+    };
     let now = cpt::clock::now_unix();
     let answer = |c: &cpt::CompartmentId, name: &str, m: &cpt::channel::Msg, qid: &str| -> Result<serde_json::Value, String> {
         let q = cpt::queue::get(state, qid)?;

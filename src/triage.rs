@@ -161,8 +161,7 @@ fn with<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut Vec<Entry>) -> R
     let p = file(state, c);
     let dir = p.parent().expect("in a folder");
     crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".triage.lock")).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock the triage: {e}"))?;
+    let _lock = crate::platform::lock_file(&dir.join(".triage.lock"))?;
     let mut v: Vec<Entry> = match fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),

@@ -35,7 +35,6 @@
 use crate::model::Action;
 use crate::source::Source;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -55,7 +54,7 @@ const MAX_LINE: usize = 4000;
 const MAX_ROUNDS: usize = 999;
 
 fn sha256_hex(b: &[u8]) -> String {
-    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    cpt_client::sha256_hex(b)
 }
 
 fn id_ok(s: &str) -> bool {

@@ -920,7 +920,7 @@ pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Dur
         if !m.is_file() || m.len() > CAPTURE_BYTES {
             return Err("the capture is not a plain file of at most 64 MiB".into());
         }
-        let bytes = fs::read(&out).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err(format!("the app-window backend '{}' did not write a png file", backend.id));
         }
@@ -991,7 +991,7 @@ fn capture_checked(
         if !m.is_file() || m.len() > CAPTURE_BYTES {
             return Err("the capture is not a plain file of at most 64 MiB".into());
         }
-        let bytes = fs::read(&out).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         let ok = match ext {
             "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             "wav" => bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
@@ -1049,7 +1049,8 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
             if x.label.personal {
                 return Err(format!("'{c}' is the personal compartment: captures stay there anyway (cpt focus --clear)").into());
             }
-            crate::platform::create_private_dir(p.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+            crate::platform::create_private_dir(p.parent().expect("in a folder"))
+                .map_err(|e| format!("{}: {e}", p.parent().expect("in a folder").display()))?;
             write_new(&p, &serde_json::to_vec(&Focus { compartment: c.clone(), at: now, by: by.into(), until: now + for_secs }).map_err(|e| e.to_string())?)?;
         }
         None => {
@@ -1124,20 +1125,14 @@ pub fn state_of_env() -> Option<PathBuf> {
 pub fn lock(state: &Path) -> Result<Option<fs::File>, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock intake: {e}")),
-    }
+    crate::platform::try_lock_file(&dir.join(".lock"))
 }
 
 /// [`lock`], waiting for it.
 pub fn lock_wait(state: &Path) -> Result<fs::File, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock intake: {e}"))?;
+    let f = crate::platform::lock_file(&dir.join(".lock"))?;
     Ok(f)
 }
 
@@ -1914,7 +1909,7 @@ pub fn broken_labels(root: &Path) -> Vec<(String, String)> {
     while let Some((dir, depth)) = stack.pop() {
         let f = dir.join(crate::LABEL_FILE);
         if f.is_file() {
-            if let Err(e) = fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| Label::parse(&t)) {
+            if let Err(e) = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())).and_then(|t| Label::parse(&t)) {
                 let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
                 out.push((rel, e));
             }
@@ -1989,7 +1984,8 @@ pub fn put(root: &Path, state: &Path, c: &CompartmentId, source: &str, name: &st
         .find(|(x, _)| x == c)
         .map(|(_, d)| d)
         .ok_or_else(|| format!("no compartment '{c}'"))?;
-    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    let label =
+        crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?)?;
     if !label.intake.get(source).is_some_and(|s| s.kind == Kind::Drop) {
         return Err(format!("compartment '{c}' has no drop source '{source}' ([intake.{source}] kind = \"drop\" in its label)"));
     }

@@ -120,7 +120,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 return Err(format!("{} is there already (--force writes over it)", path.display()));
             }
             if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
             std::fs::write(&path, config::DEFAULT).map_err(|e| format!("{}: {e}", path.display()))?;
             println!("{}", path.display());

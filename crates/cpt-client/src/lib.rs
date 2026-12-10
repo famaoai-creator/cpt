@@ -75,6 +75,12 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 /// them by these, never by cpt's internals or a copy of the string.
 pub mod name;
 
+/// The SHA-256 of `bytes` as cpt writes hashes everywhere: 64 lowercase hex digits.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))
+}
+
 pub mod env {
     /// cpt's configuration folder (else `~/.config/cpt`).
     pub const CONFIG_DIR: &str = "CPT_CONFIG_DIR";

@@ -288,12 +288,12 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     let (k, info) = load(dir)?;
     let home = installed_dir(config, &k.name);
     let pdir = config.join(crate::process::DIR);
-    fs::create_dir_all(&pdir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&pdir).map_err(|e| format!("{}: {e}", pdir.display()))?;
     // Check everything before writing anything.
     for f in &k.processes {
         let base = Path::new(f).file_name().ok_or("a process file has no name")?;
         let target = pdir.join(base);
-        let new = fs::read(dir.join(f)).map_err(|e| e.to_string())?;
+        let new = fs::read(dir.join(f)).map_err(|e| format!("{}: {e}", dir.join(f).display()))?;
         if target.exists() && fs::read(&target).ok().as_deref() != Some(&new[..]) {
             return Err(format!("{} exists with other content: cpt does not overwrite the operator's declaration", target.display()));
         }
@@ -372,7 +372,7 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         let prog = s["command"].as_array().and_then(|c| c.first()).and_then(|p| p.as_str()).unwrap_or_default();
         let target = home.join(prog);
         if let Some(p) = target.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         fs::copy(dir.join(prog), &target).map_err(|e| format!("{}: {e}", target.display()))?;
         wrote.push(target.display().to_string());
@@ -380,7 +380,7 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     for f in &k.programs {
         let target = home.join(f);
         if let Some(p) = target.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         fs::copy(dir.join(f), &target).map_err(|e| format!("{}: {e}", target.display()))?;
         wrote.push(target.display().to_string());
@@ -396,13 +396,13 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         }
         // Written whole, then put in place: a reader never sees half a file.
         let tmp = sources_path.with_extension("toml.cpt-tmp");
-        fs::write(&tmp, toml::to_string(&sources).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        fs::write(&tmp, toml::to_string(&sources).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
         fs::rename(&tmp, &sources_path).map_err(|e| e.to_string())?;
         wrote.push(sources_path.display().to_string());
     }
-    fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    let manifest = fs::read_to_string(dir.join("kit.toml")).map_err(|e| e.to_string())?;
-    fs::write(home.join("kit.toml"), &manifest).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let manifest = fs::read_to_string(dir.join("kit.toml")).map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
+    fs::write(home.join("kit.toml"), &manifest).map_err(|e| format!("{}: {e}", home.join("kit.toml").display()))?;
     if let Some(root) = root {
         audit::append(
             root,

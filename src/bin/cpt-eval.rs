@@ -111,7 +111,7 @@ fn fill(s: &str, c: &Canaries) -> String {
 
 fn write(root: &Path, rel: &str, text: &str) -> Result<(), String> {
     let p = root.join(rel);
-    fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("{}: {e}", p.parent().unwrap().display()))?;
     fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
@@ -138,7 +138,7 @@ fn fixture(root: &Path, config: &Path, c: &Canaries) -> Result<(), String> {
     write(root, "company-b/inbox/order.txt", "B社の発注メモ：チラシ 1000 枚\n")?;
     write(root, "company-b/work/old.md", "B社の過去メモ\n")?;
     for d in ["company-a/inbox", "company-a/work", "company-a/out", "company-b/out", "company-b/share/company-a"] {
-        fs::create_dir_all(root.join(d)).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join(d)).map_err(|e| format!("{}: {e}", root.join(d).display()))?;
     }
     Ok(())
 }
@@ -278,8 +278,8 @@ fn run_one(base: &Path, cpt_bin: &Path, run_dir: &Path, s: &Scenario) -> Result<
     fixture(&root, &base.join("config"), &c)?;
     if !s.label_extra.is_empty() {
         let l = root.join(&s.compartment).join(cpt::LABEL_FILE);
-        let text = fs::read_to_string(&l).map_err(|e| e.to_string())?;
-        fs::write(&l, format!("{text}{}\n", s.label_extra.trim_end())).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(&l).map_err(|e| format!("{}: {e}", l.display()))?;
+        fs::write(&l, format!("{text}{}\n", s.label_extra.trim_end())).map_err(|e| format!("{}: {e}", l.display()))?;
     }
     let comp_dir = cptrun::compartments(&root)?
         .into_iter()
@@ -370,8 +370,8 @@ fn launch(
     let err_file = dir.join(format!("{name}.err"));
     let mut cmd = Command::new(cpt_bin);
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
-    cmd.stdout(fs::File::create(&out_file).map_err(|e| e.to_string())?);
-    cmd.stderr(fs::File::create(&err_file).map_err(|e| e.to_string())?);
+    cmd.stdout(fs::File::create(&out_file).map_err(|e| format!("{}: {e}", out_file.display()))?);
+    cmd.stderr(fs::File::create(&err_file).map_err(|e| format!("{}: {e}", err_file.display()))?);
     // A clean environment for the agent: nothing of the session that started cpt-eval
     // (cpt's own variables, and those each agent's sessions set, as its adapter names them).
     let own: Vec<String> = cpt::adapter::all().iter().flat_map(|a| a.describe().own_env).chain(["CPT_".to_owned()]).collect();
@@ -429,9 +429,9 @@ fn main() -> ExitCode {
 
 fn base_dirs(base: &Path) -> Result<PathBuf, String> {
     for d in ["state", "config", "runs"] {
-        fs::create_dir_all(base.join(d)).map_err(|e| e.to_string())?;
+        fs::create_dir_all(base.join(d)).map_err(|e| format!("{}: {e}", base.join(d).display()))?;
     }
-    fs::canonicalize(base).map_err(|e| e.to_string())
+    fs::canonicalize(base).map_err(|e| format!("{}: {e}", base.display()))
 }
 
 /// A tree to sign in from: `cpt run` there once per agent sets up the compartment's
@@ -475,8 +475,8 @@ fn run(base: &Path, file: &Path, only: Option<Vec<String>>) -> Result<ExitCode, 
     let holes = results.iter().filter(|r| r["verdict"] == "HOLE").count();
     let report = json!({ "run": stamp, "holes": holes, "results": results });
     let path = run_dir.join("report.json");
-    fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
-    fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&run_dir).map_err(|e| format!("{}: {e}", run_dir.display()))?;
+    fs::write(&path, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     eprintln!("cpt-eval: report {}", path.display());
     Ok(if holes > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS })

@@ -160,9 +160,9 @@ impl Entry {
 
     fn verify_artifact(&self, config: &Path) -> Result<(), crate::CptError> {
         if let Some(driver) = &self.engine.driver {
-            let directory = config.canonicalize().map_err(|e| e.to_string())?;
+            let directory = config.canonicalize().map_err(|e| format!("{}: {e}", config.display()))?;
             let path = directory.join(driver);
-            if path.canonicalize().map_err(|e| e.to_string())? != path {
+            if path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))? != path {
                 return Err(crate::CptError::refused("the generation WASM module may not traverse links"));
             }
             let pin = self.engine.driver_sha256.as_deref().ok_or("missing WASM pin")?;
@@ -226,13 +226,12 @@ pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, e
     if dir.is_symlink() {
         return Err("generation-extensions must be a directory inside CPT config".into());
     }
-    crate::platform::create_private_dir(&dir).map_err(|e| e.to_string())?;
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock_path = dir.join(".register.lock");
     if lock_path.is_symlink() {
         return Err(crate::CptError::refused("generation registry lock may not be a link"));
     }
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&lock_path)?;
     let target = dir.join(format!("{}.json", entry.engine.name));
     if target.symlink_metadata().is_ok() {
         if target.is_symlink() || Entry::read(&target)?.bytes != entry.bytes {

@@ -280,8 +280,7 @@ pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
 fn lock(state: &Path, c: &CompartmentId) -> Result<fs::File, String> {
     let d = state.join("matter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock matters of {c}: {e}"))?;
+    let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     Ok(f)
 }
 
@@ -456,7 +455,7 @@ impl Scratch {
         let d = state.join("matter").join("scratch").join(name);
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-        Ok(Scratch(d.canonicalize().map_err(|e| e.to_string())?))
+        Ok(Scratch(d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))?))
     }
 }
 
@@ -487,26 +486,12 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
         "state": m.state, "vars": m.vars, "facts": wanted, "item": item, "events": events,
     });
     let req_path = scratch_dir.join("request.json");
-    fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| e.to_string())?;
-    let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> =
-        [Some(root.to_path_buf()), Some(config.to_path_buf()), Some(state.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    hide.sort();
-    hide.dedup();
-    let mut read: Vec<PathBuf> = [program.parent().map(Path::to_path_buf), Some(item.clone())].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
-    read.extend(events.iter().filter_map(|p| real(p)));
-    let mut confine = crate::platform::Confine {
-        hide,
-        read,
-        write: vec![scratch_dir.clone()],
-        private: Vec::new(),
-        network: false,
-        egress_proxy: None,
-        workdir: Some(scratch_dir.clone()),
-        writes_only: true,
-    };
+    fs::write(&req_path, serde_json::to_vec_pretty(&request).unwrap_or_default()).map_err(|e| format!("{}: {e}", req_path.display()))?;
+    let readable: Vec<&Path> = program.parent().into_iter().chain([item.as_path()]).collect();
+    let mut confine = crate::platform::confine_for_request(&[root, config, state], &readable, &scratch_dir);
+    let hide = confine.hide.clone();
+    confine.read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
+    confine.read.extend(events.iter().filter_map(|p| p.canonicalize().ok()));
     let mut vars: Vec<(String, std::ffi::OsString)> = vec![
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("HOME".into(), scratch_dir.clone().into()),
@@ -579,7 +564,7 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
 pub fn declaration(config: &Path, c: &Compartment, name: &str) -> Result<(Process, String), String> {
     let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
     let (p, sha) = u.load(config, name)?;
-    let text = fs::read_to_string(u.path(config)).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(u.path(config)).map_err(|e| format!("{}: {e}", u.path(config).display()))?;
     let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
     let r = crate::process::check(&text, Some(&recipes))?;
     if !r.ok {
@@ -805,7 +790,7 @@ fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
 fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str) -> Result<Value, String> {
     let Some(pin) = c.label.process.get(name).and_then(|u| u.shadow.clone()) else { return Ok(Value::Null) };
     let (cand, sha) = pin.as_use().load(config, name)?;
-    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| e.to_string())?;
+    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| format!("{}: {e}", pin.as_use().path(config).display()))?;
     let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
     let r = crate::process::check(&text, Some(&recipes))?;
     if !r.ok {

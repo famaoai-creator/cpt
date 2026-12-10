@@ -1134,8 +1134,7 @@ pub fn held(state: &Path, scopes: &[String]) -> Result<Option<Hold>, String> {
 fn lock(state: &Path) -> Result<fs::File, String> {
     let d = dir(state);
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".lock")).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock {}: {e}", d.display()))?;
+    let f = crate::platform::lock_file(&d.join(".lock"))?;
     Ok(f)
 }
 

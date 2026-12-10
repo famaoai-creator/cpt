@@ -5,12 +5,10 @@
 use cpt_client::{Cpt, Sql, OPERATOR};
 use serde_json::json;
 use std::fs;
-use std::path::Path;
 
-fn w(p: &Path, text: &str) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
+#[path = "support/files.rs"]
+mod files;
+use files::w;
 
 #[cfg(unix)]
 #[test]

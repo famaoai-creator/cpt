@@ -4,7 +4,6 @@ mod process_cli;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
@@ -144,7 +143,7 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                         }
                     }
                     Request::Resolve { owner, note: expected, hash, reference } if compartment == owner && note == expected && sha256 == hash => {
-                        if format!("{:x}", Sha256::digest(text.as_bytes())) != sha256 || !hits.is_empty() {
+                        if cpt_client::sha256_hex(text.as_bytes()) != sha256 || !hits.is_empty() {
                             return Err("invalid or ambiguous document revision".into());
                         }
                         hits.push((
@@ -243,7 +242,7 @@ mod tests {
         json!({
             "schema": "cpt.knowledge-snapshot/1", "kind": "note",
             "compartment": compartment, "note": name, "text": text,
-            "sha256": format!("{:x}", Sha256::digest(text.as_bytes())),
+            "sha256": cpt_client::sha256_hex(text.as_bytes()),
             "derived_from": []
         })
     }

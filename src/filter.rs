@@ -210,8 +210,7 @@ fn cache(state: &Path, c: &CompartmentId) -> BTreeMap<String, Outcome> {
 fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Outcome>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let d = state.join("filter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     let mut all = cache(state, c);
     let r = f(&mut all)?;
     crate::channel::write_json(&cache_path(state, c), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
@@ -604,29 +603,15 @@ fn run_inner(
         return Err(format!("filter '{id}': {} is not the pinned program", program.display()));
     }
     let scratch = state.join("filter").join("scratch").join(format!("{id}-{}-{}", std::process::id(), crate::clock::now_unix()));
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let _clean = Cleanup(scratch.clone());
     let content_path = scratch.join("content");
-    fs::write(&content_path, content).map_err(|e| e.to_string())?;
+    fs::write(&content_path, content).map_err(|e| format!("{}: {e}", content_path.display()))?;
     let req = json!({ "schema": SCHEMA, "stage": stage, "compartment": c, "content": content_path, "meta": meta });
     let req_path = scratch.join("request.json");
-    fs::write(&req_path, req.to_string()).map_err(|e| e.to_string())?;
-    let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> = [Some(root.to_path_buf()), Some(config.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    hide.sort();
-    hide.dedup();
-    let read: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().filter_map(|p| real(&p)).collect();
-    let confine = crate::platform::Confine {
-        hide,
-        read,
-        write: vec![scratch.clone()],
-        private: Vec::new(),
-        network: false,
-        egress_proxy: None,
-        workdir: Some(scratch.clone()),
-        writes_only: true,
-    };
+    fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
+    let folder: Vec<&Path> = program.parent().into_iter().collect();
+    let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = f.command.clone();
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);

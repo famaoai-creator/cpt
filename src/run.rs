@@ -331,6 +331,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     }
     // The compartment's key, when the contract names one: stored before anything starts.
     if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
+        crate::secrets::valid_name(name).map_err(|e| format!("{llm_name}: key_secret: {e}"))?;
         let stored = crate::secrets::Store::new(i.config_dir, crate::secrets::Backend::File).list(&me)?;
         if !stored.iter().any(|s| s.name == name) {
             return Err(format!(

@@ -237,7 +237,6 @@ pub(super) fn memo_text(text: &str) -> String {
 }
 
 pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provider: &str, query: &str, expected_window: Option<(u64, u64)>) -> Result<Value> {
-    use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     if query.trim().is_empty() || query.len() > 1024 {
         return Err("meeting history query must contain 1–1024 bytes".into());
@@ -326,7 +325,7 @@ pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provide
     if let Some(ocr) = settings.get("meeting_screen_ocr") {
         super::meeting_screen::render(ocr, folder, evidence, artifacts, &mut markdown)?;
     }
-    let hash = format!("{:x}", Sha256::digest(markdown.as_bytes()));
+    let hash = cpt_client::sha256_hex(markdown.as_bytes());
     let filename = format!("{id}-{start}-memo.md");
     let path = folder.join(&filename);
     let relative = Path::new(evidence["work_folder"].as_str().ok_or("missing work folder")?).join(&filename);
@@ -478,8 +477,7 @@ mod tests {
                 w.write_sample(0i16).unwrap();
             }
             w.finalize().unwrap();
-            use sha2::Digest;
-            let sha = format!("{:x}", sha2::Sha256::digest(std::fs::read(dir.join(&file)).unwrap()));
+            let sha = cpt_client::sha256_hex(std::fs::read(dir.join(&file)).unwrap());
             artifacts
                 .push(json!({"kind":"audio","slot":1000,"track":track,"file":file,"status":"verified","sha256":sha,"capture_requested_unix_ms":1_000_500}));
         }

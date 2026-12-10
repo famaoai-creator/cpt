@@ -354,9 +354,9 @@ impl Registry {
 
     fn write_state(&self, r: &Record, s: &State) -> Result<(), String> {
         let p = self.state_path(r);
-        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("{}: {e}", p.parent().unwrap().display()))?;
         let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
     }
 
@@ -683,7 +683,7 @@ impl Registry {
             ("existing_runtime".to_owned(), Vec::new())
         } else {
             let plan = self.plan(r)?;
-            std::fs::create_dir_all(self.env_dir(r)).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(self.env_dir(r)).map_err(|e| format!("{}: {e}", self.env_dir(r).display()))?;
             if plan.origin == "signed_package" {
                 self.install_package(r)?;
             } else if plan.origin == "managed_binary" {
@@ -761,7 +761,7 @@ impl Registry {
         let (mb, a) = r.artifact_for(self.facts.os, &self.arch).ok_or("no artifact for this machine")?;
         let target = self.managed_binary_path(r).ok_or("no target")?;
         let dir = target.parent().ok_or("no target folder")?.to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut body = ureq::get(&a.url).call().map_err(|e| format!("{}: {e}", a.url))?.into_body();
         let data = body.with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{}: {e}", a.url))?;
         let digest = crate::audit::sha256_hex(&data);
@@ -769,7 +769,7 @@ impl Registry {
             return Err(format!("{} has sha256 {digest}, but the record pins {}; nothing was installed", a.url, a.sha256));
         }
         let staging = dir.join(format!(".download.{}", std::process::id()));
-        std::fs::write(&staging, &data).map_err(|e| e.to_string())?;
+        std::fs::write(&staging, &data).map_err(|e| format!("{}: {e}", staging.display()))?;
         let result = match mb.archive.as_deref() {
             None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
             Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract(&driver, &staging, &dir)),

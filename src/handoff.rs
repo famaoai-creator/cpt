@@ -103,12 +103,7 @@ pub fn review_task_of(w: &Work) -> String {
 fn lock(state: &Path, c: &CompartmentId) -> Result<Option<fs::File>, String> {
     let dir = state.join("work-run");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock {c}'s works: {e}")),
-    }
+    crate::platform::try_lock_file(&dir.join(format!("{c}.lock")))
 }
 
 /// Hand works on, one at a time per compartment. A compartment whose works another

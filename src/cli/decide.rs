@@ -411,8 +411,7 @@ pub(crate) fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::colle
     let file = answers_tried_file(state);
     let dir = file.parent().expect("in a folder");
     cpt::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".answers-tried.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| format!("cannot lock the answers tried: {e}"))?;
+    let _lock = cpt::platform::lock_file(&dir.join(".answers-tried.lock"))?;
     let mut tried = answers_tried(state)?;
     let before = tried.clone();
     let out = f(&mut tried);

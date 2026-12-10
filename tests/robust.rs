@@ -2,14 +2,12 @@
 //! hangs with children, and what the command line says when called wrong.
 use cpt::label::CompartmentId;
 use serde_json::{json, Map, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn w(p: &Path, text: &str) {
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
+#[path = "support/files.rs"]
+mod files;
+use files::w;
 
 fn tree() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();

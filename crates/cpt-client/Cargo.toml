@@ -14,4 +14,6 @@ local-store = ["dep:rusqlite"]
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 serde_json = "1"
+# sha256_hex: one way to write a hash, for cpt and the programs built on it.
+sha2 = "0.10"
 tokio = { version = "1", optional = true, default-features = false, features = ["process", "io-util", "macros"] }

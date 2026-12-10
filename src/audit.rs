@@ -24,7 +24,6 @@ use crate::label::CompartmentId;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -65,7 +64,7 @@ pub fn log_path(root: &Path) -> PathBuf {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    cpt_client::sha256_hex(bytes)
 }
 
 /// A sealed segment of the log.
@@ -164,8 +163,7 @@ pub fn segment_file(root: &Path, seals: &[Seal], first: u64) -> Option<PathBuf> 
 fn lock(root: &Path) -> Result<File, String> {
     let dir = root.join(AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).map_err(|e| format!("cannot open audit lock: {e}"))?;
-    lock.lock().map_err(|e| format!("cannot lock audit log: {e}"))?;
+    let lock = crate::platform::lock_file(&dir.join(LOCK))?;
     Ok(lock)
 }
 
@@ -494,7 +492,7 @@ pub fn seal(root: &Path, min_bytes: u64, then: &mut dyn FnMut(&Seal) -> Result<(
     if next == seq {
         return Ok(None);
     }
-    let sha = sha256_hex(&fs::read(&open).map_err(|e| e.to_string())?);
+    let sha = sha256_hex(&fs::read(&open).map_err(|e| format!("{}: {e}", open.display()))?);
     let s = Seal { first: seq, last: next - 1, prev, head, bytes, sha256: sha, from, to };
     let dir = segments_dir(root);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;

@@ -515,7 +515,7 @@ fn write_error_file(path: &std::path::Path, line: &str) -> Result<(), String> {
     if std::env::var_os("CPT_SESSION").is_some() || under_a_session() {
         return Err("a session's error file is not written".into());
     }
-    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.file_type().is_file() || meta.len() != 0 {
         return Err("not an empty regular file".into());
     }

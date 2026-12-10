@@ -384,9 +384,8 @@ fn open_record(
     // The number is taken and the open row written under one lock: two writers (a poll and
     // a session) never take the same number.
     let lock_path = p.root.join(crate::audit::AUDIT_DIR).join("work.lock");
-    std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
-    lock.lock().map_err(|e| format!("cannot lock the works: {e}"))?;
+    std::fs::create_dir_all(lock_path.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", lock_path.parent().expect("in a folder").display()))?;
+    let _lock = crate::platform::lock_file(&lock_path)?;
     let works = load(&p.root, &p.compartment)?;
     if let Some(source) = &source {
         if crate::index::load(&p.root)?.work_source_exists_elsewhere(p.compartment.as_str(), &source.reference)? {
@@ -609,7 +608,7 @@ pub(crate) fn lock_acceptance(p: &Place, id: &str) -> Result<std::fs::File, Stri
         return Err("invalid Work ID".into());
     }
     let dir = p.root.join(crate::audit::AUDIT_DIR).join("acceptance");
-    crate::platform::create_private_dir(&dir).map_err(|err| err.to_string())?;
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

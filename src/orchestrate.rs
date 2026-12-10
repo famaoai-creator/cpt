@@ -140,7 +140,7 @@ fn load(state: &Path, c: &CompartmentId, work: &str) -> Book {
 
 fn save(state: &Path, c: &CompartmentId, work: &str, b: &Book) -> Result<(), String> {
     let p = book_path(state, c, work);
-    crate::platform::create_private_dir(p.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+    crate::platform::create_private_dir(p.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", p.parent().expect("in a folder").display()))?;
     crate::intake::write_new(&p, &serde_json::to_vec(b).map_err(|e| e.to_string())?)
 }
 
@@ -384,8 +384,7 @@ pub fn take(state: &Path, nonce: &str, g: &Grant, role: &str) -> Result<u32, Str
         return Err(format!("'{role}' is not of the team ({})", g.team.join(", ")));
     }
     let p = grant_path(state, &g.compartment, nonce);
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&p.with_extension("lock"))?;
     let mut now: Grant = serde_json::from_slice(&fs::read(&p).map_err(|_| "the grant has ended".to_owned())?).map_err(|e| e.to_string())?;
     if now.left == 0 {
         return Err(format!("no delegation left (at most {DELEGATIONS} per directing session)"));
@@ -419,7 +418,7 @@ fn direct(
         until: crate::clock::now_unix() + GRANT_SECS,
     };
     let gp = grant_path(state, &c.id, &nonce);
-    crate::platform::create_private_dir(gp.parent().expect("in a folder")).map_err(|e| e.to_string())?;
+    crate::platform::create_private_dir(gp.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", gp.parent().expect("in a folder").display()))?;
     crate::intake::write_new(&gp, &serde_json::to_vec(&g).map_err(|e| e.to_string())?)?;
     work::event(place, &w.id, "direct", by, json!({ "role": orchestrator, "why": crate::intake::error_class(why), "delegations": DELEGATIONS }))?;
     let done: Vec<String> = book.done.iter().map(|(i, _)| i.clone()).collect();

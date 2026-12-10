@@ -248,7 +248,7 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
         return Err(format!("judge '{id}': {} is not the pinned program", program.display()));
     }
     let scratch = state.join("judgment").join("scratch").join(format!("{id}-{}-{}", std::process::id(), crate::clock::now_unix()));
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -257,27 +257,13 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
     }
     let _clean = Cleanup(scratch.clone());
     let question = scratch.join("question.txt");
-    fs::write(&question, task).map_err(|e| e.to_string())?;
+    fs::write(&question, task).map_err(|e| format!("{}: {e}", question.display()))?;
     let req = json!({ "schema": SCHEMA, "decision": decision, "subject": subject, "compartment": c, "kind": j.kind,
                       "options": j.options, "question": question });
     let req_path = scratch.join("request.json");
-    fs::write(&req_path, req.to_string()).map_err(|e| e.to_string())?;
-    let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut hide: Vec<PathBuf> = [Some(root.to_path_buf()), Some(config.to_path_buf()), home].into_iter().flatten().filter_map(|p| real(&p)).collect();
-    hide.sort();
-    hide.dedup();
-    let read: Vec<PathBuf> = program.parent().map(Path::to_path_buf).into_iter().filter_map(|p| real(&p)).collect();
-    let confine = crate::platform::Confine {
-        hide,
-        read,
-        write: vec![scratch.clone()],
-        private: Vec::new(),
-        network: false,
-        egress_proxy: None,
-        workdir: Some(scratch.clone()),
-        writes_only: true,
-    };
+    fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
+    let folder: Vec<&Path> = program.parent().into_iter().collect();
+    let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = j.command.clone();
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);
@@ -520,7 +506,7 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
     let s = tally(&audit::read(root, None, None)?, &mut settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
-        fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     crate::channel::write_json(&settled_path(state), &json!(settled))?;
     crate::channel::write_json(&engines_path(state), &json!(engines))?;

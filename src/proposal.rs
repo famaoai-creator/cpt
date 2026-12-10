@@ -88,8 +88,7 @@ struct Store {
 
 fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
     crate::platform::create_private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(state.join(".proposals.lock")).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock the proposals: {e}"))?;
+    let _lock = crate::platform::lock_file(&state.join(".proposals.lock"))?;
     let p = state.join("proposals.json");
     let mut s: Store = match fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
@@ -233,7 +232,7 @@ fn policy_with(config: &Path, rules: &str) -> Result<(String, String), String> {
             let _ = if f.path().is_dir() { copy_dir(&f.path(), &tmp.join(&n)) } else { fs::copy(f.path(), tmp.join(&n)).map(|_| ()) };
         }
     }
-    fs::write(tmp.join(crate::autonomy::POLICY_FILE), &after).map_err(|e| e.to_string())?;
+    fs::write(tmp.join(crate::autonomy::POLICY_FILE), &after).map_err(|e| format!("{}: {e}", tmp.join(crate::autonomy::POLICY_FILE).display()))?;
     let loaded = crate::autonomy::load(&tmp);
     let _ = fs::remove_dir_all(&tmp);
     loaded.map_err(|e| format!("the policy with these rules does not load: {e}"))?;

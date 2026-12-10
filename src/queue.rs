@@ -125,8 +125,7 @@ fn save(state: &Path, s: &Store) -> Result<(), String> {
 fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let dir = state.join("queue");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock the questions: {e}"))?;
+    let _lock = crate::platform::lock_file(&dir.join(".lock"))?;
     let mut s = load(state)?;
     let before = serde_json::to_value(&s).map_err(|e| e.to_string())?;
     let out = f(&mut s)?;

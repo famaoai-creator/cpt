@@ -553,6 +553,49 @@ pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::i
     Ok(v)
 }
 
+/// Open `path` as a lock file (made if it is missing, never emptied) and hold it, waiting
+/// for whoever holds it. The lock is let go when the file is dropped. The folder exists.
+pub fn lock_file(path: &Path) -> Result<std::fs::File, String> {
+    let f = open_lock(path)?;
+    f.lock().map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+    Ok(f)
+}
+
+/// [`lock_file`] without waiting: `None` when another holds it.
+pub fn try_lock_file(path: &Path) -> Result<Option<std::fs::File>, String> {
+    let f = open_lock(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    }
+}
+
+fn open_lock(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("cannot open the lock {}: {e}", path.display()))
+}
+
+/// The box of a program cpt runs for one request (a filter, a judge, a source): it sees
+/// none of `hidden` nor the person's home, reads `readable` (its own folder), writes only
+/// `scratch`, where it starts, and has no network.
+pub fn confine_for_request(hidden: &[&Path], readable: &[&Path], scratch: &Path) -> Confine {
+    let real = |p: &Path| p.canonicalize().ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut hide: Vec<PathBuf> = hidden.iter().filter_map(|p| real(p)).chain(home.as_deref().and_then(real)).collect();
+    hide.sort();
+    hide.dedup();
+    Confine {
+        hide,
+        read: readable.iter().filter_map(|p| real(p)).collect(),
+        write: vec![scratch.to_path_buf()],
+        private: Vec::new(),
+        network: false,
+        egress_proxy: None,
+        workdir: Some(scratch.to_path_buf()),
+        writes_only: true,
+    }
+}
+
 /// Confine a job using the host's native sandbox.
 pub fn confine_native(c: &Confine, inner: &[String], net_client: Option<&[String]>) -> Result<std::process::Command, String> {
     confine(&BoxKind::Native, c, inner, net_client)
@@ -728,15 +771,15 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
         // Probes side by side in one process (the clock's resolution is coarser than they are).
         PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::create_dir(&base).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let result = (|| -> Result<(), String> {
         for d in [base.join("closed/open/work"), base.join("private")] {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        let base = base.canonicalize().map_err(|e| e.to_string())?;
+        let base = base.canonicalize().map_err(|e| format!("{}: {e}", base.display()))?;
         let (hide, private, open, work) = (base.join("closed"), base.join("private"), base.join("closed/open"), base.join("closed/open/work"));
         for (f, t) in [(hide.join("secret"), "s"), (private.join("secret"), "p"), (open.join("seen"), "o")] {
-            std::fs::write(f, t).map_err(|e| e.to_string())?;
+            std::fs::write(&f, t).map_err(|e| format!("{}: {e}", f.display()))?;
         }
         let q = |p: &Path| sh_quote(&p.display().to_string());
         let listen = || std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string());

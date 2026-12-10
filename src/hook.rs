@@ -1095,7 +1095,7 @@ fn session_pinned(env: &HookEnv, claude_session: Option<&str>, cwd: &Path) -> Re
             Ok(now)
         }
         // Another hook call of the same session pinned it first: use that.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => parse(&std::fs::read_to_string(&pin).map_err(|e| e.to_string())?),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => parse(&std::fs::read_to_string(&pin).map_err(|e| format!("{}: {e}", pin.display()))?),
         Err(e) => Err(format!("cannot pin session at {}: {e}", pin.display())),
     }
 }

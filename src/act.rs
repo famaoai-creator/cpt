@@ -146,8 +146,7 @@ pub fn fates(state: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Fate>, 
 fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let d = state.join("act");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     let mut all = fates(state, c)?;
     let r = f(&mut all)?;
     crate::channel::write_json(&fates_path(state, c), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
@@ -635,7 +634,9 @@ pub fn read_now(
         .find(|(x, _)| x == c)
         .map(|(_, d)| d)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
-    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    let label = crate::label::Label::parse(
+        &fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::label::LABEL_FILE).display()))?,
+    )?;
     if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
         return Err(crate::CptError::refused(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow")));
     }
@@ -764,7 +765,9 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     };
     if conns.personal.contains(connection) {
         let dir = crate::run::compartments(root)?.into_iter().find(|(x, _)| x == c).map(|(_, d)| d).ok_or_else(|| format!("no compartment '{c}'"))?;
-        let label = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+        let label = crate::label::Label::parse(
+            &std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::label::LABEL_FILE).display()))?,
+        )?;
         if !label.personal {
             return Err(format!("'{connection}' is the person's own: only the personal compartment calls it"));
         }

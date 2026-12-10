@@ -1184,7 +1184,7 @@ fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{name}-{}", std::process::id()));
     let src = tmp.with_extension(&h.ext);
-    std::fs::write(&src, source).map_err(|e| e.to_string())?;
+    std::fs::write(&src, source).map_err(|e| format!("{}: {e}", src.display()))?;
     let argv: Vec<String> = h.compile.iter().map(|a| a.replace("{bin}", &tmp.to_string_lossy()).replace("{src}", &src.to_string_lossy())).collect();
     let (compiler, args) = argv.split_first().ok_or("the helper names no compiler")?;
     let o = Command::new(compiler).args(args).output().map_err(|e| format!("cannot run {compiler}: {e}"));

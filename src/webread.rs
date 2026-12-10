@@ -22,31 +22,6 @@ pub struct Fetched {
 pub const MAX_URL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
-fn private_address(ip: std::net::IpAddr) -> bool {
-    crate::agent::private_address(ip)
-}
-
-#[derive(Debug)]
-struct Pinned(Vec<std::net::SocketAddr>);
-
-impl ureq::unversioned::resolver::Resolver for Pinned {
-    fn resolve(
-        &self,
-        _uri: &ureq::http::Uri,
-        _config: &ureq::config::Config,
-        _timeout: ureq::unversioned::transport::NextTimeout,
-    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let mut out = self.empty();
-        for a in self.0.iter().take(16) {
-            out.push(*a);
-        }
-        if self.0.is_empty() {
-            return Err(ureq::Error::HostNotFound);
-        }
-        Ok(out)
-    }
-}
-
 /// The host and port of an http(s) URL, or why it is not one.
 fn host_port(url: &str) -> Result<(String, u16), String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).ok_or("only http and https URLs can be read")?;
@@ -76,11 +51,11 @@ fn host_port(url: &str) -> Result<(String, u16), String> {
 fn one_get(url: &str) -> Result<(u16, Option<String>, String, Vec<u8>), String> {
     let (host, port) = host_port(url)?;
     let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
-    if addrs.is_empty() || addrs.iter().any(|s| private_address(s.ip())) {
+    if addrs.is_empty() || addrs.iter().any(|s| crate::egress::internal(s.ip())) {
         return Err(format!("{host} is on this machine or a private network; URL reading reaches public addresses only"));
     }
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false).build();
-    let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), Pinned(addrs));
+    let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), crate::egress::Pinned(addrs));
     let mut resp = http.get(url).header("user-agent", "cpt-document-reader").call().map_err(|e| format!("{url}: {e}"))?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {

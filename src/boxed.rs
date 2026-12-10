@@ -309,7 +309,7 @@ pub fn ensure_work(dir: &Path) -> Result<PathBuf, String> {
         return Err(format!("{} is a link: boxed commands write only in the compartment's own work/", w.display()));
     }
     std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
-    let (rw, rd) = (w.canonicalize().map_err(|e| e.to_string())?, dir.canonicalize().map_err(|e| e.to_string())?);
+    let (rw, rd) = (w.canonicalize().map_err(|e| format!("{}: {e}", w.display()))?, dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
     if !rw.starts_with(&rd) {
         return Err(format!("{} leads outside the compartment", w.display()));
     }
