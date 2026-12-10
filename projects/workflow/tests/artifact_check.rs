@@ -38,11 +38,11 @@ fn minutes_checks_follow_the_artifact_and_leave_review_to_a_person() {
     fs::create_dir_all(&work_dir).unwrap();
     fs::create_dir_all(config.join("ext")).unwrap();
     fs::create_dir_all(temp.join("state")).unwrap();
-    fs::write(tree.join(".cpt-root.toml"), "").unwrap();
-    fs::write(compartment.join(".label.toml"), "compartment = \"example-co\"\nallow = []\n").unwrap();
+    fs::write(tree.join(cpt_client::layout::ROOT_FILE), "").unwrap();
+    fs::write(compartment.join(cpt_client::layout::LABEL_FILE), "compartment = \"example-co\"\nallow = []\n").unwrap();
     let common = tree.join("common");
     fs::create_dir_all(&common).unwrap();
-    fs::write(common.join(".label.toml"), "compartment = \"common\"\nallow = []\n").unwrap();
+    fs::write(common.join(cpt_client::layout::LABEL_FILE), "compartment = \"common\"\nallow = []\n").unwrap();
     let command = |program: &Path| {
         let mut command = Command::new(program);
         command
@@ -126,7 +126,7 @@ fn minutes_checks_follow_the_artifact_and_leave_review_to_a_person() {
     accepted(person(&["work", "review", id, "--verdict", "accept", "--answer", "1=yes"]));
     assert_eq!(report(cpt_command(&["work", "show", id]))["status"], "accepted");
     // Intake can open a recipe Work without a Workflow attempt.
-    let label = compartment.join(".label.toml");
+    let label = compartment.join(cpt_client::layout::LABEL_FILE);
     let mut contents = fs::read_to_string(&label).unwrap();
     contents.push_str(
         r#"
@@ -151,7 +151,7 @@ artifact = ["work/recipe-minutes.md"]
     // configuration cannot turn a file there into a host checker input.
     let other = temp.join("other-tree");
     fs::create_dir(&other).unwrap();
-    fs::write(other.join(".cpt-root.toml"), "").unwrap();
+    fs::write(other.join(cpt_client::layout::ROOT_FILE), "").unwrap();
     let other_format = other.join("format.json");
     fs::copy(&definition, &other_format).unwrap();
     let config_file = config.join("ext/workflow.toml");
