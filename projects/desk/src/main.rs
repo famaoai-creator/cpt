@@ -2636,7 +2636,7 @@ mod tests {
         assert_eq!(with("max_turn_minutes", json!(0)).unwrap().max_turn_minutes, 0);
         assert!(with("max_turn_minutes", json!(-1)).is_err());
         assert!(with("parallel", json!(2)).unwrap().stay_awake.is_none());
-        assert!(with("stay_awake", json!("/abs/cpt-machine.py")).unwrap().stay_awake.is_some());
+        assert!(with("stay_awake", json!(std::env::temp_dir().join("cpt-machine.py").to_string_lossy())).unwrap().stay_awake.is_some());
         assert!(with("stay_awake", json!(true)).is_err() && with("stay_awake", json!("rel/cpt-machine.py")).is_err());
         #[cfg(unix)]
         {

@@ -14,7 +14,8 @@ OS's way is here, and only here:
       runs the program (at lower priority; kept awake while it runs) and exits with its code.
 
   macOS  memory: vm_stat (free, inactive, speculative, purgeable pages); awake: caffeinate.
-  Linux  memory: /proc/meminfo MemAvailable; awake: systemd-inhibit, when there is one.
+  Linux  memory: /proc/meminfo MemAvailable; awake: systemd-inhibit, when it can take the
+         lock (without, awake answers 3 and run runs the program as is).
   Other  memory unknown; awake not offered (exit 3).
 """
 import json
@@ -60,7 +61,14 @@ def awake_prefix():
         return ["/usr/bin/caffeinate", "-is"]
     inhibit = shutil.which("systemd-inhibit")
     if sys.platform.startswith("linux") and inhibit:
-        return [inhibit, *INHIBIT]
+        # Only where it can take the lock (a container or a CI runner without logind cannot):
+        # elsewhere, run as is rather than not at all.
+        try:
+            ok = subprocess.run([inhibit, *INHIBIT, "true"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        if ok:
+            return [inhibit, *INHIBIT]
     return None
 
 
