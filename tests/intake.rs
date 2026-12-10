@@ -579,3 +579,42 @@ fn two_accepts_of_one_calendar_proposal_make_one_entry() {
     assert!(results.iter().any(|x| x.as_ref().is_err_and(|e| e.contains("not waiting"))), "{results:?}");
     assert_eq!(agenda::list(&t.root, Some(std::slice::from_ref(&b)), &Window { closed: true, ..Window::default() }).unwrap().len(), 1);
 }
+
+#[test]
+fn a_program_puts_an_item_in_a_drop_source_once_checked_and_audited_and_the_poll_takes_it() {
+    let t = tree(&[
+        ("company-b", "[intake.issues]\nkind = \"drop\"\n[recipe.fix]\non = [\"issues\"]\ngoal = \"Fix {path}\"\nartifact = [\"work/{sid}.md\"]\n"),
+        ("company-c", ""),
+    ]);
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let put = |name: &str, text: &str| intake::put(&t.root, &t.state, &c, "issues", name, text, "program");
+    let v = put("desk-1-slow-console.md", "# The console is slow\n").unwrap();
+    assert_eq!(v["source"], "issues");
+    let path = t.root.join("company-b/inbox/issues/desk-1-slow-console.md");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# The console is slow\n");
+    // Never replaced; no dot names, paths or odd names; nothing empty or too big.
+    assert!(put("desk-1-slow-console.md", "other").unwrap_err().contains("already there"));
+    for bad in [".hidden.md", "../x.md", "a/b.md", "x.sh", "no-extension", "line\nbreak.md"] {
+        assert!(put(bad, "x").is_err(), "{bad}");
+    }
+    assert!(put("empty.md", "").is_err());
+    assert!(put("big.md", &"x".repeat(intake::PUT_BYTES + 1)).is_err());
+    // Only a drop source of the compartment's label; not into another compartment's.
+    assert!(intake::put(&t.root, &t.state, &c, "mail", "a.md", "x", "program").unwrap_err().contains("no drop source"));
+    let other = cpt::CompartmentId::new("company-c").unwrap();
+    assert!(intake::put(&t.root, &t.state, &other, "issues", "a.md", "x", "program").unwrap_err().contains("no drop source"));
+    // Nothing is put while the compartment is held.
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:company-b", "checking", "person").unwrap();
+    assert!(put("later.md", "x").unwrap_err().contains("held"));
+    // On the record, with who put it and the text's hash; nothing left half-written.
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let row = log.iter().find(|r| r["tool"] == "cpt intake" && r["event"] == "put").unwrap();
+    assert_eq!((row["by"].as_str(), row["source"].as_str()), (Some("program"), Some("issues")));
+    assert_eq!(row["content_sha256"].as_str(), Some(cpt::audit::sha256_hex(b"# The console is slow\n").as_str()));
+    let names: Vec<String> = fs::read_dir(t.root.join("company-b/inbox/issues")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["desk-1-slow-console.md"]);
+    // The poll takes it as any dropped file.
+    let o = &t.poll(1000, false, &Fake::new(json!({})))[0];
+    assert_eq!(o.landed, 1, "{o:?}");
+    assert_eq!(t.works("company-b")[0].goal, "Fix inbox/issues/desk-1-slow-console.md");
+}

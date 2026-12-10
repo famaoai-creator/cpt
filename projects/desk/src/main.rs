@@ -59,6 +59,10 @@ struct Settings {
     /// The compartment's channels (its label's `[channel.<name>]`) whose words from the
     /// person go to the coordinator; its answers go back to where they were said.
     channels: Vec<String>,
+    /// The compartment's drop source the coordinator files issues in (`issues = "<source>"`):
+    /// changes to the system the desk runs on, picked up by the development process that
+    /// reads that source (e.g. the software-factory kit). None: the desk files none.
+    issues: Option<String>,
 }
 
 /// The improvement loop (`[improve]` in the desk's settings): a recipe whose works are
@@ -151,7 +155,17 @@ impl Settings {
                 })
                 .collect::<std::result::Result<_, _>>()?,
         };
+        let issues = match v.get("issues") {
+            None => None,
+            Some(n) => Some(
+                n.as_str()
+                    .filter(|n| !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                    .ok_or("desk settings: issues is the name of a drop source of the compartment's label")?
+                    .to_owned(),
+            ),
+        };
         Ok(Settings {
+            issues,
             channels,
             compartment,
             coordinator,
@@ -196,6 +210,9 @@ trait Host: Agent {
     /// An answer on a channel, in a thread: an envelope (`cpt send`), delivered at once when
     /// a rule says so, else waiting for the person. The envelope, and whether it went.
     fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)>;
+    /// Place an item in one of the compartment's drop sources (`cpt intake put`): checked
+    /// and audited by cpt. The path it is at.
+    fn put(&self, source: &str, name: &str, text: &str) -> Result<String>;
 }
 
 /// At most this many of the compartment's events are read per tick (the rest the next).
@@ -265,7 +282,11 @@ impl Host for Cpt {
         Ok(())
     }
     fn channel_message(&self, line: i64) -> Result<Value> {
-        Ok(self.0.call(&["channel", "message", &line.to_string()], "cpt.channel-message/1")?.value)
+        Ok(self.0.call(&["channel", "message", &self.1, &line.to_string()], "cpt.channel-message/1")?.value)
+    }
+    fn put(&self, source: &str, name: &str, text: &str) -> Result<String> {
+        let a = self.0.call(&["intake", "put", &self.1, source, "--name", name, "--text", text], "cpt.intake-put/1")?;
+        Ok(a.value["path"].as_str().unwrap_or_default().to_owned())
     }
     fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)> {
         let a = self.0.call(&["send", channel, to, "--text", text, "--thread", thread], "cpt.send/1")?;
@@ -332,7 +353,7 @@ fn steps() -> Vec<(i64, Sql)> {
             // audit line), new -> answering -> answered | failed | refused; and the threads a
             // message opened, whose reports go back where it was said.
             sql("CREATE TABLE heard (line INTEGER PRIMARY KEY, channel TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', \
-                 attempts INTEGER NOT NULL DEFAULT 0, place TEXT, thread TEXT, envelope TEXT, at INTEGER NOT NULL); \
+                 attempts INTEGER NOT NULL DEFAULT 0, logged INTEGER NOT NULL DEFAULT 0, place TEXT, thread TEXT, envelope TEXT, at INTEGER NOT NULL); \
                  CREATE TABLE origins (thread TEXT PRIMARY KEY, heard INTEGER NOT NULL)"),
         ),
     ]
@@ -407,6 +428,7 @@ enum Action {
     Close { thread: String },
     Watch { thread: String, source: String },
     Unwatch { thread: String, source: String },
+    Issue { title: String, body: String },
 }
 
 /// The coordinator's answer: its reply to the person and its actions. An answer that is
@@ -458,7 +480,13 @@ fn action_of(v: &Value, s: &Settings) -> std::result::Result<Action, String> {
             return Ok(if watch { Action::Watch { thread, source } } else { Action::Unwatch { thread, source } });
         }
     }
-    Err("an action is open, continue, close, watch or unwatch".into())
+    if let Some(i) = v.get("issue") {
+        if s.issues.is_none() {
+            return Err("this desk files no issues (issues in its settings)".into());
+        }
+        return Ok(Action::Issue { title: text_of(i, "title", 120)?, body: text_of(i, "body", MAX_TEXT)? });
+    }
+    Err("an action is open, continue, close, watch, unwatch or issue".into())
 }
 
 fn thread(db: &dyn Db, id: &str) -> Result<Option<Value>> {
@@ -487,9 +515,34 @@ fn open_thread(db: &dyn Db, s: &Settings, title: &str, role: &str, goal: &str) -
 }
 
 /// Carry out one checked action: what was done, or why not.
-fn apply(db: &dyn Db, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
+fn apply(db: &dyn Db, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
     let t = now();
     Ok(match a {
+        Action::Issue { title, body } => {
+            let Some(source) = &s.issues else { return Ok(Err("this desk files no issues".into())) };
+            let slug: String = title
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .chars()
+                .take(40)
+                .collect();
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default();
+            let name = format!("desk-{stamp}-{}.md", if slug.is_empty() { "issue" } else { slug.trim_end_matches('-') });
+            let text = format!("# {title}\n\n{body}\n\n---\nFiled by the desk of {} (cpt-desk), from its conversation with the person.\n", s.compartment);
+            match host.put(source, &name, &text) {
+                Ok(_) => {
+                    log(db, "desk", &format!("filed an issue in {source}: {title}"))?;
+                    Ok(format!("filed {source}/{name}"))
+                }
+                Err(e) => Err(format!("the issue was not filed: {e}")),
+            }
+        }
         Action::Open { title, role, goal } => match open_thread(db, s, title, role, goal)? {
             Ok((id, statement)) => {
                 if one(db, statement)? {
@@ -810,6 +863,13 @@ whether it has a shell). A thread that delivered stays open: a follow-up on its 
 it, in the same conversation. Close a thread only when the person says its matter is finished \
 or it is no longer needed.";
 
+/// The issue action, for a desk that files issues (`issues` in its settings).
+const ISSUES: &str = "\nAlso:\n  {\"issue\": {\"title\": \"short title\", \"body\": \"what is wrong or missing, how to see it, what would be better\"}}\n\
+File an issue when the person asks for a change to the system you and the threads run on \
+(this desk, its screens, its tools), or when you find one is needed (a step that keeps failing, \
+something the person has to work around). The development process picks it up; the person \
+reviews the change before it is used. Not for today's work: that is a thread.";
+
 /// Who the coordinator answers: the person, or the threads' reports.
 #[derive(Clone, Copy, PartialEq)]
 enum Heard {
@@ -831,13 +891,14 @@ fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message:
          Roles threads may run as (what each may do):\n{}\n\
          Every thread, shell or not, has cpt's tools: read and list (files it may read), inspect (a \
          file's form without its text: bytes, byte order mark, UTF-8, line endings), work_* (work items).\n\
-         Intake sources a thread may watch: {}.\n\nThreads now:\n{}\n\n{hand}{}\n\n{}",
+         Intake sources a thread may watch: {}.\n\nThreads now:\n{}\n\n{hand}{}\n\n{}{}",
         s.compartment,
         s.reach.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"),
         if s.sources.is_empty() { "none".to_owned() } else { s.sources.join(", ") },
         ledger(db)?,
         message,
-        CONTRACT
+        CONTRACT,
+        if s.issues.is_some() { ISSUES } else { "" }
     );
     let turned = host.turn(&s.coordinator, resume.as_deref(), &prompt)?;
     if let Some(c) = &turned.conversation {
@@ -860,7 +921,7 @@ fn coordinate(db: &dyn Db, host: &dyn Host, s: &Settings, heard: Heard, message:
                 Ok(Action::Close { .. }) if heard == Heard::Reports => {
                     Err("a thread closes when the person says its matter is finished, not on its report".into())
                 }
-                Ok(a) => apply(db, s, &a)?,
+                Ok(a) => apply(db, host, s, &a)?,
                 Err(e) => Err(e),
             }
         };
@@ -915,31 +976,47 @@ fn hear(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             out.push(json!({"line": line, "status": "failed"}));
         }
     }
-    let rows = db.query(sql("SELECT line, channel, attempts FROM heard WHERE status = 'new' ORDER BY line"), &[])?;
+    let rows = db.query(sql("SELECT line, channel, attempts, logged FROM heard WHERE status = 'new' ORDER BY line"), &[])?;
     for r in rows.into_iter().take(MAX_HEARD) {
         let (Some(line), Some(channel), attempts) = (r["line"].as_i64(), r["channel"].as_str(), r["attempts"].as_i64().unwrap_or(0)) else { continue };
-        let m = match host.channel_message(line) {
+        // A message cpt does not vouch for (another compartment's, changed, not one cpt took),
+        // or cpt out of reach: tried again at the next ticks, then refused and told.
+        let m = host.channel_message(line).and_then(|m| match (m["place"].as_str(), m["text"].as_str()) {
+            (Some(_), Some(_)) => Ok(m),
+            _ => Err("it names no place or text".into()),
+        });
+        let m = match m {
             Ok(m) => m,
             Err(e) => {
-                let text = format!("a message on {channel} (audit line {line}) was not taken: {e}");
-                db.tx(&[Statement::new(sql("UPDATE heard SET status = 'refused' WHERE line = ?1 AND status = 'new'")).param(line), line_statement(&text)])?;
-                out.push(json!({"line": line, "status": "refused", "why": e.to_string()}));
+                let gone = attempts + 1 >= HEARD_ATTEMPTS;
+                let status = if gone { "refused" } else { "new" };
+                let mut st = vec![Statement::new(sql("UPDATE heard SET status = ?2, attempts = attempts + 1 WHERE line = ?1 AND status = 'new'"))
+                    .param(line)
+                    .param(status)
+                    .changed(1)];
+                if gone {
+                    st.push(line_statement(&format!("a message on {channel} (audit line {line}) was not taken: {e}")));
+                }
+                if db.tx(&st)?.committed && gone {
+                    let _ = host.inform(&format!("heard:{line}"), &format!("The desk of {} did not take a message on {channel} (audit line {line}): {e}", s.compartment));
+                }
+                out.push(json!({"line": line, "status": status, "why": e.to_string()}));
                 continue;
             }
         };
-        let (Some(place), Some(said)) = (m["place"].as_str(), m["text"].as_str()) else { continue };
+        let (place, said) = (m["place"].as_str().unwrap_or_default(), m["text"].as_str().unwrap_or_default());
         // The reply goes into the message's thread, or starts one under the message.
         let thread = m["thread"].as_str().or(m["id"].as_str()).unwrap_or_default().to_owned();
         let mut claim = vec![
-            Statement::new(sql("UPDATE heard SET status = 'answering', place = ?2, thread = ?3, at = ?4 WHERE line = ?1 AND status = 'new'"))
+            Statement::new(sql("UPDATE heard SET status = 'answering', logged = 1, place = ?2, thread = ?3, at = ?4 WHERE line = ?1 AND status = 'new'"))
                 .param(line)
                 .param(place)
                 .param(thread.as_str())
                 .param(now())
                 .changed(1),
         ];
-        if attempts == 0 {
-            claim.push(log_statement("person", &format!("[{channel}] {said}")));
+        if r["logged"].as_i64() == Some(0) {
+            claim.push(log_statement(&format!("person:{channel}"), said));
         }
         if !db.tx(&claim)?.committed {
             continue;
@@ -1474,7 +1551,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
         }
         ("close", [id]) => {
             db.migrate(&steps())?;
-            let done = apply(db, &s, &Action::Close { thread: id.clone() })?;
+            let done = apply(db, &host, &s, &Action::Close { thread: id.clone() })?;
             if done.is_ok() {
                 // The coordinator hears of it at its next turn (see `by_hand`).
                 log(db, BY_HAND, &format!("closed {id} at the desk's command line"))?;
@@ -1508,7 +1585,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
 }
 
 const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartment>] \
-    say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> | panel \
+    say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> | panel [chat] \
     | improve list | improve stop <recipe> | improve resume <recipe>";
 
 fn main() -> Result<std::process::ExitCode> {
@@ -1525,11 +1602,17 @@ fn main() -> Result<std::process::ExitCode> {
     let base = cpt_client::Cpt::new(exe);
     let desks = desks_of(&base.extension_settings(EXT)?)?;
     // The console's panel: every desk, one request on standard input (cpt.panel-request/1).
-    if verb == "panel" && rest.is_empty() && to.is_none() {
+    // `panel chat`: the conversation instead of the threads.
+    if verb == "panel" && matches!(rest, [] | [_]) && to.is_none() {
+        let view = match rest.first().map(String::as_str) {
+            None => panel::View::Threads,
+            Some("chat") => panel::View::Chat,
+            Some(_) => return Err(USAGE.into()),
+        };
         let mut text = String::new();
         std::io::Read::read_to_string(&mut std::io::Read::take(std::io::stdin(), 1 << 20), &mut text)?;
         let req: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text)? };
-        println!("{}", panel::panel(&base, &desks, &req));
+        println!("{}", panel::panel(&base, &desks, &req, view));
         return Ok(std::process::ExitCode::SUCCESS);
     }
     let places: Vec<(String, String)> = desks.iter().map(|(c, f, _)| (c.clone(), f.clone())).collect();
@@ -1589,6 +1672,8 @@ mod tests {
         messages: RefCell<std::collections::BTreeMap<i64, Value>>,
         /// Envelopes the desk wrote: (channel, to, thread, text).
         sent: RefCell<Vec<(String, String, String, String)>>,
+        /// Items the desk put in drop sources: (source, name, text).
+        put: RefCell<Vec<(String, String, String)>>,
     }
 
     impl Scripted {
@@ -1602,6 +1687,7 @@ mod tests {
                 informed: RefCell::new(Vec::new()),
                 messages: RefCell::new(Default::default()),
                 sent: RefCell::new(Vec::new()),
+                put: RefCell::new(Vec::new()),
             }
         }
     }
@@ -1634,6 +1720,10 @@ mod tests {
         }
         fn channel_message(&self, line: i64) -> Result<Value> {
             self.messages.borrow().get(&line).cloned().ok_or_else(|| format!("audit line {line} is not a message cpt took from a channel").into())
+        }
+        fn put(&self, source: &str, name: &str, text: &str) -> Result<String> {
+            self.put.borrow_mut().push((source.into(), name.into(), text.into()));
+            Ok(format!("inbox/{source}/{name}"))
         }
         fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)> {
             let mut sent = self.sent.borrow_mut();
@@ -1753,7 +1843,7 @@ mod tests {
         assert!(thread(&db, "t1").unwrap().unwrap()["pending"].as_str().unwrap().contains("2.eml"));
 
         // Closing the thread ends its watches.
-        assert!(apply(&db, &s, &Action::Close { thread: "t1".into() }).unwrap().is_ok());
+        assert!(apply(&db, &Scripted::new(&[]), &s, &Action::Close { thread: "t1".into() }).unwrap().is_ok());
         assert_eq!(db.value("SELECT count(*) FROM watches"), json!(0));
     }
 
@@ -1920,7 +2010,7 @@ mod tests {
             ("coordinator", r#"{"reply": "done"}"#),
         ]);
         say(&db, &host, &s, "go").unwrap();
-        apply(&db, &s, &Action::Close { thread: "t1".into() }).unwrap().unwrap();
+        apply(&db, &Scripted::new(&[]), &s, &Action::Close { thread: "t1".into() }).unwrap().unwrap();
         log(&db, BY_HAND, "closed t1 at the desk's command line").unwrap();
         let host = Scripted::new(&[("coordinator", r#"{"reply": "noted"}"#), ("coordinator", r#"{"reply": "again"}"#)]);
         say(&db, &host, &s, "status?").unwrap();
@@ -2082,13 +2172,21 @@ mod tests {
         assert_eq!(sent[0], ("ops".into(), "C-OPS".into(), "100.1".into(), "On it.".into()));
         assert_eq!((sent[1].2.as_str(), sent[1].3.as_str()), ("100.1", "The memo is ready."));
         assert!(host.told.borrow()[0].2.contains("on the channel ops") && host.told.borrow()[0].2.contains("draft the memo"));
-        // Another channel is not the desk's; a file cpt did not take is refused, and told.
+        // Another channel is not the desk's; a file cpt does not vouch for is tried again,
+        // then refused and told.
         assert_eq!(a["heard"].as_array().unwrap().len(), 2, "{a}");
-        assert_eq!(a["heard"][1]["status"], "refused");
+        assert_eq!(a["heard"][1]["status"], "new");
+        assert_eq!(tick(&db, &host, &s).unwrap()["heard"][0]["status"], "new");
+        // The refusal is a line for the coordinator, read in the same tick.
+        host.answers.borrow_mut().push(("coordinator".into(), r#"{"reply": "Noted."}"#.into()));
+        assert_eq!(tick(&db, &host, &s).unwrap()["heard"][0]["status"], "refused");
+        assert!(host.informed.borrow().iter().any(|(r, t)| r.starts_with("heard:") && t.contains("did not take")));
         // Answered once: the next tick hears nothing new.
         let a = tick(&db, &host, &s).unwrap();
         assert!(a.get("heard").is_none(), "{a}");
         assert_eq!(host.sent.borrow().len(), 2);
+        let who = db.query(sql("SELECT who FROM log WHERE who LIKE 'person%'"), &[]).unwrap();
+        assert_eq!(who, vec![json!({"who": "person:ops"})]);
     }
 
     #[test]
@@ -2108,9 +2206,34 @@ mod tests {
         assert_eq!(host.informed.borrow().len(), 1);
         assert!(host.informed.borrow()[0].1.contains("could not answer your message on ops"));
         // The person's words were logged once, not per try.
-        let people = db.query(sql("SELECT count(*) AS n FROM log WHERE who = 'person'"), &[]).unwrap()[0]["n"].as_i64();
+        let people = db.query(sql("SELECT count(*) AS n FROM log WHERE who = 'person:ops'"), &[]).unwrap()[0]["n"].as_i64();
         assert_eq!(people, Some(1));
         assert!(tick(&db, &host, &s).unwrap().get("heard").is_none());
+    }
+
+    #[test]
+    fn the_coordinator_files_an_issue_only_where_the_person_set_one() {
+        let db = db();
+        let issue = r#"{"reply": "I filed it.", "actions": [{"issue": {"title": "Console: the desk panel is slow!", "body": "It takes 30 s to open."}}]}"#;
+        // Without `issues`, the action is refused and the prompt does not offer it.
+        let host = Scripted::new(&[("coordinator", issue)]);
+        let a = say(&db, &host, &settings(), "the console is slow, please fix it").unwrap();
+        assert!(a["actions"][0]["refused"].as_str().unwrap().contains("files no issues"), "{a}");
+        assert!(!host.told.borrow()[0].2.contains("\"issue\""));
+        assert!(host.put.borrow().is_empty());
+        // With it, the issue goes to that drop source through cpt, and the desk says so.
+        let mut s = settings();
+        s.issues = Some("issues".into());
+        let host = Scripted::new(&[("coordinator", issue)]);
+        let a = say(&db, &host, &s, "the console is slow, please fix it").unwrap();
+        assert!(host.told.borrow()[0].2.contains("{\"issue\""), "the prompt offers it");
+        let put = host.put.borrow();
+        assert_eq!(put.len(), 1, "{a}");
+        assert_eq!(put[0].0, "issues");
+        assert!(put[0].1.starts_with("desk-") && put[0].1.ends_with("-console-the-desk-panel-is-slow.md"), "{}", put[0].1);
+        assert!(put[0].2.starts_with("# Console: the desk panel is slow!\n\nIt takes 30 s to open."));
+        assert!(a["actions"][0]["done"].as_str().unwrap().starts_with("filed issues/desk-"));
+        assert!(Settings::from(&json!({"compartment": "c", "roles": ["w"], "issues": "a b"})).is_err());
     }
 
     #[test]

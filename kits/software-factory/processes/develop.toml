@@ -28,8 +28,45 @@ timeout = "30m"
 
 [[edge]]
 from = "verify"
-to = "done"
+to = "check"
 cause = { act = "dev:cargo_test", is = { status = "success" } }
+
+# check: the operator's checks (lint, formal models, boundaries: the connector's
+# DEV_MCP_CHECKS, never the checkout's own list). Same as verify: cpt asks, no LLM.
+[state.check]
+actions = ["dev:checks"]
+do = "dev:checks"
+timeout = "30m"
+
+[[edge]]
+from = "check"
+to = "publish"
+cause = { act = "dev:checks", is = { status = "success" } }
+
+[[edge]]
+from = "check"
+to = "implement"
+cause = { act = "dev:checks", is = { status = "failure" } }
+note = "a check failed: read which and its output in the run's acts (cpt act list) and fix it"
+
+# publish: the change as a pull request for the person to review. A write outside the
+# machine, so it goes through cpt's act decision: the person in cpt queue, or a rule they
+# wrote (kit.toml shows one). Never merged here.
+[state.publish]
+actions = ["dev:publish"]
+do = "dev:publish"
+timeout = "10m"
+
+[[edge]]
+from = "publish"
+to = "done"
+cause = { act = "dev:publish", is = { status = "success" } }
+
+[[edge]]
+from = "publish"
+to = "implement"
+cause = { act = "dev:publish", is = { status = "failure" } }
+note = "the pull request could not be opened: read why in the run's acts (cpt act list); if the checkout had no changes, there was nothing to fix"
 
 [[edge]]
 from = "verify"

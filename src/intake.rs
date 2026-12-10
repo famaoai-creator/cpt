@@ -1843,3 +1843,80 @@ pub fn tick(root: &Path) -> i64 {
         .unwrap_or(300)
         .clamp(60, 3600)
 }
+
+/// The longest text `cpt intake put` places.
+pub const PUT_BYTES: usize = 256 << 10;
+
+/// Whether `name` may be a file placed in a drop folder by a program: letters, digits,
+/// `.`, `-`, `_`; not starting with `.` (a drop source skips those: they are a writer's
+/// unfinished files); at most 100 characters; ending in `.md`, `.txt` or `.json`.
+pub fn put_name_ok(name: &str) -> bool {
+    name.len() <= 100
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && [".md", ".txt", ".json"].iter().any(|e| name.len() > e.len() && name.ends_with(e))
+}
+
+/// A program places an item in one of a compartment's drop sources (`cpt intake put`): what
+/// a person would do by putting a file in `inbox/<source>/`, through cpt, so the program
+/// needs no write access to the compartment and the place is checked:
+///
+/// * the compartment's label has `[intake.<source>]` of kind `drop`;
+/// * no hold covers the compartment (`compartment:<c>` or `all`);
+/// * the name is plain (put_name_ok) and new: an item already there is never replaced;
+/// * the text is at most PUT_BYTES.
+///
+/// The file appears whole (written under a dot name, then linked in place: a poll never
+/// reads half of it, and two programs putting the same name cannot both succeed). The audit
+/// line (`cpt intake`, event `put`) carries who put it and the text's sha256; the source's
+/// next poll takes it as any dropped file, its recipe and filters unchanged.
+pub fn put(root: &Path, state: &Path, c: &CompartmentId, source: &str, name: &str, text: &str, by: &str) -> Result<Value, String> {
+    let dir = crate::run::compartments(root)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|(x, _)| x == c)
+        .map(|(_, d)| d)
+        .ok_or_else(|| format!("no compartment '{c}'"))?;
+    let label = crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| e.to_string())?)?;
+    if !label.intake.get(source).is_some_and(|s| s.kind == Kind::Drop) {
+        return Err(format!("compartment '{c}' has no drop source '{source}' ([intake.{source}] kind = \"drop\" in its label)"));
+    }
+    if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
+        return Err(format!("compartment '{c}' is held ({}): nothing is put in its inbox until a person unholds it", h.scope));
+    }
+    if !put_name_ok(name) {
+        return Err(format!("{name:?}: a plain file name (letters, digits, . - _; not starting with .; at most 100 characters) ending in .md, .txt or .json"));
+    }
+    if text.is_empty() || text.len() > PUT_BYTES {
+        return Err(format!("the text: not empty, at most {PUT_BYTES} bytes"));
+    }
+    let inbox = dir.join(crate::life::INBOX);
+    if fs::symlink_metadata(&inbox).is_ok_and(|m| !m.is_dir()) {
+        return Err(format!("{} is not a folder", inbox.display()));
+    }
+    let folder = inbox.join(source);
+    if fs::symlink_metadata(&folder).is_ok_and(|m| !m.is_dir()) {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let path = folder.join(name);
+    if fs::symlink_metadata(&path).is_ok() {
+        return Err(format!("{source}/{name} is already there: an item is never replaced (choose another name)"));
+    }
+    let sha = sha256_hex(text.as_bytes());
+    let tmp = folder.join(format!(".put-{}-{name}", std::process::id()));
+    fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let linked = fs::hard_link(&tmp, &path);
+    let _ = fs::remove_file(&tmp);
+    linked.map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{source}/{name} is already there: an item is never replaced") } else { format!("{}: {e}", path.display()) })?;
+    // Unaudited, it is not there: a poll would take an item no one can trace.
+    if let Err(e) = audit::append(
+        root,
+        &json!({ "tool": "cpt intake", "event": "put", "access": "write", "allowed": true, "compartment": c,
+                 "source": source, "path": path, "by": by, "content_sha256": sha }),
+    ) {
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(json!({ "compartment": c, "source": source, "path": path, "sha256": sha }))
+}

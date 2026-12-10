@@ -322,7 +322,7 @@ fn words_on_a_channel_land_in_the_inbox_or_the_converse_role_answers_them() {
     // said), never from a file cpt did not write or that changed since.
     let lines = cpt::audit::read(&t.root, None, None).unwrap();
     let line = lines.iter().find(|r| r["event"] == "received").unwrap()["seq"].as_u64().unwrap() + 1;
-    let (ok, out, err) = t.cpt("", &["channel", "message", &line.to_string()]);
+    let (ok, out, err) = t.cpt("", &["channel", "message", "company-b", &line.to_string()]);
     assert!(ok, "{err}");
     let m: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((m["schema"].as_str(), m["channel"].as_str(), m["place"].as_str(), m["from"].as_str(), m["text"].as_str()),
@@ -331,11 +331,15 @@ fn words_on_a_channel_land_in_the_inbox_or_the_converse_role_answers_them() {
     cpt::audit::append(&t.root, &json!({ "tool": "cpt channel", "event": "posted", "path": landed[0] })).unwrap();
     let other = cpt::audit::read(&t.root, None, Some(1)).unwrap()[0]["seq"].as_u64().unwrap() + 1;
     for (bad, why) in [(other, "not a message"), (line + 1000, "no audit line"), (0, "count from 1")] {
-        let (ok, _, err) = t.cpt("", &["channel", "message", &bad.to_string()]);
+        let (ok, _, err) = t.cpt("", &["channel", "message", "company-b", &bad.to_string()]);
         assert!(!ok && err.contains(why), "{bad}: {err}");
     }
+    let (ok, _, err) = t.cpt("", &["channel", "message", "company-a", &line.to_string()]);
+    assert!(!ok && err.contains("another compartment"), "{err}");
+    let reads = cpt::audit::read(&t.root, None, None).unwrap();
+    assert_eq!(reads.iter().filter(|r| r["tool"] == "cpt channel" && r["access"] == "read").count(), 1);
     fs::write(landed[0].as_str().unwrap(), "{\"text\": \"forged\"}").unwrap();
-    let (ok, _, err) = t.cpt("", &["channel", "message", &line.to_string()]);
+    let (ok, _, err) = t.cpt("", &["channel", "message", "company-b", &line.to_string()]);
     assert!(!ok && err.contains("changed since"), "{err}");
 
     // With a converse role, it answers in the thread; its answer is an envelope a rule sends.

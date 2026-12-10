@@ -187,8 +187,10 @@ People and channels (receive, send, ask; a label's [channel.<name>], autonomy.to
     connections.toml: reads = [\"search_*\", ...] per connector: the tools a session may call there
 
 For programs that hand out work (orchestrators; every answer is JSON with a schema field):
-  cpt channel message <audit line>        a message cpt took from a channel (its received line): channel, place,
-                                           speaker, thread, text, checked against the file cpt wrote
+  cpt channel message <compartment> <audit line>
+                                           a message cpt took from a channel for the compartment (its
+                                           received line): channel, place, speaker, thread, text,
+                                           checked against the file cpt wrote; the read is audited
   cpt ask [--llm <name>] [--role <role>] [--model <m>] [--effort <e>] [--resume <id>] [--ref <id>]
           [--require-gate-sha256 <command-sha256>]
           [--carries <owner>:<agreement>]... <task>...
@@ -356,6 +358,11 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
                                            in inbox/, open the recipes' works and hand those of recipes
                                            with run to their agents (--no-run: not); exit 1 if one failed
   cpt intake watch [--tick <dur>] [<dir>]  poll again and again in this terminal (one JSON line a round)
+  cpt intake put <compartment> <source> --name <file> (--text <t> | --file <path>)
+                                           a program places an item in a drop source, as a person
+                                           would in inbox/<source>/: checked (a drop source of the
+                                           label, no hold, a plain new name), never replacing one
+                                           already there, audited (cpt.intake-put/1)
   cpt intake dispatch [list]               items a source's classifier (classify = \"<role>\") read: its
                                            proposals, and those still waiting for it
   cpt intake dispatch <c>/<source>/<sid> <compartment>|--keep

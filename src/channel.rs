@@ -1096,7 +1096,7 @@ pub const MESSAGE_SCHEMA: &str = "cpt.channel-message/1";
 /// its answer as an envelope, `cpt send ... --thread`). A file in the inbox that cpt did
 /// not write there, or that changed since, is not a message: a role that may write the
 /// inbox cannot make words the person's.
-pub fn message(root: &Path, line: u64) -> Result<Value, String> {
+pub fn message(root: &Path, line: u64, compartment: &CompartmentId) -> Result<Value, String> {
     let seq = line.checked_sub(1).ok_or("audit lines count from 1")?;
     let mut row = None;
     audit::scan(root, seq, &mut |s, text| {
@@ -1112,8 +1112,20 @@ pub fn message(root: &Path, line: u64) -> Result<Value, String> {
     let (Some(path), Some(sha), Some(c)) = (row["path"].as_str(), row["content_sha256"].as_str(), row["compartment"].as_str()) else {
         return Err(format!("audit line {line} names no file"));
     };
+    if c != compartment.as_str() {
+        return Err(format!("audit line {line} is a message of another compartment"));
+    }
+    // The compartment's folder, wherever the tree keeps it (its id is its label's, not its
+    // folder's name): the file must be in its inbox.
+    let dir = crate::run::compartments(root)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|(x, _)| x == compartment)
+        .map(|(_, d)| d)
+        .ok_or_else(|| format!("no compartment '{c}'"))?;
+    let canon = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
     let path = Path::new(path);
-    if !path.starts_with(root.join(c).join(crate::life::INBOX)) {
+    if !canon(path)?.starts_with(canon(&dir.join(crate::life::INBOX))?) {
         return Err(format!("audit line {line}: {} is not in {c}'s inbox", path.display()));
     }
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1121,6 +1133,8 @@ pub fn message(root: &Path, line: u64) -> Result<Value, String> {
         return Err(format!("{} changed since cpt took it from the channel", path.display()));
     }
     let m: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    // A read of the person's words, by a program: on the record, as other reads are.
+    audit::append(root, &json!({ "tool": "cpt channel", "access": "read", "allowed": true, "event": "message", "line": line, "compartment": c, "path": path }))?;
     Ok(json!({ "line": line, "compartment": c, "path": path, "channel": m["channel"], "place": m["place"], "from": m["from"],
                "id": m["id"], "thread": m["thread"], "text": m["text"] }))
 }

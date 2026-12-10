@@ -46,6 +46,7 @@ console        --hours --pid
 cost           --by
 def            --type
 hold           --reason
+intake         --name --text
 read           --json --local
 send           --text --thread
 sessions       --ref

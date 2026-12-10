@@ -73,15 +73,19 @@ span = 7
 rows = 2
 title = "あなたを待つこと"
 
-# Talking with the desk, beside what waits on you.
+# Talking with the desk, beside what waits on you. The desk is an extension panel like any
+# other: register cpt-desk as `desk` (panel) and `desk-chat` (panel chat) in
+# <config>/ext/console.toml, as projects/desk/README.md shows. Unregistered, the panel says how.
 [[layout.today.panel]]
-use = "desk-chat"
+use = "ext:desk-chat"
+title = "窓口との会話"
 span = 5
 rows = 2
 
 # The desk's threads by state, lanes side by side: the whole width.
 [[layout.today.panel]]
-use = "desk"
+use = "ext:desk"
+title = "窓口とスレッド"
 span = 12
 rows = 2
 

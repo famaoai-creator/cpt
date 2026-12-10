@@ -11,7 +11,7 @@
 //!   interrupted; it runs at the next tick. The coordinator hears of it (as of a close by hand).
 //! * `close:<c>:<thread>`: as `cpt-desk close`.
 //!
-//! Registered under a name ending in `chat` (e.g. `desk-chat`), it shows the conversation
+//! As `cpt-desk --settings <cpt> panel chat` (registered, e.g., as `desk-chat`), it shows the conversation
 //! instead: what the person said (at the console, the terminal or on a channel the desk
 //! answers), the desk's replies and the threads' reports, newest first, with the same
 //! `say` action, so the person talks to the desk where they read it.
@@ -53,14 +53,13 @@ fn rfc3339(t: i64) -> String {
 }
 
 /// Who said a line of the conversation, in the person's words, and its tone.
-fn speaker(req: &Value, who: &str, text: &str) -> (String, &'static str) {
+fn speaker(req: &Value, who: &str) -> (String, &'static str) {
     if who == "person" {
-        // Words from a channel carry its name: "[ops] ...".
-        let on = text.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(c, _)| c);
-        return match on {
-            Some(c) => (format!("{}{c}{}", t(req, "あなた（", "You ("), t(req, "）", ")")), "info"),
-            None => (t(req, "あなた", "You").to_owned(), "info"),
-        };
+        return (t(req, "あなた", "You").to_owned(), "info");
+    }
+    // The person's words on a channel the desk answers.
+    if let Some(c) = who.strip_prefix("person:") {
+        return (format!("{}{c}{}", t(req, "あなた（", "You ("), t(req, "）", ")")), "info");
     }
     if who == "desk" {
         return (t(req, "窓口", "Desk").to_owned(), "ok");
@@ -92,7 +91,7 @@ fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Val
             Ok(rows) => {
                 for r in rows {
                     let (who, text) = (r["who"].as_str().unwrap_or_default(), r["text"].as_str().unwrap_or_default());
-                    let (title, tone) = speaker(req, who, text);
+                    let (title, tone) = speaker(req, who);
                     let at = r["at"].as_i64().unwrap_or_default();
                     let title = if desks.len() > 1 { format!("{title} · {c}") } else { title };
                     events.push((at, json!({ "time": rfc3339(at), "title": title, "body": text, "tone": tone, "compartment": c })));
@@ -251,6 +250,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
     let store = client.store(EXT, &s.compartment);
     let db: &dyn Db = &store;
     db.migrate(&steps())?;
+    let host = Cpt(client.clone(), s.compartment.clone());
     let text = |key: &str| -> Result<String> {
         let v = input[key].as_str().map(str::trim).unwrap_or_default();
         if v.is_empty() || v.chars().count() > MAX_TEXT {
@@ -263,7 +263,6 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
             check_coordinator(&client, &mut s)?;
             // The thread turns wait for the next tick: a screen does not wait for them.
             s.max_turns = 0;
-            let host = Cpt(client.clone(), s.compartment.clone());
             let a = say(db, &host, &s, &text("text")?)?;
             Ok(a["reply"].as_str().unwrap_or_default().to_owned())
         }
@@ -271,6 +270,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
             let say_text = text("say")?;
             let done = apply(
                 db,
+                &host,
                 &s,
                 &Action::Continue {
                     thread: id.to_owned(),
@@ -291,6 +291,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
         }
         ("close", Some(id)) => match apply(
             db,
+            &host,
             &s,
             &Action::Close {
                 thread: id.to_owned(),
@@ -343,7 +344,14 @@ fn chat(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, notice:
     })
 }
 
-pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Value {
+/// What the panel shows: the threads by state, or the conversation (`panel chat`).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum View {
+    Threads,
+    Chat,
+}
+
+pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, view: View) -> Value {
     let name = req["panel"].as_str().unwrap_or("desk").to_owned();
     let mut notice = None;
     if let Some(a) = req.get("action").filter(|a| !a.is_null()) {
@@ -353,7 +361,7 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Valu
             Err(e) => format!("{}{e}", t(req, "できませんでした：", "Not done: ")),
         });
     }
-    if name.ends_with("chat") {
+    if view == View::Chat {
         return chat(base, desks, req, &name, notice);
     }
     let lanes = [
@@ -424,10 +432,11 @@ mod tests {
         assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(rfc3339(1_796_866_551), "2026-12-10T01:35:51Z");
         let ja = json!({"locale": "ja"});
-        assert_eq!(speaker(&ja, "person", "[ops] draft it"), ("あなた（ops）".to_owned(), "info"));
-        assert_eq!(speaker(&ja, "person", "draft it"), ("あなた".to_owned(), "info"));
-        assert_eq!(speaker(&ja, "thread:t3", "done").0, "スレッド t3");
-        assert_eq!(speaker(&json!({"locale": "en"}), "desk", "ok"), ("Desk".to_owned(), "ok"));
+        assert_eq!(speaker(&ja, "person:ops"), ("あなた（ops）".to_owned(), "info"));
+        // What the person typed is never read as where it was said.
+        assert_eq!(speaker(&ja, "person"), ("あなた".to_owned(), "info"));
+        assert_eq!(speaker(&ja, "thread:t3").0, "スレッド t3");
+        assert_eq!(speaker(&json!({"locale": "en"}), "desk"), ("Desk".to_owned(), "ok"));
     }
 
     #[test]

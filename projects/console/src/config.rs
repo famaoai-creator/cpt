@@ -458,7 +458,10 @@ impl Config {
             }
             for (i, s) in l.panel.iter().enumerate() {
                 let at = format!("[layout.{name}] panel {}", i + 1);
-                if !panels.contains(&s.kind) {
+                // An extension panel need not be registered yet: until it is, the panel
+                // says how (a shared layout works before every extension is put in).
+                let ext_ok = s.kind.strip_prefix("ext:").is_some_and(valid_name);
+                if !panels.contains(&s.kind) && !ext_ok {
                     p.push(format!(
                         "{at}: no panel {:?} (built in: {}; extensions: ext:<name>)",
                         s.kind,
