@@ -98,7 +98,7 @@ mode = "shadow"
 ```
 
 - `DELEGABLE` に `backup` を足します。引き渡しと違い、相手に見せるものではないので、鍵（`keys`）は求めません（書けば使える）。
-- Cedar の `context` には `to`、`include`、`memory`、`files`（数）、`agreements`（含む契約の数）を渡します。
+- Cedar の `context` には `to`、`include`、`memory`、`files`（数）、`agreements`（含む契約の数）、`claimed`（申告で入れる契約の数）、`owner_consent`（含む契約すべてに持ち主の `backup = true` があるか）を渡します。
 - ラベルに `every` があれば、`cpt autonomy tick` が、最後の世代から `every` 経った宛先で `backup` の規則に判断させます。規則が無ければ何もしません（知らせもしない。バックアップは人の都合で作ってよい）。
 - 古い世代を消すこと（`keep`）は、狭める向きの変更なので規則でもできます。消すたびに監査ログに残します。
 - セッションの中からは作れません（人の操作と規則の判定だけ）。
@@ -108,7 +108,20 @@ mode = "shadow"
 
 バックアップの難しいところは、契約で見せてもらった情報（`derived_from` の印が付いたファイル、それを読んだエージェントの記憶と会話）が、ツリーの外の写しに残ることです。今の cpt では、契約が終わると `cpt agreement dispose` で持っているものを消せます（`src/dispose.rs`）。写しが外にあると、その破棄が届きません。
 
-- **契約が許したときだけ入れます。** 契約に `backup = true` を持ち主が書いたときだけ、その印が付いたものを入れます。書いていなければ、引き渡しと同じく入れず、`plan` の `refused` に理由と一緒に出します。持ち主は「自分の情報が相手のバックアップに残るか」を自分で決められます。
+- **入れてよいことの根拠は、読む側の人の申告で足ります。** 組織で NDA を結んでも、cpt のランタイムは個人ごとに動き、守られたかどうかは監査ログで後から確かめる作りです。そこで、相手の契約の縛り（「複製してよいか」）は、持ち主が前もって cpt に書くことまでは求めず、読む側の人が「この契約ではバックアップしてよい」と申告すれば入れます。申告は記録に残り、後から検査できます。
+
+  ```toml
+  # 読む側の company-c/.label.toml
+  [backup.nas.claims]
+  acme-nda = "NDA 第5条：社内の保管設備への複製は可"   # 契約の id = 根拠（人が書く文）
+  ```
+
+  - 申告はラベルの `[backup.<名前>.claims]` に人が書きます。外へ出すものを増やす変更なので、宛先と同じく人だけが書き、規則・エージェント・プログラムからは提案になります（今の `cpt label set` と提案の仕組みのまま）。
+  - 世代を作るたびに、含めた契約ごとに申告の文とその SHA-256 を `backup` の行に残します。持ち主から問い合わせがあれば、`cpt backup list` と監査ログで「いつ、誰の申告で、どの世代に入れたか」を示せます。
+  - 持ち主が契約に `backup = true` を書いていれば、申告は要りません（持ち主の事前の同意）。持ち主が `backup = false` と書いていれば、申告があっても入れません（持ち主のはっきりした禁止が勝つ）。どちらも書いていなければ、申告で決まります。
+  - 申告の無い契約の情報は、引き渡しと同じく入れず、`plan` の `refused` に理由と一緒に出します。
+  - 組織として申告を認めないなら、統制パックに `backup_requires_owner_consent = true` を書きます。規則が作る世代では、持ち主の `backup = true` が無い契約の情報を入れません。Cedar では `context.owner_consent` を見る `forbid` と同じ意味です。
+  - 申告で入れても、破棄は下のとおり必ず届かせます。申告は「持ってよい」ことの根拠で、契約が終わったあとまで持つことの根拠にはなりません。
 - **契約ごとに分けて置きます**（`agreements/<契約>/`）。manifest は部分ごとに目録とダイジェストを持つので、一つの部分を消しても残りは検証できます。
 - **破棄はバックアップにも届かせます。** `dispose::holdings` は、監査ログの `backup` の行から、その契約の情報を含む世代を数えて出します。`dispose` は、ツリーの中を消したあと、それぞれの世代から `agreements/<契約>/` を消し（拡張の宛先なら `remove-part`）、監査ログに `backup-part-removed` を残します。届かなかった世代（宛先が外れている、拡張が答えない）は `cpt queue` に出し、次の tick でもう一度試みます。破棄は「全部届いた」ときに完了と記録します。
 - 消した部分を `verify` は「欠け」ではなく「破棄済み」と読みます（監査ログの `backup-part-removed` と照らす）。
@@ -171,8 +184,8 @@ cpt restore <世代> --missing                             # 今のコンパー�
 | `src/handover.rs` | `bundle` を使うように直す（振る舞いは変えない） |
 | `src/backup.rs`（新） | plan / pack / verify / list / 世代の整理 / 監査ログの写し |
 | `src/restore.rs`（新） | plan / `--as` / `--missing` / `--replace`。印の付け直し、破棄済みの除外 |
-| `src/label.rs` | `[backup.<名前>]`（`path`、`include`、`memory`、`every`、`keep`）と検査。宛先を足す・変えるのは広げる変更 |
-| `src/agreement.rs` | `backup = true`（持ち主が書く） |
+| `src/label.rs` | `[backup.<名前>]`（`path`、`include`、`memory`、`every`、`keep`、`claims`）と検査。宛先や申告を足す・変えるのは広げる変更 |
+| `src/agreement.rs` | `backup = true` / `false`（持ち主が書く。書かなければ読む側の申告で決まる） |
 | `src/dispose.rs` | `holdings` に世代を数え、`dispose` で世代の契約の部分を消す |
 | `src/autonomy.rs` | 判断 `backup` と `restore`、tick の `every`、パックの `close_requires_backup` |
 | `src/cedar.rs`、`schemas/cpt-decisions.cedarschema` | `backup`・`restore` の `context`、`close` の `context.backed_up` |
@@ -188,14 +201,18 @@ cpt restore <世代> --missing                             # 今のコンパー�
 | 新しく：autonomy/A13（復元とセッション） | 復元・セッションの起動・close・受け入れが並行に動く | 動いているセッションのあるコンパートメントは書き換えない。`--replace` の前の写しが必ずある。閉じたコンパートメントを規則が開かない |
 | boundaries/C8（期限の時刻） | 復元を足す | 復元のあとも `clock::today` は戻らず、期限切れ・猶予から戻らない |
 | audit（監査ログ） | `cpt audit restore` を足す | 監査ログのあるツリーには置けない。置いたあとも鎖が切れない |
-| autonomy/A2（パックは締めるだけ） | `close_requires_backup` | パックを足しても、規則に許すことは増えない |
-| autonomy/A3（人だけの操作） | 宛先を書くこと、`--replace`、閉じたものの開き直し、`cpt audit restore` | 規則・エージェント・プログラムからは、提案にしかならない |
+| autonomy/A2（パックは締めるだけ） | `close_requires_backup`、`backup_requires_owner_consent` | パックを足しても、規則に許すことは増えない |
+| autonomy/A3（人だけの操作） | 宛先と申告を書くこと、`--replace`、閉じたものの開き直し、`cpt audit restore` | 規則・エージェント・プログラムからは、提案にしかならない |
 
 ## テスト（文で表すもの）
 
 - `the_handover_bundle_and_a_backup_share_one_manifest_and_verify`
 - `a_backup_never_holds_secrets_only_their_names`
-- `a_backup_leaves_out_an_agreements_information_unless_the_agreement_allows_backup`
+- `a_backup_leaves_out_an_agreements_information_without_a_claim_or_the_owners_consent`
+- `a_persons_claim_lets_an_agreements_information_into_a_backup_and_is_recorded`
+- `the_owners_backup_false_wins_over_a_claim`
+- `backup_requires_owner_consent_makes_a_rule_ignore_claims`
+- `a_rule_cannot_add_a_claim_only_propose_it`
 - `disposing_an_agreement_removes_its_part_from_every_backup`
 - `dispose_is_complete_only_when_every_backup_was_reached`
 - `verify_reads_a_removed_part_as_disposed_not_missing`
@@ -214,10 +231,13 @@ cpt restore <世代> --missing                             # 今のコンパー�
 
 許すことと断ることの両方を確かめます。
 
+## 決めたこと
+
+- **契約の情報をバックアップに入れる条件：読む側の人の申告でよい。** 組織で NDA を結んでも、ランタイムは個人ごとに動き、後からの検査に頼る作りなので、それと揃えます。持ち主の事前の同意（`backup = true`）までは求めず、申告を記録して後から検査できるようにします（上の3）。持ち主のはっきりした禁止（`backup = false`）と、統制パックの `backup_requires_owner_consent` で締められます。
+
 ## 決めてほしいこと
 
-1. **契約の情報をバックアップに入れる条件。** 提案は「持ち主が契約に `backup = true` を書いたときだけ」です。代わりに「常に入れず、引き渡しと同じく断る」（いちばん単純、ただし作業中のものが戻らない）もあります。
-2. **既定の戻し方。** 提案は `--as`（新しいコンパートメントとして戻し、今のものに触らない）を既定にし、`--missing` を規則で任せられるようにすることです。
-3. **エージェントの記憶と会話の記録。** 提案は「既定では入れず、ラベルの `memory = true` で入れる」です。会話の記録は大きく、他の契約の情報も含みやすいので、入れるときは契約の部分と同じく分けて置きます。
-4. **暗号化。** 提案は「中核はふつうのフォルダだけ、暗号化は拡張（`cpt.bundle-put/1`）」です。中核に暗号化を持たせると、鍵の管理（どこに置き、誰が戻せるか）まで中核の仕組みになります。
-5. **作る順。** 提案は、まず `bundle` の切り出し（振る舞いを変えない）、次にバックアップと監査ログの写し、最後に復元、の3つの PR です。
+1. **既定の戻し方。** 提案は `--as`（新しいコンパートメントとして戻し、今のものに触らない）を既定にし、`--missing` を規則で任せられるようにすることです。
+2. **エージェントの記憶と会話の記録。** 提案は「既定では入れず、ラベルの `memory = true` で入れる」です。会話の記録は大きく、他の契約の情報も含みやすいので、入れるときは契約の部分と同じく分けて置きます。
+3. **暗号化。** 提案は「中核はふつうのフォルダだけ、暗号化は拡張（`cpt.bundle-put/1`）」です。中核に暗号化を持たせると、鍵の管理（どこに置き、誰が戻せるか）まで中核の仕組みになります。
+4. **作る順。** 提案は、まず `bundle` の切り出し（振る舞いを変えない）、次にバックアップと監査ログの写し、最後に復元、の3つの PR です。
