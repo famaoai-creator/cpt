@@ -55,6 +55,7 @@ cd company-a && cpt run                             # 初回は /login（その�
 compartment = "company-a"
 allow = ["a-bedrock", "claude", "gmail", "web", "github.com"]   # このデータを出してよい先。既定は空（どこにも出さない）
 status = "active"      # active | closing | closed。cpt new / cpt close が書く（省略時は active）
+until = "2027-03-31"   # 最終日（UTC、当日を含む）。省略すると終わらない（下の「期限と猶予」）
 ```
 
 名前の意味は「接続先」の節を見てください。`allow` に LLM が複数あれば、セッションごとに `cpt run --llm <名前>` で選びます（省略時は最初のもの）。
@@ -1339,6 +1340,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `[breaker]`：ブレーカーの上限（方針の値と既定値（失敗3回、不同意1回）より緩い値は効きません）
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数
+  - `until_max_days`、`grace_max_days`：規則が作るコンパートメントの期限と猶予の上限（期限の無いものは規則では作れなくなります）
   - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
 - **端末の操作を任せる：** 次の操作も規則で任せられます。人がターミナルで実行すれば、規則と関係なくその場で決まります。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
@@ -1351,8 +1353,8 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | prune | `cpt audit prune`、`cpt autonomy tick` | `keep_days`（必須、全体の規則） |
   | tools | `cpt tools install/pin/remove` | `tools`（id）。install はハッシュで固定したダウンロードだけで、管理者権限の要る pkg は人だけ |
   | schedule | `cpt intake schedule install/remove` | |
-  | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない） |
-  | close | `cpt close` | `delete_data = true` のときだけ `--delete-data` も |
+  | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
+  | close | `cpt close`、`cpt autonomy tick`（`end = "close"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も |
   | secret-remove | `cpt secret remove` | |
   | capture | `cpt device capture` | `source`。マイクとカメラは周りの人も写すので人だけ |
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
@@ -1369,6 +1371,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 - **ひとりでに行うこと：** `cpt autonomy tick`（`cpt intake poll`/`watch` も毎回呼びます）は、規則があるときだけ次を行います。人が実行しても、規則の判定だけで動きます。
   - 終わった契約が残したものの廃棄。そのセッションが動いていれば見送ります。
   - `keep_days` を過ぎた封印済みログの削除。パックの `keep_days_min` が下限になります。
+  - 期限と猶予の過ぎたコンパートメントのうち、ラベルが `end = "close"` のものを閉じること（`close` の規則があるときだけ。下の「期限と猶予」）。期限が近いこと・過ぎたことを人に知らせるのは、規則が無くても行います。
 - **人に残すもの：** cpt の考え方は「責任は人が持ち、作業は AI に任せられる」です。人が必ず行うのは、責任を引き受ける行為と、人にしかできない行為だけです。
   - 責任を引き受ける行為：方針（`autonomy.toml`、統制パック、gate）を書くこと、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）、契約の締結。
   - 安全装置と権限の拡大：hold の解除、ラベルの許可を広げること。
@@ -2062,7 +2065,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
 
 - **足すのは人か、`agenda` の規則。** `cpt agenda add --compartment <c> --title … --at 2026-12-24[T10:00+09:00] [--end …] [--kind due|event|reminder] [--ref work:w1|case:x …] [--note …]`。時刻にはゾーンが要ります（日付だけなら、その日まる1日）。`--ref work:<id>` の作業は実在が要り、一覧にその作業の状態が付きます。
 - **変更は足すだけ。** `cpt agenda change <id> …`、`done`、`reopen`、`cancel <id> --reason …`（理由が要ります）は監査ログに `agenda-*` を足し、項目ごとに畳み込みます。履歴は `history` に残ります。
-- **見る。** `cpt agenda [--compartment c] [--from …] [--to …] [--all]`（`cpt.agenda/1`）。既定は7日前から90日先まで、期限切れ（終わった期限で、作業が受理も却下もされていないもの）は範囲外でも出ます。合意の `until` も `expires` として、持ち主と読み手の両方のコンパートメントに出ます。
+- **見る。** `cpt agenda [--compartment c] [--from …] [--to …] [--all]`（`cpt.agenda/1`）。既定は7日前から90日先まで、期限切れ（終わった期限で、作業が受理も却下もされていないもの）は範囲外でも出ます。合意の `until` も `expires` として、持ち主と読み手の両方のコンパートメントに出ます。コンパートメントの `until`（下の「期限と猶予」）も `expires`（`compartment:<名前>`）として出ます。
 - **セッションは自分のコンパートメントの予定だけを読めます。** 人（とコンソール）はすべてのコンパートメントを見ます。コンパートメントのフォルダで動くプログラムは `cpt agenda --here` でそのコンパートメントの予定を読みます。
 - **外のカレンダーは候補として入ります。** 取り込みの源（`cpt intake`）に `[intake.<名前>.agenda]` を書くと、その源の項目をカレンダーの予定として読み、そのコンパートメントの予定への**候補**を作ります。予定に入れるのは、人か `agenda` の規則が受け入れたときだけです。
 
@@ -2578,12 +2581,38 @@ cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
 
 | コマンド | すること |
 |---|---|
-| `cpt new <名前>` | ラベル（`allow` は空）と `inbox/ work/ out/ share/ knowledge/` を作る。何度実行しても同じ結果 |
+| `cpt new <名前> [--until YYYY-MM-DD] [--grace <n>d] [--end stop\|close]` | ラベル（`allow` は空）と `inbox/ work/ out/ share/ knowledge/` を作る。何度実行しても同じ結果。`--until` などは、新しく作るラベルに書く（下の「期限と猶予」） |
 | `cpt close <名前> [--delete-data]` | 実行中のセッションがあれば断る。記憶（`<state>/agents/<名前>` と、ほかのエージェントの `<state>/agents/<名前>.<エージェント>`：Codex・Devin・Grok・agy などのサインインと会話）、認証情報（`<config>/secrets/<名前>`）、OS の保管庫にあるそのコンパートメントの秘密（`cpt secret`）を消し、`--delete-data` ならラベル以外のデータも消す。ラベルは記録として残す。他のコンパートメントに残っている、このコンパートメント由来のファイルを一覧にする |
 
 active でないコンパートメントは、どのセッションも読み書きできません（契約による読み取りも止まります）。どちらのコマンドも人だけが実行できます。
 
 `cpt close` と `cpt run` が同時に動いても、閉じているコンパートメントでセッションは動きません。`cpt run` は開始を記録した後にラベルをもう一度読み、active でなければ終了を記録して始めません。`cpt close` は closing にした後に実行中のセッションをもう一度確かめ、その間に始まったセッションがあれば、closing のまま断ります（そのセッションが終わってから、もう一度 `cpt close` を実行してください）。
+
+### 期限と猶予
+
+コンパートメントには最終日を持たせられます。短期の案件や検証用のコンパートメントが、終わった後も開いたまま残らないようにするためです。
+
+```toml
+# company-c/.label.toml
+until = "2027-03-31"     # 最終日（UTC、当日を含む）。契約の until と同じ書き方と数え方
+warn = "14d"             # 何日前から知らせるか（既定 14d）
+grace = "3d"             # 期限のあとの、読むだけの猶予（既定はなし）
+end = "close"            # 猶予が終わったら：stop（既定）| close
+```
+
+```
+active ──until の翌日──▶ 猶予（読むだけ）──猶予の終わり──▶ 期限切れ（何も使わない）──end──▶ close
+```
+
+- **数え方：** 「今日」は契約と同じく、監査ログの最後の行の日付より前にしません。時計を戻しても、期限の切れたコンパートメントは戻りません。期限切れかどうかはラベルに書き込まず、使うたびにラベルと今日から決めます。
+- **猶予のあいだ：** そのコンパートメントのセッションは、読むだけの役割と同じ扱いになります。ファイルは読めますが、書けません。シェル、コネクタ、`web`、通信先も使えません。cpt の道具は `list` と `inspect` だけです。すでに動いているセッションも、日付が変わった後の呼び出しから同じになります。`cpt run` は、読むだけのセッションとして起動します。
+- **猶予のあいだも人と規則ができること：** 提出済みの作業の accept（`out/` に版で残す）、`cpt share`。期限の前に deliver された成果物を確定して渡すためです。
+- **期限切れ：** どのセッションも使えず、`cpt run` は断ります。取り込み（`cpt intake poll`）とチャンネルの読み取りも止まります。
+- **契約：** 持ち主・読む側のどちらかが期限を過ぎると（猶予のあいだも）、その契約では読めません。猶予は、自分のコンパートメントの中を見るためだけのものです。
+- **知らせ：** `warn` の日数に入ると、`cpt autonomy tick` が `cpt queue` に1回知らせます。セッションには、起動時に cpt の MCP サーバの説明として伝えます。`cpt agenda` には `expires` として出ます。
+- **期限が来たら：** `cpt autonomy tick` が、猶予に入ったこと（`compartment-grace`）と猶予が終わったこと（`compartment-expired`）を、監査ログに1回ずつ残します。その後は `end` に従います。`stop` なら、閉じるか延ばすかを `cpt queue` で人に知らせます。`close` なら、`close` の規則があれば閉じます（規則の `delete_data` に従います）。規則が無ければ、`stop` と同じく人に知らせます。閉じる直前に、ラベルのロック（`cpt label set` と同じもの）の中でラベルを読み直します。その間に人が延ばしていれば閉じません。
+- **書き換え：** `until` を足す・早める、`grace` を縮める、`end` を `stop` から `close` にする、は狭める変更なので、`label` の規則でも行えます。`until` を延ばす・消す、`grace` を延ばす、`end` を戻す、は人だけです（エージェントやプログラムからは提案になります）。`warn` はどちらにも変えられます。
+- **規則が作るもの：** `new` の規則と統制パックの `until_max_days`・`grace_max_days` で、規則が作るコンパートメントに必ず期限を付けさせられます。
 
 ### セッション
 

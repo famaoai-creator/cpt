@@ -75,6 +75,20 @@ fn read_label(dir: &Path) -> Result<Label, String> {
 /// areas. `parent` must be inside a managed tree and outside every compartment. Running it
 /// again for an existing, matching folder only fills in missing areas.
 pub fn new_compartment(parent: &Path, id: &CompartmentId, by: &str) -> Result<PathBuf, String> {
+    new_compartment_ending(parent, id, by, &Ends::default())
+}
+
+/// When a new compartment ends (see [`crate::expiry`]): written into its label.
+#[derive(Debug, Clone, Default)]
+pub struct Ends {
+    pub until: Option<String>,
+    pub grace: Option<String>,
+    pub end: crate::expiry::End,
+}
+
+/// [`new_compartment`], with its until, grace and end written into its new label. A
+/// compartment that exists already keeps its label: the ends apply only to a new one.
+pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends: &Ends) -> Result<PathBuf, String> {
     let here = locate(parent, parent)?;
     let root = match here.location {
         Location::Unlabeled { root } => root,
@@ -99,17 +113,28 @@ pub fn new_compartment(parent: &Path, id: &CompartmentId, by: &str) -> Result<Pa
     }
     let label = dir.join(LABEL_FILE);
     if !label.exists() {
-        fs::write(
-            &label,
-            format!(
-                "compartment = \"{id}\"\n\
-                 # Every place this compartment's data may go: its LLM (\"claude\" is its own Claude Code sign-in;\n\
-                 # see `cpt llms` for the others), connectors, \"web\", hosts. Nothing until you add it.\n\
-                 allow = []\n"
-            ),
-        )
-        .map_err(|e| format!("cannot write {}: {e}", label.display()))?;
-        event(&root, json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by }))?;
+        let mut text = format!(
+            "compartment = \"{id}\"\n\
+             # Every place this compartment's data may go: its LLM (\"claude\" is its own Claude Code sign-in;\n\
+             # see `cpt llms` for the others), connectors, \"web\", hosts. Nothing until you add it.\n\
+             allow = []\n"
+        );
+        if let Some(u) = &ends.until {
+            text.push_str(&format!("# Its last day: then its sessions only read (grace), then nothing uses it.\nuntil = \"{u}\"\n"));
+        }
+        if let Some(g) = &ends.grace {
+            text.push_str(&format!("grace = \"{g}\"\n"));
+        }
+        if ends.end != crate::expiry::End::Stop {
+            text.push_str(&format!("end = {}\n", serde_json::to_string(&ends.end).map_err(|e| e.to_string())?));
+        }
+        Label::parse(&text)?;
+        fs::write(&label, text).map_err(|e| format!("cannot write {}: {e}", label.display()))?;
+        event(
+            &root,
+            json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by,
+                    "until": ends.until, "grace": ends.grace, "end": ends.end }),
+        )?;
     }
     Ok(dir)
 }
@@ -608,9 +633,8 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<Pa
         return Err("a compartment does not share with itself".into());
     }
     let to_dir = folder_of(root, to)?;
-    if read_label(&to_dir)?.status != Status::Active {
-        return Err(format!("compartment '{to}' is not active").into());
-    }
+    let to_label = read_label(&to_dir)?;
+    crate::expiry::allows_now(root, &to_label, crate::expiry::Use::Any).map_err(|why| format!("compartment '{to}' is not active: {why}"))?;
     let tags = origin::of_path(root, &r.path)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !foreign.is_empty() {

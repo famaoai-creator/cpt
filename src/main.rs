@@ -29,8 +29,10 @@ cpt — compartment model: one person runs AI agents for several compartments on
 each compartment's information in its own folder (compartment), shared only by agreement.
 
 Start here:
-  cpt new <compartment>                    make a compartment here (label, inbox/ work/ out/ share/
-                                           knowledge/)  [person]
+  cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
+                                           make a compartment here (label, inbox/ work/ out/ share/
+                                           knowledge/); --until: its last day, then its sessions only
+                                           read for --grace days, then nothing uses it  [person]
   cpt run [--llm <name>] [--role <role>] [--model <m>] [--effort <e>] [--ref <id>]
           [--carries <owner>:<agreement>]... [--print] [-- <agent args>...]
                                            start the agent of an LLM the label allows (Claude Code,
@@ -819,13 +821,46 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["context", ..] => context_cmd(&a, &cwd, env_session.as_deref()),
         ["cost", ..] => cost_cmd(&a, &cwd, env_session.as_deref()),
         ["release", file, "--reason", reason] => release(file, reason, &cwd, env_session.as_deref()),
-        ["new", name] => {
+        ["new", name, opts @ ..] => {
             let id = cpt::CompartmentId::new(name)?;
             // A new compartment's label allows nothing: a rule may make one.
             let root = root_of(None, &cwd)?;
-            let a = cpt::autonomy::Ask { decision: "new", compartment: id.as_str(), subject: id.as_str(), what: "new", ..Default::default() };
+            let mut ends = cpt::life::Ends::default();
+            let mut it = opts.iter();
+            while let Some(o) = it.next() {
+                let v = it.next().ok_or_else(|| CptError::usage("usage: cpt new <name> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]"))?;
+                match *o {
+                    "--until" => ends.until = Some((*v).to_owned()),
+                    "--grace" => ends.grace = Some((*v).to_owned()),
+                    "--end" => ends.end = serde_json::from_value(serde_json::json!(v)).map_err(|_| CptError::usage("--end is stop or close"))?,
+                    _ => return Err(CptError::usage("usage: cpt new <name> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]")),
+                }
+            }
+            let today = cpt::clock::today(&root)?;
+            let until_days = match &ends.until {
+                Some(u) => {
+                    let (t, d) = (cpt::clock::parse(&today), cpt::clock::parse(u).filter(|_| cpt::clock::is_date(u)));
+                    let d = d.ok_or_else(|| CptError::usage(format!("--until {u:?}: a date, YYYY-MM-DD")))?;
+                    let days = (d - t.unwrap_or(d)) / 86_400;
+                    if days < 0 {
+                        return Err(CptError::usage(format!("--until {u}: a day not past (today is {today})")));
+                    }
+                    Some(days as u32)
+                }
+                None => None,
+            };
+            let grace_days = ends.grace.as_deref().map(|g| cpt::expiry::days("--grace", g)).transpose()?.map(|d| d as u32);
+            let a = cpt::autonomy::Ask {
+                decision: "new",
+                compartment: id.as_str(),
+                subject: id.as_str(),
+                what: "new",
+                until_days,
+                grace_days,
+                ..Default::default()
+            };
             let (by, _) = person_or_rule("cpt new", &a, env_session.as_deref(), &root, None)?;
-            let dir = cpt::life::new_compartment(&cwd, &id, &by)?;
+            let dir = cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?;
             println!("{}", dir.display());
             eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
             eprintln!("cpt:   1. add an LLM and other connections to allow in {}/.label.toml", dir.display());

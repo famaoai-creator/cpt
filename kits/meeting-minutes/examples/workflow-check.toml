@@ -1,0 +1,10 @@
+[checks.minutes]
+program = "/path/to/cpt-config/kits/meeting-minutes/bin/minutes-lint.py"
+definition = "/path/to/operator/minutes-format.json"
+dependencies = [
+  "/path/to/cpt-config/kits/meeting-minutes/bin/kitlib.py",
+  "/path/to/cpt-config/kits/meeting-minutes/bin/cpt_client.py",
+]
+schema = "cpt.minutes-lint/1"
+human = "決定事項と宿題の記載を、録音または文字起こしと照合したか？"
+criterion = 0

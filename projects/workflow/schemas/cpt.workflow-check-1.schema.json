@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.workflow-check/1",
+  "title": "Workflow artifact verification for review",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": ["schema", "work", "revision", "opened_sha256", "compartment", "check", "criterion", "human", "status", "findings", "next_action"],
+  "properties": {
+    "schema": {"const": "cpt.workflow-check/1"},
+    "work": {"type": "string"},
+    "revision": {"type": "integer", "minimum": 0},
+    "opened_sha256": {"type": "string"},
+    "compartment": {"type": "string"},
+    "check": {"type": "string"},
+    "criterion": {"type": "integer", "minimum": 0},
+    "human": {"type": "string"},
+    "status": {"enum": ["passed", "findings", "incomplete"]},
+    "artifact_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "checker_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "next_action": {"type": "string"},
+    "findings": {"type": "array", "items": {"type": "object", "required": ["rule", "line"], "properties": {"rule": {"type": "string"}, "line": {"type": ["integer", "null"], "minimum": 1}}}}
+  }
+}

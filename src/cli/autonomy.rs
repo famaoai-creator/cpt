@@ -178,7 +178,8 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 }
 
 /// What cpt does on its own when the person's rules say so: dispose of what ended
-/// agreements left, prune sealed log segments past a rule's keep_days. Only rules decide
+/// agreements left, prune sealed log segments past a rule's keep_days, tell of and close
+/// compartments past their until. Only rules decide
 /// here, even when a person runs it.
 pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
@@ -225,6 +226,23 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             Err(e) => done.push(json!({ "decision": "prune", "before": before, "not_done": e.to_string() })),
         }
     }
+    // Compartments near or past their until (see cpt::expiry): told, recorded, closed by a rule.
+    let ends = cpt::expiry::tick(root, &state, &today, cpt::clock::now_unix(), &|id, _label| {
+        // A close rule that may delete the data says so; without one the data stays.
+        let delete_data =
+            policy.rules.iter().any(|r| r.covers("close") && r.rule.delete_data && (r.rule.compartment == "*" || r.rule.compartment == id.as_str()));
+        let a = cpt::autonomy::Ask { decision: "close", compartment: id.as_str(), subject: id.as_str(), what: "close", delete_data, ..Default::default() };
+        // The person may have extended its until since the tick read it: read it again under
+        // the lock cpt label set takes, and decide and close only what is still past its grace.
+        let _lock = cpt::label::lock(root, id.as_str())?;
+        let (l, phase) = cpt::expiry::of(root, id)?;
+        if phase != cpt::expiry::Phase::Ended {
+            return Err(format!("not closed: '{id}' is {} now (until {})", serde_json::json!(phase), l.until.as_deref().unwrap_or("none")));
+        }
+        let by = by_rule("close", &a, root, None).map_err(|e| e.to_string())?;
+        let r = cpt::life::close(root, id, &state.join("agents"), &config, delete_data, &by)?;
+        serde_json::to_value(&r).map_err(|e| e.to_string())
+    })?;
     let flows = flows_tick(root, &config, &state, &policy)?;
     // The keys' records, where rules read them (key_record, context.keys_weakest).
     cpt::judgment::refresh(root, &state)?;
@@ -236,5 +254,5 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         Ok(answered) => done.extend(answered),
         Err(e) => done.push(json!({ "decision": "answer", "error": e.to_string() })),
     }
-    Ok(json!({ "done": done, "flows": flows, "acts": acts, "matters": matters }))
+    Ok(json!({ "done": done, "ends": ends, "flows": flows, "acts": acts, "matters": matters }))
 }

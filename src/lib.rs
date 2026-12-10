@@ -38,6 +38,7 @@ pub mod dispose;
 pub mod document;
 pub mod egress;
 pub mod error;
+pub mod expiry;
 pub mod ext;
 pub mod filter;
 pub mod gate;

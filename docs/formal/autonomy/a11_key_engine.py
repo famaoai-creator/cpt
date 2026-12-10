@@ -1,4 +1,4 @@
-"""A10: a rule that asks for its key's record decides live only by a key whose own engine
+"""A11: a rule that asks for its key's record decides live only by a key whose own engine
 earned that record (src/judgment.rs: tally, Engines::counts, other_engine, refresh;
 src/cli/decide.rs: turn_keys; src/autonomy.rs: consider, KeyRecord::short).
 
@@ -69,7 +69,7 @@ def model(variant=""):
 
 def main():
     ok = True
-    print("A10 a key's record is its engine's (J1)")
+    print("A11 a key's record is its engine's (J1)")
     ok &= report("current code", check(*model()))
     for variant, what in (("old", "before engines"), ("no_check", "no comparison when the key judges")):
         seen, bad = check(*model(variant))

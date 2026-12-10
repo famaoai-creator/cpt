@@ -126,6 +126,25 @@ Kyberion のコードとデータが別ディレクトリにある場合は、`s
 
 `source_instance` は台帳ごとに異なる値を指定し、同じ台帳の配置を変えても維持します。CPT はこの値と WorkItem ID の組み合わせで移行済みの項目を特定します。登録済みの項目について成果物パスや受理条件を変えた計画は、再プレビューしても既存登録への上書きとして拒否されます。
 
+## 成果物の自動点検と人によるレビュー
+
+運用者は `<config>/ext/workflow.toml` の `[checks.<名前>]` に点検を登録できます。
+`criterion` は Work の成果物条件の番号（0 始まり）、`schema` は点検プログラムが返す JSON のスキーマ、`human` は人が確認する問いです。
+`program`（実行可能なファイル）、`definition`（エクスポート済みの定義）、`dependencies`（任意の補助ファイル）には、管理ツリーの外にある運用者管理の絶対パスを指定します。設定を変更したら `cpt ext accept` を実行します。
+議事録用の設定と定義の取り出し方は [meeting-minutes キット](../../kits/meeting-minutes/README.md#workflow-から議事録を点検する) にあります。
+
+```sh
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" check w1 minutes
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" review-check w1 minutes
+"$CPT" work review w1
+```
+
+`check` は検査を実行して結果を記録し、`review-check` は現在の Work とファイルに対応する検査結果と、人が確認する問いを表示します。`passed` は指摘なし、`findings` は指摘あり、`incomplete` は現行の確認に使える結果がない状態です。成果物や検査に使う設定・ファイルを更新したら、改めて `check` を実行します。作業を受理・差し戻し・却下する人は、検査結果と成果物を確認したうえで `cpt work review` で判定します。
+
+別の kit も同じ手順を使えます。検査プログラムは `<成果物のコピー> --format <定義のコピー>` を受け取り、標準出力に `schema`、`ok`、`findings` を持つ JSON を返します。終了コード 0 は合格、1 は指摘ありで、各指摘には短い規則 ID の `rule` と行番号（該当しなければ null）の `line` を含めます。Workflow は規則 ID と行番号を保存します。本文や検査プログラムの標準エラーを保存しません。
+
+検査プログラムは運用者の権限で動くため、運用者が管理するものを登録します。成果物と定義は各 4 MiB、実行時間は 10 秒、標準出力は 1 MiB、指摘は 128 件までです。上限超過やプロトコル不整合は `incomplete` になります。検査結果は実行ファイル、定義、宣言済みの補助ファイルの内容に結び付きます。インタープリターなど実行環境の更新後は再検査してください。
+
 ## レビュー通知
 
 `cpt-workflow --settings "$CPT" request-review w1` は、提出済み Work の通知を `cpt dialog` に登録します。同じ Work の版で再試行すると、キューに残っている通知の ID を返します。運用者は `ext/workflow.toml` の `[cpt].scopes` に対象コンパートメントを登録します。通知の表示には Operator の `questions` を、Work の判定には従来の `review` を使います。

@@ -83,6 +83,18 @@ pub struct Label {
     /// file of the operator's `processes/` folder, pinned by its sha256.
     #[serde(default)]
     pub process: std::collections::BTreeMap<String, crate::process::Use>,
+    /// Its last day (`YYYY-MM-DD`, UTC, included; see [`crate::expiry`]). Absent: it does not end.
+    #[serde(default)]
+    pub until: Option<String>,
+    /// How many days before `until` the person and its sessions are told (`"14d"` by default).
+    #[serde(default)]
+    pub warn: Option<String>,
+    /// Read-only days after `until` (`"3d"`); absent: none.
+    #[serde(default)]
+    pub grace: Option<String>,
+    /// What follows the end of its grace.
+    #[serde(default)]
+    pub end: crate::expiry::End,
 }
 
 /// The variable that names the role a session was started as.
@@ -257,10 +269,16 @@ impl Label {
         crate::intake::check(&l)?;
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
+        crate::expiry::check(&l)?;
         for (name, u) in &l.process {
             u.check(name)?;
         }
         Ok(l)
+    }
+
+    /// Where the compartment is on `today` (see [`crate::expiry`]).
+    pub fn phase(&self, today: &str) -> crate::expiry::Phase {
+        crate::expiry::phase(self, today)
     }
 
     /// The role `name` of this label.
@@ -330,6 +348,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
                     "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
                 "talk": l.talk.is_some(), "intake": l.intake.keys().collect::<Vec<_>>(), "recipe": l.recipe.keys().collect::<Vec<_>>(),
                 "channel": l.channel.keys().collect::<Vec<_>>(), "keep": l.keep.is_some(),
+                "until": l.until, "grace": l.grace, "warn": l.warn, "end": l.end,
             }),
             Err(_) => serde_json::Value::Null,
         };
@@ -474,7 +493,22 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     if !kept(&new.process, &old.process) {
         return say("process");
     }
-    None
+    crate::expiry::wider(old, new).map(str::to_owned)
+}
+
+/// The lock every write of compartment `id`'s label through cpt takes (`set`, and a rule
+/// closing it at its end: see [`crate::expiry`]); held until the file is dropped.
+pub fn lock(root: &std::path::Path, id: &str) -> Result<std::fs::File, String> {
+    let locks = root.join(crate::audit::AUDIT_DIR).join("label");
+    crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(locks.join(format!("{id}.lock")))
+        .map_err(|e| format!("{}: {e}", locks.display()))?;
+    lock.lock().map_err(|e| format!("cannot lock {id}'s label: {e}"))?;
+    Ok(lock)
 }
 
 /// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still
@@ -496,15 +530,7 @@ pub fn set(
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let locks = root.join(crate::audit::AUDIT_DIR).join("label");
-    crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(locks.join(format!("{id}.lock")))
-        .map_err(|e| format!("{}: {e}", locks.display()))?;
-    lock.lock().map_err(|e| format!("cannot lock {id}'s label: {e}"))?;
+    let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
     let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());

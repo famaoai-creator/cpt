@@ -1297,8 +1297,10 @@ pub struct Outcome {
 /// the recipes' works. Each source's errors are its own: the others still run.
 pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Result<Vec<Outcome>, String> {
     let all = compartments(ctx.root)?;
+    let today = crate::clock::today(ctx.root)?;
     let mut out = Vec::new();
-    for c in all.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
+    // A compartment past its until takes nothing in (see crate::expiry).
+    for c in all.iter().filter(|c| only.is_none_or(|o| o == &c.id) && c.label.phase(&today).open()) {
         for (name, s) in &c.label.intake {
             let o = match s.kind {
                 Kind::Pull => pull(ctx, &all, c, name, s, reader),

@@ -27,6 +27,8 @@ namespace Cpt {
     advice?: String,           // the reviewer's word: ok, concerns, none
     to?: String,               // share: the compartment it goes to; send: the channel
     age_days?: Long,           // prune: how old the newest line removed is
+    until_days?: Long,         // new: how many days ahead the new compartment's until is (absent: it has none)
+    grace_days?: Long,         // new: the new compartment's days of grace
     tool?: String,             // tools: the tool id; act: the connector's tool
     effect?: String,           // act: reversible or irreversible, as the operator declared it
     matter?: Matter,           // act: the matter the write is asked in
