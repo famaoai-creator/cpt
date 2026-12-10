@@ -825,15 +825,10 @@ pub struct Compartment {
 
 /// The active compartments of the tree, with their labels.
 pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
-    let mut out = Vec::new();
-    for (id, dir) in crate::run::compartments(root)? {
-        let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let label = Label::parse(&text).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?;
-        if label.status == Status::Active {
-            out.push(Compartment { id, dir, label });
-        }
-    }
-    Ok(out)
+    Ok(crate::run::discover_compartments(root, |label| (label.status == Status::Active).then_some(label))?
+        .into_iter()
+        .filter_map(|(id, (dir, label))| Some(Compartment { id, dir, label: label? }))
+        .collect())
 }
 
 /// What a poll runs against.

@@ -31,3 +31,26 @@ pub fn alive_argv(os: &str, pid: u32) -> Vec<String> {
         _ => vec!["/bin/kill".into(), "-0".into(), pid.to_string()],
     }
 }
+
+/// Argv printing when `pid` started (macOS, Windows; Linux reads /proc).
+pub fn started_argv(os: &str, pid: u32) -> Vec<String> {
+    match os {
+        "win32" => powershell(&format!("(Get-Process -Id {pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')")),
+        _ => vec!["/bin/ps".into(), "-o".into(), "lstart=".into(), "-p".into(), pid.to_string()],
+    }
+}
+
+/// Argv printing the parents of `pid`, nearest first, one per line (macOS: one call per
+/// step, so this asks for the parent only; Windows: the whole chain in one call).
+pub fn parents_argv(os: &str, pid: u32) -> Vec<String> {
+    match os {
+        "win32" => powershell(&format!(
+            "$p={pid}; for($i=0;$i -lt 64;$i++){{ $q=(Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue).ParentProcessId; if(-not $q){{break}}; $q; $p=$q }}"
+        )),
+        _ => vec!["/bin/ps".into(), "-o".into(), "ppid=".into(), "-p".into(), pid.to_string()],
+    }
+}
+
+fn powershell(script: &str) -> Vec<String> {
+    vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script.into()]
+}
