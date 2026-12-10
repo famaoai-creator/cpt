@@ -31,18 +31,20 @@ impl Decision {
 }
 
 /// What the rules need besides the session and the target: the agreements of the
-/// target's managed tree, today's date (`YYYY-MM-DD`, UTC), and what the target was
-/// derived from.
+/// target's managed tree, today's date (`YYYY-MM-DD`, UTC), what the target was
+/// derived from, and whether the session's own compartment is open today (an agreement
+/// lets a compartment past its `until` read nothing: see [`crate::expiry`]).
 pub struct Context<'a> {
     pub agreements: &'a [Agreement],
     pub today: &'a str,
     pub origin: &'a Origin,
+    pub reader_open: bool,
 }
 
 static NO_ORIGIN: Origin = Origin::new();
 
 impl Context<'_> {
-    pub const NONE: Context<'static> = Context { agreements: &[], today: "1970-01-01", origin: &NO_ORIGIN };
+    pub const NONE: Context<'static> = Context { agreements: &[], today: "1970-01-01", origin: &NO_ORIGIN, reader_open: true };
 }
 
 /// Resolve `path`, load the agreements of its managed tree, and decide as of today.
@@ -52,8 +54,20 @@ pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::
         Some(root) => (crate::agreement::load(root)?, crate::origin::of_path(root, &target.path)?, crate::clock::today(root)?),
         None => (Vec::new(), Origin::new(), crate::clock::date(crate::clock::now_unix())),
     };
-    let d = decide(session, access, &target, &Context { agreements: &agreements, today: &today, origin: &origin });
+    let reader_open = match (session, &target.location) {
+        (Some(s), Location::Compartment { label, root, .. }) if &label.compartment != s => session_open(root, s, &today)?,
+        _ => true,
+    };
+    let d = decide(session, access, &target, &Context { agreements: &agreements, today: &today, origin: &origin, reader_open });
     Ok((target, d))
+}
+
+/// Whether compartment `s` of the tree `root` is open on `today`. A compartment the tree
+/// does not have, or whose label does not read, is not.
+pub fn session_open(root: &std::path::Path, s: &CompartmentId, today: &str) -> Result<bool, String> {
+    let Some((_, dir)) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c == s) else { return Ok(false) };
+    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
+    Ok(crate::label::Label::parse(&text).is_ok_and(|l| l.phase(today).open()))
 }
 
 /// The rules, in full:
@@ -64,7 +78,9 @@ pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::
 /// * A session also reads another compartment's folder that an agreement in force grants it,
 ///   except data derived from a third compartment's information: what B was shown by A under
 ///   an agreement is not passed on to C through an agreement between B and C.
-/// * Nothing uses a compartment that is not active (closing or closed).
+/// * Nothing uses a compartment that is not active (closing or closed), or past its `until`
+///   and grace. Within its grace, its own sessions read it and nothing more; an agreement
+///   opens nothing to or from a compartment past its `until`.
 /// * A session does not write its compartment's `inbox/` (originals), `out/` (accepted
 ///   results) or `share/` (what is shown to others): people move data there.
 /// * A session writes only its own compartment. `common` is written only by a `common` session.
@@ -106,8 +122,10 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
         (Location::Compartment { label, label_dir, .. }, access) => {
             let owner = &label.compartment;
             let own = session == Some(owner);
-            if label.status != crate::label::Status::Active {
-                return Decision::deny(format!("compartment '{owner}' is {}; no session uses it", label.status));
+            match label.phase(ctx.today) {
+                crate::expiry::Phase::Open => {}
+                crate::expiry::Phase::Grace if own && access == Access::Read => {}
+                p => return Decision::deny(crate::expiry::why(label, p)),
             }
             if access == Access::Write && own {
                 if let Some(area) = crate::life::fixed_area(label_dir, &target.path) {
@@ -116,6 +134,7 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
             }
             let grant = (access == Access::Read && !own)
                 .then(|| {
+                    ctx.reader_open.then_some(())?;
                     ctx.agreements
                         .iter()
                         .find(|a| Some(&a.reader) == session && &a.owner == owner && a.in_force(ctx.today) && a.covers(label_dir, &target.path))
@@ -169,7 +188,9 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
                         .agreements
                         .iter()
                         .find(|a| access == Access::Read && Some(&a.reader) == session && &a.owner == owner && a.covers(label_dir, &target.path));
-                    if let Some(a) = lapsed {
+                    if let Some(a) = lapsed.filter(|_| !ctx.reader_open) {
+                        reason.push_str(&format!(" (agreement '{}' opens nothing to {who} now: its compartment is past its until)", a.id));
+                    } else if let Some(a) = lapsed {
                         match &a.until {
                             Some(until) => reason.push_str(&format!(" (agreement '{}' ended on {until})", a.id)),
                             None => reason.push_str(&format!(" (agreement '{}' is not in force)", a.id)),

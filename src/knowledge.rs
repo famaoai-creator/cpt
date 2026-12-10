@@ -551,7 +551,7 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
     let Location::Compartment { label, label_dir, root } = locate(cwd, cwd)?.location else {
         return Err("run the snapshot from the intended compartment".into());
     };
-    if label.status != crate::label::Status::Active {
+    if !label.phase(&crate::clock::today(&root)?).open() {
         return Err("knowledge snapshot requires an active compartment".into());
     }
     let viewer = label.compartment;
@@ -609,7 +609,7 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
                 continue;
             }
             let origin = crate::origin::of_path_in(&index, &target.path)?;
-            let context = Context { agreements: &[], today: &today, origin: &origin };
+            let context = Context { agreements: &[], today: &today, origin: &origin, reader_open: true };
             if !decide(Some(&viewer), Access::Read, &target, &context).allowed {
                 continue;
             }

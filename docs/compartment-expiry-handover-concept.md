@@ -1,6 +1,6 @@
 # コンパートメントの期限と引き渡し（構想）
 
-この文書は構想です。まだ実装していません。コンパートメントの終わり方として、次の2つを今ある枠組みに足す案をまとめます。
+この文書は構想です。1（期限と猶予）は実装しました（README「期限と猶予」）。2（引き渡し）と3はまだ実装していません。実装で変えた点は、各節の「実装では」に書きます。
 
 - **期限**：コンパートメントに最終日を持たせる。
 - **引き渡し**：コンパートメントの中身を、検証できる形で外へ渡す。
@@ -47,18 +47,18 @@ end = "close"            # 猶予が終わったら：stop（既定）| close | 
 |---|---|---|
 | `until` を足す・早める | 人、または `label` の規則 | 狭める変更なので、今の `cpt label set` の規則でそのまま任せられる |
 | `until` を延ばす・消す | 人だけ（エージェントやプログラムは提案） | 広げる変更なので、今の提案（`cpt queue` の `apply` / `reject`）に乗る |
-| `cpt new <名前> --until …` | 人、または `new` の規則 | 期限付きで作る。規則に `until_max = "90d"` を書けば、規則で作るものには必ず期限を付けさせられる |
+| `cpt new <名前> --until …` | 人、または `new` の規則 | 期限付きで作る。規則に `until_max_days = 90` を書けば、規則で作るものには必ず期限を付けさせられる |
 | `grace` を足す・延ばす | 人だけ（提案） | 読める期間を広げる変更のため |
 | `grace` を縮める・消す | 人、または `label` の規則 | 狭める変更 |
 | `end` を変える | `label` と同じ | `stop` → `close` → `handover` の順に「締める」とみなす。`handover` の宛先は別に人がラベルに書くので、`end` を変えるだけでは渡す先は増えない |
 
-統制パックには `until_max`（規則で作るときの期限の上限）と `grace_max`（猶予の上限）を足せるようにします。パックは締める方向にだけ働きます。
+統制パックには `until_max_days`（規則で作るときの期限の上限、日数）と `grace_max_days`（猶予の上限、日数）を足せるようにします。パックは締める方向にだけ働きます。
 
 ### 知らせる
 
 - **予定**：コンパートメントの `until` を、契約の `until` と同じく `cpt agenda` に `expires` として出します。今ある予定の見せ方を使い、時刻が来ても予定そのものは何も動かしません。
 - **人の待ち行列**：`warn` の日数に入ったら、`cpt autonomy tick` が `cpt queue` に「期限が近い」という知らせを1回だけ置きます（コンパートメントと最終日ごとに1回。延ばしたら、新しい最終日でまた1回）。
-- **セッション**：`SessionStart` フックが、期限まで `warn` 以内なら、その旨をセッションへの案内に足します。エージェントは、成果物を急いで deliver するといった判断ができます。
+- **セッション**：期限まで `warn` 以内なら、その旨をセッションへの案内に足します。エージェントは、成果物を急いで deliver するといった判断ができます。実装では、`SessionStart` フックには文を渡す道が無いので、起動時に渡す cpt の MCP サーバの説明に足しました。
 
 ### 期限が来たら
 
@@ -175,7 +175,7 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 |---|---|
 | `src/label.rs` | `until`、`warn`、`grace`、`end`、`[handover.<名前>]` の欄と検査（`keep.rs` と同じく、別の小さなモジュールで検査する） |
 | `src/access.rs` | 期限切れを「active でない」とみなす条件を1つ（今の `status != Active` の判定の隣）。猶予のあいだは、読むだけの役割と同じ狭め方を当てる |
-| `src/autonomy.rs` | 判断 `handover`、tick での期限と猶予の処理、パックの `until_max`・`grace_max`・`keys_min.handover`・`close_requires_handover` |
+| `src/autonomy.rs` | 判断 `handover`、tick での期限と猶予の処理、パックの `until_max_days`・`grace_max_days`・`keys_min.handover`・`close_requires_handover` |
 | `src/cedar.rs`、`schemas/cpt-decisions.cedarschema` | `close` の `context.handed_over`、`handover` の `context`（`to`、`include`、`files`、`refused`） |
 | `src/agenda.rs` | コンパートメントの `until` を `expires` として出す |
 | `src/handover.rs`（新） | plan / pack / verify / list。印の確かめは `share`、フィルタは `send` の段のものを使う |
@@ -195,10 +195,12 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 | boundaries/C4（`access.rs` の `decide`） | 期限と猶予をアクセスの判定に足す | 期限の翌日以降、どのセッションも書けず、外へ出せない。猶予のあいだは読むだけ。契約は持ち主・読む側のどちらの期限でも止まる |
 | boundaries/C3（`cpt label set`） | `until`・`grace`・`end` を狭める向きの判定に足す | 規則は `until` を早める・`grace` を縮めることしかできない。人が同時に変えても、規則の書き込みで広がらない |
 | 新しく：boundaries/C8（期限の時刻） | Z3 で、`clock::today` と `until`・`grace` の境目 | どの時刻・どのログの最後の日付でも、時計を戻して期限切れ・猶予から戻ることはない。`end` の処理は猶予の終わりより前に動かない |
-| autonomy/A2（パックは締めるだけ） | `until_max`、`grace_max`、`keys_min.handover`、`close_requires_handover` | パックを足しても、規則に許すことは増えない |
+| autonomy/A2（パックは締めるだけ） | `until_max_days`、`grace_max_days`、`keys_min.handover`、`close_requires_handover` | パックを足しても、規則に許すことは増えない |
 | autonomy/A3（人だけの操作） | `until`・`grace` を延ばすこと、`[handover.*]` を書くこと | 規則・エージェント・プログラムからは、提案にしかならない |
 | 新しく：autonomy/A10（期限から閉じるまで） | 明示状態の検査で、tick・`handover pack`・`ack`・`close`・人の延長が並行に動く | 引き渡しの記録が無いまま、規則による `--delete-data` は起きない（`close_requires_handover`）。`end = "handover"` では、`out/` をすべて含む束より前に close しない。2つの tick が重なっても `compartment-expired` は1回だけ |
 | sessions（起動と終了） | 動いているセッションが日付をまたぐ | 日付が変わったあとのツール呼び出しは、猶予なら読むだけ、猶予が無ければ断る |
+
+実装では（1の分）：新しく C8（`docs/formal/boundaries/c8_expiry_z3.py`）と A10（`docs/formal/autonomy/a10_expiry_tick.py`）を足しました。A10 で、tick が期限切れを読んでから閉じるまでのあいだに人が延ばすと閉じてしまう競合を見つけ、ラベルのロックの中で読み直してから規則に判断させるように直しました。C3・C4・A2・A3・sessions のモデルには手を入れていません。期限の欄の狭める向き（C3・A3）、アクセスの判定（C4）、パックの欄（A2）、日をまたぐセッション（sessions）は、テスト（`tests/expiry.rs`、`src/expiry.rs`、`src/autonomy.rs`）で確かめています。2（引き渡し）を実装するときに、A2・A10 に引き渡しの分を足します。
 
 ## テスト（文で表すもの）
 
@@ -206,7 +208,7 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 - `an_agreement_stops_when_either_compartment_expires`
 - `turning_the_clock_back_does_not_reopen_an_expired_compartment`
 - `a_rule_may_shorten_until_and_only_the_person_extends_it`
-- `a_rule_made_compartment_carries_an_until_within_until_max`
+- `a_rule_made_compartment_carries_an_until_within_until_max`（実装では `until_max_days`）
 - `the_agenda_shows_a_compartment_until_as_expires`
 - `tick_closes_an_expired_compartment_only_with_a_close_rule`
 - `handover_refuses_a_file_marked_by_another_compartment`

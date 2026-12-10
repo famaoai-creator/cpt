@@ -282,12 +282,19 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     if label.status != crate::label::Status::Active {
         return Err(format!("compartment '{me}' is {}; sessions run only in active compartments", label.status).into());
     }
+    // Past its until (see crate::expiry): within its grace, a session that only reads.
+    let phase = label.phase(today);
+    if !matches!(phase, crate::expiry::Phase::Open | crate::expiry::Phase::Grace) {
+        return Err(crate::CptError::refused(crate::expiry::why(&label, phase)));
+    }
+    let grace = phase == crate::expiry::Phase::Grace;
     let mut allowed = i.connections.resolve(&label)?;
     // A role uses part of what the label allows.
     let role = match i.role {
         Some(r) => Some(label.role(r)?.clone()),
         None => None,
     };
+    let role = if grace { Some(crate::hook::grace_role(role.map(|r| (String::new(), r))).1) } else { role };
     if let Some(r) = &role {
         allowed.retain(|(n, k)| r.allows(n, matches!(k, Kind::Llm { .. })));
     }
@@ -361,6 +368,15 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         },
         _ => format!("read+write: {}", label_dir.display()),
     }];
+    if grace {
+        notes[0] = format!(
+            "read only:  {} (past its until {}: its grace, to {})",
+            label_dir.display(),
+            label.until.as_deref().unwrap_or("?"),
+            crate::expiry::grace_end(&label).unwrap_or_default()
+        );
+        notes.push("shell:      none (grace)".into());
+    }
     if let (Some(r), Some(name)) = (&role, i.role) {
         if !r.shell() {
             notes.push(format!("shell:      none (role {name})"));
@@ -382,7 +398,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         }
     }
     let mut granted = Vec::new();
-    for a in agreements.iter().filter(|a| a.reader == me && a.in_force(today)) {
+    for a in agreements.iter().filter(|a| !grace && a.reader == me && a.in_force(today)) {
         for (_, owner_dir) in all.iter().filter(|(id, _)| id == &a.owner) {
             match granted_dir(a, owner_dir) {
                 Some(g) => {

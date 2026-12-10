@@ -388,6 +388,12 @@ impl Server {
                 Err(e) => text.push_str(&format!("\n\n(The decisions could not be read: {e})")),
             }
         }
+        // Its compartment's end, when it is near or past (see crate::expiry).
+        if let (Some(s), Ok(root)) = (&self.session, self.root()) {
+            if let Some(n) = crate::expiry::of(&root, s).ok().and_then(|(l, _)| crate::clock::today(&root).ok().and_then(|t| crate::expiry::notice(&l, &t))) {
+                text.push_str(&format!("\n\n{n}"));
+            }
+        }
         if let (Some(name), Some(s)) = (&self.role, &self.session) {
             text.push_str(&format!("\n\nThis session runs as the role '{name}' of compartment '{s}': cpt holds it to the role's rules."));
             match self.root().and_then(|root| crate::run::role_instructions(&root, s, name)) {
@@ -1267,6 +1273,15 @@ impl Server {
     fn call(&self, name: &str, a: &Value) -> Result<String, String> {
         if self.session.is_none() {
             return Err("cpt mcp needs CPT_SESSION; start Claude Code with cpt run".into());
+        }
+        // Past its until, a compartment's sessions only read (its grace), then do nothing.
+        if let (Some(me), Ok(root)) = (&self.session, self.root()) {
+            let (label, phase) = crate::expiry::of(&root, me)?;
+            match phase {
+                crate::expiry::Phase::Open => {}
+                crate::expiry::Phase::Grace if crate::expiry::GRACE_TOOLS.contains(&name) => {}
+                p => return Err(crate::expiry::why(&label, p)),
+            }
         }
         if name.starts_with("talk_") {
             return self.talk(name, a);

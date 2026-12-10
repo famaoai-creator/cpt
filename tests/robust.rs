@@ -53,6 +53,20 @@ fn a_clock_set_back_does_not_bring_an_ended_agreement_back() {
 }
 
 #[test]
+fn turning_the_clock_back_does_not_reopen_an_expired_compartment() {
+    let (_t, root) = tree();
+    let label = root.join("company-a/.label.toml");
+    let text = std::fs::read_to_string(&label).unwrap();
+    w(&label, &format!("{text}until = \"2098-12-31\"\n"));
+    let a = CompartmentId::new("company-a").unwrap();
+    let file = root.join("company-a/x.md");
+    assert!(cpt::judge(Some(&a), cpt::Access::Write, &file, &root).unwrap().1.allowed, "open today");
+    plant(&root, "2099-01-01T00:00:00Z");
+    let (_, d) = cpt::judge(Some(&a), cpt::Access::Read, &file, &root).unwrap();
+    assert!(!d.allowed && d.reason.contains("ended on 2098-12-31"), "{}", d.reason);
+}
+
+#[test]
 fn two_readers_of_one_inbox_take_each_message_once() {
     let (_t, root) = tree();
     let b = CompartmentId::new("company-b").unwrap();

@@ -427,7 +427,7 @@ pub fn run(
     let crate::locate::Location::Compartment { label, .. } = crate::locate::locate(&place.dir, &place.dir)?.location else {
         return Err("capture requires a compartment".into());
     };
-    if label.status != crate::label::Status::Active {
+    if !label.phase(&crate::clock::today(&place.root)?).open() {
         return Err("capture requires an active compartment".into());
     }
     let backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
@@ -896,7 +896,7 @@ pub fn run(
         let crate::locate::Location::Compartment { label, .. } = current.location else {
             return Err("audio compartment is unavailable".into());
         };
-        if label.status != crate::label::Status::Active
+        if !label.phase(&crate::clock::today(&place.root)?).open()
             || label.compartment != place.compartment
             || !destination_allowed(&label)
             || !(slot..end).contains(&crate::clock::now_unix())
