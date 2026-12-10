@@ -802,6 +802,7 @@ mod whisper_tests {
         assert_eq!(check_settings(&json!({ "providers": [] }))[0]["key"], "providers");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_spoken_instruction_becomes_text_and_its_audio_is_not_kept() {
         let dir = tempfile::tempdir().unwrap();
