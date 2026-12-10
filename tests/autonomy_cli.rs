@@ -362,7 +362,7 @@ fn with_place(t: &T, extra: &str) -> PathBuf {
     let place = t.root.parent().unwrap().join("handover/customer");
     t.w(
         &t.root.join("company-b/.label.toml"),
-        &format!("compartment = \"company-b\"\nallow = [\"claude\"]\n{extra}[role.checker]\n{READER}[handover.customer]\npath = \"{}\"\n", place.display()),
+        &format!("compartment = \"company-b\"\nallow = [\"claude\"]\n{extra}[role.checker]\n{READER}[handover.customer]\npath = '{}'\n", place.display()),
     );
     place
 }

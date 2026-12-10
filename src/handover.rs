@@ -576,8 +576,11 @@ pub fn key_files(root: &Path, p: &Plan) -> Result<Vec<PathBuf>, String> {
 mod tests {
     use super::*;
 
+    /// An absolute folder on this system.
+    const ABS: &str = if cfg!(windows) { "C:/srv" } else { "/srv" };
+
     fn label(extra: &str) -> Result<Label, String> {
-        Label::parse(&format!("compartment = \"c\"\n{extra}"))
+        Label::parse(&format!("compartment = \"c\"\n{}", extra.replace("/srv", ABS)))
     }
 
     #[test]

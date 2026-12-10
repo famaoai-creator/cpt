@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// An absolute folder on this system.
+const ABS: &str = if cfg!(windows) { "C:/srv" } else { "/srv" };
+
 struct T {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -34,7 +37,7 @@ impl T {
         self.w(
             "a/.label.toml",
             &format!(
-                "compartment = \"company-a\"\nallow = [\"claude\"]\n{extra}[handover.customer]\npath = \"{}\"\ninclude = [\"out\", \"work\", \"audit\"]\n",
+                "compartment = \"company-a\"\nallow = [\"claude\"]\n{extra}[handover.customer]\npath = '{}'\ninclude = [\"out\", \"work\", \"audit\"]\n",
                 self.place().display()
             ),
         );
@@ -115,7 +118,7 @@ fn handover_refuses_a_file_marked_by_another_compartment() {
 fn handover_never_packs_secrets_memory_or_transcripts() {
     // They are no part a place may take.
     for part in ["secrets", "memory", "transcripts", "agents"] {
-        let l = Label::parse(&format!("compartment = \"c\"\n[handover.x]\npath = \"/srv/x\"\ninclude = [\"{part}\"]\n"));
+        let l = Label::parse(&format!("compartment = \"c\"\n[handover.x]\npath = '{ABS}/x'\ninclude = [\"{part}\"]\n"));
         assert!(l.is_err(), "{part}");
     }
     // And they are outside the compartment's folder: a bundle of every part holds none.
@@ -129,18 +132,18 @@ fn handover_never_packs_secrets_memory_or_transcripts() {
 fn handover_to_a_path_inside_the_tree_is_refused() {
     let t = T::new("");
     let inside = t.root.join("elsewhere");
-    t.w("a/.label.toml", &format!("compartment = \"company-a\"\n[handover.customer]\npath = \"{}\"\n", inside.display()));
+    t.w("a/.label.toml", &format!("compartment = \"company-a\"\n[handover.customer]\npath = '{}'\n", inside.display()));
     let e = t.plan().unwrap_err();
     assert!(e.message.contains("inside the managed tree") && e.message.contains("cpt share"), "{e}");
     // Not through a link either.
     let link = t.base.join("link");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&t.root, &link).unwrap();
-    t.w("a/.label.toml", &format!("compartment = \"company-a\"\n[handover.customer]\npath = \"{}\"\n", link.join("x").display()));
+    t.w("a/.label.toml", &format!("compartment = \"company-a\"\n[handover.customer]\npath = '{}'\n", link.join("x").display()));
     #[cfg(unix)]
     assert!(t.plan().unwrap_err().message.contains("inside the managed tree"));
     // A place added to the label widens it: a rule never writes one.
-    let w = label::widens("compartment = \"company-a\"\n", "compartment = \"company-a\"\n[handover.x]\npath = \"/srv/x\"\n");
+    let w = label::widens("compartment = \"company-a\"\n", &format!("compartment = \"company-a\"\n[handover.x]\npath = '{ABS}/x'\n"));
     assert_eq!(w.as_deref(), Some("handover"));
 }
 
@@ -173,7 +176,7 @@ fn end_handover_closes_only_after_the_last_bundle_covers_out() {
     assert_eq!(l.end, expiry::End::Handover);
     assert!(expiry::End::Handover > expiry::End::Close, "moving end on to handover narrows");
     // A label whose places take no out/ cannot end in a handover.
-    let no_out = format!("compartment = \"c\"\nuntil = \"{ended}\"\nend = \"handover\"\n[handover.x]\npath = \"/srv/x\"\ninclude = [\"work\"]\n");
+    let no_out = format!("compartment = \"c\"\nuntil = \"{ended}\"\nend = \"handover\"\n[handover.x]\npath = '{ABS}/x'\ninclude = [\"work\"]\n");
     assert!(Label::parse(&no_out).unwrap_err().contains("takes out/"));
     // The tick asks close; this close (as cpt autonomy tick's) closes only once handed over.
     let state = tempfile::tempdir().unwrap();
