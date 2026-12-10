@@ -426,7 +426,7 @@ pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Res
     Ok(before)
 }
 
-/// The person accepts one operator's file (`relative`, e.g. `ext/capture.toml`) as it
+/// The person accepts one operator's file (`relative`, e.g. `ext/media.toml`) as it
 /// is now, and nothing else: what `cpt ext accept` records for that file. Other files keep
 /// the standing they had (a change the person has not looked at stays unaccepted). Used when
 /// the person applies a proposed extension grant (`cpt ext propose`): `expected` is the sha256

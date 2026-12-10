@@ -77,7 +77,7 @@ pathlib.Path({str(base / "played.pcm")!r}).write_bytes(first + sys.stdin.buffer.
             f'calendar_snapshot = {json.dumps(str(calendar))}\n'
             'events = ["pilot"]\nmax_snapshot_age_seconds = 60\n[cpt]\nscopes = ["compartment"]\n'
         )
-        (config / "ext" / "capture.toml").write_text(
+        (config / "ext" / "media.toml").write_text(
             f'folder = {json.dumps(str(compartment))}\nffmpeg = {json.dumps(str(backend))}\n'
             f'ffplay = {json.dumps(str(player))}\n'
             'output = "work/clips"\nsegment_seconds = 60\ncamera_fps = 60\n'
@@ -234,7 +234,7 @@ else:
         assert len(pcm.stdout) >= 64000 and len(pcm.stdout) % 4 == 0
         assert pcm.stdout[:64000:4] != pcm.stdout[2:64000:4]
         assert list((compartment / "work" / "clips").iterdir()) == []
-        registration = config / "ext" / "capture.toml"
+        registration = config / "ext" / "media.toml"
         saved = registration.read_bytes()
         try:
             registration.write_bytes(saved.replace(b"stream = true", b"stream = true\nstream_tail_seconds = 60", 1))

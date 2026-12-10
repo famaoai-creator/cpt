@@ -42,13 +42,13 @@ impl T {
         cpt::CompartmentId::new("company-a").unwrap()
     }
     fn propose(&self, text: &str, why: &str) -> Result<proposal::Proposal, String> {
-        proposal::propose_ext(&self.root, &self.config, &self.state, &T::a(), "capture", text, why, "agent:r1", 1).map_err(String::from)
+        proposal::propose_ext(&self.root, &self.config, &self.state, &T::a(), "media", text, why, "agent:r1", 1).map_err(String::from)
     }
     fn decide(&self, id: &str, word: &str, by: &str) -> Result<Value, String> {
         proposal::decide(&self.root, &self.state, &self.config, id, word, by, &|_| true)
     }
     fn file(&self) -> PathBuf {
-        self.config.join("ext/capture.toml")
+        self.config.join("ext/media.toml")
     }
     fn log(&self) -> String {
         serde_json::to_string(&cpt::audit::read(&self.root, None, None).unwrap()).unwrap()
@@ -84,7 +84,7 @@ fn a_proposed_extension_grant_is_active_only_when_the_person_applies_it() {
     let text = grant("[\"company-a\"]");
     let p = t.propose(&text, "record the weekly meeting").unwrap();
     assert!(!t.file().exists(), "nothing is written by proposing");
-    assert!(cpt::ext::require_accepted_file(&t.state, "ext/capture.toml", &sha(&text)).is_err());
+    assert!(cpt::ext::require_accepted_file(&t.state, "ext/media.toml", &sha(&text)).is_err());
     // In the person's queue, for the terminal only, with what it adds.
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
@@ -94,8 +94,8 @@ fn a_proposed_extension_grant_is_active_only_when_the_person_applies_it() {
     let v = t.decide(&p.id, "apply", "person:me").unwrap();
     assert_eq!(v["accepted"], true, "{v}");
     assert_eq!(fs::read_to_string(t.file()).unwrap(), text);
-    cpt::ext::require_accepted_file(&t.state, "ext/capture.toml", &sha(&text)).unwrap();
-    assert_eq!(cpt::store::registered(&t.config, "capture").unwrap().scopes, vec!["company-a"]);
+    cpt::ext::require_accepted_file(&t.state, "ext/media.toml", &sha(&text)).unwrap();
+    assert_eq!(cpt::store::registered(&t.config, "media").unwrap().scopes, vec!["company-a"]);
     let s = cpt::ext::standing(Some(&t.root), &t.config, &t.state).unwrap();
     assert_eq!(s.added, vec!["gate.toml"], "{s:?}");
     assert!(proposal::waiting(&t.state).unwrap().is_empty());

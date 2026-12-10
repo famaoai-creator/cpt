@@ -479,7 +479,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
         .as_i64()
         .filter(|seconds| (1..=3600).contains(seconds))
         .ok_or("max_snapshot_age_seconds must be between 1 and 3600")?;
-    let settings = cpt.extension_settings("capture")?;
+    let settings = cpt.extension_settings("media")?;
     let folder = Cpt::path_setting(&settings, "folder")?;
     let client = cpt.clone().in_dir(folder);
     let no_grants = Vec::new();
@@ -645,7 +645,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
         }
         items[index] = item;
     }
-    // What was recorded longer ago than the person's keep_days (capture.toml) goes:
+    // What was recorded longer ago than the person's keep_days (media.toml) goes:
     // cpt removes its recordings, Voice the transcripts of them.
     let mut tick_report = json!({"schema":"cpt.meeting-tick/1","live":live,"items":items});
     if let (true, Some(days)) = (live, settings.get("keep_days").and_then(Value::as_u64)) {

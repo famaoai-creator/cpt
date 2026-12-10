@@ -1,6 +1,6 @@
 //! A `record` rule starts recording a meeting its compartment's calendar put on the agenda:
 //! only in its start window, under the person's standing grant (`rule_record` in an accepted
-//! capture.toml), within its daily cap, and stopped by the shadow, holds, Cedar
+//! media.toml), within its daily cap, and stopped by the shadow, holds, Cedar
 //! forbids, its breaker, and the person. FFmpeg is a stand-in script (no microphone opens).
 #![cfg(target_os = "macos")]
 use serde_json::Value;
@@ -45,7 +45,7 @@ impl T {
         t.w(&t.ffmpeg, FFMPEG);
         Command::new("chmod").arg("+x").arg(&t.ffmpeg).status().unwrap();
         t.w(
-            &t.config.join("ext/capture.toml"),
+            &t.config.join("ext/media.toml"),
             &format!(
                 "folder = \"{}\"\nffmpeg = \"{}\"\noutput = \"work/meetings\"\nsegment_seconds = 60\n{}grants = []\nmicrophone = {{ uid = \"mic\" }}\nloopback = {{ uid = \"loop\" }}\n\n[cpt]\nscopes = [\"company-a\"]\n",
                 t.root.join("company-a").display(),
@@ -381,7 +381,7 @@ fn the_evidence_of_a_rules_recording_follows_its_audited_start_under_the_standin
     assert_eq!((&v["start_unix"], &v["end_unix"]), (&start["from"], &start["until"]), "{v}");
     assert_eq!(v["artifacts"][0]["status"], "verified", "{v}");
     // The person withdraws the standing grant: the evidence is no longer given.
-    let file = t.config.join("ext/capture.toml");
+    let file = t.config.join("ext/media.toml");
     t.w(&file, &fs::read_to_string(&file).unwrap().replace("rule_record = true\n", ""));
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:t").unwrap();
     let (ok, _, err) = t.cpt(&["capture-audio", "evidence", &m], false);
@@ -543,7 +543,7 @@ fn a_rule_does_not_bring_back_or_move_a_calendar_meeting_the_person_cancelled() 
 fn expire_removes_only_what_cpt_recorded_longer_ago_than_keep_days() {
     let t = T::new(true);
     // The person's grant keeps recordings 7 days (written before cpt first runs: accepted).
-    let reg = t.config.join("ext/capture.toml");
+    let reg = t.config.join("ext/media.toml");
     let text = fs::read_to_string(&reg).unwrap().replacen("grants = []\n", "grants = []\nkeep_days = 7\n", 1);
     t.w(&reg, &text);
     let now = cpt::clock::now_unix();

@@ -89,7 +89,7 @@ enum Tracks {
 pub const SEGMENT_SECONDS: std::ops::RangeInclusive<u32> =
     3..=cpt_adapter::driver::media::SEGMENT_SECONDS_MAX;
 
-/// `[screen]` in capture.toml: which apps' windows may be taken during this
+/// `[screen]` in media.toml: which apps' windows may be taken during this
 /// compartment's granted or started events, how often, and what counts as the same picture.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,7 +202,7 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
     }
     let now = crate::clock::now_unix();
     let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event).ok();
-    let granted: Vec<Value> = store::registered(config, "capture")
+    let granted: Vec<Value> = store::registered(config, "media")
         .ok()
         .and_then(|r| r.settings["grants"].as_array().cloned())
         .into_iter()
@@ -465,7 +465,7 @@ pub fn run(
         }
         _ => (args, None),
     };
-    let reg = store::registered(config, "capture")?;
+    let reg = store::registered(config, "media")?;
     if let Some(hook) = hook {
         (hook.accepted)(&reg)?;
     }
@@ -612,7 +612,7 @@ pub fn run(
         (Some(grant), _) => grant,
         (None, Some(hook)) if !camera && !window && matches!(args, ["capture", _]) => {
             if !settings.rule_record {
-                return Err("no recording grant for this event, and capture.toml gives no standing grant for rules (rule_record = true)".into());
+                return Err("no recording grant for this event, and media.toml gives no standing grant for rules (rule_record = true)".into());
             }
             if stopped(state, place, event)? {
                 return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
@@ -706,7 +706,7 @@ pub fn run(
                 .ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
             if let Some(rule) = &rule {
                 if !settings.screen.as_ref().is_some_and(|s| s.rule_screenshots) {
-                    return Err(format!("rule {rule} started this recording, and capture.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
+                    return Err(format!("rule {rule} started this recording, and media.toml does not let rules' recordings take screenshots ([screen] rule_screenshots = true)").into());
                 }
                 let hook = hook.ok_or("only cpt capture-audio decides whether a rule's recording goes on")?;
                 let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
@@ -1019,7 +1019,7 @@ pub fn run(
             || !destination_allowed(&label)
             || !(slot..end).contains(&crate::clock::now_unix())
             || crate::autonomy::held(state, &scope)?.is_some()
-            || store::registered(config, "capture")?.sha256 != reg.sha256
+            || store::registered(config, "media")?.sha256 != reg.sha256
         {
             return Err("capture authorization expired or was revoked".into());
         }
@@ -1393,7 +1393,7 @@ fn screen(
     rule: Option<&str>,
 ) -> Result<Value, String> {
     let shots = settings.screen.as_ref().ok_or(
-        "capture.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken",
+        "media.toml takes no screenshots: [screen] apps = [\"<app id>\"] names the apps whose windows may be taken",
     )?;
     let (mut app, mut title, mut rest) = (None, "", options);
     loop {
@@ -1410,7 +1410,7 @@ fn screen(
     let any_window = title.is_empty();
     let app = app.unwrap_or(shots.apps[0].as_str());
     if !shots.apps.iter().any(|allowed| allowed == app) {
-        return Err(format!("{app:?} is not among the apps whose windows capture.toml lets cpt take ([screen] apps)"));
+        return Err(format!("{app:?} is not among the apps whose windows media.toml lets cpt take ([screen] apps)"));
     }
     if !window_text_ok(title) {
         return Err("the window title to look for is at most 256 characters, without control characters".into());
@@ -1430,7 +1430,7 @@ fn screen(
         if stopped(state, place, event)? {
             return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over"));
         }
-        if crate::clock::now_unix() >= grant.end_unix || store::registered(config, "capture")?.sha256 != registration {
+        if crate::clock::now_unix() >= grant.end_unix || store::registered(config, "media")?.sha256 != registration {
             return Err("capture authorization expired or was revoked".into());
         }
         Ok(())
@@ -1512,7 +1512,7 @@ fn capture_log(place: &work::Place, event: Option<&str>) -> Result<Vec<Value>, S
 /// Nothing without `keep_days`. A file already gone is passed over.
 fn expire(place: &work::Place, settings: &Settings, now: i64) -> Result<Value, String> {
     let Some(days) = settings.keep_days else {
-        return Ok(json!({"status":"kept","removed":[],"why":"capture.toml names no keep_days: what was recorded is kept"}));
+        return Ok(json!({"status":"kept","removed":[],"why":"media.toml names no keep_days: what was recorded is kept"}));
     };
     let directory = output_directory(place, &settings.output)?;
     let before = now - i64::from(days) * 86_400;

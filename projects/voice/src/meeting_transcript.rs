@@ -56,7 +56,7 @@ struct State {
 
 /// Remove the transcripts (`<event>-<start>-transcript.json`, `.<lang>.md`, `.<lang>.clean.md`
 /// and their lock) last written more than `days` ago from the Voice folder: the person's
-/// `keep_days` of capture.toml, as the meeting tick passes it. Only plain files.
+/// `keep_days` of media.toml, as the meeting tick passes it. Only plain files.
 pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Value> {
     if days == 0 {
         return Err("transcripts-expire takes the days to keep (1 or more)".into());

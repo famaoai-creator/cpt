@@ -35,7 +35,7 @@ cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observation
 
 ## 会議音声の収集（macOS）
 
-`<config>/ext/capture.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
+`<config>/ext/media.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
 
 ```toml
 folder = "/absolute/tree/company-a"
@@ -90,7 +90,7 @@ WASM ドライバは既存の CPT Driver ABI を使います。機器の列挙�
 
 ### カメラ・OBS Virtual Camera
 
-同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`capture.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
+同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`media.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
 
 ```sh
 cpt-playground --settings "$CPT" capture-camera devices
@@ -98,7 +98,7 @@ cpt-playground --settings "$CPT" capture-camera select approved-meeting-occurren
 cpt-playground --settings "$CPT" capture-camera capture approved-meeting-occurrence
 ```
 
-`select` では一覧の番号か、引数で `uid:…` / `label:…` を指定します。OBS を使う場合は、仮想カメラを OBS 側で有効にしてから一覧を取得します。`capture` は事前許可の時間内に JPEG を1枚保存します。同じ区間の画像は上書きしません。カメラアクセスの OS 権限は別途必要です。入力が30 fpsを受け付けない場合は、`capture.toml` のトップレベルに `camera_fps = 60` のように対応フレームレートを指定します。映像配信、動画の連続録画、OBS のシーン切り替えは別の処理です。
+`select` では一覧の番号か、引数で `uid:…` / `label:…` を指定します。OBS を使う場合は、仮想カメラを OBS 側で有効にしてから一覧を取得します。`capture` は事前許可の時間内に JPEG を1枚保存します。同じ区間の画像は上書きしません。カメラアクセスの OS 権限は別途必要です。入力が30 fpsを受け付けない場合は、`media.toml` のトップレベルに `camera_fps = 60` のように対応フレームレートを指定します。映像配信、動画の連続録画、OBS のシーン切り替えは別の処理です。
 
 
 ### 収集前に機器を確認する
@@ -169,7 +169,7 @@ events = ["release-weekly"]
 max_snapshot_age_seconds = 120
 ```
 
-`meeting-tick` は `capture.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref capture:<イベント ID>` を1つ持つ項目です。
+`meeting-tick` は `media.toml` の `folder` で `cpt agenda --here --all` を呼び、そのコンパートメントの予定だけを読みます。対象は、時刻と終わりのある `event` で、`--ref capture:<イベント ID>` を1つ持つ項目です。
 
 ```sh
 cpt agenda add --compartment company-a --kind event --title "週次定例" \
@@ -177,13 +177,13 @@ cpt agenda add --compartment company-a --kind event --title "週次定例" \
 ```
 
 - 予定が開いている（または済み）なら確定、`cpt agenda cancel` で取りやめると `not-confirmed` になり、収録しません。
-- 時刻を変えた予定は、`capture.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
+- 時刻を変えた予定は、`media.toml` の許可と日時が一致するまで `grant-does-not-match` です。予定を変えても、収録の許可は広がりません。
 - 取りやめた項目の代わりに新しい項目を足した場合は、新しい方を使います。取りやめていない項目が同じイベント ID に2つあると、どちらが正しいか決められないので、その回は失敗します。
 - 予定を足し、変えられるのは人（端末か、人が許したコンソール）か、`agenda` の規則です。ただし規則は `capture:` の参照を付けた予定を載せられず、そうした予定を変えたり取りやめたりもできません。`meeting-tick` は読むだけです。
 
 #### カレンダーから入った予定を規則で録る（`calendar_sources`）
 
-`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`capture.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
+`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`media.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
 
 ```toml
 [meeting_tick]
@@ -320,9 +320,9 @@ command = ["/absolute/path/to/cpt-macos-front-window", "--capture", "{window_id}
 
 ### 前面に無い会議ウィンドウを撮る（`app-window`）
 
-人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `capture.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt capture-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
+人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `media.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt capture-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
 
-`capture.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt capture-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`capture-artifact-expired`）に残ります。
+`media.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt capture-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`capture-artifact-expired`）に残ります。
 
 ```sh
 swiftc -target "$(uname -m)-apple-macosx14.0" projects/playground/screen/macos-app-window.swift -o target/cpt-macos-app-window
@@ -342,7 +342,7 @@ command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"
 1. Teams か Zoom で会議（または練習用の会議）を開き、別のアプリ（ブラウザなど）を前面にします。
 2. `target/cpt-macos-app-window com.microsoft.teams2 "" /tmp/t.png` を実行し、表示されたタイトルが会議のウィンドウで、`/tmp/t.png` に前面のアプリではなく会議のウィンドウだけが写っていることを見ます。
 3. 存在しないバンドル ID（`com.example.none`）で終了コード3になること、画面収録の権限を外した起動元でエラーになることを見ます。
-4. `devices.toml` に登録し、`[screen]` を書いた `capture.toml` を人が受け入れてから、会議中に `cpt capture-audio screen <イベント>` を2回、間隔を空けて実行し、2回目が同じスライドなら `unchanged` になること、`cpt capture-audio evidence <イベント>` に `kind = "screen"` が出ることを見ます。
+4. `devices.toml` に登録し、`[screen]` を書いた `media.toml` を人が受け入れてから、会議中に `cpt capture-audio screen <イベント>` を2回、間隔を空けて実行し、2回目が同じスライドなら `unchanged` になること、`cpt capture-audio evidence <イベント>` に `kind = "screen"` が出ることを見ます。
 
 単独収音に対応したドライバーでは、ステレオの配信と WAV 保存でも2つのデバイスを別々に開き、CPT がサンプル順に結合します。片側が途中で止まった場合はエラーになり、不足した音声を無音で埋めません。各デバイスの実際の開始時刻やハードウェアクロックの差は、この結合では補正しません。
 
