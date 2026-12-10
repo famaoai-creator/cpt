@@ -1324,7 +1324,9 @@ pub fn poll(root: &Path, state: &Path, config: &Path, now: i64, answer: &AnswerF
     let mut r = Read::default();
     let compartments = crate::intake::compartments(root)?;
     let shared = contested(&compartments);
-    for co in compartments {
+    let today = crate::clock::today(root)?;
+    // A compartment past its until reads no channel (see crate::expiry).
+    for co in compartments.into_iter().filter(|c| c.label.phase(&today).open()) {
         for (name, ch) in &co.label.channel {
             if ch.kind == Kind::Http {
                 continue;

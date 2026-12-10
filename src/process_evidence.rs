@@ -72,7 +72,7 @@ pub fn adopt(p: &Place, recipe: &str, definition: &str, evaluation: &str, cutoff
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_dir.join("recipe-adoption.lock")).map_err(|err| err.to_string())?;
     lock.lock().map_err(|err| err.to_string())?;
     let (_, label) = match crate::locate::locate(&p.dir, &p.dir)?.location {
-        crate::locate::Location::Compartment { label, label_dir, .. } if label.compartment == p.compartment && label.status == crate::label::Status::Active => {
+        crate::locate::Location::Compartment { label, label_dir, .. } if label.compartment == p.compartment && crate::expiry::open_now(&p.root, &label)? => {
             (label_dir, label)
         }
         _ => return Err("recipe adoption requires an active compartment".into()),

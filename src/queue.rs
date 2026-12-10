@@ -103,6 +103,11 @@ fn path(state: &Path) -> PathBuf {
     state.join("queue").join("queue.json")
 }
 
+/// Whether a question of `subject` was put to the person already (answered or not).
+pub fn asked(state: &Path, subject: &str) -> Result<bool, String> {
+    Ok(load(state)?.questions.iter().any(|q| q.subject == subject))
+}
+
 fn load(state: &Path) -> Result<Store, String> {
     let p = path(state);
     match fs::read(&p) {

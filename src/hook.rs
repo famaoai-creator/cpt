@@ -442,6 +442,9 @@ fn tool_call(
         Reach::Inside => return Ok(None),
         Reach::Shell => {
             let Some(s) = session_pinned(env, claude_session, &cwd)? else { return Ok(None) };
+            if let Some(why) = ended(env, &s, &cwd)? {
+                return Ok(Some(why));
+            }
             if let Some((name, r)) = role_of(env, &s, &cwd)? {
                 if !r.shell() {
                     return Ok(Some(format!("compartment '{s}': the role '{name}' has no shell; use the file tools")));
@@ -914,11 +917,48 @@ fn label_of(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<crate:
 }
 
 /// The role the session was started as, read from its label now (a role the label no
-/// longer has is an error: the hook refuses).
+/// longer has is an error: the hook refuses). Within the compartment's grace (past its
+/// `until`, see [`crate::expiry`]) every session is held as a role that only reads, with
+/// no shell and no connection: what it was started as, narrowed further.
 fn role_of(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<Option<(String, crate::label::Role)>, String> {
-    let Some(name) = env.role else { return Ok(None) };
+    if env.role.is_none() && tree(env, cwd).is_none() {
+        return Ok(None);
+    }
     let label = label_of(env, session, cwd)?;
-    Ok(Some((name.to_owned(), label.role(name)?.clone())))
+    let role = match env.role {
+        Some(name) => Some((name.to_owned(), label.role(name)?.clone())),
+        None => None,
+    };
+    if phase_of(env, &label, cwd)? == crate::expiry::Phase::Grace {
+        return Ok(Some(grace_role(role)));
+    }
+    Ok(role)
+}
+
+/// The compartment's phase today, by the rules of its tree.
+fn phase_of(env: &HookEnv, label: &crate::label::Label, cwd: &Path) -> Result<crate::expiry::Phase, String> {
+    if label.until.is_none() {
+        return Ok(label.phase(""));
+    }
+    let root = tree(env, cwd).ok_or("the session is outside every managed tree")?;
+    Ok(label.phase(&crate::clock::today(&root)?))
+}
+
+/// A role narrowed to the compartment's grace: it reads, and does nothing else.
+pub fn grace_role(role: Option<(String, crate::label::Role)>) -> (String, crate::label::Role) {
+    let (name, r) = role.unwrap_or_else(|| (String::new(), crate::label::Role::default()));
+    let name = if name.is_empty() { "grace".to_owned() } else { format!("{name}, in the grace") };
+    (name, crate::label::Role { connections: Some(Vec::new()), write: Some(Vec::new()), shell: Some(false), devices: Some(Vec::new()), ..r })
+}
+
+/// Why a session of `session` may do nothing at all now: its compartment is past its
+/// `until` and grace, or not active. `None`: it is open, or in its grace.
+fn ended(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<Option<String>, String> {
+    if tree(env, cwd).is_none() {
+        return Ok(None);
+    }
+    let label = label_of(env, session, cwd)?;
+    Ok(crate::expiry::allows(&label, phase_of(env, &label, cwd)?, crate::expiry::Use::Session).err())
 }
 
 /// A call that reaches a connection (`web`, a connector, `claude-ai`): allowed when the
@@ -936,9 +976,10 @@ fn connection(
     let Some(session) = session_pinned(env, claude_session, cwd)? else { return Ok(None) };
     let label = label_of(env, &session, cwd)?;
     let in_label = label.allow.iter().any(|n| crate::label::covers(n, name));
-    let by_role = match env.role {
-        Some(r) => label.role(r)?.allows(name, false).then_some(()).ok_or_else(|| format!("the role '{r}' does not use '{name}'")),
-        None => Ok(()),
+    let by_role = match (ended(env, &session, cwd)?, role_of(env, &session, cwd)?) {
+        (Some(why), _) => Err(why),
+        (None, Some((r, role))) => role.allows(name, false).then_some(()).ok_or_else(|| format!("the role '{r}' does not use '{name}'")),
+        (None, None) => Ok(()),
     };
     // A connector's tool that may change something outside is not the session's to call:
     // what it would do goes out as an envelope, when the person or a rule decides.

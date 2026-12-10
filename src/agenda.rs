@@ -27,7 +27,7 @@ const MAX_REFS: usize = 10;
 pub struct Item {
     pub id: String,
     pub compartment: String,
-    /// due | event | reminder, or `expires` (an agreement's end).
+    /// due | event | reminder, or `expires` (an agreement's or a compartment's end).
     pub kind: String,
     pub title: String,
     /// As given: `YYYY-MM-DD` (the whole day) or a time with its zone.
@@ -383,6 +383,37 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> 
                 });
             }
         }
+    }
+    // And the end of a compartment (its until, see crate::expiry).
+    for (id, dir) in crate::run::compartments(root)?.into_iter().filter(|(id, _)| wanted.contains(id)) {
+        let Some(l) = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).ok().and_then(|t| crate::label::Label::parse(&t).ok()) else {
+            continue;
+        };
+        let (Some(u), crate::label::Status::Active) = (&l.until, l.status) else { continue };
+        let Ok((start_unix, all_day)) = when("until", u) else { continue };
+        let grace = match crate::expiry::grace_days(&l) {
+            0 => String::new(),
+            n => format!("; then {n} days its sessions only read"),
+        };
+        out.push(Item {
+            id: format!("compartment:{id}"),
+            compartment: id.as_str().to_owned(),
+            kind: "expires".into(),
+            title: format!("compartment {id} ends{grace}"),
+            start: u.clone(),
+            start_unix,
+            end: None,
+            end_unix: None,
+            all_day,
+            refs: vec![format!("compartment:{id}")],
+            state: "open".into(),
+            overdue: false,
+            source: "label".into(),
+            note: None,
+            work: None,
+            by: None,
+            history: vec![],
+        });
     }
     for i in &mut out {
         // A due date of a work is met when the work is accepted (or will not be done).

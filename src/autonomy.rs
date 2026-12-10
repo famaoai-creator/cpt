@@ -148,6 +148,12 @@ pub struct Rule {
     /// close: may delete the data too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_data: bool,
+    /// new: only a compartment given an until (see `crate::expiry`) at most this many days ahead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_max_days: Option<u32>,
+    /// new: only a compartment given at most this many days of grace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_max_days: Option<u32>,
     /// tools: only these tool ids (empty: any whose install is pinned by hash). act: only
     /// these tools of the connector (names or patterns with `*`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -367,6 +373,12 @@ pub struct Pack {
     /// prune: the least age, in days, of what a rule may remove.
     #[serde(default)]
     pub keep_days_min: Option<u32>,
+    /// new: a rule makes only compartments that end, at most this many days ahead.
+    #[serde(default)]
+    pub until_max_days: Option<u32>,
+    /// new: and with at most this many days of grace.
+    #[serde(default)]
+    pub grace_max_days: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -651,6 +663,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
+            ("until_max_days", r.until_max_days.is_some(), &["new"][..]),
+            ("grace_max_days", r.grace_max_days.is_some(), &["new"][..]),
             ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
             ("irreversible", r.irreversible, &["act"][..]),
             ("key_record", r.key_record.is_some(), KEYED),
@@ -732,6 +746,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 from: Vec::new(),
                 keep_days: num("keep_days")?.map(|d| d as u32),
                 delete_data: false,
+                until_max_days: num("until_max_days")?.map(|d| d as u32),
+                grace_max_days: num("grace_max_days")?.map(|d| d as u32),
                 tools: Vec::new(),
                 key_record: None,
                 lead_minutes: None,
@@ -883,6 +899,14 @@ fn fold(
     for (name, p) in packs {
         if let (Some(min), Some(k)) = (p.keep_days_min, rule.keep_days) {
             rule.keep_days = Some(k.max(min));
+        }
+        if decisions.iter().any(|d| d == "new") {
+            let tighter = |a: Option<u32>, b: Option<u32>| match (a, b) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+            rule.until_max_days = tighter(rule.until_max_days, p.until_max_days);
+            rule.grace_max_days = tighter(rule.grace_max_days, p.grace_max_days);
         }
         rule.sample = rule.sample.max(p.sample_min);
         if let Some(m) = p.daily_max {
@@ -1125,6 +1149,10 @@ pub struct Ask<'a> {
     pub owners: Vec<String>,
     /// close: the data is deleted too.
     pub delete_data: bool,
+    /// new: how many days ahead the new compartment's until is (`None`: it has none).
+    pub until_days: Option<u32>,
+    /// new: its days of grace.
+    pub grace_days: Option<u32>,
     /// prune: how old, in days, the newest line removed is.
     pub age_days: Option<u32>,
     /// tools: the tool's id.
@@ -1214,6 +1242,8 @@ fn matches(r: &Rule, a: &Ask) -> bool {
         && (r.from.is_empty() || a.owners.iter().all(|o| r.from.contains(o)))
         && (!a.delete_data || r.delete_data)
         && r.keep_days.is_none_or(|k| a.age_days.is_some_and(|d| d >= k))
+        && (a.decision != "new" || r.until_max_days.is_none_or(|m| a.until_days.is_some_and(|d| d <= m)))
+        && (a.decision != "new" || r.grace_max_days.is_none_or(|m| a.grace_days.unwrap_or(0) <= m))
         && (r.tools.is_empty()
             || a.tool.is_some_and(|t| {
                 r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))
@@ -1406,6 +1436,12 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
     }
     if let Some(d) = a.age_days {
         ctx["age_days"] = json!(d);
+    }
+    if let Some(d) = a.until_days {
+        ctx["until_days"] = json!(d);
+    }
+    if let Some(d) = a.grace_days {
+        ctx["grace_days"] = json!(d);
     }
     if let Some(e) = a.effect {
         ctx["effect"] = json!(e);
@@ -1804,6 +1840,27 @@ mod tests {
         assert!(p.dropped[0]["why"].as_str().unwrap().contains("forbids"));
         write(&d, "controls/strict.toml", "live = false\n");
         assert!(load(&d).unwrap().rules[0].shadowed_by.is_some());
+    }
+
+    #[test]
+    fn a_rule_made_compartment_carries_an_until_within_until_max() {
+        let d = tmp("until-max");
+        write(&d, "controls/ends.toml", "until_max_days = 90\ngrace_max_days = 7\n");
+        write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"ends\"]\n[[rule]]\ndecision = \"new\"\nuntil_max_days = 180\n");
+        let p = load(&d).unwrap();
+        let new = &p.rules.iter().find(|e| e.rule.decision == "new").unwrap().rule;
+        assert_eq!(new.until_max_days, Some(90), "the pack tightens the rule");
+        assert_eq!(new.grace_max_days, Some(7), "and adds its own limit");
+        let ask =
+            |until: Option<u32>, grace: Option<u32>| Ask { decision: "new", compartment: "c", until_days: until, grace_days: grace, ..Default::default() };
+        assert!(matches(new, &ask(Some(30), None)));
+        assert!(matches(new, &ask(Some(90), Some(7))));
+        assert!(!matches(new, &ask(None, None)), "a compartment that never ends is the person's to make");
+        assert!(!matches(new, &ask(Some(91), None)));
+        assert!(!matches(new, &ask(Some(30), Some(8))));
+        // The limits are for new only.
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"close\"\nuntil_max_days = 3\n");
+        assert!(load(&d).unwrap_err().contains("until_max_days is for new"));
     }
 
     #[test]
