@@ -44,9 +44,32 @@ fn audit(root: &Path, run: &str, v: serde_json::Value) -> bool {
     crate::audit::append(root, &v).is_ok()
 }
 
+/// A resolver that gives only the addresses the caller has checked with [`internal`], so
+/// the request cannot be led elsewhere by a second lookup.
+#[derive(Debug)]
+pub(crate) struct Pinned(pub Vec<std::net::SocketAddr>);
+
+impl ureq::unversioned::resolver::Resolver for Pinned {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut out = self.empty();
+        for a in self.0.iter().take(16) {
+            out.push(*a);
+        }
+        if self.0.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(out)
+    }
+}
+
 /// Whether an address is one of this machine's or of a private network (loopback,
 /// private, link-local, carrier-grade NAT, unique-local, unspecified, multicast).
-fn internal(ip: std::net::IpAddr) -> bool {
+pub fn internal(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
         IpAddr::V4(a) => {
