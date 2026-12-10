@@ -16,6 +16,7 @@ python3 a4_proposals.py
 python3 a5_builtin_rules.py
 python3 a6_loops.py
 python3 a7_named_zone.py
+python3 a9_loop_never_started.py
 ```
 
 どれも、期待どおりなら終了コード0です。
@@ -31,6 +32,7 @@ python3 a7_named_zone.py
 | A5 | `src/autonomy.rs` の `builtin_rules`・`load`・`matches`・`consider`、`src/cli/decide.rs` の `knowledge_by` | cpt の組み込みの規則（`default-knowledge-used`）は、プログラムからの `cpt knowledge used` だけを決める。人が `knowledge` の規則を書いたとき（別のコンパートメント向けでも）、パックが禁じたとき、hold の間は決めない。パックの影モードはこの規則にも効く | 人の方針4通り×パック3通り×hold×種類×呼び手の 96 通りすべてで成り立ちます。`only` を外した版（レシピの採用まで通る）、人の規則があっても足す版、パックの禁止を見ない版では反例が出ます |
 | A6 | `src/loops.rs` の `run`・`launch`・`update`・`inform_stalled`・`watch`、`src/cli/loops.rs` | OS が繰り返し動かすループ：同じループのプログラムは1つずつ、hold の後に始まるのはロックを持っていた1つだけ、timeout を超えて動かない、止まったことは1回の停止につき1度だけ知らせる、記録の更新は失われない | 最初の版は hold をロックの前に確かめていました。そのため、確かめを通った2つの実行が、hold の後に順に両方始まりました。モデルで見つけて直しました。直した後は、監視を含めて 2630 状態すべてで成り立ちます。ロックなし、timeout なし、知らせの件名の確かめなし、記録をロックなしで書く版では、反例が出ます。ループの監視（`cpt loop watch`）を足し、監視と実行が同時に知らせても1度だけ、監視が見た停止は必ず知らせることも確かめます。監視のない版（止まった後に実行が来なければ誰も知らせない）では反例が出ます |
 | A7 | `src/autonomy.rs` の `Zone::offset_at`・`Policy::local`（`tz` に地域の名前） | 規則の `daily` と `hours` は、判断したその時点の地域の時刻で数える。夏時間が始まる前に規則を読み込んだプロセスでも同じ | 32048 状態すべてで成り立ちます。読み込んだときの時差を使い続ける版では、夏時間の後の判断が前の日として記録される反例（9手）が出ます |
+| A9 | `src/loops.rs` の `stalled`（OS が一度も起動しないループ） | 登録から2周期（と1分）たっても一度も起動していないループは、監視が見た時点で人に知らせる。起動したループを「起動していない」とは言わない | 278 状態すべてで成り立ちます。`stall_after` だけで数える以前の版では、2周期を過ぎても知らせない反例（8手）が出ます |
 
 A1 の性質は次のとおりです。
 

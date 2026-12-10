@@ -91,6 +91,22 @@ fn cmd_word(s: &str) -> String {
     format!("\"{}\"", s.replace('%', "%%"))
 }
 
+/// What may keep the OS (`darwin`, `linux`, `win32`) from starting a scheduled job that
+/// uses `paths` (its programs, its folders), for the person told it never started. macOS: a
+/// background job may not read an external disk (`/Volumes/...`) without Full Disk Access
+/// for its program (launchd then ends it with exit 78 before it runs).
+pub fn unstarted_hint(os: &str, paths: &[&Path]) -> Option<String> {
+    match os {
+        "darwin" => paths.iter().find(|p| p.starts_with("/Volumes")).map(|p| {
+            format!(
+                "{} is on an external disk: macOS lets a background job read it only with Full Disk Access for the program (System Settings > Privacy & Security > Full Disk Access: add the cpt that runs the loops)",
+                p.display()
+            )
+        }),
+        _ => None,
+    }
+}
+
 /// The schedule of `job` on `os`. `home`: the user's home; `uid`: their user id (macOS);
 /// `state`: cpt's state folder (Windows keeps its script there).
 pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Result<Schedule, String> {
