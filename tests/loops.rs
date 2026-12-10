@@ -232,3 +232,90 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     let (ok, _, err) = t.cpt(&["loop", "watch", "schedule", "install"]);
     assert!(!ok && err.contains("for a person"), "{err}");
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn scheduler_state_and_retry_follow_the_host() {
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+
+    let t = T::new();
+    let home = t._t.path().join("home");
+    let bin = t._t.path().join("bin");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let command = bin.join(if cfg!(target_os = "macos") { "launchctl" } else { "systemctl" });
+    fs::write(
+        &command,
+        r#"#!/bin/sh
+case "$1 $2" in
+    "print "*)
+        test ! -e "$HOME/unavailable" || exit 1
+        test ! -e "$HOME/registered" || exit 0
+        echo 'Could not find service' >&2; exit 113 ;;
+    "--user show")
+        test ! -e "$HOME/unavailable" || exit 1
+        if test -e "$HOME/registered"; then
+            printf 'LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n'
+        else
+            printf 'LoadState=not-found\nUnitFileState=\nActiveState=inactive\n'
+        fi ;;
+    "bootstrap "*|"--user enable")
+        test ! -e "$HOME/fail-install" || exit 1
+        touch "$HOME/registered" ;;
+    "bootout "*|"--user disable")
+        test ! -e "$HOME/fail-remove" || exit 1
+        rm "$HOME/registered" ;;
+    "--user daemon-reload") exit 0 ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    cpt::platform::make_executable(&command).unwrap();
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let terminal = ptsname(&master, Vec::new()).unwrap();
+    let run = |action| {
+        Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .args(["intake", "schedule", action])
+            .stdin(fs::File::open(terminal.to_str().unwrap()).unwrap())
+            .current_dir(&t.root)
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env_remove("CPT_SESSION")
+            .env_remove("CPT_RUN")
+            .output()
+            .unwrap()
+    };
+    let show = || {
+        let output = run("show");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    fs::write(home.join("fail-install"), "").unwrap();
+    assert!(!run("install").status.success());
+    let plan = show();
+    assert_eq!(plan["registration"], "absent");
+    let file = Path::new(plan["files"][0]["path"].as_str().unwrap());
+    assert!(file.is_file());
+    fs::remove_file(home.join("fail-install")).unwrap();
+    assert!(run("install").status.success());
+    assert_eq!(show()["registration"], "installed");
+    fs::write(home.join("unavailable"), "").unwrap();
+    assert_eq!(show()["registration"], "unknown");
+    assert!(!run("remove").status.success());
+    fs::remove_file(home.join("unavailable")).unwrap();
+    fs::write(home.join("fail-remove"), "").unwrap();
+    assert!(!run("remove").status.success());
+    assert!(file.is_file());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|r| r["event"] == "schedule_failed" && r["action"] == "remove" && r["next_action"].is_string()));
+    assert!(!log.iter().any(|r| r["event"] == "schedule" && r["action"] == "remove"));
+    fs::remove_file(home.join("fail-remove")).unwrap();
+    assert!(run("remove").status.success());
+    assert!(!file.exists());
+    assert_eq!(show()["registration"], "absent");
+}

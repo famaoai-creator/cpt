@@ -151,6 +151,80 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
     assert!(e.contains("over https"), "{e}");
+    let mut bad: serde_json::Value = serde_json::from_str(&record("x", "system", "x", &[], &["any"])).unwrap();
+    for path in ["../elsewhere", "bin/../elsewhere", "bin\\..\\elsewhere", "/absolute", "C:/absolute"] {
+        bad["tools"][0]["managed_executables"] = serde_json::json!({"run": path});
+        m.add("x", &bad.to_string());
+        let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
+        assert!(e.contains("managed executable"), "{path}: {e}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn engines_resolve_only_declared_managed_executables_and_preserve_python() {
+    let m = Machine::new();
+    let mut rec: serde_json::Value = serde_json::from_str(&record("upper", "python", "python3", &["--version"], &["any"])).unwrap();
+    rec["tools"][0]["managed_executables"] = serde_json::json!({"read": "helpers/upper-tool"});
+    m.add("upper", &rec.to_string());
+    let reg = m.registry();
+    let tool = reg.get("upper").unwrap();
+    let program = reg.env_dir(tool).join("helpers/upper-tool");
+    let python = Facts::host().venv_pythons(&reg.env_dir(tool))[0].clone();
+    tool_fixture::install(&program, "upper 1");
+    tool_fixture::install(&python, "python 1");
+    assert_eq!(reg.managed_executable(tool, "read").unwrap(), program);
+    assert_eq!(reg.find(tool, "read").as_deref(), Some(program.as_path()));
+    assert_eq!(reg.tool_program(tool, "read").as_deref(), Some(program.as_path()));
+    assert!(reg.managed_executable(tool, "python3").unwrap_err().contains("no managed executable"));
+    let connection = "[upper-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"upp\"]\ncommand = [\"{tool:upper:read}\", \"{in}\"]\ntools = [\"upper\"]\n";
+    fs::write(m.config.join("connections.toml"), connection).unwrap();
+    let root = m.base.join("tree");
+    fs::create_dir_all(root.join("b")).unwrap();
+    fs::write(root.join(ROOT_FILE), "").unwrap();
+    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"upper-md\"]\n").unwrap();
+    let input = root.join("b/notes.upp");
+    fs::write(&input, "quiet words").unwrap();
+    let b = CompartmentId::new("company-b").unwrap();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
+    let read = || perceive::perceive(Verb::Read, &input, None, &root.join("b"), &who, &env);
+    assert_eq!(read().unwrap().text, "QUIET WORDS");
+    let log = audit::read(&root, None, None).unwrap();
+    let line = log.iter().find(|line| line["event"] == "engine").unwrap();
+    assert_eq!(line["program"], serde_json::json!(program));
+    assert_eq!(line["managed_executables"][0]["sha256"], serde_json::json!(cpt::runtime::sha256_file(&program).unwrap()));
+
+    fs::write(m.config.join("connections.toml"), connection.replace("{tool:upper:read}", "read")).unwrap();
+    assert_eq!(read().unwrap().text, "QUIET WORDS");
+    fs::write(m.config.join("connections.toml"), connection.replace("{tool:upper:read}", "{python}")).unwrap();
+    assert_eq!(read().unwrap().text, "QUIET WORDS");
+    fs::write(m.config.join("connections.toml"), connection.replace("{tool:upper:read}", "{tool:other:read}")).unwrap();
+    assert!(read().unwrap_err().contains("undeclared tool"));
+    fs::write(m.config.join("connections.toml"), connection).unwrap();
+    reg.pin(tool).unwrap();
+    tool_fixture::install(&program, "upper 2");
+    assert!(read().unwrap_err().contains("named managed executables have changed"));
+    fs::remove_file(&program).unwrap();
+    let outside = m.base.join("outside");
+    tool_fixture::install(&outside, "outside 1");
+    std::os::unix::fs::symlink(outside, &program).unwrap();
+    assert!(reg.managed_executable(tool, "read").unwrap_err().contains("inside its own environment"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_missing_declared_executable_never_falls_back_to_path() {
+    let m = Machine::new();
+    assert!(Facts::host().find("sh").is_some());
+    let mut rec: serde_json::Value = serde_json::from_str(&record("tools", "system", "sh", &[], &["any"])).unwrap();
+    rec["tools"][0]["managed_executables"] = serde_json::json!({"sh": "helpers/missing"});
+    m.add("tools", &rec.to_string());
+    let reg = m.registry();
+    let tool = reg.get("tools").unwrap();
+    assert!(reg.find(tool, "sh").is_none());
+    assert!(reg.tool_program(tool, "sh").is_none());
+    assert_eq!(reg.status(tool).stage, "missing");
 }
 
 #[test]

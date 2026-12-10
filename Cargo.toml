@@ -28,7 +28,7 @@ cedar-policy = "=4.15.0"
 # Proofs about those policies (cpt autonomy verify --prove): Cedar's symbolic compiler, with
 # an SMT solver (cvc5, or z3) run as a separate process.
 cedar-policy-symcc = "=0.9.1"
-tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "pty", "termios", "process"] }

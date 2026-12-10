@@ -48,6 +48,19 @@
     },
     "after_remove": {
       "type": "array"
+    },
+    "registration": {
+      "enum": [
+        "installed",
+        "absent",
+        "unknown"
+      ]
+    },
+    "query_error": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

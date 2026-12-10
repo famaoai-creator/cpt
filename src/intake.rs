@@ -350,17 +350,21 @@ pub fn narrow(l: &Label, role: &str) -> Result<Vec<String>, String> {
 }
 
 pub fn check(l: &Label) -> Result<(), String> {
+    let custom = l.devices.iter().chain(l.lend.keys()).any(|d| !crate::platform::LENT.contains(&d.as_str()))
+        || l.intake.values().any(|s| s.kind == Kind::Device && s.device.as_deref().is_some_and(|d| !crate::platform::DEVICES.contains(&d)));
+    let classes = if custom { crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref())? } else { crate::seam::Config::default() };
+    let takes = |d: &str| classes.outputs().any(|name| name == d);
     for d in &l.devices {
-        if !crate::platform::LENT.contains(&d.as_str()) {
-            return Err(format!("devices: '{d}' is not a device cpt lends ({})", crate::platform::LENT.join(", ")));
+        if !takes(d) {
+            return Err(format!("devices: '{d}' is not a device cpt lends ({})", classes.outputs().collect::<Vec<_>>().join(", ")));
         }
     }
     for (d, to) in &l.lend {
         if !l.personal {
             return Err("lend is for the personal compartment (personal = true): the devices are the person's".into());
         }
-        if !crate::platform::LENT.contains(&d.as_str()) {
-            return Err(format!("lend: '{d}' is not a device cpt lends ({})", crate::platform::LENT.join(", ")));
+        if !takes(d) {
+            return Err(format!("lend: '{d}' is not a device cpt lends ({})", classes.outputs().collect::<Vec<_>>().join(", ")));
         }
         if to.contains(&l.compartment) {
             return Err(format!("lend {d}: the personal compartment uses its devices without lending them (devices = [...])"));
@@ -399,13 +403,13 @@ pub fn check(l: &Label) -> Result<(), String> {
                     return bad("devices are the person's: a device source is in the personal compartment (personal = true), which routes on".into());
                 }
                 let Some(d) = s.device.as_deref() else { return bad(format!("a device source names its device: {}", crate::platform::DEVICES.join(", "))) };
-                if !crate::platform::DEVICES.contains(&d) {
-                    return bad(format!("device '{d}': cpt captures {}", crate::platform::DEVICES.join(", ")));
-                }
+                let Some(ext) = classes.capture_ext(d) else {
+                    return bad(format!("device '{d}': cpt captures built-in inputs and declared input classes"));
+                };
                 if s.from.is_some() || s.tool.is_some() || s.items.is_some() || s.id.is_some() || !s.args.0.is_empty() {
                     return bad("a device source has no from, tool, args, items or id".into());
                 }
-                if matches!(d, "microphone" | "camera") {
+                if manual_device(d) {
                     if s.every.is_some() {
                         return bad(format!("a {d} records only when a person asks (cpt device capture): no every"));
                     }
@@ -413,12 +417,12 @@ pub fn check(l: &Label) -> Result<(), String> {
                         return bad(format!("a {d} goes where the person's focus is: no routes"));
                     }
                 }
-                if s.seconds.is_some_and(|n| !(1..=60).contains(&n)) || (s.seconds.is_some() && d != "microphone") {
-                    return bad("seconds is for a microphone: 1 to 60".into());
+                if s.seconds.is_some_and(|n| !(1..=60).contains(&n)) || (s.seconds.is_some() && ext != "wav") {
+                    return bad("seconds is for a microphone or a WAV input class: 1 to 60".into());
                 }
                 if let Some(i) = &s.input {
-                    if !matches!(d, "microphone" | "camera") || i.is_empty() || i.len() > 200 || i.starts_with('-') || i.chars().any(char::is_control) {
-                        return bad("input names a microphone or camera of the system (no leading '-')".into());
+                    if !manual_device(d) || i.is_empty() || i.len() > 200 || i.starts_with('-') || i.chars().any(char::is_control) {
+                        return bad("input names a recording device of the system (no leading '-')".into());
                     }
                 }
                 if d == "screen" && (!s.route.is_empty() || s.focus == Some(true)) {
@@ -862,8 +866,20 @@ pub struct Capture {
 /// The largest capture kept.
 pub const CAPTURE_BYTES: u64 = 64 << 20;
 
+/// Whether opening this input requires a person.
+pub fn manual_device(device: &str) -> bool {
+    !matches!(device, "screen" | "window")
+}
+
+fn device_uses_focus(source: &Source) -> bool {
+    match source.device.as_deref() {
+        Some("screen") | None => false,
+        Some("window" | "microphone" | "camera") => source.focus != Some(false),
+        Some(_) => source.focus == Some(true),
+    }
+}
+
 /// Capture with this system's own tools (the device seam's backends, [`crate::seam`]).
-/// `input`: which microphone or camera; `seconds`: how long the microphone records.
 pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<Capture, String> {
     capture_checked(device, input, seconds, None, false)?.ok_or_else(|| "capture did not match its window".into())
 }
@@ -936,15 +952,9 @@ fn capture_checked(
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    if device == "speaker" || device == "app-window" || !crate::seam::DEVICES.contains(&device) {
-        return Err(format!("cpt does not capture '{device}'"));
-    }
-    let backend = Config::load(crate::secrets::config_dir_from_env().as_deref())?.here(device)?;
-    let ext: &'static str = match backend.ext.as_str() {
-        "png" => "png",
-        "wav" => "wav",
-        _ => "jpg",
-    };
+    let seams = Config::load(crate::secrets::config_dir_from_env().as_deref())?;
+    let ext = seams.capture_ext(device).ok_or_else(|| format!("cpt does not capture '{device}'"))?;
+    let backend = seams.here(device)?;
     let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
     let out = dir.join(format!("c.{ext}"));
     let mut window = None;
@@ -1472,18 +1482,21 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
             return Err(format!("{personal} compartments say personal = true: the devices are one person's, so one compartment collects them"));
         }
         let device = s.device.as_deref().unwrap_or_default();
+        if manual_device(device) && !asked {
+            return Err(format!("a {device} records only when a person asks (cpt device capture)"));
+        }
         let cap = reader.capture(s)?;
         o.items = 1;
         o.new = 1;
         let hash = sha256_hex(&cap.bytes);
         // Two captures in one second are two items.
         let id = format!("{name}-{}-{}", ctx.now, &hash[..6]);
-        let focus = (device != "screen" && s.focus != Some(false)).then(|| focus(ctx.state, ctx.root, ctx.now)).flatten();
+        let focus = device_uses_focus(s).then(|| focus(ctx.state, ctx.root, ctx.now)).flatten();
         let meta = json!({
             "device": device, "at": ctx.now, "sha256": hash,
             "app": cap.window.as_ref().map(|w| w.app.clone()), "title": cap.window.as_ref().map(|w| w.title.clone()),
             "focus": focus.as_ref().map(|f| f.compartment.to_string()),
-            "seconds": (device == "microphone").then(|| s.seconds.unwrap_or(10)),
+            "seconds": (cap.ext == "wav").then(|| s.seconds.unwrap_or(10)),
         });
         // Routes and focus each name a compartment; two different ones: it stays.
         // A periodic capture needs a route that agrees: the focus alone does not know what
@@ -1778,7 +1791,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                                 u.route.iter().any(|r| r.to == c.id)
                                     // The upstream's classifier may name this compartment too.
                                     || u.classify.is_some()
-                                    || (u.kind == Kind::Device && u.device.as_deref() != Some("screen") && u.focus != Some(false))
+                                    || (u.kind == Kind::Device && device_uses_focus(u))
                             })
                     });
                     if let Some((_, e)) = broken.iter().find(|(d, _)| d.rsplit('/').next() == Some(uc.as_str())) {

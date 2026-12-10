@@ -15,6 +15,9 @@ pub const SPEAK_CHARS: usize = 2000;
 
 /// Whether `me` (as `role`) may use `device` now, and why not.
 pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str) -> Result<(), crate::CptError> {
+    if !crate::seam::name_ok(device) {
+        return Err("invalid device name".into());
+    }
     let all = compartments(root)?;
     let mine = all.iter().find(|c| &c.id == me).ok_or_else(|| crate::CptError::not_found(format!("'{me}' is not an active compartment")))?;
     if !mine.label.devices.iter().any(|d| d == device) {
@@ -38,6 +41,9 @@ pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str
 }
 
 pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<fs::File, String> {
+    if !crate::seam::name_ok(device) {
+        return Err("invalid device name".into());
+    }
     let dir = state.join("device");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(format!("{device}.lock"));
@@ -60,6 +66,9 @@ pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<fs::File, 
 
 /// Who has the device now, if anyone.
 pub fn holder(state: &Path, device: &str) -> Option<String> {
+    if !crate::seam::name_ok(device) {
+        return None;
+    }
     let p = state.join("device").join(format!("{device}.lock"));
     let f = fs::OpenOptions::new().read(true).write(true).open(&p).ok()?;
     match f.try_lock() {
@@ -70,36 +79,87 @@ pub fn holder(state: &Path, device: &str) -> Option<String> {
 
 /// Read `text` aloud on the person's speaker for `me`.
 pub fn speak(root: &Path, state: &Path, me: &CompartmentId, role: Option<&str>, text: &str, by: &str) -> Result<usize, String> {
-    let row = |allowed: bool, why: Option<&str>| {
-        json!({ "tool": "cpt device", "access": "device", "device": "speaker", "compartment": me, "allowed": allowed,
-                "chars": text.chars().count(), "sha256": sha256_hex(text.as_bytes()), "by": by, "reason": why })
-    };
+    send_text(root, state, me, role, TextOutput { device: "speaker", text, by })
+}
+
+/// Send text to a custom output using the compartment's lending permissions.
+pub fn output(root: &Path, state: &Path, me: &CompartmentId, role: Option<&str>, request: TextOutput<'_>) -> Result<usize, String> {
+    if !crate::seam::name_ok(request.device) {
+        return Err("invalid device name".into());
+    }
+    if request.device == "speaker" {
+        return Err("use device_speak for the speaker".into());
+    }
+    send_text(root, state, me, role, request)
+}
+
+pub struct TextOutput<'a> {
+    pub device: &'a str,
+    pub text: &'a str,
+    pub by: &'a str,
+}
+
+fn send_text(root: &Path, state: &Path, me: &CompartmentId, role: Option<&str>, request: TextOutput<'_>) -> Result<usize, String> {
+    let TextOutput { device, text, by } = request;
+    let n = text.chars().count();
     let r = (|| -> Result<usize, String> {
-        may_use(root, me, role, "speaker")?;
-        let n = text.chars().count();
+        may_use(root, me, role, device)?;
         if text.trim().is_empty() || n > SPEAK_CHARS {
-            return Err(format!("say 1 to {SPEAK_CHARS} characters"));
+            return Err(format!("send 1 to {SPEAK_CHARS} characters"));
         }
         if text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
             return Err("the text has control characters".into());
         }
-        let _held = lock(state, "speaker", me)?;
-        let dir = crate::platform::fresh_private_dir("cpt-speak").map_err(|e| e.to_string())?;
-        let file = dir.join("text.txt");
-        let out = fs::write(&file, text).map_err(|e| e.to_string()).and_then(|_| {
-            let backend = crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref())?.here("speaker")?;
-            let argv = backend.plan(&crate::seam::Req::Speak { file: &file }, &file)?;
-            let mut c = std::process::Command::new(&argv[0]);
-            c.args(&argv[1..]);
-            crate::runtime::output_within(c, Duration::from_secs(300))
-        });
-        let _ = fs::remove_dir_all(&dir);
-        let o = out?;
-        if !o.status.success() {
-            return Err(format!("the speaker failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
-        }
+        let _held = lock(state, device, me)?;
+        may_use(root, me, role, device)?;
+        let config_dir = crate::secrets::config_dir_from_env();
+        let config = if device == "speaker" {
+            crate::seam::Config::load(config_dir.as_deref())?
+        } else {
+            let config = crate::seam::Config::load_accepted(config_dir.as_deref(), state)?;
+            if !matches!(config.classes.get(device), Some(crate::seam::Class::Output {})) {
+                return Err(format!("'{device}' is not a declared output"));
+            }
+            config
+        };
+        deliver(&config, device, text, Duration::from_secs(300)).map_err(|e| format!("{e}; run cpt device doctor {device} outside the session"))?;
         Ok(n)
     })();
-    audit::append(root, &row(r.is_ok(), r.as_ref().err().map(String::as_str)))?;
+    audit::append(
+        root,
+        &json!({
+            "tool": "cpt device", "access": "device", "device": device, "compartment": me, "allowed": r.is_ok(),
+            "chars": n, "sha256": sha256_hex(text.as_bytes()), "by": by, "reason": r.as_ref().err()
+        }),
+    )?;
     r
+}
+
+/// Run the output backend with a private text file. Device doctor uses this with a fixed sample.
+pub fn deliver(config: &crate::seam::Config, device: &str, text: &str, timeout: Duration) -> Result<(), String> {
+    if !config.outputs().any(|name| name == device) {
+        return Err(format!("'{device}' is not an output"));
+    }
+    let backend = config.here(device)?;
+    let dir = crate::platform::fresh_private_dir("cpt-output").map_err(|e| e.to_string())?;
+    let result = (|| {
+        let file = dir.join("text.txt");
+        fs::write(&file, text).map_err(|e| e.to_string())?;
+        let argv = backend.plan(&crate::seam::Req::Speak { file: &file }, &file)?;
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        if device != "speaker" {
+            if !Path::new(&argv[0]).is_absolute() {
+                return Err(format!("the {device} backend '{}' needs an absolute program path", backend.id));
+            }
+            command.env_clear().current_dir(&dir);
+        }
+        let out = crate::runtime::output_within(command, timeout)?;
+        if !out.status.success() {
+            return Err(format!("the {device} backend '{}' failed ({})", backend.id, out.status));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    result
 }

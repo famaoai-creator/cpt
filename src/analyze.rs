@@ -18,10 +18,15 @@ use crate::autonomy::{as_cedar, Mode, Policy};
 use cedar_policy::{PolicySet, RequestEnv, Schema};
 use cedar_policy_symcc::solver::LocalSolver;
 use cedar_policy_symcc::{CedarSymCompiler, CompiledPolicy, CompiledPolicySet, CompiledSchema};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 pub const PROPERTIES_FILE: &str = "autonomy.properties.cedar";
+pub const SOLVERS_FILE: &str = "proof-solvers.toml";
+const CUSTOM_PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
@@ -57,29 +62,58 @@ pub struct Report {
     pub can_go_live: Vec<String>,
 }
 
-fn solver(which: &str) -> Result<LocalSolver, String> {
-    match which {
-        "cvc5" => LocalSolver::cvc5().map_err(|e| format!("cannot start cvc5 (CVC5 or PATH): {e}")),
-        "z3" => {
-            let mut c = tokio::process::Command::new("z3");
-            c.args(["-in", "-smt2"]);
-            LocalSolver::from_command(&mut c).map_err(|e| format!("cannot start z3: {e}"))
-        }
-        other => Err(format!("solver is cvc5 or z3, not {other:?}")),
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Solvers {
+    solvers: BTreeMap<String, SolverConfig>,
 }
 
-/// The solver to use: `CPT_SMT` (cvc5 or z3), else cvc5 when it is found, else z3.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolverConfig {
+    command: Vec<String>,
+    protocol: SolverProtocol,
+}
+
+#[derive(Deserialize)]
+enum SolverProtocol {
+    #[serde(rename = "smtlib2-stdio")]
+    Smtlib2Stdio,
+}
+
+fn parse_solvers(text: &str) -> Result<Solvers, String> {
+    let solvers: Solvers = toml::from_str(text).map_err(|e| e.to_string())?;
+    for (name, solver) in &solvers.solvers {
+        if !crate::runtime::valid_id(name) || cpt_adapter::driver::solvers::builtin(name).is_some() {
+            return Err(format!("invalid or reserved proof solver name {name:?}"));
+        }
+        let (program, _) = solver.command.split_first().ok_or_else(|| format!("proof solver {name:?}: command is empty"))?;
+        if !Path::new(program).is_absolute() || solver.command.iter().any(|word| word.contains('\0')) {
+            return Err(format!("proof solver {name:?}: command needs an absolute executable path and arguments without NUL"));
+        }
+    }
+    Ok(solvers)
+}
+
+pub(crate) fn check_solver_config(text: &str) -> Result<(), String> {
+    parse_solvers(text).map(|_| ())
+}
+
+fn custom_solver(config: &Path, state: &Path, name: &str) -> Result<SolverConfig, String> {
+    let path = config.join(SOLVERS_FILE);
+    let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("proof solver {name:?}: {}: {e}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("proof solver {name:?}: {} must be a regular operator configuration file", path.display()));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("proof solver {name:?}: {}: {e}", path.display()))?;
+    crate::ext::require_accepted_file(state, SOLVERS_FILE, &crate::audit::sha256_hex(text.as_bytes())).map_err(String::from)?;
+    let mut registry = parse_solvers(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    registry.solvers.remove(name).ok_or_else(|| format!("proof solver {name:?} is not declared in {}", path.display()))
+}
+
+/// The solver to use: `CPT_SMT` if set, otherwise the adapter's compatibility default.
 pub fn default_solver() -> String {
-    if let Ok(s) = std::env::var("CPT_SMT") {
-        return s;
-    }
-    let on_path = |p: &str| std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(p).is_file()));
-    if std::env::var_os("CVC5").is_some() || on_path("cvc5") {
-        "cvc5".into()
-    } else {
-        "z3".into()
-    }
+    std::env::var("CPT_SMT").unwrap_or_else(|_| cpt_adapter::driver::solvers::default_name().into())
 }
 
 /// What cpt guarantees of every request it builds (`autonomy::decision_context`), as forbids
@@ -138,18 +172,48 @@ fn sets(p: &Policy) -> Sets {
 /// Prove the properties. `properties`: the text of autonomy.properties.cedar, if any;
 /// `gate`: gate.cedar's text, if any.
 pub fn prove(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &str) -> Result<Report, String> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().map_err(|e| e.to_string())?;
-    rt.block_on(prove_async(p, properties, gate, which)).map_err(|e| {
-        if which == "z3" && e.contains("solver error") {
-            format!("{e} (z3 does not take what cpt's analysis writes for some policies: install cvc5 and set CVC5 to its path, or CPT_SMT=cvc5)")
-        } else {
-            e
+    prove_with_config(p, properties, gate, which, None)
+}
+
+/// Run a proof using a built-in solver or an executable declared in the operator's config.
+pub fn prove_with_config(
+    p: &Policy,
+    properties: Option<&str>,
+    gate: Option<&str>,
+    which: &str,
+    config_and_state: Option<(&Path, &Path)>,
+) -> Result<Report, String> {
+    let mut command;
+    let (start_hint, error_hint, timeout) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which) {
+        command = tokio::process::Command::new(builtin.command);
+        command.args(builtin.args);
+        (builtin.start_hint, builtin.error_hint, None)
+    } else {
+        let (config, state) = config_and_state.ok_or_else(|| format!("unknown built-in proof solver {which:?}"))?;
+        let custom = custom_solver(config, state, which)?;
+        let SolverProtocol::Smtlib2Stdio = custom.protocol;
+        let (program, args) = custom.command.split_first().ok_or("proof solver command is empty")?;
+        command = tokio::process::Command::new(program);
+        command.args(args).current_dir(config).kill_on_drop(true);
+        ("", None, Some(CUSTOM_PROOF_TIMEOUT))
+    };
+    let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let solver = LocalSolver::from_command(&mut command).map_err(|e| format!("cannot start {which}{start_hint}: {e}"))?;
+        let proof = prove_async(p, properties, gate, which, solver);
+        match timeout {
+            Some(limit) => tokio::time::timeout(limit, proof).await.map_err(|_| format!("proof solver {which:?} exceeded {} seconds", limit.as_secs()))?,
+            None => proof.await,
         }
+    })
+    .map_err(|e| match error_hint {
+        Some(hint) if e.contains("solver error") => format!("{e} ({hint})"),
+        _ => e,
     })
 }
 
-async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &str) -> Result<Report, String> {
-    let mut compiler = CedarSymCompiler::new(solver(which)?).map_err(|e| e.to_string())?;
+async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &str, solver: LocalSolver) -> Result<Report, String> {
+    let mut compiler = CedarSymCompiler::new(solver).map_err(|e| e.to_string())?;
     let schema = crate::cedar::Kind::Pack.schema()?;
     let cschema = CompiledSchema::new(&schema).map_err(|e| e.to_string())?;
     let s = sets(p);

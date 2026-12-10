@@ -110,6 +110,9 @@ pub struct Record {
     pub managed_env_subpath: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_binary: Option<ManagedBinary>,
+    /// Logical executable names mapped to paths within this managed environment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub managed_executables: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
     /// cpt's: run before installing, if they can (stop a service an upgrade replaces).
@@ -179,7 +182,7 @@ fn inside(rel: &str) -> Result<&Path, String> {
     Ok(p)
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
@@ -190,6 +193,16 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
             return Err(format!("{from}: tool_id {:?}: use letters, digits, '_' and '-'", r.tool_id));
         }
         inside(&r.subpath()).map_err(|e| format!("{from}: managed_env_subpath {e}"))?;
+        for (name, path) in &r.managed_executables {
+            if !valid_id(name) {
+                return Err(format!("{from}: invalid managed executable name {name:?}"));
+            }
+            // Use portable relative paths, including when validating Windows records on Unix.
+            if path.contains(['\\', ':', '\0']) || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+                return Err(format!("{from}: managed executable {name:?} needs a relative path of normal components"));
+            }
+            inside(path).map_err(|e| format!("{from}: managed executable {name:?}: {e}"))?;
+        }
         if let Some(mb) = &r.managed_binary {
             inside(&mb.relative_path).map_err(|e| format!("{from}: relative_path {e}"))?;
             match mb.archive.as_deref() {
@@ -236,6 +249,8 @@ pub struct State {
     pub program: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub executable_sha256: BTreeMap<String, String>,
     /// For a Python environment: a hash of the installed packages and their versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packages_sha256: Option<String>,
@@ -374,8 +389,31 @@ impl Registry {
         self.facts.venv_pythons(&self.env_dir(r)).into_iter().find(|p| p.is_file())
     }
 
-    /// Program `name` for tool `r`: in its managed folders first, then on PATH.
+    /// Resolve an explicitly declared executable without searching PATH or following a
+    /// managed directory or executable symlink outside its allowed location.
+    pub fn managed_executable(&self, r: &Record, name: &str) -> Result<PathBuf, String> {
+        let rel = r.managed_executables.get(name).ok_or_else(|| format!("tool '{}': no managed executable {name:?} is declared", r.tool_id))?;
+        let env = self.env_dir(r);
+        let path = env.join(rel);
+        let resolve = |p: &Path| p.canonicalize().map_err(|e| format!("tool '{}', managed executable {name:?}: {}: {e}", r.tool_id, p.display()));
+        let real_root = resolve(&self.root)?;
+        let real_env = resolve(&env)?;
+        let real_path = resolve(&path)?;
+        if real_env != real_root.join(r.subpath()) || !real_path.starts_with(&real_env) || !real_path.is_file() {
+            return Err(format!("tool '{}': managed executable {name:?} must be a file inside its own environment", r.tool_id));
+        }
+        Ok(path)
+    }
+
+    fn executable_hashes(&self, r: &Record) -> Result<BTreeMap<String, String>, String> {
+        r.managed_executables.keys().map(|name| Ok((name.clone(), sha256_file(&self.managed_executable(r, name)?)?))).collect()
+    }
+
+    /// Program `name` for tool `r`: an explicit alias, otherwise managed folders and PATH.
     pub fn find(&self, r: &Record, name: &str) -> Option<PathBuf> {
+        if r.managed_executables.contains_key(name) {
+            return self.managed_executable(r, name).ok();
+        }
         if matches!(name, "python" | "python3") {
             if let Some(p) = self.python(r) {
                 return Some(p);
@@ -400,6 +438,9 @@ impl Registry {
     /// managed folders, or on PATH only if it is the tool's own program (its probe's). A
     /// name that is merely somewhere on PATH (`sh`) is no program of the tool.
     pub fn tool_program(&self, r: &Record, name: &str) -> Option<PathBuf> {
+        if r.managed_executables.contains_key(name) {
+            return self.managed_executable(r, name).ok();
+        }
         if matches!(name, "python" | "python3") {
             return self.python(r);
         }
@@ -495,6 +536,11 @@ impl Registry {
         }
         if st.sha256.as_deref() != sha256_file(p).ok().as_deref() {
             return Some(format!("{} has changed", p.display()));
+        }
+        match self.executable_hashes(r) {
+            Ok(hashes) if hashes == st.executable_sha256 => {}
+            Ok(_) => return Some("its named managed executables have changed".into()),
+            Err(e) => return Some(e),
         }
         if st.packages_sha256.is_some() && st.packages_sha256 != self.packages_digest(r) {
             return Some("its Python packages have changed".into());
@@ -666,6 +712,7 @@ impl Registry {
             pinned_at: None,
             program: None,
             sha256: None,
+            executable_sha256: BTreeMap::new(),
             packages_sha256: None,
             version: r.managed_binary.as_ref().map(|m| m.version.clone()),
         };
@@ -756,12 +803,14 @@ impl Registry {
             pinned_at: None,
             program: None,
             sha256: None,
+            executable_sha256: BTreeMap::new(),
             packages_sha256: None,
             version: None,
         });
         st.status = "pinned".into();
         st.pinned_at = Some(now);
         st.sha256 = Some(sha256_file(&program)?);
+        st.executable_sha256 = self.executable_hashes(r)?;
         st.program = Some(program);
         st.packages_sha256 = if r.ecosystem == "python" { self.packages_digest(r) } else { None };
         self.write_state(r, &st)?;

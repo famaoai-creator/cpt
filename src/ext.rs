@@ -80,11 +80,12 @@ pub const POINTS: &[Point] = &[
     Point { kind: "observer", class: Class::Observe, extends: "a program that follows what cpt records", declared_in: "the program's own", contract: "cpt audit follow (schemas/cpt.audit-follow-1), cpt.*/1 answers", trust: "reads; acts only through cpt's commands" },
     Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...], effects = {...}", contract: "MCP", trust: "a label allows it; its reads are called freely; a write declared in effects passes cpt's one decision (inline, deferred or refused: cpt act); any other tool is refused at the bridge" },
     Point { kind: "channel", class: Class::Carry, extends: "where words go out and come back (a webhook, a program; bundled: cpt-channel-<kind>, e.g. slack)", declared_in: "[channel.<name>] in a label; <config>/channels.toml [backend.<id>]", contract: "cpt.channel/1 (schemas/cpt.channel-1.schema.json)", trust: "carries envelopes cpt decided; program: cleared environment (token, env settings), sha256 pin" },
-    Point { kind: "device", class: Class::Carry, extends: "how a screen, microphone, camera or speaker is reached", declared_in: "<config>/devices.toml [backend.<id>]", contract: "a command with {out}/{in} placeholders", trust: "a label asks for the device; the person lends it" },
+    Point { kind: "device", class: Class::Carry, extends: "input and lendable output devices", declared_in: "<config>/devices.toml [class.<name>] and [backend.<id>]", contract: "a command with {out} for capture or {file} for output", trust: "a label asks for the device; the person lends it" },
     Point { kind: "intake", class: Class::Carry, extends: "what comes into a compartment (pull, drop, routed, device)", declared_in: "[intake.<name>] in a label", contract: "TOML; pull: read-only connector tools", trust: "the receiving compartment's label" },
     Point { kind: "engine", class: Class::Compute, extends: "reading, listening, speaking, making images, video, music", declared_in: "<config>/connections.toml (kind = \"engine\")", contract: "a command with {in}/{out}/{tmp}", trust: "runs in a box; the data's label allows it; its program's sha256 logged" },
     Point { kind: "source", class: Class::Compute, extends: "a program that observes facts for matters (a CI's checks, a test run)", declared_in: "<config>/sources.toml [source.<id>]", contract: "cpt.fact/1 (a request file in, facts on stdout)", trust: "sha256 pin; runs in cpt's box, reaching only its hosts through the egress door; facts recorded as observed or computed" },
     Point { kind: "tool-runtime", class: Class::Compute, extends: "a program engines use (ffmpeg, whisper)", declared_in: "<config>/tool-runtimes/<id>.json", contract: "descriptor (version, per-OS artifacts)", trust: "artifact sha256, signer; installed by the person" },
+    Point { kind: "proof-solver", class: Class::Compute, extends: "the process that answers Cedar proof queries", declared_in: "<config>/proof-solvers.toml [solvers.<name>]", contract: "interactive SMT-LIB 2 on stdin/stdout", trust: "the person accepts the exact configuration; the trusted process supplies proof verdicts outside sessions" },
     Point { kind: "adapter", class: Class::Translate, extends: "a new agent CLI", declared_in: "<config>/connections.toml adapter, adapter_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter: describe, launch, classify, render, ask, usage)", trust: "sha256 pin, no imports, fuel; compared with the built-in" },
     Point { kind: "driver", class: Class::Translate, extends: "how an engine's tool is called and its output read", declared_in: "<config>/connections.toml driver, driver_sha256", contract: "WebAssembly ABI 1 (crates/cpt-adapter driver: describe, plan, read)", trust: "sha256 pin; every planned step checked by cpt" },
     Point { kind: "client", class: Class::Grant, extends: "a program built on cpt (projects/*): the scopes it keeps state for, whether it is a surface, its own settings", declared_in: "<config>/ext/<name>.toml ([cpt] scopes, surface)", contract: "cpt CLI + cpt.*/1 JSON (crates/cpt-client); cpt settings <name>", trust: "the person registers it; it acts only through cpt's commands" },
@@ -240,6 +241,7 @@ pub const GOVERNED: &[&str] = &[
     "filters.toml",
     "loops.toml",
     "judges.toml",
+    crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
 ];
@@ -248,7 +250,7 @@ pub const GOVERNED: &[&str] = &[
 /// (extension registrations): a program may write them through `cpt config put`, but only
 /// the person accepts a change to them. A rule that accepted them could accept the change
 /// that lifts its own limit.
-pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/"];
+pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/", crate::analyze::SOLVERS_FILE];
 
 /// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
 pub fn file_in(files: &[String], file: &str) -> bool {
@@ -348,11 +350,13 @@ pub struct Standing {
 
 /// Compare; the first time, take them as they are. A change is logged once.
 pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Standing, String> {
-    let now = fingerprint(config);
+    let mut now = fingerprint(config);
     let path = state.join(ACCEPTED);
     let Ok(bytes) = std::fs::read(&path) else {
+        // A solver controls proof verdicts and must be explicitly accepted by the operator.
+        let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
         record(root, state, &now, "first use")?;
-        return Ok(Standing { accepted: true, added: vec![], changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
+        return Ok(Standing { accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
     };
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let was: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -537,6 +541,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         crate::connect::CONNECTIONS_FILE => crate::connect::Connections::parse(text).map(|_| ()).map_err(String::from),
         crate::context::LIMITS_FILE => crate::context::Limits::parse(text).map(|_| ()),
         crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
+        crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
             None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),

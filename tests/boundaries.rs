@@ -301,6 +301,10 @@ fn core_code() -> Vec<(String, usize, String)> {
 #[test]
 fn the_core_names_no_tool_it_left_to_an_extension_point() {
     let refused: &[(&str, &str)] = &[
+        ("\"z3\"", "solver launch belongs to a proof solver driver"),
+        ("\"cvc5\"", "solver launch belongs to a proof solver driver"),
+        ("\"/usr/bin/sandbox-exec\"", "sandbox invocation belongs to the confinement driver"),
+        ("\"bwrap\"", "sandbox invocation belongs to the confinement driver"),
         ("\"launchctl\"", "host job registration belongs to scheduler drivers"),
         ("\"systemctl\"", "host job registration belongs to scheduler drivers"),
         ("\"schtasks\"", "host job registration belongs to scheduler drivers"),

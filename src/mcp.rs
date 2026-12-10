@@ -518,6 +518,18 @@ impl Server {
                     &["text"],
                 ));
             }
+            if let Ok(config) = crate::seam::Config::load_accepted(self.config_dir.as_deref(), &self.state_dir) {
+                let outputs: Vec<_> =
+                    config.outputs().filter(|d| *d != "speaker" && crate::device::may_use(&root, s, self.role.as_deref(), d).is_ok()).collect();
+                if !outputs.is_empty() {
+                    list.push(tool(
+                        "device_output",
+                        "Send up to 2000 characters to a device lent to this compartment. Each use is recorded.",
+                        json!({ "device": { "type": "string", "enum": outputs }, "text": { "type": "string" } }),
+                        &["device", "text"],
+                    ));
+                }
+            }
         }
         // Its compartment's channels: what the session wants said goes out as an envelope.
         if let Ok(l) = self.label() {
@@ -1443,6 +1455,12 @@ impl Server {
                     .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note) }) }))
                     .collect();
                 Ok(pretty(&rows))
+            }
+            "device_output" => {
+                let me = self.session.as_ref().expect("checked");
+                let request = crate::device::TextOutput { device: s("device")?, text: s("text")?, by: &by };
+                let n = crate::device::output(&self.root()?, &self.state_dir, me, self.role.as_deref(), request)?;
+                Ok(format!("sent {n} characters"))
             }
             "device_speak" => {
                 let me = self.session.as_ref().expect("checked");

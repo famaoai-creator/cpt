@@ -35,7 +35,7 @@ pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
 
 /// `cpt device`: the person's devices, collected in the personal compartment.
 pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
-    use cpt::platform::{Facts, Os, DEVICES};
+    use cpt::platform::{Facts, Os};
     if env_session.is_some() {
         return Err("a session does not use the person's devices directly; run cpt device outside cpt run".into());
     }
@@ -46,8 +46,8 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         let facts = Facts::host();
         let have = |p: &str| facts.find(p).is_some();
         let env = |e: &str| std::env::var_os(e).is_some_and(|v| !v.is_empty());
-        cpt::seam::DEVICES
-            .iter()
+        seams
+            .names()
             .map(|d| {
                 let chosen = seams.choose(os, d, &have, &env);
                 let candidates: Vec<serde_json::Value> = seams
@@ -56,7 +56,8 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     .map(|b| json!({ "backend": b.id, "builtin": b.builtin, "priority": b.priority, "missing": b.missing(&have, &env) }))
                     .collect();
                 json!({
-                    "device": d, "available": chosen.is_ok(),
+                    "device": d, "direction": if seams.outputs().any(|name| name == d) { "output" } else { "input" },
+                    "available": chosen.is_ok(),
                     "backend": chosen.as_ref().ok().map(|b| b.id.clone()), "error": chosen.as_ref().err(),
                     "a_person_grants": chosen.as_ref().ok().and_then(|b| b.grant.clone()),
                     "candidates": candidates,
@@ -78,15 +79,11 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                         || (r["kind"] == "routed" && personal.iter().any(|p| r["from"].as_str().is_some_and(|f| f.starts_with(&format!("{p}/")))))
                 })
                 .collect();
-            let lent: Vec<serde_json::Value> = cpt::platform::LENT
-                .iter()
+            let lent: Vec<serde_json::Value> = seams
+                .outputs()
                 .map(|d| {
-                    let to: Vec<String> = all
-                        .iter()
-                        .filter(|c| c.label.personal)
-                        .flat_map(|c| c.label.lend.get(*d).cloned().unwrap_or_default())
-                        .map(|c| c.to_string())
-                        .collect();
+                    let to: Vec<String> =
+                        all.iter().filter(|c| c.label.personal).flat_map(|c| c.label.lend.get(d).cloned().unwrap_or_default()).map(|c| c.to_string()).collect();
                     let takes: Vec<String> = all.iter().filter(|c| c.label.devices.iter().any(|x| x == d)).map(|c| c.id.to_string()).collect();
                     json!({ "device": d, "lent_to": to, "taken_by": takes, "in_use_by": cpt::device::holder(&state, d) })
                 })
@@ -105,27 +102,12 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let mut out = Vec::new();
             for d in which {
                 let r = match d {
-                    "speaker" => {
-                        let dir = cpt::platform::fresh_private_dir("cpt-speak").map_err(|e| e.to_string())?;
-                        let f = dir.join("t.txt");
-                        std::fs::write(&f, "cpt").map_err(|e| e.to_string())?;
-                        let r = seams.here("speaker").and_then(|b| b.plan(&cpt::seam::Req::Speak { file: &f }, &f)).and_then(|a| {
-                            let mut c = std::process::Command::new(&a[0]);
-                            c.args(&a[1..]);
-                            cpt::runtime::output_within(c, std::time::Duration::from_secs(30))
-                        });
-                        let _ = std::fs::remove_dir_all(&dir);
-                        r.and_then(|o| {
-                            if o.status.success() {
-                                Ok(json!({ "device": d, "ok": true }))
-                            } else {
-                                Err(String::from_utf8_lossy(&o.stderr).trim().to_owned())
-                            }
-                        })
+                    _ if seams.outputs().any(|name| name == d) => {
+                        cpt::device::deliver(&seams, d, "cpt", std::time::Duration::from_secs(30)).map(|()| json!({ "device": d, "ok": true }))
                     }
-                    _ if DEVICES.contains(&d) => cpt::intake::capture_here(d, None, 1)
+                    _ if seams.capture_ext(d).is_some() => cpt::intake::capture_here(d, None, 1)
                         .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) })),
-                    _ => return Err(format!("devices: {}, speaker", DEVICES.join(", ")).into()),
+                    _ => return Err(format!("devices: {}", seams.names().filter(|name| *name != "app-window").collect::<Vec<_>>().join(", ")).into()),
                 };
                 let grant = seams.here(d).ok().and_then(|b| b.grant);
                 out.push(
@@ -145,10 +127,14 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let root = root_of(dir.first().copied(), cwd)?;
             // The screen and a window may be a rule's; a microphone or a camera hears and sees
             // other people too, so only the person starts them.
-            let personal = cpt::intake::compartments(&root)?.into_iter().find(|c| c.label.intake.contains_key(*source));
+            let personal = cpt::intake::compartments(&root)?.into_iter().find(|c| c.label.personal && c.label.intake.contains_key(*source));
             let device = personal.as_ref().and_then(|c| c.label.intake.get(*source)).and_then(|s| s.device.clone());
-            if !person(env_session) && device.as_deref().is_some_and(|d| d == "microphone" || d == "camera") {
-                return Err(CptError::people_only("cpt device capture of a microphone or a camera is for a person at a terminal"));
+            if let Some(manual) = device.as_deref().filter(|d| cpt::intake::manual_device(d) && !person(env_session)) {
+                let source = match manual {
+                    "microphone" | "camera" => "a microphone or a camera",
+                    name => name,
+                };
+                return Err(CptError::people_only(format!("cpt device capture of {source} is for a person at a terminal")));
             }
             let cid = personal.map(|c| c.id.to_string()).unwrap_or_default();
             let src = format!("{cid}/{source}");
@@ -415,34 +401,47 @@ pub(crate) fn os_schedule(
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
     #[cfg(unix)]
-    let uid = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&home).map(|m| m.uid()).unwrap_or(0)
-    };
+    let uid = rustix::process::getuid().as_raw();
     #[cfg(not(unix))]
     let uid = 0;
     let (log, every) = (job.log, job.every);
     let j = cpt::platform::Job { key: job.key, program: job.program, args: job.args, env: &env, every, log, workdir: job.workdir };
     let sched = cpt::platform::schedule(cpt::platform::Os::host(), &j, &home, uid, job.script_dir)?;
-    let installed = sched.files.iter().all(|(p, _)| p.exists());
-    let run_all = |cmds: &[Vec<String>], must: bool| -> Result<(), String> {
-        for argv in cmds {
-            let o = std::process::Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
-            if must && !o.status.success() {
-                return Err(format!("{} failed: {}", argv.join(" "), String::from_utf8_lossy(&o.stderr).trim()));
-            }
-        }
-        Ok(())
+    let inspect = || -> Result<bool, String> {
+        let argv = sched.probe.argv();
+        let output = scheduler_output(&argv)?;
+        sched
+            .probe
+            .registered(output.status.code(), &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
+            .ok_or_else(|| format!("{} could not confirm registration for {} ({}); check the user scheduler", argv[0], sched.name, output.status))
     };
-    match action {
-        "show" => {
-            let files: Vec<_> = sched.files.iter().map(|(p, t)| json!({ "path": p, "text": t })).collect();
-            Ok(Some(json!({ "name": sched.name, "every_seconds": every, "installed": installed,
-                "files": files, "install": sched.install, "remove": sched.remove, "after_remove": sched.after_remove })))
+    if action == "show" {
+        let observed = inspect();
+        let registration = match observed {
+            Ok(true) => "installed",
+            Ok(false) => "absent",
+            Err(_) => "unknown",
+        };
+        let files: Vec<_> = sched.files.iter().map(|(p, t)| json!({ "path": p, "text": t })).collect();
+        return Ok(Some(json!({ "name": sched.name, "every_seconds": every, "installed": observed == Ok(true),
+            "registration": registration, "query_error": observed.err(), "files": files,
+            "install": sched.install, "remove": sched.remove, "after_remove": sched.after_remove })));
+    }
+    if !matches!(action, "install" | "remove") {
+        return Err(CptError::usage("expected show, export, install or remove"));
+    }
+    let ask = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: action, ..Default::default() };
+    person_or_rule(&format!("{tool} schedule {action}"), &ask, env_session, root, None)?;
+    let apply = || -> Result<(), String> {
+        let locks = state.join("schedule-locks");
+        cpt::platform::create_private_dir(&locks).map_err(|e| e.to_string())?;
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(locks.join(job.key)).map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| format!("cannot lock schedule {}: {e}", sched.name))?;
+        let installed = inspect()?;
+        if installed {
+            scheduler_run(&sched.remove)?;
         }
-        "install" => {
-            let a = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: "install", ..Default::default() };
-            person_or_rule(&format!("{tool} schedule install"), &a, env_session, root, None)?;
+        if action == "install" {
             // The log names compartments and works: the person's to read only.
             let logs = log.parent().expect("has a folder");
             for d in [state, logs] {
@@ -463,43 +462,61 @@ pub(crate) fn os_schedule(
                 }
                 o.open(log).map_err(|e| format!("{}: {e}", log.display()))?;
             }
-            // Installing again replaces the one there is.
-            if installed {
-                let _ = run_all(&sched.remove, false);
-            }
             for (p, t) in &sched.files {
                 if let Some(d) = p.parent() {
                     std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
                 }
                 std::fs::write(p, t).map_err(|e| format!("{}: {e}", p.display()))?;
             }
-            run_all(&sched.install, true)?;
-            audit::append(
-                root,
-                &json!({ "tool": tool, "access": access, "event": "schedule", "action": "install",
-                "name": sched.name, "every_seconds": every, "by": caller() }),
-            )?;
-            eprintln!("cpt: {} runs {runs} every {every}s; its output goes to {}", sched.name, log.display());
-            Ok(None)
-        }
-        _ => {
-            let a = cpt::autonomy::Ask { decision: "schedule", compartment: "*", subject: &sched.name, what: "remove", ..Default::default() };
-            person_or_rule(&format!("{tool} schedule remove"), &a, env_session, root, None)?;
-            if !installed {
-                return Err(format!("{} is not installed", sched.name).into());
+            scheduler_run(&sched.install)?;
+            if !inspect()? {
+                return Err(format!("the scheduler did not register {}", sched.name));
             }
-            run_all(&sched.remove, false)?;
+        } else {
+            if installed && inspect()? {
+                return Err(format!("the scheduler still lists {}; its files were kept", sched.name));
+            }
             for (p, _) in &sched.files {
-                let _ = std::fs::remove_file(p);
+                match std::fs::remove_file(p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("{}: {e}", p.display())),
+                }
             }
-            run_all(&sched.after_remove, false)?;
-            audit::append(
-                root,
-                &json!({ "tool": tool, "access": access, "event": "schedule", "action": "remove",
-                "name": sched.name, "by": caller() }),
-            )?;
-            eprintln!("cpt: removed {}", sched.name);
-            Ok(None)
+            scheduler_run(&sched.after_remove)?;
+        }
+        Ok(())
+    };
+    let outcome = apply();
+    let mut event = json!({ "tool": tool, "access": access, "event": "schedule", "action": action,
+        "name": sched.name, "ok": outcome.is_ok(), "every_seconds": every, "by": caller() });
+    if let Err(reason) = &outcome {
+        event["event"] = json!("schedule_failed");
+        event["reason"] = json!(reason);
+        event["next_action"] = json!("Check schedule show and the host scheduler, then retry.");
+    }
+    audit::append(root, &event)?;
+    outcome?;
+    if action == "install" {
+        eprintln!("cpt: {} runs {runs} every {every}s; its output goes to {}", sched.name, log.display());
+    } else {
+        eprintln!("cpt: removed {}", sched.name);
+    }
+    Ok(None)
+}
+
+fn scheduler_output(argv: &[String]) -> Result<std::process::Output, String> {
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(&argv[1..]).env("LC_ALL", "C");
+    cpt::runtime::output_within(command, std::time::Duration::from_secs(30))
+}
+
+fn scheduler_run(commands: &[Vec<String>]) -> Result<(), String> {
+    for argv in commands {
+        let output = scheduler_output(argv)?;
+        if !output.status.success() {
+            return Err(format!("{} failed ({}); check the user scheduler", argv.join(" "), output.status));
         }
     }
+    Ok(())
 }

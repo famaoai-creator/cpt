@@ -1,11 +1,59 @@
 //! Built-in host scheduler plans. The caller authorizes and applies each plan.
 use std::path::{Path, PathBuf};
 
+/// Inspect registration through the same scheduler that owns the job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistrationProbe {
+    Launchd { service: String },
+    Systemd { timer: String },
+    TaskScheduler { name: String },
+}
+
+impl RegistrationProbe {
+    pub fn argv(&self) -> Vec<String> {
+        match self {
+            Self::Launchd { service } => vec!["launchctl".into(), "print".into(), service.clone()],
+            Self::Systemd { timer } => {
+                vec!["systemctl".into(), "--user".into(), "show".into(), "--property=LoadState,UnitFileState,ActiveState".into(), timer.clone()]
+            }
+            Self::TaskScheduler { name } => {
+                // GetTask distinguishes a missing task from an inaccessible scheduler by HRESULT,
+                // regardless of the display language.
+                let script = format!("$ErrorActionPreference='Stop'; try {{ $s=New-Object -ComObject Schedule.Service; $s.Connect(); $f=$s.GetFolder('\\'); try {{ $null=$f.GetTask('{}') }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894) {{ exit 3 }}; throw }} }} catch {{ exit 1 }}; exit 0",name.replace("'", "''"));
+                vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script]
+            }
+        }
+    }
+
+    /// None means the query failed or returned a state the driver cannot interpret.
+    pub fn registered(&self, code: Option<i32>, stdout: &str, stderr: &str) -> Option<bool> {
+        match self {
+            Self::Launchd { .. } if code == Some(0) => Some(true),
+            Self::Launchd { .. } if code == Some(113) && stderr.contains("Could not find service") => Some(false),
+            Self::TaskScheduler { .. } if code == Some(0) => Some(true),
+            Self::TaskScheduler { .. } if code == Some(3) => Some(false),
+            Self::Systemd { .. } if matches!(code, Some(0 | 4)) => {
+                let field = |name: &str| stdout.lines().find_map(|l| l.split_once('=').and_then(|(k, v)| (k == name).then_some(v)));
+                match (field("LoadState"), field("UnitFileState"), field("ActiveState")) {
+                    (Some("not-found"), _, Some("inactive")) => Some(false),
+                    _ if code != Some(0) => None,
+                    (Some("loaded"), Some("enabled" | "enabled-runtime"), _) | (Some("loaded"), _, Some("active" | "activating")) => Some(true),
+                    (Some("loaded"), Some("disabled" | "static"), Some("inactive" | "failed")) => Some(false),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 /// One scheduled command, as the OS keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Schedule {
     /// The OS's name for it (launchd label, systemd unit, task name).
     pub name: String,
+    #[serde(skip)]
+    pub probe: RegistrationProbe,
     /// Files to write (path, text).
     pub files: Vec<(PathBuf, String)>,
     /// Commands that put it in place, in order (after the files are written).
@@ -71,6 +119,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
             );
             let p = plist.to_string_lossy().into_owned();
             Ok(Schedule {
+                probe: RegistrationProbe::Launchd { service: format!("gui/{uid}/{label}") },
                 name: label.clone(),
                 files: vec![(plist, text)],
                 install: vec![vec!["launchctl".into(), "bootstrap".into(), format!("gui/{uid}"), p]],
@@ -91,6 +140,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
             );
             let timer = format!("[Unit]\nDescription=cpt: every {every}s\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec={every}s\nUnit={name}.service\n\n[Install]\nWantedBy=timers.target\n");
             Ok(Schedule {
+                probe: RegistrationProbe::Systemd { timer: format!("{name}.timer") },
                 name: name.clone(),
                 files: vec![(dir.join(format!("{name}.service")), service), (dir.join(format!("{name}.timer")), timer)],
                 install: vec![s(&["systemctl", "--user", "daemon-reload"]), s(&["systemctl", "--user", "enable", "--now", &format!("{name}.timer")])],
@@ -115,6 +165,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
             let tr = format!("\"{}\"", script.to_string_lossy());
             Ok(Schedule {
                 name: name.clone(),
+                probe: RegistrationProbe::TaskScheduler { name: name.clone() },
                 files: vec![(script, text)],
                 install: vec![s(&["schtasks", "/Create", "/F", "/TN", &name, "/SC", "MINUTE", "/MO", &minutes, "/TR", &tr])],
                 remove: vec![s(&["schtasks", "/Delete", "/F", "/TN", &name])],
@@ -122,5 +173,24 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
             })
         }
         _ => Err("this OS has no scheduler cpt knows: run cpt intake watch, or your own scheduler".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RegistrationProbe;
+
+    #[test]
+    fn only_a_known_absence_is_reported_as_unregistered() {
+        let mac = RegistrationProbe::Launchd { service: "gui/501/com.cpt.test".into() };
+        assert_eq!(mac.registered(Some(113), "", "Could not find service"), Some(false));
+        assert_eq!(mac.registered(Some(113), "", "Could not find domain"), None);
+        let linux = RegistrationProbe::Systemd { timer: "cpt-test.timer".into() };
+        assert_eq!(linux.registered(Some(4), "LoadState=not-found\nActiveState=inactive\n", ""), Some(false));
+        assert_eq!(linux.registered(Some(1), "", "Failed to connect to bus"), None);
+        assert_eq!(linux.registered(Some(0), "LoadState=loaded\nUnitFileState=disabled\nActiveState=active\n", ""), Some(true));
+        let windows = RegistrationProbe::TaskScheduler { name: "cpt-test".into() };
+        assert_eq!(windows.registered(Some(3), "", ""), Some(false));
+        assert_eq!(windows.registered(Some(1), "", ""), None);
     }
 }

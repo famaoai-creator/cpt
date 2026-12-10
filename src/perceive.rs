@@ -214,6 +214,9 @@ impl Engine {
             (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
             _ => {}
         }
+        for word in &self.command {
+            self.managed_reference(word)?;
+        }
         if let Some(d) = &self.driver {
             if let Some(b) = d.strip_prefix("builtin:") {
                 if cpt_adapter::driver::builtin::by_name(b).is_none() {
@@ -231,6 +234,50 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    fn managed_reference<'a>(&self, word: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
+        if !word.starts_with("{tool:") {
+            return Ok(None);
+        }
+        let (tool, name) = word
+            .strip_prefix("{tool:")
+            .and_then(|word| word.strip_suffix('}'))
+            .and_then(|body| body.split_once(':'))
+            .filter(|(tool, name)| crate::runtime::valid_id(tool) && crate::runtime::valid_id(name))
+            .ok_or_else(|| format!("engine '{}': expected {{tool:<tool-id>:<program>}}, got {word:?}", self.name))?;
+        if !self.tools.iter().any(|id| id == tool) {
+            return Err(format!("engine '{}': {word} uses undeclared tool {tool:?}", self.name));
+        }
+        Ok(Some((tool, name)))
+    }
+
+    fn command_executables(&self, reg: &Registry) -> Result<Vec<Option<PathBuf>>, String> {
+        self.command
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                if index == 0 {
+                    if let Some(record) = self.tools.iter().filter_map(|tool| reg.records.get(tool)).find(|r| r.managed_executables.contains_key(word)) {
+                        return reg.managed_executable(record, word).map(Some);
+                    }
+                }
+                self.command_executable(word, reg)
+            })
+            .collect()
+    }
+
+    fn command_executable(&self, word: &str, reg: &Registry) -> Result<Option<PathBuf>, String> {
+        if word == "{python}" {
+            return self
+                .tools
+                .iter()
+                .filter_map(|tool| reg.records.get(tool))
+                .find_map(|record| reg.python(record))
+                .map(Some)
+                .ok_or_else(|| format!("{}: none of its tools has a Python environment", self.name));
+        }
+        self.managed_reference(word)?.map(|(tool, name)| reg.managed_executable(reg.get(tool)?, name)).transpose()
     }
 }
 
@@ -309,6 +356,7 @@ pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
     if !e.tools.is_empty() {
         if let Some(reg) = tools {
             reg.ready(&e.tools)?;
+            e.command_executables(reg)?;
         }
     }
     let needs: Vec<&str> = if !e.needs.is_empty() {
@@ -650,6 +698,7 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
         format!("--ocr needs a local OCR engine; none is available ({})", why.join("; "))
     })?;
     let root = crate::locate::find_root(input);
+    let executables = engine.command_executables(&registry)?;
     let input_owned = input.to_path_buf();
     let mut callback = |image: &cpt_document::OcrImage| -> Result<Option<String>, String> {
         let scratch = Scratch(new_scratch(env)?);
@@ -666,7 +715,7 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
                     "image_sha256": crate::audit::sha256_hex(&image.bytes), "box": "native", "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
-        let output = run_engine(&engine, &file, None, env, &registry, root.as_deref())?;
+        let output = run_engine(&engine, &file, None, env, &registry, root.as_deref(), &executables)?;
         let text = output.text.trim().to_string();
         Ok((!text.is_empty()).then_some(text))
     };
@@ -897,7 +946,8 @@ fn run_one(
         None => None,
     };
     let root = target.location.root().map(Path::to_path_buf);
-    let program = if prepared.is_some() { None } else { program_of(engine, registry) };
+    let executables = if prepared.is_some() { Vec::new() } else { engine.command_executables(registry)? };
+    let program = executables.first().and_then(Clone::clone).or_else(|| if prepared.is_some() { None } else { program_of(engine, registry) });
     // Which programs saw the data: recorded before they run. An engine of the operator's
     // (it may send the data elsewhere) always is.
     if let Some(root) = target.location.root() {
@@ -907,6 +957,9 @@ fn run_one(
                 &serde_json::json!({ "tool": tool, "access": "engine", "event": "engine", "engine": engine.name, "builtin": engine.builtin,
                     "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "tools": used,
                     "program": program, "program_sha256": program.as_deref().and_then(|p| crate::runtime::sha256_file(p).ok()),
+                    "managed_executables": executables.iter().flatten().map(|p| serde_json::json!({
+                        "path": p, "sha256": crate::runtime::sha256_file(p).ok()
+                    })).collect::<Vec<_>>(),
                     "driver": prepared.as_ref().map(|p| &p.driver_id), "steps": prepared.as_ref().map(|p| &p.ran),
                     "box": if engine.command.first().is_some_and(|c| c.starts_with("internal:")) { "in cpt" } else { "native" },
                     "network": engine.network, "hosts": engine.hosts }),
@@ -915,7 +968,7 @@ fn run_one(
     }
     let output = match prepared {
         Some(p) => EngineOutput::text(execute(p, registry, engine, root.as_deref(), env)?),
-        None => run_engine(engine, &target.path, out, env, registry, root.as_deref())?,
+        None => run_engine(engine, &target.path, out, env, registry, root.as_deref(), &executables)?,
     };
     let text = match out {
         Some(o) => format!("wrote {}", o.display()),
@@ -1271,7 +1324,15 @@ impl EngineOutput {
     }
 }
 
-fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry, root: Option<&Path>) -> Result<EngineOutput, String> {
+fn run_engine(
+    engine: &Engine,
+    input: &Path,
+    out: Option<&Path>,
+    env: &Env,
+    reg: &Registry,
+    root: Option<&Path>,
+    executables: &[Option<PathBuf>],
+) -> Result<EngineOutput, String> {
     match engine.command.first().map(String::as_str) {
         Some("internal:text") => return std::fs::read_to_string(input).map(EngineOutput::text).map_err(|e| format!("{}: {e}", input.display())),
         Some("internal:document") => {
@@ -1292,7 +1353,8 @@ fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg:
                                 "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "hosts": fallback.hosts, "why": error.clone() }),
                         )?;
                     }
-                    run_engine(&fallback, input, out, env, reg, root)
+                    let executables = fallback.command_executables(reg)?;
+                    run_engine(&fallback, input, out, env, reg, root, &executables)
                         .map_err(|fallback_error| format!("{error}; {} fallback failed: {fallback_error}", fallback.name))
                 }
                 Err(error) => Err(error),
@@ -1307,18 +1369,13 @@ fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg:
     let made = out.map(|o| scratch.0.join(format!("out.{}", o.extension().and_then(|x| x.to_str()).unwrap_or("out"))));
     let mut argv = Vec::new();
     let mut extra: Vec<PathBuf> = Vec::new();
-    for a in &engine.command {
+    for (a, path) in engine.command.iter().zip(executables) {
+        if let Some(path) = path {
+            extra.push(path.clone());
+            argv.push(path.to_string_lossy().into_owned());
+            continue;
+        }
         let v = match a.as_str() {
-            "{python}" => {
-                let py = engine
-                    .tools
-                    .iter()
-                    .filter_map(|t| reg.records.get(t))
-                    .find_map(|r| reg.python(r))
-                    .ok_or_else(|| format!("{}: none of its tools has a Python environment", engine.name))?;
-                extra.push(py.clone());
-                py.to_string_lossy().into_owned()
-            }
             h if h.starts_with("{helper:") && h.ends_with('}') => helper(env, &h[8..h.len() - 1])?.to_string_lossy().into_owned(),
             _ => a
                 .replace("{in}", &input.to_string_lossy())
@@ -1327,8 +1384,9 @@ fn run_engine(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg:
         };
         argv.push(v);
     }
-    let program = match engine.command.first().map(String::as_str) {
-        Some(h) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
+    let program = match (executables.first().and_then(Option::as_ref), engine.command.first()) {
+        (Some(path), _) => path.clone(),
+        (_, Some(h)) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
         _ => program_of(engine, reg).or_else(|| reg.facts.find(&argv[0])).ok_or_else(|| format!("cannot find {}", argv[0]))?,
     };
     if let Some(pin) = engine.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref()) {

@@ -282,7 +282,7 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
   cpt autonomy verify                      read and check the policy, its packs (.toml and .cedar) and the
                                            gate (gate.toml, gate.cedar): Cedar policies forbid only and fit
                                            cpt's schemas (strict); exit 1 with the reason otherwise
-  cpt autonomy verify --prove [--solver cvc5|z3]
+  cpt autonomy verify --prove [--solver NAME]
                                            prove, with an SMT solver, for every decision: packs only take
                                            away, no release goes live without keys, no policy errors, and
                                            each property of <config>/autonomy.properties.cedar (requests
@@ -396,22 +396,18 @@ extension's tick; held by all, compartment:<c> or loop:<name>):
   cpt loop watch schedule [show|export|install|remove]
                                            the watch's own OS job (every 10 minutes)
 
-The person's devices (collected in the compartment whose label says personal = true; device
-sources [intake.<name>] kind = device, device = screen, window, microphone or camera; a compartment
-takes them with a routed source from = \"self/<name>\"; the person lends the speaker with
-[lend] speaker = [\"<compartment>\"] and the compartment asks with devices = [\"speaker\"]; how each OS does
-it can be changed in <config>/devices.toml):
+The person's devices (device sources in the personal compartment, with routed sources in
+any receiving compartment). The personal compartment lends an output via [lend], and the
+borrowing compartment asks for it via devices. Backends and extra classes are declared in
+<config>/devices.toml:
   cpt focus [<compartment> [--for <dur>] | --clear]
-                                           the compartment you work for now (2h unless --for; 12h at most):
-                                           what you capture goes there when it accepts it  [outside sessions]
-  cpt device [list]                        the devices cpt captures on this system, what each needs
-  cpt device status [<dir>]                the personal compartment, the focus, device sources
-  cpt device doctor [<device>...]          use each device once (and remove what it made): what works;
-                                           screen and window unless named (microphone, camera, speaker)  [person]
-  cpt device capture <source> [<dir>]      capture now and land it: the window, a recording, a photo go
-                                           to the focused compartment that accepts them (a route on the
-                                           window must agree); the screen stays; a scheduled capture
-                                           (every) goes only where a route says  [person]
+                                           the compartment you work for now (2h unless --for; 12h at most)
+                                           [outside sessions]
+  cpt device [list]                        available input and output devices and what each needs
+  cpt device status [<dir>]                the personal compartment, focus, device sources and lending
+  cpt device doctor [<device>...]          try screen and window, or the named devices, once [person]
+  cpt device capture <source> [<dir>]      capture and land the named source in an inbox [person,
+                                           or a capture rule for screen and window]
 
 Connections and secrets (what a label's allow can name; connections.toml in cpt's config folder):
   cpt connectors [detect]                  the MCP servers the LLMs here are set up with (Claude Code,
@@ -721,10 +717,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["console", ..] => console_cmd(&a, &cwd, env_session.as_deref()),
         ["box"] => {
             let kind = box_kind()?;
-            let name = match &kind {
-                cpt::platform::BoxKind::Native => "native".to_owned(),
-                cpt::platform::BoxKind::Container { image } => format!("container ({image})"),
-            };
+            let name = kind.label();
             let r = cpt::platform::probe(&kind, net_client().as_deref());
             print_json("cpt.box/1", &json!({ "box": name, "holds": r.is_ok(), "faults": r.err() }));
             Ok(ExitCode::SUCCESS)
@@ -956,25 +949,11 @@ fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     }
 }
 
-/// The box for agents' checks, from `<config>/box.toml` (`kind = "native"`, the default,
-/// or `kind = "container"` with `image = "..."`).
+/// The box for agents' checks, chosen by the operator.
 fn box_kind() -> Result<cpt::platform::BoxKind, CptError> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct BoxFile {
-        kind: String,
-        image: Option<String>,
-    }
-    let Some(path) = config_dir().map(|d| d.join("box.toml")).filter(|p| p.is_file()) else {
-        return Ok(cpt::platform::BoxKind::Native);
-    };
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let f: BoxFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    match (f.kind.as_str(), f.image) {
-        ("native", None) => Ok(cpt::platform::BoxKind::Native),
-        ("container", Some(image)) if !image.trim().is_empty() => Ok(cpt::platform::BoxKind::Container { image }),
-        ("container", _) => Err(format!("{}: a container box needs image (pin it: name@sha256:...)", path.display()).into()),
-        (k, _) => Err(format!("{}: kind {k:?}: use native or container", path.display()).into()),
+    match config_dir() {
+        Some(config) => Ok(cpt::boxed::box_kind(&config)?),
+        None => Ok(cpt::platform::BoxKind::Native),
     }
 }
 
