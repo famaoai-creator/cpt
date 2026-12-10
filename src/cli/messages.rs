@@ -403,6 +403,11 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
             print_json("cpt.channels/1", &json!({ "items": rows }));
             Ok(ExitCode::SUCCESS)
         }
+        ["message", line] => {
+            let line: u64 = line.parse().map_err(|_| "cpt channel message <audit line>: a number")?;
+            print_json(cpt::channel::MESSAGE_SCHEMA, &cpt::channel::message(&root, line)?);
+            Ok(ExitCode::SUCCESS)
+        }
         ["check"] => {
             // What a person sets up for a channel, step by step: is each step there?
             let config = config_dir().ok_or("HOME is not set")?;

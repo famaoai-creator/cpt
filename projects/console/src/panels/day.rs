@@ -6,23 +6,6 @@
 
 use super::*;
 
-/// A unix time as RFC 3339 (UTC), for the `time` cells.
-fn when(v: &Value) -> Value {
-    match v.as_i64() {
-        Some(t) => {
-            let (d, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-            json!(format!(
-                "{}T{:02}:{:02}:{:02}Z",
-                crate::civil(d),
-                s / 3600,
-                s / 60 % 60,
-                s % 60
-            ))
-        }
-        None => Value::Null,
-    }
-}
-
 fn held_scopes(src: &Source) -> Vec<String> {
     src.json(None, &["hold", "list"], "cpt.holds/1")
         .map(|v| items(&v).iter().map(|h| s(&h["scope"])).collect())
@@ -319,6 +302,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
                 tone: Some("muted".into()),
                 hint: Some(s(&b["error"])),
                 go: None,
+                panel: None,
             });
             continue;
         }
@@ -346,6 +330,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
             tone: Some(tone.into()),
             hint: Some(hint),
             go: None,
+            panel: None,
         });
     }
     let total = &v["total"];
@@ -367,6 +352,7 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
             .into(),
         ),
         go: None,
+        panel: None,
     });
     let mut p = panel(View::Tiles { tiles }, Some(near));
     if v["budgets"].as_array().is_none_or(Vec::is_empty) {
@@ -382,6 +368,32 @@ pub(super) fn budget(src: &Source, a: &Ask) -> Result<Panel, String> {
 }
 
 /// The desk when no desk panel is registered: how to put it on this screen.
+/// How to put the desk's conversation (`desk-chat`) on the screen: the same program, a
+/// second registration whose name ends in chat.
+pub(super) fn desk_chat_guide(a: &Ask) -> Result<Panel, String> {
+    let text = a.t(
+        "窓口との会話（あなたの発言、窓口の答え、スレッドの報告）をここに出し、ここから話しかけられます。\n\n\
+         <config>/ext/console.toml に、窓口と同じプログラムをもう1つ、名前 desk-chat で書きます：\n\
+            [[panel]]\n\
+            name = \"desk-chat\"\n\
+            title = \"窓口との会話\"\n\
+            command = [\"/abs/path/cpt-desk\", \"--settings\", \"/abs/path/cpt\", \"panel\"]\n\
+            sha256 = \"<shasum -a 256 cpt-desk>\"\n\
+            timeout = 120\n\
+         端末で cpt ext accept。Slack などのチャンネルで話すには、desk.toml の channels（projects/desk/README.md）。",
+        "The conversation with the desk (what you said, its answers, the threads' reports), and talking to it from here.\n\n\
+         In <config>/ext/console.toml, the desk's program once more, named desk-chat:\n\
+            [[panel]]\n\
+            name = \"desk-chat\"\n\
+            title = \"Talking with the desk\"\n\
+            command = [\"/abs/path/cpt-desk\", \"--settings\", \"/abs/path/cpt\", \"panel\"]\n\
+            sha256 = \"<shasum -a 256 cpt-desk>\"\n\
+            timeout = 120\n\
+         Then cpt ext accept at a terminal. To talk on Slack or another channel: channels in desk.toml (projects/desk/README.md).",
+    );
+    Ok(panel(View::Text { text: text.into() }, None))
+}
+
 pub(super) fn desk_guide(a: &Ask) -> Result<Panel, String> {
     let text = a.t(
         "窓口（cpt-desk）をこの画面に出すと、話しかける・スレッドを続ける・閉じるがここでできます。\n\n\
@@ -435,6 +447,7 @@ pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
             value,
             tone: Some(tone.into()),
             hint,
+            panel: go.is_none().then(|| kind.to_owned()),
             go,
         }
     };
@@ -511,6 +524,10 @@ mod tests {
         assert_eq!(when(&json!(0)), json!("1970-01-01T00:00:00Z"));
         assert_eq!(when(&json!(1_765_400_000)), json!("2025-12-10T20:53:20Z"));
         assert_eq!(when(&Value::Null), Value::Null);
+        // What is already RFC 3339 passes as it is (the queue's created is seconds, a
+        // hold's at a string: both reach the face as RFC 3339).
+        assert_eq!(when(&json!("2026-12-10T01:36:00Z")), json!("2026-12-10T01:36:00Z"));
+        assert_eq!(when(&json!(1_796_866_551)), json!("2026-12-10T01:35:51Z"));
     }
 
     #[test]

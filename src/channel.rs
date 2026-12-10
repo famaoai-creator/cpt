@@ -1087,6 +1087,44 @@ fn save_seen(state: &Path, c: &CompartmentId, name: &str, s: &Seen) -> Result<()
     write_json(&seen_path(state, c, name), &serde_json::to_value(s).map_err(|e| e.to_string())?)
 }
 
+/// What `cpt channel message` prints.
+pub const MESSAGE_SCHEMA: &str = "cpt.channel-message/1";
+
+/// A message cpt took from a channel into a compartment's inbox, by the audit line that
+/// says so (`received`): its channel, place, speaker, id, thread and text, read from the
+/// file as cpt wrote it. For a program that answers the person where they spoke (it sends
+/// its answer as an envelope, `cpt send ... --thread`). A file in the inbox that cpt did
+/// not write there, or that changed since, is not a message: a role that may write the
+/// inbox cannot make words the person's.
+pub fn message(root: &Path, line: u64) -> Result<Value, String> {
+    let seq = line.checked_sub(1).ok_or("audit lines count from 1")?;
+    let mut row = None;
+    audit::scan(root, seq, &mut |s, text| {
+        if s == seq {
+            row = Some(text.to_owned());
+        }
+        Ok(false)
+    })?;
+    let row: Value = serde_json::from_str(&row.ok_or_else(|| format!("no audit line {line}"))?).map_err(|e| format!("audit line {line}: {e}"))?;
+    if row["tool"] != "cpt channel" || row["event"] != "received" {
+        return Err(format!("audit line {line} is not a message cpt took from a channel"));
+    }
+    let (Some(path), Some(sha), Some(c)) = (row["path"].as_str(), row["content_sha256"].as_str(), row["compartment"].as_str()) else {
+        return Err(format!("audit line {line} names no file"));
+    };
+    let path = Path::new(path);
+    if !path.starts_with(root.join(c).join(crate::life::INBOX)) {
+        return Err(format!("audit line {line}: {} is not in {c}'s inbox", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if audit::sha256_hex(&bytes) != sha {
+        return Err(format!("{} changed since cpt took it from the channel", path.display()));
+    }
+    let m: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(json!({ "line": line, "compartment": c, "path": path, "channel": m["channel"], "place": m["place"], "from": m["from"],
+               "id": m["id"], "thread": m["thread"], "text": m["text"] }))
+}
+
 /// Land a message in the compartment's drop source `inbox`, as one JSON file.
 fn land(root: &Path, dir: &Path, c: &CompartmentId, channel: &str, place: &str, inbox: &str, m: &Msg) -> Result<PathBuf, String> {
     // A message id is unique within its place only.

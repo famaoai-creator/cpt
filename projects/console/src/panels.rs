@@ -36,6 +36,14 @@ pub const BUILTIN: &[Builtin] = &[
         filters: &["compartment"],
     },
     Builtin {
+        name: "desk-chat",
+        ja: "窓口との会話",
+        en: "Talking with the desk",
+        hint_ja: "あなたの発言、窓口の答え、スレッドの報告。ここから話しかける（cpt-desk）",
+        hint_en: "What you said, the desk's answers, the threads' reports; talk from here (cpt-desk)",
+        filters: &["compartment"],
+    },
+    Builtin {
         name: "rules",
         ja: "規則が決めたこと",
         en: "What rules decided",
@@ -227,6 +235,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
         "summary" => summary(src, ask),
         "today" => day::today(src, ask),
         "desk" => day::desk_guide(ask),
+        "desk-chat" => day::desk_chat_guide(ask),
         "rules" => day::rules(src, ask),
         "loops" => day::loops(src, ask),
         "budget" => day::budget(src, ask),
@@ -254,6 +263,19 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     match ask.compartment() {
         Some(c) => p.only(c),
         None => p,
+    }
+}
+
+/// A time for a `time` cell: cpt gives unix seconds in some places and RFC 3339 in others;
+/// the face reads RFC 3339 (a bare number would be taken for milliseconds).
+pub(crate) fn when(v: &Value) -> Value {
+    match v.as_i64() {
+        Some(t) => {
+            let (d, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+            json!(format!("{}T{:02}:{:02}:{:02}Z", crate::civil(d), s / 3600, s / 60 % 60, s % 60))
+        }
+        None if v.is_string() => v.clone(),
+        None => Value::Null,
     }
 }
 
@@ -459,7 +481,7 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
                 ("compartment", json!(c)),
                 ("what", json!(what)),
                 ("title", json!(title)),
-                ("created", q["created"].clone()),
+                ("created", when(&q["created"])),
                 ("from", q["from"].clone()),
             ]),
             tone: Some(
@@ -591,7 +613,7 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
                 ("prompt", json!(prompt)),
                 ("kind", q["kind"].clone()),
                 ("from", q["from"].clone()),
-                ("created", q["created"].clone()),
+                ("created", when(&q["created"])),
             ]),
             tone: Some(if answerable { "warn" } else { "info" }.into()),
             compartment: Some(c),
@@ -722,7 +744,7 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
                     ("run", json!(run)),
                     ("llm", r["llm"].clone()),
                     ("status", json!(st)),
-                    ("started", r["started"].clone()),
+                    ("started", when(&r["started"])),
                     ("reason", r["reason"].clone()),
                 ]),
                 tone: Some(
@@ -1103,7 +1125,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
                     ("state", json!(state)),
                     ("value", json!(short(&i["value"], 80))),
                     ("by", json!(by)),
-                    ("at", i["decided_at"].clone()),
+                    ("at", when(&i["decided_at"])),
                     ("assurance", i["assurance"].clone()),
                     ("changes", i["changes"].clone()),
                 ]),
@@ -1248,7 +1270,7 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
                     ("scope", json!(scope)),
                     ("reason", h["reason"].clone()),
                     ("by", h["by"].clone()),
-                    ("at", h["at"].clone()),
+                    ("at", when(&h["at"])),
                 ]),
                 tone: Some("warn".into()),
                 compartment: None,
@@ -1870,6 +1892,7 @@ fn summary(src: &Source, a: &Ask) -> Result<Panel, String> {
             tone: Some(tone.into()),
             hint,
             go,
+            panel: None,
         }
     };
     let tiles = vec![

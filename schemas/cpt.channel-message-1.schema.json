@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.channel-message/1",
+  "title": "cpt channel message result",
+  "description": "A message cpt took from a channel into a compartment's inbox, by the audit line that says so (received), checked against the file cpt wrote. For programs that answer the person where they spoke. Read by projects/desk.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "line",
+    "compartment",
+    "path",
+    "channel",
+    "place",
+    "from",
+    "id",
+    "text"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.channel-message/1"
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "description": "the label's channel name"
+    },
+    "place": {
+      "type": "string",
+      "description": "where it was said (a Slack channel id)"
+    },
+    "from": {
+      "type": "string",
+      "description": "who said it (the channel's id of the person)"
+    },
+    "id": {
+      "type": "string",
+      "description": "the message's id in its place"
+    },
+    "thread": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "the thread it was said in, if any"
+    },
+    "text": {
+      "type": "string"
+    }
+  }
+}

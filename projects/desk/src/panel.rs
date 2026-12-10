@@ -11,6 +11,11 @@
 //!   interrupted; it runs at the next tick. The coordinator hears of it (as of a close by hand).
 //! * `close:<c>:<thread>`: as `cpt-desk close`.
 //!
+//! Registered under a name ending in `chat` (e.g. `desk-chat`), it shows the conversation
+//! instead: what the person said (at the console, the terminal or on a channel the desk
+//! answers), the desk's replies and the threads' reports, newest first, with the same
+//! `say` action, so the person talks to the desk where they read it.
+//!
 //! The console runs only actions this program offered (it asks for the panel first and finds
 //! the action there), and passes only the fields the action declared.
 
@@ -29,6 +34,75 @@ fn t<'a>(req: &Value, ja_text: &'a str, en: &'a str) -> &'a str {
     } else {
         en
     }
+}
+
+/// A unix time as RFC 3339 (UTC), for the console's timeline.
+fn rfc3339(t: i64) -> String {
+    // Days to a civil date (H. Hinnant's algorithm).
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Who said a line of the conversation, in the person's words, and its tone.
+fn speaker(req: &Value, who: &str, text: &str) -> (String, &'static str) {
+    if who == "person" {
+        // Words from a channel carry its name: "[ops] ...".
+        let on = text.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(c, _)| c);
+        return match on {
+            Some(c) => (format!("{}{c}{}", t(req, "あなた（", "You ("), t(req, "）", ")")), "info"),
+            None => (t(req, "あなた", "You").to_owned(), "info"),
+        };
+    }
+    if who == "desk" {
+        return (t(req, "窓口", "Desk").to_owned(), "ok");
+    }
+    if let Some(id) = who.strip_prefix("thread:") {
+        return (format!("{} {id}", t(req, "スレッド", "Thread")), "muted");
+    }
+    if who == "desk:found" {
+        return (t(req, "窓口のメモ", "Desk note").to_owned(), "warn");
+    }
+    if who == "desk:coordinator-failed" {
+        return (t(req, "窓口（答えられなかった）", "Desk (could not answer)").to_owned(), "bad");
+    }
+    (who.to_owned(), "muted")
+}
+
+/// The conversation of every desk, newest first (at most 60 lines each).
+fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Value>, Vec<String>) {
+    let mut events = Vec::new();
+    let mut errors = Vec::new();
+    for (c, folder, settings) in desks {
+        let lines = Settings::from(settings).and_then(|s| {
+            let store = base.clone().in_dir(folder).store(EXT, &s.compartment);
+            let db: &dyn Db = &store;
+            db.migrate(&steps())?;
+            Ok(db.query(sql("SELECT at, who, text FROM log ORDER BY seq DESC LIMIT 60"), &[])?)
+        });
+        match lines {
+            Ok(rows) => {
+                for r in rows {
+                    let (who, text) = (r["who"].as_str().unwrap_or_default(), r["text"].as_str().unwrap_or_default());
+                    let (title, tone) = speaker(req, who, text);
+                    let at = r["at"].as_i64().unwrap_or_default();
+                    let title = if desks.len() > 1 { format!("{title} · {c}") } else { title };
+                    events.push((at, json!({ "time": rfc3339(at), "title": title, "body": text, "tone": tone, "compartment": c })));
+                }
+            }
+            Err(e) => errors.push(format!("{c}: {e}")),
+        }
+    }
+    events.sort_by_key(|e| std::cmp::Reverse(e.0));
+    (events.into_iter().map(|(_, e)| e).collect(), errors)
 }
 
 /// The lane a thread's status goes in, and its tone.
@@ -233,6 +307,42 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], name: &str, input: &Value) -> Res
 }
 
 /// The panel for `req` (after its action, if it has one).
+/// The talk actions: one per desk.
+fn say_actions(desks: &[Desk], req: &Value, name: &str) -> Vec<Value> {
+    desks
+        .iter()
+        .map(|(c, _, _)| {
+            let label = if desks.len() > 1 { format!("{} {c}", t(req, "窓口に話す：", "Talk to")) } else { t(req, "窓口に話す", "Talk to the desk").to_owned() };
+            program(
+                name,
+                &label,
+                format!("say:{c}"),
+                json!([{ "name": "text", "label": t(req, "頼むこと・伝えること", "Your message"), "kind": "textarea", "required": true,
+                         "hint": t(req, "まとめ役が答え、仕事はスレッドに分けて次の tick で進めます", "The coordinator answers; threads run at the next tick") }]),
+                None,
+                "ok",
+            )
+        })
+        .collect()
+}
+
+/// The conversation as a timeline, newest first, and the talk actions.
+fn chat(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, notice: Option<String>) -> Value {
+    let (events, errors) = conversation(base, desks, req);
+    let hint: Vec<String> = notice.into_iter().chain(errors).collect();
+    json!({
+        "schema": "cpt.panel/1",
+        "title": t(req, "窓口との会話", "Talking with the desk"),
+        "hint": if hint.is_empty() { Value::Null } else { json!(hint.join("\n")) },
+        "view": {
+            "type": "timeline",
+            "events": events,
+            "empty": t(req, "まだ会話はありません。「窓口に話す」から始めます", "Nothing said yet: talk to the desk to start"),
+        },
+        "actions": say_actions(desks, req, name),
+    })
+}
+
 pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Value {
     let name = req["panel"].as_str().unwrap_or("desk").to_owned();
     let mut notice = None;
@@ -242,6 +352,9 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Valu
             Ok(m) => m,
             Err(e) => format!("{}{e}", t(req, "できませんでした：", "Not done: ")),
         });
+    }
+    if name.ends_with("chat") {
+        return chat(base, desks, req, &name, notice);
     }
     let lanes = [
         ("queued", t(req, "待ち", "Queued"), "info"),
@@ -266,25 +379,26 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Valu
         }
     }
     let stopped = by_lane[3].len() as u64;
-    let actions: Vec<Value> = desks
-        .iter()
-        .map(|(c, _, _)| {
-            let label = if desks.len() > 1 { format!("{} {c}", t(req, "窓口に話す：", "Talk to")) } else { t(req, "窓口に話す", "Talk to the desk").to_owned() };
-            program(
-                &name,
-                &label,
-                format!("say:{c}"),
-                json!([{ "name": "text", "label": t(req, "頼むこと・伝えること", "Your message"), "kind": "textarea", "required": true,
-                         "hint": t(req, "まとめ役が答え、仕事はスレッドに分けて次の tick で進めます", "The coordinator answers; threads run at the next tick") }]),
-                None,
-                "ok",
-            )
-        })
-        .collect();
+    let actions = say_actions(desks, req, &name);
+    // A desk under a hold does nothing on its own: say so first, so a quiet board is not
+    // read as nothing to do.
+    let holds: Vec<String> = base
+        .call(&["hold", "list"], "cpt.holds/1")
+        .map(|o| o.value["items"].as_array().into_iter().flatten().filter_map(|h| h["scope"].as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
     let mut hint = Vec::new();
+    for (c, _, _) in desks {
+        if let Some(h) = [format!("ext:desk/{c}"), format!("compartment:{c}"), "all".to_owned()].into_iter().find(|s| holds.contains(s)) {
+            hint.push(format!(
+                "{} {h}{}",
+                t(req, "保留中：", "Held:"),
+                t(req, "（tick も話しかけも進みません。保留の枠で解けます）", " (no tick or message goes on; lift it in Holds)")
+            ));
+        }
+    }
     hint.extend(notice);
     hint.extend(errors);
-    if hint.is_empty() {
+    if hint.iter().all(|h| h.starts_with(t(req, "保留中：", "Held:"))) {
         hint.extend(replies);
     }
     json!({
@@ -304,6 +418,17 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_conversation_names_who_spoke_and_when() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(1_796_866_551), "2026-12-10T01:35:51Z");
+        let ja = json!({"locale": "ja"});
+        assert_eq!(speaker(&ja, "person", "[ops] draft it"), ("あなた（ops）".to_owned(), "info"));
+        assert_eq!(speaker(&ja, "person", "draft it"), ("あなた".to_owned(), "info"));
+        assert_eq!(speaker(&ja, "thread:t3", "done").0, "スレッド t3");
+        assert_eq!(speaker(&json!({"locale": "en"}), "desk", "ok"), ("Desk".to_owned(), "ok"));
+    }
 
     #[test]
     fn lanes_and_words_follow_the_status() {

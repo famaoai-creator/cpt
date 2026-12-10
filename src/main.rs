@@ -187,6 +187,8 @@ People and channels (receive, send, ask; a label's [channel.<name>], autonomy.to
     connections.toml: reads = [\"search_*\", ...] per connector: the tools a session may call there
 
 For programs that hand out work (orchestrators; every answer is JSON with a schema field):
+  cpt channel message <audit line>        a message cpt took from a channel (its received line): channel, place,
+                                           speaker, thread, text, checked against the file cpt wrote
   cpt ask [--llm <name>] [--role <role>] [--model <m>] [--effort <e>] [--resume <id>] [--ref <id>]
           [--require-gate-sha256 <command-sha256>]
           [--carries <owner>:<agreement>]... <task>...

@@ -56,6 +56,9 @@ struct Settings {
     daily_turns: i64,
     /// The improvement loop, when the person turned it on (`[improve]`).
     improve: Option<Improve>,
+    /// The compartment's channels (its label's `[channel.<name>]`) whose words from the
+    /// person go to the coordinator; its answers go back to where they were said.
+    channels: Vec<String>,
 }
 
 /// The improvement loop (`[improve]` in the desk's settings): a recipe whose works are
@@ -133,7 +136,23 @@ impl Settings {
                 })
             }
         };
+        let channels: Vec<String> = match v.get("channels") {
+            None => Vec::new(),
+            Some(c) => c
+                .as_array()
+                .filter(|a| a.len() <= 10)
+                .ok_or("desk settings: channels is a list of at most 10 channel names")?
+                .iter()
+                .map(|n| {
+                    n.as_str()
+                        .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                        .map(str::to_owned)
+                        .ok_or("desk settings: channels are the names of the compartment's channels")
+                })
+                .collect::<std::result::Result<_, _>>()?,
+        };
         Ok(Settings {
+            channels,
             compartment,
             coordinator,
             reach: roles.clone(),
@@ -171,6 +190,12 @@ trait Host: Agent {
     fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>>;
     /// Tell the person in the compartment's queue, once per `reference` (`cpt dialog`).
     fn inform(&self, reference: &str, text: &str) -> Result<()>;
+    /// A message cpt took from a channel, by the audit line that says so (`cpt channel
+    /// message`): checked against the file cpt wrote.
+    fn channel_message(&self, line: i64) -> Result<Value>;
+    /// An answer on a channel, in a thread: an envelope (`cpt send`), delivered at once when
+    /// a rule says so, else waiting for the person. The envelope, and whether it went.
+    fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)>;
 }
 
 /// At most this many of the compartment's events are read per tick (the rest the next).
@@ -239,6 +264,13 @@ impl Host for Cpt {
         self.0.dialog(EXT).inform_once(&self.1, reference, text)?;
         Ok(())
     }
+    fn channel_message(&self, line: i64) -> Result<Value> {
+        Ok(self.0.call(&["channel", "message", &line.to_string()], "cpt.channel-message/1")?.value)
+    }
+    fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)> {
+        let a = self.0.call(&["send", channel, to, "--text", text, "--thread", thread], "cpt.send/1")?;
+        Ok((a.value["envelope"].as_str().unwrap_or_default().to_owned(), a.held && a.value["sent"] == true))
+    }
 }
 
 fn now() -> i64 {
@@ -294,6 +326,15 @@ fn steps() -> Vec<(i64, Sql)> {
                  settled INTEGER NOT NULL DEFAULT 0, after REAL, outcome TEXT); \
                  CREATE TABLE stopped (recipe TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL, informed INTEGER NOT NULL DEFAULT 0)"),
         ),
+        (
+            4,
+            // Words of the person on a channel the desk answers: one row per message (its
+            // audit line), new -> answering -> answered | failed | refused; and the threads a
+            // message opened, whose reports go back where it was said.
+            sql("CREATE TABLE heard (line INTEGER PRIMARY KEY, channel TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', \
+                 attempts INTEGER NOT NULL DEFAULT 0, place TEXT, thread TEXT, envelope TEXT, at INTEGER NOT NULL); \
+                 CREATE TABLE origins (thread TEXT PRIMARY KEY, heard INTEGER NOT NULL)"),
+        ),
     ]
 }
 
@@ -316,12 +357,17 @@ fn by_hand(db: &dyn Db) -> Result<Vec<String>> {
 }
 
 fn log(db: &dyn Db, who: &str, text: &str) -> Result<()> {
-    db.tx(&[Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
+    db.tx(&[log_statement(who, text)])?;
+    Ok(())
+}
+
+/// A line of the desk's conversation, as a statement of a transaction.
+fn log_statement(who: &str, text: &str) -> Statement {
+    Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
         .param(now())
         .param(who)
         .param(clip(text, MAX_TEXT))
-        .changed(1)])?;
-    Ok(())
+        .changed(1)
 }
 
 /// The lane of one `say` or `tick` at a time: taken when free or run out.
@@ -662,7 +708,7 @@ fn intake_event(line: i64, e: &Value) -> Option<(String, String)> {
 /// transaction, kept only if the cursor is still where it was read from. A thread that is
 /// idle, failed or interrupted is queued with its wakes (and they are deleted) in one
 /// transaction; a busy one keeps them for a later tick. Returns what it woke.
-fn wake(db: &dyn Db, host: &dyn Host) -> Result<Vec<Value>> {
+fn wake(db: &dyn Db, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
     let cursor = db.query(sql("SELECT line FROM cursor WHERE name = 'audit'"), &[])?.first().and_then(|r| r["line"].as_i64());
     let Some(from) = cursor else {
         // The first time: from now on (what came before was before any watch).
@@ -675,6 +721,17 @@ fn wake(db: &dyn Db, host: &dyn Host) -> Result<Vec<Value>> {
         let watches = db.query(sql("SELECT thread, source FROM watches"), &[])?;
         let mut note = vec![Statement::new(sql("UPDATE cursor SET line = ?2 WHERE name = 'audit' AND line = ?1")).param(from).param(last + 1).changed(1)];
         for (line, e) in &events {
+            // The person's words on a channel the desk answers: heard once (the cursor
+            // moves in the same transaction), answered by hear().
+            if e["tool"] == "cpt channel" && e["event"] == "received" && channels.iter().any(|c| e["channel"] == c.as_str()) {
+                note.push(
+                    Statement::new(sql("INSERT INTO heard (line, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"))
+                        .param(*line)
+                        .param(e["channel"].clone())
+                        .param(now()),
+                );
+                continue;
+            }
             let Some((source, text)) = intake_event(*line, e) else { continue };
             for w in watches.iter().filter(|w| w["source"] == source.as_str()) {
                 note.push(Statement::new(sql("INSERT INTO wakes (thread, text) VALUES (?1, ?2)")).param(w["thread"].clone()).param(clip(&text, MAX_TEXT)));
@@ -833,6 +890,143 @@ fn reports(ran: &[Value], refused: &[Value]) -> String {
 
 /// The person's message: the coordinator plans, the queued thread turns run, and the
 /// coordinator tells the person what came of them.
+/// At most this many channel messages are answered in one tick (the rest at the next).
+const MAX_HEARD: usize = 5;
+/// A coordinator's turn on a channel message is tried this many times (a model outage).
+const HEARD_ATTEMPTS: i64 = 3;
+/// A message left answering this long (its process killed) is given up, never answered twice.
+const HEARD_CUT: i64 = 30 * 60;
+
+/// Answer the person's words on the desk's channels (see `channels`): the coordinator's
+/// turn, as for `say`, and its reply as an envelope in the thread it was said in. A message
+/// is answered at most once: claimed before the turn (a process killed mid-way leaves it
+/// answering; given up after HEARD_CUT, told to the person, never answered twice). A turn
+/// that fails is tried again at the next ticks, HEARD_ATTEMPTS times, then told to the person.
+fn hear(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    if s.channels.is_empty() {
+        return Ok(out);
+    }
+    for r in db.query(sql("SELECT line, channel FROM heard WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
+        let (Some(line), Some(channel)) = (r["line"].as_i64(), r["channel"].as_str()) else { continue };
+        let text = format!("a message on {channel} (audit line {line}) was being answered when its process ended: it was not answered");
+        if db.tx(&[Statement::new(sql("UPDATE heard SET status = 'failed' WHERE line = ?1 AND status = 'answering'")).param(line).changed(1), line_statement(&text)])?.committed {
+            let _ = host.inform(&format!("heard:{line}"), &format!("The desk of {} could not answer your message on {channel}: {text}.", s.compartment));
+            out.push(json!({"line": line, "status": "failed"}));
+        }
+    }
+    let rows = db.query(sql("SELECT line, channel, attempts FROM heard WHERE status = 'new' ORDER BY line"), &[])?;
+    for r in rows.into_iter().take(MAX_HEARD) {
+        let (Some(line), Some(channel), attempts) = (r["line"].as_i64(), r["channel"].as_str(), r["attempts"].as_i64().unwrap_or(0)) else { continue };
+        let m = match host.channel_message(line) {
+            Ok(m) => m,
+            Err(e) => {
+                let text = format!("a message on {channel} (audit line {line}) was not taken: {e}");
+                db.tx(&[Statement::new(sql("UPDATE heard SET status = 'refused' WHERE line = ?1 AND status = 'new'")).param(line), line_statement(&text)])?;
+                out.push(json!({"line": line, "status": "refused", "why": e.to_string()}));
+                continue;
+            }
+        };
+        let (Some(place), Some(said)) = (m["place"].as_str(), m["text"].as_str()) else { continue };
+        // The reply goes into the message's thread, or starts one under the message.
+        let thread = m["thread"].as_str().or(m["id"].as_str()).unwrap_or_default().to_owned();
+        let mut claim = vec![
+            Statement::new(sql("UPDATE heard SET status = 'answering', place = ?2, thread = ?3, at = ?4 WHERE line = ?1 AND status = 'new'"))
+                .param(line)
+                .param(place)
+                .param(thread.as_str())
+                .param(now())
+                .changed(1),
+        ];
+        if attempts == 0 {
+            claim.push(log_statement("person", &format!("[{channel}] {said}")));
+        }
+        if !db.tx(&claim)?.committed {
+            continue;
+        }
+        let asked = format!("The person says (on the channel {channel}; your reply is posted back there):\n{said}");
+        let (reply, actions) = match coordinate(db, host, s, Heard::Person, &asked) {
+            Ok(x) => x,
+            Err(e) => {
+                let gone = attempts + 1 >= HEARD_ATTEMPTS;
+                db.tx(&[Statement::new(sql("UPDATE heard SET status = ?2, attempts = attempts + 1 WHERE line = ?1 AND status = 'answering'"))
+                    .param(line)
+                    .param(if gone { "failed" } else { "new" })])?;
+                if gone {
+                    let _ = host.inform(
+                        &format!("heard:{line}"),
+                        &format!("The desk of {} could not answer your message on {channel} ({HEARD_ATTEMPTS} tries): {e}", s.compartment),
+                    );
+                }
+                out.push(json!({"line": line, "status": if gone { "failed" } else { "new" }, "error": e.to_string()}));
+                // The model is out: the other messages wait for the next tick.
+                break;
+            }
+        };
+        log(db, "desk", &reply)?;
+        // Threads this message opened report back where it was said.
+        let mut opened = Vec::new();
+        for a in &actions {
+            if let Some(id) = a["done"].as_str().and_then(|d| d.strip_prefix("opened ")) {
+                opened.push(Statement::new(sql("INSERT INTO origins (thread, heard) VALUES (?1, ?2) ON CONFLICT DO NOTHING")).param(id).param(line));
+            }
+        }
+        if !opened.is_empty() {
+            db.tx(&opened)?;
+        }
+        let v = match host.send(channel, place, &thread, &reply) {
+            Ok((envelope, sent)) => {
+                // Only while it is still this process's: one the sweep failed meanwhile (the
+                // person was told) stays failed (model F12).
+                let t = db.tx(&[Statement::new(sql("UPDATE heard SET status = 'answered', envelope = ?2 WHERE line = ?1 AND status = 'answering'"))
+                    .param(line)
+                    .param(envelope.as_str())
+                    .changed(1)])?;
+                json!({"line": line, "status": if t.committed { "answered" } else { "failed" }, "envelope": envelope, "sent": sent})
+            }
+            Err(e) => {
+                let text = format!("the answer to a message on {channel} could not be put in an envelope: {e}");
+                let t = db.tx(&[
+                    Statement::new(sql("UPDATE heard SET status = 'failed' WHERE line = ?1 AND status = 'answering'")).param(line).changed(1),
+                    line_statement(&text),
+                ])?;
+                if !t.committed {
+                    continue;
+                }
+                let _ = host.inform(&format!("heard:{line}"), &format!("The desk of {}: {text}", s.compartment));
+                json!({"line": line, "status": "failed", "error": e.to_string()})
+            }
+        };
+        out.push(v);
+    }
+    Ok(out)
+}
+
+/// The coordinator's word on thread reports, also where the messages that opened those
+/// threads were said (an envelope each, in its thread).
+fn tell_origins(db: &dyn Db, host: &dyn Host, ran: &[Value], text: &str) -> Result<Vec<Value>> {
+    let threads: Vec<&str> = ran.iter().filter(|r| r.get("report").is_some()).filter_map(|r| r["thread"].as_str()).collect();
+    let mut places = std::collections::BTreeSet::new();
+    for t in threads {
+        for h in db.query(sql("SELECT h.channel, h.place, h.thread FROM origins o JOIN heard h ON h.line = o.heard WHERE o.thread = ?1 AND h.place IS NOT NULL"), &[json!(t)])? {
+            if let (Some(c), Some(p), Some(th)) = (h["channel"].as_str(), h["place"].as_str(), h["thread"].as_str()) {
+                places.insert((c.to_owned(), p.to_owned(), th.to_owned()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (c, p, th) in places {
+        out.push(match host.send(&c, &p, &th, text) {
+            Ok((envelope, sent)) => json!({"channel": c, "thread": th, "envelope": envelope, "sent": sent}),
+            Err(e) => {
+                db.tx(&[line_statement(&format!("the report could not go back to {c}: {e}"))])?;
+                json!({"channel": c, "thread": th, "error": e.to_string()})
+            }
+        });
+    }
+    Ok(out)
+}
+
 fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> {
     db.migrate(&steps())?;
     if let Some(h) = held(host, &desk_scopes(s))? {
@@ -842,7 +1036,7 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
         return Err("the desk is busy with another message or tick".into());
     };
     let interrupted = sweep(db)?;
-    let woke = wake(db, host)?;
+    let woke = wake(db, host, &s.channels)?;
     log(db, "person", message)?;
     let (reply, actions) = coordinate(db, host, s, Heard::Person, &format!("The person says:\n{message}"))?;
     log(db, "desk", &reply)?;
@@ -858,6 +1052,10 @@ fn say(db: &dyn Db, host: &dyn Host, s: &Settings, message: &str) -> Result<Valu
         match coordinate(db, host, s, Heard::Reports, &reports(&ran, &refused)) {
             Ok((report, later)) => {
                 log(db, "desk", &report)?;
+                let told = tell_origins(db, host, &ran, &report)?;
+                if !told.is_empty() {
+                    answer["told"] = json!(told);
+                }
                 answer["report"] = json!(report);
                 answer["queued"] = json!(later);
             }
@@ -1105,7 +1303,11 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
     if !interrupted.is_empty() {
         answer["interrupted"] = json!(interrupted);
     }
-    answer["woke"] = json!(wake(db, host)?);
+    answer["woke"] = json!(wake(db, host, &s.channels)?);
+    let heard = hear(db, host, s)?;
+    if !heard.is_empty() {
+        answer["heard"] = json!(heard);
+    }
     // The improvement loop is extra: when it cannot read the stats, the threads still run.
     match improve(db, host, s) {
         Ok(improved) if !improved.is_empty() => answer["improve"] = json!(improved),
@@ -1128,6 +1330,10 @@ fn tick(db: &dyn Db, host: &dyn Host, s: &Settings) -> Result<Value> {
             }
         };
         log(db, "desk", &report)?;
+        let told = tell_origins(db, host, &ran, &report)?;
+        if !told.is_empty() {
+            answer["told"] = json!(told);
+        }
         answer["report"] = json!(report);
         answer["queued"] = json!(later);
     }
@@ -1379,6 +1585,10 @@ mod tests {
         works: RefCell<Vec<(String, i64, bool)>>,
         /// What the desk told the person: (reference, text).
         informed: RefCell<Vec<(String, String)>>,
+        /// Messages cpt took from channels, by audit line.
+        messages: RefCell<std::collections::BTreeMap<i64, Value>>,
+        /// Envelopes the desk wrote: (channel, to, thread, text).
+        sent: RefCell<Vec<(String, String, String, String)>>,
     }
 
     impl Scripted {
@@ -1390,6 +1600,8 @@ mod tests {
                 log: RefCell::new(Vec::new()),
                 works: RefCell::new(Vec::new()),
                 informed: RefCell::new(Vec::new()),
+                messages: RefCell::new(Default::default()),
+                sent: RefCell::new(Vec::new()),
             }
         }
     }
@@ -1420,6 +1632,14 @@ mod tests {
             self.informed.borrow_mut().push((reference.to_owned(), text.to_owned()));
             Ok(())
         }
+        fn channel_message(&self, line: i64) -> Result<Value> {
+            self.messages.borrow().get(&line).cloned().ok_or_else(|| format!("audit line {line} is not a message cpt took from a channel").into())
+        }
+        fn send(&self, channel: &str, to: &str, thread: &str, text: &str) -> Result<(String, bool)> {
+            let mut sent = self.sent.borrow_mut();
+            sent.push((channel.into(), to.into(), thread.into(), text.into()));
+            Ok((format!("e{}", sent.len()), true))
+        }
         fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>> {
             let mut by: std::collections::BTreeMap<String, (i64, i64)> = Default::default();
             for (r, _, first) in self.works.borrow().iter().filter(|(_, l, _)| since.is_none_or(|s| *l >= s)) {
@@ -1448,6 +1668,16 @@ mod tests {
     }
 
     impl Scripted {
+        /// The person says `text` on `channel` (cpt took it: a received line, and the file).
+        fn said(&self, channel: &str, id: &str, text: &str, real: bool) -> i64 {
+            let mut log = self.log.borrow_mut();
+            let line = log.len() as i64 + 1;
+            log.push((line, json!({"tool": "cpt channel", "event": "received", "compartment": "tenant", "channel": channel, "path": format!("inbox/chat/{id}.json")})));
+            if real {
+                self.messages.borrow_mut().insert(line, json!({"channel": channel, "place": "C-OPS", "from": "U1", "id": id, "thread": null, "text": text}));
+            }
+            line
+        }
         fn landed(&self, source: &str, path: &str) {
             let mut log = self.log.borrow_mut();
             let line = log.len() as i64 + 1;
@@ -1516,10 +1746,10 @@ mod tests {
         // A busy thread keeps its wakes until it is free.
         db.exec("UPDATE threads SET status = 'queued', pending = 'other work' WHERE id = 't1'");
         host.landed("mail", "inbox/mail/2.eml");
-        assert_eq!(wake(&db, &host).unwrap(), Vec::<Value>::new());
+        assert_eq!(wake(&db, &host, &[]).unwrap(), Vec::<Value>::new());
         assert_eq!(db.value("SELECT count(*) FROM wakes"), json!(1));
         db.exec("UPDATE threads SET status = 'idle', pending = NULL WHERE id = 't1'");
-        assert_eq!(wake(&db, &host).unwrap(), vec![json!({"thread": "t1", "events": 1})]);
+        assert_eq!(wake(&db, &host, &[]).unwrap(), vec![json!({"thread": "t1", "events": 1})]);
         assert!(thread(&db, "t1").unwrap().unwrap()["pending"].as_str().unwrap().contains("2.eml"));
 
         // Closing the thread ends its watches.
@@ -1828,6 +2058,73 @@ mod tests {
         assert!(db.query(sql("SELECT outcome FROM improvements"), &[]).unwrap()[0]["outcome"].is_null());
         s.max_open = 10;
         assert_eq!(improve(&db, &host, &s).unwrap()[0]["undo"], "t2");
+    }
+
+    #[test]
+    fn the_persons_words_on_a_channel_are_answered_there_and_a_threads_report_follows() {
+        let db = db();
+        let mut s = settings();
+        s.channels = vec!["ops".into()];
+        let host = Scripted::new(&[]);
+        tick(&db, &host, &s).unwrap(); // the first tick marks where reading starts
+        host.said("ops", "100.1", "draft the memo", true);
+        host.said("other", "100.2", "not the desk's channel", true);
+        host.said("ops", "100.3", "forged", false);
+        *host.answers.borrow_mut() = vec![
+            ("coordinator".into(), r#"{"reply": "The memo is ready.", "actions": []}"#.into()),
+            ("writer".into(), "Wrote work/memo.md.".into()),
+            ("coordinator".into(), r#"{"reply": "On it.", "actions": [{"open": {"title": "Memo", "role": "writer", "goal": "Draft the memo"}}]}"#.into()),
+        ];
+        let a = tick(&db, &host, &s).unwrap();
+        // Answered in the message's thread, and the thread's report followed it there.
+        let sent = host.sent.borrow().clone();
+        assert_eq!(sent.len(), 2, "{a}");
+        assert_eq!(sent[0], ("ops".into(), "C-OPS".into(), "100.1".into(), "On it.".into()));
+        assert_eq!((sent[1].2.as_str(), sent[1].3.as_str()), ("100.1", "The memo is ready."));
+        assert!(host.told.borrow()[0].2.contains("on the channel ops") && host.told.borrow()[0].2.contains("draft the memo"));
+        // Another channel is not the desk's; a file cpt did not take is refused, and told.
+        assert_eq!(a["heard"].as_array().unwrap().len(), 2, "{a}");
+        assert_eq!(a["heard"][1]["status"], "refused");
+        // Answered once: the next tick hears nothing new.
+        let a = tick(&db, &host, &s).unwrap();
+        assert!(a.get("heard").is_none(), "{a}");
+        assert_eq!(host.sent.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_channel_message_the_model_cannot_answer_is_tried_again_then_told_to_the_person() {
+        let db = db();
+        let mut s = settings();
+        s.channels = vec!["ops".into()];
+        let host = Scripted::new(&[]);
+        tick(&db, &host, &s).unwrap();
+        host.said("ops", "200.1", "are you there?", true);
+        // No answers: each tick's turn fails; the third time it is the person's.
+        for n in 1..=3 {
+            let a = tick(&db, &host, &s).unwrap();
+            assert_eq!(a["heard"][0]["status"], if n < 3 { "new" } else { "failed" }, "{a}");
+        }
+        assert!(host.sent.borrow().is_empty());
+        assert_eq!(host.informed.borrow().len(), 1);
+        assert!(host.informed.borrow()[0].1.contains("could not answer your message on ops"));
+        // The person's words were logged once, not per try.
+        let people = db.query(sql("SELECT count(*) AS n FROM log WHERE who = 'person'"), &[]).unwrap()[0]["n"].as_i64();
+        assert_eq!(people, Some(1));
+        assert!(tick(&db, &host, &s).unwrap().get("heard").is_none());
+    }
+
+    #[test]
+    fn the_channel_settings_are_checked() {
+        let base = json!({"compartment": "c", "roles": ["writer"]});
+        let with = |c: Value| {
+            let mut v = base.clone();
+            v["channels"] = c;
+            Settings::from(&v)
+        };
+        assert_eq!(with(json!(["ops", "team_b"])).unwrap().channels, ["ops", "team_b"]);
+        for bad in [json!("ops"), json!([""]), json!(["a b"]), json!([1]), json!((0..11).map(|i| format!("c{i}")).collect::<Vec<_>>())] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

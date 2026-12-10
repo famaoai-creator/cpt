@@ -70,13 +70,20 @@ span = 12
 [[layout.today.panel]]
 use = "queue"
 span = 7
-rows = 3
+rows = 2
 title = "あなたを待つこと"
 
+# Talking with the desk, beside what waits on you.
+[[layout.today.panel]]
+use = "desk-chat"
+span = 5
+rows = 2
+
+# The desk's threads by state, lanes side by side: the whole width.
 [[layout.today.panel]]
 use = "desk"
-span = 5
-rows = 3
+span = 12
+rows = 2
 
 [[layout.today.panel]]
 use = "works"
@@ -86,20 +93,20 @@ filter = { status = "delivered" }
 title = "判定を待つ作業"
 
 [[layout.today.panel]]
-use = "agenda"
-span = 5
-rows = 2
-title = "予定"
-
-[[layout.today.panel]]
 use = "rules"
-span = 7
+span = 5
 rows = 2
 
 [[layout.today.panel]]
 use = "loops"
+span = 7
+rows = 2
+
+[[layout.today.panel]]
+use = "agenda"
 span = 5
 rows = 2
+title = "予定"
 
 [[layout.today.panel]]
 use = "holds"

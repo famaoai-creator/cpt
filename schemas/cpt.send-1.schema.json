@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.send/1",
+  "title": "cpt send result",
+  "description": "An envelope written (cpt send <channel> <to> --text|--file [--thread]): sent at once when the person or a live rule decided, else waiting for them (sent false, waits_for; exit 1 when a rule did not cover it outside a session). Also cpt send deliver / confirm / reconcile. Read by projects/desk.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "envelope",
+    "sent"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.send/1"
+    },
+    "envelope": {
+      "type": "string"
+    },
+    "sent": {
+      "type": "boolean"
+    },
+    "posted": {
+      "description": "what the channel answered when it went"
+    },
+    "by": {
+      "type": "string",
+      "description": "who decided: the person, or rule:<name>"
+    },
+    "waits_for": {
+      "type": "string"
+    },
+    "why": {
+      "type": "string",
+      "description": "why it did not go now"
+    },
+    "artifact": {},
+    "reconciled": {
+      "type": "boolean"
+    }
+  }
+}
