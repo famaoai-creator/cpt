@@ -2748,4 +2748,4 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 - [docs/extending.md](docs/extending.md)：cpt の上にプログラムを作る（`cpt store`、`cpt dialog`、`cpt settings`、`cpt_client`）、拡張点（`cpt ext`）、エージェントの adapter と WebAssembly、ドライバ、OS の違い、外部ツール（Kyberion など）とのやり取り、開発とテストの手順。
 - [docs/development-policy.md](docs/development-policy.md)：開発の方針。
 - [docs/formal/README.md](docs/formal/README.md)：形式モデルと、その検査の結果。
-- 設計の文書：[案件と工程](docs/case-draft.md)、[窓口とスレッド](docs/desk-concept.md)、[外へ出るものの検査](docs/egress-enforcement.md)、[知識の工場](docs/knowledge-factory-plan.md)、[文書の読み取りと操作](docs/document-media-port-plan.md)、[音声セッション](docs/voice-concept.md)。
+- 設計の文書：[案件と工程](docs/case-draft.md)、[窓口とスレッド](docs/desk-concept.md)、[外へ出るものの検査](docs/egress-enforcement.md)、[知識の工場](docs/knowledge-factory-plan.md)、[文書の読み取りと操作](docs/document-media-port-plan.md)、[音声セッション](docs/voice-concept.md)、[バックアップと復元](docs/compartment-backup-restore-concept.md)（構想）。
