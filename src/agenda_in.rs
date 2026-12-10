@@ -311,8 +311,7 @@ fn path(state: &Path, c: &str) -> PathBuf {
 fn lock(state: &Path, c: &str) -> Result<std::fs::File, String> {
     let d = state.join("agenda");
     crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock the agenda proposals of {c}: {e}"))?;
+    let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     Ok(f)
 }
 

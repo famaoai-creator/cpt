@@ -553,6 +553,28 @@ pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::i
     Ok(v)
 }
 
+/// Open `path` as a lock file (made if it is missing, never emptied) and hold it, waiting
+/// for whoever holds it. The lock is let go when the file is dropped. The folder exists.
+pub fn lock_file(path: &Path) -> Result<std::fs::File, String> {
+    let f = open_lock(path)?;
+    f.lock().map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+    Ok(f)
+}
+
+/// [`lock_file`] without waiting: `None` when another holds it.
+pub fn try_lock_file(path: &Path) -> Result<Option<std::fs::File>, String> {
+    let f = open_lock(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    }
+}
+
+fn open_lock(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("cannot open the lock {}: {e}", path.display()))
+}
+
 /// The box of a program cpt runs for one request (a filter, a judge, a source): it sees
 /// none of `hidden` nor the person's home, reads `readable` (its own folder), writes only
 /// `scratch`, where it starts, and has no network.

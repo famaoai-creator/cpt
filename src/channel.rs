@@ -568,8 +568,7 @@ fn save_fates(state: &Path, c: &CompartmentId, f: &BTreeMap<String, Fate>) -> Re
 fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Fate>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let dir = state.join("send");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!(".{c}.lock"))).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock the envelopes of {c}: {e}"))?;
+    let _lock = crate::platform::lock_file(&dir.join(format!(".{c}.lock")))?;
     let mut all = fates(state, c)?;
     let out = f(&mut all)?;
     save_fates(state, c, &all)?;

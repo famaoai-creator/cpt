@@ -384,8 +384,7 @@ pub fn take(state: &Path, nonce: &str, g: &Grant, role: &str) -> Result<u32, Str
         return Err(format!("'{role}' is not of the team ({})", g.team.join(", ")));
     }
     let p = grant_path(state, &g.compartment, nonce);
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(p.with_extension("lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&p.with_extension("lock"))?;
     let mut now: Grant = serde_json::from_slice(&fs::read(&p).map_err(|_| "the grant has ended".to_owned())?).map_err(|e| e.to_string())?;
     if now.left == 0 {
         return Err(format!("no delegation left (at most {DELEGATIONS} per directing session)"));

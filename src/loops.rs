@@ -186,8 +186,7 @@ fn save(state: &Path, name: &str, r: &Record) -> Result<(), String> {
 fn update(state: &Path, name: &str, f: impl FnOnce(&mut Record)) -> Result<Record, String> {
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".records.lock")).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock {}: {e}", d.display()))?;
+    let _lock = crate::platform::lock_file(&d.join(".records.lock"))?;
     let mut r = record(state, name);
     f(&mut r);
     save(state, name, &r)?;
@@ -238,12 +237,7 @@ pub fn status(state: &Path, l: &Loop, now: i64) -> Value {
 fn lock(state: &Path, name: &str) -> Result<Option<fs::File>, String> {
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{name}.lock"))).map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock loop {name}: {e}")),
-    }
+    crate::platform::try_lock_file(&d.join(format!("{name}.lock")))
 }
 
 /// One run of `l`, as the OS starts it: held → skipped; already running → skipped; else
@@ -376,8 +370,7 @@ pub fn watch_record(state: &Path) -> Watch {
 fn update_watch(state: &Path, f: impl FnOnce(&mut Watch)) -> Result<Watch, String> {
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    let l = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".records.lock")).map_err(|e| e.to_string())?;
-    l.lock().map_err(|e| format!("cannot lock {}: {e}", d.display()))?;
+    let _lock = crate::platform::lock_file(&d.join(".records.lock"))?;
     let mut w = watch_record(state);
     f(&mut w);
     crate::channel::write_json(&watch_path(state), &serde_json::to_value(&w).map_err(|e| e.to_string())?)?;

@@ -79,8 +79,7 @@ fn save(state: &Path, c: &CompartmentId, source: &str, b: &Book) -> Result<(), S
 fn with_book<T>(state: &Path, c: &CompartmentId, source: &str, f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
     let lock_path = state.join("intake").join(c.as_str()).join(format!("{source}.classify.lock"));
     crate::platform::create_private_dir(lock_path.parent().expect("in a folder")).map_err(|e| e.to_string())?;
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| format!("cannot lock {}: {e}", lock_path.display()))?;
+    let _lock = crate::platform::lock_file(&lock_path)?;
     let mut b = load(state, c, source)?;
     let out = f(&mut b)?;
     save(state, c, source, &b)?;

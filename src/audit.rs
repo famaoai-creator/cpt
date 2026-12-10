@@ -164,8 +164,7 @@ pub fn segment_file(root: &Path, seals: &[Seal], first: u64) -> Option<PathBuf> 
 fn lock(root: &Path) -> Result<File, String> {
     let dir = root.join(AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).map_err(|e| format!("cannot open audit lock: {e}"))?;
-    lock.lock().map_err(|e| format!("cannot lock audit log: {e}"))?;
+    let lock = crate::platform::lock_file(&dir.join(LOCK))?;
     Ok(lock)
 }
 

@@ -1238,12 +1238,9 @@ fn screen(
     authorize()?;
     let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| e.to_string())?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_dir.join("screen.lock")).map_err(|e| e.to_string())?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"event":event,"status":"busy","slot":slot})),
-        Err(e) => return Err(e.to_string()),
-    }
+    let Some(_lock) = platform::try_lock_file(&lock_dir.join("screen.lock"))? else {
+        return Ok(json!({"event":event,"status":"busy","slot":slot}));
+    };
     let (taken, last) = screen_history(place, grant)?;
     if taken.contains(&slot) {
         return Ok(json!({"event":event,"status":"already-taken","slot":slot}));

@@ -1,7 +1,6 @@
 //! Scoped evidence for comparing and adopting intake recipe revisions.
 use crate::work::{self, Place};
 use serde_json::{json, Value};
-use std::fs;
 
 pub(crate) fn recipe_hash(recipe: &crate::intake::Recipe) -> Result<String, String> {
     Ok(crate::audit::sha256_hex(&serde_json::to_vec(recipe).map_err(|err| err.to_string())?))
@@ -69,8 +68,7 @@ pub fn adopt(p: &Place, recipe: &str, definition: &str, evaluation: &str, cutoff
     }
     let lock_dir = p.root.join(crate::audit::AUDIT_DIR);
     crate::platform::create_private_dir(&lock_dir).map_err(|err| err.to_string())?;
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_dir.join("recipe-adoption.lock")).map_err(|err| err.to_string())?;
-    lock.lock().map_err(|err| err.to_string())?;
+    let _lock = crate::platform::lock_file(&lock_dir.join("recipe-adoption.lock"))?;
     let (_, label) = match crate::locate::locate(&p.dir, &p.dir)?.location {
         crate::locate::Location::Compartment { label, label_dir, .. } if label.compartment == p.compartment && crate::expiry::open_now(&p.root, &label)? => {
             (label_dir, label)

@@ -210,8 +210,7 @@ fn cache(state: &Path, c: &CompartmentId) -> BTreeMap<String, Outcome> {
 fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Outcome>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let d = state.join("filter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     let mut all = cache(state, c);
     let r = f(&mut all)?;
     crate::channel::write_json(&cache_path(state, c), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;

@@ -528,8 +528,7 @@ fn current(root: &Path, pos: &Pos) -> Result<bool, String> {
 fn hold(root: &Path) -> Result<fs::File, String> {
     let dir = root.join(audit::AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).map_err(|e| format!("cannot lock the index: {e}"))?;
-    f.lock().map_err(|e| format!("cannot lock the index: {e}"))?;
+    let f = crate::platform::lock_file(&dir.join(LOCK))?;
     Ok(f)
 }
 

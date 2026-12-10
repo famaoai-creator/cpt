@@ -274,8 +274,7 @@ pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
 fn lock(state: &Path, c: &CompartmentId) -> Result<fs::File, String> {
     let d = state.join("matter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{c}.lock"))).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock matters of {c}: {e}"))?;
+    let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
     Ok(f)
 }
 

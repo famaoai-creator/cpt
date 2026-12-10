@@ -231,8 +231,7 @@ pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, e
     if lock_path.is_symlink() {
         return Err(crate::CptError::refused("generation registry lock may not be a link"));
     }
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::platform::lock_file(&lock_path)?;
     let target = dir.join(format!("{}.json", entry.engine.name));
     if target.symlink_metadata().is_ok() {
         if target.is_symlink() || Entry::read(&target)?.bytes != entry.bytes {

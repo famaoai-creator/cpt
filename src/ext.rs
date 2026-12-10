@@ -587,8 +587,7 @@ pub fn config_put(
     let _lock = {
         std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
         let l = state.join("config-put.lock");
-        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&l).map_err(|e| format!("{}: {e}", l.display()))?;
-        f.lock().map_err(|e| format!("cannot lock {}: {e}", l.display()))?;
+        let f = crate::platform::lock_file(&l)?;
         f
     };
     let was = match std::fs::read(&p) {

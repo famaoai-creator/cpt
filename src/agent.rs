@@ -557,7 +557,6 @@ impl Drop for Agent {
     }
 }
 
-
 /// WebFetch, once the hook has allowed `web`: (text, is_error).
 fn web_fetch(a: &Value) -> Result<(String, bool), String> {
     let url = a["url"].as_str().ok_or("WebFetch needs url")?;

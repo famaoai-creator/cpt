@@ -1116,20 +1116,14 @@ pub fn state_of_env() -> Option<PathBuf> {
 pub fn lock(state: &Path) -> Result<Option<fs::File>, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock intake: {e}")),
-    }
+    crate::platform::try_lock_file(&dir.join(".lock"))
 }
 
 /// [`lock`], waiting for it.
 pub fn lock_wait(state: &Path) -> Result<fs::File, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock")).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| format!("cannot lock intake: {e}"))?;
+    let f = crate::platform::lock_file(&dir.join(".lock"))?;
     Ok(f)
 }
 

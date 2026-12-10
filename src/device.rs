@@ -47,7 +47,13 @@ pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<fs::File, 
     let dir = state.join("device");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(format!("{device}.lock"));
-    let mut f = fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&p).map_err(|e| e.to_string())?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&p)
+        .map_err(|e| format!("cannot open the lock {}: {e}", p.display()))?;
     match f.try_lock() {
         Ok(()) => {
             use std::io::{Seek, Write};
