@@ -1735,7 +1735,11 @@ cause = { decision = "release/I-0001", by = "member:sales/tanaka", confirmed = t
 
 - `by`：決めた人（`cpt decisions decide --by` の `<種類>:<id>`）がこれと同じ決定だけを数えます。末尾の `*` は、そこから先を問いません（`customer:acme/*`、`member:*`）。記録した人（端末の本人）ではなく、決めた人を見ます。本人が自分の決定として記録しても、この辺は動きません。
 - `confirmed = true`：`confirmed` の決定（方針 `ledger.toml` が認める種類の証拠があるもの）だけを数えます。`stated` の決定は待ち、後から `cpt decisions confirm` で証拠を付ければ次の tick で動きます。
-- どちらも、台帳のいまの記録で見ます。`cpt decisions correct` で決めた人や証拠を直せば、直した後の記録で判定します。差し替えられた前の決定の証拠は数えません（[形式モデル E8](docs/formal/work/e8_matter_decision.py)）。
+- `evidence_from = "mail"`（任意）：決定の証拠のうち1つ以上が、cpt 自身がその取り込み元（そのコンパートメントのラベルの `[intake.mail]`、`kind = "pull"`）から読んだ中身であるときだけ数えます。`"*"` は、どの pull の取り込み元でも構いません。証拠のファイルの sha256 を、監査ログの取り込みの記録（`poll`、規則や振り分けでの `routed`・`classified`）と突き合わせます。人がフォルダに置いたファイル、drop の取り込み元、`cpt intake put` で入れたものは数えません。書かなければ、これまでどおり証拠の出どころは問いません。
+  - 見るのは中身（ハッシュ）です。同じ中身を cpt が読んでいれば、証拠に指定したファイルが写しでも数えます。
+  - 取り込みの記録は1回の poll につき最初の 100 件までで、整理（prune）で消えた記録や、この版より前の `poll` の行（`kind` がない）は数えません。数えられないときは待つ側に倒れます。
+  - cpt が保証するのは「接続先がその中身を返した」ことまでです。送り主が本人かは、接続先（メールやチャット）の認証に依ります。
+- `by` と `confirmed` は、台帳のいまの記録で見ます。`cpt decisions correct` で決めた人や証拠を直せば、直した後の記録で判定します。差し替えられた前の決定の証拠は数えません（`evidence_from` も同じです。[形式モデル E8](docs/formal/work/e8_matter_decision.py)）。
 - 同じ課題を待つ辺を2本書けるのは、`by` が重ならないときだけです（`member:sales/tanaka` と `customer:acme/*` など）。重なれば `cpt process check` が断ります。
 - 承認の後でしか実行させないときは、`[[require]]` で承認の状態を必ず通らせ、書き込みは Cedar で締めます：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && !context.matter.visited.contains("approved") };`
 - cpt が確かめるのは、決定が記録され、その証拠のファイルが記録のときのハッシュで固定されていることまでです。決めた人を cpt が認証するわけではありません。記録したのは誰か（`by`）、決めたのは誰か（`decided_by`）、証拠の sha256 と由来の印は監査ログに残るので、証拠が本物かは監査で確かめられます。

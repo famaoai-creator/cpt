@@ -413,6 +413,58 @@ fn a_decision_moves_a_matter_only_when_the_one_named_decided_it_and_it_is_confir
     assert!(m.to_string().contains(&format!("decision:req/{theirs}")), "{m}");
 }
 
+#[test]
+fn a_decision_edge_may_ask_for_evidence_cpt_read_itself() {
+    use cpt::ledger::{self, Actor, Decide, Policy};
+    let t = T::new();
+    let text = APPROVAL.replace("decision = \"req/I-0001\"", "decision = \"req/I-0001\", by = \"member:sales/*\", evidence_from = \"mail\"");
+    fs::write(t.config.join("processes/approval.toml"), &text).unwrap();
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\n[intake.issues]\nkind = \"drop\"\n[process.approval]\nfile = \"approval.toml\"\nsha256 = \"{}\"\n",
+            cpt::audit::sha256_hex(text.as_bytes())
+        ),
+    )
+    .unwrap();
+    fs::write(t.root.join("b/inbox/issues/a.md"), "approve?").unwrap();
+    fs::create_dir_all(t.root.join("b/inbox/mail")).unwrap();
+    fs::write(t.root.join("b/inbox/mail/ok.json"), "{\"from\":\"tanaka\",\"text\":\"approved\"}").unwrap();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    let pol = Policy::default();
+    let mail = ledger::evidence(&p, &pol, "inbox/mail/ok.json=mail").unwrap();
+    ledger::raise(&p, "req", "go ahead?", None, None, "person:t", Default::default()).unwrap();
+    t.tick();
+    let d = Decide {
+        value: serde_json::json!("yes"),
+        options: None,
+        decided_by: Actor::parse("member:sales/tanaka", None).unwrap(),
+        decided_at: "2026-12-01".into(),
+        via: None,
+        evidence: vec![mail.clone()],
+        supersedes: None,
+        change: None,
+        reason: None,
+    };
+    // Confirmed, by the one named, but its evidence is a file someone put in the folder.
+    let (_, sure) = ledger::decide(&p, &pol, "req", "I-0001", d, "person:t").unwrap();
+    assert_eq!(sure, "confirmed");
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // cpt read those bytes itself, but through another source: still not the mail.
+    let poll = |source: &str| {
+        serde_json::json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": "company-b", "source": source, "kind": "pull",
+                            "allowed": true, "landed": [{ "path": mail.path, "sha256": mail.sha256, "works": [] }] })
+    };
+    cpt::audit::append(&t.root, &poll("chat")).unwrap();
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "wait");
+    // Read through the mail source: the edge is passed.
+    cpt::audit::append(&t.root, &poll("mail")).unwrap();
+    t.tick();
+    assert_eq!(t.matter("m1")["state"], "go");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_differs_once() {

@@ -1324,7 +1324,7 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
         Err(e) => {
             o.ran = true;
             o.error = Some(format!("its record cannot be read: {e}"));
-            record(ctx, c, name, &o, &[]);
+            record(ctx, c, name, Kind::Pull, &o, &[]);
             return o;
         }
     };
@@ -1407,7 +1407,7 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
         o.ok = false;
         o.error = Some(e);
     }
-    record(ctx, c, name, &o, &landed);
+    record(ctx, c, name, Kind::Pull, &o, &landed);
     o
 }
 
@@ -1461,7 +1461,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         Err(e) => {
             o.ran = true;
             o.error = Some(format!("its record cannot be read: {e}"));
-            record(ctx, c, name, &o, &[]);
+            record(ctx, c, name, Kind::Device, &o, &[]);
             return o;
         }
     };
@@ -1537,7 +1537,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         o.ok = false;
         o.error = Some(e);
     }
-    record(ctx, c, name, &o, &landed);
+    record(ctx, c, name, Kind::Device, &o, &landed);
     o
 }
 
@@ -1658,7 +1658,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         Err(e) => o.error = Some(e),
     }
     if o.landed > 0 || o.error.is_some() || o.refused_names > 0 {
-        record(ctx, c, name, &o, &landed);
+        record(ctx, c, name, Kind::Drop, &o, &landed);
     }
     o
 }
@@ -1694,7 +1694,9 @@ pub fn error_class(e: &str) -> String {
     head.chars().take(80).collect()
 }
 
-fn record(ctx: &Ctx, c: &Compartment, name: &str, o: &Outcome, landed: &[(String, Landed)]) {
+/// One poll in the audit log. `kind` says how the items came: `pull` is cpt's own reading
+/// through a connector (what [`pulled_as`] counts), `drop` a file someone put in the folder.
+fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &Outcome, landed: &[(String, Landed)]) {
     let mut by_place: BTreeMap<&str, Vec<&Landed>> = BTreeMap::new();
     for (place, l) in landed {
         by_place.entry(place.as_str()).or_default().push(l);
@@ -1703,7 +1705,7 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, o: &Outcome, landed: &[(String
     let own = format!("{}/{name}", c.id);
     let _ = audit::append(
         ctx.root,
-        &json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": c.id, "source": name,
+        &json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": c.id, "source": name, "kind": kind,
                  "allowed": o.ok, "items": o.items, "new": o.new, "changed": o.changed, "baseline": o.baseline,
                  "routed": o.routed, "refused_routes": o.refused_routes, "ambiguous": o.ambiguous,
                  "failed": o.failed, "set_aside": o.set_aside, "refused_names": o.refused_names,
@@ -1713,10 +1715,39 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, o: &Outcome, landed: &[(String
         let (to, source) = place.split_once('/').unwrap_or((place, ""));
         let _ = audit::append(
             ctx.root,
-            &json!({ "tool": "cpt intake", "access": "intake", "event": "routed", "compartment": to, "source": source,
+            &json!({ "tool": "cpt intake", "access": "intake", "event": "routed", "compartment": to, "source": source, "kind": kind,
                      "allowed": true, "from": own, "landed": rows(ls) }),
         );
     }
+}
+
+/// The sources of compartment `c` through which cpt itself read content with one of these
+/// SHA-256 (`sha256s`): a pull poll that landed it there (or routed it there by a rule), or a
+/// dispatch that sent there what a pull poll had read. A file someone put in a folder is not
+/// among them, whatever it says; the same bytes as an item cpt read are that item.
+/// From the audit log alone: a poll records its first 100 items, and a pruned log none.
+pub fn pulled_as(root: &Path, c: &CompartmentId, sha256s: &[&str]) -> Result<std::collections::BTreeSet<String>, String> {
+    let lines: Vec<Value> = audit::read(root, None, None)?.into_iter().filter(|l| l["access"] == "intake").collect();
+    let has = |l: &Value| l["landed"].as_array().is_some_and(|rows| rows.iter().any(|r| r["sha256"].as_str().is_some_and(|h| sha256s.contains(&h))));
+    let pulled = |l: &&Value| matches!(l["event"].as_str(), Some("poll" | "routed")) && l["kind"] == "pull";
+    let mut out = std::collections::BTreeSet::new();
+    for l in lines.iter().filter(pulled).filter(|l| l["compartment"] == c.as_str() && has(l)) {
+        out.extend(l["source"].as_str().map(str::to_owned));
+    }
+    // Sent on by the dispatcher: the poll that read it is the origin's.
+    for l in lines.iter().filter(|l| l["event"] == "classified" && l["sent"] == c.as_str()) {
+        let Some(h) = l["sha256"].as_str().filter(|h| sha256s.contains(h)) else { continue };
+        let read_there = lines.iter().filter(pulled).any(|o| {
+            o["event"] == "poll"
+                && o["compartment"] == l["compartment"]
+                && o["source"] == l["source"]
+                && o["landed"].as_array().is_some_and(|rows| rows.iter().any(|r| r["sha256"] == h))
+        });
+        if read_there {
+            out.extend(l["to_source"].as_str().map(str::to_owned));
+        }
+    }
+    Ok(out)
 }
 
 /// Where each source of the tree stands: armed (it can run now) or what it misses, when it
