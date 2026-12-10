@@ -375,7 +375,7 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
                                            what is only to know (info), or everything (all)
   cpt intake triage done <c>/<source>/<sid>
                                            an action is done: its note leaves the queue
-  cpt intake schedule [show] [--every <dur>] [<dir>]
+  cpt intake schedule [show|export] [--every <dur>] [<dir>]
                                            the OS's scheduled run of cpt intake poll (launchd, systemd
                                            user timer, Task Scheduler): what it would write and run
   cpt intake schedule install|remove [--every <dur>] [<dir>]
@@ -388,12 +388,12 @@ extension's tick; held by all, compartment:<c> or loop:<name>):
   cpt loop run <name>                      what the OS runs: one run (skipped when held or still
                                            running; stopped past its timeout), recorded; a loop
                                            that stalled is told in its compartment's queue
-  cpt loop schedule <name> [show]          the OS's scheduled run of cpt loop run <name>
+  cpt loop schedule <name> [show|export]          the OS's scheduled run of cpt loop run <name>
   cpt loop schedule <name> install|remove  put it in place or take it away  [person, or a schedule
                                            rule]; the first install also installs the watch
   cpt loop watch                           what the watch's OS job runs: tells each stalled loop in
                                            its compartment's queue (once per stall), starts nothing
-  cpt loop watch schedule [show|install|remove]
+  cpt loop watch schedule [show|export|install|remove]
                                            the watch's own OS job (every 10 minutes)
 
 The person's devices (collected in the compartment whose label says personal = true; device

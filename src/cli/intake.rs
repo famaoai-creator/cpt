@@ -242,6 +242,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             ("--now", _) => now_flag = true,
             ("--no-run", _) => no_run = true,
             (w, _) if w.starts_with("--") => return Err(usage()),
+            ("export", _) if words.as_slice() == ["schedule"] && dir.is_none() => words.push("export"),
             (w, _) if ["status", "poll", "watch", "schedule", "show", "install", "remove"].contains(&w) && dir.is_none() => words.push(w),
             (w, _) if dir.is_none() => dir = Some(w),
             _ => return Err(usage()),
@@ -348,6 +349,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         ["schedule", action @ ..] => {
             let action = match action {
                 [] | ["show"] => "show",
+                ["export"] => "export",
                 ["install"] => "install",
                 ["remove"] => "remove",
                 _ => return Err(usage()),
@@ -359,7 +361,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let every = every.unwrap_or_else(|| cpt::intake::tick(&root)) as u64;
             let os = OsJob { key: &key, program: &program, args: &args, every, log: &log, workdir: &root, script_dir: &state.join("intake") };
             if let Some(v) = os_schedule(action, &os, &root, &state, env_session, "cpt intake", "intake", "cpt intake poll")? {
-                print_json("cpt.intake-schedule/1", &v);
+                print_json(if action == "export" { "cpt.schedule-job/1" } else { "cpt.intake-schedule/1" }, &v);
             }
         }
         _ => return Err(usage()),
@@ -392,7 +394,6 @@ pub(crate) fn os_schedule(
     access: &str,
     runs: &str,
 ) -> Result<Option<serde_json::Value>, CptError> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
     // The scheduler starts it with almost nothing: PATH (to find codex and claude)
     // and where cpt keeps its state, config and secrets.
     let env: Vec<(String, String)> = ["PATH", "CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
@@ -405,6 +406,14 @@ pub(crate) fn os_schedule(
             }
             acc
         });
+    if action == "export" {
+        return Ok(Some(json!({
+            "key": job.key, "program": job.program, "args": job.args, "working_directory": job.workdir,
+            "environment": env.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "every_seconds": job.every.max(60), "log": job.log
+        })));
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
     #[cfg(unix)]
     let uid = {
         use std::os::unix::fs::MetadataExt;

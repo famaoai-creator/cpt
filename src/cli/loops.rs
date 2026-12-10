@@ -35,6 +35,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let program = std::env::current_exe().map_err(|e| e.to_string())?;
             let shown = watch_schedule(action, &program, &root, &state, env_session)?;
             match (action, shown) {
+                ("export", Some(v)) => print_json("cpt.schedule-job/1", &v),
                 ("show", Some(v)) => print_json("cpt.loop-schedule/1", &v),
                 ("install", _) => cpt::loops::mark_watch_installed(&state, Some(now))?,
                 _ => cpt::loops::mark_watch_installed(&state, None)?,
@@ -72,6 +73,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let os = OsJob { key: &key, program: &program, args: &args, every: l.every as u64, log: &log, workdir: &root, script_dir: &state.join("loops") };
             let shown = os_schedule(action, &os, &root, &state, env_session, "cpt loop", "loop", &format!("cpt loop run {}", l.name))?;
             match (action, shown) {
+                ("export", Some(v)) => print_json("cpt.schedule-job/1", &v),
                 ("show", Some(v)) => print_json("cpt.loop-schedule/1", &v),
                 ("install", _) => {
                     cpt::loops::mark_installed(&state, &l.name, Some(now))?;
@@ -107,6 +109,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
 fn schedule_action(action: &[&str]) -> Option<&'static str> {
     match action {
         [] | ["show"] => Some("show"),
+        ["export"] => Some("export"),
         ["install"] => Some("install"),
         ["remove"] => Some("remove"),
         _ => None,

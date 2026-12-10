@@ -1064,11 +1064,14 @@ sha256 = "..."                           # 任意。プログラムを固定し�
 cpt loop [list]                          # 各ループの最後の実行と、止まっていないか
 cpt loop status [<name>]                 # 同じ。止まったもの、遅れたループの監視があれば終了コード 1
 cpt loop run <name>                      # OS が呼ぶ1回分
+cpt loop schedule <name> export          # 外部スケジューラー向けのジョブ定義（cpt.schedule-job/1）
 cpt loop schedule <name> [show]          # OS の定期実行の形を表示するだけ
 cpt loop schedule <name> install|remove  # 人（か、判断 schedule の規則）：OS に登録する／外す。最初の登録でループの監視も登録し、最後のループを外すと監視も外します
 cpt loop watch                           # ループの監視の OS ジョブが呼ぶ1回分：止まったループを知らせる
 cpt loop watch schedule [show|install|remove]  # ループの監視の OS ジョブ（10分ごと）
 ```
+
+外部スケジューラーには `cpt loop schedule <name> export` の JSON を渡せます。ジョブの識別には `key` を使い、`every_seconds` ごとに `working_directory` で `environment` を設定し、`program` に `args` を個別の引数として渡します。標準出力と標準エラーは `log` に追記します。監視も使う場合は `cpt loop watch schedule export` を別のジョブとして登録します。定期 intake には `cpt intake schedule export` を使います。登録・解除とログディレクトリの準備は外部スケジューラーが担当します。
 
 - **1回の実行**（`cpt loop run`）
   - 同じループは1つずつ動きます（ロック）。重なった方は見送ります。

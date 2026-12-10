@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.schedule-job/1",
+  "title": "Portable scheduled CPT invocation",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "key",
+    "program",
+    "working_directory",
+    "log",
+    "schema",
+    "args",
+    "environment",
+    "every_seconds"
+  ],
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "program": {
+      "type": "string"
+    },
+    "working_directory": {
+      "type": "string"
+    },
+    "log": {
+      "type": "string"
+    },
+    "schema": {
+      "const": "cpt.schedule-job/1"
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "every_seconds": {
+      "type": "integer",
+      "minimum": 60
+    }
+  }
+}

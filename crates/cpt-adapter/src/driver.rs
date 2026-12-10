@@ -22,6 +22,7 @@ pub mod engines;
 pub mod media;
 pub mod process;
 pub mod runtimes;
+pub mod schedulers;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

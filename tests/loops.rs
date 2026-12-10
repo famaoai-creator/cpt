@@ -58,6 +58,33 @@ fn lines(p: &Path) -> usize {
 }
 
 #[test]
+fn an_external_scheduler_can_run_an_exported_job() {
+    let t = T::new();
+    t.define("echo done > ran", "");
+    let (ok, job, err) = t.cpt(&["loop", "schedule", "x", "export"]);
+    assert!(ok, "{err}");
+    assert_eq!(job["schema"], "cpt.schedule-job/1");
+    assert_eq!(job["every_seconds"], 300);
+    assert!(!t.mark().exists());
+    let result = Command::new(job["program"].as_str().unwrap())
+        .args(job["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
+        .current_dir(job["working_directory"].as_str().unwrap())
+        .envs(job["environment"].as_object().unwrap().iter().map(|(k, v)| (k, v.as_str().unwrap())))
+        .env_remove("CPT_SESSION")
+        .env_remove("CPT_RUN")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(t.mark().is_file());
+    for (command, first) in [(vec!["loop", "watch", "schedule", "export"], "loop"), (vec!["intake", "schedule", "export"], "intake")] {
+        let (ok, job, err) = t.cpt(&command);
+        assert!(ok, "{err}");
+        assert_eq!(job["schema"], "cpt.schedule-job/1");
+        assert_eq!(job["args"][0], first);
+    }
+}
+
+#[test]
 fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
     let t = T::new();
     let mark = t.mark();
@@ -112,7 +139,7 @@ fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
 fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
     let t = T::new();
     let mark = t.mark();
-    t.define(&format!("echo start >> {m}; sleep 3; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
+    t.define(&format!("echo start >> {m}; (sleep 3; echo descendant >> {m}) & wait; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
     let first = Command::new(env!("CARGO_BIN_EXE_cpt"))
         .args(["loop", "run", "x"])
         .current_dir(&t.root)
