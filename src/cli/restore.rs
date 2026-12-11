@@ -23,17 +23,18 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
     }
     let root = root_of(None, cwd)?;
     let today = cpt::clock::today(&root)?;
+    let (config, state) = (config_dir(), state_dir());
+    let folders = cpt::backup::Folders { config: config.as_deref(), state: state.as_deref() };
     if let ["plan", more @ ..] = rest {
         let (g, mode) = parse(more)?;
-        let p = cpt::restore::plan(&root, &g, &mode, &today)?;
+        let p = cpt::restore::plan(&root, folders, &g, &mode, &today)?;
         print_json(cpt::restore::PLAN_SCHEMA, &serde_json::to_value(&p).map_err(|e| e.to_string())?);
         return Ok(ExitCode::SUCCESS);
     }
     let (g, mode) = parse(rest)?;
-    let p = cpt::restore::plan(&root, &g, &mode, &today)?;
+    let p = cpt::restore::plan(&root, folders, &g, &mode, &today)?;
     let by = decide(&root, &p, &today, env_session)?;
-    let config = config_dir();
-    let r = cpt::restore::restore(&root, config.as_deref(), &p, &by)?;
+    let r = cpt::restore::restore(&root, folders, &p, &by)?;
     print_json(cpt::restore::SCHEMA, &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     if !r.refused.is_empty() {
         eprintln!("cpt: {} part(s) stayed out: see refused", r.refused.len());
@@ -96,16 +97,7 @@ pub(crate) fn audit_restore_cmd(place: &str, cwd: &Path, env_session: Option<&st
     }
     let root = root_of(None, cwd)?;
     let config = config_dir().ok_or("HOME is not set")?;
-    let from = match cpt::backup::audit_places(&config)?.remove(place) {
-        Some(p) => p.path,
-        None if Path::new(place).is_absolute() => PathBuf::from(place),
-        None => {
-            return Err(CptError::not_found(format!(
-                "no [audit.{place}] in {}, and {place} is no absolute folder",
-                config.join(cpt::backup::CONFIG_FILE).display()
-            )))
-        }
-    };
+    let from = cpt::backup::audit_folder(&config, place)?;
     let r = cpt::restore::audit_restore(&root, &from, &cpt::work::actor(true, None))?;
     print_json("cpt.audit-restored/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     eprintln!("cpt: the log goes on from the copy's last line ({} lines): what was recorded after it was copied is not here", r.lines);

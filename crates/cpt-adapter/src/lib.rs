@@ -273,6 +273,12 @@ pub struct Describe {
     /// say (a module built before cpt asked), and cpt refuses to launch it.
     #[serde(default)]
     pub mcp: Option<McpLoading>,
+    /// Where the agent keeps its memory and its sessions' records (transcripts), relative to
+    /// its folder; a trailing `/` names a folder. A backup place that says `memory = true`
+    /// takes these, and nothing else of the folder: never its sign-ins. Empty: nothing of
+    /// the agent's folder is backed up.
+    #[serde(default)]
+    pub memory: Vec<String>,
     /// The setting of an LLM contract that holds the address the agent sends its calls to
     /// (the API agent's `url`). `None`: no setting says where the calls go.
     #[serde(default)]

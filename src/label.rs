@@ -505,13 +505,16 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     if !kept(&new.handover, &old.handover) {
         return say("handover");
     }
-    // A place or a claim added or changed takes more out of the tree: the person's. Fewer
-    // generations kept, a longer every, a place or a claim removed narrow it.
+    // A place, the agents' memory or a claim added or changed takes more out of the tree:
+    // the person's. Fewer generations kept, a longer every, the memory, a place or a claim
+    // removed narrow it.
     for (name, p) in &new.backup {
-        let ok = old
-            .backup
-            .get(name)
-            .is_some_and(|o| o.path == p.path && p.include.iter().all(|a| o.include.contains(a)) && p.claims.iter().all(|(k, v)| o.claims.get(k) == Some(v)));
+        let ok = old.backup.get(name).is_some_and(|o| {
+            o.path == p.path
+                && p.include.iter().all(|a| o.include.contains(a))
+                && (o.memory || !p.memory)
+                && p.claims.iter().all(|(k, v)| o.claims.get(k) == Some(v))
+        });
         if !ok {
             return Some(format!("backup.{name}"));
         }
@@ -612,6 +615,11 @@ mod narrowing {
         );
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
+        // The agents' memory added to a backup takes more out; removed, less.
+        let place = std::env::temp_dir().join("nas");
+        let nas = |memory: &str| p(&format!("allow = [\"claude\"]\n[backup.nas]\npath = '{}'\n{memory}", place.display()));
+        assert_eq!(wider(&nas(""), &nas("memory = true\n")).as_deref(), Some("backup.nas"));
+        assert_eq!(wider(&nas("memory = true\n"), &nas("")), None);
     }
 
     #[test]

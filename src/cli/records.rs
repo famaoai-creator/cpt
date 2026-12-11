@@ -8,6 +8,14 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
+        ["audit", "verify", "--against", place, rest @ ..] => {
+            let root = root_of(rest.first().copied(), &cwd)?;
+            let config = config_dir().ok_or("HOME is not set")?;
+            let copy = cpt::backup::audit_folder(&config, place)?;
+            let a = cpt::backup::audit_against(&root, &copy)?;
+            print_json("cpt.audit-against/1", &serde_json::to_value(&a).map_err(|e| e.to_string())?);
+            Ok(if a.matches == Some(true) { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
         ["audit", "verify", rest @ ..] => {
             let root = root_of(rest.first().copied(), &cwd)?;
             match audit::verify(&root).and_then(|v| cpt::index::rebuild(&root).map(|d| (v, d))) {

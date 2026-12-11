@@ -94,6 +94,7 @@ impl Adapter for Devin {
             model_limits: Vec::new(),
             // cpt's servers are in the mcp_config.json cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
+            memory: Vec::new(),
             endpoint_setting: None,
         }
     }
