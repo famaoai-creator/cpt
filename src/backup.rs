@@ -18,6 +18,13 @@
 //!
 //! Generations past the place's `keep` are removed when a new one is made. Each step is a
 //! line in the audit log: `backup`, `backup-removed`, `backup-part-removed`, `backup-audit`.
+//!
+//! **Elsewhere than a folder.** A place that names a worker (`put = "<worker>"`, declared in
+//! the operator's `backup.toml`, see [`crate::put`]) has each generation carried on from its
+//! folder, under the label lock as it is made, and a disposal removes the agreement's part
+//! there too: `backup-put` (before it is handed over, so a disposal reaches it even when the
+//! worker failed half way), `backup-put-done`, `backup-put-part-removed`. A part the worker
+//! did not confirm removed is tried again by the next disposal.
 
 use crate::bundle::{Entry, Refused, Source, MAX_FILES};
 use crate::label::{CompartmentId, Label};
@@ -93,6 +100,10 @@ pub struct Place {
     /// adapter names in its folder of the compartment: never its sign-ins).
     #[serde(default)]
     pub memory: bool,
+    /// A worker of the operator's `backup.toml` (`[put.<worker>]`) that carries each
+    /// generation on from `path` (see [`crate::put`]).
+    #[serde(default)]
+    pub put: Option<String>,
     /// The reader person's claims: agreement id = why the contract allows a backup.
     #[serde(default)]
     pub claims: BTreeMap<String, String>,
@@ -110,6 +121,9 @@ pub fn check(l: &Label) -> Result<(), String> {
         }
         if p.keep == Some(0) {
             return Err(format!("backup.{name}: keep is at least 1 (leave it out to keep all)"));
+        }
+        if let Some(w) = &p.put {
+            crate::name::check(&format!("backup.{name}: put worker"), w)?;
         }
         for (id, why) in &p.claims {
             if !crate::name::line_ok(id, 128) || id.trim().is_empty() {
@@ -170,9 +184,13 @@ pub struct Plan {
     /// Every agreement part rests on the owner's consent (true when there is none).
     pub owner_consent: bool,
     /// How many agreement parts rest on a claim.
+    pub claimed: usize,
     /// The agents' memory goes too (`memory = true`).
     pub memory: bool,
-    pub claimed: usize,
+    /// The worker that carries the generation on from its folder (`put`).
+    pub put: Option<String>,
+    #[serde(skip)]
+    worker: Option<crate::put::Worker>,
     #[serde(skip)]
     sources: Vec<Source>,
     /// The agreements' terms as planned, checked again when packing.
@@ -334,6 +352,19 @@ fn plan_of(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &s
     if !crate::bundle::outside(root, &place.path)? {
         return Err(crate::CptError::refused(format!("backup.{to}: {} is inside the managed tree", place.path.display())));
     }
+    let worker = match &place.put {
+        None => None,
+        Some(w) => {
+            let config = folders.config.ok_or_else(|| format!("backup.{to} puts through '{w}', and there is no operator's folder to find it in"))?;
+            let found = workers(config)?.remove(w);
+            Some(found.ok_or_else(|| {
+                crate::CptError::not_found(format!(
+                    "backup.{to} puts through '{w}': the operator declares no [put.{w}] in {}",
+                    config.join(CONFIG_FILE).display()
+                ))
+            })?)
+        }
+    };
     let agreements = crate::agreement::load(root)?;
     let index = crate::index::load(root)?;
     let mut p = Plan {
@@ -350,6 +381,8 @@ fn plan_of(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &s
         owner_consent: true,
         memory: place.memory,
         claimed: 0,
+        put: place.put.clone(),
+        worker,
         sources: Vec::new(),
         bases: Vec::new(),
     };
@@ -484,6 +517,10 @@ pub struct Packed {
     pub covers: Option<String>,
     /// Older generations removed past the place's keep.
     pub removed: Vec<String>,
+    /// The worker that carried it on, and the reference it gave it.
+    pub put: Option<String>,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
 }
 
 /// Make the generation `p` plans, in its place, record it, and remove what the place's
@@ -501,7 +538,7 @@ pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> 
 pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> Result<Packed, crate::CptError> {
     let dir = crate::life::folder_of(root, &p.compartment)?;
     let label = crate::life::read_label(&dir)?;
-    let place = label.backup.get(&p.to).filter(|d| d.path == p.path && (for_restore || label.status == crate::label::Status::Active));
+    let place = label.backup.get(&p.to).filter(|d| d.path == p.path && d.put == p.put && (for_restore || label.status == crate::label::Status::Active));
     let Some(place) = place else {
         return Err(crate::CptError::refused(format!("'{}' or its backup.{} changed since the plan: plan again", p.compartment, p.to)));
     };
@@ -557,6 +594,31 @@ pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> R
             removed.push(g.id);
         }
     }
+    let mut reference = None;
+    if let (Some(name), Some(w)) = (&p.put, &p.worker) {
+        let parts: Vec<crate::put::PartRef> = p.parts.iter().map(|x| crate::put::PartRef { dir: x.dir.clone(), agreement: x.agreement.clone() }).collect();
+        // Recorded before it is handed over: a disposal reaches whatever got there.
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt backup", "access": "backup", "event": "backup-put", "allowed": true, "compartment": p.compartment,
+                     "to": p.to, "id": id, "put": name, "parts": parts, "by": by }),
+        )?;
+        let r = crate::put::put(name, w, p.compartment.as_str(), &id, &fin, &manifest_sha256, &parts);
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt backup", "access": "backup", "event": "backup-put-done", "allowed": r.is_ok(), "compartment": p.compartment,
+                     "to": p.to, "id": id, "put": name, "ok": r.is_ok(), "ref": r.as_ref().ok().cloned().flatten(), "error": r.as_ref().err(), "by": by }),
+        )?;
+        match r {
+            Ok(x) => reference = x,
+            Err(e) => {
+                return Err(crate::CptError::from(format!(
+                    "generation {id} is made at {}, but it did not reach '{name}': {e} (it does not count as backed up; back up again)",
+                    fin.display()
+                )))
+            }
+        }
+    }
     Ok(Packed {
         schema: "cpt.backup-pack/1",
         id,
@@ -568,15 +630,24 @@ pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> R
         refused: p.refused.clone(),
         covers: p.covers.clone(),
         removed,
+        put: p.put.clone(),
+        reference,
     })
 }
 
-/// The log's backup lines (`backup`, `backup-removed`, `backup-part-removed`), of
-/// compartment `c` or all.
+/// The log's backup lines (`backup`, `backup-removed`, `backup-part-removed`, and a
+/// worker's `backup-put`, `backup-put-done`, `backup-put-part-removed`), of compartment `c`
+/// or all.
 pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Vec<Value>, String> {
     Ok(crate::audit::read(root, None, None)?
         .into_iter()
-        .filter(|l| l["access"] == "backup" && matches!(l["event"].as_str(), Some("backup" | "backup-removed" | "backup-part-removed")))
+        .filter(|l| {
+            l["access"] == "backup"
+                && matches!(
+                    l["event"].as_str(),
+                    Some("backup" | "backup-removed" | "backup-part-removed" | "backup-put" | "backup-put-done" | "backup-put-part-removed")
+                )
+        })
         .filter(|l| c.is_none_or(|c| l["compartment"].as_str() == Some(c.as_str())))
         .collect())
 }
@@ -595,6 +666,8 @@ pub struct Generation {
     pub covers: Option<String>,
     /// Its agreement parts not yet removed: (folder, agreement).
     pub parts: Vec<(String, String)>,
+    /// Where its place has a worker: whether the worker carried it on.
+    pub put: Option<bool>,
 }
 
 /// Compartment `c`'s generations, oldest first.
@@ -615,7 +688,13 @@ pub fn generations(root: &Path, c: &CompartmentId) -> Result<Vec<Generation>, St
                     .flatten()
                     .filter_map(|x| Some((x["dir"].as_str()?.to_owned(), x["agreement"].as_str()?.to_owned())))
                     .collect(),
+                put: None,
             }),
+            Some(e @ ("backup-put" | "backup-put-done")) => {
+                if let Some(g) = out.iter_mut().find(|g| g.id == id) {
+                    g.put = Some(e == "backup-put-done" && l["ok"] == true);
+                }
+            }
             Some("backup-removed") => out.retain(|g| g.id != id),
             Some("backup-part-removed") => {
                 let d = l["dir"].as_str().unwrap_or_default();
@@ -636,7 +715,7 @@ pub fn backed_up(root: &Path, c: &CompartmentId) -> Result<bool, String> {
     let label = crate::life::read_label(&dir)?;
     let gens = generations(root, c)?;
     let now = content_digest(root, c)?;
-    Ok(label.backup.keys().any(|to| gens.iter().rev().find(|g| &g.to == to).is_some_and(|g| g.covers.as_deref() == Some(now.as_str()))))
+    Ok(label.backup.keys().any(|to| gens.iter().rev().find(|g| &g.to == to).is_some_and(|g| g.covers.as_deref() == Some(now.as_str()) && g.put != Some(false))))
 }
 
 /// Compartment `c`'s generations holding agreement `agreement`'s part, as (generation, its
@@ -648,20 +727,55 @@ pub fn holding(root: &Path, c: &CompartmentId, agreement: &str) -> Result<Vec<(S
         .collect())
 }
 
+/// A part of a generation a worker was handed and has not confirmed removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PutHeld {
+    pub id: String,
+    /// The worker (`[put.<name>]`).
+    pub put: String,
+    pub dir: String,
+}
+
+/// Compartment `c`'s generations handed to a worker with agreement `agreement`'s part, and
+/// not removed there: whether the worker finished or not, and whether the generation is
+/// still in its folder or not (a worker keeps what it was given).
+pub fn put_holding(root: &Path, c: &CompartmentId, agreement: &str) -> Result<Vec<PutHeld>, String> {
+    let mut out: Vec<PutHeld> = Vec::new();
+    for l in list(root, Some(c))? {
+        let id = l["id"].as_str().unwrap_or_default();
+        match l["event"].as_str() {
+            Some("backup-put") => {
+                for x in l["parts"].as_array().into_iter().flatten().filter(|x| x["agreement"].as_str() == Some(agreement)) {
+                    let (Some(put), Some(dir)) = (l["put"].as_str(), x["dir"].as_str()) else { continue };
+                    out.push(PutHeld { id: id.to_owned(), put: put.to_owned(), dir: dir.to_owned() });
+                }
+            }
+            Some("backup-put-part-removed") => out.retain(|h| !(h.id == id && Some(h.dir.as_str()) == l["dir"].as_str())),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// What removing an agreement's part from the generations did.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PartsRemoved {
     /// (generation, part folder) removed.
     pub removed: Vec<(String, String)>,
-    /// (generation, why) not reached: its place is not there now (try again later).
+    /// (generation, worker) where a worker removed the part.
+    pub put_removed: Vec<(String, String)>,
+    /// (generation, why) not reached: its place is not there now, or its worker did not
+    /// confirm (try again later).
     pub unreached: Vec<(String, String)>,
 }
 
 /// Remove agreement `agreement`'s part from every generation of compartment `c` (its
-/// disposal reaching the backups), each recorded before it goes. A generation whose place
-/// is not there now (a disk not mounted) is not reached and is tried again by the next
-/// disposal. Under the label lock, as a backup is made.
-pub fn remove_part(root: &Path, c: &CompartmentId, agreement: &str, by: &str) -> Result<PartsRemoved, String> {
+/// disposal reaching the backups), each recorded before it goes; then from what workers
+/// were handed (the operator's workers in `config`), each recorded once the worker confirms.
+/// A generation whose place is not there now (a disk not mounted), or whose worker does not
+/// confirm, is not reached and is tried again by the next disposal. Under the label lock,
+/// as a backup is made.
+pub fn remove_part(root: &Path, config: Option<&Path>, c: &CompartmentId, agreement: &str, by: &str) -> Result<PartsRemoved, String> {
     let _lock = crate::label::lock(root, c.as_str())?;
     let mut out = PartsRemoved::default();
     for (gen, path, dir) in holding(root, c, agreement)? {
@@ -680,6 +794,31 @@ pub fn remove_part(root: &Path, c: &CompartmentId, agreement: &str, by: &str) ->
             fs::remove_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
         }
         out.removed.push((gen, dir));
+    }
+    let held = put_holding(root, c, agreement)?;
+    if held.is_empty() {
+        return Ok(out);
+    }
+    let known = match config {
+        Some(config) => workers(config),
+        None => Err("no operator's folder to find its worker in".to_owned()),
+    };
+    for h in held {
+        let r = known.as_ref().map_err(String::clone).and_then(|ws| {
+            let w = ws.get(&h.put).ok_or_else(|| format!("the operator declares no [put.{}] now", h.put))?;
+            crate::put::remove(&h.put, w, c.as_str(), &h.id, Some(&crate::put::PartRef { dir: h.dir.clone(), agreement: Some(agreement.to_owned()) }))
+        });
+        match r {
+            Ok(()) => {
+                crate::audit::append(
+                    root,
+                    &json!({ "tool": "cpt agreement dispose", "access": "backup", "event": "backup-put-part-removed", "allowed": true,
+                             "compartment": c, "id": h.id, "dir": h.dir, "agreement": agreement, "put": h.put, "by": by }),
+                )?;
+                out.put_removed.push((h.id, h.put));
+            }
+            Err(e) => out.unreached.push((format!("{} at {}", h.id, h.put), e)),
+        }
     }
     Ok(out)
 }
@@ -774,6 +913,41 @@ pub struct AuditPlace {
 struct ConfigFile {
     #[serde(default)]
     audit: BTreeMap<String, AuditPlace>,
+    #[serde(default)]
+    put: BTreeMap<String, crate::put::Worker>,
+}
+
+impl ConfigFile {
+    fn parse(text: &str) -> Result<Self, String> {
+        let f: ConfigFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        for (name, a) in &f.audit {
+            crate::bundle::check_place("audit", name, &a.path)?;
+        }
+        for (name, w) in &f.put {
+            w.check(name)?;
+        }
+        Ok(f)
+    }
+
+    /// `<config>/backup.toml`, checked; empty without it.
+    fn load(config: &Path) -> Result<Self, String> {
+        let p = config.join(CONFIG_FILE);
+        match fs::read_to_string(&p) {
+            Ok(t) => Self::parse(&t).map_err(|e| format!("{}: {e}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    }
+}
+
+/// Whether `text` is a `backup.toml` cpt reads (for `cpt config put`).
+pub fn check_config(text: &str) -> Result<(), String> {
+    ConfigFile::parse(text).map(|_| ())
+}
+
+/// The workers the operator declares (`[put.<name>]` of `<config>/backup.toml`).
+pub fn workers(config: &Path) -> Result<BTreeMap<String, crate::put::Worker>, String> {
+    Ok(ConfigFile::load(config)?.put)
 }
 
 /// The folder of an audit copy: the operator's `[audit.<place>]`, or `place` itself when it
@@ -788,17 +962,7 @@ pub fn audit_folder(config: &Path, place: &str) -> Result<PathBuf, crate::CptErr
 
 /// The places the operator names for the audit log (`<config>/backup.toml`); none without it.
 pub fn audit_places(config: &Path) -> Result<BTreeMap<String, AuditPlace>, String> {
-    let p = config.join(CONFIG_FILE);
-    let text = match fs::read_to_string(&p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
-    };
-    let f: ConfigFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (name, a) in &f.audit {
-        crate::bundle::check_place("audit", name, &a.path)?;
-    }
-    Ok(f.audit)
+    Ok(ConfigFile::load(config)?.audit)
 }
 
 /// The audit log copied (`cpt.backup-audit/1`).

@@ -78,6 +78,7 @@ pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_ses
         owner_consent: plan.owner_consent,
         claimed: Some(plan.claimed as u32),
         memory: plan.memory,
+        put: plan.put.as_deref(),
         ..Default::default()
     };
     let by = match env_session {

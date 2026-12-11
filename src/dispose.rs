@@ -51,12 +51,14 @@ pub struct Holdings {
     /// The reader's backup generations holding its part (see [`crate::backup`]): (generation,
     /// its folder, the part's folder).
     pub backups: Vec<(String, PathBuf, String)>,
+    /// Its part in generations handed to a worker, not removed there.
+    pub put_backups: Vec<crate::backup::PutHeld>,
 }
 
 impl Holdings {
     /// Nothing left to dispose of.
     pub fn is_empty(&self) -> bool {
-        self.held.is_empty() && self.conversations.iter().all(|c| c.records.is_empty()) && self.backups.is_empty()
+        self.held.is_empty() && self.conversations.iter().all(|c| c.records.is_empty()) && self.backups.is_empty() && self.put_backups.is_empty()
     }
 }
 
@@ -102,6 +104,7 @@ pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, crate::C
     }
     held.sort_by(|a, b| a.path.cmp(&b.path));
     let backups = crate::backup::holding(root, &a.reader, id)?;
+    let put_backups = crate::backup::put_holding(root, &a.reader, id)?;
     Ok(Holdings {
         schema: "cpt.holdings/1",
         agreement: id.to_owned(),
@@ -112,6 +115,7 @@ pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, crate::C
         held,
         conversations,
         backups,
+        put_backups,
     })
 }
 
@@ -159,8 +163,9 @@ pub struct Disposed {
 }
 
 /// Delete what [`holdings`] lists. The agreement must have ended, and no session that took
-/// its information in may be running.
-pub fn dispose(root: &Path, id: &str, today: &str, by: &str) -> Result<Disposed, String> {
+/// its information in may be running. `config`: the operator's folder, where the workers
+/// that were handed backups are declared.
+pub fn dispose(root: &Path, config: Option<&Path>, id: &str, today: &str, by: &str) -> Result<Disposed, String> {
     let h = holdings(root, id, today)?;
     if h.in_force {
         return Err(format!(
@@ -214,6 +219,6 @@ pub fn dispose(root: &Path, id: &str, today: &str, by: &str) -> Result<Disposed,
     }
     // The backups last: the reader's generations made while it was in force. Under the
     // reader's label lock, so none is being made now (one made after sees it ended).
-    out.backups = crate::backup::remove_part(root, &h.reader, id, by)?;
+    out.backups = crate::backup::remove_part(root, config, &h.reader, id, by)?;
     Ok(out)
 }

@@ -141,6 +141,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
 | observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
 | carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
+| carry | バックアップの世代をフォルダ以外へ運ぶ・そこで消す | ワーカー（暗号化、クラウド、バックアップ道具） | `<config>/backup.toml` の `[put.<名前>]`、ラベルの `[backup.<宛先>] put = "<名前>"` | `cpt.bundle-put/1`（put、remove） | sha256 必須、環境変数を消して実行。cpt が作った世代を運ぶだけで、何も決めない。破棄で消したことは、ワーカーが ok と答えてから記録する |
 | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
 | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
 | compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
@@ -151,7 +152,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`ext/` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
+- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。

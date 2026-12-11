@@ -245,7 +245,7 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                     return Err(format!("what the sessions used could not be recorded first, so nothing is deleted: {e}").into());
                 }
             }
-            let d = cpt::dispose::dispose(&root, id, &today, &by)?;
+            let d = cpt::dispose::dispose(&root, config_dir().as_deref(), id, &today, &by)?;
             print_json("cpt.disposed/1", &serde_json::to_value(&d).map_err(|e| e.to_string())?);
             Ok(if d.kept.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }

@@ -15,25 +15,9 @@ use std::sync::{Arc, Mutex};
 #[path = "support/tree.rs"]
 mod tree;
 
-/// The Slack program, beside cpt as installed (its own crate, adapters/channel-slack):
-/// built once here when this package's tests run alone.
+/// The Slack program, beside cpt as installed (its own crate, adapters/channel-slack).
 fn slack_exe() -> PathBuf {
-    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let exe = Path::new(env!("CARGO_BIN_EXE_cpt")).with_file_name(format!("cpt-channel-slack{}", std::env::consts::EXE_SUFFIX));
-            if !exe.is_file() {
-                let release = exe.parent().is_some_and(|d| d.ends_with("release"));
-                let mut c = Command::new(env!("CARGO"));
-                c.args(["build", "-q", "-p", "cpt-channel-slack"]).current_dir(env!("CARGO_MANIFEST_DIR"));
-                if release {
-                    c.arg("--release");
-                }
-                assert!(c.status().unwrap().success(), "cannot build cpt-channel-slack");
-            }
-            exe
-        })
-        .clone()
+    tree::package_exe("cpt-channel-slack")
 }
 
 #[derive(Default)]

@@ -1342,6 +1342,8 @@ pub struct Ask<'a> {
     pub claimed: Option<u32>,
     /// backup: the agents' memory goes too (`memory = true`).
     pub memory: bool,
+    /// backup: the worker that carries the generation on from its folder (`put`).
+    pub put: Option<&'a str>,
     /// handover, backup: what the place takes, how many files go and how many stay.
     pub include: Vec<String>,
     pub files: Option<u32>,
@@ -1684,6 +1686,9 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
     if a.decision == "backup" {
         ctx["owner_consent"] = json!(a.owner_consent);
         ctx["memory"] = json!(a.memory);
+        if let Some(w) = a.put {
+            ctx["put"] = json!(w);
+        }
         if let Some(n) = a.claimed {
             ctx["claimed"] = json!(n);
         }

@@ -79,6 +79,7 @@ pub const POINTS: &[Point] = &[
     Point { kind: "loop", class: Class::Observe, extends: "a program the OS runs again and again for one compartment (an extension's tick), and noticing when it stops", declared_in: "<config>/loops.toml [loop.<name>]", contract: "the program's own; run by cpt loop run (holds, one at a time, timeout, recorded)", trust: "the person's governed file; optional sha256 pin; the program acts only through cpt's commands; stops on a hold" },
     Point { kind: "observer", class: Class::Observe, extends: "a program that follows what cpt records", declared_in: "the program's own", contract: "cpt audit follow (schemas/cpt.audit-follow-1), cpt.*/1 answers", trust: "reads; acts only through cpt's commands" },
     Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...], effects = {...}", contract: "MCP", trust: "a label allows it; its reads are called freely; a write declared in effects passes cpt's one decision (inline, deferred or refused: cpt act); any other tool is refused at the bridge" },
+    Point { kind: "bundle-put", class: Class::Carry, extends: "where a backup generation goes besides a plain folder (encrypted storage, a cloud bucket, a backup tool), and its removal there", declared_in: "<config>/backup.toml [put.<name>]; put = \"<name>\" in a label's [backup.<place>]", contract: "cpt.bundle-put/1 (schemas/cpt.bundle-put-1.schema.json): put, remove", trust: "sha256 pin required, cleared environment; carries a generation cpt made, decides nothing; a disposal's removal is recorded only once the worker confirms it" },
     Point { kind: "channel", class: Class::Carry, extends: "where words go out and come back (a webhook, a program; bundled: cpt-channel-<kind>, e.g. slack)", declared_in: "[channel.<name>] in a label; <config>/channels.toml [backend.<id>]", contract: "cpt.channel/1 (schemas/cpt.channel-1.schema.json)", trust: "carries envelopes cpt decided; program: cleared environment (token, env settings), sha256 pin" },
     Point { kind: "device", class: Class::Carry, extends: "input and lendable output devices", declared_in: "<config>/devices.toml [class.<name>] and [backend.<id>]", contract: "a command with {out} for capture or {file} for output", trust: "a label asks for the device; the person lends it" },
     Point { kind: "intake", class: Class::Carry, extends: "what comes into a compartment (pull, drop, routed, device)", declared_in: "[intake.<name>] in a label", contract: "TOML; pull: read-only connector tools", trust: "the receiving compartment's label" },
@@ -123,6 +124,9 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         // No command: the program bundled with cpt for this id.
         let command = if p.command.is_empty() { crate::channel::bundled(&id).map(|c| vec![c]).unwrap_or_default() } else { p.command };
         out.push(json!({ "kind": "channel", "id": id, "command": command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
+    }
+    for (id, w) in crate::backup::workers(config)? {
+        out.push(json!({ "kind": "bundle-put", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
     }
     let devices = crate::seam::Config::load(Some(config))?;
     if let Some(audio) = devices.media {
@@ -177,7 +181,7 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         if x["pinned"] == false && x.get("command").is_some_and(|c| !c.is_null()) {
             unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
         }
-        if matches!(kind, "channel" | "engine") {
+        if matches!(kind, "channel" | "engine" | "bundle-put") {
             if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
                 if let Err(e) = pin_holds(prog, sha) {
                     wrong.push(format!("{kind} '{id}': {e}"));
@@ -211,6 +215,24 @@ pub fn pin_holds(prog: &str, sha256: &str) -> Result<(), String> {
     }
 }
 
+/// Whether setting variable `k` could make a program load other code than its own (as
+/// engine steps may not set them either).
+pub fn loads_code(k: &str) -> bool {
+    let up = k.to_ascii_uppercase();
+    up == "PATH" || up == "PYTHONPATH" || up.starts_with("LD_") || up.starts_with("DYLD_") || up.starts_with("CPT_") || up.starts_with("XDG_")
+}
+
+/// An operator's program's environment: cleared, then only what a program needs to run
+/// (not the person's other tokens or keys). Its own settings are set on top by the caller.
+pub fn program_env(c: &mut std::process::Command) {
+    c.env_clear();
+    for k in ["PATH", "HOME", "LANG", "TMPDIR", "SystemRoot"] {
+        if let Some(v) = std::env::var_os(k) {
+            c.env(k, v);
+        }
+    }
+}
+
 // ---- governance: the operator's files, as the person accepted them ----
 //
 // Adding or changing an extension is changing one of the operator's files below. cpt
@@ -241,6 +263,7 @@ pub const GOVERNED: &[&str] = &[
     "filters.toml",
     "loops.toml",
     "judges.toml",
+    crate::backup::CONFIG_FILE,
     crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
@@ -542,6 +565,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         crate::context::LIMITS_FILE => crate::context::Limits::parse(text).map(|_| ()),
         crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
         crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
+        crate::backup::CONFIG_FILE => crate::backup::check_config(text),
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
             None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),

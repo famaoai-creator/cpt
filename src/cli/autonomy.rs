@@ -201,7 +201,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             match by_rule("dispose", &a, root, None) {
                 Ok(by) => {
                     cpt::usage::settle(root, &config, &state, None).map_err(|e| format!("usage could not be recorded first, so nothing is deleted: {e}"))?;
-                    let d = cpt::dispose::dispose(root, &ag.id, &today, &by)?;
+                    let d = cpt::dispose::dispose(root, Some(&config), &ag.id, &today, &by)?;
                     done.push(json!({ "decision": "dispose", "agreement": ag.id, "by": by, "result": d }));
                 }
                 Err(e) => done.push(json!({ "decision": "dispose", "agreement": ag.id, "not_done": e.to_string() })),

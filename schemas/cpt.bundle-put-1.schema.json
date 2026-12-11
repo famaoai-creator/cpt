@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.bundle-put/1",
+  "title": "cpt backup worker (cpt.bundle-put/1)",
+  "x-owner": "core",
+  "description": "A worker that carries a backup generation on from the plain folder cpt wrote it in (encrypted storage, a cloud bucket, a backup tool), and removes it or one agreement's part of it there. The operator declares it in <config>/backup.toml ([put.<name>] command = [\"/abs/program\", ...], sha256 = \"...\" (required), env = { CPT_PUT_... = \"...\" }, timeout_secs = 600); a label's place names it ([backup.<place>] put = \"<name>\"), a person's change. cpt runs it once per call with a cleared environment (PATH, HOME, LANG, TMPDIR, SystemRoot and its env settings only) and the request file as its last argument, and reads one answer as JSON on stdout (64 KiB at most); exit 0 means the answer is good. put: cpt records it before handing it over, under the compartment's label lock, so a disposal waits for it and reaches whatever got there. remove: cpt records a part removed only once the worker answers ok; otherwise the next disposal asks again. Removing what is not there is no error: answer ok. The worker only carries what cpt made; it decides nothing. A sample: adapters/bundle-put-folder (cpt-bundle-put-folder).",
+  "oneOf": [
+    {
+      "title": "put request",
+      "type": "object",
+      "required": ["schema", "op", "place", "compartment", "generation", "folder", "manifest_sha256", "parts"],
+      "properties": {
+        "schema": { "const": "cpt.bundle-put/1" },
+        "op": { "const": "put" },
+        "place": { "type": "string", "description": "the worker's name ([put.<name>])" },
+        "compartment": { "type": "string" },
+        "generation": { "type": "string", "description": "the generation's id, <compartment>-<YYYYMMDD>-b<n>: one folder name" },
+        "folder": { "type": "string", "description": "the absolute folder cpt wrote the generation in, with its manifest.json (cpt.backup/1)" },
+        "manifest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dir"],
+            "properties": {
+              "dir": { "type": "string", "description": "own, or agreements/<id>" },
+              "agreement": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "remove request",
+      "type": "object",
+      "required": ["schema", "op", "place", "compartment", "generation", "part"],
+      "properties": {
+        "schema": { "const": "cpt.bundle-put/1" },
+        "op": { "const": "remove" },
+        "place": { "type": "string" },
+        "compartment": { "type": "string" },
+        "generation": { "type": "string" },
+        "part": { "type": ["string", "null"], "description": "the part's folder in the generation (agreements/<id>); null: the whole generation" },
+        "agreement": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "answer": {
+      "type": "object",
+      "required": ["schema", "ok"],
+      "properties": {
+        "schema": { "const": "cpt.bundle-put/1" },
+        "ok": { "type": "boolean" },
+        "ref": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9._:/-]{1,128}$", "description": "put: where the worker keeps it, as it names it (recorded in the audit log)" },
+        "error": { "type": ["string", "null"], "description": "ok false: why, one line (cpt keeps 200 characters)" }
+      }
+    }
+  }
+}

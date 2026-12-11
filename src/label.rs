@@ -505,14 +505,15 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     if !kept(&new.handover, &old.handover) {
         return say("handover");
     }
-    // A place, the agents' memory or a claim added or changed takes more out of the tree:
-    // the person's. Fewer generations kept, a longer every, the memory, a place or a claim
-    // removed narrow it.
+    // A place, the agents' memory, a worker or a claim added or changed takes more out of the
+    // tree: the person's. Fewer generations kept, a longer every, the memory, a worker, a
+    // place or a claim removed narrow it.
     for (name, p) in &new.backup {
         let ok = old.backup.get(name).is_some_and(|o| {
             o.path == p.path
                 && p.include.iter().all(|a| o.include.contains(a))
                 && (o.memory || !p.memory)
+                && (p.put.is_none() || p.put == o.put)
                 && p.claims.iter().all(|(k, v)| o.claims.get(k) == Some(v))
         });
         if !ok {
@@ -622,6 +623,10 @@ mod narrowing {
         let nas = |memory: &str| p(&format!("allow = [\"claude\"]\n[backup.nas]\npath = '{}'\n{memory}", place.display()));
         assert_eq!(wider(&nas(""), &nas("memory = true\n")).as_deref(), Some("backup.nas"));
         assert_eq!(wider(&nas("memory = true\n"), &nas("")), None);
+        // A worker that carries the generations on, added or changed: wider; removed: not.
+        assert_eq!(wider(&nas(""), &nas("put = \"vault\"\n")).as_deref(), Some("backup.nas"));
+        assert_eq!(wider(&nas("put = \"vault\"\n"), &nas("put = \"other\"\n")).as_deref(), Some("backup.nas"));
+        assert_eq!(wider(&nas("put = \"vault\"\n"), &nas("")), None);
     }
 
     #[test]

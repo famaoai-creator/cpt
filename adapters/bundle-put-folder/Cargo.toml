@@ -1,0 +1,9 @@
+[package]
+name = "cpt-bundle-put-folder"
+version = "0.1.0"
+edition = "2021"
+description = "A sample cpt.bundle-put/1 worker: it puts a backup generation into another plain folder, and removes it or a part of it there"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"

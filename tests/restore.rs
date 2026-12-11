@@ -96,7 +96,7 @@ fn restore_does_not_bring_back_what_ended_or_was_disposed_of() {
     // Disposed of while the place was away: the part is still in the generation.
     let away = t.base.join("backup/away");
     fs::rename(t.place(), &away).unwrap();
-    let d = dispose::dispose(&t.root, NDA, &day(0), "person:me").unwrap();
+    let d = dispose::dispose(&t.root, None, NDA, &day(0), "person:me").unwrap();
     assert_eq!(d.backups.unreached.len(), 1);
     fs::rename(&away, t.place()).unwrap();
     // Even in force again, what was disposed of since the generation never comes back.

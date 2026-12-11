@@ -279,13 +279,6 @@ pub struct Program {
     pub env: BTreeMap<String, String>,
 }
 
-/// Whether setting variable `k` could make a program load other code than its own (as
-/// engine steps may not set them either).
-fn loads_code(k: &str) -> bool {
-    let up = k.to_ascii_uppercase();
-    up == "PATH" || up == "PYTHONPATH" || up.starts_with("LD_") || up.starts_with("DYLD_") || up.starts_with("CPT_") || up.starts_with("XDG_")
-}
-
 /// The variable cpt sets itself: the channel's token, from the compartment's secret.
 pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 
@@ -310,7 +303,7 @@ impl Programs {
             // variables, PATH, and cpt's own. The channel program of the id keeps its own
             // settings, CPT_<ID>_* (as cpt-channel-slack reads CPT_SLACK_API).
             let own = format!("CPT_{}_", id.to_ascii_uppercase().replace('-', "_"));
-            if let Some(k) = b.env.keys().find(|k| loads_code(k) && !k.starts_with(&own)) {
+            if let Some(k) = b.env.keys().find(|k| crate::ext::loads_code(k) && !k.starts_with(&own)) {
                 return Err(format!(
                     "{}: [backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*",
                     p.display()
@@ -410,12 +403,8 @@ impl Prog {
         }
         let mut c = std::process::Command::new(prog);
         // What it needs and no more: not the person's environment (other tokens, keys).
-        c.args(args).env_clear().stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        for k in ["PATH", "HOME", "LANG", "TMPDIR", "SystemRoot"] {
-            if let Some(v) = std::env::var_os(k) {
-                c.env(k, v);
-            }
-        }
+        c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        crate::ext::program_env(&mut c);
         c.envs(&self.program.env);
         if let Some(t) = &self.token {
             c.env(TOKEN_VAR, t);

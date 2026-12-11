@@ -801,3 +801,24 @@ fn a_cedar_pack_can_keep_the_agents_memory_out_of_what_a_rule_backs_up() {
     assert!(ok, "{err}");
     assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
 }
+
+#[test]
+fn a_cedar_pack_can_keep_a_rules_backups_from_a_worker() {
+    let t = T::new();
+    with_backup(&t, "put = \"cloud\"\n");
+    let exe = support::package_exe("cpt-bundle-put-folder");
+    let sha = cpt::runtime::sha256_file(&exe).unwrap();
+    let dest = t.root.parent().unwrap().join("cloud");
+    t.w(
+        &t.config.join("backup.toml"),
+        &format!("[put.cloud]\ncommand = [{:?}]\nsha256 = \"{sha}\"\nenv = {{ CPT_PUT_DIR = {:?} }}\n", exe.display().to_string(), dest.display().to_string()),
+    );
+    t.w(
+        &t.config.join("controls/workers.cedar"),
+        "@id(\"no-cloud\")\nforbid (principal, action == Cpt::Action::\"backup\", resource) when { context has put && context.put == \"cloud\" };\n",
+    );
+    t.policy("packs = [\"workers\"]\n[[rule]]\ndecision = \"backup\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(!ok && err.contains("no-cloud"), "{err}");
+    assert!(!dest.exists());
+}
