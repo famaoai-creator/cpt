@@ -86,9 +86,10 @@ pub fn capturers() -> Vec<Recorder> {
         r("macos-screencapture", "screen", "darwin", &["screencapture"], Some(MAC_SCREEN), None, 10),
         r("macos-window", "window", "darwin", &["screencapture", "osascript"], Some(MAC_WINDOW), None, 10),
         r("x11-import", "screen", "linux", &["import"], None, Some("DISPLAY"), 10),
-        r("x11-window", "window", "linux", &["import", "xdotool"], None, Some("DISPLAY"), 10),
+        r("x11-window", "window", "linux", &["import", "xdotool", "xprop"], None, Some("DISPLAY"), 10),
         r("wayland-grim", "screen", "linux", &["grim"], None, Some("WAYLAND_DISPLAY"), 20),
         r("windows-gdi", "screen", "win32", &["powershell"], None, None, 10),
+        r("windows-window", "window", "win32", &["powershell"], None, None, 10),
     ]
 }
 
@@ -115,21 +116,16 @@ pub fn capture_argv(capturer: &str, shot: &Shot, out: &str) -> Result<Vec<String
         ("x11-import" | "x11-window", Shot::Window { id: Some(id), .. }) => Ok(vec!["import".into(), "-window".into(), (*id).to_owned(), o]),
         ("wayland-grim", Shot::Screen) => Ok(vec!["grim".into(), o]),
         ("wayland-grim", _) => Err("grim captures the whole screen".into()),
-        ("windows-gdi", Shot::Screen) => {
-            if o.contains('\'') {
-                return Err(format!("{o}: a path with ' cannot be given to PowerShell here"));
-            }
-            Ok(vec![
-                "powershell".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                format!(
-                    "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Left,$b.Top,0,0,$i.Size); $i.Save('{o}',[System.Drawing.Imaging.ImageFormat]::Png)"
-                ),
-            ])
-        }
-        ("macos-screencapture" | "macos-window" | "x11-import" | "x11-window" | "windows-gdi", _) => Err("this window cannot be captured here".into()),
+        ("windows-gdi" | "windows-window", Shot::Screen) => powershell(&format!(
+            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Left,$b.Top,0,0,$i.Size); $i.Save('{}',[System.Drawing.Imaging.ImageFormat]::Png)",
+            powershell_quoted(&o)?
+        )),
+        // The window's place on the screen, as the probe (in the same DPI awareness) gave it.
+        ("windows-window", Shot::Window { bounds: Some((x, y, w, h)), .. }) => powershell(&format!(
+            "{WIN_DPI} Add-Type -AssemblyName System.Drawing; $i=New-Object System.Drawing.Bitmap {w},{h}; $g=[System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen({x},{y},0,0,$i.Size); $i.Save('{}',[System.Drawing.Imaging.ImageFormat]::Png)",
+            powershell_quoted(&o)?
+        )),
+        ("macos-screencapture" | "macos-window" | "x11-import" | "x11-window" | "windows-gdi" | "windows-window", _) => Err("this window cannot be captured here".into()),
         _ => Err("cpt does not know how to capture this system's screen".into()),
     }
 }
@@ -155,12 +151,51 @@ pub fn window_probe(capturer: &str) -> Result<Vec<String>, String> {
         "x11-import" | "x11-window" => Ok(vec![
             "sh".into(),
             "-c".into(),
-            r#"id=$(xdotool getactivewindow) && printf '%s\t%s\t%s\n' "$(xdotool getwindowclassname "$id")" "$(xdotool getwindowname "$id")" "$id""#.into(),
+            // The class of WM_CLASS through xprop: xdotool before 3.2021 (Ubuntu 24.04's) has
+            // no getwindowclassname.
+            r#"id=$(xdotool getactivewindow) && c=$(xprop -id "$id" -notype -f WM_CLASS 8s ' $1\n' WM_CLASS | sed -n 's/^WM_CLASS "\(.*\)"$/\1/p') && [ -n "$c" ] && printf '%s\t%s\t%s\n' "$c" "$(xdotool getwindowname "$id")" "$id""#.into(),
         ]),
         "wayland-grim" => Err("grim captures the whole screen".into()),
-        "windows-gdi" => Err("capturing the front window is not yet done on Windows (the whole screen is)".into()),
+        "windows-window" => powershell(WIN_PROBE),
+        "windows-gdi" => Err("windows-gdi captures the whole screen (windows-window takes the front window)".into()),
         _ => Err("cpt does not know how to see this system's windows".into()),
     }
+}
+
+/// Windows: the coordinates of this process are the screen's pixels (not scaled).
+const WIN_DPI: &str = "Add-Type -Name Dpi -Namespace Cpt -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; [void][Cpt.Dpi]::SetProcessDPIAware();";
+
+/// Windows: the window in front, as `process<TAB>title<TAB>x,y,w,h` in UTF-8 (a tab in its
+/// title is written as a space).
+const WIN_PROBE: &str = concat!(
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ",
+    "Add-Type -TypeDefinition 'using System;using System.Text;using System.Runtime.InteropServices;",
+    "public static class CptFront{",
+    "[DllImport(\"user32.dll\")]public static extern bool SetProcessDPIAware();",
+    "[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();",
+    "[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);",
+    "[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out Rect r);",
+    "[DllImport(\"user32.dll\")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);",
+    "public struct Rect{public int L,T,R,B;}}'; ",
+    "[void][CptFront]::SetProcessDPIAware(); $h=[CptFront]::GetForegroundWindow(); ",
+    "$s=New-Object System.Text.StringBuilder 1024; [void][CptFront]::GetWindowText($h,$s,1024); ",
+    "$r=New-Object CptFront+Rect; [void][CptFront]::GetWindowRect($h,[ref]$r); ",
+    "$p=[uint32]0; [void][CptFront]::GetWindowThreadProcessId($h,[ref]$p); $n=(Get-Process -Id $p).ProcessName; ",
+    "$t=$s.ToString() -replace \"`t\",' '; ",
+    "[Console]::Out.Write(\"$n`t$t`t$($r.L),$($r.T),$($r.R-$r.L),$($r.B-$r.T)`n\")"
+);
+
+fn powershell(script: &str) -> Result<Vec<String>, String> {
+    Ok(vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script.to_owned()])
+}
+
+/// `path`, to put between single quotes in a PowerShell script: refused when it holds one
+/// of the quotes PowerShell ends such a string at (' and the typographic ones).
+fn powershell_quoted(path: &str) -> Result<&str, String> {
+    if path.contains(['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}']) {
+        return Err(format!("{path}: a path with a single quote (' or \u{2018} \u{2019} \u{201A} \u{201B}) cannot be given to PowerShell here"));
+    }
+    Ok(path)
 }
 
 /// The command that reads the text in `file` aloud on the system `os`.
@@ -169,19 +204,11 @@ pub fn speak_argv(os: &str, file: &str) -> Result<Vec<String>, String> {
     match os {
         "darwin" => Ok(vec!["say".into(), "-f".into(), f]),
         "linux" => Ok(vec!["espeak-ng".into(), "-f".into(), f]),
-        "win32" => {
-            // PowerShell ends a '...' string at any single quote, the typographic ones too.
-            if f.contains(['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}']) {
-                return Err(format!("{f}: a path with a single quote (' or \u{2018} \u{2019} \u{201A} \u{201B}) cannot be given to PowerShell here"));
-            }
-            Ok(vec![
-                "powershell".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-Command".into(),
-                format!("Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([IO.File]::ReadAllText('{f}'))"),
-            ])
-        }
+        // PowerShell ends a '...' string at any single quote, the typographic ones too.
+        "win32" => powershell(&format!(
+            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([IO.File]::ReadAllText('{}'))",
+            powershell_quoted(&f)?
+        )),
         _ => Err("cpt does not know how this system speaks".into()),
     }
 }
@@ -231,6 +258,22 @@ mod tests {
         assert!(capture_argv("windows-gdi", &Shot::Screen, "/tmp/c.png").unwrap()[4].contains("CopyFromScreen"));
         assert!(capture_argv("windows-gdi", &Shot::Screen, "C:/it's.png").is_err());
         assert!(capture_argv("windows-gdi", &window, "/tmp/c.png").unwrap_err().contains("cannot be captured here"));
+        let region = capture_argv("windows-window", &window, "C:/t/c.png").unwrap();
+        assert!(
+            region[4].contains("SetProcessDPIAware")
+                && region[4].contains("Bitmap 1440,900")
+                && region[4].contains("CopyFromScreen(-20,25,0,0")
+                && region[4].contains("Save('C:/t/c.png'"),
+            "{region:?}"
+        );
+        assert!(
+            capture_argv("windows-window", &window, "C:/t/it\u{2019}s.png").is_err()
+                && capture_argv("windows-gdi", &Shot::Screen, "C:/t/it\u{2018}s.png").is_err()
+        );
+        assert!(capture_argv("windows-window", &x, "/tmp/c.png").unwrap_err().contains("cannot be captured here"));
+        let probe = window_probe("windows-window").unwrap();
+        assert_eq!(probe[..4], ["powershell", "-NoProfile", "-NonInteractive", "-Command"]);
+        assert!(probe[4].contains("GetForegroundWindow") && probe[4].contains("UTF8"));
         assert!(capture_argv("macos-window", &x, "/tmp/c.png").unwrap_err().contains("cannot be captured here"));
         assert!(window_probe("windows-gdi").is_err() && window_probe("plan9").is_err() && window_probe("wayland-grim").is_err());
         assert_eq!(window_probe("macos-window").unwrap()[0], "osascript");

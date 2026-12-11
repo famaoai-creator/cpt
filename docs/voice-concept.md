@@ -24,7 +24,7 @@ CPT の音声処理には2つの入口があります。`cpt listen` / `cpt spea
 
 | 置き場所 | 責務 |
 |---|---|
-| CPT 本体とデバイス seam | デバイスの列挙・probe・収音・再生の許可、コンパートメント・時間・用途・送信先の照合、監査。会議音声は AVFoundation の組み込みドライバーで、同じ実装を WASM ドライバーに差し替えられる（[Playground](../projects/playground/README.md#音声デバイスの-wasm-seam)）。連続 PCM は `cpt capture-audio stream` / `stream-mono` で渡す。許可しているプロファイルは macOS だけ。 |
+| CPT 本体とデバイス seam | デバイスの列挙・probe・収音・再生の許可、コンパートメント・時間・用途・送信先の照合、監査。会議音声は OS ごとの組み込みドライバー（macOS は AVFoundation、Linux は PulseAudio と Video4Linux2、Windows は DirectShow）で、同じ実装を WASM ドライバーに差し替えられる（[Playground](../projects/playground/README.md#音声デバイスの-wasm-seam)）。連続 PCM は `cpt capture-audio stream` / `stream-mono` で渡す（Unix だけ）。 |
 | CPT Voice（独立した Rust プロジェクト） | セッションの開始・停止、I/O とワーカーの監視、ルーティング、割り込み、計測。フレームは形式・トラック・連番・時刻を伴うバイナリー（`cpt.voice-stream/1`）で流し、上限付きのキューで遅延を抑える。欠落は記録し、会議の原本は間引かない。常駐できるワーカー（`persistent = true`）はセッション内で再利用する。 |
 | プロバイダーアダプター | ファイル STT（`whisper-cpp`、`command`）、ストリームワーカー、段階型の推論・TTS・テキスト翻訳のワーカー、OpenAI の通訳と GPT-Live。対応するモードは設定の `modes` で宣言する。API キーは設定の `env` に書いた変数だけをワーカーに渡す。 |
 | CPT の連携機能 | Voice は `cpt` コマンドと `cpt_client` を通して、設定（`ext/voice.toml`）、イベントの許可、録音の証拠（`cpt capture-audio evidence`）を読む。会議メモは Work として提出する。Playground は提出した Work ID を CPT Store に記録する。音声フレームごとに CLI を起動したり JSON にしたりはしない。 |

@@ -357,7 +357,7 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt capture-audio expire                 remove the recordings and screenshots cpt wrote longer ago
                                            than keep_days (media.toml); others' files stay
   cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
-                                           select and capture an approved macOS camera frame
+                                           select and capture a camera frame (the system's approved profile)
   cpt capture-window capture <event-id> --window <start> <end>
                                            a picture of the front window during a granted or scheduled agenda event
   cpt engines [<dir>]                      the perception engines, and which are installed

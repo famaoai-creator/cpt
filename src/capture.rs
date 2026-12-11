@@ -71,7 +71,8 @@ struct Settings {
     #[serde(default)]
     tracks: Tracks,
     /// The program the device driver's keep-awake plan runs while a segment is captured
-    /// (macOS: `/usr/bin/caffeinate`). None: the machine may sleep as it would.
+    /// (macOS: `/usr/bin/caffeinate`; Linux: `/usr/bin/systemd-inhibit`; Windows: the path of
+    /// `powershell.exe`). None: the machine may sleep as it would.
     keep_awake: Option<PathBuf>,
     /// How many days what this compartment's events recorded (audio, screenshots, window
     /// and camera pictures) is kept, counted from its slot; `cpt capture-audio expire`
@@ -98,7 +99,8 @@ pub const SEGMENT_SECONDS: std::ops::RangeInclusive<u32> = 3..=cpt_adapter::driv
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScreenGrant {
-    /// The apps (bundle ids on macOS). The first is taken when the caller names none.
+    /// The apps, as the `app-window` backend names them (bundle ids on macOS, window classes
+    /// on Linux, process names on Windows). The first is taken when the caller names none.
     apps: Vec<String>,
     #[serde(default = "screen_interval")]
     interval_seconds: u32,
@@ -521,7 +523,10 @@ pub fn run(
             return Err(format!("[screen] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
         }
         if screen.apps.is_empty() || screen.apps.iter().any(|a| a.trim().is_empty() || !window_text_ok(a)) {
-            return Err("[screen] apps lists the apps (their ids: bundle ids on macOS) whose windows may be taken".into());
+            return Err(
+                "[screen] apps lists the apps (their ids: bundle ids on macOS, window classes on Linux, process names on Windows) whose windows may be taken"
+                    .into(),
+            );
         }
     }
     if settings.keep_days.is_some_and(|d| !(1..=KEEP_DAYS_MAX).contains(&d)) {
