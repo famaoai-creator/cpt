@@ -5,9 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[path = "support/tree.rs"]
-mod tree;
-
-#[path = "support/tree.rs"]
 mod support;
 
 /// The stand-in key: reads the file the task names and says CONCERNS if it holds LEAK.
@@ -69,7 +66,7 @@ impl T {
         self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{rules}"));
     }
     fn cpt_in(&self, dir: &str, args: &[&str], session: Option<&str>) -> (bool, String, String) {
-        let mut cmd = tree::cpt();
+        let mut cmd = support::cpt();
         cmd.args(args)
             .current_dir(self.root.join(dir))
             .env("CPT_STATE_DIR", &self.state)
@@ -277,7 +274,7 @@ fn a_failed_turn_says_what_the_agent_said_and_what_fixes_it() {
 /// `cpt` in `dir` by a program, with `input` on standard input.
 fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, String) {
     use std::io::Write;
-    let mut child = tree::cpt()
+    let mut child = support::cpt()
         .args(args)
         .current_dir(t.root.join(dir))
         .env("CPT_STATE_DIR", &t.state)
