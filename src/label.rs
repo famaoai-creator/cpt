@@ -616,7 +616,8 @@ mod narrowing {
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n")), None);
         assert_eq!(wider(&old, &p("allow = [\"claude\"]\n[talk]\nmessages = 5\n")).as_deref(), Some("talk"));
         // The agents' memory added to a backup takes more out; removed, less.
-        let nas = |memory: &str| p(&format!("allow = [\"claude\"]\n[backup.nas]\npath = \"/srv/nas\"\n{memory}"));
+        let place = std::env::temp_dir().join("nas");
+        let nas = |memory: &str| p(&format!("allow = [\"claude\"]\n[backup.nas]\npath = '{}'\n{memory}", place.display()));
         assert_eq!(wider(&nas(""), &nas("memory = true\n")).as_deref(), Some("backup.nas"));
         assert_eq!(wider(&nas("memory = true\n"), &nas("")), None);
     }
