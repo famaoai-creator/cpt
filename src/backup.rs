@@ -676,6 +676,16 @@ struct ConfigFile {
     audit: BTreeMap<String, AuditPlace>,
 }
 
+/// The folder of an audit copy: the operator's `[audit.<place>]`, or `place` itself when it
+/// is an absolute folder.
+pub fn audit_folder(config: &Path, place: &str) -> Result<PathBuf, crate::CptError> {
+    match audit_places(config)?.remove(place) {
+        Some(p) => Ok(p.path),
+        None if Path::new(place).is_absolute() => Ok(PathBuf::from(place)),
+        None => Err(crate::CptError::not_found(format!("no [audit.{place}] in {}, and {place} is no absolute folder", config.join(CONFIG_FILE).display()))),
+    }
+}
+
 /// The places the operator names for the audit log (`<config>/backup.toml`); none without it.
 pub fn audit_places(config: &Path) -> Result<BTreeMap<String, AuditPlace>, String> {
     let p = config.join(CONFIG_FILE);
@@ -711,12 +721,106 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A copy of the audit log held against the tree's (`cpt.audit-against/1`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditAgainst {
+    pub schema: &'static str,
+    pub copy: PathBuf,
+    /// The lines and the head the copy holds (its `head.json`).
+    pub copy_lines: u64,
+    pub copy_head: String,
+    /// The tree's log now.
+    pub lines: u64,
+    pub head: String,
+    /// Whether the tree's log goes on from the copy: its line where the copy ends has the
+    /// copy's head, and the seals both hold agree. `None`: the tree no longer keeps that
+    /// line (its segment pruned) and no seal ends there.
+    pub matches: Option<bool>,
+    pub problems: Vec<String>,
+}
+
+/// Hold the copy of the audit log at `copy` ([`audit_copy`]) against the tree's log: a log
+/// rewritten whole, so that it verifies on its own, no longer goes on from the head written
+/// down outside the tree. The tree's log is verified first.
+pub fn audit_against(root: &Path, copy: &Path) -> Result<AuditAgainst, String> {
+    let v = crate::audit::verify(root)?;
+    let hp = copy.join("head.json");
+    let h: Value = serde_json::from_slice(&fs::read(&hp).map_err(|e| format!("{}: {e}", hp.display()))?).map_err(|e| format!("{}: {e}", hp.display()))?;
+    let (Some(n), Some(head)) = (h["lines"].as_u64(), h["head"].as_str()) else {
+        return Err(format!("{} names no lines and head", hp.display()));
+    };
+    let mut a = AuditAgainst {
+        schema: "cpt.audit-against/1",
+        copy: copy.to_path_buf(),
+        copy_lines: n,
+        copy_head: head.to_owned(),
+        lines: v.lines,
+        head: v.head.clone(),
+        matches: None,
+        problems: Vec::new(),
+    };
+    let seals = crate::audit::seals(root)?;
+    // The seals the copy holds: each must be the tree's seal of the same lines.
+    let copied = fs::read_to_string(copy.join("segments").join("seals.jsonl")).unwrap_or_default();
+    for (i, l) in copied.lines().enumerate() {
+        let Ok(c) = serde_json::from_str::<crate::audit::Seal>(l) else {
+            a.problems.push(format!("the copy's seals.jsonl line {}: not a seal", i + 1));
+            continue;
+        };
+        match seals.iter().find(|s| s.first == c.first) {
+            Some(s) if *s == c => {}
+            Some(_) => a.problems.push(format!("the seal of lines {}-{} differs from the copy's", c.first + 1, c.last + 1)),
+            None => a.problems.push(format!("the tree has no seal of lines {}-{}, which the copy holds", c.first + 1, c.last + 1)),
+        }
+    }
+    let at = if n == 0 {
+        Some(crate::audit::genesis().to_owned())
+    } else if v.lines < n {
+        a.problems.push(format!("the tree's log has {} lines, fewer than the {n} the copy holds: lines were removed", v.lines));
+        None
+    } else if let Some(s) = seals.iter().find(|s| s.last == n - 1) {
+        Some(s.head.clone())
+    } else {
+        let mut found = None;
+        crate::audit::scan(root, n - 1, &mut |seq, line| {
+            if seq == n - 1 {
+                found = serde_json::from_str::<Value>(line).ok().and_then(|l| l["hash"].as_str().map(str::to_owned));
+            }
+            Ok(false)
+        })?;
+        found
+    };
+    match at {
+        Some(h) if h == head => {}
+        Some(_) => a.problems.push(format!("line {n} of the tree's log is not the one the copy ends with: the log was rewritten since the copy")),
+        None if v.lines >= n => {
+            a.problems.push(format!("the tree no longer keeps line {n} (its segment was pruned): compare the head with a later copy"));
+            a.matches = None;
+            return Ok(a);
+        }
+        None => {}
+    }
+    a.matches = Some(a.problems.is_empty());
+    Ok(a)
+}
+
 /// Copy the tree's audit log to place `to` at `dest`: the sealed segments not there yet
 /// (they never change; those there are checked against their seals), the seals, and the
 /// open segment's whole lines, whose chain is recomputed: the copy's head is recorded.
 pub fn audit_copy(root: &Path, to: &str, dest: &Path, by: &str) -> Result<AuditCopied, crate::CptError> {
     if !crate::bundle::outside(root, dest)? {
         return Err(crate::CptError::refused(format!("audit.{to}: {} is inside the managed tree", dest.display())));
+    }
+    // A copy there already is evidence: the log must go on from it before it is replaced.
+    if dest.join("head.json").is_file() {
+        let a = audit_against(root, dest)?;
+        if a.matches == Some(false) {
+            return Err(crate::CptError::refused(format!(
+                "the tree's log does not go on from the copy at {}: {}. The copy is kept as it is (cpt audit verify --against)",
+                dest.display(),
+                a.problems.join("; ")
+            )));
+        }
     }
     let segs = dest.join("segments");
     fs::create_dir_all(&segs).map_err(|e| format!("{}: {e}", segs.display()))?;

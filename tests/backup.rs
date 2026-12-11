@@ -183,3 +183,60 @@ fn the_audit_log_is_copied_with_its_head() {
     let e = backup::audit_copy(&t.root, "nas", &t.root.join("b/log"), "person:me").unwrap_err();
     assert!(e.to_string().contains("inside the managed tree"), "{e}");
 }
+
+#[test]
+fn a_log_rewritten_whole_no_longer_goes_on_from_its_copy() {
+    let t = T::new("", "");
+    t.pack();
+    let dest = t.base.join("backup/log");
+    let c = backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap();
+    // The log goes on: it still holds the copy's head.
+    t.pack();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert_eq!(a.matches, Some(true), "{a:?}");
+    assert_eq!((a.copy_lines, a.copy_head.as_str()), (c.lines, c.head.as_str()));
+    // Rewritten from the start: it verifies on its own, and the copy finds it out.
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    for i in 0..(c.lines + 3) {
+        audit::append(&t.root, &serde_json::json!({ "tool": "test", "access": "note", "note": i })).unwrap();
+    }
+    audit::verify(&t.root).unwrap();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert_eq!(a.matches, Some(false), "{a:?}");
+    assert!(a.problems.iter().any(|p| p.contains("rewritten")), "{:?}", a.problems);
+    // The copy is evidence: the next copy does not replace it.
+    let before = fs::read(dest.join("head.json")).unwrap();
+    let e = backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap_err();
+    assert!(e.to_string().contains("does not go on from the copy"), "{e}");
+    assert_eq!(fs::read(dest.join("head.json")).unwrap(), before);
+    // Cut back below the copy: lines were removed.
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert!(a.matches == Some(false) && a.problems.iter().any(|p| p.contains("fewer")), "{a:?}");
+}
+
+#[test]
+fn audit_verify_against_says_so_by_its_exit_code() {
+    let t = T::new("", "");
+    t.pack();
+    let dest = t.base.join("backup/log");
+    backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap();
+    let run = || {
+        support::cpt()
+            .args(["audit", "verify", "--against", dest.to_str().unwrap()])
+            .current_dir(&t.root)
+            .env("CPT_CONFIG_DIR", t.base.join("config"))
+            .env("CPT_STATE_DIR", t.base.join("state"))
+            .output()
+            .unwrap()
+    };
+    let o = run();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["schema"].as_str(), v["matches"].as_bool()), (Some("cpt.audit-against/1"), Some(true)));
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    for i in 0..5 {
+        audit::append(&t.root, &serde_json::json!({ "tool": "test", "access": "note", "note": i })).unwrap();
+    }
+    assert_eq!(run().status.code(), Some(1), "a rewritten log");
+}

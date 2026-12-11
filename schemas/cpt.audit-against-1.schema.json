@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-against/1",
+  "title": "cpt audit verify --against result",
+  "description": "A copy of the audit log (cpt backup audit) held against the tree's log: whether the tree's log goes on from the head written down in the copy. matches is null when the tree no longer keeps that line and no seal ends there.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "copy",
+    "copy_lines",
+    "copy_head",
+    "lines",
+    "head",
+    "matches",
+    "problems"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.audit-against/1"
+    },
+    "copy": {
+      "type": "string"
+    },
+    "copy_lines": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "copy_head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "lines": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "matches": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

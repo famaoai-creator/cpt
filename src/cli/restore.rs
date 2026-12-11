@@ -96,16 +96,7 @@ pub(crate) fn audit_restore_cmd(place: &str, cwd: &Path, env_session: Option<&st
     }
     let root = root_of(None, cwd)?;
     let config = config_dir().ok_or("HOME is not set")?;
-    let from = match cpt::backup::audit_places(&config)?.remove(place) {
-        Some(p) => p.path,
-        None if Path::new(place).is_absolute() => PathBuf::from(place),
-        None => {
-            return Err(CptError::not_found(format!(
-                "no [audit.{place}] in {}, and {place} is no absolute folder",
-                config.join(cpt::backup::CONFIG_FILE).display()
-            )))
-        }
-    };
+    let from = cpt::backup::audit_folder(&config, place)?;
     let r = cpt::restore::audit_restore(&root, &from, &cpt::work::actor(true, None))?;
     print_json("cpt.audit-restored/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     eprintln!("cpt: the log goes on from the copy's last line ({} lines): what was recorded after it was copied is not here", r.lines);

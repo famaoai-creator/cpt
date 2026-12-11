@@ -258,6 +258,7 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt restore <generation> --missing       only the files the compartment no longer has (a person, or a restore rule)
   cpt restore <generation> --replace       in place of what it holds, backed up first (a person)
   cpt audit restore <place>                a new tree's audit log from its copy (a person)
+  cpt audit verify --against <place>       does the tree's log go on from its copy's head (cpt backup audit)
   cpt release <file> --reason <text>       clear the tags of a file you have read and found clean
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
