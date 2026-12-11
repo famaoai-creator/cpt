@@ -252,7 +252,7 @@ python3 "$KIT/bin/render-cover.py" "$CPT" "$DESIGN" out/cover.pptx \
 "$CPT" document check out/cover.pptx
 ```
 
-`$CPT` は絶対パスで指定します。表紙のテキストは PowerPoint で編集できます。デザインにロゴがある場合は `--assets` を渡します。3つのコマンドはそれぞれ、使用したロゴの SHA-256 を結果に含めます。
+`$CPT` は絶対パスで指定します。表紙のテキストは PowerPoint で編集できます。デザインにロゴがある場合は `--assets` を渡します。表紙の基になる `cpt document render` は60秒で時間切れにします。3つのコマンドはそれぞれ、使用したロゴの SHA-256 を結果に含めます。
 
 ノートを担当エージェントに渡す場合は、運用者が生成した `DESIGN.md` を対象コンパートメントの `knowledge/` に置き、Knowledge の検索結果から所有者・ノート名・SHA-256 を選びます。Workflow の `--knowledge` で明示的に渡します。スケジュールやレシピへの自動注入はありません。
 
