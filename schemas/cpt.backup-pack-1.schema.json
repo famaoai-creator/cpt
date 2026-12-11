@@ -71,6 +71,20 @@
       "items": {
         "type": "string"
       }
+    },
+    "put": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The worker that carried it on (cpt.bundle-put/1), when the place names one."
+    },
+    "ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The reference the worker gave it."
     }
   }
 }

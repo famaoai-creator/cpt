@@ -118,7 +118,7 @@ fn disposing_of_an_agreement_removes_its_part_from_every_backup() {
     fs::remove_dir_all(t.place().join(&g2.id).join("agreements/nda-ba")).unwrap();
     let v = backup::verify(&t.place().join(&g2.id), Some(&t.root)).unwrap();
     assert!(v.problems.iter().any(|p| p.contains("records no disposal")), "{v:?}");
-    let d = dispose::dispose(&t.root, NDA, &day(0), "person:me").unwrap();
+    let d = dispose::dispose(&t.root, None, NDA, &day(0), "person:me").unwrap();
     assert_eq!(d.backups.removed.len(), 2, "{:?}", d.backups);
     assert!(d.backups.unreached.is_empty());
     for g in [&g1, &g2] {
@@ -139,11 +139,11 @@ fn a_disposal_that_cannot_reach_a_backup_says_so_and_tries_again() {
     // The disk is not there now.
     let away = t.base.join("away");
     fs::rename(t.base.join("backup"), &away).unwrap();
-    let d = dispose::dispose(&t.root, NDA, &day(0), "person:me").unwrap();
+    let d = dispose::dispose(&t.root, None, NDA, &day(0), "person:me").unwrap();
     assert_eq!(d.backups.unreached.len(), 1, "{:?}", d.backups);
     assert_eq!(dispose::holdings(&t.root, NDA, &day(0)).unwrap().backups.len(), 1, "still to dispose of");
     fs::rename(&away, t.base.join("backup")).unwrap();
-    let d = dispose::dispose(&t.root, NDA, &day(0), "person:me").unwrap();
+    let d = dispose::dispose(&t.root, None, NDA, &day(0), "person:me").unwrap();
     assert_eq!(d.backups.removed.len(), 1);
 }
 
@@ -289,4 +289,90 @@ fn memory_no_disposal_could_find_stays_out() {
     let r = p.refused.iter().find(|r| r.path.ends_with("projects/-work-a/unseen.md")).expect("it stays out");
     assert!(r.why.contains("no disposal could find"), "{}", r.why);
     assert!(p.covers.is_some(), "the areas are whole: a backup of them still counts");
+}
+
+const PUT: &str = "put = \"second\"\n[backup.nas.claims]\nnda-ba = \"NDA 5\"\n";
+
+#[test]
+fn a_worker_carries_each_generation_on_and_a_disposal_removes_the_part_there_too() {
+    let t = T::new(PUT, "");
+    let second = t.second("");
+    t.answer_from_b();
+    let p = t.plan().unwrap();
+    assert_eq!(p.put.as_deref(), Some("second"));
+    let g = backup::pack(&t.root, &p, "person:me").unwrap();
+    assert_eq!((g.put.as_deref(), g.reference.as_deref()), (Some("second"), Some(g.id.as_str())));
+    assert_eq!(fs::read_to_string(second.join(&g.id).join("agreements/nda-ba/work/answer.md")).unwrap(), "built on B's price");
+    assert!(second.join(&g.id).join("manifest.json").is_file(), "the generation as it is");
+    let put: Vec<Value> = t.log().into_iter().filter(|l| l["event"].as_str().is_some_and(|e| e.starts_with("backup-put"))).collect();
+    assert_eq!(put.iter().map(|l| l["event"].as_str().unwrap()).collect::<Vec<_>>(), ["backup-put", "backup-put-done"]);
+    assert_eq!(put[1]["ok"], true);
+    assert!(backup::backed_up(&t.root, &T::a()).unwrap());
+    // Even once the generation's folder is gone (keep), what the worker holds is disposed of.
+    fs::remove_dir_all(t.place().join(&g.id)).unwrap();
+    t.terms(&format!("until = \"{}\"\n", day(-1)));
+    let h = dispose::holdings(&t.root, NDA, &day(0)).unwrap();
+    assert_eq!(h.put_backups.len(), 1, "{:?}", h.put_backups);
+    let d = dispose::dispose(&t.root, Some(&t.config), NDA, &day(0), "person:me").unwrap();
+    assert_eq!(d.backups.put_removed, vec![(g.id.clone(), "second".to_owned())], "{:?}", d.backups);
+    assert!(!second.join(&g.id).join("agreements/nda-ba").exists());
+    assert!(second.join(&g.id).join("own/work/draft.md").is_file(), "only the part");
+    assert!(t.log().iter().any(|l| l["event"] == "backup-put-part-removed" && l["id"] == g.id.as_str()));
+    assert!(dispose::holdings(&t.root, NDA, &day(0)).unwrap().is_empty(), "nothing left");
+}
+
+#[test]
+fn a_worker_that_fails_leaves_it_unbacked_and_its_removal_is_asked_again() {
+    let t = T::new(PUT, "");
+    let second = t.second("");
+    t.answer_from_b();
+    // The worker cannot put now (its folder is a file).
+    fs::write(&second, "not a folder").unwrap();
+    let e = backup::pack(&t.root, &t.plan().unwrap(), "person:me").unwrap_err();
+    assert!(e.to_string().contains("did not reach 'second'"), "{e}");
+    assert!(!backup::backed_up(&t.root, &T::a()).unwrap(), "made, not carried on");
+    let g = backup::generations(&t.root, &T::a()).unwrap();
+    assert_eq!(g[0].put, Some(false));
+    // Handed over all the same: its disposal asks the worker, until it confirms.
+    t.terms(&format!("until = \"{}\"\n", day(-1)));
+    let d = dispose::dispose(&t.root, Some(&t.config), NDA, &day(0), "person:me").unwrap();
+    assert_eq!(d.backups.unreached.len(), 1, "{:?}", d.backups);
+    assert_eq!(dispose::holdings(&t.root, NDA, &day(0)).unwrap().put_backups.len(), 1, "still to dispose of");
+    // Without the operator's folder it cannot be found either.
+    let d = dispose::dispose(&t.root, None, NDA, &day(0), "person:me").unwrap();
+    assert!(d.backups.unreached[0].1.contains("operator's folder"), "{:?}", d.backups);
+    fs::remove_file(&second).unwrap();
+    let d = dispose::dispose(&t.root, Some(&t.config), NDA, &day(0), "person:me").unwrap();
+    assert_eq!(d.backups.put_removed.len(), 1, "{:?}", d.backups);
+    assert!(dispose::holdings(&t.root, NDA, &day(0)).unwrap().is_empty());
+}
+
+#[test]
+fn a_worker_runs_only_pinned_and_as_the_operator_declares_it() {
+    let t = T::new(PUT, "");
+    // Named by the label, not declared by the operator.
+    let e = t.plan().unwrap_err();
+    assert!(e.to_string().contains("declares no [put.second]"), "{e}");
+    t.second("");
+    assert!(ext::installed(&t.config).unwrap().iter().any(|x| x["kind"] == "bundle-put" && x["id"] == "second" && x["pinned"] == true));
+    // A pin that does not hold: not run.
+    let text = fs::read_to_string(t.config.join(backup::CONFIG_FILE)).unwrap();
+    let sha = text.split('"').nth(3).unwrap().to_owned();
+    fs::write(t.config.join(backup::CONFIG_FILE), text.replace(&sha, &"0".repeat(64))).unwrap();
+    let e = backup::pack(&t.root, &t.plan().unwrap(), "person:me").unwrap_err();
+    assert!(e.to_string().contains("pinned"), "{e}");
+    let (wrong, _) = ext::check(&t.config).unwrap();
+    assert!(wrong.iter().any(|w| w.contains("bundle-put 'second'")), "{wrong:?}");
+    // What the operator may write.
+    let prog = format!("{:?}", std::env::temp_dir().join("worker").display().to_string());
+    let pin = format!("sha256 = \"{}\"\n", "0".repeat(64));
+    for (bad, why) in [
+        (format!("[put.x]\ncommand = [\"relative\"]\n{pin}"), "absolute"),
+        (format!("[put.x]\ncommand = [{prog}]\n"), "sha256"),
+        (format!("[put.x]\ncommand = [{prog}]\n{pin}env = {{ PATH = \"/tmp\" }}\n"), "CPT_PUT_"),
+        (format!("[put.x]\ncommand = [{prog}]\n{pin}timeout_secs = 0\n"), "timeout_secs"),
+    ] {
+        let e = backup::check_config(&bad).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
 }

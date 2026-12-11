@@ -14,6 +14,8 @@ pub struct T {
     pub root: PathBuf,
     /// cpt's state folder: the agents' folders under `agents/`.
     pub state: PathBuf,
+    /// The operator's folder (`backup.toml`: workers, audit places).
+    pub config: PathBuf,
 }
 
 impl T {
@@ -22,7 +24,7 @@ impl T {
     pub fn new(place: &str, terms: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        let t = T { root: base.join("work"), state: base.join("state"), base, _tmp: tmp };
+        let t = T { root: base.join("work"), state: base.join("state"), config: base.join("config"), base, _tmp: tmp };
         t.w(ROOT_FILE, "");
         t.label(place);
         t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\n");
@@ -43,9 +45,26 @@ impl T {
     pub fn w(&self, rel: &str, text: &str) {
         crate::support::write(&self.root, rel, text);
     }
-    /// The folders a plan reads: the state only (no operator's folder).
+    /// The folders a plan reads: the operator's and the state.
     pub fn folders(&self) -> backup::Folders<'_> {
-        backup::Folders { config: None, state: Some(&self.state) }
+        backup::Folders { config: Some(&self.config), state: Some(&self.state) }
+    }
+    /// The sample worker (adapters/bundle-put-folder) declared as `[put.second]`, putting
+    /// into `<base>/second`, with `extra` lines; and nas puts through it.
+    pub fn second(&self, extra: &str) -> PathBuf {
+        let exe = crate::support::package_exe("cpt-bundle-put-folder");
+        let sha = runtime::sha256_file(&exe).unwrap();
+        let dest = self.base.join("second");
+        crate::support::write(
+            &self.config,
+            backup::CONFIG_FILE,
+            &format!(
+                "[put.second]\ncommand = [{:?}]\nsha256 = \"{sha}\"\nenv = {{ CPT_PUT_DIR = {:?} }}\n{extra}",
+                exe.display().to_string(),
+                dest.display().to_string()
+            ),
+        );
+        dest
     }
     pub fn a() -> CompartmentId {
         CompartmentId::new("company-a").unwrap()

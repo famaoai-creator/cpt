@@ -2749,6 +2749,31 @@ cpt backup audit nas              # 監査ログを <config>/backup.toml の [au
   path = "/Volumes/nas/cpt-backup/audit"
   ```
 
+- **フォルダ以外の宛先（ワーカー、`cpt.bundle-put/1`）：** 中核が書くのはふつうのフォルダだけです。暗号化したストレージ、クラウド、バックアップ道具へは、運用者のプログラム（ワーカー）が世代のフォルダから運びます。
+  - 運用者が `<config>/backup.toml` の `[put.<名前>]` にプログラムを書き、ラベルの宛先が `put = "<名前>"` で選びます。宛先にワーカーを足す・変えるのはラベルを広げる変更で、人だけです。
+  - `sha256` は必ず書きます。合わない間は動かしません。環境変数を消して動かし、`env` の設定（`CPT_PUT_*` など。秘密は書かない）だけを渡します。要求のファイルを最後の引数に渡し、標準出力の JSON 1つで答えを受けます。
+  - **put：** 世代を作ったあと、ラベルのロックの中でワーカーに渡します。渡す前に監査ログに `backup-put` を残すので、ワーカーが途中で失敗しても、破棄はそこへ届きます。ワーカーが ok と答えなければ、`cpt backup pack` はエラーになり、その世代は「バックアップ済み」に数えません（世代のフォルダは残ります）。
+  - **remove：** `cpt agreement dispose` は、ワーカーに渡した世代からも契約の部分を消すよう頼みます。ワーカーが ok と答えてから `backup-put-part-removed` を残します。答えなければ `backups.unreached` に出し、次の dispose でもう一度頼みます。世代のフォルダを `keep` で消したあとも、ワーカーに渡したものは破棄の対象に残ります。
+  - 戻すときは、ワーカーの道具で世代をふつうのフォルダに取り出してから、`cpt restore` を使います（契約に `get` はありません）。
+  - 同梱の例は `cpt-bundle-put-folder`（`adapters/bundle-put-folder/`、`cargo install --path adapters/bundle-put-folder`）で、別のフォルダ（2台目のディスクなど）へ写します。
+  - 判断 `backup` の Cedar の `context.put` にワーカーの名前が出るので、統制パックの `forbid` で使わせないワーカーを決められます。`cpt ext list` に `bundle-put` として出ます。
+
+  ```toml
+  # <config>/backup.toml
+  [put.second-disk]
+  command = ["/Users/me/.cargo/bin/cpt-bundle-put-folder"]
+  sha256 = "<そのプログラムの sha256>"
+  env = { CPT_PUT_DIR = "/Volumes/second/cpt" }
+  timeout_secs = 600    # 既定 600、最大 3600
+
+  # company-c/.label.toml
+  [backup.nas]
+  path = "/Volumes/nas/cpt-backup/company-c"
+  put = "second-disk"
+  ```
+
+- **`backup.toml` は運用者のファイルとして見ます。** ワーカーのプログラムを書くファイルなので、`connections.toml` などと同じく、変わると人が `cpt ext accept` するまで、ひとりでに動くもの（tick のバックアップと監査ログの写しなど）は止まります。端末の人はそのまま使えます。初めて見たときはそのまま受け入れます。
+
 ### 復元
 
 世代をツリーへ戻します。戻すのはファイルだけです。監査ログと時計は戻しません（`restore` の行を足して記録します）。

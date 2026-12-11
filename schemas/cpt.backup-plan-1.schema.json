@@ -151,6 +151,13 @@
     "memory": {
       "type": "boolean",
       "description": "The agents' memory and conversation records go too (memory = true in the label's place): under memory/<agent>/ in each part."
+    },
+    "put": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator's worker (backup.toml [put.<name>]) that carries the generation on from its folder (cpt.bundle-put/1)."
     }
   }
 }

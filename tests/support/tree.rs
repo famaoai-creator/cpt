@@ -125,3 +125,21 @@ pub fn carry(root: &Path, compartment: &str, run: &str, who: &str, from: &str, t
         assert_eq!(cpt::hook::pre_tool_use(&payload.to_string(), &env), None, "{tool} {rel}");
     }
 }
+
+/// The program of package `package` of this workspace (its own crate, as `cpt-channel-slack`
+/// is), beside cpt as installed: built here, once, when the package's tests run alone.
+pub fn package_exe(package: &str) -> PathBuf {
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    let exe = Path::new(env!("CARGO_BIN_EXE_cpt")).with_file_name(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        let release = exe.parent().is_some_and(|d| d.ends_with("release"));
+        let mut c = Command::new(env!("CARGO"));
+        c.args(["build", "-q", "-p", package]).current_dir(env!("CARGO_MANIFEST_DIR"));
+        if release {
+            c.arg("--release");
+        }
+        assert!(c.status().unwrap().success(), "cannot build {package}");
+    }
+    exe
+}

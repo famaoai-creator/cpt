@@ -77,6 +77,7 @@ pub mod prices;
 pub mod process;
 pub mod process_evidence;
 pub mod proposal;
+pub mod put;
 pub mod queue;
 pub mod restore;
 pub mod run;

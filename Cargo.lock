@@ -792,6 +792,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-bundle-put-folder"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "cpt-channel-slack"
 version = "0.1.0"
 dependencies = [

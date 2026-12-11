@@ -65,9 +65,9 @@ fn what_came_under_an_agreement_is_listed() {
 fn disposal_waits_for_the_end_and_for_the_sessions_then_deletes_and_records() {
     let t = tree();
     session(&t);
-    let e = dispose::dispose(&t.root, "nda-ab", "2030-06-01", "person:x").unwrap_err();
+    let e = dispose::dispose(&t.root, None, "nda-ab", "2030-06-01", "person:x").unwrap_err();
     assert!(e.contains("still in force"), "{e}");
-    let e = dispose::dispose(&t.root, "nda-ab", LATER, "person:x").unwrap_err();
+    let e = dispose::dispose(&t.root, None, "nda-ab", LATER, "person:x").unwrap_err();
     assert!(e.contains("running") && e.contains("run-d"), "{e}");
     life::end(&t.root, "run-d", "other").unwrap();
 
@@ -76,7 +76,7 @@ fn disposal_waits_for_the_end_and_for_the_sessions_then_deletes_and_records() {
     assert_eq!(call(&t, "PreToolUse", "Write", Some(t.root.join("b/reviewed.md"))), None);
     origin::release(&t.root, &t.root.join("b/reviewed.md"), &CompartmentId::new("company-b").unwrap(), "person:x", "no A data").unwrap();
 
-    let d = dispose::dispose(&t.root, "nda-ab", LATER, "person:x").unwrap();
+    let d = dispose::dispose(&t.root, None, "nda-ab", LATER, "person:x").unwrap();
     assert!(d.kept.is_empty(), "{:?}", d.kept);
     assert_eq!(d.deleted.len(), 3, "{:?}", d.deleted);
     assert!(!t.root.join("b/offer.md").exists() && !t.home.join("memory/prices.md").exists());
