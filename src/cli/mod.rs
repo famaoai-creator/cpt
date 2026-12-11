@@ -35,5 +35,7 @@ mod knowledge;
 pub(crate) use knowledge::*;
 mod setup;
 pub(crate) use setup::*;
+mod backup;
+pub(crate) use backup::*;
 mod handover;
 pub(crate) use handover::*;

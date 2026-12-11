@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backup-plan/1",
+  "title": "cpt backup plan result",
+  "description": "What a generation at a place would hold now, and what stays out and why.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "to",
+    "path",
+    "include",
+    "files",
+    "parts",
+    "refused",
+    "secrets",
+    "owner_consent",
+    "claimed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backup-plan/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "inbox",
+          "work",
+          "out",
+          "share",
+          "defs",
+          "knowledge"
+        ]
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the generation's folder: own/<area>/..., own/.label.toml or agreements/<agreement>/<area>/..."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dir",
+          "files"
+        ],
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "agreement": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "basis": {
+            "enum": [
+              "owner",
+              "claim"
+            ]
+          },
+          "claim": {
+            "type": "string"
+          },
+          "claim_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "covers": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "owner_consent": {
+      "type": "boolean"
+    },
+    "claimed": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

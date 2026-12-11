@@ -438,6 +438,92 @@ fn a_tick_hands_over_an_ended_compartment_then_closes_it() {
     assert!(fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("status = \"closed\""), "{out}");
 }
 
+/// company-b, with a place outside the tree for its backups.
+fn with_backup(t: &T, extra: &str) -> PathBuf {
+    let place = t.root.parent().unwrap().join("backup/nas");
+    t.w(
+        &t.root.join("company-b/.label.toml"),
+        &format!("compartment = \"company-b\"\nallow = [\"claude\"]\n[backup.nas]\npath = '{}'\n{extra}", place.display()),
+    );
+    place
+}
+
+#[test]
+fn close_requires_backup_refuses_a_rule_deleting_data_without_a_current_backup() {
+    let t = T::new();
+    with_backup(&t, "");
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.w(&t.config.join("controls/keep.toml"), "close_requires_backup = true\n");
+    t.policy("packs = [\"keep\"]\n[[rule]]\ndecision = \"close\"\ndelete_data = true\nmode = \"live\"\n[[rule]]\ndecision = \"backup\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["close", "company-b", "--delete-data"]);
+    assert!(!ok && err.contains("close_requires_backup"), "{err}");
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(ok, "{err}");
+    // Changed since: the backup no longer holds it.
+    t.w(&t.root.join("company-b/out/later.md"), "later\n");
+    let (ok, _, err) = t.cpt(&["close", "company-b", "--delete-data"]);
+    assert!(!ok && err.contains("close_requires_backup"), "{err}");
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = t.cpt(&["close", "company-b", "--delete-data"]);
+    assert!(ok, "{err}");
+}
+
+#[test]
+fn a_tick_backs_up_as_often_as_every_says_only_with_a_backup_rule() {
+    let t = T::new();
+    let place = with_backup(&t, "every = \"1d\"\nkeep = 3\n");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(!place.exists(), "no rule, nothing tried: {out}");
+    t.policy("[[rule]]\ndecision = \"backup\"\ncompartment = \"company-b\"\nto = [\"nas\"]\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 1, "{out}");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 1, "not a day since: {out}");
+    assert!(t.log().iter().any(|l| l["event"] == "backup" && l["by"].as_str().unwrap().starts_with("policy:r-")));
+    let (ok, _, err) = t.cpt_in("company-b", &["backup", "pack", "company-b", "nas"], Some("company-b"));
+    assert!(!ok && err.contains("a session never backs a compartment up"), "{err}");
+}
+
+#[test]
+fn backup_requires_owner_consent_keeps_claims_out_of_what_a_rule_backs_up() {
+    let t = T::new();
+    let place = with_backup(&t, "[backup.nas.claims]\nnda-cb = \"NDA 5\"\n");
+    t.w(&t.root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-cb\"\nowner = \"company-c\"\nreader = \"company-b\"\npath = \"share/company-b\"\n");
+    t.w(&t.root.join("company-c/share/company-b/price.md"), "C's price");
+    support::carry(&t.root, "company-b", "rb", "company-b", "company-c/share/company-b/price.md", "company-b/work/answer.md");
+    t.w(&t.root.join("company-b/work/answer.md"), "built on C's price");
+    t.w(&t.config.join("controls/owner.toml"), "backup_requires_owner_consent = true\n");
+    t.policy("packs = [\"owner\"]\n[[rule]]\ndecision = \"backup\"\nmode = \"live\"\n");
+    // A program's backup with a claim in it: the rule does not take it.
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(!ok && err.contains("backup_requires_owner_consent"), "{err}");
+    // The tick backs up without what rests on the claim.
+    with_backup(&t, "every = \"1d\"\n[backup.nas.claims]\nnda-cb = \"NDA 5\"\n");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    let gen = fs::read_dir(&place).unwrap().flatten().next().expect(&out).path();
+    assert!(gen.join("own/out").exists() || gen.join("own/.label.toml").is_file());
+    assert!(!gen.join("agreements").exists(), "the claimed part stayed out");
+}
+
+#[test]
+fn only_the_person_adds_a_backup_place_or_a_claim() {
+    let t = T::new();
+    with_backup(&t, "");
+    t.policy("[[rule]]\ndecision = \"label\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let label = t.root.join("company-b/.label.toml");
+    let before = fs::read_to_string(&label).unwrap();
+    let set = |text: &str| cpt_fed(&t, ".", &["label", "set", "company-b"], &serde_json::json!({ "text": text }).to_string());
+    let (ok, _, err) = set(&format!("{before}[backup.nas.claims]\nnda-cb = \"NDA 5\"\n"));
+    assert!(!ok && err.contains("widens"), "{err}");
+    let (ok, _, err) = set(&format!("{before}keep = 2\n"));
+    assert!(ok, "fewer generations narrow it: {err}");
+}
+
 #[test]
 fn a_share_passes_the_senders_filters_before_anyone_decides() {
     let t = T::new();

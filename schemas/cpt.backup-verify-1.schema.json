@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backup-verify/1",
+  "title": "cpt backup verify result",
+  "description": "A generation checked against its manifest; agreement parts wholly gone count as disposed of (with a tree, its log must say so).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "path",
+    "ok",
+    "files",
+    "problems",
+    "removed_parts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backup-verify/1"
+    },
+    "path": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compartment": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "manifest_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "removed_parts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recorded": {
+      "enum": [
+        "matches",
+        "differs",
+        "absent",
+        null
+      ]
+    }
+  }
+}

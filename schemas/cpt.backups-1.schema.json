@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backups/1",
+  "title": "cpt backup list result",
+  "description": "The audit log's backup, backup-removed and backup-part-removed lines. print_json wraps a JSON array as {schema, items}.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backups/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "event",
+          "compartment",
+          "id"
+        ],
+        "properties": {
+          "event": {
+            "enum": [
+              "backup",
+              "backup-removed",
+              "backup-part-removed"
+            ]
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

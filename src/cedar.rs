@@ -277,7 +277,7 @@ mod tests {
     fn decision(extra: Value) -> Value {
         let mut c = json!({ "decision": "share", "subject": "out/a.md->company-c", "what": "share", "rule": "r-1", "mode": "live",
                             "keys_named": 1, "sample_permille": 0, "minute": 600, "weekday": 2, "decided_today": 0,
-                            "agreed_in_a_row": 0, "owners": [], "delete_data": false, "handed_over": false, "to": "company-c" });
+                            "agreed_in_a_row": 0, "owners": [], "delete_data": false, "handed_over": false, "backed_up": false, "to": "company-c" });
         if let (Value::Object(c), Value::Object(e)) = (&mut c, extra) {
             c.extend(e);
         }

@@ -71,6 +71,7 @@ pub const DELEGABLE: &[&str] = &[
     "dispatch",
     "share",
     "handover",
+    "backup",
     "release",
     "dispose",
     "prune",
@@ -384,6 +385,14 @@ pub struct Pack {
     /// [`crate::handover::handed_over`]); a close that keeps the data stays a rule's.
     #[serde(default)]
     pub close_requires_handover: bool,
+    /// close: no rule deletes a compartment's data unless its last backup holds it as it is
+    /// (see [`crate::backup::backed_up`]).
+    #[serde(default)]
+    pub close_requires_backup: bool,
+    /// backup: what a rule backs up holds another compartment's information only on its
+    /// owner's consent (`backup = true` in the agreement), never on the reader's claim.
+    #[serde(default)]
+    pub backup_requires_owner_consent: bool,
 }
 
 fn yes() -> bool {
@@ -414,6 +423,12 @@ pub struct Effective {
     /// data before the compartment is handed over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requires_handover: Option<String>,
+    /// close: a pack that says `close_requires_backup` (its name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_backup: Option<String>,
+    /// backup: a pack that says `backup_requires_owner_consent` (its name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_owner_consent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -668,7 +683,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
-            ("to", !r.to.is_empty(), &["share", "handover", "send", "act"][..]),
+            ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
@@ -906,9 +921,17 @@ fn fold(
     let mut shadowed_by = None;
     let mut agreed_min: Option<u32> = None;
     let mut requires_handover = None;
+    let mut requires_backup = None;
+    let mut requires_owner_consent = None;
     for (name, p) in packs {
         if p.close_requires_handover && decisions.iter().any(|d| d == "close") {
             requires_handover.get_or_insert_with(|| name.clone());
+        }
+        if p.close_requires_backup && decisions.iter().any(|d| d == "close") {
+            requires_backup.get_or_insert_with(|| name.clone());
+        }
+        if p.backup_requires_owner_consent && decisions.iter().any(|d| d == "backup") {
+            requires_owner_consent.get_or_insert_with(|| name.clone());
         }
         if let (Some(min), Some(k)) = (p.keep_days_min, rule.keep_days) {
             rule.keep_days = Some(k.max(min));
@@ -933,7 +956,19 @@ fn fold(
             agreed_min = Some(agreed_min.map_or(n, |m| m.max(n)));
         }
     }
-    Effective { id, rule, decisions, written_in, bound, windows, shadowed_by, shadow_agreed_min: agreed_min, requires_handover }
+    Effective {
+        id,
+        rule,
+        decisions,
+        written_in,
+        bound,
+        windows,
+        shadowed_by,
+        shadow_agreed_min: agreed_min,
+        requires_handover,
+        requires_backup,
+        requires_owner_consent,
+    }
 }
 
 fn cedar_str(s: &str) -> String {
@@ -1001,8 +1036,16 @@ pub fn as_cedar(e: &Effective) -> String {
     }
     if !r.delete_data {
         c.push("!context.delete_data".into());
-    } else if e.requires_handover.is_some() {
-        c.push("(!context.delete_data || context.handed_over)".into());
+    } else {
+        if e.requires_handover.is_some() {
+            c.push("(!context.delete_data || context.handed_over)".into());
+        }
+        if e.requires_backup.is_some() {
+            c.push("(!context.delete_data || context.backed_up)".into());
+        }
+    }
+    if e.requires_owner_consent.is_some() {
+        c.push("(context has owner_consent && context.owner_consent)".into());
     }
     if let Some(k) = r.keep_days {
         c.push(format!("(context has age_days && context.age_days >= {k})"));
@@ -1161,7 +1204,12 @@ pub struct Ask<'a> {
     pub delete_data: bool,
     /// close: the compartment is handed over (see [`crate::handover::handed_over`]).
     pub handed_over: bool,
-    /// handover: what the place takes, how many files go and how many stay.
+    /// close: the compartment's last backup holds it as it is (see [`crate::backup::backed_up`]).
+    pub backed_up: bool,
+    /// backup: every agreement part rests on its owner's consent; how many rest on a claim.
+    pub owner_consent: bool,
+    pub claimed: Option<u32>,
+    /// handover, backup: what the place takes, how many files go and how many stay.
     pub include: Vec<String>,
     pub files: Option<u32>,
     pub refused: Option<u32>,
@@ -1358,6 +1406,17 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
             a.compartment
         )));
     }
+    if let (Some(pack), "close", true, false) = (&e.requires_backup, a.decision, a.delete_data, a.backed_up) {
+        return Ok(Considered::Person(format!(
+            "pack '{pack}' says close_requires_backup: no rule deletes '{}''s data unless its last backup holds it as it is (cpt backup pack)",
+            a.compartment
+        )));
+    }
+    if let (Some(pack), "backup", false) = (&e.requires_owner_consent, a.decision, a.owner_consent) {
+        return Ok(Considered::Person(format!(
+            "pack '{pack}' says backup_requires_owner_consent: a rule backs up another compartment's information only on its owner's consent (backup = true in the agreement), not on a claim"
+        )));
+    }
     let mut scopes = scopes_of(a);
     scopes.push(format!("rule:{}", e.id));
     if let Some(h) = held(state, &scopes)? {
@@ -1449,9 +1508,15 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
         "keys_named": e.rule.keys.len() as i64, "sample_permille": (e.rule.sample * 1000.0).round() as i64,
         "minute": minute as i64, "weekday": (local.div_euclid(86_400) + 4).rem_euclid(7),
         "decided_today": live_today as i64, "agreed_in_a_row": agreed as i64,
-        "owners": a.owners, "delete_data": a.delete_data, "handed_over": a.handed_over,
+        "owners": a.owners, "delete_data": a.delete_data, "handed_over": a.handed_over, "backed_up": a.backed_up,
     });
-    if a.decision == "handover" {
+    if a.decision == "backup" {
+        ctx["owner_consent"] = json!(a.owner_consent);
+        if let Some(n) = a.claimed {
+            ctx["claimed"] = json!(n);
+        }
+    }
+    if a.decision == "handover" || a.decision == "backup" {
         ctx["include"] = json!(a.include);
         for (k, v) in [("files", a.files), ("refused", a.refused)] {
             if let Some(v) = v {

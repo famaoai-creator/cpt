@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backup-pack/1",
+  "title": "cpt backup pack result",
+  "description": "A generation made, and the older ones removed past the place's keep.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "to",
+    "path",
+    "manifest_sha256",
+    "files",
+    "refused",
+    "removed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backup-pack/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "files": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "covers": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

@@ -48,6 +48,16 @@ pub struct Holdings {
     pub until: Option<String>,
     pub held: Vec<Held>,
     pub conversations: Vec<Conversation>,
+    /// The reader's backup generations holding its part (see [`crate::backup`]): (generation,
+    /// its folder, the part's folder).
+    pub backups: Vec<(String, PathBuf, String)>,
+}
+
+impl Holdings {
+    /// Nothing left to dispose of.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.conversations.iter().all(|c| c.records.is_empty()) && self.backups.is_empty()
+    }
 }
 
 /// Everything that carries agreement `id`'s tag.
@@ -91,6 +101,7 @@ pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, crate::C
         }
     }
     held.sort_by(|a, b| a.path.cmp(&b.path));
+    let backups = crate::backup::holding(root, &a.reader, id)?;
     Ok(Holdings {
         schema: "cpt.holdings/1",
         agreement: id.to_owned(),
@@ -100,6 +111,7 @@ pub fn holdings(root: &Path, id: &str, today: &str) -> Result<Holdings, crate::C
         until: a.until.clone(),
         held,
         conversations,
+        backups,
     })
 }
 
@@ -141,6 +153,9 @@ pub struct Disposed {
     /// Conversations whose records cpt found no file for (an agent that keeps them in a
     /// database): delete them with the agent, or close the compartment.
     pub unfound: Vec<String>,
+    /// Its part removed from the reader's backup generations, and those not reached now
+    /// (their place is not there: the next disposal tries again).
+    pub backups: crate::backup::PartsRemoved,
 }
 
 /// Delete what [`holdings`] lists. The agreement must have ended, and no session that took
@@ -158,7 +173,14 @@ pub fn dispose(root: &Path, id: &str, today: &str, by: &str) -> Result<Disposed,
     if !running.is_empty() {
         return Err(format!("sessions that took the information in are running: {}; stop them first (cpt stop)", running.join(", ")));
     }
-    let mut out = Disposed { schema: "cpt.disposed/1", agreement: id.to_owned(), deleted: Vec::new(), kept: Vec::new(), unfound: Vec::new() };
+    let mut out = Disposed {
+        schema: "cpt.disposed/1",
+        agreement: id.to_owned(),
+        deleted: Vec::new(),
+        kept: Vec::new(),
+        unfound: Vec::new(),
+        backups: Default::default(),
+    };
     let targets: Vec<PathBuf> = h.held.iter().map(|x| x.path.clone()).chain(h.conversations.iter().flat_map(|c| c.records.iter().cloned())).collect();
     for c in &h.conversations {
         if c.records.is_empty() {
@@ -183,5 +205,8 @@ pub fn dispose(root: &Path, id: &str, today: &str, by: &str) -> Result<Disposed,
             Err(e) => out.kept.push((p, e.to_string())),
         }
     }
+    // The backups last: the reader's generations made while it was in force. Under the
+    // reader's label lock, so none is being made now (one made after sees it ended).
+    out.backups = crate::backup::remove_part(root, &h.reader, id, by)?;
     Ok(out)
 }

@@ -190,7 +190,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
     if policy.rules.iter().any(|r| r.covers("dispose")) {
         for ag in cpt::agreement::load(root)?.into_iter().filter(|a| !a.in_force(&today)) {
             let h = cpt::dispose::holdings(root, &ag.id, &today)?;
-            if h.held.is_empty() && h.conversations.iter().all(|c| c.records.is_empty()) {
+            if h.is_empty() {
                 continue;
             }
             if h.conversations.iter().any(|c| c.running) {
@@ -262,8 +262,12 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         if l.end == cpt::expiry::End::Handover && !handed_over {
             return Err(format!("not closed: '{id}''s out/ changed since its last bundle"));
         }
-        // A pack that wants a handover before the data goes: without one, close keeps the data.
-        let delete_data = delete_data && (handed_over || !policy.rules.iter().any(|r| r.covers("close") && r.requires_handover.is_some()));
+        let backed_up = cpt::backup::backed_up(root, id)?;
+        // A pack that wants a handover or a backup before the data goes: without it, close
+        // keeps the data.
+        let delete_data = delete_data
+            && (handed_over || !policy.rules.iter().any(|r| r.covers("close") && r.requires_handover.is_some()))
+            && (backed_up || !policy.rules.iter().any(|r| r.covers("close") && r.requires_backup.is_some()));
         let a = cpt::autonomy::Ask {
             decision: "close",
             compartment: id.as_str(),
@@ -271,12 +275,19 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             what: "close",
             delete_data,
             handed_over,
+            backed_up,
             ..Default::default()
         };
         let by = by_rule("close", &a, root, None).map_err(|e| e.to_string())?;
         let r = cpt::life::close(root, id, &state.join("agents"), &config, delete_data, &by)?;
         serde_json::to_value(&r).map_err(|e| e.to_string())
     })?;
+    // Backups whose every has passed, by backup rules (after the closes: a closed one is not
+    // backed up again).
+    match backups_tick(root, &policy, cpt::clock::now_unix()) {
+        Ok(b) => done.extend(b),
+        Err(e) => done.push(json!({ "decision": "backup", "error": e.to_string() })),
+    }
     let flows = flows_tick(root, &config, &state, &policy)?;
     // The keys' records, where rules read them (key_record, context.keys_weakest).
     cpt::judgment::refresh(root, &state)?;
