@@ -3,7 +3,6 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
 #[path = "support/tree.rs"]
 mod tree;
 
