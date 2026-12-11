@@ -849,7 +849,18 @@ pub fn run(
         }
         let beginning = matches!(args.first(), Some(&"begin-stream") | Some(&"begin-replay"));
         let mut invocation = if beginning {
-            Some(crate::capture_io::open(state, &place.root, place.compartment.as_str(), event, operation, destination, replay_file.as_deref(), slot, expires, &reg.sha256)?)
+            Some(crate::capture_io::open(
+                state,
+                &place.root,
+                place.compartment.as_str(),
+                event,
+                operation,
+                destination,
+                replay_file.as_deref(),
+                slot,
+                expires,
+                &reg.sha256,
+            )?)
         } else if let Some(id) = requested_invocation {
             Some(crate::capture_io::validate(
                 state,

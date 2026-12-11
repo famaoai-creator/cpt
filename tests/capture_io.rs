@@ -116,7 +116,6 @@ fn a_continuous_command_rejects_an_ended_invocation_before_opening_the_device() 
     assert!(err.contains("capture invocation ended or expired"), "{err}");
 }
 
-
 #[test]
 fn ending_an_invocation_stops_a_stream_while_the_device_is_open() {
     let (t, event) = fixture();
@@ -162,7 +161,11 @@ fn a_replay_invocation_is_begun_checked_and_ended() {
     let (ok, v, err) = t.cpt(&["capture-audio", "begin-replay", &event, "--to", "audio.example", "--file", replay], false);
     assert!(ok, "{err}");
     let invocation = v["invocation"].as_str().unwrap();
-    assert_eq!(v["expires"].as_i64().unwrap() - v["slot"].as_i64().unwrap(), 601, "the replay invocation covers the whole grant, not one 60-second segment: {v}");
+    assert_eq!(
+        v["expires"].as_i64().unwrap() - v["slot"].as_i64().unwrap(),
+        601,
+        "the replay invocation covers the whole grant, not one 60-second segment: {v}"
+    );
     let (ok, again, err) = t.cpt(&["capture-audio", "check-replay", &event, "--to", "audio.example", "--file", replay, "--invocation", invocation], false);
     assert!(ok && again["invocation"] == invocation, "{err}{again}");
     let (ok, _, err) = t.cpt(&["capture-audio", "end-io", invocation], false);

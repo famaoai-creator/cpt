@@ -225,6 +225,8 @@ mod tests {
         let mut expired = opened.clone();
         expired.expires = crate::clock::now_unix() - 1;
         save(&state, &expired).unwrap();
-        assert!(validate(&state, &root, "company-a", "e1", REPLAY, Some("audio.example"), Some("work/clips/replay.wav"), true, 10, 20, "reg", &opened.id).is_err());
+        assert!(
+            validate(&state, &root, "company-a", "e1", REPLAY, Some("audio.example"), Some("work/clips/replay.wav"), true, 10, 20, "reg", &opened.id).is_err()
+        );
     }
 }
