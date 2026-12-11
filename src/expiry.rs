@@ -125,7 +125,8 @@ pub fn warn_from(l: &Label) -> Option<String> {
 /// Where `l` is on `today` (`YYYY-MM-DD`).
 pub fn phase(l: &Label, today: &str) -> Phase {
     match l.status {
-        Status::Closing => return Phase::Closing,
+        // A restore putting the files back: no session uses it, as while closing.
+        Status::Closing | Status::Restoring => return Phase::Closing,
         Status::Closed => return Phase::Closed,
         Status::Active => {}
     }

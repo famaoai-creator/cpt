@@ -78,6 +78,7 @@ pub mod process;
 pub mod process_evidence;
 pub mod proposal;
 pub mod queue;
+pub mod restore;
 pub mod run;
 pub mod runtime;
 pub mod seam;

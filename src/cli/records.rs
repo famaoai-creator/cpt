@@ -32,6 +32,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 }
             }
         }
+        ["audit", "restore", place] => audit_restore_cmd(place, &cwd, env_session.as_deref()),
         ["audit", "stats", rest @ ..] => {
             let root = root_of(rest.first().copied(), &cwd)?;
             let mut v = cpt::index::stats(&root)?;

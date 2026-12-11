@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.restored/1",
+  "title": "cpt restore result",
+  "description": "What a restore put back, beside, left as it was, and removed; the generation made first (--replace); the label's until and where it is today; the secrets to set again (names only).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "generation",
+    "into",
+    "mode",
+    "placed",
+    "beside",
+    "kept",
+    "removed",
+    "refused",
+    "reopened",
+    "phase",
+    "secrets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.restored/1"
+    },
+    "generation": {
+      "type": "string"
+    },
+    "into": {
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "as",
+        "missing",
+        "replace"
+      ]
+    },
+    "placed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "beside": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "before": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reopened": {
+      "type": "boolean"
+    },
+    "until": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "open",
+        "grace",
+        "ended",
+        "closing",
+        "closed"
+      ]
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

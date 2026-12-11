@@ -234,6 +234,9 @@ pub enum Status {
     Closing,
     /// Memory and credentials are gone; the label stays as a record. Nothing runs.
     Closed,
+    /// `cpt restore --replace` is putting a generation back; running it again resumes.
+    /// Nothing runs.
+    Restoring,
 }
 
 impl fmt::Display for Status {
@@ -242,6 +245,7 @@ impl fmt::Display for Status {
             Status::Active => "active",
             Status::Closing => "closing",
             Status::Closed => "closed",
+            Status::Restoring => "restoring",
         })
     }
 }

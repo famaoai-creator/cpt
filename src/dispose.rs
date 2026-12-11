@@ -173,6 +173,13 @@ pub fn dispose(root: &Path, id: &str, today: &str, by: &str) -> Result<Disposed,
     if !running.is_empty() {
         return Err(format!("sessions that took the information in are running: {}; stop them first (cpt stop)", running.join(", ")));
     }
+    // The disposal itself, before anything goes: a restore reads it, even where nothing of
+    // the agreement is left in the tree to delete (see crate::restore).
+    audit::append(
+        root,
+        &json!({ "tool": "cpt agreement dispose", "access": "dispose", "event": "dispose", "allowed": true, "agreement": id,
+                 "owner": h.owner, "compartment": h.reader, "by": by }),
+    )?;
     let mut out = Disposed {
         schema: "cpt.disposed/1",
         agreement: id.to_owned(),

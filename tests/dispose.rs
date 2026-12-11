@@ -85,7 +85,10 @@ fn disposal_waits_for_the_end_and_for_the_sessions_then_deletes_and_records() {
     assert!(t.home.join("projects/-work-b/conv-other99.jsonl").exists());
     assert!(t.root.join("a/to-b/price.md").exists(), "the owner's own stays");
     let records: Vec<Value> = audit::read(&t.root, None, None).unwrap().into_iter().filter(|e| e["access"] == "dispose").collect();
-    assert_eq!(records.len(), 3);
+    // The disposal first, then one line per file before it goes.
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0]["event"], "dispose");
+    assert_eq!(records.iter().filter(|r| r["path"].is_string()).count(), 3);
     assert!(records.iter().all(|r| r["agreement"] == "nda-ab" && r["by"] == "person:x"));
     assert!(audit::verify(&t.root).is_ok());
     // Nothing is left to hold.
