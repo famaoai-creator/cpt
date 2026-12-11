@@ -24,6 +24,7 @@ pub mod audit;
 pub mod autonomy;
 pub mod boxed;
 pub mod budget;
+pub mod bundle;
 pub mod capture;
 pub mod cedar;
 pub mod channel;
