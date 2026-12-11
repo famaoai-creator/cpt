@@ -34,6 +34,8 @@
 //!   write it), unless a route hands it to another compartment that accepts it.
 //! * Routing is by rules a person writes, never by a model. An item that matches no route,
 //!   or routes of two compartments, stays where its source is.
+//! * An item that goes to another compartment passes that compartment's filters before it
+//!   lands there ([`stops_at`]): what they hold or refuse waits where it came in.
 //! * Only tools that only read are used. A recipe opens a work item; nothing is sent or
 //!   changed outside. A recipe with `run` hands its works to an agent of a narrow role
 //!   (no shell, no talk, no devices, its writes and connections named), at most `daily`
@@ -1125,6 +1127,16 @@ pub(crate) struct Landed {
     pub(crate) works: Vec<String>,
 }
 
+/// Why `body`, about to land at `rel` in `to`'s inbox from another compartment, does not go
+/// there now, if it does not: a filter of `to` refuses or holds it at `intake`. Asked before
+/// it lands: what a filter keeps back is not put in the receiver's folder.
+pub(crate) fn stops_at(root: &Path, state: &Path, to: &CompartmentId, body: &[u8], rel: &str) -> Result<Option<String>, String> {
+    // Not knowing the filters is no pass: the item stays where it is.
+    let config = cpt_client::env::config_dir().ok_or("HOME is not set: the filters cannot be read")?;
+    // The same question [`crate::filter::item`] asks once it has landed: asked once.
+    Ok(crate::filter::stops(&crate::filter::check(root, &config, state, to, "intake", body, json!({ "path": rel }))?))
+}
+
 /// Put an item where it belongs (`inbox/<source>/<sid>.json` of `to`) and open its works.
 #[allow(clippy::too_many_arguments)]
 fn land(ctx: &Ctx, to: &Compartment, source: &str, id: &str, hash: &str, bytes: Option<&[u8]>, rel: &str, by: &str) -> Result<Landed, String> {
@@ -1264,6 +1276,10 @@ pub struct Outcome {
     pub landed: usize,
     pub routed: BTreeMap<String, usize>,
     pub refused_routes: BTreeMap<String, usize>,
+    /// Items a route sent to a compartment whose filter keeps them back: they wait here
+    /// (`cpt intake dispatch` lists them) until a person lets them through.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub held_routes: BTreeMap<String, usize>,
     pub ambiguous: usize,
     /// Items that failed to land this time (they are tried again), and those set aside
     /// after failing [`TRIES`] times.
@@ -1352,11 +1368,28 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
             // No rule decided it: the classifier will say whose it is (it stays here, with
             // no work opened, until then).
             let classify = matches!(routed, Ok(None)) && s.classify.is_some() && !crate::classify::candidates(all, &c.id, name).is_empty();
-            let (to, to_source) = destination(all, c, name, routed, &mut o);
-            let landed_now = land_with(ctx, to, &to_source, &id, &hash, Some(&body), &rel_for(&to_source), &format!("intake:{}/{name}", c.id), !classify);
-            if classify && landed_now.is_ok() {
-                crate::classify::wait(ctx.state, &c.id, name, &id, &hash, &rel_for(name), ctx.now)?;
-                o.to_classify += 1;
+            let by = format!("intake:{}/{name}", c.id);
+            let (mut to, mut to_source) = destination(all, c, name, routed, &mut o);
+            // A filter of the receiver keeps it back: it waits here, with no work opened,
+            // as an item no rule decided does.
+            let mut held_for = None;
+            if to.id != c.id {
+                if stops_at(ctx.root, ctx.state, &to.id, &body, &rel_for(&to_source))?.is_some() {
+                    *o.held_routes.entry(to.id.to_string()).or_default() += 1;
+                    held_for = Some(to.id.clone());
+                    (to, to_source) = (c, name.to_owned());
+                } else {
+                    *o.routed.entry(to.id.to_string()).or_default() += 1;
+                }
+            }
+            let landed_now = land_with(ctx, to, &to_source, &id, &hash, Some(&body), &rel_for(&to_source), &by, !classify && held_for.is_none());
+            if landed_now.is_ok() {
+                if let Some(for_) = &held_for {
+                    crate::classify::hold(ctx.root, ctx.state, &c.id, name, &id, &hash, &rel_for(name), for_, &by, ctx.now)?;
+                } else if classify {
+                    crate::classify::wait(ctx.state, &c.id, name, &id, &hash, &rel_for(name), ctx.now)?;
+                    o.to_classify += 1;
+                }
             }
             match landed_now {
                 Ok(l) => {
@@ -1422,10 +1455,8 @@ fn destination<'a>(
                     .map(|(n, _)| (x, n.clone()))
             });
             match accepting {
-                Some((x, n)) => {
-                    *o.routed.entry(t.to_string()).or_default() += 1;
-                    (x, n)
-                }
+                // Counted as routed by the caller, once it goes there.
+                Some((x, n)) => (x, n),
                 None => {
                     // Not accepted (or not active): it stays with its source.
                     *o.refused_routes.entry(t.to_string()).or_default() += 1;
@@ -1495,6 +1526,9 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
             (_, Ok(Some(r)), Some(f)) => Err(vec![r, f]),
         };
         let (to, to_source) = destination(all, c, name, routed, &mut o);
+        if to.id != c.id {
+            *o.routed.entry(to.id.to_string()).or_default() += 1;
+        }
         let base = format!("{}/{to_source}/{}", crate::life::INBOX, sid(&id));
         let rel = format!("{base}.{}", cap.ext);
         // What the system said of it, beside it: what the window was, for whoever reads it.
@@ -1712,7 +1746,7 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &Outcome, lande
         ctx.root,
         &json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": c.id, "source": name, "kind": kind,
                  "allowed": o.ok, "items": o.items, "new": o.new, "changed": o.changed, "baseline": o.baseline,
-                 "routed": o.routed, "refused_routes": o.refused_routes, "ambiguous": o.ambiguous,
+                 "routed": o.routed, "refused_routes": o.refused_routes, "held_routes": o.held_routes, "ambiguous": o.ambiguous,
                  "failed": o.failed, "set_aside": o.set_aside, "refused_names": o.refused_names, "refused_bundles": o.refused_bundles,
                  "landed": rows(by_place.get(own.as_str()).map(Vec::as_slice).unwrap_or_default()), "error": o.error.as_deref().map(error_class) }),
     );

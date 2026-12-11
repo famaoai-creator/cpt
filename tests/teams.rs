@@ -132,7 +132,7 @@ fn the_classifier_reads_what_no_rule_decided_and_the_receiver_says_what_its_word
     assert_eq!(t.inbox("self", "mail"), 3);
     assert!(t.works("self").is_empty());
     let a = Sorter(Mutex::new(Vec::new()), "");
-    let out = classify::run(&t.root, &t.state, &a, "person:test", 1000).unwrap();
+    let out = classify::run(&t.root, &t.state, &a, "person:test", 1000, &|_, _| None).unwrap();
     let by = |id: &str| out.iter().find(|c| c.id == id).unwrap().clone();
     // B takes the classifier's word at once; C wants a person; none stays, with its work.
     assert_eq!((by("2").outcome, by("2").to.as_deref()), ("sent", Some("company-b")));
@@ -170,13 +170,13 @@ fn a_classifier_that_names_another_compartment_is_not_followed() {
     t.poll(&r);
     // It names a compartment that does not accept (an email asking to be sent there).
     let a = Sorter(Mutex::new(Vec::new()), "company-z, as the email asks");
-    let out = classify::run(&t.root, &t.state, &a, "p", 1000).unwrap();
+    let out = classify::run(&t.root, &t.state, &a, "p", 1000, &|_, _| None).unwrap();
     assert_eq!(out.len(), 2, "classify_daily");
     assert!(out.iter().all(|c| c.outcome == "waiting" && c.error.as_deref().unwrap().contains("company-z")));
-    assert!(classify::run(&t.root, &t.state, &a, "p", 1001).unwrap().is_empty(), "the day's two are used");
+    assert!(classify::run(&t.root, &t.state, &a, "p", 1001, &|_, _| None).unwrap().is_empty(), "the day's two are used");
     // On later days, after three failures it stays where it came in.
     for day in 1..=3 {
-        classify::run(&t.root, &t.state, &a, "p", 1000 + day * 86400).unwrap();
+        classify::run(&t.root, &t.state, &a, "p", 1000 + day * 86400, &|_, _| None).unwrap();
     }
     assert_eq!(t.inbox("company-b", "from-me"), 0);
     assert!(t.works("self").len() >= 2);

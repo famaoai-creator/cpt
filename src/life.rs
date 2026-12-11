@@ -653,7 +653,9 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
 /// Refused while it carries information from a compartment other than `to`; a person's
 /// `cpt release` comes first.
-pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<PathBuf, crate::CptError> {
+/// `expect`: the sha256 of the content the filters and the decision were about: those bytes
+/// are shared, or none.
+pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, crate::CptError> {
     let r = locate(file, cwd)?;
     let Location::Compartment { label, label_dir, root } = &r.location else {
         return Err(crate::CptError::not_found(format!("{} is in no compartment", r.path.display())));
@@ -676,9 +678,15 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str) -> Result<Pa
             foreign.join(", ")
         )));
     }
+    if let Some(h) = expect {
+        let now = crate::work::read_artifact(&r.path).map_err(|e| format!("cannot read {}: {e}", r.path.display()))?;
+        if audit::sha256_hex(&now) != h {
+            return Err(format!("{} changed since the filters read it: nothing is shared; run cpt share again", r.path.display()).into());
+        }
+    }
     let name = r.path.file_name().ok_or("no file name")?;
     let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
-    Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, None)?)
+    Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, expect)?)
 }
 
 #[cfg(test)]

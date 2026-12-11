@@ -440,3 +440,77 @@ fn a_tick_hands_over_an_ended_compartment_then_closes_it() {
     assert!(fs::read_dir(&place).unwrap().count() == 1, "one bundle: {out}");
     assert!(fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("status = \"closed\""), "{out}");
 }
+
+#[test]
+fn a_share_passes_the_senders_filters_before_anyone_decides() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"share\"\ncompartment = \"company-b\"\nto = [\"company-c\"]\nmode = \"live\"\n");
+    t.w(&t.root.join("company-b/out/card.md"), "pay with 4111 1111 1111 1111\n");
+    t.w(&t.root.join("company-b/out/token.md"), &format!("the key is ghp_{}\n", "a1B2".repeat(9)));
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    // Held: not shared, and the rule is not asked (none of its decisions is used).
+    let (ok, _, err) = t.cpt_in("company-b", &["share", "out/card.md", "company-c"], None);
+    assert!(!ok && err.contains("a filter holds it for the person (card)") && err.contains("cpt filter pass company-b"), "{err}");
+    assert!(!t.root.join("company-b/share/company-c/card.md").exists());
+    assert!(!t.state.join("autonomy/decided.json").exists(), "the rule decided nothing");
+    // Refused: never, and a person cannot let it through.
+    let (ok, _, err) = t.cpt_in("company-b", &["share", "out/token.md", "company-c"], None);
+    assert!(!ok && err.contains("a filter refuses it (secret)"), "{err}");
+    assert!(!t.root.join("company-b/share/company-c/token.md").exists());
+    // The person lets the held one through: now the rule decides, and it is shared.
+    let held = cpt::filter::list(&t.state, &b).into_iter().find(|o| o.verdict == cpt::filter::Verdict::Hold).unwrap();
+    assert_eq!(held.stage, "send");
+    cpt::filter::pass(&t.root, &t.state, &b, &held.sha256, "person:test", "a test card number").unwrap();
+    let (ok, _, err) = t.cpt_in("company-b", &["share", "out/card.md", "company-c"], None);
+    assert!(ok, "{err}");
+    assert!(t.root.join("company-b/share/company-c/card.md").is_file());
+}
+
+/// Two mails no route decides; the second says LEAK.
+struct TwoMails;
+impl cpt::intake::Reader for TwoMails {
+    fn read(&self, _c: &cpt::intake::Compartment, _s: &cpt::intake::Source) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "messages": [{ "id": "1", "subject": "the plan for Q3" }, { "id": "2", "subject": "LEAK: another company's price" }] }))
+    }
+}
+
+struct ForC;
+impl cpt::handoff::Agent for ForC {
+    fn ask(&self, _dir: &Path, _role: &str, _resume: Option<&str>, _task: &str, _ext: &str) -> cpt::work::Handed {
+        cpt::work::Handed { llm: "claude".into(), answer: "company-c: a plan".into(), ..Default::default() }
+    }
+}
+
+#[test]
+fn a_dispatch_rules_keys_read_the_item_before_it_is_sent_on() {
+    let t = T::new();
+    t.w(
+        &t.root.join("self/.label.toml"),
+        &format!(
+            "compartment = \"self\"\npersonal = true\nallow = [\"claude\", \"chatgpt:gmail\"]\n[role.sorter]\n{READER}[role.checker]\n{READER}\
+             [intake.mail]\nkind = \"pull\"\nfrom = \"chatgpt:gmail\"\ntool = \"search_emails\"\nitems = \"/messages\"\nid = \"/id\"\nfirst = \"emit\"\nclassify = \"sorter\"\n"
+        ),
+    );
+    t.w(
+        &t.root.join("company-c/.label.toml"),
+        "compartment = \"company-c\"\nallow = []\n[intake.from-me]\nkind = \"routed\"\nfrom = \"self/mail\"\nabout = \"C: plans\"\n",
+    );
+    // Two proposals for company-c wait (no rule yet).
+    cpt::intake::poll(&cpt::intake::Ctx { root: &t.root, state: &t.state, now: 1000, force: true }, None, &TwoMails).unwrap();
+    let out = cpt::classify::run(&t.root, &t.state, &ForC, "program", 1000, &|_, _| None).unwrap();
+    assert_eq!(out.iter().filter(|o| o.outcome == "proposed").count(), 2, "{out:?}");
+    // A live rule with a key: the poll's round turns the key on each item, where it waits.
+    t.policy("[[rule]]\ndecision = \"dispatch\"\ncompartment = \"self\"\nsource = \"self/mail\"\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    let (_, out, err) = t.cpt(&["intake", "poll"]);
+    let inbox = t.root.join("company-c/inbox/from-me");
+    assert_eq!(fs::read_dir(&inbox).map(|d| d.count()).unwrap_or(0), 1, "only what the key said OK to went on\n{out}\n{err}");
+    assert!(fs::read_to_string(fs::read_dir(&inbox).unwrap().next().unwrap().unwrap().path()).unwrap().contains("the plan for Q3"));
+    let keys: Vec<_> = t.log().into_iter().filter(|l| l["event"] == "key" && l["decision"] == "dispatch").collect();
+    assert_eq!(keys.iter().map(|k| k["word"].as_str().unwrap_or_default().starts_with("ok")).collect::<Vec<_>>(), [true, false], "{keys:?}");
+    // The other stays a proposal for the person; a program's dispatch does not get past the key either.
+    let left = cpt::classify::proposals(&t.root, &t.state).unwrap();
+    assert_eq!((left.len(), left[0]["state"].as_str()), (1, Some("proposed")));
+    let (ok, _, err) = t.cpt(&["intake", "dispatch", left[0]["item"].as_str().unwrap(), "company-c"]);
+    assert!(!ok && err.contains("not asked again"), "{err}");
+    assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+}

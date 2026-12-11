@@ -100,7 +100,7 @@ pub const RECORD_DAILY_MAX: u32 = 20;
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the compartment's files.
-pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge"];
+pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge", "dispatch"];
 /// What a policy never delegates: the person answers for these.
 pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin", "ext"];
 
@@ -777,7 +777,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             let say = |why: String| json!({ "id": id, "decision": rule.decision, "why": why });
             if !rule.keys.is_empty() && spec.actions.iter().any(|a| !KEYED.contains(&a.as_str())) {
-                return Err(format!("{origin}: rule {}: @keys is for share, release, send, answer and knowledge only", spec.name));
+                return Err(format!("{origin}: rule {}: @keys is for {} only", spec.name, KEYED.join(", ")));
             }
             if spec.actions.iter().any(|a| a == "answer") && rule.keys.is_empty() {
                 return Err(format!("{origin}: rule {}: an answer rule names @keys (the read-only roles that answer)", spec.name));
@@ -1179,7 +1179,7 @@ pub struct Ask<'a> {
     pub effect: Option<&'a str>,
     /// act: the matter the write is asked in: its process, state and the states it visited.
     pub matter: Option<(&'a str, &'a str, Vec<String>)>,
-    /// act, send: what cpt's filters found that still counts (`injection`, `secret`, ...).
+    /// act, send, share: what cpt's filters found that still counts (`injection`, `secret`, ...).
     pub flags: Vec<String>,
     /// record: when the thing is scheduled (unix seconds, start and end), as its calendar says.
     pub scheduled: Option<(i64, i64)>,

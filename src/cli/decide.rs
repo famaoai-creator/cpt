@@ -160,7 +160,19 @@ pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option
     };
     let src = format!("{c}/{source}");
     let a = cpt::autonomy::Ask { decision: "dispatch", compartment: c, source: Some(&src), subject: item, what: to, ..Default::default() };
-    person_or_rule("cpt intake dispatch", &a, env_session, root, None).map(|(by, _)| by)
+    // A rule's keys read the item where it waits (roles of the compartment it came into).
+    let id = cpt::CompartmentId::new(c)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let keys =
+        cpt::classify::proposals(root, &state)?.into_iter().find(|p| p["item"] == item).and_then(|p| p["path"].as_str().map(PathBuf::from)).map(|path| {
+            let doing = if to == "keep" {
+                format!("it stays in the compartment '{c}', whose recipes then work on it")
+            } else {
+                format!("it is sent on to the compartment '{to}', as that compartment's own")
+            };
+            (&id, key_task(&path, &doing))
+        });
+    person_or_rule("cpt intake dispatch", &a, env_session, root, keys).map(|(by, _)| by)
 }
 
 /// Only a live rule (and its keys): what cpt does on its own (`cpt autonomy tick`).

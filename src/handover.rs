@@ -214,11 +214,7 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
                 Some(format!("carries information from {}; review it and run cpt release first", foreign.join(", ")))
             } else if let Some((config, state)) = filters {
                 let o = crate::filter::check(root, config, state, c, "send", &bytes, json!({ "handover": to, "file": rel }))?;
-                match o.effective() {
-                    crate::filter::Verdict::Refuse => Some(format!("a filter refuses it ({})", o.flags().join(", "))),
-                    crate::filter::Verdict::Hold => Some(format!("a filter holds it for the person ({}): cpt filter lists it", o.flags().join(", "))),
-                    _ => None,
-                }
+                crate::filter::stops(&o)
             } else {
                 None
             };

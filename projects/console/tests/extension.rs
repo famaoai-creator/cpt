@@ -5,13 +5,18 @@ use cpt_console::extension::{sha256_file, Extensions};
 use cpt_console::model::View;
 use cpt_console::source::Source;
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
+/// Writes an executable script. A child writes it, not this process: a write handle opened here
+/// is copied into whatever child another test forks at that moment, and until that child execs,
+/// the kernel refuses to run the script ("Text file busy").
 fn program(dir: &Path, name: &str, body: &str) -> String {
     let p = dir.join(name);
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sh = Command::new("sh").args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"]).arg(&p).stdin(Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success(), "the script {} was not written", p.display());
     p.to_string_lossy().into_owned()
 }
 

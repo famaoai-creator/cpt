@@ -886,17 +886,32 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 return Err(CptError::not_found(format!("{} is in no compartment", r.path.display())));
             };
             let subject = format!("{}->{to}", r.path.display());
+            // The sender's filters first, whoever decides: what they refuse or hold is not
+            // shown to another compartment, and a rule (and its keys) is not asked about it.
+            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+            let bytes = cpt::work::read_artifact(&r.path).map_err(|e| format!("cannot read {}: {e}", r.path.display()))?;
+            let rel = r.path.strip_prefix(root).unwrap_or(&r.path).display().to_string();
+            let found = cpt::filter::check(root, &config, &state, &from, "send", &bytes, json!({ "share": to, "file": rel }))?;
+            if let Some(why) = cpt::filter::stops(&found) {
+                return Err(CptError::refused(format!(
+                    "{} is not shared with '{to}': {why}. Change the file; held content a person may let through (cpt filter pass {from} {})",
+                    r.path.display(),
+                    &found.sha256[..12]
+                )));
+            }
             let a = cpt::autonomy::Ask {
                 decision: "share",
                 compartment: from.as_str(),
                 subject: &subject,
                 what: "share",
                 to: Some(to.as_str()),
+                flags: found.flags(),
                 ..Default::default()
             };
             let task = key_task(&r.path, &format!("it is shown to the compartment '{to}'"));
             let (by, _) = person_or_rule("cpt share", &a, env_session.as_deref(), root, Some((&from, task)))?;
-            let dest = cpt::life::share(&r.path, &to, &cwd, &by)?;
+            // The bytes the filters saw are the bytes shared, or none.
+            let dest = cpt::life::share(&r.path, &to, &cwd, &by, Some(&found.sha256))?;
             println!("{}", dest.display());
             Ok(ExitCode::SUCCESS)
         }
