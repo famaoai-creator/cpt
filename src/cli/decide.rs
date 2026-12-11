@@ -96,7 +96,7 @@ pub(crate) fn record_start(
     let mut a = a.clone();
     a.actor = Some("program");
     let (by, again) = by_rule_again(what, &a, &place.root, None)?;
-    let id = by.strip_prefix("policy:").and_then(|x| x.split(' ').next()).ok_or("a rule decided, but its id is not in its name")?.to_owned();
+    let id = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?.to_owned();
     rule_of(&cpt::autonomy::load(&config)?, &id, by, !again)
 }
 
@@ -118,7 +118,7 @@ pub(crate) fn adhoc_start(place: &cpt::work::Place, event: &str, minutes: u32, e
     if !rule {
         return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
     }
-    let id = by.strip_prefix("policy:").and_then(|x| x.split(' ').next()).ok_or("a rule decided, but its id is not in its name")?.to_owned();
+    let id = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?.to_owned();
     let config = config_dir().ok_or("HOME is not set")?;
     Ok(RuleStart { by, rule: Some(id), fresh: true, lead: 0, overrun: 0, policy_sha256: cpt::autonomy::load(&config)?.sha256 })
 }

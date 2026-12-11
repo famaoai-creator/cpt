@@ -6,10 +6,11 @@ Part 1, who may act (every combination, exhaustively):
     on stdin or the person's console grant.
   people_only(op) = person(); src/cli/decide.rs person_or_rule: the person, else refused in
     or under a session, else a live rule (by_rule) for a program.
-  Person-only operations and their guards:
-    cpt unhold, cpt autonomy check, cpt ext accept, cpt secret set, cpt label set that widens,
-    cpt restore --replace (which alone reopens a closed compartment; src/cli/restore.rs decide),
-    cpt audit restore: people_only.
+  Person-only operations and their guards (policy section 2: writing and ratifying the rules,
+  and what makes a program the person; every other decision a rule may take, see A14):
+    cpt autonomy init, cpt autonomy check, cpt ext accept (every file: the limits and grants),
+    cpt console grant (a terminal on stdin), cpt audit restore (no log yet to record a rule's
+    decision in): people_only.
     a proposal (policy rule, extension grant, label that widens) applied from the queue
       (src/queue.rs answer -> src/proposal.rs decide): answered at the terminal
       (cpt queue answer: people_only, by person:<name>), on a channel (src/cli/matters.rs:
@@ -22,7 +23,8 @@ Part 1, who may act (every combination, exhaustively):
   Known bad: person() before the parents check (env -u CPT_SESSION and a terminal from
   `script`); and the proposal guard with both of its checks removed.
 
-Part 2, only the person widens a label (src/cli/setup.rs `cpt label set`, src/label.rs set),
+Part 2, a narrowing never widens a label (src/cli/setup.rs `cpt label set`, src/label.rs set
+with may_widen false: what the person or a label rule naming `widen` did not decide),
 explicit-state:
   R  a program's `cpt label set`, a narrowing decided by a live `label` rule:
        narrows (read the label, compare)  ->  decide (person_or_rule: the rule)  ->
@@ -51,8 +53,8 @@ def const_list(name):
 
 # ---- part 1 ----
 
-PERSON_ONLY = ["cpt unhold", "cpt autonomy check", "cpt ext accept", "cpt secret set", "cpt label set (widens)",
-               "cpt restore --replace", "cpt audit restore", "proposal apply (policy, ext, widening label)"]
+PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt ext accept", "cpt console grant", "cpt audit restore",
+               "proposal apply (policy, ext, widening label)"]
 CALLERS = ["terminal", "console", "channel", "surface", "answer rule", "program"]
 
 
@@ -183,7 +185,7 @@ if __name__ == "__main__":
     r = part1(proposal_guards=0, via_asked=False)
     print(f"  {'OK  ' if r else 'FAIL'} mutation: the proposal's checks and [[via]]'s ASKED removed (expect a counterexample): {r}")
     ok &= r is not None
-    print("A3 only the person widens a label (a rule's narrowing against the person's)")
+    print("A3 a rule's narrowing never widens a label (against the person's narrowing)")
     ok &= not report("before the fix (expect W: the rule widens back what the person narrowed)", check(*label_model(fixed=False)))
     ok &= report("as fixed: W, L", check(*label_model(fixed=True)))
     sys.exit(0 if ok else 1)

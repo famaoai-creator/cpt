@@ -301,7 +301,7 @@ fn questions_go_to_the_compartments_own_channel_and_a_reply_answers_only_where_t
     assert_eq!((a["by"].as_str(), a["via"].as_str()), (Some("person:U1@company-b/ops"), Some("company-b/ops")));
 
     // What the person answers for alone is never answered on a channel.
-    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"unhold\"]\n");
+    t.policy("[[via]]\nchannel = \"company-b/ops\"\ndecisions = [\"ratify\"]\n");
     let (ok, _, err) = t.cpt("", &["autonomy", "tick"]);
     assert!(!ok && err.contains("answered only at a terminal"), "{err}");
 }

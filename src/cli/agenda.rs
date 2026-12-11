@@ -203,16 +203,24 @@ pub(crate) fn decisions_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>
     if let Some((f, _)) = flags.iter().find(|(f, _)| !allowed.contains(&f.as_str())) {
         return Err(format!("cpt decisions {verb} takes no --{f}; {}", usage_of(&["decisions", verb])).into());
     }
-    if ledger::PERSON_ONLY.contains(&match verb {
+    // What a person records (decided, confirmed, ...): the person, or for a program a
+    // decisions rule of the compartment (what: the events it records).
+    let kind = match verb {
         "decide" => "decided",
         "confirm" => "confirmed",
         "reopen" => "reopened",
         "withdraw" => "withdrawn",
         "correct" => "corrected",
         _ => "",
-    }) {
-        people_only(&format!("cpt decisions {verb}"), env_session)?;
-    }
+    };
+    let by = if ledger::PERSON_ONLY.contains(&kind) {
+        let c = p.compartment.as_str();
+        let subject = format!("{c}:{}", words.join("/"));
+        let a = cpt::autonomy::Ask { decision: "decisions", compartment: c, subject: &subject, what: kind, ..Default::default() };
+        person_or_rule(&format!("cpt decisions {verb}"), &a, env_session, &p.root, None)?.0
+    } else {
+        by
+    };
     // ledger.toml is one of the operator's files: the person is told when it changed since
     // they accepted it (cpt ext accept); what runs on its own is refused.
     if matches!(verb, "decide" | "confirm" | "correct" | "policy") {

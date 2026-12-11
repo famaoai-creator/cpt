@@ -83,9 +83,20 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             Ok(ExitCode::SUCCESS)
         }
         ["reconcile", id, receipt] => {
-            people_only("cpt send reconcile", env_session)?;
             let c = scoped_compartment()?;
-            let by = caller();
+            // The person who checked the channel, or a program by a send rule that names
+            // it (what = ["reconcile"]).
+            let (_, e) = cpt::channel::load_envelope(&root, &c, id)?;
+            let subject = format!("{c}:{id}");
+            let a = cpt::autonomy::Ask {
+                decision: "send",
+                compartment: c.as_str(),
+                subject: &subject,
+                what: "reconcile",
+                to: Some(&e.channel),
+                ..Default::default()
+            };
+            let (by, _) = person_or_rule("cpt send reconcile", &a, env_session, &root, None)?;
             cpt::channel::reconcile(&root, &state, &c, id, receipt, &by, now)?;
             print_json("cpt.send/1", &json!({"envelope": id, "sent": true, "posted": receipt, "by": by, "reconciled": true}));
             Ok(ExitCode::SUCCESS)

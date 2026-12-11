@@ -50,20 +50,22 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
 
 /// Who decides a restore: `--as` as a new compartment is made (the person, or a `new` rule);
 /// `--missing` the person or a `restore` rule; `--replace`, and so reopening a closed
-/// compartment, only the person.
+/// compartment, the person or a `restore` rule with `what = ["replace"]`.
 fn decide(root: &Path, p: &cpt::restore::Plan, today: &str, env_session: Option<&str>) -> Result<String, CptError> {
     match p.mode {
+        // It replaces what the compartment holds, and may open a closed one again: only a
+        // restore rule that names it (what = ["replace"]) decides it for a program.
         "replace" => {
-            if !person(env_session) {
-                return Err(CptError::people_only(
-                    "cpt restore --replace is for a person at a terminal: it replaces what the compartment holds, and may open a closed one again",
-                ));
-            }
-            let by = cpt::work::actor(true, None);
-            if let Some(state) = state_dir() {
-                cpt::autonomy::person_decided(&state, &["restore"], &p.generation, "restore", &by)?;
-            }
-            Ok(by)
+            let a = cpt::autonomy::Ask {
+                decision: "restore",
+                compartment: p.into.as_str(),
+                subject: &p.generation,
+                what: "replace",
+                files: Some(p.place.len() as u32),
+                refused: Some(p.refused.len() as u32),
+                ..Default::default()
+            };
+            Ok(person_or_rule("cpt restore --replace", &a, env_session, root, None)?.0)
         }
         "as" => {
             let until_days = p.until.as_deref().and_then(|u| {
@@ -90,15 +92,20 @@ fn decide(root: &Path, p: &cpt::restore::Plan, today: &str, env_session: Option<
 }
 
 /// `cpt audit restore <place>`: the operator's copy of the audit log (`[audit.<place>]` of
-/// `<config>/backup.toml`, or a folder) as the log of a new tree. Only the person.
+/// `<config>/backup.toml`, or a folder) as the log of a new tree. Only the person: a rule's
+/// decision is a row of the tree's log, and this tree has none yet to hold it (a tree with
+/// one is refused), so no rule can answer for it.
 pub(crate) fn audit_restore_cmd(place: &str, cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     if !person(env_session) {
-        return Err(CptError::people_only("cpt audit restore is for a person at a terminal: it gives a new tree its log"));
+        return Err(CptError::people_only(
+            "cpt audit restore is for a person at a terminal: it gives a new tree its log, and a rule's decision would need that log to be recorded in",
+        ));
     }
     let root = root_of(None, cwd)?;
+    let by = cpt::work::actor(true, None);
     let config = config_dir().ok_or("HOME is not set")?;
     let from = cpt::backup::audit_folder(&config, place)?;
-    let r = cpt::restore::audit_restore(&root, &from, &cpt::work::actor(true, None))?;
+    let r = cpt::restore::audit_restore(&root, &from, &by)?;
     print_json("cpt.audit-restored/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     eprintln!("cpt: the log goes on from the copy's last line ({} lines): what was recorded after it was copied is not here", r.lines);
     Ok(ExitCode::SUCCESS)

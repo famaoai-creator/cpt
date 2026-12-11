@@ -33,12 +33,12 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         }
         Ok(id)
     };
-    let record = |action: &str, id: &cpt::CompartmentId, name: &str| -> Result<(), String> {
+    let record = |action: &str, id: &cpt::CompartmentId, name: &str, by: &str| -> Result<(), String> {
         if let Some(root) = find_root(cwd) {
             audit::append(
                 &root,
                 &json!({ "tool": "cpt secret", "access": "secret", "event": "secret", "action": action, "compartment": id,
-                                          "name": name, "store": store.backend().describe(), "by": caller() }),
+                                          "name": name, "store": store.backend().describe(), "by": by }),
             )?;
         }
         Ok(())
@@ -84,12 +84,33 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             print_json("cpt.secrets/1", &json!({ "store": store.backend().describe(), "items": items, "missing": needed }));
         }
         ["set", c, name] => {
-            people_only("cpt secret set", env_session)?;
             let id = compartment(c)?;
             cpt::secrets::valid_name(name)?;
-            let value = rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string())?;
+            // The person types it unseen; a program outside sessions, by a secret-set rule,
+            // gives it on stdin (read and checked before the rule is asked). Never shown,
+            // never in the log (only that it was set, and by whom).
+            let given = if person(env_session) || env_session.is_some() || under_a_session() {
+                None
+            } else {
+                use std::io::Read;
+                let mut v = String::new();
+                std::io::stdin()
+                    .take(cpt::secrets::VALUE_MAX as u64 + 3)
+                    .read_to_string(&mut v)
+                    .map_err(|e| format!("cpt secret set reads the value on stdin: {e}"))?;
+                let v = v.trim_end_matches(['\r', '\n']).to_owned();
+                cpt::secrets::valid_value(&v)?;
+                Some(v)
+            };
+            let subject = format!("{id}/{name}");
+            let a = cpt::autonomy::Ask { decision: "secret-set", compartment: id.as_str(), subject: &subject, what: name, ..Default::default() };
+            let (by, _) = person_or_rule("cpt secret set", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
+            let value = match given {
+                Some(v) => v,
+                None => rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string())?,
+            };
             store.set(&id, name, value.trim_end_matches(['\r', '\n']))?;
-            record("set", &id, name)?;
+            record("set", &id, name, &by)?;
             eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
             // A name nothing uses is often a typo: say so (it is stored all the same).
             match secret_uses(&config).get(*name) {
@@ -109,11 +130,11 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let id = compartment(c)?;
             let subject = format!("{id}/{name}");
             let a = cpt::autonomy::Ask { decision: "secret-remove", compartment: id.as_str(), subject: &subject, what: "remove", ..Default::default() };
-            person_or_rule("cpt secret remove", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
+            let (by, _) = person_or_rule("cpt secret remove", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
             if !store.remove(&id, name)? {
                 return Err(format!("compartment '{id}' has no secret '{name}'").into());
             }
-            record("remove", &id, name)?;
+            record("remove", &id, name, &by)?;
             eprintln!("cpt: removed {name} of '{id}'");
         }
         _ => return Err(usage_of(&[["secret"].as_slice(), rest].concat())),

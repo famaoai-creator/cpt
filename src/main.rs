@@ -731,10 +731,33 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["hold", ..] => hold_cmd(&a, &cwd, env_session.as_deref()),
         ["unhold", scope] => {
-            people_only("cpt unhold", env_session.as_deref())?;
+            if env_session.is_some() || under_a_session() {
+                return Err(cpt::CptError::people_only("cpt unhold is for a person at a terminal, or a program outside sessions by an unhold rule"));
+            }
             let root = root_of(None, &cwd)?;
+            cpt::autonomy::check_scope(scope)?;
             let state = state_dir().ok_or("HOME is not set")?;
-            let lifted = cpt::autonomy::unhold(&root, &state, scope, &caller())?;
+            // The hold as it is now: a rule lifts this one only. Nothing held there: nothing
+            // for a rule to decide (its day is not spent on it).
+            let seen = cpt::autonomy::holds(&state)?.into_iter().find(|h| h.scope == *scope);
+            let lifted = if person(env_session.as_deref()) || seen.is_some() {
+                let a = cpt::autonomy::Ask {
+                    decision: "unhold",
+                    compartment: cpt::autonomy::scope_compartment(scope),
+                    subject: scope,
+                    what: scope,
+                    ..Default::default()
+                };
+                match (person_or_rule("cpt unhold", &a, env_session.as_deref(), &root, None)?, seen) {
+                    ((by, true), Some(seen)) => {
+                        let rule = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?;
+                        cpt::autonomy::unhold_by_rule(&root, &state, &seen, rule, &by)?
+                    }
+                    ((by, _), _) => cpt::autonomy::unhold(&root, &state, scope, &by)?,
+                }
+            } else {
+                false
+            };
             print_json("cpt.hold/1", &json!({ "scope": scope, "held": false, "lifted": lifted }));
             Ok(if lifted { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }

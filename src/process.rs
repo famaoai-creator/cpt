@@ -151,7 +151,8 @@ pub struct Cause {
     /// The fact's values this edge needs (`{matter.<var>}` is the matter's value).
     #[serde(default)]
     pub is: BTreeMap<String, Value>,
-    /// A person at a terminal moves the matter along this edge (`cpt matter move`).
+    /// A person at a terminal, or a program by a `move` rule, moves the matter along this
+    /// edge (`cpt matter move`).
     #[serde(default)]
     pub person: bool,
     /// A write of the matter (`<connection>:<tool>`), asked for in the `from` state, was done.

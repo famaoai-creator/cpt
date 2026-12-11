@@ -541,9 +541,10 @@ pub fn lock(root: &std::path::Path, id: &str) -> Result<std::fs::File, String> {
 /// that compartment, and every name it allows is defined (`known`). `was`: the sha256 the
 /// person changed (a label changed meanwhile is not overwritten). Recorded in the audit log.
 ///
-/// Anyone but a person (`by` not `person:…`, a rule) only narrows: checked here against the
-/// label as it is read for the write, under a lock that cpt's other writes of the label wait
-/// for, so a change made since the caller's own check is not widened back.
+/// Unless `may_widen` (the person, or a label rule that names `widen`, decided a widening),
+/// it only narrows: checked here against the label as it is read for the write, under a
+/// lock that cpt's other writes of the label wait for, so a change made since the caller's
+/// own check is not widened back.
 pub fn set(
     root: &std::path::Path,
     id: &str,
@@ -551,6 +552,7 @@ pub fn set(
     was: Option<&str>,
     known: &dyn Fn(&str) -> bool,
     by: &str,
+    may_widen: bool,
 ) -> Result<serde_json::Value, crate::CptError> {
     let (cid, dir) = crate::run::compartments(root)?
         .into_iter()
@@ -563,10 +565,10 @@ pub fn set(
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());
     }
-    if !by.starts_with("person:") {
+    if !may_widen {
         if let Some(w) = widens(&before, text) {
             return Err(format!(
-                "{} changed since it was read, and this would now widen it ({w}): only a person widens a label; read it again",
+                "{} changed since it was read, and this would now widen it ({w}): what was decided only narrows it; read it again",
                 file.display()
             )
             .into());
@@ -633,12 +635,12 @@ mod narrowing {
         // The rule checked against ["claude", "web"]; the person has narrowed it to ["claude"] since.
         std::fs::write(&file, text("\"claude\"")).unwrap();
         let rule = "policy:narrow (owner person:me)";
-        let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule).unwrap_err();
-        assert!(e.message.contains("only a person widens"), "{e}");
+        let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule, false).unwrap_err();
+        assert!(e.message.contains("only narrows it"), "{e}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"claude\""));
         // What still narrows the label as it is now, the rule writes; the person widens.
-        set(&root, "company-b", &text(""), None, &|_| true, rule).unwrap();
-        set(&root, "company-b", &text("\"web\""), None, &|_| true, "person:me").unwrap();
+        set(&root, "company-b", &text(""), None, &|_| true, rule, false).unwrap();
+        set(&root, "company-b", &text("\"web\""), None, &|_| true, "person:me", true).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"web\""));
     }
 
@@ -655,12 +657,12 @@ mod narrowing {
         // A rule decided to drop claude while web was allowed; the person dropped web since.
         let rule_text = "compartment = \"b\"\nallow = [\"web\"]\n";
         assert_eq!(narrows(&root, "b", rule_text).unwrap(), None, "a narrowing when it was decided");
-        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p").unwrap();
-        let e = set(&root, "b", rule_text, None, &known, "policy:r-1").unwrap_err();
+        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p", true).unwrap();
+        let e = set(&root, "b", rule_text, None, &known, "policy:r-1", false).unwrap_err();
         assert!(e.message.contains("widen"), "{e}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("[\"claude\"]"), "the person's narrowing stands");
         // A narrowing of the label as it is now is written.
-        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1").unwrap();
+        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1", false).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

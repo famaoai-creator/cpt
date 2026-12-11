@@ -368,7 +368,7 @@ fn an_agenda_rule_never_marks_an_entry_for_capture_even_beside_a_record_rule() {
 }
 
 #[test]
-fn a_rule_narrows_a_label_and_only_the_person_widens_it() {
+fn a_rule_narrows_a_label_and_widens_it_only_when_it_names_widen() {
     let t = T::new();
     t.policy("[[rule]]\ndecision = \"label\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     let label = t.root.join("company-b/.label.toml");
@@ -382,6 +382,18 @@ fn a_rule_narrows_a_label_and_only_the_person_widens_it() {
     let (ok, _, err) = set(&wider);
     assert!(!ok && err.contains("widens"), "{err}");
     assert_eq!(fs::read_to_string(&label).unwrap(), narrower);
+    // A rule written before widening was delegable never widens: only one naming it does,
+    // and then only that (what = ["widen"] does not narrow).
+    t.policy("[[rule]]\ndecision = \"label\"\ncompartment = \"company-b\"\nwhat = [\"widen\"]\nmode = \"live\"\n");
+    let (ok, _, err) = set(&wider);
+    assert!(ok, "{err}");
+    assert!(fs::read_to_string(&label).unwrap().contains("\"web\""));
+    let (ok, _, err) = set(&narrower);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    // Another compartment's label is not this rule's.
+    let c = fs::read_to_string(t.root.join("company-c/.label.toml")).unwrap();
+    let (ok, _, _) = cpt_fed(&t, ".", &["label", "set", "company-c"], &serde_json::json!({ "text": c.replace("allow = []", "allow = [\"web\"]") }).to_string());
+    assert!(!ok);
 }
 
 /// company-b, with a place outside the tree to hand over to.
@@ -538,7 +550,7 @@ fn backup_requires_owner_consent_keeps_claims_out_of_what_a_rule_backs_up() {
 }
 
 #[test]
-fn only_the_person_adds_a_backup_place_or_a_claim() {
+fn a_label_rule_that_does_not_name_widen_adds_no_backup_place_or_claim() {
     let t = T::new();
     with_backup(&t, "");
     t.policy("[[rule]]\ndecision = \"label\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
@@ -552,7 +564,7 @@ fn only_the_person_adds_a_backup_place_or_a_claim() {
 }
 
 #[test]
-fn a_rule_restores_missing_files_but_never_replaces_or_reopens() {
+fn a_rule_restores_missing_files_and_replaces_only_when_it_names_replace() {
     let t = T::new();
     with_backup(&t, "");
     t.w(&t.root.join("company-b/work/notes.md"), "notes\n");
@@ -569,11 +581,22 @@ fn a_rule_restores_missing_files_but_never_replaces_or_reopens() {
     let (ok, _, err) = t.cpt(&["restore", &g, "--missing"]);
     assert!(ok, "{err}");
     assert_eq!(fs::read_to_string(t.root.join("company-b/work/notes.md")).unwrap(), "notes\n");
-    // Replacing, and so opening a closed compartment again, is the person's alone.
+    // Replacing, and so opening a closed compartment again, is not a restore rule's unless
+    // it names it; the audit log's copy is the person's alone (no log to record a rule in).
     let (ok, _, err) = t.cpt(&["restore", &g, "--replace"]);
     assert!(!ok && err.contains("--replace is for a person"), "{err}");
     let (ok, _, err) = t.cpt(&["audit", "restore", "nas"]);
     assert!(!ok && err.contains("for a person"), "{err}");
+    t.w(&t.root.join("company-b/work/notes.md"), "changed\n");
+    t.policy("[[rule]]\ndecision = \"restore\"\ncompartment = \"company-b\"\nwhat = [\"replace\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["restore", &g, "--missing"]);
+    assert!(!ok && err.contains("no rule delegates it"), "what = [\"replace\"] restores nothing else: {err}");
+    let (ok, _, err) = t.cpt(&["restore", &g, "--replace"]);
+    assert!(ok, "{err}");
+    let ledger: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(t.state.join("autonomy/decided.json")).unwrap()).unwrap();
+    let last = ledger.last().unwrap();
+    assert_eq!((last["decision"].as_str(), last["what"].as_str(), last["mode"].as_str()), (Some("restore"), Some("replace"), Some("live")), "{last}");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/work/notes.md")).unwrap(), "notes\n");
     // A session never restores.
     let (ok, _, err) = t.cpt_in("company-b", &["restore", &g, "--missing"], Some("company-b"));
     assert!(!ok && err.contains("a session never restores"), "{err}");
@@ -651,6 +674,114 @@ fn a_dispatch_rules_keys_read_the_item_before_it_is_sent_on() {
     let (ok, _, err) = t.cpt(&["intake", "dispatch", left[0]["item"].as_str().unwrap(), "company-c"]);
     assert!(!ok && err.contains("not asked again"), "{err}");
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+}
+
+#[test]
+fn an_unhold_rule_lifts_holds_in_its_compartment_but_never_on_itself_or_every_hold() {
+    let t = T::new();
+    let hold = |scope: &str| assert!(t.cpt(&["hold", scope, "--reason", "look first"]).0, "anyone may hold");
+    hold("compartment:company-b");
+    let (ok, _, err) = t.cpt(&["unhold", "compartment:company-b"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    t.policy("[[rule]]\ndecision = \"unhold\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["unhold", "compartment:company-b"]);
+    assert!(ok && serde_json::from_str::<serde_json::Value>(&out).unwrap()["lifted"] == true, "{out}{err}");
+    assert!(t.log().iter().any(|l| l["event"] == "unhold" && l["by"].as_str().unwrap().starts_with("policy:r-")));
+    // Nothing held: nothing decided.
+    let (ok, _, _) = t.cpt(&["unhold", "compartment:company-b"]);
+    assert!(!ok);
+    // Another compartment's hold is not this rule's.
+    hold("compartment:company-c");
+    assert!(!t.cpt(&["unhold", "compartment:company-c"]).0);
+    // Lifting holds held: the rule is held itself, and the person lifts it.
+    t.policy("[[rule]]\ndecision = \"unhold\"\nmode = \"live\"\n");
+    hold("decision:unhold");
+    let (ok, _, err) = t.cpt(&["unhold", "decision:unhold"]);
+    assert!(!ok && err.contains("the person does"), "{err}");
+    assert!(!t.cpt(&["unhold", "compartment:company-c"]).0, "held: no rule lifts anything");
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "decision:unhold", "person:test").unwrap());
+    // Every hold at once is the person's.
+    hold("all");
+    let (ok, _, err) = t.cpt(&["unhold", "all"]);
+    assert!(!ok && err.contains("held (all)"), "{err}");
+    assert!(cpt::autonomy::held(&t.state, &[]).unwrap().is_some());
+}
+
+#[test]
+fn a_filter_rule_lets_through_only_the_kinds_it_names_and_never_a_secret() {
+    let t = T::new();
+    t.w(&t.root.join("company-b/out/card.md"), "pay with 4111 1111 1111 1111\n");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let (ok, _, _) = t.cpt_in("company-b", &["share", "out/card.md", "company-c"], None);
+    assert!(!ok, "held");
+    let held = cpt::filter::list(&t.state, &b).into_iter().find(|o| o.verdict == cpt::filter::Verdict::Hold).unwrap();
+    let pass = || t.cpt(&["filter", "pass", "company-b", &held.sha256, "--reason", "a test card"]);
+    let (ok, _, err) = pass();
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    // A rule never names what looks like a secret.
+    t.policy("[[rule]]\ndecision = \"filter\"\nwhat = [\"card\", \"secret\"]\nmode = \"live\"\n");
+    let (ok, _, err) = pass();
+    assert!(!ok && err.contains("'secret' is never let through by a rule"), "{err}");
+    t.policy("[[rule]]\ndecision = \"filter\"\nwhat = [\"pii\"]\nmode = \"live\"\n");
+    let (ok, _, err) = pass();
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    t.policy("[[rule]]\ndecision = \"filter\"\ncompartment = \"company-b\"\nwhat = [\"card\"]\nmode = \"live\"\n");
+    let (ok, out, err) = pass();
+    assert!(ok, "{err}");
+    assert!(out.contains("policy:r-"), "{out}");
+    assert!(cpt::filter::list(&t.state, &b).iter().all(|o| o.passed_by.is_some() || o.verdict != cpt::filter::Verdict::Hold));
+}
+
+#[test]
+fn a_secret_set_rule_stores_a_programs_value_and_never_shows_it() {
+    let t = T::new();
+    let set = |name: &str, value: &str| {
+        use std::io::Write;
+        let mut child = support::cpt()
+            .args(["secret", "set", "company-b", name])
+            .current_dir(&t.root)
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_SECRET_BACKEND", "file")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(value.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    let (ok, all) = set("mail-token", "tok-SECRET-1\n");
+    assert!(!ok && all.contains("no rule delegates it"), "{all}");
+    t.policy("[[rule]]\ndecision = \"secret-set\"\ncompartment = \"company-b\"\nwhat = [\"mail-*\"]\nmode = \"live\"\n");
+    let (ok, all) = set("mail-token", "tok-SECRET-1\n");
+    assert!(ok, "{all}");
+    assert!(!all.contains("tok-SECRET-1"), "{all}");
+    let store = cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File);
+    assert_eq!(store.get(&cpt::CompartmentId::new("company-b").unwrap(), "mail-token").unwrap(), "tok-SECRET-1");
+    let log = t.log();
+    let row = log.iter().find(|l| l["event"] == "secret" && l["action"] == "set").unwrap();
+    assert!(row["by"].as_str().unwrap().starts_with("policy:r-"), "{row}");
+    assert!(!serde_json::to_string(&log).unwrap().contains("tok-SECRET-1"), "never in the log");
+    // Only the names it says.
+    let (ok, all) = set("api-key", "k");
+    assert!(!ok && all.contains("no rule delegates it"), "{all}");
+    let (ok, all) = set("mail-big", &"x".repeat(cpt::secrets::VALUE_MAX + 1));
+    assert!(!ok && all.contains("at most"), "{all}");
+}
+
+#[test]
+fn a_console_rule_ends_a_grant_and_grants_none() {
+    let t = T::new();
+    let (ok, _, err) = t.cpt(&["console", "revoke", "g-nothing"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    t.policy("[[rule]]\ndecision = \"console\"\nwhat = [\"revoke\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["console", "revoke", "g-nothing"]);
+    assert!(!ok && err.contains("is not a grant"), "the rule let it through to the grants: {err}");
+    // Granting stays the person's at a terminal.
+    let (ok, _, err) = t.cpt(&["console", "grant", "--pid", "1"]);
+    assert!(!ok && err.contains("for a person at a terminal"), "{err}");
 }
 
 #[test]

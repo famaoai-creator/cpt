@@ -213,3 +213,45 @@ fn the_policy_is_an_operator_file_and_every_record_names_it() {
     fs::write(config.join("ledger.toml"), "kinds = [\"x\"]\n[bogus]\n").unwrap();
     assert!(ledger::policy(Some(&config), &p.compartment).is_err(), "unknown keys are refused");
 }
+
+/// What a person records (decided, ...) a program records by a `decisions` rule naming the
+/// event, in the rule's name; a session never does.
+#[test]
+fn a_decisions_rule_records_only_the_events_it_names() {
+    let t = tree();
+    let base = t.p.root.parent().unwrap().to_path_buf();
+    let (config, state) = (base.join("rule-config"), base.join("rule-state"));
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    let run = |args: &[&str], session: bool| {
+        let mut cmd = tree::cpt();
+        cmd.args(args).current_dir(&t.p.dir).stdin(Stdio::null()).env("CPT_CONFIG_DIR", &config).env("CPT_STATE_DIR", &state);
+        if session {
+            cmd.env("CPT_SESSION", "company-b");
+        }
+        let o = cmd.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let policy = |what: &str| {
+        fs::write(
+            config.join("autonomy.toml"),
+            format!("owner = \"P\"\n[[rule]]\ndecision = \"decisions\"\ncompartment = \"company-b\"\nwhat = [\"{what}\"]\nmode = \"live\"\n"),
+        )
+        .unwrap()
+    };
+    assert!(run(&["decisions", "raise", "req", "--title", "delivery date"], false).0);
+    let decide = ["decisions", "decide", "req", "I-0001", "--value", "\"2027-03-31\"", "--by", "customer:acme/a", "--at", "2026-11-20"];
+    let (ok, _, err) = run(&decide, false);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    policy("confirmed");
+    let (ok, _, err) = run(&decide, false);
+    assert!(!ok && err.contains("no rule delegates it"), "a rule for confirmed does not decide: {err}");
+    policy("decided");
+    let (ok, _, err) = run(&decide, true);
+    assert!(!ok && err.contains("session"), "{err}");
+    let (ok, _, err) = run(&decide, false);
+    assert!(ok, "{err}");
+    let line = ledger::lines(&t.p.root, &t.p.compartment, Some("req")).unwrap().pop().unwrap();
+    assert!(line["by"].as_str().unwrap().starts_with("policy:r-"), "{line}");
+    assert_eq!(line["event"], "decided");
+}

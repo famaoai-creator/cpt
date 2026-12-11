@@ -19,7 +19,8 @@
 //! decision = "accept"        # accept | rework | dispatch | share | release | dispose | prune
 //!                            # | tools | schedule | new | close | secret-remove | capture
 //!                            # | send | act | answer | agenda | knowledge | label | define
-//!                            # | record
+//!                            # | record | config | unhold | secret-set | filter | move
+//!                            # | decisions | console (every decision but NEVER's)
 //! compartment = "company-b"  # or "*"
 //! recipe = "digest"          # accept/rework: only works of this recipe
 //! mode = "live"              # shadow (the default) | live
@@ -45,8 +46,12 @@
 //! ```
 //!
 //! Controls:
-//! * Holds (`cpt hold <scope>`): anyone may hold, a person lifts. A hold stops the
+//! * Holds (`cpt hold <scope>`): anyone may hold; the person lifts, or an `unhold` rule,
+//!   never one on every hold, on lifting, or on a rule that lifts holds. A hold stops the
 //!   delegated decisions and the automatic handoffs in its scope; the person decides there.
+//! * `what` names the operations a rule takes; an operation of [`OPT_IN`] (a label widened,
+//!   a compartment replaced, a send reconciled) only a rule naming it takes, and a pack may
+//!   forbid one (`forbid = ["label:widen"]`).
 //! * Breakers hold on their own when failures or disagreements pass their limits.
 //! * Every delegated decision is a `decided` row in the audit log, by
 //!   `policy:<rule> (owner <owner>)`, and a line in `<state>/autonomy/decided.json`.
@@ -94,6 +99,12 @@ pub const DELEGABLE: &[&str] = &[
     "define",
     "record",
     "config",
+    "unhold",
+    "secret-set",
+    "filter",
+    "move",
+    "decisions",
+    "console",
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.
@@ -109,8 +120,39 @@ pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the compartment's files.
 pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge", "dispatch"];
-/// What a policy never delegates: the person answers for these.
-pub const NEVER: &[&str] = &["policy", "unhold", "ratify", "secret-set", "admin", "ext"];
+/// What a policy never delegates: the person answers for these. Writing and ratifying the
+/// rules themselves (`policy`, `ratify`), accepting what declares limits or grants of the
+/// operator's extensions (`ext`), and the OS's administration (`admin`); every other
+/// decision a rule may take (docs/development-policy.md §2).
+pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
+/// Operations of a decision no rule took before they were delegable: a rule takes one only
+/// when its `what` names it, so a rule written before never widens on its own.
+pub const OPT_IN: &[(&str, &str)] = &[("label", "widen"), ("restore", "replace"), ("send", "reconcile")];
+/// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
+/// findings, they take).
+pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send"];
+
+/// Whether a rule's `what` entry `w` names `a`'s operation: the same, or, ending in `*`,
+/// what starts so (`matter:company-b/*`); an operation of [`OPT_IN`] only by its name.
+fn names_what(w: &str, a: &Ask) -> bool {
+    w == a.what || (!opt_in(a) && w.strip_suffix('*').is_some_and(|p| a.what.starts_with(p)))
+}
+
+/// The compartment a hold's scope is about (`*` for every hold that is about none): what an
+/// `unhold` rule's `compartment` is matched against.
+pub fn scope_compartment(scope: &str) -> &str {
+    match scope.split_once(':') {
+        Some(("compartment", c)) => c,
+        Some(("recipe" | "source" | "process" | "matter", x)) => x.split('/').next().unwrap_or("*"),
+        Some(("ext", x)) => x.split('/').nth(1).unwrap_or("*"),
+        _ => "*",
+    }
+}
+
+/// Whether `a` is an operation only a rule naming it in `what` takes.
+fn opt_in(a: &Ask) -> bool {
+    a.decision == "filter" || OPT_IN.iter().any(|(d, w)| *d == a.decision && *w == a.what)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -196,6 +238,12 @@ pub struct Rule {
     /// many minutes, and nothing the calendar scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adhoc_minutes: Option<u32>,
+    /// unhold, secret-set, move, decisions, console, label, restore, send: only these
+    /// operations (`Ask::what`: a scope, a secret's name, a matter's next state, a ledger
+    /// event, ...). filter: the kinds of findings it lets through (required; never a
+    /// secret's). An operation of [`OPT_IN`] is taken only by a rule that names it here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub what: Vec<String>,
     /// A built-in rule: only asks about this (`Ask::what`). Never written by the person.
     #[serde(skip)]
     pub only: Option<&'static str>,
@@ -359,7 +407,8 @@ pub struct Pack {
     /// Where the requirements come from (a document, a section): for the person reading.
     #[serde(default)]
     pub basis: Vec<String>,
-    /// Decisions that may not be delegated at all.
+    /// Decisions that may not be delegated at all, or one operation of a decision
+    /// (`<decision>:<what>`, as `label:widen`).
     #[serde(default)]
     pub forbid: Vec<String>,
     /// false: every rule stays in the shadow.
@@ -476,6 +525,11 @@ impl Policy {
 /// counts and its own shadow record).
 /// Who a rule's decision is by: `policy:<rule> (owner <owner>)`, or for a built-in rule, cpt's
 /// (no one wrote it; the person may replace or forbid it).
+/// The rule a [`decided_by`] name is of (`policy:<rule> (...)`), if it is a rule's.
+pub fn rule_of(by: &str) -> Option<&str> {
+    by.strip_prefix("policy:").and_then(|x| x.split(' ').next()).filter(|x| !x.is_empty())
+}
+
 pub fn decided_by(rule: &str, owner: Option<&str>) -> String {
     if builtin_rules().iter().any(|(id, _)| *id == rule) {
         format!("policy:{rule} ({BUILTIN})")
@@ -709,6 +763,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("rule_accepted", r.rule_accepted, &["record"][..]),
             ("adhoc_minutes", r.adhoc_minutes.is_some(), &["record"][..]),
             ("files", !r.files.is_empty(), &["config"][..]),
+            ("what", !r.what.is_empty(), WITH_WHAT),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
@@ -734,6 +789,14 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             for f in &r.files {
                 crate::ext::rule_may_accept(f).map_err(|e| format!("{}: a config rule: {e}", path.display()))?;
+            }
+        }
+        if d == "filter" {
+            if r.what.is_empty() {
+                return Err(format!("{}: a filter rule names the kinds of findings it may let through (what = [\"pii\", ...])", path.display()));
+            }
+            for k in &r.what {
+                crate::filter::rule_may_pass(k).map_err(|e| format!("{}: a filter rule: {e}", path.display()))?;
             }
         }
         if let Some((name, _)) = packs.iter().find(|(_, p)| p.forbid.contains(&r.decision)) {
@@ -793,6 +856,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 adhoc_minutes: None,
                 only: None,
                 files: Vec::new(),
+                what: Vec::new(),
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
                 irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
                     None | Some("false") => false,
@@ -1188,12 +1252,46 @@ fn hold_locked(root: &Path, state: &Path, scope: &str, reason: &str, by: &str) -
     Ok(true)
 }
 
-/// Lift a hold: the person's alone (the caller checks).
+/// Why rule `e` may not lift the hold on `scope`, if it may not: every hold at once, a hold
+/// on the lifting itself, or on a rule that lifts holds (its own among them: a breaker that
+/// held it stays until the person lifts it, and two such rules never free each other).
+fn unhold_refused(p: &Policy, e: &Effective, scope: &str) -> Option<String> {
+    if scope == "all" || scope == "decision:unhold" {
+        return Some(format!("a rule does not lift the hold on {scope}: the person does (cpt unhold {scope})"));
+    }
+    if let Some(id) = scope.strip_prefix("rule:") {
+        if id == e.id || p.rules.iter().any(|x| x.id == id && x.covers("unhold")) {
+            return Some(format!("a rule does not lift a hold on a rule that lifts holds ({scope}): the person does"));
+        }
+    }
+    None
+}
+
+/// Lift a hold: the person's, or a live `unhold` rule's (the caller decides which; see
+/// [`consider`] for what no rule lifts).
 pub fn unhold(root: &Path, state: &Path, scope: &str, by: &str) -> Result<bool, String> {
     let _l = lock(state)?;
+    lift_locked(root, state, |x| x.scope == scope, scope, by)
+}
+
+/// Lift `seen`, the hold live `unhold` rule `rule` decided to lift, as `by`: under the lock,
+/// only if it is still that very hold (one the person placed since is not lifted on a
+/// decision about another), and only while nothing holds the lifting now (every hold,
+/// `decision:unhold`, the rule): a hold placed after the decision still stops it.
+pub fn unhold_by_rule(root: &Path, state: &Path, seen: &Hold, rule: &str, by: &str) -> Result<bool, String> {
+    let _l = lock(state)?;
+    let own = format!("rule:{rule}");
+    if let Some(x) = holds(state)?.into_iter().find(|x| x.scope == "all" || x.scope == "decision:unhold" || x.scope == own) {
+        return Err(format!("held ({}): {}; the person lifts it", x.scope, x.reason));
+    }
+    lift_locked(root, state, |x| x == seen, &seen.scope, by)
+}
+
+/// [`unhold`], with the autonomy lock held by the caller: the holds `which` takes, lifted.
+fn lift_locked(root: &Path, state: &Path, which: impl Fn(&Hold) -> bool, scope: &str, by: &str) -> Result<bool, String> {
     let mut h = holds(state)?;
     let n = h.len();
-    h.retain(|x| x.scope != scope);
+    h.retain(|x| !which(x));
     if h.len() == n {
         return Ok(false);
     }
@@ -1362,6 +1460,9 @@ fn matches(r: &Rule, a: &Ask) -> bool {
                 _ => false,
             })
         && (a.decision != "config" || crate::ext::file_in(&r.files, a.subject))
+        // filter: every kind it found is one the rule lets through.
+        && (a.decision != "filter" || (!a.flags.is_empty() && a.flags.iter().all(|f| r.what.contains(f))))
+        && (a.decision == "filter" || if r.what.is_empty() { !opt_in(a) } else { r.what.iter().any(|w| names_what(w, a)) })
         && r.only.is_none_or(|w| w == a.what)
 }
 
@@ -1442,7 +1543,8 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
     };
     let takes = |e: &Effective| match &e.bound {
         None => matches(&e.rule, a),
-        Some(b) => e.covers(a.decision) && b.allows(actor, a.decision, resource, ctx_of(e)),
+        // What a rule takes only when its `what` names it is a TOML rule's.
+        Some(b) => e.covers(a.decision) && !opt_in(a) && b.allows(actor, a.decision, resource, ctx_of(e)),
     };
     // A microphone or a camera: a rule for every source, or one written in Cedar, is not enough.
     let names_source = |e: &Effective| !a.bystanders || (a.source.is_some() && e.bound.is_none() && e.rule.source.as_deref() == a.source);
@@ -1472,10 +1574,24 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
             "pack '{pack}' says backup_requires_owner_consent: a rule backs up another compartment's information only on its owner's consent (backup = true in the agreement), not on a claim"
         )));
     }
+    // A pack may forbid one operation of a decision (`forbid = ["label:widen"]`).
+    if let Some(name) = p.packs.iter().find_map(|(n, pk)| pk.forbid.iter().any(|f| f.split_once(':') == Some((a.decision, a.what))).then_some(n)) {
+        return Ok(Considered::Person(format!("pack '{name}' forbids delegating {} {}", a.decision, a.what)));
+    }
     let mut scopes = scopes_of(a);
     scopes.push(format!("rule:{}", e.id));
+    // unhold: the hold being lifted does not hold its own lifting (`unhold_refused` keeps
+    // the ones that must: every hold, the lifting's, the rule's own).
+    if a.decision == "unhold" {
+        scopes.retain(|s| s != a.subject);
+    }
     if let Some(h) = held(state, &scopes)? {
         return Ok(Considered::Person(format!("held ({}): {}", h.scope, h.reason)));
+    }
+    if a.decision == "unhold" {
+        if let Some(why) = unhold_refused(p, e, a.subject) {
+            return Ok(Considered::Person(why));
+        }
     }
     if let Some(w) = e.windows.iter().find(|w| !in_window(w, minute)) {
         return Ok(Considered::Person(format!("outside the hours {w}")));
@@ -1906,6 +2022,123 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn only_writing_and_ratifying_the_rules_stays_undelegated() {
+        assert_eq!(NEVER, &["policy", "ratify", "admin", "ext"]);
+        for d in ["unhold", "secret-set", "filter", "move", "decisions", "console"] {
+            assert!(DELEGABLE.contains(&d) && !NEVER.contains(&d), "{d}");
+        }
+        // Every delegable decision is an action of the Cedar schema, so a pack forbids it.
+        let schema = crate::cedar::Kind::Pack.schema_text();
+        for d in DELEGABLE {
+            assert!(schema.contains(&format!("\"{d}\"")), "{d} is not in the Cedar schema");
+        }
+        let d = tmp("never");
+        for x in NEVER {
+            write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"{x}\"\n"));
+            assert!(load(&d).unwrap_err().contains("never delegated"), "{x}");
+        }
+    }
+
+    #[test]
+    fn an_operation_newly_delegable_is_taken_only_by_a_rule_that_names_it() {
+        let (state, noon, d) = (tmp("optin-state"), 1_765_368_000, tmp("optin"));
+        let ask = |decision, what| Ask { decision, compartment: "company-b", subject: "company-b", what, actor: Some("program"), ..Default::default() };
+        let took = |p: &Policy, a: &Ask| matches!(consider(&state, p, a, noon).unwrap(), Considered::Rule(_));
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"label\"\n[[rule]]\ndecision = \"restore\"\n[[rule]]\ndecision = \"send\"\n");
+        let p = load(&d).unwrap();
+        assert!(took(&p, &ask("label", "narrow")) && took(&p, &ask("restore", "restore")) && took(&p, &ask("send", "send")));
+        for (decision, what) in OPT_IN {
+            assert!(!took(&p, &ask(decision, what)), "a rule written before takes no {decision} {what}");
+        }
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"label\"\nwhat = [\"widen\"]\n[[rule]]\ndecision = \"restore\"\nwhat = [\"*\"]\n");
+        let p = load(&d).unwrap();
+        assert!(took(&p, &ask("label", "widen")) && !took(&p, &ask("label", "narrow")));
+        assert!(took(&p, &ask("restore", "restore")) && !took(&p, &ask("restore", "replace")), "a pattern never names an opt-in operation");
+        // A Cedar rule takes none of them either.
+        write(&d, POLICY_FILE, "owner = \"P\"\n");
+        write(&d, CEDAR_FILE, "permit(principal, action in [Cpt::Action::\"label\", Cpt::Action::\"filter\"], resource);\n");
+        let p = load(&d).unwrap();
+        assert!(took(&p, &ask("label", "narrow")) && !took(&p, &ask("label", "widen")));
+        let mut f = ask("filter", "pass");
+        f.flags = vec!["pii".into()];
+        assert!(!took(&p, &f));
+        // A pack forbids one operation, and leaves the rest of the decision delegated.
+        write(&d, CEDAR_FILE, "");
+        write(&d, "controls/least.toml", "forbid = [\"label:widen\"]\n");
+        write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"least\"]\n[[rule]]\ndecision = \"label\"\nwhat = [\"narrow\", \"widen\"]\n");
+        let p = load(&d).unwrap();
+        assert!(took(&p, &ask("label", "narrow")) && !took(&p, &ask("label", "widen")));
+        // `what` is for the decisions that have operations to name.
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nwhat = [\"x\"]\n");
+        assert!(load(&d).unwrap_err().contains("what is for"));
+    }
+
+    #[test]
+    fn a_filter_rule_names_the_kinds_and_never_a_secret() {
+        let (state, noon, d) = (tmp("filter-state"), 1_765_368_000, tmp("filter"));
+        for (rule, why) in [
+            ("", "names the kinds"),
+            ("what = [\"pii\", \"secret\"]\n", "never let through"),
+            ("what = [\"company-secret\"]\n", "never let through"),
+            ("what = [\"Bad Kind\"]\n", "no kind"),
+        ] {
+            write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"filter\"\n{rule}"));
+            assert!(load(&d).unwrap_err().contains(why), "{rule}");
+        }
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"filter\"\nwhat = [\"pii\", \"card\"]\n");
+        let p = load(&d).unwrap();
+        let ask = |flags: &[&str]| Ask {
+            decision: "filter",
+            compartment: "company-b",
+            subject: "company-b:x",
+            what: "pass",
+            flags: flags.iter().map(|x| x.to_string()).collect(),
+            actor: Some("program"),
+            ..Default::default()
+        };
+        let took = |a: &Ask| matches!(consider(&state, &p, a, noon).unwrap(), Considered::Rule(_));
+        assert!(took(&ask(&["card"])) && took(&ask(&["card", "pii"])));
+        assert!(!took(&ask(&["card", "injection"])), "every kind found must be named");
+        assert!(!took(&ask(&[])), "nothing found: nothing to let through");
+    }
+
+    #[test]
+    fn an_unhold_rule_never_frees_itself_another_unhold_rule_or_every_hold() {
+        let (state, noon, d) = (tmp("unhold-state"), 1_765_368_000, tmp("unhold"));
+        write(
+            &d,
+            POLICY_FILE,
+            "owner = \"P\"\n[[rule]]\ndecision = \"unhold\"\n[[rule]]\ndecision = \"unhold\"\ncompartment = \"company-b\"\n[[rule]]\ndecision = \"new\"\n",
+        );
+        let p = load(&d).unwrap();
+        let ids: Vec<String> = p.rules.iter().map(|e| e.id.clone()).collect();
+        let ask = |scope: &'static str| Ask {
+            decision: "unhold",
+            compartment: scope_compartment(scope),
+            subject: scope,
+            what: scope,
+            actor: Some("program"),
+            ..Default::default()
+        };
+        let person = |scope: String| {
+            let s: &'static str = Box::leak(scope.into_boxed_str());
+            matches!(consider(&state, &p, &ask(s), noon).unwrap(), Considered::Person(_))
+        };
+        assert!(!person("compartment:company-b".into()) && !person(format!("rule:{}", ids[2])), "another rule's hold, a compartment's");
+        for scope in [format!("rule:{}", ids[0]), format!("rule:{}", ids[1]), "decision:unhold".into(), "all".into()] {
+            assert!(person(scope.clone()), "{scope}");
+        }
+        // The hold being lifted does not hold its own lifting; another hold over it does.
+        let root = tmp("unhold-root");
+        hold(&root, &state, "compartment:company-b", "x", "person:t").unwrap();
+        assert!(!person("compartment:company-b".into()));
+        assert!(person("recipe:company-b/digest".into()), "its compartment is held");
+        assert_eq!(scope_compartment("matter:company-b/m1"), "company-b");
+        assert_eq!(scope_compartment("ext:mail/company-b/x"), "company-b");
+        assert_eq!(scope_compartment("decision:new"), "*");
     }
 
     #[test]
