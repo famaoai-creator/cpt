@@ -18,6 +18,24 @@ pub fn all() -> [&'static dyn Adapter; 7] {
     builtin::all()
 }
 
+/// Every adapter: the built-in ones, and those the LLM connections of `config` load
+/// (WebAssembly); one that cannot be loaded now is left out.
+pub fn every(config: Option<&Path>) -> Vec<Handle> {
+    let mut out: Vec<Handle> = builtin_names().iter().filter_map(|n| handle_by_name(n)).collect();
+    let Some(config) = config else { return out };
+    let Ok(c) = crate::connect::Connections::load(config) else { return out };
+    for name in c.names() {
+        if let Some(k @ Kind::Llm { agent: Agent::Wasm, .. }) = c.kind(&name) {
+            if let Ok(a) = resolve(&k, config) {
+                if !out.iter().any(|o| o.describe().home_suffix == a.describe().home_suffix) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The built-in adapter of an agent; `None` for an agent cpt loads (WebAssembly).
 pub fn for_agent(agent: Agent) -> Option<&'static dyn Adapter> {
     match agent {
@@ -140,13 +158,23 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     if !d.reserved_settings.iter().any(|s| s == "hooks") {
         return Err(format!("adapter '{}': hooks must be among the settings cpt owns", d.name));
     }
+    for f in &d.memory {
+        if !inside_folder(f) {
+            return Err(format!("adapter '{}': memory {f:?} must be a file or folder inside the agent's folder", d.name));
+        }
+    }
     for f in &d.skills {
-        let p = Path::new(f.trim_end_matches('/'));
-        if f.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) || f.contains('*') {
+        if !inside_folder(f) {
             return Err(format!("adapter '{}': skills folder {f:?} must be a folder inside the agent's folder", d.name));
         }
     }
     Ok(())
+}
+
+/// Whether `f` (a trailing `/` names a folder) is a plain path inside the agent's folder.
+fn inside_folder(f: &str) -> bool {
+    let p = Path::new(f.trim_end_matches('/'));
+    !f.is_empty() && !f.contains('*') && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// What cpt requires of a launch, whoever wrote it: files only in the agent's folder or

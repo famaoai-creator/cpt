@@ -147,6 +147,10 @@
     "claimed": {
       "type": "integer",
       "minimum": 0
+    },
+    "memory": {
+      "type": "boolean",
+      "description": "The agents' memory and conversation records go too (memory = true in the label's place): under memory/<agent>/ in each part."
     }
   }
 }

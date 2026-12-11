@@ -169,6 +169,7 @@ impl Adapter for Grok {
             // cpt's servers are in the config cpt writes; a project's .mcp.json stops the
             // launch (refusals.project_files).
             mcp: Some(McpLoading::default()),
+            memory: Vec::new(),
             endpoint_setting: None,
         }
     }

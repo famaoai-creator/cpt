@@ -170,6 +170,9 @@ impl Adapter for Claude {
             credentials: strings(&["ANTHROPIC_", "AWS_", "VERTEX", "GOOGLE_APPLICATION_CREDENTIALS"]),
             sign_in: true,
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
+            // Its transcripts and its memory per project; its sign-in (.credentials.json) and
+            // settings are elsewhere in the folder.
+            memory: strings(&["projects/"]),
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&[

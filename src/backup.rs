@@ -89,6 +89,10 @@ pub struct Place {
     /// How many generations stay there (the oldest go first); absent: all.
     #[serde(default)]
     pub keep: Option<u32>,
+    /// It also takes the agents' memory and their sessions' records (what each agent's
+    /// adapter names in its folder of the compartment: never its sign-ins).
+    #[serde(default)]
+    pub memory: bool,
     /// The reader person's claims: agreement id = why the contract allows a backup.
     #[serde(default)]
     pub claims: BTreeMap<String, String>,
@@ -166,6 +170,8 @@ pub struct Plan {
     /// Every agreement part rests on the owner's consent (true when there is none).
     pub owner_consent: bool,
     /// How many agreement parts rest on a claim.
+    /// The agents' memory goes too (`memory = true`).
+    pub memory: bool,
     pub claimed: usize,
     #[serde(skip)]
     sources: Vec<Source>,
@@ -229,20 +235,91 @@ fn part_dir(agreement: &str) -> String {
     }
 }
 
+/// cpt's own folders a plan reads besides the tree: the operator's (`config`: the secrets'
+/// names, the agents cpt loads) and cpt's state (`state`: the agents' folders, for a place
+/// that takes their memory).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Folders<'a> {
+    pub config: Option<&'a Path>,
+    pub state: Option<&'a Path>,
+}
+
 /// What a generation of compartment `c` to its place `to` would hold on `today`.
-/// `config`: the operator's folder, to list the secrets' names. `claims`: whether a claim is
-/// a basis (false where a pack wants the owner's consent for what a rule backs up).
-pub fn plan(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool) -> Result<Plan, crate::CptError> {
-    plan_of(root, config, c, to, today, claims, false)
+/// `claims`: whether a claim is a basis (false where a pack wants the owner's consent for
+/// what a rule backs up).
+pub fn plan(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str, claims: bool) -> Result<Plan, crate::CptError> {
+    plan_of(root, folders, c, to, today, claims, false)
 }
 
 /// [`plan`] of what a compartment holds before a restore replaces it ([`crate::restore`]),
 /// whatever its status: a closed one is backed up too before it is reopened.
-pub(crate) fn plan_before_restore(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str) -> Result<Plan, crate::CptError> {
-    plan_of(root, config, c, to, today, true, true)
+pub(crate) fn plan_before_restore(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str) -> Result<Plan, crate::CptError> {
+    plan_of(root, folders, c, to, today, true, true)
 }
 
-fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
+/// A file that may go into a generation.
+struct Candidate {
+    /// Its path in the generation's part: `<area>/...`, `memory/<agent>/...`.
+    rel: String,
+    abs: PathBuf,
+    /// The agreements whose information it carries, with their owners.
+    foreign: Vec<(String, CompartmentId)>,
+    /// Memory that may carry another compartment's information no disposal could find.
+    unknown: bool,
+}
+
+/// The agents' memory a place with `memory = true` takes of compartment `c`: each file their
+/// adapters name ([`crate::adapter::Describe::memory`]) in their folders under `state`, as
+/// (`memory/<agent>/<path>`, the file, the agreements whose information it carries). A
+/// session's record carries the agreements its session took in (as a disposal finds it);
+/// memory that names no session carries what any session of `c` took in, which cannot be
+/// told apart: it goes in only while no session of `c` took another compartment's
+/// information in.
+fn memory_of(root: &Path, folders: Folders, c: &CompartmentId, today: &str) -> Result<Vec<Candidate>, crate::CptError> {
+    let Some(state) = folders.state else { return Ok(Vec::new()) };
+    let mut records: Vec<(PathBuf, String, CompartmentId)> = Vec::new();
+    let mut took_in = false;
+    for a in crate::agreement::load(root)?.into_iter().filter(|a| &a.reader == c) {
+        let h = crate::dispose::holdings(root, &a.id, today)?;
+        took_in |= !h.conversations.is_empty();
+        // What a session wrote into the agent's memory is tagged where it lies.
+        records.extend(h.held.iter().filter(|x| x.kind == "memory").map(|x| (x.path.clone(), a.id.clone(), a.owner.clone())));
+        for conv in &h.conversations {
+            records.extend(conv.records.iter().map(|r| (r.clone(), a.id.clone(), a.owner.clone())));
+        }
+    }
+    let mut out = Vec::new();
+    for adapter in crate::adapter::every(folders.config) {
+        let d = adapter.describe();
+        let home = crate::hosted::home(&*adapter, state, c);
+        for m in &d.memory {
+            let base = home.join(m.trim_end_matches('/'));
+            let files: Vec<(String, PathBuf)> = if m.ends_with('/') {
+                let mut f = crate::life::plain_files(&base, usize::MAX);
+                f.sort();
+                f.into_iter().map(|f| (format!("{}/{f}", m.trim_end_matches('/')), base.join(f))).collect()
+            } else if fs::symlink_metadata(&base).is_ok_and(|md| md.is_file()) {
+                vec![(m.clone(), base.clone())]
+            } else {
+                Vec::new()
+            };
+            for (rel, abs) in files {
+                let mut foreign: Vec<(String, CompartmentId)> =
+                    records.iter().filter(|(r, ..)| abs.starts_with(r)).map(|(_, id, owner)| (id.clone(), owner.clone())).collect();
+                foreign.sort();
+                foreign.dedup();
+                let unknown = foreign.is_empty() && took_in;
+                out.push(Candidate { rel: format!("memory/{}/{rel}", d.name), abs, foreign, unknown });
+            }
+        }
+        if out.len() > MAX_FILES {
+            return Err(format!("more than {MAX_FILES} files of the agents' memory of '{c}'").into());
+        }
+    }
+    Ok(out)
+}
+
+fn plan_of(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
     let dir = crate::life::folder_of(root, c)?;
     let label = crate::life::read_label(&dir)?;
     let place = label.backup.get(to).ok_or_else(|| {
@@ -271,6 +348,7 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
         secrets: Vec::new(),
         covers: None,
         owner_consent: true,
+        memory: place.memory,
         claimed: 0,
         sources: Vec::new(),
         bases: Vec::new(),
@@ -278,15 +356,35 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
     let mut items = Vec::new();
     let mut own = 0usize;
     let mut held: BTreeMap<String, Part> = BTreeMap::new();
+    // The label and the areas, by their tags; then the agents' memory, by the sessions'
+    // records (see memory_of).
+    let mut candidates: Vec<Candidate> = Vec::new();
     for (rel, abs) in listing(root, &dir, &place.include)? {
-        let bytes = fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?;
-        let sha = crate::audit::sha256_hex(&bytes);
-        items.push((rel.clone(), sha.clone()));
         let tags = crate::origin::of_path_in(&index, &abs)?;
         let mut foreign: Vec<(String, CompartmentId)> = tags.iter().filter(|s| &s.owner != c).map(|s| (s.agreement.clone(), s.owner.clone())).collect();
         foreign.sort();
         foreign.dedup();
+        candidates.push(Candidate { rel, abs, foreign, unknown: false });
+    }
+    let areas = candidates.len();
+    if place.memory {
+        candidates.extend(memory_of(root, folders, c, today)?);
+    }
+    let mut area_refused = None;
+    for (i, Candidate { rel, abs, foreign, unknown }) in candidates.into_iter().enumerate() {
+        if i == areas {
+            area_refused = Some(p.refused.len());
+        }
+        let bytes = fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?;
+        let sha = crate::audit::sha256_hex(&bytes);
+        if i < areas {
+            items.push((rel.clone(), sha.clone()));
+        }
         let refuse = |p: &mut Plan, why: String| p.refused.push(Refused { path: rel.clone(), why });
+        if unknown {
+            refuse(&mut p, "the agent's memory, while sessions here took in another compartment's information: no disposal could find what it carries".into());
+            continue;
+        }
         let dir_in = match foreign.as_slice() {
             [] => {
                 own += 1;
@@ -357,13 +455,15 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
         p.bases.push((id, a.and_then(|a| a.backup), part.claim.clone()));
         p.parts.push(part);
     }
+    let area_refused = area_refused.unwrap_or(p.refused.len());
     let mut include = place.include.clone();
     include.sort();
     include.dedup();
-    if include == Area::ALL.to_vec() && p.refused.is_empty() {
+    // What it covers is the label and the areas: the agents' memory left out does not count.
+    if include == Area::ALL.to_vec() && area_refused == 0 {
         p.covers = Some(digest_of(&items));
     }
-    if let Some(config) = config {
+    if let Some(config) = folders.config {
         let store = crate::secrets::Store::host(config).unwrap_or_else(|_| crate::secrets::Store::new(config, crate::secrets::Backend::File));
         p.secrets = store.list(c).map(|v| v.into_iter().map(|i| i.name).collect()).unwrap_or_default();
     }
@@ -893,7 +993,8 @@ mod tests {
         assert!(label("keep = 0\n").unwrap_err().contains("keep"));
         assert!(label("[backup.nas.claims]\nnda-1 = \"\"\n").unwrap_err().contains("why"));
         assert!(label("[backup.nas.claims]\nnda-1 = \"NDA 5: copies to our own storage\"\n").is_ok());
-        assert!(label("memory = true\n").is_err(), "the agents' memory is not copied yet");
+        assert!(label("memory = true\n").unwrap().backup["nas"].memory);
+        assert!(!label("").unwrap().backup["nas"].memory, "not by default");
     }
 
     #[test]

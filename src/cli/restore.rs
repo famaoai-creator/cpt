@@ -23,17 +23,18 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
     }
     let root = root_of(None, cwd)?;
     let today = cpt::clock::today(&root)?;
+    let (config, state) = (config_dir(), state_dir());
+    let folders = cpt::backup::Folders { config: config.as_deref(), state: state.as_deref() };
     if let ["plan", more @ ..] = rest {
         let (g, mode) = parse(more)?;
-        let p = cpt::restore::plan(&root, &g, &mode, &today)?;
+        let p = cpt::restore::plan(&root, folders, &g, &mode, &today)?;
         print_json(cpt::restore::PLAN_SCHEMA, &serde_json::to_value(&p).map_err(|e| e.to_string())?);
         return Ok(ExitCode::SUCCESS);
     }
     let (g, mode) = parse(rest)?;
-    let p = cpt::restore::plan(&root, &g, &mode, &today)?;
+    let p = cpt::restore::plan(&root, folders, &g, &mode, &today)?;
     let by = decide(&root, &p, &today, env_session)?;
-    let config = config_dir();
-    let r = cpt::restore::restore(&root, config.as_deref(), &p, &by)?;
+    let r = cpt::restore::restore(&root, folders, &p, &by)?;
     print_json(cpt::restore::SCHEMA, &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     if !r.refused.is_empty() {
         eprintln!("cpt: {} part(s) stayed out: see refused", r.refused.len());

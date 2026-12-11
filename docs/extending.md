@@ -36,6 +36,8 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 
 adapter は入出力をしません。ファイルを読まず、何も起動せず、何も書きません。判断（パスごとの可否、記録、由来の印）も本体に残します。受け渡すデータはすべてシリアライズできるので、adapter を WebAssembly などで外から渡す形にも広げられます。ただし adapter は信頼される側です。翻訳を間違えればコンパートメントのフォルダが開いてしまうので、新しい adapter は `cpt-eval` を通してから採用します。`cpt-eval` がプロンプト1つを画面なしで流すときの引数も adapter が `Describe` の `headless` で示します（`{prompt}` がプロンプトに置き換わります。Claude Code は `-p {prompt} --permission-mode acceptEdits --output-format json`、Codex は `exec --skip-git-repo-check {prompt}`）。示さないエージェントは、シナリオで `turns`（`cpt ask`）を使います。
 
+バックアップに入れてよいエージェントの記憶と会話の記録の場所も adapter が `Describe` の `memory` で示します（エージェントのフォルダからの相対パス。`/` で終わればフォルダ。`*` や `..` は使えません）。サインインや設定の場所は書きません。ラベルの `[backup.<名前>]` に `memory = true` があるとき、cpt はここに示された場所だけを写します（Claude Code は `projects/`、Codex は `sessions/` と `history.jsonl`）。
+
 エージェントの一覧も中核には持ちません。`connections.toml` の `agent = "<名前>"` は組み込みの adapter の名前で、書かなければ adapter の既定（`cpt_adapter::builtin::DEFAULT`、Claude Code）です。定義なしでラベルの `allow` に書ける名前（`claude`・`codex`・`devin`・`grok`・`cursor`・`agy`）は、`Describe` の `sign_in`（エージェントが自分でサインインする）が真の adapter です。API の adapter は接続でキーの取り方を書くので、定義が要ります。知らない `agent` の名前は、ある名前を挙げて断ります。設定の書き方は変わりません。
 
 ## adapter を WebAssembly で足す

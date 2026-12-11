@@ -11,8 +11,9 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["plan", c, to] => {
             let c = cpt::CompartmentId::new(c)?;
             let root = root_of(None, cwd)?;
-            let config = config_dir().ok_or("HOME is not set")?;
-            let p = cpt::backup::plan(&root, Some(&config), &c, to, &cpt::clock::today(&root)?, true)?;
+            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir());
+            let folders = cpt::backup::Folders { config: Some(&config), state: state.as_deref() };
+            let p = cpt::backup::plan(&root, folders, &c, to, &cpt::clock::today(&root)?, true)?;
             print_json(cpt::backup::PLAN_SCHEMA, &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
@@ -61,7 +62,8 @@ pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_ses
     let config = config_dir().ok_or("HOME is not set")?;
     let today = cpt::clock::today(root)?;
     let claims = env_session.is_some() || !rules_want_owner_consent()?;
-    let plan = cpt::backup::plan(root, Some(&config), c, to, &today, claims)?;
+    let state = state_dir();
+    let plan = cpt::backup::plan(root, cpt::backup::Folders { config: Some(&config), state: state.as_deref() }, c, to, &today, claims)?;
     let include: Vec<String> = plan.include.iter().filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_owned)).collect();
     let subject = format!("{c}->{to}");
     let a = cpt::autonomy::Ask {
@@ -75,6 +77,7 @@ pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_ses
         refused: Some(plan.refused.len() as u32),
         owner_consent: plan.owner_consent,
         claimed: Some(plan.claimed as u32),
+        memory: plan.memory,
         ..Default::default()
     };
     let by = match env_session {

@@ -652,3 +652,21 @@ fn a_dispatch_rules_keys_read_the_item_before_it_is_sent_on() {
     assert!(!ok && err.contains("not asked again"), "{err}");
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
 }
+
+#[test]
+fn a_cedar_pack_can_keep_the_agents_memory_out_of_what_a_rule_backs_up() {
+    let t = T::new();
+    with_backup(&t, "memory = true\n");
+    t.w(
+        &t.config.join("controls/memory.cedar"),
+        "@id(\"no-memory-backups\")\nforbid (principal, action == Cpt::Action::\"backup\", resource) when { context has memory && context.memory };\n",
+    );
+    t.policy("packs = [\"memory\"]\n[[rule]]\ndecision = \"backup\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(!ok && err.contains("no-memory-backups"), "{err}");
+    // Without the memory, the rule backs it up.
+    let place = with_backup(&t, "");
+    let (ok, _, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(ok, "{err}");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+}

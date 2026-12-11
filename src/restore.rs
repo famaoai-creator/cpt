@@ -86,6 +86,19 @@ pub struct Placed {
     pub agreement: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<CompartmentId>,
+    /// The agent whose folder it goes into (its memory): `path` is then in that folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+impl Placed {
+    /// How it is named in what a restore says: `memory/<agent>/<path>` for an agent's.
+    fn shown(&self) -> String {
+        match &self.agent {
+            Some(a) => format!("memory/{a}/{}", self.path),
+            None => self.path.clone(),
+        }
+    }
 }
 
 /// What restoring a generation would do now (`cpt.restore-plan/1`).
@@ -128,6 +141,9 @@ pub struct Plan {
     label_bytes: Option<Vec<u8>>,
     #[serde(skip)]
     into_dir: PathBuf,
+    /// The agents' folders of the compartment it goes into, by agent.
+    #[serde(skip)]
+    homes: BTreeMap<String, PathBuf>,
 }
 
 /// The log's line of generation `id`: made, and not removed since.
@@ -192,8 +208,10 @@ fn renamed(text: &str, id: &CompartmentId) -> Result<String, String> {
     Ok(out)
 }
 
-/// What restoring generation `generation` by `mode` would do on `today`.
-pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<Plan, crate::CptError> {
+/// What restoring generation `generation` by `mode` would do on `today`. `folders`: cpt's
+/// state, where the agents' memory goes back, and the operator's folder (the agents cpt
+/// loads); without the state, no memory goes back.
+pub fn plan(root: &Path, folders: crate::backup::Folders, generation: &str, mode: &Mode, today: &str) -> Result<Plan, crate::CptError> {
     let line = generation_line(root, generation)?;
     let c = CompartmentId::new(line["compartment"].as_str().unwrap_or_default())?;
     let to = line["to"].as_str().unwrap_or_default().to_owned();
@@ -271,7 +289,13 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
         digest: String::new(),
         label_bytes: None,
         into_dir: into_dir.clone(),
+        homes: BTreeMap::new(),
     };
+    if let Some(state) = folders.state {
+        for a in crate::adapter::every(folders.config) {
+            p.homes.insert(a.describe().name, crate::hosted::home(&*a, state, &into));
+        }
+    }
     let mut refused_parts = BTreeSet::new();
     let mut named = BTreeSet::new();
     let mut gen_label: Option<Label> = None;
@@ -305,6 +329,7 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
                         how: How::New,
                         agreement: None,
                         owner: None,
+                        agent: None,
                     });
                     p.label_bytes = Some(t.into_bytes());
                     p.label = "new";
@@ -318,7 +343,8 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
             }
             continue;
         }
-        if !Area::ALL.iter().any(|a| rel.starts_with(&format!("{}/", a.folder()))) {
+        let memory = rel.strip_prefix("memory/").and_then(|m| m.split_once('/')).map(|(a, r)| (a.to_owned(), r.to_owned()));
+        if memory.is_none() && !Area::ALL.iter().any(|a| rel.starts_with(&format!("{}/", a.folder()))) {
             p.refused.push(Refused { path: e.path.clone(), why: "in no area of a compartment".into() });
             continue;
         }
@@ -342,6 +368,35 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
                 named.remove(&rel);
                 continue;
             }
+        }
+        // An agent's memory goes back into its folder, and never over what is there.
+        if let Some((agent, path)) = memory {
+            let Some(home) = p.homes.get(&agent) else {
+                let why = if folders.state.is_none() { "no state folder to put the agents' memory in".to_owned() } else { format!("no agent '{agent}' here") };
+                p.refused.push(Refused { path: e.path.clone(), why });
+                continue;
+            };
+            match there(&home.join(&path))? {
+                None => {}
+                Some(sha) if sha == e.sha256 => {
+                    p.same += 1;
+                    continue;
+                }
+                Some(_) => {
+                    p.kept.push(Refused { path: rel.clone(), why: "the agent's memory is never overwritten".into() });
+                    continue;
+                }
+            }
+            p.place.push(Placed {
+                path,
+                from: e.path.clone(),
+                sha256: e.sha256.clone(),
+                how: How::New,
+                agreement: part.and_then(|x| x.agreement.clone()),
+                owner: part.and_then(|x| x.owner.clone()),
+                agent: Some(agent),
+            });
+            continue;
         }
         let target = into_dir.join(&rel);
         let now = if matches!(mode, Mode::As(_)) { None } else { there(&target)? };
@@ -372,6 +427,7 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
             how,
             agreement: part.and_then(|x| x.agreement.clone()),
             owner: part.and_then(|x| x.owner.clone()),
+            agent: None,
         });
     }
     let gen_label = gen_label.ok_or("the generation holds no label")?;
@@ -396,7 +452,7 @@ pub fn plan(root: &Path, generation: &str, mode: &Mode, today: &str) -> Result<P
                 "'{c}' has no backup.{to} now: --replace backs up what it holds there first (a person writes it in the label)"
             )));
         }
-        let before = crate::backup::plan_before_restore(root, None, &c, &to, today)?;
+        let before = crate::backup::plan_before_restore(root, crate::backup::Folders::default(), &c, &to, today)?;
         let touched: BTreeSet<&str> =
             p.remove.iter().map(String::as_str).chain(p.place.iter().filter(|x| x.how == How::Replace).map(|x| x.path.as_str())).collect();
         let lost: Vec<String> = before.refused.iter().filter(|r| touched.contains(r.path.as_str())).map(|r| format!("{} ({})", r.path, r.why)).collect();
@@ -487,7 +543,7 @@ fn put(dir: &Path, target: &Path, bytes: &[u8], overwrite: bool, n: usize) -> Re
 /// Restore what `p` plans, decided by `by`. Under the label lock of the compartment it goes
 /// into, the plan is made again and must be the same; no session may run there. `config`:
 /// the operator's folder, for the secrets' names of what `--replace` backs up first.
-pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result<Restored, crate::CptError> {
+pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str) -> Result<Restored, crate::CptError> {
     let mode = match p.mode {
         "as" => Mode::As(p.into.clone()),
         "missing" => Mode::Missing,
@@ -495,7 +551,7 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
     };
     let _lock = crate::label::lock(root, p.into.as_str())?;
     let today = crate::clock::today(root)?;
-    let again = plan(root, &p.generation, &mode, &today)?;
+    let again = plan(root, folders, &p.generation, &mode, &today)?;
     if again.digest != p.digest {
         return Err(crate::CptError::refused(format!("what restoring '{}' would do changed since the plan: plan again", p.generation)));
     }
@@ -509,7 +565,7 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
         mode: p.mode,
         placed: Vec::new(),
         beside: Vec::new(),
-        kept: Vec::new(),
+        kept: p.kept.clone(),
         removed: Vec::new(),
         refused: p.refused.clone(),
         before: None,
@@ -530,7 +586,7 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
             crate::life::new_compartment(parent, n, by)?;
         }
         Mode::Replace => {
-            let before = crate::backup::plan_before_restore(root, config, &p.compartment, &p.to, &today)?;
+            let before = crate::backup::plan_before_restore(root, folders, &p.compartment, &p.to, &today)?;
             out.before = Some(crate::backup::pack_held(root, &before, by, true)?.id);
         }
         Mode::Missing => {}
@@ -549,11 +605,13 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
             )));
         }
     }
+    // Where each goes: the compartment's folder, or its agent's.
+    let base_of = |x: &Placed| x.agent.as_ref().and_then(|a| p.homes.get(a)).unwrap_or(dir).clone();
     // The tags first: a file placed carries its origin from the moment it is there.
     let mut by_agreement: BTreeMap<(String, CompartmentId), Vec<PathBuf>> = BTreeMap::new();
     for x in &p.place {
         if let (Some(a), Some(o)) = (&x.agreement, &x.owner) {
-            by_agreement.entry((a.clone(), o.clone())).or_default().push(dir.join(&x.path));
+            by_agreement.entry((a.clone(), o.clone())).or_default().push(base_of(x).join(&x.path));
         }
     }
     for ((agreement, owner), files) in &by_agreement {
@@ -568,7 +626,7 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
         root,
         &json!({ "tool": "cpt restore", "access": "restore", "event": "restore", "allowed": true, "compartment": p.into,
                  "from": p.compartment, "generation": p.generation, "path": p.path, "manifest_sha256": p.manifest_sha256,
-                 "mode": p.mode, "placed": p.place.iter().map(|x| &x.path).collect::<Vec<_>>(), "removed": p.remove,
+                 "mode": p.mode, "placed": p.place.iter().map(Placed::shown).collect::<Vec<_>>(), "removed": p.remove,
                  "refused": p.refused.len(), "before": out.before, "reopens": p.reopens, "by": by }),
     )?;
     for (n, x) in p.place.iter().enumerate() {
@@ -579,12 +637,17 @@ pub fn restore(root: &Path, config: Option<&Path>, p: &Plan, by: &str) -> Result
         if crate::audit::sha256_hex(&bytes) != x.sha256 {
             return Err(crate::CptError::refused(format!("{} changed in the generation since the plan: nothing more is restored", x.from)));
         }
-        let target = dir.join(&x.path);
-        let placed = put(dir, &target, &bytes, x.how == How::Replace || marks, n)?;
+        let base = base_of(x);
+        if x.agent.is_some() {
+            fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+        }
+        // An agent's memory never goes over what is there; whole replacements do.
+        let overwrite = x.agent.is_none() && (x.how == How::Replace || marks);
+        let placed = put(&base, &base.join(&x.path), &bytes, overwrite, n)?;
         match (placed, x.how) {
-            (false, _) => out.kept.push(Refused { path: x.path.clone(), why: "appeared meanwhile: left as it is".into() }),
-            (true, How::Beside) => out.beside.push(x.path.clone()),
-            (true, _) => out.placed.push(x.path.clone()),
+            (false, _) => out.kept.push(Refused { path: x.shown(), why: "appeared meanwhile: left as it is".into() }),
+            (true, How::Beside) => out.beside.push(x.shown()),
+            (true, _) => out.placed.push(x.shown()),
         }
     }
     for rel in &p.remove {

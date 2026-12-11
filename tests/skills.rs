@@ -245,6 +245,12 @@ fn an_adapter_names_skills_folders_only_inside_its_own_folder() {
         d.skills = vec![bad.into()];
         assert!(adapter::check_describe(&d, false).is_err(), "{bad}");
     }
+    // The memory it names for backups, the same.
+    d.skills = Vec::new();
+    for bad in ["../projects/", "/etc/passwd", "", "projects/*/x"] {
+        d.memory = vec![bad.into()];
+        assert!(adapter::check_describe(&d, false).unwrap_err().contains("memory"), "{bad}");
+    }
 }
 
 #[test]
