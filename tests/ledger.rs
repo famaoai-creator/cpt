@@ -6,27 +6,23 @@ use cpt::work::{self, Place};
 use cpt::CompartmentId;
 use serde_json::json;
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 const PERSON: &str = "person:t";
 
 struct T {
-    _t: tempfile::TempDir,
+    _t: tree::Tree,
     p: Place,
 }
 
 fn tree() -> T {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().canonicalize().unwrap().join("tree");
-    let dir = root.join("company-b");
-    fs::create_dir_all(dir.join("inbox")).unwrap();
-    fs::create_dir_all(root.join("company-c")).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(dir.join(".label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n").unwrap();
-    fs::write(root.join("company-c/.label.toml"), "compartment = \"company-c\"\nallow = [\"claude\"]\n").unwrap();
-    fs::write(dir.join("inbox/minutes-1120.txt"), "minutes: CSV is id,name").unwrap();
-    fs::write(dir.join("inbox/mail-1201.txt"), "please add amount").unwrap();
-    fs::write(root.join("company-c/secret.txt"), "c's").unwrap();
+    let t = tree::Tree::new();
+    t.label("company-b", "company-b", "allow = [\"claude\"]\n").label("company-c", "company-c", "allow = [\"claude\"]\n");
+    t.write("company-b/inbox/minutes-1120.txt", "minutes: CSV is id,name").write("company-b/inbox/mail-1201.txt", "please add amount");
+    t.write("company-c/secret.txt", "c's");
+    let (root, dir) = (t.root.clone(), t.root.join("company-b"));
     T { p: Place { compartment: CompartmentId::new("company-b").unwrap(), dir, root }, _t: t }
 }
 
@@ -170,8 +166,8 @@ fn evidence_stays_in_the_compartment_and_its_tags_come_along() {
 fn a_session_lists_and_proposes_but_never_decides_from_the_shell() {
     let t = tree();
     let run = |args: &[&str], session: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
-        cmd.args(args).current_dir(&t.p.dir).stdin(Stdio::null()).env("HOME", t.p.root.parent().unwrap()).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        let mut cmd = tree::cpt();
+        cmd.args(args).current_dir(&t.p.dir).stdin(Stdio::null()).env("HOME", t.p.root.parent().unwrap());
         if session {
             cmd.env("CPT_SESSION", "company-b");
         }

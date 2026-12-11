@@ -3,6 +3,8 @@ use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
 
 /// a (company-a, local only) shares a/to-b with b; b shares b/to-c with c and b/to-a with a.
 struct Tree {
@@ -247,7 +249,7 @@ fn the_cli_will_not_release_for_an_agent() {
     let t = Tree::new();
     let (file, _) = tagged_proposal(&t);
     let run = |session: Option<&str>| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(["release", file.to_str().unwrap(), "--reason", "x"]).stdin(std::process::Stdio::null());
         match session {
             Some(s) => c.env("CPT_SESSION", s),

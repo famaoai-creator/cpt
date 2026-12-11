@@ -4,6 +4,8 @@ use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
     _tmp: tempfile::TempDir,
@@ -196,14 +198,7 @@ fn a_program_that_ends_reads_the_log_up_to_now_and_only_its_compartments_lines()
     audit::append(&t.root, &json!({ "tool": "test", "access": "note", "compartment": "company-b", "note": "b" })).unwrap();
     audit::append(&t.root, &json!({ "tool": "test", "access": "note", "compartment": "company-a", "note": "a" })).unwrap();
     let follow = |args: &[&str]| -> Vec<Value> {
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(["audit", "follow"])
-            .args(args)
-            .current_dir(&t.root)
-            .env("CPT_STATE_DIR", t.tmp.join("state"))
-            .env_remove("CPT_SESSION")
-            .output()
-            .unwrap();
+        let o = tree::cpt().args(["audit", "follow"]).args(args).current_dir(&t.root).env("CPT_STATE_DIR", t.tmp.join("state")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     };
@@ -249,13 +244,7 @@ fn reference_lookup_is_scoped_and_reports_recorded_lifecycle_only() {
     .unwrap();
     life::stop(&t.root, "run-a", "verified operator stop", "test:operator").unwrap();
     let query = |reference| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(["sessions", "--ref", reference])
-            .current_dir(t.p("b"))
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
-            .output()
-            .unwrap();
+        let out = tree::cpt().args(["sessions", "--ref", reference]).current_dir(t.p("b")).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };

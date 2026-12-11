@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// The stand-in FFmpeg: lists two inputs and gives silence of the planned length; while a
 /// `slow` file is next to it, it gives one second, says so (`given-<pid>`), and runs on.
@@ -79,10 +81,9 @@ impl T {
         fs::write(p, text).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(args)
             .current_dir(self.root.join("company-a"))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())

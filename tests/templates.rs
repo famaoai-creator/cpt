@@ -1,20 +1,14 @@
 //! Policy templates: anyone may list them; writing one as the policy is the person's.
 use serde_json::Value;
-use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 #[test]
 fn the_templates_are_listed_and_only_a_person_writes_one() {
     let t = tempfile::tempdir().unwrap();
     let base = t.path().canonicalize().unwrap();
     let cpt = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(args)
-            .current_dir(&base)
-            .env("CPT_CONFIG_DIR", base.join("config"))
-            .env("CPT_STATE_DIR", base.join("state"))
-            .env_remove("CPT_SESSION")
-            .output()
-            .unwrap()
+        tree::cpt().args(args).current_dir(&base).env("CPT_CONFIG_DIR", base.join("config")).env("CPT_STATE_DIR", base.join("state")).output().unwrap()
     };
     let o = cpt(&["autonomy", "templates"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

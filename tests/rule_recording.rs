@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// The stand-in FFmpeg: lists two inputs, and gives silence of the planned length (or fails
 /// while a `fail` file is next to it, or records on without giving anything while a `slow`
@@ -94,10 +96,9 @@ impl T {
         (out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned())
     }
     fn command(&self, args: &[&str], person: bool) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(args)
             .current_dir(self.root.join("company-a"))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())

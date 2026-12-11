@@ -6,6 +6,8 @@ use cpt::work::Handed;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Seen(Mutex<Vec<String>>);
 
@@ -34,14 +36,11 @@ fn a_work_whose_item_a_filter_holds_goes_to_no_agent_until_the_person_lets_it_th
     )
     .unwrap();
     let prog = base.join("conf-filter");
-    fs::write(
+    tree::program(
         &prog,
         "#!/bin/sh\nf=$(/usr/bin/grep -o '\"content\":\"[^\"]*\"' \"$1\" | /usr/bin/sed 's/\"content\":\"//; s/\"$//')\n\
          if /usr/bin/grep -q CONFIDENTIAL \"$f\"; then echo '{\"verdict\":\"hold\",\"findings\":[{\"kind\":\"confidential\"}]}'; else echo '{\"verdict\":\"pass\"}'; fi\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let sha = cpt::runtime::sha256_file(&prog).unwrap();
     fs::write(config.join("filters.toml"), format!("[filter.conf]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nstages = [\"intake\"]\n", prog.display())).unwrap();
     std::env::set_var("CPT_CONFIG_DIR", &config);

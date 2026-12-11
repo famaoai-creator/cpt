@@ -6,8 +6,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
+#[path = "support/tree.rs"]
+mod tree;
 
 type Seen = Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>;
 
@@ -83,11 +84,9 @@ impl T {
     }
 
     fn cpt_raw(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(self.root.join("company-b"))
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_SECRET_BACKEND", "file")
@@ -334,7 +333,7 @@ fn the_agent_will_not_run_with_settings_cpt_run_did_not_write() {
     fs::create_dir_all(fake.parent().unwrap()).unwrap();
     fs::write(&fake, real.replace("hook api", "hook api; true")).unwrap();
     for (path, why) in [(fake.as_path(), "a copy"), (home.join("agent.json").as_path(), "an ended launch")] {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(["agent", "--config", path.to_str().unwrap(), "-p", "hi"])
             .env("CPT_RUN", &run)
             .env("CPT_STATE_DIR", &t.state)

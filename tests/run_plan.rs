@@ -1,28 +1,22 @@
 use cpt::*;
 use std::fs;
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
-fn tree() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("work");
-    let w = |rel: &str, text: &str| {
-        let p = root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
-    };
-    w(ROOT_FILE, "");
-    w("common/.label.toml", "compartment = \"common\"\n");
-    w("a/.label.toml", "compartment = \"company-a\"\n");
-    w("a/to-b/x.md", "shared");
-    w("a/to-c/x.md", "shared with c");
-    w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\ninner = [\"inner-a\"]\n");
-    w("b/inner-a/.label.toml", "compartment = \"company-d\"\n");
-    w(
+fn tree() -> (Tree, PathBuf) {
+    let t = Tree::named("work");
+    t.label("common", "common", "").label("a", "company-a", "");
+    t.write("a/to-b/x.md", "shared").write("a/to-c/x.md", "shared with c");
+    t.label("b", "company-b", "allow = [\"claude\"]\ninner = [\"inner-a\"]\n").label("b/inner-a", "company-d", "");
+    t.write(
         AGREEMENTS_FILE,
         "[[agreement]]\nid = \"ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n\
          [[agreement]]\nid = \"old\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-c\"\nuntil = \"2020-01-01\"\n",
     );
-    (tmp, root)
+    let root = t.root.clone();
+    (t, root)
 }
 
 fn input<'a>(cwd: &'a std::path::Path, home: &'a std::path::Path, c: &'a connect::Connections) -> run::Input<'a> {
@@ -230,7 +224,7 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     let home = root.parent().unwrap().join("home");
     let c = connect::Connections::default();
     let cwd = root.join("b");
-    let agents = t.path().canonicalize().unwrap().join("agents");
+    let agents = t.base.join("agents");
     let mut i = input(&cwd, &home, &c);
     i.agents = &agents;
     // Without claude.ai: only cpt's servers, and the connectors off.

@@ -8,6 +8,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 fn connector() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin/dev-mcp.py")
@@ -51,9 +53,7 @@ fn checks_run_in_order_and_publish_opens_a_pull_request_from_the_changes() {
     git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
     // A gh that records what it was asked and answers a URL.
     let log = base.join("gh.log");
-    fs::write(bin.join("gh"), format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho https://example.invalid/pull/7\n", log.display())).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    tree::program(&bin.join("gh"), &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\necho https://example.invalid/pull/7\n", log.display()));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let (root, notes_s) = (repo.to_str().unwrap().to_owned(), notes.to_str().unwrap().to_owned());
 
@@ -125,9 +125,9 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     let ghdir = base.join("gh");
     fs::create_dir_all(&ghdir).unwrap();
     fs::write(ghdir.join("state"), "OPEN\n").unwrap();
-    fs::write(
-        bin.join("gh"),
-        format!(
+    tree::program(
+        &bin.join("gh"),
+        &format!(
             "#!/bin/sh\nd={d}\necho \"$*\" >> $d/log\ncase \"$1 $2\" in\n\
              'pr create') echo https://github.com/o/r/pull/8 ;;\n\
              'pr view') case \"$*\" in *state*) cat $d/state ;; *) echo https://github.com/o/r/pull/8 ;; esac ;;\n\
@@ -137,10 +137,7 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
              *) exit 1 ;;\nesac\n",
             d = ghdir.display()
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     // A "build": output in its target, and what it was given.
     let check = r#"[{"name": "build", "argv": ["sh", "-c", "mkdir -p \"$CARGO_TARGET_DIR\" && head -c 200000 /dev/zero > \"$CARGO_TARGET_DIR/blob\" && echo jobs=$CARGO_BUILD_JOBS debug=$CARGO_PROFILE_DEV_DEBUG"]}]"#;
@@ -215,16 +212,14 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     // the wait; a build runs through the adapter (lower priority, kept awake if asked).
     let machine = base.join("bin/machine");
     let ran = base.join("machine-ran");
-    fs::write(
+    tree::program(
         &machine,
-        format!(
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = probe ]; then echo '{{\"schema\":\"cpt.machine/1\",\"os\":\"x\",\"cores\":4,\"memory_available_bytes\":1000,\"disk_free_bytes\":999999999999}}'; exit 0; fi\n\
              echo \"$@\" >> {}\nshift; while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n",
             ran.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&machine, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let m = machine.to_str().unwrap();
     let v = call(&env(&[("DEV_MCP_MACHINE", m), ("DEV_MCP_MIN_FREE_MEM_GB", "1"), ("DEV_MCP_WAIT_MINUTES", "0")]), &path, "checks", json!({"matter": "m1"}));
     assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("memory"), "{v}");
@@ -349,7 +344,7 @@ fn the_review_source_answers_what_the_person_did_on_the_newest_commit() {
 #[test]
 fn the_kits_develop_process_passes_the_check() {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/processes/develop.toml");
-    let o = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["process", "check", p.to_str().unwrap()]).output().unwrap();
+    let o = tree::cpt().args(["process", "check", p.to_str().unwrap()]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
     assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }

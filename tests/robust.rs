@@ -3,20 +3,18 @@
 use cpt::label::CompartmentId;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-#[path = "support/files.rs"]
-mod files;
-use files::w;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::w;
+use tree::Tree;
 
-fn tree() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("work");
-    w(&root.join(cpt::ROOT_FILE), "");
-    w(&root.join("company-a/.label.toml"), "compartment = \"company-a\"\n");
-    w(&root.join("company-b/.label.toml"), "compartment = \"company-b\"\n[talk]\n");
-    w(&root.join("company-a/share/b/x.md"), "shared");
-    (tmp, root)
+fn tree() -> (Tree, PathBuf) {
+    let t = Tree::named("work");
+    t.label("company-a", "company-a", "").label("company-b", "company-b", "[talk]\n");
+    t.write("company-a/share/b/x.md", "shared");
+    let root = t.root.clone();
+    (t, root)
 }
 
 /// A first log line dated `time`, chained as cpt chains it.
@@ -126,7 +124,7 @@ fn a_gate_that_hangs_is_a_refusal_and_its_children_go_too() {
 }
 
 fn cpt(args: &[&str], dir: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_cpt")).args(args).current_dir(dir).env_remove("CPT_SESSION").output().unwrap()
+    tree::cpt().args(args).current_dir(dir).output().unwrap()
 }
 
 #[test]
@@ -146,8 +144,7 @@ fn the_command_line_helps_and_says_what_went_wrong() {
     assert_eq!((j["schema"].as_str(), j["kind"].as_str()), (Some("cpt.error/1"), Some("usage")));
 
     // A refusal is an answer: exit 1, kind people_only.
-    let refused =
-        Command::new(env!("CARGO_BIN_EXE_cpt")).args(["release", "x", "--reason", "y"]).current_dir(&root).env("CPT_SESSION", "company-b").output().unwrap();
+    let refused = tree::cpt().args(["release", "x", "--reason", "y"]).current_dir(&root).env("CPT_SESSION", "company-b").output().unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("\"kind\":\"people_only\""));
     // Stopping a run that has ended is no error.

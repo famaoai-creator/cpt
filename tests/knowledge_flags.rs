@@ -4,34 +4,21 @@
 use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
-
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 const TAKES_FLAGS: &str =
     "[intake.flags]\nkind = \"drop\"\n[recipe.curate]\non = [\"flags\"]\ngoal = \"Curate knowledge from {path}\"\nartifact = [\"work/curate/{sid}.md\"]\n";
 
 fn tree(b_label: &str) -> T {
-    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-test-no-config"));
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("work");
-    let w = |rel: &str, text: &str| {
-        let p = root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
-    };
-    w(ROOT_FILE, "");
-    w("a/.label.toml", "compartment = \"company-a\"\n");
-    w("a/to-b/price.md", "A's prices");
-    w("b/.label.toml", &format!("compartment = \"company-b\"\nallow = [\"claude\"]\n{b_label}"));
-    w("b/knowledge/skills/fix-ci/SKILL.md", "Fix CI.");
-    w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
-    T { root, state: base.join("state"), _t: t }
+    tree::no_own_config("knowledge-flags");
+    let t = T::named("work");
+    t.label("a", "company-a", "").write("a/to-b/price.md", "A's prices");
+    t.label("b", "company-b", &format!("allow = [\"claude\"]\n{b_label}"));
+    t.write("b/knowledge/skills/fix-ci/SKILL.md", "Fix CI.");
+    t.write(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+    t
 }
 
 fn b() -> CompartmentId {

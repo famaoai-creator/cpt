@@ -4,7 +4,9 @@
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 const PROCESS: &str = r#"schema = "cpt.process/1"
 name = "fix-issue"
@@ -84,22 +86,14 @@ impl T {
         fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\n").unwrap();
         fs::write(kit.join("kit.toml"), KIT).unwrap();
         fs::write(kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
-        fs::write(kit.join("bin/gh-checks"), "#!/bin/sh\necho '{\"facts\":[]}'\n").unwrap();
+        tree::program(&kit.join("bin/gh-checks"), "#!/bin/sh\necho '{\"facts\":[]}'\n");
         fs::write(kit.join("bin/dev-tool"), "# connector helper\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(kit.join("bin/gh-checks"), fs::Permissions::from_mode(0o755)).unwrap();
         T { _t: t, base, root, config, state, kit }
     }
 
     fn cpt(&self, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args)
-            .current_dir(&self.root)
-            .stdin(Stdio::null())
-            .env("HOME", &self.base)
-            .env("CPT_CONFIG_DIR", &self.config)
-            .env("CPT_STATE_DIR", &self.state)
-            .env_remove("CPT_SESSION");
+        let mut c = tree::cpt();
+        c.args(args).current_dir(&self.root).stdin(Stdio::null()).env("HOME", &self.base).env("CPT_CONFIG_DIR", &self.config).env("CPT_STATE_DIR", &self.state);
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }

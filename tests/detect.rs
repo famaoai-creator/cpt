@@ -1,16 +1,16 @@
 //! `cpt llms`'s agent CLI discovery: what a found program is called, and whether `cpt run`
 //! can start it.
 use cpt::detect::{self, Kind};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// A directory with one program `name` that answers `--version` with `version`.
 fn bin_dir(tag: &str, name: &str, version: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cpt-detect-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let program = dir.join(name);
-    std::fs::write(&program, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tree::program(&program, &format!("#!/bin/sh\necho '{version}'\n"));
     dir
 }
 
@@ -55,8 +55,7 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
     std::fs::create_dir_all(&dir).unwrap();
     for name in ["agy", "cpt"] {
         let program = dir.join(name);
-        std::fs::write(&program, "#!/bin/sh\n[ \"$1\" = --help ] && echo 'usage' && exit 0\nexit 1\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tree::program(&program, "#!/bin/sh\n[ \"$1\" = --help ] && echo 'usage' && exit 0\nexit 1\n");
     }
     let found = detect::agents(&home(), Some(dir.as_os_str()));
     assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["agy"], "agy answers --help; cpt is not an agent to look for");

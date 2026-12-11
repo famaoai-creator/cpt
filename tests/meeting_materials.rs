@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 fn kit_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/meeting-minutes")
@@ -119,12 +121,11 @@ impl T {
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_STATE_DIR", &self.state)
             // The connector's bridge fills secrets: the file store, as on a system with no OS store (Linux).
-            .env("CPT_SECRET_BACKEND", "file")
-            .env_remove("CPT_SESSION");
+            .env("CPT_SECRET_BACKEND", "file");
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(args);
         self.env(&mut c);
         let o = c.output().unwrap();
@@ -329,9 +330,7 @@ fn act_read_keeps_out_an_answer_a_filter_holds_and_names_the_program_that_asked(
     let (ok, v, all) = read();
     assert!(ok && v["flags"] == json!(["secret"]), "{all}");
     let prog = t.base.join("hold-all");
-    fs::write(&prog, "#!/bin/sh\necho '{\"verdict\":\"hold\",\"findings\":[{\"kind\":\"confidential\"}]}'\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&prog, fs::Permissions::from_mode(0o755)).unwrap();
+    tree::program(&prog, "#!/bin/sh\necho '{\"verdict\":\"hold\",\"findings\":[{\"kind\":\"confidential\"}]}'\n");
     let sha = cpt::runtime::sha256_file(&prog).unwrap();
     fs::write(
         t.config.join("filters.toml"),

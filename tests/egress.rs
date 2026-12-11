@@ -4,6 +4,8 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Proxy {
     child: std::process::Child,
@@ -33,7 +35,7 @@ fn spawn(hosts: &str) -> (Proxy, u16) {
     let root = t.path().canonicalize().unwrap().join("work");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let mut child = tree::cpt()
         .args(["__egress-proxy"])
         .env("CPT_EGRESS_ALLOW", hosts)
         .env("CPT_RUN", "r1")
@@ -151,10 +153,9 @@ fn an_engine_with_hosts_reaches_them_through_the_door_only() {
     std::fs::write(root.join("b/x.near"), "x").unwrap();
     std::fs::write(root.join("b/x.far"), "x").unwrap();
     let read = |f: &str| {
-        Command::new(env!("CARGO_BIN_EXE_cpt"))
+        tree::cpt()
             .args(["read", f])
             .current_dir(root.join("b"))
-            .env_remove("CPT_SESSION")
             .env("HOME", &base)
             .env("CPT_CONFIG_DIR", &config)
             .env("CPT_STATE_DIR", &state)

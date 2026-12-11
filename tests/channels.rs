@@ -12,6 +12,8 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// The Slack program, beside cpt as installed (its own crate, adapters/channel-slack):
 /// built once here when this package's tests run alone.
@@ -180,11 +182,9 @@ impl T {
         self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{text}"));
     }
     fn cpt(&self, dir: &str, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(self.root.join(dir))
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_SECRET_BACKEND", "file")
@@ -260,10 +260,8 @@ fn an_envelope_goes_out_only_when_a_rule_decides_and_never_with_another_compartm
     };
     let tools = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
     assert!(tools.to_string().contains("\"send\""));
-    let r = server
-        .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "send", "arguments": { "channel": "ops", "to": "C-OPS", "text": "from the session" } } }))
-        .unwrap();
-    assert!(r.to_string().contains("not sent yet"), "{r}");
+    let (_, r) = tree::mcp_call(&server, "send", json!({ "channel": "ops", "to": "C-OPS", "text": "from the session" }));
+    assert!(r.contains("not sent yet"), "{r}");
 }
 
 #[test]
@@ -391,9 +389,7 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |name: &str, args: Value| {
-        server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap().to_string()
-    };
+    let call = |name: &str, args: Value| tree::mcp_call(&server, name, args).1;
     assert!(call("ask_person", json!({ "question": "Which client is the report for?" })).contains("asked as q1"));
     // A delivered work waits in the same queue.
     let place = cpt::work::Place { compartment: b.clone(), dir: t.root.join("company-b"), root: t.root.clone() };
@@ -497,11 +493,9 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
     // It runs with a cleared environment: the token, nothing else of the person's.
     let c = cpt::CompartmentId::new("company-c").unwrap();
     cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "deploy done", Default::default(), "person:p", 1).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let out = tree::cpt()
         .args(["autonomy", "tick"])
         .current_dir(&t.root)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
         .env("CPT_STATE_DIR", &t.state)
         .env("CPT_CONFIG_DIR", &t.config)
         .env("CPT_SECRET_BACKEND", "file")
@@ -624,14 +618,10 @@ fn a_note_becomes_common_only_when_the_person_promotes_it_and_never_with_another
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let r = server
-        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "howto.md", "why": "every compartment closes books" } } }))
-        .unwrap();
-    assert!(r.to_string().contains("the person decides"), "{r}");
-    let r = server
-        .handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "propose_knowledge", "arguments": { "note": "../company-a/x.md", "why": "x" } } }))
-        .unwrap();
-    assert!(r.to_string().contains("a note in the compartment's knowledge/ folder"), "{r}");
+    let (_, r) = tree::mcp_call(&server, "propose_knowledge", json!({ "note": "howto.md", "why": "every compartment closes books" }));
+    assert!(r.contains("the person decides"), "{r}");
+    let (_, r) = tree::mcp_call(&server, "propose_knowledge", json!({ "note": "../company-a/x.md", "why": "x" }));
+    assert!(r.contains("a note in the compartment's knowledge/ folder"), "{r}");
     t.tick();
     let (_, out, _) = t.cpt("", &["queue"]);
     let q: Value = serde_json::from_str(&out).unwrap();
@@ -816,10 +806,8 @@ fn a_session_proposes_a_wider_label_for_its_own_compartment_and_the_person_appli
     };
     let before = std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap();
     let wider = format!("{before}\n# widened\n[role.reader]\nllms = []\n");
-    let r = server
-        .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_label_change", "arguments": { "text": wider, "why": "a reader role" } } }))
-        .unwrap();
-    assert!(r.to_string().contains("waits in the person's queue"), "{r}");
+    let (_, r) = tree::mcp_call(&server, "propose_label_change", json!({ "text": wider, "why": "a reader role" }));
+    assert!(r.contains("waits in the person's queue"), "{r}");
     assert_eq!(std::fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap(), before, "not applied by proposing");
     let (_, out, _) = t.cpt("", &["queue"]);
     let q: Value = serde_json::from_str(&out).unwrap();

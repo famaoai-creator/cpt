@@ -5,15 +5,13 @@
 use cpt_client::{Cpt, Sql, OPERATOR};
 use serde_json::json;
 use std::fs;
-
-#[path = "support/files.rs"]
-mod files;
-use files::w;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::w;
 
 #[cfg(unix)]
 #[test]
 fn the_gate_reads_its_store_with_its_grant_and_writes_only_at_launch() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let (root, state, config) = (base.join("tree"), base.join("state"), base.join("config"));
@@ -41,7 +39,7 @@ fn the_gate_reads_its_store_with_its_grant_and_writes_only_at_launch() {
     fs::create_dir_all(&out).unwrap();
     let script = base.join("gate.sh");
     let o = out.display();
-    w(
+    tree::program(
         &script,
         &format!(
             r#"#!/bin/sh
@@ -59,7 +57,6 @@ echo '{{"decision":"allow"}}'
 "#
         ),
     );
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let gate = cpt::gate::Gate {
         command: vec![script.display().to_string()],
         timeout_ms: 10_000,

@@ -1,7 +1,6 @@
 //! Finding the MCP servers the LLMs here use: by name, never by value.
 use cpt::mcp_find;
 use std::fs;
-use std::process::Command;
 
 const SECRETS: &[&str] = &["xoxb-111-SECRETSLACK", "ghp_SECRETGITHUB0123456789", "Bearer SECRETHEADER", "SECRETQUERY", "s3cr3tPASS", "AbCdEf0123456789XyZaBcD"];
 
@@ -88,8 +87,8 @@ fn the_command_prints_entries_and_secrets_to_set_but_no_value() {
     let h = home();
     let cfg = tempfile::tempdir().unwrap();
     let run = |session: Option<&str>| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(["connectors"]).current_dir(h.path()).env("HOME", h.path()).env("CPT_CONFIG_DIR", cfg.path()).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        let mut c = tree::cpt();
+        c.args(["connectors"]).current_dir(h.path()).env("HOME", h.path()).env("CPT_CONFIG_DIR", cfg.path());
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
@@ -112,6 +111,8 @@ fn the_command_prints_entries_and_secrets_to_set_but_no_value() {
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// What the fake server saw: (method, path, authorization, session id, body).
 type Seen = Arc<Mutex<Vec<(String, String, String, String, String)>>>;
@@ -198,7 +199,7 @@ fn remote() -> (u16, Seen) {
 
 fn bridge(cfg: &std::path::Path, session: &str, v: &serde_json::Value, input: &str) -> (std::process::Output, String) {
     let env = v["env"].as_object().unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(v["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()));
     c.env_clear().env("HOME", cfg).env("PATH", "/usr/bin:/bin");
     for (k, x) in env {

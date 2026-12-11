@@ -9,6 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 const FAKE: &str = r#"import sys, json
 seen = open(sys.argv[1], "a")
@@ -116,7 +118,7 @@ impl T {
 
     /// The session's bridge of `fake` for launch `run`, given one tools/call; its answer.
     fn call(&self, run: &str, tool: &str, args: Value) -> Value {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(["__mcp-bridge", "company-b"]);
         self.env(&mut c);
         c.env("CPT_SESSION", "company-b")
@@ -149,7 +151,7 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(args).current_dir(&self.root).stdin(Stdio::null());
         self.env(&mut c);
         let o = c.output().unwrap();
@@ -406,7 +408,7 @@ fn a_program_asks_for_a_write_outside_sessions_through_the_same_decision() {
     assert!(ok && v["done"] == true && v["outcome"] == "ok", "{all}");
     assert_eq!(t.seen().len(), 1);
     // A session may not use the command.
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["act", "request", "company-b", "--tool", "fake:create_issue"]).current_dir(&t.root).stdin(Stdio::null());
     t.env(&mut c);
     let o = c.env("CPT_SESSION", "company-b").output().unwrap();
@@ -517,9 +519,7 @@ fn a_cedar_pack_reads_the_matter_of_a_message_as_it_is_when_the_sending_is_decid
 
 fn script(t: &T, name: &str, body: &str) -> (PathBuf, String) {
     let p = t.base.join(name);
-    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    tree::program(&p, &format!("#!/bin/sh\n{body}\n"));
     let sha = cpt::runtime::sha256_file(&p).unwrap();
     (p, sha)
 }
@@ -584,7 +584,7 @@ fn a_message_with_a_secret_is_not_written_and_one_with_a_card_waits_for_the_pers
     let c = cpt::CompartmentId::new("company-b").unwrap();
     // compose reads the config folder from the environment, as a session's cpt does.
     let compose = |text: &str| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(["send", "hook", "room", "--text", text]).current_dir(t.root.join("b")).stdin(Stdio::null());
         t.env(&mut cmd);
         let o = cmd.output().unwrap();
@@ -867,7 +867,7 @@ fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_an
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
     // A hold put and lifted while the merge is being made is not one after its answer.
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["matter", "tick"]).current_dir(&t.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     t.env(&mut c);
     let mut tick = c.spawn().unwrap();

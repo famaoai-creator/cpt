@@ -7,8 +7,11 @@ use cpt::work::{self, Handed, Place, Status, Verdict};
 use cpt::CompartmentId;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 const LABEL: &str = r#"compartment = "company-b"
 allow = ["claude"]
@@ -27,22 +30,12 @@ run = "writer"
 rounds = 2
 "#;
 
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-}
-
 fn tree(label: &str) -> T {
-    // Never the person's own policy (~/.config/cpt): one empty place for every test here.
-    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-test-no-config"));
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(root.join("company-b/inbox/docs")).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(root.join("company-b/.label.toml"), label).unwrap();
-    T { root, state: base.join("state"), _t: t }
+    tree::no_own_config("handoff");
+    let t = T::new();
+    t.write("company-b/.label.toml", label);
+    fs::create_dir_all(t.root.join("company-b/inbox/docs")).unwrap();
+    t
 }
 
 struct NoReads;
@@ -226,7 +219,7 @@ fn labels_check_what_a_recipe_runs_as() {
 #[test]
 fn the_command_is_refused_inside_a_session() {
     let t = tree(LABEL);
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let o = tree::cpt()
         .args(["work", "run"])
         .current_dir(t.root.join("company-b"))
         .env("CPT_STATE_DIR", &t.state)
@@ -237,14 +230,7 @@ fn the_command_is_refused_inside_a_session() {
     // Outside: a work without a role is refused before any agent starts.
     t.drop_doc("a.txt", "x");
     work::open(&t.place(), "by hand", vec![work::Criterion::Artifact(t.root.join("company-b/work/x.md"))], "person:test").unwrap();
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-        .args(["work", "run", "w2"])
-        .current_dir(t.root.join("company-b"))
-        .env("CPT_STATE_DIR", &t.state)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
-        .output()
-        .unwrap();
+    let o = tree::cpt().args(["work", "run", "w2"]).current_dir(t.root.join("company-b")).env("CPT_STATE_DIR", &t.state).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("--role"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
@@ -352,16 +338,7 @@ fn the_person_sees_every_compartments_works_and_what_to_run_next() {
     t.drop_doc("a.txt", "one");
     t.drop_doc("b.txt", "two");
     t.run(Pick::Due(1), &Fake::new(true));
-    let cpt = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(args)
-            .current_dir(&t.root)
-            .env("CPT_STATE_DIR", &t.state)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
-            .output()
-            .unwrap()
-    };
+    let cpt = |args: &[&str]| tree::cpt().args(args).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
     let o = cpt(&["work", "list"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();

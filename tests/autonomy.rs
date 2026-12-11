@@ -8,8 +8,11 @@ use cpt::work::{self, Handed, Place, Status};
 use cpt::CompartmentId;
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 const LABEL: &str = r#"compartment = "company-b"
 allow = ["claude"]
@@ -34,22 +37,11 @@ review = "checker"
 rounds = 3
 "#;
 
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-}
-
 fn tree() -> T {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(root.join("company-b/inbox/docs")).unwrap();
-    fs::create_dir_all(base.join("config")).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(root.join("company-b/.label.toml"), LABEL).unwrap();
-    T { root, state: base.join("state"), config: base.join("config"), _t: t }
+    let t = T::new();
+    t.write("company-b/.label.toml", LABEL);
+    fs::create_dir_all(t.root.join("company-b/inbox/docs")).unwrap();
+    t
 }
 
 struct NoReads;

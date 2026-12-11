@@ -6,6 +6,8 @@ use cpt::*;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct M {
     _tmp: tempfile::TempDir,
@@ -134,13 +136,11 @@ fn nothing_runs_when_a_file_may_not_be_written() {
 #[test]
 fn the_command_and_a_session_ask_the_same_way() {
     let m = machine();
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let o = tree::cpt()
         .args(["generate", "image", "work/prompt.txt", "-o", "work/c.png", "--engine", "img-bad,img-a", "--try", "chain"])
         .current_dir(m.root.join("b"))
         .env("CPT_STATE_DIR", &m.state)
         .env("CPT_CONFIG_DIR", &m.config)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -160,11 +160,7 @@ fn the_command_and_a_session_ask_the_same_way() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let r = s
-        .handle(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "generate",
-            "arguments": { "kind": "image", "path": "work/prompt.txt", "out": "work/d.png", "try": "all" } } }))
-        .unwrap();
-    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    let (_, text) = tree::mcp_call(&s, "generate", serde_json::json!({ "kind": "image", "path": "work/prompt.txt", "out": "work/d.png", "try": "all" }));
     assert!(text.contains("[engine: img-a") && text.contains("[engine: img-b") && text.contains("img-bad failed"), "{text}");
     assert!(m.root.join("b/work/d.img-b.png").is_file());
 }

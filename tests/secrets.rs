@@ -4,8 +4,10 @@ use cpt::secrets::{self, Backend, Store};
 use cpt::CompartmentId;
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
 fn id(s: &str) -> CompartmentId {
     CompartmentId::new(s).unwrap()
@@ -81,30 +83,18 @@ fn a_connector_gets_its_secrets_through_cpt_never_through_a_file() {
 }
 
 fn cpt(config: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-    c.args(args).current_dir(cwd).env("CPT_CONFIG_DIR", config).env("CPT_SECRET_BACKEND", "file").env_remove("CPT_SESSION").env_remove("CPT_RUN");
+    let mut c = tree::cpt();
+    c.args(args).current_dir(cwd).env("CPT_CONFIG_DIR", config).env("CPT_SECRET_BACKEND", "file");
     for (k, v) in env {
         c.env(k, v);
     }
     c.output().unwrap()
 }
 
-struct Tree {
-    _t: tempfile::TempDir,
-    config: PathBuf,
-    root: PathBuf,
-}
-
 fn tree() -> Tree {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    for c in ["company-a", "company-b"] {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n")).unwrap();
-    }
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    Tree { config: base.join("config"), root, _t: t }
+    let t = Tree::new();
+    t.labels(&[("company-a", ""), ("company-b", "")]);
+    t
 }
 
 #[test]

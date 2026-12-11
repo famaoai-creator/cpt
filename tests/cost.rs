@@ -5,6 +5,8 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// A managed tree with company-b allowing `allow`, cpt's state and config beside it.
 struct T {
@@ -32,10 +34,9 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, String, String) {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(self.root.join("b"))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(std::process::Stdio::null())
@@ -337,8 +338,7 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.024), "{v}");
-    let out =
-        std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["cost"]).current_dir(t.root.join("b")).env("CPT_SESSION", "company-b").output().unwrap();
+    let out = tree::cpt().args(["cost"]).current_dir(t.root.join("b")).env("CPT_SESSION", "company-b").output().unwrap();
     assert!(!out.status.success());
 }
 
@@ -429,10 +429,9 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     assert!(close(cpt::budget::standing(&t.root, &t.config, "company-b", &next_month).unwrap().unwrap().spent, 0.0));
 
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 25.0\n").unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let out = tree::cpt()
         .args(["run"])
         .current_dir(t.root.join("b"))
-        .env_remove("CPT_SESSION")
         .env("CPT_STATE_DIR", &t.state)
         .env("CPT_CONFIG_DIR", &t.config)
         .env("CPT_CLAUDE", "/usr/bin/true")

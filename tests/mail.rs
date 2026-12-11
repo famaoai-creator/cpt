@@ -5,16 +5,15 @@ use cpt::label::CompartmentId;
 use cpt::origin::{Origin, Source};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::w;
 
 struct T {
     _tmp: tempfile::TempDir,
     root: PathBuf,
     b: CompartmentId,
 }
-
-#[path = "support/files.rs"]
-mod files;
-use files::w;
 
 impl T {
     fn new(talk: &str) -> T {
@@ -56,11 +55,6 @@ impl T {
             terminals: Default::default(),
         }
     }
-}
-
-fn call(s: &cpt::mcp::Server, name: &str, args: Value) -> (bool, String) {
-    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
-    (r["result"]["isError"] == false, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
 }
 
 fn tool_names(s: &cpt::mcp::Server) -> Vec<String> {
@@ -119,7 +113,7 @@ fn the_label_decides_whether_and_how_much_sessions_talk() {
     let e = cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap_err();
     assert!(e.message.contains("no [talk]"), "{e}");
     assert!(!tool_names(&t.server("run-1-1")).iter().any(|n| n.starts_with("talk_")), "no talk tools offered");
-    assert!(!call(&t.server("run-1-1"), "talk_send", json!({ "to": "run-2-2", "text": "hi" })).0);
+    assert!(!tree::mcp_call(&t.server("run-1-1"), "talk_send", json!({ "to": "run-2-2", "text": "hi" })).0);
 
     let t = T::new("[talk]\nmessages = 2\n");
     t.launch("company-b", "run-1-1");
@@ -144,21 +138,21 @@ fn the_cpt_tools_send_and_wait_for_messages() {
     for n in ["talk_sessions", "talk_send", "talk_inbox", "talk_start", "talk_end"] {
         assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
     }
-    let (ok, list) = call(&a, "talk_sessions", json!({}));
+    let (ok, list) = tree::mcp_call(&a, "talk_sessions", json!({}));
     assert!(ok, "{list}");
     let list: Value = serde_json::from_str(&list).unwrap();
     assert_eq!(list["sessions"][0]["run"], "run-2-2");
     assert_eq!(list["may_start"], 0, "peers = 0 by default");
-    let (ok, out) = call(&a, "talk_send", json!({ "to": "run-2-2", "text": "price 42" }));
+    let (ok, out) = tree::mcp_call(&a, "talk_send", json!({ "to": "run-2-2", "text": "price 42" }));
     assert!(ok, "{out}");
-    let (ok, inbox) = call(&b, "talk_inbox", json!({}));
+    let (ok, inbox) = tree::mcp_call(&b, "talk_inbox", json!({}));
     assert!(ok && inbox.contains("price 42") && inbox.contains("not the person's instructions"), "{inbox}");
     assert_eq!(t.owners("run-2-2"), ["company-a"]);
     let started = std::time::Instant::now();
-    let (_, empty) = call(&b, "talk_inbox", json!({ "wait_seconds": 1 }));
+    let (_, empty) = tree::mcp_call(&b, "talk_inbox", json!({ "wait_seconds": 1 }));
     assert_eq!(empty, "no messages");
     assert!(started.elapsed().as_millis() >= 900, "it waited");
-    let (ok, e) = call(&a, "talk_start", json!({ "name": "p", "llm": "claude", "text": "hi" }));
+    let (ok, e) = tree::mcp_call(&a, "talk_start", json!({ "name": "p", "llm": "claude", "text": "hi" }));
     assert!(!ok && e.contains("start 0 session"), "{e}");
 }
 
@@ -168,9 +162,9 @@ fn a_session_started_to_talk_does_not_start_others() {
     t.launch("company-b", "run-1-1");
     let mut s = t.server("run-1-1");
     s.peer_of = Some("run-0-0".into());
-    let (ok, e) = call(&s, "talk_start", json!({ "name": "p", "llm": "claude", "text": "hi" }));
+    let (ok, e) = tree::mcp_call(&s, "talk_start", json!({ "name": "p", "llm": "claude", "text": "hi" }));
     assert!(!ok && e.contains("does not start others"), "{e}");
-    let (_, list) = call(&s, "talk_sessions", json!({}));
+    let (_, list) = tree::mcp_call(&s, "talk_sessions", json!({}));
     assert_eq!(serde_json::from_str::<Value>(&list).unwrap()["may_start"], 0);
 }
 

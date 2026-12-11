@@ -4,36 +4,27 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-struct Tree {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    config: PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
 /// A managed tree with company-b, a launch r1 whose gate is `cedar` (the fake connector's
 /// tools among its reads: the gate is what these tests look at), and a fake connector
 /// script that answers every request with an echo of its method.
 fn tree(cedar: &str) -> Tree {
-    let t = tempfile::tempdir().unwrap();
-    let root = t.path().canonicalize().unwrap().join("work");
-    let config = t.path().canonicalize().unwrap().join("cfg");
-    fs::create_dir_all(root.join("b")).unwrap();
-    fs::create_dir_all(&config).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n").unwrap();
+    let t = Tree::named("work");
+    t.label("b", "company-b", "allow = [\"claude\"]\n");
     if !cedar.is_empty() {
         let gate =
             cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()), store: None };
         let more: serde_json::Map<String, Value> =
             [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
-        cpt::life::start_with(&root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
+        cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     } else {
         let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
-        cpt::life::start_with(&root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
+        cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     }
-    Tree { root, config, _t: t }
+    t
 }
 
 /// A fake MCP server as a python script: answers initialize, tools/list and echoes any
@@ -85,7 +76,7 @@ fn run_bridge(t: &Tree, connector_env: &[(&str, &str)], input: &str) -> (std::pr
 
 fn spawn_bridge(t: &Tree, connector_env: &[(&str, &str)]) -> (std::process::Child, std::process::ChildStdin) {
     let (script, _) = fake_connector(&t.config);
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["__mcp-bridge", "company-b"]);
     c.env_clear()
         .env("HOME", &t.config)
@@ -276,13 +267,8 @@ fn gate_replay_shows_what_a_candidate_policy_would_have_refused() {
     // And through the command line.
     let f = t.config.join("candidate.cedar");
     fs::write(&f, candidate).unwrap();
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-    c.args(["gate", "replay", "--cedar", f.to_str().unwrap()])
-        .current_dir(&t.root)
-        .env("CPT_CONFIG_DIR", &t.config)
-        .env("HOME", &t.config)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN");
+    let mut c = tree::cpt();
+    c.args(["gate", "replay", "--cedar", f.to_str().unwrap()]).current_dir(&t.root).env("CPT_CONFIG_DIR", &t.config).env("HOME", &t.config);
     let o = c.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let stdout = String::from_utf8_lossy(&o.stdout);
@@ -343,7 +329,7 @@ fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines
         "--output-dir".into(),
         "{work}".into(),
     ];
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["__mcp-bridge", "company-b"])
         .env_clear()
         .env("HOME", &t.config)

@@ -5,28 +5,17 @@ use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::label::Label;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 fn tree(labels: &[(&str, &str)]) -> T {
-    // Never the person's own policy (~/.config/cpt): one empty place for every test here.
-    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-test-no-config"));
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    for (c, rest) in labels {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{rest}")).unwrap();
-    }
-    T { root, state: base.join("state"), _t: t }
+    tree::no_own_config("intake");
+    let t = T::new();
+    t.labels(labels);
+    t
 }
 
 /// Answers what it is given; counts its reads.
@@ -383,23 +372,13 @@ fn the_command_reads_through_the_compartments_codex_sign_in_and_refuses_inside_a
     let t = tree(&[("company-b", &MAIL.replace("every = \"10m\"", "first = \"emit\""))]);
     let bin = t.root.parent().unwrap().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("codex"), FAKE).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    tree::program(&bin.join("codex"), FAKE);
     fs::write(bin.join("answer"), json!({ "messages": [msg("m1", "c@b.example", "hello")] }).to_string()).unwrap();
     fs::create_dir_all(t.state.join("agents/company-b.codex")).unwrap();
     fs::write(t.state.join("agents/company-b.codex/auth.json"), "{}").unwrap();
     let cpt = |args: &[&str], session: Option<&str>| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args)
-            .current_dir(&t.root)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("CPT_STATE_DIR", &t.state)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN");
+        let mut c = tree::cpt();
+        c.args(args).current_dir(&t.root).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("CPT_STATE_DIR", &t.state);
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
