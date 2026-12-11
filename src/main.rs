@@ -340,6 +340,11 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> | play <event-id> | stop <event-id> | done <event-id>
                                            record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
                                            (early, it holds the rule that started it); done: the event is over
+  cpt capture-audio start <event-id> [--minutes <n>]
+                                           start an ad hoc recording now: no calendar event, no grant
+                                           (media.toml adhoc_minutes; the person, or a record rule with
+                                           adhoc_minutes); each segment is capture, the end done
+  cpt capture-audio recordings             the ad hoc recordings running or ended this week (JSON)
   cpt capture-audio evidence <event-id>    the verified segments and screenshots of an event (JSON)
   cpt capture-audio screen <event-id> [--app <app-id>] [--title <text>]
                                            a picture of the app window the event is held in, in front or not
@@ -629,7 +634,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if let ["select", event, ..] = rest {
                 // Which inputs an event's recording uses, inside the grant the event already
                 // has (it starts nothing): the person, or for a program a live `capture`
-                // rule of the compartment (`only = "select"` keeps a rule to this).
+                // rule of the compartment.
                 let compartment = place.compartment.as_str().to_owned();
                 let subject = format!("{compartment}:capture:{event}");
                 let a = cpt::autonomy::Ask { decision: "capture", compartment: &compartment, subject: &subject, what: "select", ..Default::default() };
@@ -662,7 +667,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let start = |event: &str, c: &cpt::agenda_in::Calendared| record_start(&place, event, c, env_session.as_deref());
             let goes_on = |event: &str, c: &cpt::agenda_in::Calendared| record_goes_on(&place, event, c, env_session.as_deref());
             let accepted = |reg: &cpt::store::Registered| cpt::ext::registration_accepted(&state, reg, person(env_session.as_deref()));
-            let rule_hook = cpt::capture::RuleHook { start: &start, goes_on: &goes_on, accepted: &accepted, started: Default::default() };
+            let adhoc = |event: &str, minutes: u32| adhoc_start(&place, event, minutes, env_session.as_deref());
+            let adhoc_on = |event: &str, minutes: u32| adhoc_goes_on(&place, event, minutes, env_session.as_deref());
+            let rule_hook = cpt::capture::RuleHook {
+                start: &start,
+                goes_on: &goes_on,
+                adhoc: &adhoc,
+                adhoc_goes_on: &adhoc_on,
+                accepted: &accepted,
+                started: Default::default(),
+            };
             let report = cpt::capture::run(&config, &state, &place, rest, camera, window, Some(&rule_hook));
             // What a rule started counts toward its breaker: failures in a row hold the rule.
             if let Some(rule) = rule_hook.started.take() {

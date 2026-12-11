@@ -1364,9 +1364,9 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
   | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば、引き渡しの後だけ） |
   | secret-remove | `cpt secret remove` | |
-  | capture | `cpt device capture`、`cpt device doctor`、`cpt capture-audio/capture-camera/capture-window select` | `source`。マイクとカメラは周りの人も写すので、その源を名指しした規則（`source = "self/mic"`）だけが決めます（すべての源に向けた規則や Cedar の規則では開きません）。`only = "doctor"`・`"select"` で確認・選択だけに絞れます |
+  | capture | `cpt device capture`、`cpt device doctor`、`cpt capture-audio/capture-camera/capture-window select` | `source`。マイクとカメラは周りの人も写すので、その源を名指しした規則（`source = "self/mic"`）だけが決めます（すべての源に向けた規則や Cedar の規則では開きません） |
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
-  | record | `cpt capture-audio capture <イベント>`（その会議の許可が無いとき） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」 |
+  | record | `cpt capture-audio capture <イベント>`（その会議の許可が無いとき）、`cpt capture-audio start`（その場の録音。`adhoc_minutes` のある規則） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」。その場の録音の規則は `source` の代わりに `adhoc_minutes`（720分まで）を書き、窓の項目は書きません（下の「その場の会議を録る」） |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
   | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
 
@@ -2102,7 +2102,7 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - **人（または `agenda` の規則）が決めます**：`cpt agenda accept <候補> [--title …] [--at …]`（直してから入れられます）、`cpt agenda decline <候補> [--reason …]`。`cpt queue` にも「agenda」の判断として並び、コンソールの予定では点線で出ます。見送った候補は、カレンダーがまた変わるまで出し直しません。1つの候補を受け入れるのは1回だけです。人と規則（またはキューと端末）が同時に受け入れても、予定は1つです（候補の確かめ・予定への書き込み・決定の記録を、コンパートメントごとのロックの中で行います。取り込みが候補を書くときも同じロックを使うので、受け入れが上書きで消えることはありません）。
   - **記録**：候補は `<state>/agenda/<コンパートメント>.json`（ツリーの外）に置き、監査ログには候補を作ったこと・決めたこととハッシュだけを残します。見送りの理由もハッシュだけです。読めない予定（日時の形が違う、ゾーンが無い）は `agenda-unreadable` として残り、項目自体は取り込まれます。
   - **繰り返しの予定は広げません**：`.ics` の RRULE は最初の回だけ、動かした回は別の予定として読みます。決まった回だけ要るときは、カレンダー側で書き出す範囲を選んでください。
-- **予定の取り込み（`cpt capture-audio`・`capture-camera`・`capture-window`）は中核の汎用の仕組みです。** 中核が受け持つのは、許可された機器から、許可か規則（`record`）が決めた予定の時間の中だけ録る・撮ることと、その安全装置（人だけの開始、hold・Cedar の forbid・ブレーカーで止まる、監査ログ）です。それを何に使うか（会議の tick、文字起こし、議事録）は `projects/playground`、`projects/voice`、`kits/meeting-minutes` が持ちます。中核のコードに業務の語（`meeting`）が無いことは `tests/boundaries.rs` が確かめます。
+- **予定の取り込み（`cpt capture-audio`・`capture-camera`・`capture-window`）は中核の汎用の仕組みです。** 中核が受け持つのは、許可された機器から、許可か規則（`record`）が決めた予定の時間、またはその場の録音（`cpt capture-audio start`）の時間の中だけ録る・撮ることと、その安全装置（人か規則の開始、hold・Cedar の forbid・ブレーカーで止まる、監査ログ）です。それを何に使うか（会議の tick、文字起こし、議事録）は `projects/playground`、`projects/voice`、`kits/meeting-minutes` が持ちます。中核のコードに業務の語（`meeting`）が無いことは `tests/boundaries.rs` が確かめます。
   - **以前の名前からの移行（2026-12-10）：** `cpt meeting-audio`・`meeting-camera`・`meeting-window` は `cpt capture-audio`・`capture-camera`・`capture-window` に、出力のスキーマは `cpt.capture-audio/1` などに、許可のファイル `<config>/ext/meeting-audio.toml` は `<config>/ext/media.toml` に（拡張の名前は `media`。名前を変えたら `cpt ext accept` で受け入れ直します）、`devices.toml` の `[meeting_audio]` は `[media]` に、予定の参照 `meeting:<イベント>` は `capture:<イベント>` に、監査ログの `meeting-*` の行は `capture-*`（予定の ID は `event_id`）に変わりました。古い名前は受け付けません。変える前に録ったものは、`cpt capture-audio evidence` と `expire` には出ません（監査ログには残っています）。
 - **会議の録音とつながります。** `--ref capture:<イベント ID>` を付けた予定は、Playground の `meeting-tick`（`calendar_agenda = true`）が会議の予定として読みます。取りやめれば収録しません。その収録の許可は `media.toml` の事前許可（`[[grants]]`）が決めます（`projects/playground/README.md`）。
 - **会議の録音を規則で始める（`record`）。** 会議ごとの許可が無くても、カレンダーから入った予定なら、`record` の規則が録音を始められます。`cpt capture-audio capture <イベント>` の `<イベント>` は、予定の参照 `intake:<源>/<イベント>` の後ろの部分です。規則が始めるのは、次をすべて満たすときだけです。
@@ -2134,6 +2134,35 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   - **会議が終わった（`done`）：** `cpt capture-audio done <イベント>` は「会議が終わった」です。録音を止めること（`stop` と同じ。録音中の区間は閉じて残します）に加えて、その会議の証拠をその時点で確定します（`evidence` の `ended = true` と `finished_unix`。それより後の区間は欠けに数えません）。Playground の `meeting-tick` は、予定の終わりを待たずにその会議をメモへ回します（`memo-eligible`）。会議が早く終わったのは規則の誤りではないので、人が `done` してもブレーカーは働きません。ブレーカーが働くのは「録音を止めて」（`stop`）のときだけです。`done` も `stop` と同じく、セッションの外なら誰でも実行できます（狭める方向だけで、録ったものをメモへ早く回すだけです）。止める向きなので、運用者のファイルが受け入れ待ちの間も `stop` と `done` は動きます。まだ始まっていない会議（カレンダーの開始か許可の開始より前）や、カレンダーにも許可にも無いイベントには断ります（録らないなら `stop`）。監査ログには `capture-audio-done`（`finished_unix`、規則、`early`）が残ります。
   - **記録：** 始めたとき、監査ログに `capture-record-start`（規則、会議、予定の項目、予定の時刻、録る範囲 `from`〜`until`、方針と `media.toml` の SHA-256）を残し、各区間は人の録音と同じ `capture-audio-start` に `by` と `rule` を付けて残します。判断は `decided` 行です。
   - **録音の証拠：** 会議ごとの許可が無い会議でも、`cpt capture-audio evidence <イベント>` は、検証できる監査ログにその会議の `capture-record-start` があり、人の `rule_record = true` が今も残っているときだけ、そこに書いた範囲（`from`〜`until`）で区間を確かめて返します。録音を始めていない会議や、人が `rule_record` を外した後は断ります。同じイベント ID で何度も始めた場合は、最後の回です。Playground の `meeting-tick` は `calendar_sources` で、カレンダーから入った予定もこの経路で録り、メモへ回します（`projects/playground/README.md`）。
+- **その場の会議を録る（`cpt capture-audio start`）。** カレンダーの予定も会議ごとの許可（`[[grants]]`）も無い会議を、今から録れます。人が `media.toml` に `adhoc_minutes` を書いて受け入れておくと、その長さまでの録音を、人か `record` の規則が始められます。
+
+  ```toml
+  # <config>/ext/media.toml（人が受け入れたもの）
+  adhoc_minutes = 120         # その場の録音を許す。1回の長さの上限（1〜720分）。音声だけ
+
+  # <config>/autonomy.toml（プログラムに始めさせるときだけ）
+  [[rule]]
+  decision = "record"
+  compartment = "company-a"   # 1つだけ
+  adhoc_minutes = 60          # この規則が始めるその場の録音の長さの上限（1〜720分）
+  daily = 3                   # 1日に始める数（20まで）
+  mode = "live"               # 既定は影モード
+  ```
+
+  ```sh
+  cpt capture-audio start standup-1203 --minutes 30   # 今から30分まで（省略すると adhoc_minutes まで）
+  cpt capture-audio capture standup-1203              # 区間を1つ録る（Playground の meeting-tick が繰り返し呼びます）
+  cpt capture-audio done standup-1203                 # 会議が終わった：録音を止め、証拠を確定する
+  cpt capture-audio recordings                        # その場の録音の一覧（録音中か、止めたか）
+  ```
+
+  - **イベント ID は自分で付けます**（英数字と `-`・`_`、128文字まで）。1つの ID は1つの会議です。許可やカレンダーの予定にある ID、いちど録った ID では始めません（`recorded already`）。
+  - **一度に1つ：** そのコンパートメントで、ほかの録音（その場の録音、カレンダーの会議の録音、許可の時間の中の会議）が動いている間は始めません。その場の録音が動いている間は、カレンダーの会議の録音も始めません。どちらも、開始の確かめから開始の行までを1つのロックで囲みます。
+  - **誰が始めるか：** 人（端末か、人が許したコンソール）、またはセッションの外のプログラムで `adhoc_minutes` のある live の `record` の規則です。規則の上限より長い録音は頼めません（`--minutes` を規則の上限以下にします）。カレンダーの `record` の規則（`source` のあるもの）はその場の録音を始めず、その場の規則（`adhoc_minutes` のあるもの）はカレンダーの予定を始めません。その場の規則には `source`・`lead_minutes`・`grace_minutes`・`overrun_minutes`・`rule_accepted` を書けません。セッションは始められません。
+  - **続きの区間：** `cpt capture-audio capture <イベント>` が、開始の行の `from`〜`until` の中だけ区間を録ります。人の `adhoc_minutes` を外した後、`stop` か `done` の後は録りません。規則が始めた録音は、規則が live で、hold も Cedar の forbid も無い間だけ録り、録音中も毎秒確かめます（カレンダーの会議と同じ）。入力機器は、始めた後に `cpt capture-audio select <イベント>` で選べます。
+  - **終わる：** 予定の終わりが無いので、会議が終わったら `done` を使います（`until` まで待たずに証拠が確定し、`meeting-tick` がメモに回します）。`stop` は録音を止めるだけで、証拠は `until` で確定します。人がその場の録音を止めても、規則のブレーカーは働きません（予定より早く止めたことにはならないため）。
+  - **記録と証拠：** 始めたとき、監査ログに `capture-record-start`（`adhoc = true`、`from`、`until`、`minutes`、規則、判定者、方針と `media.toml` の SHA-256）を残します。規則の判断は `decided` 行（`what = "adhoc"`）です。`cpt capture-audio evidence <イベント>` は、人の `adhoc_minutes` が残っている間、その範囲で区間を確かめて返します。カメラ、配信、再生、画面の撮影はしません（音声だけ）。
+  - **一覧：** `cpt capture-audio recordings` は、録音中か、終わって7日以内のその場の録音を返します（`event`、`from`、`until`、`running`、`stopped`、`rule`、`by`）。
 - **録音の区間とトラック。** `media.toml` で、区間の長さ、保存の形、録音中のスリープ防止を決めます（人が受け入れたもの。規則の録音も同じ設定です）。
 
   ```toml

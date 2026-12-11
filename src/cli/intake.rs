@@ -101,8 +101,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             if let Some(d) = which.iter().find(|d| !seams.outputs().any(|name| name == **d) && seams.capture_ext(d).is_none()) {
                 return Err(format!("{d:?} is not a device: {}", seams.names().filter(|name| *name != "app-window").collect::<Vec<_>>().join(", ")).into());
             }
-            // The person, or for a program a live `capture` rule (`only = "doctor"` keeps a
-            // rule to this). A microphone or a camera, as in `cpt device capture`: only a
+            // The person, or for a program a live `capture` rule. A microphone or a camera, as in `cpt device capture`: only a
             // rule that names the personal compartment's source of that device.
             let root = root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf());
             let personal =

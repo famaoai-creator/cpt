@@ -45,7 +45,7 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
 ### 会議の前
 
-1. **予定**：会議はカレンダーから予定に入れます（`[intake.<源>.agenda]` の候補を人か `agenda` の規則が受け入れる）。**会議1つに予定1つ、録音1つ**です。続けて行う会議も予定を分け、それぞれのイベント ID で録ります（1つの録音に2つの会議を入れない）。
+1. **予定**：会議はカレンダーから予定に入れます（`[intake.<源>.agenda]` の候補を人か `agenda` の規則が受け入れる）。**会議1つに予定1つ、録音1つ**です。続けて行う会議も予定を分け、それぞれのイベント ID で録ります（1つの録音に2つの会議を入れない）。予定の無い急な会議は、予定に入れずに「その場の録音」で録れます（会議の最中の1）。その場合、予定を手がかりにする資料の取得（2）は使えません。
 2. **資料**：コンパートメントの `cpt.source-ledger/1`（どの情報を、どのサービス・方法で取り出せるかの台帳。[types/source-ledger.md](types/source-ledger.md)）に書いた方法だけで、会議の資料を取ります。台帳に無い場所からは取りません。台帳が無ければ何も取りません。
 
    ```sh
@@ -77,6 +77,15 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
    ```
 
    Playground の `meeting-tick` に `calendar_agenda = true` と `calendar_sources = ["cal"]` を書くと、OS のタイマーから区間ごとに録ります（`projects/playground/README.md`）。オンライン会議は相手の声が再生音（右トラック、loopback）に入るように出力先を確かめてから始めます。
+
+   **予定の無い会議（その場の録音）**：人が受け入れた `media.toml` に `adhoc_minutes = 120` のように書いておくと、カレンダーの予定も会議ごとの許可も無しに、今から録れます（本体 README「その場の会議を録る」）。
+
+   ```sh
+   cpt capture-audio start standup-1203 --minutes 30   # イベント ID は自分で付ける（1つの会議に1つ）
+   cpt capture-audio done standup-1203                 # 終わったら：証拠が確定し、議事録へ回る
+   ```
+
+   Playground の `meeting-tick` は、カレンダーの設定にかかわらず `cpt capture-audio recordings` を読み、その場の録音も区間ごとに録り、終われば同じようにメモと文字起こしへ回します。プログラムに始めさせるときは、`autonomy.toml` に `adhoc_minutes` のある `record` の規則を足します（`source` は書きません）。
 
    区間は `segment_seconds` で300秒まで長くでき、`tracks = "split"` でマイクと再生音を別々のモノラル WAV に残せます（本体 README「録音の区間とトラック」）。会議が予定より早く終わったら `cpt capture-audio done <イベント>` を実行します。録音中の区間を閉じて残し、証拠をその時点で確定するので、`meeting-tick` は予定の終わりを待たずにメモへ回します。録音だけを止めたいとき（会議は続く）は `cpt capture-audio stop <イベント>` です（規則が始めた録音を人が `stop` するとブレーカーが働き、`done` では働きません）。
 2. **画面**：会議のウィンドウ（Teams、Zoom など）を、前面に無くても一定の間隔で撮れます（`cpt capture-audio screen`、本体 README「会議の画面を撮る」）。撮ってよいアプリと間隔は、人が受け入れた `media.toml` の `[screen]` が決め、同じスライドが映っている間は新しい画像を残しません。規則が始めた録音で撮るのは、人が `rule_screenshots = true` と書いたときだけです。Playground の `meeting-tick` は `[screen]` があれば録音と一緒に頼みます。

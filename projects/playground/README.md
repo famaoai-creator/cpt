@@ -202,6 +202,16 @@ max_snapshot_age_seconds = 120
 - その窓を過ぎると `memo-eligible` になり、メモの提出では `cpt capture-audio evidence` の範囲が予定の時刻を含み、規則の前後の幅（最大10分前・30分後）に収まることを確かめます。録音していない会議は `memo-failed` のままです。
 - 同じ予定に `capture:` の参照もあれば、そちら（会議ごとの許可）を使います。
 
+#### その場の録音も録る
+
+`meeting-tick` は毎回 `cpt capture-audio recordings` を読み、`cpt capture-audio start` で始めたその場の録音（カレンダーの予定も会議ごとの許可も無い会議。本体 README「その場の会議を録る」）も扱います。設定は要りません（`events` に並べる必要もありません）。
+
+- cpt が録音中（`running`）と言う間は `adhoc-eligible` と表示し、`--live` は `cpt capture-audio capture <イベント ID>` を呼びます。区間ごとに録ってよいかは cpt が決めます。
+- 終わり（`until`）を過ぎるか、`cpt capture-audio done` で終われば、`memo-eligible` になります（メモの設定が無ければ `finished`）。メモの提出では、証拠の範囲が開始の行の `from`〜`until` と同じことを確かめます。
+- `stop` で止めただけのものは、終わりまで `stopped` と表示します。
+- 項目には `"adhoc": true` が付きます。カレンダーの会議と同じ ID のものは、カレンダーの方だけを扱います。
+- cpt が一覧を返せなかったときは、その回の答えに `adhoc_error` が付き、カレンダーの会議はいつもどおり扱います。
+
 #### カレンダーに直接接続する
 
 ファイルの代わりに、その都度 `cpt.meeting-calendar/1` を標準出力へ返すコマンドを設定できます。`calendar_snapshot` を削除し、次を設定します。取得失敗、30秒を超えた取得、不正な JSON、古い予定では収録を開始しません。

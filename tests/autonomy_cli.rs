@@ -173,7 +173,7 @@ fn a_microphone_is_only_a_rule_that_names_it_and_close_keeps_data_unless_the_rul
     assert!(!err.contains("for a person"), "{err}");
     let decided: Vec<_> = t.log().into_iter().filter(|l| l["decision"] == "capture" && l["subject"] == "self/mic").collect();
     assert!(decided.iter().any(|l| l["by"].as_str().is_some_and(|b| b.starts_with("policy:"))), "{out} {err} {:?}", t.log());
-    // Choosing an event's inputs is a capture rule's too (only = "select" keeps it to that):
+    // Choosing an event's inputs is a capture rule's too:
     // with none for the compartment, the person chooses.
     let (ok, _, err) = t.cpt_in("company-b", &["capture-audio", "select", "m1"], None);
     assert!(!ok && err.contains("capture-audio select") && err.contains("no rule delegates it"), "{err}");

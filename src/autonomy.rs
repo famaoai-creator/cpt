@@ -35,6 +35,9 @@
 //! # (<= 30, default 0) bound when it may start and when it stops. It starts only
 //! # events a person accepted onto the agenda; rule_accepted = true lets it start those an
 //! # agenda rule accepted too.
+//! # A record rule with adhoc_minutes (1 to 720) starts instead an ad hoc recording, one
+//! # no calendar scheduled (`cpt capture-audio start`), of at most that many minutes:
+//! # compartment and daily are required, source and the start window are not written.
 //!
 //! [breaker]
 //! failures = 3               # handoffs of one recipe failing in a row: hold the recipe
@@ -96,6 +99,9 @@ pub const RECORD_LEAD_MAX: u32 = 10;
 pub const RECORD_GRACE_MAX: u32 = 15;
 pub const RECORD_OVERRUN_MAX: u32 = 30;
 pub const RECORD_DAILY_MAX: u32 = 20;
+/// record: the longest ad hoc recording (minutes), the person's `adhoc_minutes` in
+/// media.toml and a rule's alike: what one recording grant may span.
+pub const RECORD_ADHOC_MAX: u32 = 12 * 60;
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
@@ -184,6 +190,10 @@ pub struct Rule {
     /// it, only those a person accepted, so a person is in the chain before the microphone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rule_accepted: bool,
+    /// record: this rule starts ad hoc recordings (no calendar event), each of at most this
+    /// many minutes, and nothing the calendar scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhoc_minutes: Option<u32>,
     /// A built-in rule: only asks about this (`Ask::what`). Never written by the person.
     #[serde(skip)]
     pub only: Option<&'static str>,
@@ -681,6 +691,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("grace_minutes", r.grace_minutes.is_some(), &["record"][..]),
             ("overrun_minutes", r.overrun_minutes.is_some(), &["record"][..]),
             ("rule_accepted", r.rule_accepted, &["record"][..]),
+            ("adhoc_minutes", r.adhoc_minutes.is_some(), &["record"][..]),
             ("files", !r.files.is_empty(), &["config"][..]),
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
@@ -763,6 +774,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 grace_minutes: None,
                 overrun_minutes: None,
                 rule_accepted: false,
+                adhoc_minutes: None,
                 only: None,
                 files: Vec::new(),
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
@@ -872,6 +884,26 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
 fn check_record(r: &Rule) -> Result<(), String> {
     if r.compartment == "*" {
         return Err("names one compartment (compartment = \"<c>\"), not every one".into());
+    }
+    if let Some(m) = r.adhoc_minutes {
+        // Ad hoc: no calendar, so no source and no window around a scheduled start.
+        if !(1..=RECORD_ADHOC_MAX).contains(&m) {
+            return Err(format!("names adhoc_minutes, 1 to {RECORD_ADHOC_MAX}"));
+        }
+        let calendar = [
+            ("source", r.source.is_some()),
+            ("lead_minutes", r.lead_minutes.is_some()),
+            ("grace_minutes", r.grace_minutes.is_some()),
+            ("overrun_minutes", r.overrun_minutes.is_some()),
+            ("rule_accepted", r.rule_accepted),
+        ];
+        if let Some((k, _)) = calendar.iter().find(|(_, set)| *set) {
+            return Err(format!("with adhoc_minutes starts what no calendar scheduled: it has no {k}"));
+        }
+        if !r.daily.is_some_and(|d| (1..=RECORD_DAILY_MAX).contains(&d)) {
+            return Err(format!("names daily, 1 to {RECORD_DAILY_MAX} recordings a day"));
+        }
+        return Ok(());
     }
     match r.source.as_deref().and_then(|s| s.split_once('/')) {
         Some((c, name)) if c == r.compartment && !name.is_empty() && !name.contains('/') => {}
@@ -1185,6 +1217,8 @@ pub struct Ask<'a> {
     pub scheduled: Option<(i64, i64)>,
     /// record: a rule, not a person, accepted the calendar entry onto the agenda.
     pub rule_accepted: bool,
+    /// record: an ad hoc recording (no calendar event) of this many minutes.
+    pub adhoc_minutes: Option<u32>,
     /// capture: the device hears or sees other people too (a microphone, a camera): only a
     /// rule that names this very source decides it.
     pub bystanders: bool,
@@ -1268,7 +1302,14 @@ fn matches(r: &Rule, a: &Ask) -> bool {
                 r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))
             }))
         && (a.effect != Some("irreversible") || r.irreversible)
-        && (a.decision != "record" || a.scheduled.is_some())
+        // record: a calendar rule starts only what was scheduled, an ad hoc rule only an ad
+        // hoc recording no longer than it says.
+        && (a.decision != "record"
+            || match (r.adhoc_minutes, a.adhoc_minutes) {
+                (None, None) => a.scheduled.is_some(),
+                (Some(most), Some(asked)) => asked <= most,
+                _ => false,
+            })
         && (a.decision != "config" || crate::ext::file_in(&r.files, a.subject))
         && r.only.is_none_or(|w| w == a.what)
 }
@@ -1378,7 +1419,7 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         return Ok(Considered::Person(format!("outside the hours {w}")));
     }
     // record: only a scheduled event, only around its start, never once it is over.
-    if a.decision == "record" {
+    if a.decision == "record" && a.adhoc_minutes.is_none() {
         let Some((start, end)) = a.scheduled else {
             return Ok(Considered::Person("a record rule starts only what the calendar scheduled".into()));
         };
@@ -2085,6 +2126,51 @@ mod tests {
         assert_eq!(rule_outcome(&root, &state, &p, &p.rules[0].id, false).unwrap(), None);
         let scope = rule_outcome(&root, &state, &p, &p.rules[0].id, false).unwrap().unwrap();
         assert_eq!(scope, format!("rule:{}", p.rules[0].id));
+    }
+
+    #[test]
+    fn an_adhoc_record_rule_starts_only_adhoc_recordings_no_longer_than_it_says() {
+        let d = tmp("record-adhoc");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        let adhoc = "owner = \"P\"\n[[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nadhoc_minutes = 60\ndaily = 1\nmode = \"live\"\n";
+        write(&cfg, POLICY_FILE, adhoc);
+        let p = load(&cfg).unwrap();
+        let now = 1_765_000_000;
+        let ask = |subject: &'static str, minutes: Option<u32>, scheduled: Option<(i64, i64)>| Ask {
+            decision: "record",
+            compartment: "company-b",
+            source: scheduled.map(|_| "company-b/cal"),
+            subject,
+            what: "record",
+            scheduled,
+            adhoc_minutes: minutes,
+            ..Default::default()
+        };
+        let person = |a: &Ask| matches!(consider(&state, &p, a, now).unwrap(), Considered::Person(_));
+        assert!(!person(&ask("company-b:capture:a@adhoc", Some(60), None)));
+        assert!(person(&ask("company-b:capture:a@adhoc", Some(61), None)), "longer than the rule says");
+        assert!(person(&ask("company-b:event:m1@1", None, Some((now, now + 600)))), "an ad hoc rule starts nothing the calendar scheduled");
+        assert!(matches!(decide(&root, &state, &p, &ask("company-b:capture:a@adhoc", Some(30), None), now).unwrap(), Outcome::Live { .. }));
+        let second = decide(&root, &state, &p, &ask("company-b:capture:b@adhoc", Some(30), None), now).unwrap();
+        assert!(matches!(&second, Outcome::Person { why } if why.contains("daily")), "{second:?}");
+        // A calendar rule starts no ad hoc recording.
+        write(&cfg, POLICY_FILE, &format!("{RECORD}mode = \"live\"\n"));
+        let p = load(&cfg).unwrap();
+        assert!(matches!(consider(&state, &p, &ask("company-b:capture:c@adhoc", Some(5), None), now).unwrap(), Considered::Person(_)));
+        // What an ad hoc rule may not say.
+        for bad in ["source = \"company-b/cal\"\n", "lead_minutes = 2\n", "rule_accepted = true\n", "adhoc_minutes = 721\n"] {
+            write(
+                &cfg,
+                POLICY_FILE,
+                &adhoc
+                    .replace("adhoc_minutes = 60\n", &format!("adhoc_minutes = 60\n{bad}"))
+                    .replace("adhoc_minutes = 60\nadhoc_minutes = 721", "adhoc_minutes = 721"),
+            );
+            assert!(load(&cfg).is_err(), "{bad}");
+        }
+        write(&cfg, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"capture\"\nadhoc_minutes = 5\n");
+        assert!(load(&cfg).unwrap_err().contains("adhoc_minutes is for record"));
     }
 
     #[test]
