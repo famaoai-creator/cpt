@@ -37,7 +37,7 @@ python3 "$CPT_CONFIG_DIR/kits/scheduled-intake/bin/scheduled-intake.py" \
 cpt intake poll --no-run /absolute/tree
 ```
 
-SQLite の親ディレクトリは先に作成し、管理ツリーの外に置きます。同じコンパートメントと定義には常に同じ DB を渡します。Python の終了コードは成功時に 0、設定や書き込みのエラーで 2 です。成功の JSON には今回の `published`、処理済みと同じ内容だった `already_present`、未処理区間が残るかを示す `more` が入ります。
+SQLite の親ディレクトリは先に作成し、管理ツリーの外に置きます。同じコンパートメントと定義には常に同じ DB を渡します。cpt の応答が30秒を超える場合は、その呼び出しを止めてエラーにします。Python の終了コードは成功時に 0、設定や書き込みのエラーで 2 です。成功の JSON には今回の `published`、処理済みと同じ内容だった `already_present`、未処理区間が残るかを示す `more` が入ります。
 
 macOS・Linux では、例えば運用者の crontab で次のように1分ごとに tick を実行できます。時刻の解釈は定義の `timezone` が行います。
 

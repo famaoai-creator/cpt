@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFINITION = "cpt.cron-schedule/1"
 CURSOR_SCHEMA = "cpt.scheduled-intake-tick/1"
+CPT_TIMEOUT = 30
 UTC = dt.timezone.utc
 MINUTES_PER_BATCH = 24 * 60
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -97,7 +98,7 @@ class Schedule:
 
 
 def cpt_json(executable, scope, schema, *args):
-    answer = Cpt(str(executable), cwd=scope).call(list(args), schema)
+    answer = Cpt(str(executable), cwd=scope).call(list(args), schema, timeout=CPT_TIMEOUT)
     if not answer.held:
         raise ValueError(f"CPT refused {args[0]}")
     return answer.value

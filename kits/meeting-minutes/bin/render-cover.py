@@ -187,7 +187,7 @@ def main(argv):
         design, base = folder / "cover.json", folder / "cover.pptx"
         design.write_text(json.dumps({"schema": "cpt.document-design/1", "title": title,
                                      "sections": [{"kind": "slide", "title": title}]}), encoding="utf-8")
-        answer = Cpt(str(args.cpt), cwd=folder).call(["document", "render", design, "--to", "pptx", "-o", base], "cpt.document-op/1")
+        answer = Cpt(str(args.cpt), cwd=folder).call(["document", "render", design, "--to", "pptx", "-o", base], "cpt.document-op/1", timeout=60)
         if not answer.held:
             raise ValueError("CPT document render did not produce a PowerPoint cover")
         data = cover(base, brand, title, subtitle)

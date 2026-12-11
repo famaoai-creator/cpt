@@ -45,6 +45,19 @@ except CptError as e:
     print(json.dumps({"kind": e.kind, "message": e.message}))
 "#;
 
+/// Calls any executable through the client with a timeout; prints the outcome and elapsed seconds.
+const CALL_TIMEOUT: &str = r#"
+import json, sys, time
+from cpt_client import Cpt, CptError
+exe, timeout = sys.argv[1], float(sys.argv[2])
+start = time.monotonic()
+try:
+    a = Cpt(exe).call([], "cpt.x/1", timeout=timeout)
+    print(json.dumps({"held": a.held, "value": a.value, "elapsed": time.monotonic() - start}))
+except CptError as e:
+    print(json.dumps({"kind": e.kind, "message": e.message, "elapsed": time.monotonic() - start}))
+"#;
+
 fn call(exe: &str, schema: &str, args: &[&str], envs: &[(&str, &str)]) -> Value {
     call_limit(exe, schema, 1 << 20, args, envs)
 }
@@ -164,6 +177,29 @@ fn the_python_client_needs_an_absolute_cpt_and_reads_a_bounded_answer() {
 }
 
 #[test]
+fn the_python_client_timeout_kills_cpt_and_does_not_wait_for_a_pipe_holder() {
+    let t = Tree::new();
+    let slow = t.fake("slow-cpt", "exec sleep 5");
+    let (code, v, all) = python(CALL_TIMEOUT, &[slow.as_str(), "0.2"], &[]);
+    assert_eq!(code, Some(0), "{all}");
+    assert_eq!(v["kind"], "timeout", "{v}");
+    assert!(v["elapsed"].as_f64().unwrap() < 2.0, "{v}");
+
+    // The direct child has exited, but its child keeps the answer pipe open. The timeout is
+    // for the whole exchange, so the client does not wait for that pipe holder.
+    let holder = t.fake("pipe-holder-cpt", "sleep 2 &\nexit 0");
+    let (code, v, all) = python(CALL_TIMEOUT, &[holder.as_str(), "0.15"], &[]);
+    assert_eq!(code, Some(0), "{all}");
+    assert_eq!(v["kind"], "timeout", "{v}");
+    assert!(v["elapsed"].as_f64().unwrap() < 1.5, "{v}");
+
+    let script = "import json\nfrom cpt_client import Cpt, CptError\ntry:\n    Cpt(sys.argv[1]).call([], \"cpt.x/1\", timeout=0)\nexcept CptError as e:\n    print(json.dumps({\"kind\": e.kind}))";
+    let (code, v, all) = python(&format!("import sys\n{script}"), &[slow.as_str()], &[]);
+    assert_eq!(code, Some(0), "{all}");
+    assert_eq!(v["kind"], "usage", "{v}");
+}
+
+#[test]
 fn the_python_client_gives_cpt_only_the_kept_environment() {
     let t = Tree::new();
     let fake =
@@ -182,8 +218,8 @@ fn the_python_client_gives_cpt_only_the_kept_environment() {
 
 #[test]
 fn a_program_s_error_is_one_cpt_error_line_with_a_kind_the_schema_knows() {
-    // An uncaught CptError keeps cpt's kind; this side's protocol is written as error.
-    for (kind, written) in [("refused", "refused"), ("protocol", "error")] {
+    // An uncaught CptError keeps cpt's kind; this side's protocol and timeout are written as error.
+    for (kind, written) in [("refused", "refused"), ("protocol", "error"), ("timeout", "error")] {
         let script = format!("from cpt_client import CptError, run\ndef main():\n    raise CptError('{kind}', 'nope')\nrun(main)");
         let (code, v, all) = python(&script, &[], &[]);
         assert_eq!((code, &v), (Some(2), &Value::Null), "{all}");

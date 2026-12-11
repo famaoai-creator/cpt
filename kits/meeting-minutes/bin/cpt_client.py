@@ -10,8 +10,9 @@ The same contract as the Rust crate `cpt_client` (crates/cpt-client/src/lib.rs):
     `schema` is the one asked for, and return an `Answer` (`value`; `held`: exit 0, or
     False for an exit 1 that answered and said no error, e.g. a read that did not go through);
   * an error is `CptError` with cpt's `kind` (`usage`, `refused`, `people_only`,
-    `not_found`, ...) and message, taken from the `cpt.error/1` line on stderr; `spawn` and
-    `protocol` are this side's (cpt could not be run; its answer was not the one asked for).
+    `not_found`, ...) and message, taken from the `cpt.error/1` line on stderr; `spawn`,
+    `protocol` and `timeout` are this side's (cpt could not be run; its answer was not the
+    one asked for; it did not finish in the caller's time).
 
 And the conventions of a program that runs beside cpt (a kit's `bin/`): exit 0 done, 1 found
 something (findings, warnings), 2 an error; an error is one `cpt.error/1` line on stderr
@@ -23,10 +24,13 @@ bin/ (installed with its programs); tests/python_client.rs checks every copy is 
 """
 
 import json
+import math
 import os
+import select
 import subprocess
 import sys
 import threading
+import time
 
 __all__ = ["Cpt", "Answer", "CptError", "KEPT", "kept_env", "DONE", "FOUND", "ERROR", "KINDS", "fail", "run"]
 
@@ -54,7 +58,7 @@ MAX_DIAGNOSTICS = 64 * 1024
 
 
 class CptError(Exception):
-    """What went wrong: `kind` is cpt's, or `spawn` / `protocol` for this side."""
+    """What went wrong: `kind` is cpt's, or `spawn` / `protocol` / `timeout` for this side."""
 
     def __init__(self, kind, message):
         super().__init__(f"{message} ({kind})")
@@ -96,59 +100,141 @@ class Cpt:
         e.update(self.vars)
         return e
 
-    def call(self, args, schema, max_bytes=MAX_ANSWER):
-        """Run `cpt <args>` with no input; its answer must be `schema`."""
-        return self._run(args, None, schema, max_bytes)
+    def call(self, args, schema, max_bytes=MAX_ANSWER, timeout=None):
+        """Run `cpt <args>` with no input; its answer must be `schema`.
 
-    def send(self, args, request, schema, max_bytes=MAX_ANSWER):
-        """Run `cpt <args>` with `request` (JSON) on its standard input."""
-        return self._run(args, json.dumps(request, ensure_ascii=False).encode("utf-8"), schema, max_bytes)
+        `timeout` is a positive number of seconds for the whole exchange, or None (the
+        default) to wait as long as cpt runs. A timeout kills the cpt process.
+        """
+        return self._run(args, None, schema, max_bytes, timeout)
+
+    def send(self, args, request, schema, max_bytes=MAX_ANSWER, timeout=None):
+        """Run `cpt <args>` with `request` (JSON) on its standard input, as `call`."""
+        return self._run(args, json.dumps(request, ensure_ascii=False).encode("utf-8"), schema, max_bytes, timeout)
 
     def settings(self, ext):
         """Program `ext`'s settings, as the person wrote them in <config>/ext/<ext>.toml."""
         return self.call(["settings", ext], "cpt.settings/1").value
 
-    def _run(self, args, stdin, schema, max_bytes):
+    def _run(self, args, stdin, schema, max_bytes, timeout=None):
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0):
+            raise CptError("usage", "timeout must be a positive number of seconds")
         try:
             p = subprocess.Popen([self.exe] + [str(a) for a in args], cwd=self.cwd, env=self.environment(),
                                  stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
             raise CptError("spawn", f"{self.exe}: {e}") from None
-        kept = []
+        kept = bytearray()
+        out, out_overflow = [], []
+        deadline = None if timeout is None else time.monotonic() + timeout
+        stop = threading.Event()
+
+        def read_pipe(pipe, chunk):
+            """Read `pipe` in a daemon thread; on Unix, poll so `stop` can end the read."""
+            fd = pipe.fileno()
+            polling = os.name == "posix"
+            if polling:
+                os.set_blocking(fd, False)
+            try:
+                while not stop.is_set():
+                    if polling:
+                        try:
+                            ready = select.select([fd], [], [], 0.05)[0]
+                        except (OSError, ValueError):
+                            break
+                        if not ready:
+                            continue
+                        try:
+                            data = os.read(fd, 1 << 16)
+                        except BlockingIOError:
+                            continue
+                        except (OSError, ValueError):
+                            break
+                    else:
+                        try:
+                            data = pipe.read1(1 << 16)
+                        except (OSError, ValueError):
+                            break
+                    if not data or not chunk(data):
+                        break
+            finally:
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+
+        def output():
+            total = 0
+
+            def chunk(data):
+                nonlocal total
+                room = max_bytes + 1 - total
+                total += len(data)
+                if room > 0:
+                    out.append(data[:room])
+                if total > max_bytes:
+                    out_overflow.append(True)
+                    try:
+                        p.kill()
+                    except OSError:
+                        pass
+                    return False
+                return True
+
+            read_pipe(p.stdout, chunk)
 
         def diagnostics():
-            kept.append(p.stderr.read(MAX_DIAGNOSTICS))
-            while p.stderr.read(1 << 16):
-                pass
+            def chunk(data):
+                room = MAX_DIAGNOSTICS - len(kept)
+                if room > 0:
+                    kept.extend(data[:room])
+                return True
+
+            read_pipe(p.stderr, chunk)
 
         def request():
             try:
                 p.stdin.write(stdin)
-            except OSError:
+            except (OSError, ValueError):
                 pass
             finally:
                 try:
                     p.stdin.close()
-                except OSError:
+                except (OSError, ValueError):
                     pass
 
-        helpers = [threading.Thread(target=diagnostics, daemon=True)]
+        helpers = [threading.Thread(target=output, daemon=True), threading.Thread(target=diagnostics, daemon=True)]
         if stdin is not None:
             helpers.append(threading.Thread(target=request, daemon=True))
         for t in helpers:
             t.start()
-        out = p.stdout.read(max_bytes + 1)
-        if len(out) > max_bytes:
+        timed_out = False
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
             p.kill()
-        p.stdout.close()
-        code = p.wait()
+            stop.set()
+            code = p.wait()
         for t in helpers:
-            t.join()
-        p.stderr.close()
-        if len(out) > max_bytes:
+            if timeout is None:
+                t.join()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                t.join(remaining)
+                if t.is_alive():
+                    timed_out = True
+        if timed_out:
+            stop.set()
+            raise CptError("timeout", f"cpt did not finish within {timeout} seconds")
+        data = b"".join(out)
+        if out_overflow or len(data) > max_bytes:
             raise CptError("protocol", f"cpt's answer is more than {max_bytes} bytes")
-        return finish(code, out, b"".join(kept), schema)
+        return finish(code, data, bytes(kept), schema)
 
 
 def finish(code, stdout, stderr, schema):
@@ -180,7 +266,7 @@ def finish(code, stdout, stderr, schema):
 
 def fail(message, kind="error"):
     """An error: one cpt.error/1 line on stderr, exit 2. A kind cpt.error/1 does not know
-    (this side's `spawn`, `protocol`) is written as `error`."""
+    (this side's `spawn`, `protocol`, `timeout`) is written as `error`."""
     if kind not in KINDS:
         kind = "error"
     sys.stderr.write(json.dumps({"schema": "cpt.error/1", "kind": kind, "error": str(message)}, ensure_ascii=False) + "\n")
