@@ -11,8 +11,9 @@ basis = [
   "SP 800-53 AU-11 audit record retention: the audit log is kept for the retention period",
 ]
 
-# Opening and closing a compartment, and removing secrets, stay with the accountable person.
-forbid = ["new", "close", "secret-remove"]
+# Opening and closing a compartment, and removing secrets, stay with the accountable person;
+# so does widening a label (AC-6: a label rule only narrows).
+forbid = ["new", "close", "secret-remove", "label:widen"]
 
 keys_min = { share = 1, release = 2 }
 

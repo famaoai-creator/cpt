@@ -47,7 +47,7 @@ use std::path::Path;
 pub const ACCESS: &str = "ledger";
 pub const POLICY_FILE: &str = "ledger.toml";
 pub const TYPES: &[&str] = &["raised", "proposed", "decided", "confirmed", "reopened", "withdrawn", "corrected"];
-/// Events only a person records.
+/// Events only a person records, or a program by a live `decisions` rule (`policy:` by).
 pub const PERSON_ONLY: &[&str] = &["decided", "confirmed", "reopened", "withdrawn", "corrected"];
 /// The most a decision's value (as JSON) may take.
 const VALUE_LIMIT: usize = 16 * 1024;
@@ -501,9 +501,9 @@ fn record(
     check: impl FnOnce(&[Issue]) -> Result<Value, String>,
 ) -> Result<(String, String), crate::CptError> {
     case_ok(case)?;
-    if PERSON_ONLY.contains(&kind) && !is_person(by) {
+    if PERSON_ONLY.contains(&kind) && !is_person(by) && crate::autonomy::rule_of(by).is_none() {
         return Err(crate::CptError::people_only(format!(
-            "recording a {kind} event is for a person at a terminal (cpt decisions); a session may raise issues and propose"
+            "recording a {kind} event is for a person at a terminal, or a decisions rule (cpt decisions); a session may raise issues and propose"
         )));
     }
     let lock_path = p.root.join(audit::AUDIT_DIR).join("ledger.lock");

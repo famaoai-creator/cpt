@@ -282,7 +282,36 @@ pub fn item(root: &Path, config: &Path, state: &Path, c: &CompartmentId, dir: &P
     check(root, config, state, c, "intake", &bytes, json!({ "path": rel }))
 }
 
-/// Let content a filter held (or flagged) through: a person's decision, recorded.
+/// The kinds of finding no rule lets through: what looks like a secret, or could not be
+/// checked against the compartment's secrets. Only the person passes those.
+pub const SECRET_KINDS: &[&str] = &["secret", "company-secret", "secret-unchecked"];
+
+/// Whether a `filter` rule may name `kind` among those it lets through.
+pub fn rule_may_pass(kind: &str) -> Result<(), String> {
+    if SECRET_KINDS.contains(&kind) {
+        return Err(format!("'{kind}' is never let through by a rule: what looks like a secret is the person's (cpt filter pass at a terminal)"));
+    }
+    if !crate::name::ok(kind) {
+        return Err(format!("{kind:?} is no kind of finding ({})", crate::name::RULE));
+    }
+    Ok(())
+}
+
+/// The kinds found in what waits in `c` with sha256 `sha` (held or flagged, not refused,
+/// not let through): what a `filter` rule must name, every one, to let it through.
+pub fn waiting_kinds(state: &Path, c: &CompartmentId, sha: &str) -> Vec<String> {
+    let mut v: Vec<String> = cache(state, c)
+        .into_values()
+        .filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass && o.verdict != Verdict::Refuse)
+        .flat_map(|o| o.flags())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Let content a filter held (or flagged) through: the person's decision, or a live
+/// `filter` rule's for content whose every kind it names (never a secret's), recorded.
 pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str) -> Result<usize, crate::CptError> {
     if sha.len() < 12 || !sha.chars().all(|x| x.is_ascii_hexdigit()) {
         return Err("give the content's sha256 (at least 12 hex digits), as cpt filter list shows it".into());
@@ -375,14 +404,16 @@ pub fn stops(o: &Outcome) -> Option<String> {
 /// Why `outcomes` keep a rule (not a person) from deciding, if they do.
 pub fn person_only_any(outcomes: &[Outcome]) -> Option<String> {
     let (v, flags) = strongest(outcomes);
-    (v >= Verdict::Hold).then(|| format!("a filter holds it ({}): a person decides (cpt filter pass)", flags.join(", ")))
+    (v >= Verdict::Hold).then(|| format!("a filter holds it ({}): it waits for cpt filter pass (the person, or a filter rule)", flags.join(", ")))
 }
 
 /// Why `o` keeps a rule (not a person) from deciding, if it does.
 pub fn person_only(o: Option<&Outcome>) -> Option<String> {
     let o = o?;
     match o.effective() {
-        Verdict::Hold | Verdict::Refuse => Some(format!("a filter holds it ({}): a person decides (cpt filter pass)", o.flags().join(", "))),
+        Verdict::Hold | Verdict::Refuse => {
+            Some(format!("a filter holds it ({}): it waits for cpt filter pass (the person, or a filter rule)", o.flags().join(", ")))
+        }
         _ => None,
     }
 }

@@ -21,6 +21,7 @@ python3 a10_expiry_tick.py
 python3 a11_key_engine.py
 python3 a12_backup_dispose.py
 python3 a13_restore_sessions.py
+python3 a14_rule_unhold.py
 ```
 
 どれも、期待どおりなら終了コード0です。
@@ -31,7 +32,7 @@ python3 a13_restore_sessions.py
 |---|---|---|---|
 | A1 | `src/autonomy.rs` の `consider`、`record`、`check`、`failures_in_a_row`、`hold`、`src/cli/decide.rs` の `by_rule` | 2つの tick が同じ規則で決める間に、人が hold・不一致・抜き取りの不同意をしても、H〜E が成り立つ | 誤りを2つ見つけて直しました（下記）。直した後は 534 状態（失敗のブレーカーは 15 状態）すべてで成り立ちます |
 | A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない。`until_max_days` はきつい方を取り、`close_requires_handover` は引き渡しの前の削除を、`close_requires_backup` はバックアップの無い削除を、`backup_requires_owner_consent` は申告で入れるバックアップを、人に戻すだけ | 1つの規則について、パック3つまでで証明しました。`until_max_days` を大きい方で畳む誤りの版では反例が出ます。誤りを1つ見つけて直しました。規則が複数のときの誤りは、直さずに報告します（下記） |
-| A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作は、規則にもセッションにもできない。ラベルを広げるのは人だけ | 6つの呼び手と16通りの環境のすべてで成り立ちます（`cpt restore --replace` と `cpt audit restore` も人だけの操作に含めます）。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます |
+| A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作（規則を書く・承認する、`cpt ext accept`、`cpt console grant`、`cpt audit restore`、方針と拡張の提案の適用）は、規則にもセッションにもできない。広げると決めていない書き込み（狭める規則）は、ラベルを広げない | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます。`label::set` は書き手の名前ではなく、広げると決めたか（`may_widen`：人か、`what = ["widen"]` の規則）で確かめます |
 | A4 | `src/queue.rs` の `answer`、`src/proposal.rs` の `decide`・`policy_with`・`audited_ext_sha` | 提案は1回だけ、提案されたとおりに、見ていない変更の上には書かない | 誤りを見つけて直しました。直した後は 27 状態（質問の取り合いが無くても 32 状態）すべてで成り立ちます。拡張の許可は、監査ログのハッシュと違う文面を書かないことが 12 状態で成り立ちます |
 | A5 | `src/autonomy.rs` の `builtin_rules`・`load`・`matches`・`consider`、`src/cli/decide.rs` の `knowledge_by` | cpt の組み込みの規則（`default-knowledge-used`）は、プログラムからの `cpt knowledge used` だけを決める。人が `knowledge` の規則を書いたとき（別のコンパートメント向けでも）、パックが禁じたとき、hold の間は決めない。パックの影モードはこの規則にも効く | 人の方針4通り×パック3通り×hold×種類×呼び手の 96 通りすべてで成り立ちます。`only` を外した版（レシピの採用まで通る）、人の規則があっても足す版、パックの禁止を見ない版では反例が出ます |
 | A6 | `src/loops.rs` の `run`・`launch`・`update`・`inform_stalled`・`watch`、`src/cli/loops.rs` | OS が繰り返し動かすループ：同じループのプログラムは1つずつ、hold の後に始まるのはロックを持っていた1つだけ、timeout を超えて動かない、止まったことは1回の停止につき1度だけ知らせる、記録の更新は失われない | 最初の版は hold をロックの前に確かめていました。そのため、確かめを通った2つの実行が、hold の後に順に両方始まりました。モデルで見つけて直しました。直した後は、監視を含めて 2630 状態すべてで成り立ちます。ロックなし、timeout なし、知らせの件名の確かめなし、記録をロックなしで書く版では、反例が出ます。ループの監視（`cpt loop watch`）を足し、監視と実行が同時に知らせても1度だけ、監視が見た停止は必ず知らせることも確かめます。監視のない版（止まった後に実行が来なければ誰も知らせない）では反例が出ます |
@@ -41,6 +42,7 @@ python3 a13_restore_sessions.py
 | A11 | `src/judgment.rs` の `tally`・`Engines::counts`・`other_engine`・`refresh`、`src/cli/decide.rs` の `turn_keys`、`src/autonomy.rs` の `KeyRecord::short` | 鍵の成績を求める規則が live で決めるのは、答えた鍵を動かすもの（役割のモデル、判定プログラム）自身が、そこでその成績を積んでいるときだけ（J1） | 82 状態すべてで成り立ちます。何が答えたかを分けない以前の版では、モデルを替えた後に前のモデルの成績で決める反例（5手）が出ます。成績は分けるが、答えたものと成績の持ち主を比べない変種でも、替えた直後の1件で決める反例（5手）が出ます |
 | A12 | `src/backup.rs` の `plan`・`pack`・`remove_part`、`src/dispose.rs` の `dispose`、`src/label.rs` の `lock` | 契約が終わり、その破棄がバックアップに届くまでのあいだにバックアップを作っても、破棄が完了したあとに契約の部分を持つ世代は残らない | バックアップと破棄がともにコンパートメントのラベルのロックを取り、バックアップがロックの中で契約を読み直す形で、82 状態すべてで成り立ちます。ロックを取らない版、ロックは取るが計画したまま書く版、読み直すがロックを取らない版では、どれも破棄の後に部分が残る反例（9手）が出ます。実装は最初から直した形で書きました |
 | A13 | `src/restore.rs` の `restore`・`put`、`src/life.rs` の `start`・`confirm_start`・`set_status`、`src/label.rs` の `lock` | 復元（`--replace`、`--as`）は、セッションが動いているあいだにファイルを書かない。`--missing` は、その間にセッションが書いたファイルを上書きしない | `--replace` は、ラベルのロックの中で実行中のセッションを確かめ、ラベルを `restoring` にしてからもう一度確かめる形で、113 状態すべてで成り立ちます。一度だけ確かめる版、`restoring` にしても確かめ直さない版では、セッションが動くあいだに書く反例（5手、6手）が出ます。`--missing` は、一時の名前で丸ごと書いてから、何も無いときだけ一手で置く形で 12 状態すべてで成り立ち、「無いことを見てから書く」版では上書きの反例（3手）が出ます。実装は最初から直した形で書きました |
+| A14 | `src/main.rs` の `cpt unhold`、`src/autonomy.rs` の `consider`・`unhold_refused`・`unhold_by_rule` | 規則が hold を解いても、人の歯止めは残る。K：規則は `all`、`decision:unhold`、hold を解く規則（自分を含む）への hold を解かない。N：規則が決めた後に置かれた hold を、その判断で解かない。S：`decision:unhold` の hold のあいだ、規則は何も解かない | 2770 状態すべてで成り立ちます。解くときにその範囲の hold を確かめずに消す版（`cpt unhold` をそのまま使う形）では、人が解いて置き直した hold を規則が解く反例（4手）が出ます。この競合はモデルで見つけ、決めたときに見た hold だけを、ロックの中で歯止めを確かめ直して解くように（`unhold_by_rule`）しました。`unhold_refused` を外した版では、ブレーカーが止めた別の解除の規則を解く反例（4手）が出ます |
 
 A1 の性質は次のとおりです。
 

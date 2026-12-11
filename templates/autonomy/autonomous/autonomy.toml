@@ -4,9 +4,11 @@
 # disagrees with. To tighten, add a control pack (templates fsa, nist) or a Cedar forbid.
 #
 # Not here, on purpose: what widens a permission or restarts what stopped (label widening,
-# cpt unhold, cpt ext accept, secrets, new and closed compartments, and the microphone and
-# camera, which only a capture rule naming their source starts)
-# stays the person's. Disclosure between compartments (share, release) and promoting
+# cpt unhold, letting held content through a filter, setting secrets, new and closed
+# compartments, and the microphone and camera, which only a capture rule naming their
+# source starts) stays the person's until the person adds a rule for it (decisions unhold,
+# filter, secret-set, label with what = ["widen"], ...). cpt ext accept and the policy
+# itself are the person's always. Disclosure between compartments (share, release) and promoting
 # knowledge to every compartment need key roles, read-only roles the label defines; the
 # commented rules at the end show how.
 owner = "{owner}"

@@ -542,7 +542,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
-                    let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by)?;
+                    let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?;
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {

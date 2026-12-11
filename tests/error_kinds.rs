@@ -86,7 +86,10 @@ fn each_kind_is_set_where_the_error_is_raised_with_its_exit_code() {
     assert_kind(&t, &["work", "show", "w99"], "not_found", 2);
     // refused: a request cpt turns down, here a read of another compartment's file (exit 1).
     assert_kind(&t, &["read", "--local", "../c/y.md"], "refused", 1);
-    // people_only: a person's command from a program, not a person at a terminal (exit 1).
+    // people_only: a person's command from a program, not a person at a terminal (exit 1):
+    // writing the policy, and lifting a hold no rule delegates.
+    assert_kind(&t, &["autonomy", "init"], "people_only", 1);
+    assert!(t.command(&["hold", "compartment:company-b", "--reason", "x"]).status().unwrap().success());
     assert_kind(&t, &["unhold", "compartment:company-b"], "people_only", 1);
     // refused too: what runs on its own while an operator's file waits for the person's
     // cpt ext accept (exit 1).

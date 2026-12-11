@@ -70,6 +70,20 @@ struct Names {
 }
 
 /// The secrets of this machine's compartments.
+/// The longest secret value stored (bytes).
+pub const VALUE_MAX: usize = 64 * 1024;
+
+/// Whether `value` may be stored as a secret: not empty, at most [`VALUE_MAX`].
+pub fn valid_value(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("an empty secret is not stored".into());
+    }
+    if value.len() > VALUE_MAX {
+        return Err(format!("a secret is at most {} KiB", VALUE_MAX >> 10));
+    }
+    Ok(())
+}
+
 pub struct Store {
     config_dir: PathBuf,
     backend: Backend,
@@ -158,9 +172,7 @@ impl Store {
     /// Store `value` as `name` of compartment `id` (replacing one there is).
     pub fn set(&self, id: &CompartmentId, name: &str, value: &str) -> Result<(), String> {
         valid_name(name)?;
-        if value.is_empty() {
-            return Err("an empty secret is not stored".into());
-        }
+        valid_value(value)?;
         match self.backend {
             Backend::OsStore => self.entry(id, name)?.set_password(value).map_err(|e| format!("cannot store {name} in {}: {e}", self.backend.describe()))?,
             Backend::File => {

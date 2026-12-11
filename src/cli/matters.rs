@@ -154,11 +154,13 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["move", r, rest @ ..] => {
-            people_only("cpt matter move", env_session)?;
             let (_, flags) = flags_of(rest, &["to", "reason"], "cpt matter move")?;
             let to = flags.get("to").ok_or("say where: --to <state>")?;
             let (c, id) = matter_ref(r, &root)?;
-            let by = cpt::work::actor(true, None);
+            // Along an edge for a person: the person, or a move rule (what: the states).
+            let subject = format!("{}:{id}", c.id);
+            let a = cpt::autonomy::Ask { decision: "move", compartment: c.id.as_str(), subject: &subject, what: to, ..Default::default() };
+            let (by, _) = person_or_rule("cpt matter move", &a, env_session, &root, None)?;
             cpt::matter::person_move(&root, &config, &state, &c, &id, to, flags.get("reason").map(String::as_str).unwrap_or(""), &by)?;
             print_json("cpt.matter-move/1", &json!({ "matter": r, "to": to, "by": by }));
             Ok(ExitCode::SUCCESS)
@@ -274,12 +276,18 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
         }
         ["pass", c, sha, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["reason"], "cpt filter pass")?;
-            if !person(env_session) {
-                return Err(CptError::people_only("cpt filter pass is for a person at a terminal: a rule does not let through what a filter holds"));
-            }
             let reason = flags.get("reason").ok_or("--reason <why it may pass>")?;
-            let by = cpt::work::actor(true, None);
-            let n = cpt::filter::pass(&root, &state, &cpt::CompartmentId::new(c)?, sha, &by, reason)?;
+            let id = cpt::CompartmentId::new(c)?;
+            // The person, or for a program a filter rule naming every kind found (never a
+            // secret's: `cpt::filter::rule_may_pass`).
+            let kinds = cpt::filter::waiting_kinds(&state, &id, sha);
+            if kinds.is_empty() && !person(env_session) {
+                return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
+            }
+            let subject = format!("{c}:{sha}");
+            let a = cpt::autonomy::Ask { decision: "filter", compartment: c, subject: &subject, what: "pass", flags: kinds, ..Default::default() };
+            let (by, _) = person_or_rule("cpt filter pass", &a, env_session, &root, None)?;
+            let n = cpt::filter::pass(&root, &state, &id, sha, &by, reason)?;
             print_json("cpt.filter-pass/1", &json!({ "compartment": c, "sha256": sha, "passed": n, "by": by }));
             Ok(ExitCode::SUCCESS)
         }

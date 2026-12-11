@@ -1297,7 +1297,7 @@ cpt autonomy init --owner "山田太郎" --tz America/New_York   # 時刻帯：�
 - `init` は人の操作です（端末から）。すでにファイルがあるときは、`--replace` を付けたときだけ置き換え、元のファイルは `.bak` として残します。書く前に cpt 自身が読み込んで確かめます。
 - 統制パックは運用者のファイルなので、`cpt ext accept` で受け入れてから効きます。
 - ひな形は出発点です。規則を足す・外す、パックの値を組織の決まりに合わせる、Cedar で forbid を足す、はどれも `autonomy.toml` とパックを書き換えてできます。法令や統制との対応は、使う側で確かめてください。
-- 規則のない判断は、人が決めます。権限を広げる操作（ラベルを広げる、`cpt unhold`、`cpt ext accept`）は、どのひな形でも人だけです。
+- 規則のない判断は、人が決めます。権限を広げる操作（ラベルを広げる、`cpt unhold`、フィルターを通す、秘密の値の設定など）は、どのひな形にも規則を入れていません。任せるときは、人が規則を書き足します。`cpt ext accept` と方針は人だけです。
 
 ### 規則の書き方
 
@@ -1310,6 +1310,7 @@ packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml�
 decision = "accept"        # accept | rework | dispatch | share | handover | release | send | dispose | prune
                            # | tools | schedule | new | close | secret-remove | capture | answer
                            # | agenda | knowledge | label | define | record | config
+                           # | unhold | secret-set | filter | move | decisions | console
 compartment = "company-b"  # または "*"
 recipe = "reply"           # accept/rework はこのレシピの作業だけ（dispatch は source = "<c>/<source>"）
 mode = "live"              # shadow（既定）| live
@@ -1333,13 +1334,13 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 - **振り分け：** 受け取る側の `classified = "auto"` が先です。それ以外の案は、`dispatch` の規則があれば確定します。
 - **止める：**
   - `cpt hold <scope> --reason …`：誰でもかけられます（`--stop` を付けると、そのコンパートメントのセッションも止めます）。
-  - `cpt unhold` で解除できるのは人だけです。
+  - `cpt unhold` で解除するのは人か、`unhold` の規則です（下の表）。規則は `all`、`decision:unhold`、hold を解く規則への hold を解きません。
   - hold した範囲では、規則による判断も自動の受け渡しも、分類役も止まります。
   - 範囲は `all`、`compartment:<c>`、`recipe:<c>/<r>`、`source:<c>/<s>`、`decision:<d>`、`rule:<id>`、`loop:<名前>`、`ext:<拡張>/<c>[/<id>]` です。`loop:` は `cpt loop` のループを1つ止めます（下の「ループ」）。`ext:` は拡張が自分で確かめる範囲です（`cpt hold list` を読みます。たとえば cpt-desk は `ext:desk/<c>` で窓口ごと、`ext:desk/<c>/<スレッド>` でスレッドを1つ止めます）。
 - **ブレーカー：** 失敗の連続や抜き取りでの不同意が上限に達すると、cpt が自分で hold をかけます（`by = "breaker"`）。hold は、上限に達した失敗や不同意を書くのと同じロックの中で、それより先に書きます。そのため、その間に規則が live で決めることはなく、途中でプロセスが落ちても hold は残ります。
 - **取り消し：** `cpt work retract <id> --reason …` で、受理済みの成果を `out/`（と `share/`）から下げ、由来の印ごと `work/retracted/<id>/` に移します。作業は人のレビュー待ちに戻ります。
 - **統制パック：** ガイドライン（金融庁の AI ディスカッションペーパーなど）が求める統制を、別のファイルで重ねられます。パックに書けるのは次のとおりで、どれも締める方向にだけ働きます。
-  - `forbid`：任せない判断
+  - `forbid`：任せない判断。判断の1つの操作だけを止めるときは `"<判断>:<操作>"`（`"label:widen"` なら、狭める規則は残してラベルを広げる規則だけを止めます。ひな形 `nist` が書いています）
   - `live = false`：すべての規則を影モードにとどめる
   - `shadow_agreed_min`：live にする前に、人と続けて一致した件数（鍵が答える間に人が不一致にしたら、記録するときに影モードに戻します）
   - `sample_min`：抜き取る割合の下限
@@ -1360,9 +1361,9 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | dispatch | `cpt intake dispatch`、`cpt intake poll`/`watch`（振り分け役の案） | `source`（`<c>/<源>`）、`keys`（項目が来たコンパートメントの役割が、送る前に項目を読む） |
   | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
   | backup | `cpt backup pack`、`cpt backup audit`、`cpt autonomy tick`（ラベルの `every`、監査ログは1日1回） | `to`（ラベルの `[backup.<名前>]`、監査ログは `<config>/backup.toml` の `[audit.<名前>]`）。監査ログの写しは `compartment = "*"` の規則だけ |
-  | restore | `cpt restore <世代> --missing` | （今のラベルのまま、無いファイルを足すだけ）。`--as` は `new` の規則で決まり、`--replace`（閉じたものの開き直しを含む）と `cpt audit restore` は人だけ |
+  | restore | `cpt restore <世代> --missing`、`--replace` | （`--missing` は今のラベルのまま、無いファイルを足すだけ）。`--as` は `new` の規則で決まります。`--replace`（閉じたものの開き直しを含む）は `what = ["replace"]` と書いた規則だけ。`cpt audit restore` は人だけ（規則の判断を書くログがまだ無いため） |
   | release | `cpt release` | `from`（印を消してよい持ち主）、`keys`（必須） |
-  | send | `cpt send deliver`、`cpt queue answer` | `to`（**チャンネル名**。`[channel.<name>]` の name で、チャンネルの中の送り先ではありません）、`keys` |
+  | send | `cpt send deliver`、`cpt queue answer`、`cpt send reconcile` | `to`（**チャンネル名**。`[channel.<name>]` の name で、チャンネルの中の送り先ではありません）、`keys`。`cpt send reconcile`（届いたかわからない送信に受領を記録する）は `what = ["reconcile"]` と書いた規則だけ |
   | dispose | `cpt agreement dispose`、`cpt autonomy tick` | |
   | prune | `cpt audit prune`、`cpt autonomy tick` | `keep_days`（必須、全体の規則） |
   | tools | `cpt tools install/pin/remove` | `tools`（id）。install はハッシュで固定したダウンロードだけで、管理者権限の要る pkg は人だけ |
@@ -1374,7 +1375,16 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
   | record | `cpt capture-audio capture <イベント>`（その会議の許可が無いとき）、`cpt capture-audio start`（その場の録音。`adhoc_minutes` のある規則） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」。その場の録音の規則は `source` の代わりに `adhoc_minutes`（720分まで）を書き、窓の項目は書きません（下の「その場の会議を録る」） |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
-  | label | `cpt label set` | 狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は規則があっても人だけです。規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
+  | label | `cpt label set` | 既定では狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は `what = ["widen"]` と書いた規則だけが決めます（`what = ["widen"]` の規則は狭めません。両方なら `["narrow", "widen"]`）。狭める規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
+
+  | unhold | `cpt unhold <範囲>` | `compartment`（範囲のコンパートメント。`decision:`、`rule:` など、コンパートメントの無い範囲は `"*"` の規則だけ）、`what`（範囲。`matter:company-b/*` のような前方一致も可）。`all`、`decision:unhold`、hold を解く規則（自分を含む）への hold は解きません。決めた後に置かれた hold も解きません（決めたときに見た hold だけを、ロックの中で確かめて解きます） |
+  | filter | `cpt filter pass <c> <sha256>` | `what`（必須。通してよい検出の種類。見つかった種類がすべて書かれているときだけ通します）。秘密に見える種類（`secret`、`company-secret`、`secret-unchecked`）は書けません。refuse は通せません。Cedar の規則では決めません |
+  | secret-set | `cpt secret set <c> <名前>`（値は標準入力、64 KiB まで） | `what`（秘密の名前。前方一致も可）。値はどの出力にも監査ログにも出しません |
+  | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
+  | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
+  | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
+
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合は、もとの判断（`label`、`restore`、`send`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。
   - それぞれの役割のエージェントが、別々の会話でファイルを読みます。全員が OK で始めたときだけ通します。
@@ -1387,9 +1397,11 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `keep_days` を過ぎた封印済みログの削除。パックの `keep_days_min` が下限になります。
   - 期限と猶予の過ぎたコンパートメントのうち、ラベルが `end = "close"` のものを閉じること（`close` の規則があるときだけ。下の「期限と猶予」）。期限が近いこと・過ぎたことを人に知らせるのは、規則が無くても行います。
 - **人に残すもの：** cpt の考え方は「責任は人が持ち、作業は AI に任せられる」です。人が必ず行うのは、責任を引き受ける行為と、人にしかできない行為だけです。
-  - 責任を引き受ける行為：方針（`autonomy.toml`、統制パック、gate）を書くこと、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）、契約の締結。
-  - 安全装置と権限の拡大：hold の解除、ラベルの許可を広げること。
-  - 人にしかできない行為：秘密情報の値の入力、OS の管理者権限が要る作業（pkg のインストールなど）。マイクとカメラの収録開始は、規則に任せられます。ただし、マイクとカメラは周りの人も写るので、取り込み源を名指しした `capture` の規則だけが始められます。カレンダーで予定された会議の録音は `record` の規則に任せられます（下の「会議の録音を規則で始める」）。
+  - 規則を書く・承認する：方針（`autonomy.toml`、統制パック、gate）を書くこと（`cpt autonomy init`）、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）。
+  - 人の代わりを作ること：コンソールに許可を与えること（`cpt console grant`）。
+  - 規則の判断を記録できないこと：監査ログの写しから新しいツリーのログを作ること（`cpt audit restore`）。
+  - cpt の外の行為：契約の締結、OS の管理者権限が要る作業（pkg のインストールなど）。
+  - hold の解除、ラベルを広げること、フィルターが止めた内容を通すこと、秘密の値の設定は、規則で任せられます（上の表。それぞれ守りがあります）。マイクとカメラの収録開始も、規則に任せられます。ただし、マイクとカメラは周りの人も写るので、取り込み源を名指しした `capture` の規則だけが始められます。カレンダーで予定された会議の録音は `record` の規則に任せられます（下の「会議の録音を規則で始める」）。
   - これ以外は、規則を書けば任せられます。規制業界で人の関与が必須の判断は、統制パック（`forbid`）や Cedar の forbid で任せないように締めます。
 - **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`、拡張の許可は `cpt ext propose`）。** ラベルを広げる変更と方針の規則は人のものですが、人がコマンドを打つ必要はありません。
   - エージェントやプログラムが変更案を書きます。ラベルは新しい全文を `{"text": "...", "why": "..."}`、方針は足す規則を `{"rules": "[[rule]] ...", "why": "..."}` として標準入力で渡します。セッションが案を出せるのは、自分のコンパートメントのラベルだけです。
@@ -1615,7 +1627,7 @@ every = "1d"       # その後はこの間隔で（1時間以上）
 ```
 
 - **止まったことも知らせます。** コンパートメントが停止（`cpt hold compartment:<c>`。停止スイッチや他のプログラムによるものも含む）されると、そのコンパートメントの列にお知らせを1回入れ、そのコンパートメントのチャンネルにも置きます。
-- 方針を書く、停止の解除、合意の承認、秘密の入力など、人だけが責任を負うものはチャンネルでは答えられません。`[[via]]` に書くと読み込みで断ります。
+- 方針を書く・承認するなど、人だけが責任を負うもの（`policy`、`ratify`、`ext`、`admin`）はチャンネルでは答えられません。`[[via]]` に書くと読み込みで断ります。チャンネルで答えられるのは `accept`、`send`、`dispatch`、`answer` だけです。
 - 受理は、実行するチェックや答える質問が残っている仕事なら端末だけです（`cpt work review`）。
 - 回答の記録は `by = "person:<チャンネルでの ID>@<コンパートメント>/<チャンネル>"` です。
 
@@ -1812,7 +1824,7 @@ cpt process check <file> [--compartment <c>]   # 形の検査と sha256
 cpt process list                           # どのコンパートメントがどの宣言を使い、今それが通るか
 cpt matter list | show <c>/<id>            # 状態、道筋、事実、作業、値、hold
 cpt matter tick                            # 開く、源に聞く、辺を進める（cpt autonomy tick も毎回行う）
-cpt matter move <c>/<id> --to <state>      # 人だけ：人のための辺
+cpt matter move <c>/<id> --to <state>      # 人か move の規則：人のための辺
 cpt matter abandon <c>/<id> --reason …
 cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
 ```
@@ -1961,9 +1973,9 @@ version = 1
 |---|---|---|
 | `intake` | 取り込んだ項目 | 届いたときに記録し、エージェントに渡す前に効かせる（hold なら渡さない）。ほかのコンパートメントへ振り分ける項目は、受け取る側のフィルタを置く前に通す（hold・refuse なら置かない） |
 | `fact` | 源（source）の答え | hold・refuse なら事実を記録しない。flag は事実に印として残す |
-| `act` | 書き込みの引数と、その書き込みが拠る項目（案件の項目、作業の項目） | refuse は書かない。hold は人だけが通せる。flag はすぐには書かず規則に回し、Cedar の `context.flags` に渡す |
-| `send` | 送る文面、`cpt share` で見せるファイル、引き渡しの束に入るファイル | refuse は封筒を作らない（share しない、束に入れない）。hold は人だけが送れる（share と引き渡しは、人が `cpt filter pass` で通してから）。flag は `context.flags` へ |
-| `promote` | 全体の知識に上げるメモ、または skill の各ファイル | refuse は上げない。hold は人が `cpt filter pass` で通してから上げる。flag は人だけが上げられる（規則では上げない） |
+| `act` | 書き込みの引数と、その書き込みが拠る項目（案件の項目、作業の項目） | refuse は書かない。hold は `cpt filter pass`（人か filter の規則）で通すまで書かない。flag はすぐには書かず規則に回し、Cedar の `context.flags` に渡す |
+| `send` | 送る文面、`cpt share` で見せるファイル、引き渡しの束に入るファイル | refuse は封筒を作らない（share しない、束に入れない）。hold は `cpt filter pass`（人か filter の規則）で通してから送る（share と引き渡しも）。flag は `context.flags` へ |
+| `promote` | 全体の知識に上げるメモ、または skill の各ファイル | refuse は上げない。hold は `cpt filter pass`（人か filter の規則）で通してから上げる。flag は人だけが上げられる（規則では上げない） |
 
 判定は pass < flag < hold < refuse の順に強く、いちばん強いものが効きます。**中身は書き換えません**（伏せ字にして通すことはしない）。記録に残すのは何が見つかったかの種類とハッシュだけで、見つかった秘密そのものは残しません。
 
@@ -2004,7 +2016,7 @@ hold は、**人が決めるときも**先に通してからです。`cpt act de
 ```sh
 cpt filter check company-b draft.txt --stage send   # いまのフィルタが何と言うか
 cpt filter list                                     # flag・hold・refuse になったもの
-cpt filter pass company-b <sha256> --reason "…"     # hold を通す [人だけ]。refuse は通せない
+cpt filter pass company-b <sha256> --reason "…"     # hold を通す [人か filter の規則（秘密の種類は人だけ）]。refuse は通せない
 ```
 
 ## 判断の記録：鍵の判断を型付きで残し、人の決定と照らす（`cpt judgment`）
@@ -2602,8 +2614,8 @@ Kyberion の secret-actuator にあたるものです。OS ごとの違いは `c
 | Windows | 資格情報マネージャー（同じ名前の付け方） |
 | Linux | `CPT_FILE_SECRETS=1` のときだけ、`<config>/secrets/<コンパートメント>/.values.json`（0600、フォルダは 0700）。OS の保管庫はまだ使いません |
 
-- `cpt secret set <コンパートメント> <名前>`：値を、画面に出さずに入力させて保存します。**人だけ**の操作です。
-- `cpt secret remove <コンパートメント> <名前>`：消します。**人だけ**の操作です。
+- `cpt secret set <コンパートメント> <名前>`：値を、画面に出さずに入力させて保存します。人の操作ですが、`secret-set` の規則があれば、セッションの外のプログラムが値を標準入力で渡して保存できます（64 KiB まで。値はどの出力にも監査ログにも出しません）。
+- `cpt secret remove <コンパートメント> <名前>`：消します。人か、`secret-remove` の規則です。
 - `cpt secret [list] [<コンパートメント>]`：名前、置き場所、いつ入れたか、どの定義が使うか（`used_by`）を表示します。値は表示しません。そのコンパートメントのラベルが許す接続先が使うのに、まだ入っていない秘密は `missing` に、入れるコマンドと一緒に出ます。セッションの中からは、自分のコンパートメントの分しか見られません。
 - `cpt secret set` は、`connections.toml` のどの定義も使っていない名前や、そのコンパートメントのラベルが許していない定義だけが使う名前なら、保存した上で注意を出します（名前の打ち間違いに気づけるように）。
 - ラベルの `allow` に、どこにも定義の無い名前があると `cpt run` は断ります。そのとき、組み込みの名前の書き間違い（`claude_ai:Gmail`、`Claude`、`chat-gpt` など）なら正しい名前を示し、`cpt llms` と `cpt connectors` を案内します。

@@ -121,12 +121,15 @@ fn only_its_own_sessions_connector_gets_a_compartments_secret() {
 #[test]
 fn a_person_stores_and_removes_and_a_program_lists_names_only() {
     let t = tree();
-    // No terminal here: storing and removing are refused.
-    for args in [["secret", "set", "company-b", "mail"], ["secret", "remove", "company-b", "mail"]] {
-        let o = cpt(&t.config, &t.root, &args, &[]);
-        assert!(!o.status.success());
-        assert!(String::from_utf8_lossy(&o.stderr).contains("for a person"), "{}", String::from_utf8_lossy(&o.stderr));
-    }
+    // No terminal here, and no rule: removing is refused; storing reads the value on stdin
+    // first, and an empty one is refused before any rule is asked (tests/autonomy_cli.rs has
+    // a program's value with and without a secret-set rule).
+    let o = cpt(&t.config, &t.root, &["secret", "remove", "company-b", "mail"], &[]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("for a person"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = cpt(&t.config, &t.root, &["secret", "set", "company-b", "mail"], &[]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("an empty secret is not stored"), "{}", String::from_utf8_lossy(&o.stderr));
     Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
     let o = cpt(&t.config, &t.root, &["secret", "list"], &[]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

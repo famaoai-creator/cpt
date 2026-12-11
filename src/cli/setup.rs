@@ -330,21 +330,24 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
             let text = v["text"].as_str().ok_or("text")?;
-            // Narrowing a label may be a rule's; widening it is the person's alone.
-            let widens = cpt::label::narrows(&root, id, text)?;
-            let by = match widens {
+            // Narrowing a label may be a label rule's; widening it only a label rule's that
+            // names it (what = ["widen"]). Otherwise an agent or a program proposes it.
+            let (by, may_widen) = match cpt::label::narrows(&root, id, text)? {
                 None => {
                     let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
-                    person_or_rule("cpt label set", &a, env_session.as_deref(), &root, None)?.0
+                    let (by, rule) = person_or_rule("cpt label set", &a, env_session.as_deref(), &root, None)?;
+                    (by, !rule)
                 }
                 Some(wider) => {
-                    people_only(&format!("cpt label set that widens the label ({wider}); an agent or a program proposes it instead with cpt label propose {id}, for the person's one-word apply in cpt queue"), env_session.as_deref())?;
-                    caller()
+                    let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "widen", ..Default::default() };
+                    let what =
+                        format!("cpt label set that widens the label ({wider}; or cpt label propose {id}, for the person's one-word apply in cpt queue)");
+                    (person_or_rule(&what, &a, env_session.as_deref(), &root, None)?.0, true)
                 }
             };
             let config = config_dir().ok_or("HOME is not set")?;
             let c = cpt::connect::Connections::load(&config)?;
-            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by)?;
+            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
             print_json("cpt.label-set/1", &r);
             Ok(ExitCode::SUCCESS)
         }
@@ -380,12 +383,17 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                     print_json("cpt.console-grant/1", &json!({ "grant": g.id, "token": token, "pid": g.pid, "expires": g.expires, "root": g.root }));
                 }
                 ["revoke", id] => {
-                    // The console ends its own grant; a person may end any.
+                    // The console ends its own grant; the person, or a program by a console
+                    // rule (what = ["revoke"]), may end any: it only narrows.
                     let own = std::env::var(cpt::console::ENV).ok().is_some_and(|v| v.split_once('.').is_some_and(|(i, _)| i == *id));
-                    if !own {
-                        people_only("cpt console revoke", env_session.as_deref())?;
-                    }
-                    let by = if own { "console".to_owned() } else { cpt::work::actor(true, None) };
+                    let by = if own {
+                        "console".to_owned()
+                    } else {
+                        let subject = format!("console:{id}");
+                        let a = cpt::autonomy::Ask { decision: "console", compartment: "*", subject: &subject, what: "revoke", ..Default::default() };
+                        let here = root.clone().unwrap_or_else(|| cwd.clone());
+                        person_or_rule("cpt console revoke", &a, env_session.as_deref(), &here, None)?.0
+                    };
                     let gone = cpt::console::revoke(root.as_deref(), &state, id, &by)?;
                     print_json("cpt.console-revoke/1", &json!({ "grant": id, "revoked": gone }));
                 }

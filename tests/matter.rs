@@ -618,3 +618,32 @@ fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
         assert!(!ok && all.contains("slots"), "{all}");
     }
 }
+
+/// A person's edge may be a `move` rule's for a program: only to the states its `what`
+/// names, and in the rule's name.
+#[test]
+fn a_move_rule_takes_a_persons_edge_only_to_the_states_it_names() {
+    let t = T::new();
+    t.issue("4");
+    t.tick();
+    let policy = |what: &str| {
+        fs::write(
+            t.config.join("autonomy.toml"),
+            format!("owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [{what}]\nmode = \"live\"\n"),
+        )
+        .unwrap()
+    };
+    policy("\"done\"");
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m1", "--to", "dropped"], None);
+    assert!(!ok && all.contains("no rule delegates it"), "{all}");
+    policy("\"dropped\"");
+    let (ok, v, all) = t.cpt(&["matter", "move", "company-b/m1", "--to", "dropped"], None);
+    assert!(ok, "{all}");
+    assert!(v["by"].as_str().unwrap().starts_with("policy:r-"), "{v}");
+    assert_eq!(t.matter("m1")["state"], "dropped");
+    // A session never does it, whatever the rules.
+    t.issue("5");
+    t.tick();
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "dropped"], Some("company-b"));
+    assert!(!ok, "{all}");
+}
