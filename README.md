@@ -1364,7 +1364,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
   | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば、引き渡しの後だけ） |
   | secret-remove | `cpt secret remove` | |
-  | capture | `cpt device capture` | `source`。マイクとカメラは周りの人も写すので人だけ |
+  | capture | `cpt device capture`、`cpt device doctor`、`cpt capture-audio/capture-camera/capture-window select` | `source`。マイクとカメラは周りの人も写すので、その源を名指しした規則（`source = "self/mic"`）だけが決めます（すべての源に向けた規則や Cedar の規則では開きません）。`only = "doctor"`・`"select"` で確認・選択だけに絞れます |
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
   | record | `cpt capture-audio capture <イベント>`（その会議の許可が無いとき） | `compartment`（1つ、必須）、`source`（`<c>/<カレンダーの源>`、必須）、`daily`（20まで、必須）、`lead_minutes`（10分まで、既定0）、`grace_minutes`（15分まで、既定5）、`overrun_minutes`（30分まで、既定0）、`rule_accepted`（既定 false：人が受け入れた予定だけ）。下の「会議の録音を規則で始める」 |
   | knowledge | `cpt knowledge promote`、`used`、`adopt-recipe` | `keys`。promote はすべてのコンパートメントが読む共通知識になるので、鍵の役割が「このコンパートメントだけの情報を含まない」と確かめてから |
@@ -1383,7 +1383,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 - **人に残すもの：** cpt の考え方は「責任は人が持ち、作業は AI に任せられる」です。人が必ず行うのは、責任を引き受ける行為と、人にしかできない行為だけです。
   - 責任を引き受ける行為：方針（`autonomy.toml`、統制パック、gate）を書くこと、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）、契約の締結。
   - 安全装置と権限の拡大：hold の解除、ラベルの許可を広げること。
-  - 人にしかできない行為：秘密情報の値の入力、OS の管理者権限が要る作業（pkg のインストールなど）、マイクとカメラの収録開始（周りの人も写るため）。ただし、カレンダーで予定された会議の録音は、条件つきで `record` の規則に任せられます（下の「会議の録音を規則で始める」）。
+  - 人にしかできない行為：秘密情報の値の入力、OS の管理者権限が要る作業（pkg のインストールなど）。マイクとカメラの収録開始は、規則に任せられます。ただし、マイクとカメラは周りの人も写るので、取り込み源を名指しした `capture` の規則だけが始められます。カレンダーで予定された会議の録音は `record` の規則に任せられます（下の「会議の録音を規則で始める」）。
   - これ以外は、規則を書けば任せられます。規制業界で人の関与が必須の判断は、統制パック（`forbid`）や Cedar の forbid で任せないように締めます。
 - **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`、拡張の許可は `cpt ext propose`）。** ラベルを広げる変更と方針の規則は人のものですが、人がコマンドを打つ必要はありません。
   - エージェントやプログラムが変更案を書きます。ラベルは新しい全文を `{"text": "...", "why": "..."}`、方針は足す規則を `{"rules": "[[rule]] ...", "why": "..."}` として標準入力で渡します。セッションが案を出せるのは、自分のコンパートメントのラベルだけです。
@@ -2266,11 +2266,11 @@ from = "self/win"
 cpt device list                # この機械で撮れる機器と、要るもの
 cpt focus company-b            # 今は B社の作業（2時間。--for 4h、cpt focus --clear で解除）
 cpt device status              # 本人のコンパートメント、作業先、機器の取り込み口
-cpt device doctor              # 人だけ：各機器を1回撮って、すぐ消す（撮れるかの確認）
-cpt device capture win         # 人だけ：今すぐ1枚撮って、振り分ける
+cpt device doctor              # 人か capture の規則：各機器を1回撮って、すぐ消す（撮れるかの確認）
+cpt device capture win         # 人か capture の規則：今すぐ1枚撮って、振り分ける
 ```
 
-- **マイクとカメラ：** 画面と同じく、self に集めて、今の作業先のコンパートメントへ振り分けます。どちらも、人が `cpt device capture` で頼んだときだけ動きます（`every` は書けず、`cpt intake poll --now` でも動きません）。振り分けの規則（route）は書けず、作業先だけで決めます。
+- **マイクとカメラ：** 画面と同じく、self に集めて、今の作業先のコンパートメントへ振り分けます。どちらも、`cpt device capture` で頼んだときだけ動きます（`every` は書けず、`cpt intake poll --now` でも動きません）。頼めるのは人か、その源を名指しした live の `capture` の規則です（例：`[[rule]] decision = "capture"`、`compartment = "self"`、`source = "self/mic"`）。影モード、hold、Cedar の forbid、ブレーカーで止まり、決めたことは監査ログに残ります。振り分けの規則（route）は書けず、作業先だけで決めます。
   - マイクは `seconds`（1〜60秒、既定10秒）の WAV です。
   - カメラは写真1枚（JPEG）です。
   - どちらも ffmpeg で撮ります。`input` で使う機器を選べます。Windows では、機器の名前の指定が要ります。
@@ -2324,7 +2324,7 @@ device = "camera"
   - **seam の外に残すもの：** 誰が使えるか、どこへ振り分けるか、貸し出し、ロック、監査は、seam の外の cpt 本体が受け持ちます。backend には、コンパートメントの名前も作業先も渡しません。backend を差し替えても、隔離の規則は変わりません。
   - **入れないもの：** 実行時のプラグイン登録は入れません。backend が来るのは、組み込みの表と `devices.toml` の2か所だけです。
   - **表示：** `cpt device list` に、機器ごとに選ばれた backend と、ほかの候補（足りないもの）が出ます。
-- **`cpt device doctor [<機器>...]`：** 何も指定しなければ、画面と前面のウィンドウだけを試します。マイク・カメラ・スピーカーは、名前を書いたときだけ試します（音が出たり、カメラのランプが付いたりするため）。
+- **`cpt device doctor [<機器>...]`：** 何も指定しなければ、画面と前面のウィンドウだけを試します。マイク・カメラ・スピーカーは、名前を書いたときだけ試します（音が出たり、カメラのランプが付いたりするため）。人のほか `capture` の規則でも試せますが、マイクとカメラは、本人のコンパートメントにあるその機器の取り込み源を名指しした規則だけです。
 - **まだのもの：** キーボードやマウスの入力（人が時間を区切って許す形）、スマートフォン（adb、iOS シミュレータ）、常駐して聞き続ける音声（voice-hub に当たるもの）、録った音声の文字起こし（今ある `listen` の道具で、受け取ったコンパートメントが行えます）。
 
 ## MCP サーバ

@@ -253,10 +253,10 @@ fn a_recording_and_a_photo_go_where_the_person_focuses() {
     let side_path = t.root.join("company-b/inbox").join(got[1].replace(".wav", ".json"));
     let side: Value = serde_json::from_slice(&fs::read(side_path).unwrap()).unwrap();
     assert_eq!(side["seconds"], 5);
-    // Never on a poll: a person asks.
+    // Never on a poll: it is asked for (cpt device capture).
     assert!(intake::poll(&Ctx { root: &t.root, state: &t.state, now: 9999, force: false }, None, &Screen("-")).unwrap().is_empty());
     let parse = |l: &str| cpt::label::Label::parse(&format!("compartment = \"self\"\n{l}"));
-    assert!(parse(&MIC.replace("seconds = 5", "seconds = 5\nevery = \"5m\"")).unwrap_err().contains("only when a person asks"));
+    assert!(parse(&MIC.replace("seconds = 5", "seconds = 5\nevery = \"5m\"")).unwrap_err().contains("only when asked for"));
     assert!(parse(&MIC.replace("seconds = 5", "seconds = 90")).is_err());
     assert!(parse(&MIC.replace("input = \"1\"", "input = \"-f lavfi\"")).is_err());
     assert!(parse(&MIC.replace("input = \"1\"", "seconds = 3")).unwrap_err().contains("for a microphone"));
@@ -485,5 +485,5 @@ fn a_declared_input_lands_only_after_a_person_captures_it() {
     fs::write(t.root.join("self/.label.toml"), format!("compartment = \"self\"\n{personal}every = \"5m\"\n")).unwrap();
     let rejected = out(&["which", "self"]);
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("only when a person asks"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("only when asked for"));
 }

@@ -4,7 +4,8 @@
 # disagrees with. To tighten, add a control pack (templates fsa, nist) or a Cedar forbid.
 #
 # Not here, on purpose: what widens a permission or restarts what stopped (label widening,
-# cpt unhold, cpt ext accept, secrets, new and closed compartments, microphone and camera)
+# cpt unhold, cpt ext accept, secrets, new and closed compartments, and the microphone and
+# camera, which only a capture rule naming their source starts)
 # stays the person's. Disclosure between compartments (share, release) and promoting
 # knowledge to every compartment need key roles, read-only roles the label defines; the
 # commented rules at the end show how.
