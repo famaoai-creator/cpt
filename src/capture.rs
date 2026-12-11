@@ -448,19 +448,26 @@ pub fn run(
     window: bool,
     hook: Option<&RuleHook>,
 ) -> Result<Value, crate::CptError> {
+    let continuous_command = |command: &[&str]| matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled", _]);
     let (args, expected_authorization) = match args {
-        [command @ .., "--authorization", slot, expires, revision]
-            if !camera && !window && matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled", _]) =>
-        {
-            (
-                command,
-                Some((
-                    slot.parse::<i64>().map_err(|_| "invalid authorized slot")?,
-                    expires.parse::<i64>().map_err(|_| "invalid authorization expiry")?,
-                    *revision,
-                )),
-            )
-        }
+        [command @ .., "--authorization", slot, expires, revision] if !camera && !window && continuous_command(command) => (
+            command,
+            Some((
+                slot.parse::<i64>().map_err(|_| "invalid authorized slot")?,
+                expires.parse::<i64>().map_err(|_| "invalid authorization expiry")?,
+                *revision,
+                None,
+            )),
+        ),
+        [command @ .., "--authorization", slot, expires, revision, invocation] if !camera && !window && continuous_command(command) => (
+            command,
+            Some((
+                slot.parse::<i64>().map_err(|_| "invalid authorized slot")?,
+                expires.parse::<i64>().map_err(|_| "invalid authorization expiry")?,
+                *revision,
+                Some(*invocation),
+            )),
+        ),
         _ => (args, None),
     };
     let reg = store::registered(config, "media")?;
@@ -551,9 +558,15 @@ pub fn run(
         },
         _ => None,
     };
-    let checking = matches!(args, ["check-stream" | "check-replay" | "begin-replay", ..]);
+    let checking = matches!(args, ["begin-stream" | "check-stream" | "check-replay" | "begin-replay", ..]);
+    let requested_invocation = match args {
+        ["check-stream", _, "--to", _, "--invocation", id] => Some(*id),
+        ["check-replay", _, "--to", _, "--file", _, "--invocation", id] => Some(*id),
+        _ => None,
+    };
     let replay = match args {
         ["check-replay" | "begin-replay", _, "--to", _, "--file", path] => Some(Path::new(path)),
+        ["check-replay", _, "--to", _, "--file", path, "--invocation", _] => Some(Path::new(path)),
         _ => None,
     };
     let after_window = match args {
@@ -569,10 +582,14 @@ pub fn run(
         ["capture", event, "--window", _, _, "--after-window", _] if after_window.is_some() => {
             (*event, None, false, None)
         }
-        ["stream" | "check-stream", event, "--to", host] => (*event, None, false, Some(*host)),
+        ["stream" | "begin-stream" | "check-stream", event, "--to", host] => (*event, None, false, Some(*host)),
+        ["check-stream", event, "--to", host, "--invocation", _] => (*event, None, false, Some(*host)),
         ["stream-mono", event, _] => (*event, None, false, None),
         ["stream-mono", event, _, "--to", host] => (*event, None, false, Some(*host)),
         ["check-replay" | "begin-replay", event, "--to", host, "--file", _] => {
+            (*event, None, false, Some(*host))
+        }
+        ["check-replay", event, "--to", host, "--file", _, "--invocation", _] => {
             (*event, None, false, Some(*host))
         }
         ["probe", event] => (*event, None, true, None),
@@ -796,10 +813,9 @@ pub fn run(
         return Err("audio destination must be an exact host allowed by both the event and compartment".into());
     }
     if checking {
-        let (slot, expires) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
-        if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
-            return Err("the recording compartment is held".into());
-        }
+        let now = crate::clock::now_unix();
+        let operation = if replay.is_some() { crate::capture_io::REPLAY } else { crate::capture_io::LIVE };
+        let mut replay_file = None;
         if let Some(file) = replay {
             let relative = file.strip_prefix(&place.dir).map_err(|_| "replay file is outside the registered compartment")?;
             if camera
@@ -815,19 +831,75 @@ pub fn run(
             if from.location.root() != Some(place.root.as_path()) || from.location.compartment() != Some(&place.compartment) {
                 return Err("replay file belongs to a different compartment".into());
             }
-            if args.first() == Some(&"begin-replay") {
-                audit::append(
-                    &place.root,
-                    &json!({
-                        "tool":"cpt capture-audio", "access":"send", "event":"capture-replay-start",
-                        "event_id":event,"compartment":place.compartment,"destination":destination,
-                        "file":relative,"registration_sha256":reg.sha256,
-                    }),
-                )?;
+            replay_file = Some(relative.to_string_lossy().into_owned());
+        }
+        // Live device I/O is rebound at every recording segment. A file replay is one use of
+        // the event's grant instead: Voice may replay up to two hours, so tying it to the
+        // current segment would revoke authorized long files early.
+        let (slot, expires) = if replay.is_some() {
+            if !(grant.start_unix..grant.end_unix).contains(&now) {
+                return Err("the recording grant is outside its approved time window".into());
+            }
+            (grant.start_unix, grant.end_unix)
+        } else {
+            limit(grant, settings.segment_seconds, now)?
+        };
+        if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
+            return Err("the recording compartment is held".into());
+        }
+        let beginning = matches!(args.first(), Some(&"begin-stream") | Some(&"begin-replay"));
+        let mut invocation = if beginning {
+            Some(crate::capture_io::open(state, &place.root, place.compartment.as_str(), event, operation, destination, replay_file.as_deref(), slot, expires, &reg.sha256)?)
+        } else if let Some(id) = requested_invocation {
+            Some(crate::capture_io::validate(
+                state,
+                &place.root,
+                place.compartment.as_str(),
+                event,
+                operation,
+                destination,
+                replay_file.as_deref(),
+                true,
+                slot,
+                expires,
+                &reg.sha256,
+                id,
+            )?)
+        } else {
+            None
+        };
+        if beginning {
+            if let Some(opened) = invocation.as_ref() {
+                if args.first() == Some(&"begin-replay") {
+                    let relative = replay_file.as_deref().ok_or("a replay invocation needs its file")?;
+                    audit::append(
+                        &place.root,
+                        &json!({
+                            "tool":"cpt capture-audio", "access":"send", "event":"capture-replay-start",
+                            "event_id":event,"compartment":place.compartment,"destination":destination,
+                            "file":relative,"registration_sha256":reg.sha256,"invocation":opened.id,
+                            "operation":operation,"slot":slot,"expires":expires,
+                        }),
+                    )?;
+                } else {
+                    audit::append(
+                        &place.root,
+                        &json!({
+                            "tool":"cpt capture-audio", "access":"send", "event":"capture-io-begin",
+                            "event_id":event,"compartment":place.compartment,"destination":destination,
+                            "invocation":opened.id,"operation":operation,"slot":slot,"expires":expires,
+                            "registration_sha256":reg.sha256,
+                        }),
+                    )?;
+                }
             }
         }
-        return Ok(json!({"event":event,"destination":destination,"authorized":true,
-            "slot":slot,"expires":expires,"registration_sha256":reg.sha256}));
+        let mut response = json!({"event":event,"destination":destination,"authorized":true,
+            "slot":slot,"expires":expires,"registration_sha256":reg.sha256});
+        if let Some(opened) = invocation.take() {
+            response["invocation"] = json!(opened.id);
+        }
+        return Ok(response);
     }
     let tool = if window {
         "cpt capture-window"
@@ -906,8 +978,27 @@ pub fn run(
     if after_window.is_some_and(|confirmed| confirmed != slot) {
         return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
     }
-    if expected_authorization.is_some_and(|expected| expected != (slot, end, reg.sha256.as_str())) {
-        return Err("capture authorization changed before the device opened".into());
+    if let Some((expected_slot, expected_end, expected_registration, _)) = expected_authorization {
+        if (expected_slot, expected_end, expected_registration) != (slot, end, reg.sha256.as_str()) {
+            return Err("capture authorization changed before the device opened".into());
+        }
+    }
+    let continuous_invocation = expected_authorization.and_then(|(_, _, _, invocation)| invocation).map(str::to_owned);
+    if let Some(id) = &continuous_invocation {
+        crate::capture_io::validate(
+            state,
+            &place.root,
+            place.compartment.as_str(),
+            event,
+            crate::capture_io::LIVE,
+            destination,
+            None,
+            streaming,
+            slot,
+            end,
+            &reg.sha256,
+            id,
+        )?;
     }
     let targets = if probe || streaming || playing {
         None
@@ -993,6 +1084,23 @@ pub fn run(
         {
             return Err("capture authorization expired or was revoked".into());
         }
+        if let Some(id) = &continuous_invocation {
+            crate::capture_io::validate(
+                state,
+                &place.root,
+                place.compartment.as_str(),
+                event,
+                crate::capture_io::LIVE,
+                destination,
+                None,
+                streaming,
+                slot,
+                end,
+                &reg.sha256,
+                id,
+            )
+            .map_err(|_| "capture authorization expired or was revoked".to_owned())?;
+        }
         if let Some(check) = &rule_check {
             if rule_checked.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                 check()?;
@@ -1029,6 +1137,9 @@ pub fn run(
     if let Some(start) = &ruled {
         start_row["by"] = json!(start.by);
         start_row["rule"] = json!(start.rule);
+    }
+    if let Some(id) = &continuous_invocation {
+        start_row["invocation"] = json!(id);
     }
     audit::append(&place.root, &start_row)?;
     if let (Some(hook), Some(RuleStart { rule: Some(rule), .. })) = (hook, &ruled) {
@@ -1079,7 +1190,7 @@ pub fn run(
                 &json!({
                     "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
                     "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
-                    "frames": result.as_ref().ok(), "input_track": mono,
+                    "frames": result.as_ref().ok(), "input_track": mono, "invocation": continuous_invocation,
                 }),
             )?;
             return Ok(result.map(|frames| json!({"frames": frames}))?);

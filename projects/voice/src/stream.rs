@@ -161,7 +161,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms) = runtime.block_on(async {
-        let authorized = if let Some(permit) = &permit { Some(permit.check(true).await?) } else { None };
+        let authorized = if let Some(permit) = &permit { Some(permit.check(true, None).await?) } else { None };
         let run_session = async {
             let mut worker = if let Some((worker_type, profile)) = local_worker {
                 let mut worker = Command::new(std::env::current_exe()?);
@@ -312,7 +312,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             Ok::<_, Box<dyn std::error::Error>>((sent, received, worker_ready_ms))
         };
         if let (Some(permit), Some(authorized)) = (&permit, &authorized) {
-            tokio::select! {
+            let outcome = tokio::select! {
                 biased;
                 revoked = permit.watch(authorized) => revoked,
                 completed = run_session => {
@@ -320,7 +320,11 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                     permit.recheck(authorized).await?;
                     Ok(value)
                 }
-            }
+            };
+            let ended = permit.end(authorized).await;
+            let value = outcome?;
+            ended?;
+            Ok(value)
         } else {
             run_session.await
         }
@@ -368,11 +372,12 @@ struct AudioAuthorization {
     slot: i64,
     expires: i64,
     registration_sha256: String,
+    invocation: String,
 }
 
 impl AudioAuthorization {
     fn bind(&self, command: &mut Command) {
-        command.args(["--authorization", &self.slot.to_string(), &self.expires.to_string(), &self.registration_sha256]);
+        command.args(["--authorization", &self.slot.to_string(), &self.expires.to_string(), &self.registration_sha256, &self.invocation]);
     }
 }
 
@@ -384,15 +389,19 @@ struct ExternalPermit<'a> {
 }
 
 impl ExternalPermit<'_> {
-    async fn check(&self, begin: bool) -> Result<AudioAuthorization> {
+    async fn check(&self, begin: bool, invocation: Option<&str>) -> Result<AudioAuthorization> {
         let verb = match (self.path, begin) {
             (Some(_), true) => "begin-replay",
             (Some(_), false) => "check-replay",
-            (None, _) => "check-stream",
+            (None, true) => "begin-stream",
+            (None, false) => "check-stream",
         };
         let mut args = vec!["capture-audio", verb, self.event, "--to", self.host];
         if let Some(path) = self.path {
             args.extend(["--file", path.to_str().ok_or("replay path must be UTF-8")?]);
+        }
+        if let Some(id) = invocation {
+            args.extend(["--invocation", id]);
         }
         // cpt is stopped when the check times out (the future is dropped).
         let answer = tokio::time::timeout(Duration::from_secs(1), Cpt::new(self.cpt).call_async(&args, "cpt.capture-audio/1", 64 * 1024))
@@ -421,13 +430,27 @@ impl ExternalPermit<'_> {
     }
 
     async fn recheck(&self, authorized: &AudioAuthorization) -> Result<()> {
-        let current = self.check(false).await?;
+        let current = self.check(false, Some(&authorized.invocation)).await?;
         if current.registration_sha256 != authorized.registration_sha256
+            || current.invocation != authorized.invocation
             || (self.path.is_none() && (current.slot != authorized.slot || current.expires != authorized.expires))
         {
             return Err("CPT external audio authorization changed during the session".into());
         }
         Ok(())
+    }
+
+    async fn end(&self, authorized: &AudioAuthorization) -> Result<()> {
+        let args = ["capture-audio", "end-io", authorized.invocation.as_str()];
+        let answer = tokio::time::timeout(Duration::from_secs(1), Cpt::new(self.cpt).call_async(&args, "cpt.capture-audio/1", 64 * 1024))
+            .await
+            .map_err(|_| "CPT audio invocation end timed out")?;
+        match answer {
+            Ok(answer) if answer.held && answer.value["invocation"] == authorized.invocation && answer.value["status"] == "ended" => Ok(()),
+            other => {
+                Err(format!("CPT did not end the audio invocation: {}", other.err().map(|e| e.to_string()).unwrap_or_else(|| "invalid response".into())).into())
+            }
+        }
     }
 
     async fn watch<T>(&self, authorized: &AudioAuthorization) -> Result<T> {

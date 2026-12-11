@@ -27,6 +27,7 @@ pub mod boxed;
 pub mod budget;
 pub mod bundle;
 pub mod capture;
+pub mod capture_io;
 pub mod cedar;
 pub mod channel;
 pub mod classify;

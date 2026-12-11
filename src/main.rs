@@ -348,9 +348,12 @@ Documents and media (engines the data's label allows; checked and logged):
                                            any of these: only these engines, in this order; first (the
                                            default): the first usable one; chain: the next when one
                                            fails; all: every one (a file each, <name>.<engine>.<ext>)
-  cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> | play <event-id> | stop <event-id> | done <event-id>
+  cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> [--to <host>] | play <event-id> | stop <event-id> | done <event-id>
                                            record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
                                            (early, it holds the rule that started it); done: the event is over
+  cpt capture-audio begin-stream|check-stream <event-id> --to <host> [--invocation <id>]
+  cpt capture-audio begin-replay|check-replay <event-id> --to <host> --file <path> [--invocation <id>]
+  cpt capture-audio end-io <invocation>     begin, re-check or end one bounded continuous-I/O invocation
   cpt capture-audio start <event-id> [--minutes <n>]
                                            start an ad hoc recording now: no calendar event, no grant
                                            (media.toml adhoc_minutes; the person, or a record rule with
@@ -586,7 +589,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
     ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
     // Stopping a recording, or saying an event is over, only narrows: a timer may do it
     // while the operator's files wait for the person's accept.
-    let governed = governed && !matches!(a.as_slice(), ["capture-audio", "stop" | "done", ..]);
+    let governed = governed && !matches!(a.as_slice(), ["capture-audio", "stop" | "done" | "end-io", ..]);
     if governed {
         extensions_ok(&cwd, env_session.as_deref())?;
     }
@@ -650,6 +653,25 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 let subject = format!("{compartment}:capture:{event}");
                 let a = cpt::autonomy::Ask { decision: "capture", compartment: &compartment, subject: &subject, what: "select", ..Default::default() };
                 person_or_rule(&format!("{tool} select"), &a, env_session.as_deref(), &place.root, None)?;
+            }
+            if let (false, false, ["end-io", invocation]) = (camera, window, rest) {
+                // Ending one continuous-I/O invocation only narrows what may continue. It is
+                // not person-only: an operator program may end what it started, and a timer may
+                // end it even while changed extension files wait for the person's accept.
+                let by = caller();
+                let ended = cpt::capture_io::end(&state, &place.root, place.compartment.as_str(), invocation, &by)?;
+                audit::append(
+                    &place.root,
+                    &json!({"tool":tool,"access":"send","event":"capture-io-end","event_id":ended.event,
+                    "compartment":place.compartment,"invocation":ended.id,"operation":ended.operation,
+                    "status":ended.status,"by":by}),
+                )?;
+                print_json(
+                    "cpt.capture-audio/1",
+                    &json!({"invocation":ended.id,"event":ended.event,"operation":ended.operation,
+                    "status":ended.status,"ended_unix":ended.ended_unix}),
+                );
+                return Ok(ExitCode::SUCCESS);
             }
             if let (false, false, [verb @ ("stop" | "done"), event]) = (camera, window, rest) {
                 // Anyone outside a session stops a recording, or says the event is over
