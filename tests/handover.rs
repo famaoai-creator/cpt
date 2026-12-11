@@ -65,12 +65,7 @@ impl T {
     }
     /// A session of `who` reads `from` and then writes `to`: `to` carries what it read.
     fn carry(&self, who: &str, from: &str, to: &str) {
-        for (tool, rel) in [("Read", from), ("Write", to)] {
-            let input = if tool == "Read" { json!({ "file_path": self.root.join(rel) }) } else { json!({ "file_path": self.root.join(rel), "content": "x" }) };
-            let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s", "cwd": self.root.join(who), "tool_name": tool, "tool_input": input });
-            let env = hook::HookEnv { session: Some("company-a"), run: Some("ra"), ..Default::default() };
-            assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None, "{tool} {rel}");
-        }
+        support::carry(&self.root, "company-a", "ra", who, from, to);
     }
 }
 

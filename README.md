@@ -121,6 +121,7 @@ owner = "company-a"    # 情報の持ち主
 reader = "company-b"   # 読んでよい側
 path = "share/company-b"  # 持ち主のフォルダ内で開示するフォルダ。"." なら全体
 until = "2027-03-31"   # 最終日（UTC、当日を含む）。省略すると無期限
+backup = true          # 読む側のバックアップに入れてよい（false なら入れない。省略すると読む側の人の申告で決まる）
 ```
 
 - 認めるのは**読み取りだけ**です。契約があっても、他のコンパートメントのフォルダには書けません。
@@ -130,6 +131,7 @@ until = "2027-03-31"   # 最終日（UTC、当日を含む）。省略すると�
 - `reader = "common"` は書けません。common はすべてのコンパートメントが読むので、受け取った情報がすべてのコンパートメントに届いてしまうためです。同じ理由で、他のコンパートメントの情報の印が付いたファイルが common にあっても、common からは読めません。
 - 期限切れの契約で読もうとすると、拒否理由に「agreement 'nda-2025-cb' ended on 2026-11-30」のように出ます。
 - 目的や情報カテゴリによる制限は、まだありません。
+- `backup` は、読む側のバックアップ（`cpt backup`）にこの契約の情報を入れてよいかの、持ち主の言葉です。書かなければ、読む側の人がラベルに書く申告で決まります（下の「バックアップ」）。
 - 開示を受けた情報をどの LLM やツールで扱うかは、受けた側のコンパートメントが自分のラベル（`allow`）で決めます。開示元が指定する欄は設けていません。cpt が受けた側に求めるのは、由来の印を保つことと、印の付いた情報をさらに他のコンパートメントへ渡さないことです。
 
 ### 返信の渡し方
@@ -1347,6 +1349,8 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `keep_days_min`：ログを残す最低日数
   - `until_max_days`、`grace_max_days`：規則が作るコンパートメントの期限と猶予の上限（期限の無いものは規則では作れなくなります）
   - `close_requires_handover = true`：引き渡しの済んでいないコンパートメントのデータを、規則が消すこと（`cpt close --delete-data`）を断ります。データを残す close は規則のままです。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.handed_over };` と同じです
+  - `close_requires_backup = true`：最後のバックアップがそのときの中身を持っていないコンパートメントのデータを、規則が消すことを断ります。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.backed_up };` と同じです
+  - `backup_requires_owner_consent = true`：規則が作るバックアップには、持ち主の同意（契約の `backup = true`）がある契約の情報だけを入れます。申告で入るものは、tick では入れずに作り、プログラムからの `cpt backup pack` は人に回します。Cedar では `forbid (principal, action == Cpt::Action::"backup", resource) when { context has owner_consent && !context.owner_consent };` と同じです
   - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
 - **端末の操作を任せる：** 次の操作も規則で任せられます。人がターミナルで実行すれば、規則と関係なくその場で決まります。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
@@ -1355,6 +1359,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | share | `cpt share` | `to`（送り先）、`keys` |
   | dispatch | `cpt intake dispatch`、`cpt intake poll`/`watch`（振り分け役の案） | `source`（`<c>/<源>`）、`keys`（項目が来たコンパートメントの役割が、送る前に項目を読む） |
   | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
+  | backup | `cpt backup pack`、`cpt backup audit`、`cpt autonomy tick`（ラベルの `every`、監査ログは1日1回） | `to`（ラベルの `[backup.<名前>]`、監査ログは `<config>/backup.toml` の `[audit.<名前>]`）。監査ログの写しは `compartment = "*"` の規則だけ |
   | release | `cpt release` | `from`（印を消してよい持ち主）、`keys`（必須） |
   | send | `cpt send deliver`、`cpt queue answer` | `to`（**チャンネル名**。`[channel.<name>]` の name で、チャンネルの中の送り先ではありません）、`keys` |
   | dispose | `cpt agreement dispose`、`cpt autonomy tick` | |
@@ -1362,7 +1367,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | tools | `cpt tools install/pin/remove` | `tools`（id）。install はハッシュで固定したダウンロードだけで、管理者権限の要る pkg は人だけ |
   | schedule | `cpt intake schedule install/remove` | |
   | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
-  | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば、引き渡しの後だけ） |
+  | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば引き渡しの後だけ、`close_requires_backup` があれば今の中身のバックアップの後だけ） |
   | secret-remove | `cpt secret remove` | |
   | capture | `cpt device capture`、`cpt device doctor`、`cpt capture-audio/capture-camera/capture-window select` | `source`。マイクとカメラは周りの人も写すので、その源を名指しした規則（`source = "self/mic"`）だけが決めます（すべての源に向けた規則や Cedar の規則では開きません） |
   | agenda | `cpt agenda add/change/done/reopen/cancel/accept/decline` | 会議（`--ref capture:…`）は規則では載せません。規則の録音は、カレンダーから入った予定から始めます（record） |
@@ -2625,6 +2630,7 @@ cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
 | `cpt new <名前> [--until YYYY-MM-DD] [--grace <n>d] [--end stop\|close]` | ラベル（`allow` は空）と `inbox/ work/ out/ share/ knowledge/` を作る。何度実行しても同じ結果。`--until` などは、新しく作るラベルに書く（下の「期限と猶予」） |
 | `cpt close <名前> [--delete-data]` | 実行中のセッションがあれば断る。記憶（`<state>/agents/<名前>` と、ほかのエージェントの `<state>/agents/<名前>.<エージェント>`：Codex・Devin・Grok・agy などのサインインと会話）、認証情報（`<config>/secrets/<名前>`）、OS の保管庫にあるそのコンパートメントの秘密（`cpt secret`）を消し、`--delete-data` ならラベル以外のデータも消す。ラベルは記録として残す。他のコンパートメントに残っている、このコンパートメント由来のファイルを一覧にする |
 | `cpt handover plan/pack/verify/list/ack` | ラベルの `[handover.<名前>]` へ、`out/` などの写しを manifest 付きの束として渡す（下の「引き渡し」） |
+| `cpt backup plan/pack/verify/list/audit` | ラベルの `[backup.<名前>]` へ、コンパートメントの世代を作る。監査ログも写す（下の「バックアップ」） |
 
 active でないコンパートメントは、どのセッションも読み書きできません（契約による読み取りも止まります）。どちらのコマンドも人だけが実行できます。
 
@@ -2680,7 +2686,7 @@ cpt handover ack <束の id>              # 相手が受け取ったことを記
 - **確かめ：** `cpt share` と同じく、他のコンパートメントの印が付いたファイルは入れません（先に `cpt release`）。フィルタの `send` の段が断る・保留にしたものも入れません。どちらも `refused` に理由と一緒に出ます。
 - **証明：** 監査ログに `handover-pack`（id、宛先、`manifest.json` の SHA-256、ファイル数、判定者）を残します。送った側の監査ログが「いつ、誰の判断で、どの中身を渡したか」の証明です。後から束が書き換えられても、`cpt handover verify` が見つけます。
 - **宛先の名前：** `[handover.<名前>]` の名前は、ほかの名前と同じ規則です（英小文字・数字・`-`・`_`、先頭は英小文字か数字、63文字まで、`con` などの Windows の機器名は不可）。以前は先頭の `-`・`_` や64文字以上も通っていました。そのような名前のラベルは読めなくなるので、名前を付け直してください（`cpt handover list` の記録にある古い名前の束は、そのまま verify できます）。
-- **束の作り方と確かめ方** は `src/bundle.rs` の一つの実装で、ほかの種類の束（構想中のバックアップ）も同じものを使います。
+- **束の作り方と確かめ方** は `src/bundle.rs` の一つの実装で、バックアップの世代も同じものを使います。
 - **引き渡し済み：** 宛先のどれかで、最後の束がそのときの `out/` をすべて含み（`out/` に残したファイルがあれば含みません）、`ack = true` なら受領の確認も記録されていることです。`out/` が増えれば、もう一度束を作ります。
 - **`end = "handover"`：** 猶予が終わると、`cpt autonomy tick` が `handover` の規則で、まだ `out/` を含まない宛先へ束を作ります。引き渡し済みになってから、`close` の規則で閉じます。どちらかの規則が無いか、受領の確認を待っていれば、人に知らせます。猶予が終わった後はセッションが始まらないので、鍵（`keys`）のある規則はこのときには束を作れません。鍵を使うなら、猶予のあいだに `cpt handover pack` で作っておきます。
 - **データを消す前に：** 統制パックの `close_requires_handover = true` で、引き渡しの前に規則がデータを消すことを断れます。人が端末で `cpt close --delete-data` するときは断りませんが、引き渡していなければその旨を表示してから確認を求めます。消すかどうかを確かめる間と閉じる間は、ラベルのロックを持ちます。受け入れ（`out/` に書く）も同じロックを取るので、確かめた後に入ったものを消すことはありません。
@@ -2691,6 +2697,45 @@ cpt handover ack <束の id>              # 相手が受け取ったことを記
   kind = "drop"
   handover = true
   ```
+
+### バックアップ
+
+コンパートメントの中身を、ツリーの外の場所へ世代として写します。引き渡しと違い、相手に見せるものではなく、自分のための写しです。宛先は人がラベルに書きます（データを外へ出す先を増やすので、人だけです）。
+
+```toml
+# company-c/.label.toml
+[backup.nas]
+path = "/Volumes/nas/cpt-backup/company-c"   # ツリーの外の絶対パス
+include = ["inbox", "work", "out", "share", "defs", "knowledge"]   # 既定はすべて。ラベルは必ず入る
+every = "1d"          # tick が backup の規則で作る間隔（1時間以上）。書かなければ人か規則が作るときだけ
+keep = 14             # 残す世代の数（古いものから消す）。書かなければすべて残す
+
+[backup.nas.claims]   # 契約の情報を入れてよいことの、読む側の人の申告
+nda-2026-ab = "NDA 第5条：社内の保管設備への複製は可"
+```
+
+```sh
+cpt backup plan company-c nas     # 何が入り、何が入らないか（cpt.backup-plan/1）
+cpt backup pack company-c nas     # 世代を作って置く（人、または backup の規則）
+cpt backup verify <世代のフォルダ>  # manifest と照らす（ツリーの中では監査ログとも）
+cpt backup list [company-c]       # 作った世代、消した世代、破棄で消した部分
+cpt backup audit nas              # 監査ログを <config>/backup.toml の [audit.nas] へ写す
+```
+
+- **世代：** ふつうのフォルダ `<path>/<コンパートメント>-<日付>-b<n>/` です。`manifest.json`（`cpt.backup/1`）がファイルごとの大きさと SHA-256、部分ごとの中身、秘密の名前、作ったときの監査ログの先頭を持ちます。`own/` にコンパートメント自身のもの（ラベルと領域）、`agreements/<契約>/` に契約の情報の印が付いたものを置きます。ほかのコンパートメントのフォルダ（入れ子）は入れません。
+- **秘密は入れません。** 名前だけを manifest に書きます。戻したあとで人がもう一度入れます。エージェントの記憶と会話の記録も、まだ入れません。
+- **契約の情報：** 持ち主が契約に `backup = true` と書いていれば入れます。`backup = false` なら、申告があっても入れません。どちらも書いていなければ、読む側の人の申告（`[backup.<名前>.claims]`）があるときだけ入れます。cpt は人ごとに動き、後からの検査に頼る作りなので、申告を記録して確かめられるようにします。申告の文の SHA-256 を、世代ごとに監査ログの `backup` の行に残します。申告を足す・変えるのはラベルを広げる変更で、人だけです。期限の過ぎた契約の情報と、2つ以上の契約の情報を持つファイルは入れません。入らなかったものは、`refused` に理由と一緒に出ます。
+- **破棄はバックアップにも届きます。** `cpt agreement dispose` は、ツリーの中を消したあと、その契約の部分を持つ世代すべてから `agreements/<契約>/` を消し、`backup-part-removed` を監査ログに残します。宛先がいま無い（ディスクを外している）世代は `backups.unreached` に出し、次の dispose でもう一度試みます。`cpt backup verify` は、消した部分を「破棄済み」と読みます。監査ログに記録の無い欠けは問題として出します。
+- **ロック：** 世代づくりと破棄は、コンパートメントのラベルのロックの中で行います。世代づくりはロックの中で契約を読み直し、終わった契約の情報は入れません。そのため、破棄が終わったあとに契約の部分を持つ世代が残ることはありません（形式モデル A12）。
+- **バックアップ済み：** 宛先のどれかで、最後の世代がそのときの中身（ラベルとすべての領域）をすべて持ち、入らなかったものが無いことです。統制パックの `close_requires_backup` が見ます。
+- **監査ログ：** `<config>/backup.toml` に人が宛先を書きます。封印済みの区切りは、まだ写していないものだけを写し、写してあるものは封印の SHA-256 と照らします。開いている区切りは、そのときの行まで写し、鎖を計算し直して `head.json`（行の数と先頭のハッシュ）を置きます。この先頭を控えておけば、ツリーの中のログが丸ごと書き換えられても分かります。
+
+  ```toml
+  # <config>/backup.toml
+  [audit.nas]
+  path = "/Volumes/nas/cpt-backup/audit"
+  ```
+- **戻すこと**（`cpt restore`）はまだありません。構想は [バックアップと復元](docs/compartment-backup-restore-concept.md) にあります。
 
 ### セッション
 

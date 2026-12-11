@@ -14,6 +14,7 @@
 //! what went, when and on whose decision. Listing, writing and checking the files is
 //! [`crate::bundle`]'s, as for every kind of bundle.
 
+pub use crate::bundle::Refused;
 use crate::bundle::{Entry, Source, MAX_FILES};
 use crate::label::{CompartmentId, Label};
 use serde::{Deserialize, Serialize};
@@ -84,13 +85,6 @@ pub fn check(l: &Label) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// A thing that does not go, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Refused {
-    pub path: String,
-    pub why: String,
 }
 
 /// What a bundle to a place would hold now (`cpt.handover-plan/1`).

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backup-audit/1",
+  "title": "cpt backup audit result",
+  "description": "The audit log copied to a place: the sealed segments copied now and already there, and the lines and head the copy holds.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "to",
+    "path",
+    "copied",
+    "already",
+    "lines",
+    "head"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backup-audit/1"
+    },
+    "to": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "copied": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "already": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "lines": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "head": {
+      "type": "string"
+    }
+  }
+}

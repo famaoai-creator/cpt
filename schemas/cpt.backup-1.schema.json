@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.backup/1",
+  "title": "cpt backup generation manifest",
+  "description": "A generation's manifest.json: every file it holds, its parts (the compartment's own, one per agreement), the secrets' names, and where the audit log stood.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "kind",
+    "id",
+    "compartment",
+    "to",
+    "at",
+    "by",
+    "include",
+    "files",
+    "parts",
+    "secrets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.backup/1"
+    },
+    "kind": {
+      "const": "backup"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string"
+    },
+    "by": {
+      "type": "string"
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "inbox",
+          "work",
+          "out",
+          "share",
+          "defs",
+          "knowledge"
+        ]
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative to the generation's folder: own/<area>/..., own/.label.toml or agreements/<agreement>/<area>/..."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dir",
+          "files"
+        ],
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "agreement": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "basis": {
+            "enum": [
+              "owner",
+              "claim"
+            ]
+          },
+          "claim": {
+            "type": "string"
+          },
+          "claim_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "files": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "covers": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "audit_head": {
+      "type": "object",
+      "required": [
+        "lines",
+        "head"
+      ],
+      "properties": {
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "head": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -22,6 +22,7 @@ pub mod analyze;
 pub mod ask;
 pub mod audit;
 pub mod autonomy;
+pub mod backup;
 pub mod boxed;
 pub mod budget;
 pub mod bundle;

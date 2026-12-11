@@ -15,6 +15,8 @@ One rule (the code, step by step):
          until_max_days = min(rule, packs') for new (None: no limit)
   matches   new: an until_max_days the request has no until within -> no rule (Person)
   consider  close: a pack's close_requires_handover, data deleted, not handed over -> Person;
+         close: a pack's close_requires_backup, data deleted, not backed up -> Person;
+         backup: a pack's backup_requires_owner_consent, a part resting on a claim -> Person;
          held -> Person; a window does not hold -> Person; decided today >= daily ->
          Person; each Cedar pack in order: an error -> Person, a forbid -> Person, a forbid
          that is all @then("shadow") -> Shadow; the keys' record short -> Shadow;
@@ -47,6 +49,7 @@ def pack_vars(i):
         has_fail=Bool(f"has_fail{i}"), fail=Int(f"fail{i}"),
         cedar_err=Bool(f"cedar_err{i}"), cedar_forbid=Bool(f"cedar_forbid{i}"), cedar_shadow=Bool(f"cedar_shadow{i}"),
         has_umax=Bool(f"has_umax{i}"), umax=Int(f"umax{i}"), crh=Bool(f"crh{i}"),
+        crb=Bool(f"crb{i}"), rco=Bool(f"rco{i}"),
     )
 
 
@@ -92,6 +95,9 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", u
     person = Or(person, And(req["is_new"], has_um, Or(Not(req["has_until"]), req["until_days"] > um)))
     # consider (close): a pack's close_requires_handover
     person = Or(person, Or([And(on, p["crh"], req["close_delete"], Not(req["handed_over"])) for p, on in zip(packs, present)]))
+    # consider (close): a pack's close_requires_backup; (backup): backup_requires_owner_consent
+    person = Or(person, Or([And(on, p["crb"], req["close_delete"], Not(req["backed_up"])) for p, on in zip(packs, present)]))
+    person = Or(person, Or([And(on, p["rco"], req["is_backup"], Not(req["owner_consent"])) for p, on in zip(packs, present)]))
     live = rule["live"]
     for p, on in zip(packs, present):  # Cedar packs in order
         person = Or(person, And(on, p["cedar_err"]), And(on, Not(p["cedar_err"]), p["cedar_forbid"], Not(p["cedar_shadow"])))
@@ -110,7 +116,8 @@ def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
     req = dict(held=Bool("held"), decided=Int("decided"), agreed=Int("agreed"), hash=Real("hash"),
                has_fail_policy=Bool("has_fail_policy"), fail_policy=Int("fail_policy"),
                is_new=Bool("is_new"), has_until=Bool("has_until"), until_days=Int("until_days"),
-               close_delete=Bool("close_delete"), handed_over=Bool("handed_over"))
+               close_delete=Bool("close_delete"), handed_over=Bool("handed_over"), backed_up=Bool("backed_up"),
+               is_backup=Bool("is_backup"), owner_consent=Bool("owner_consent"))
     packs = [pack_vars(i) for i in range(NPACKS)]
     before = [Bool(f"in_before{i}") for i in range(NPACKS)]
     after = [Bool(f"in_after{i}") for i in range(NPACKS)]

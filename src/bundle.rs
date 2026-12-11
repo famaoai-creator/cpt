@@ -31,6 +31,13 @@ impl Entry {
     }
 }
 
+/// A thing that does not go in a bundle, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refused {
+    pub path: String,
+    pub why: String,
+}
+
 /// Where an entry's bytes come from when the bundle is written.
 #[derive(Debug, Clone)]
 pub enum Source {
@@ -136,6 +143,9 @@ pub struct Checked {
     pub manifest_sha256: Option<String>,
     pub files: usize,
     pub problems: Vec<String>,
+    /// The entries not there (also among `problems`): a kind of bundle may allow some (a
+    /// backup's part removed when its agreement was disposed of).
+    pub missing: Vec<String>,
 }
 
 /// Check bundle `dir` against its manifest, whose schema is one of `schemas`: every file
@@ -187,6 +197,7 @@ pub fn check(dir: &Path, schemas: &[&str]) -> Result<Checked, String> {
             Ok(md) if md.is_file() => {}
             _ => {
                 c.problems.push(format!("{}: missing", e.path));
+                c.missing.push(e.path.clone());
                 continue;
             }
         }

@@ -247,6 +247,11 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt handover verify <bundle folder>      check a bundle against its manifest (and this tree's log)
   cpt handover list [<compartment>]        the bundles made and acknowledged
   cpt handover ack <bundle id>             record that the other side has it
+  cpt backup plan <compartment> <place>    what a generation at the label's [backup.<place>] would hold, and what stays out
+  cpt backup pack <compartment> <place>    make the generation there (a person, or a backup rule)
+  cpt backup verify <generation folder>    check a generation against its manifest (and this tree's log)
+  cpt backup list [<compartment>]          the generations made, removed, and the parts disposed of
+  cpt backup audit <place>                 copy the audit log to <config>/backup.toml's [audit.<place>]
   cpt release <file> --reason <text>       clear the tags of a file you have read and found clean
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
@@ -899,6 +904,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["llms", ..] => llms_cmd(&a, &cwd, env_session.as_deref()),
         ["sessions", ..] => sessions_cmd(&a, &cwd, env_session.as_deref()),
         ["handover", rest @ ..] => handover_cmd(rest, &cwd, env_session.as_deref()),
+        ["backup", rest @ ..] => backup_cmd(rest, &cwd, env_session.as_deref()),
         ["share", file, to] => {
             let to = cpt::CompartmentId::new(to)?;
             let r = locate(Path::new(file), &cwd)?;

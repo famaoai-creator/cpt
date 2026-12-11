@@ -10,6 +10,8 @@
 //! reader = "company-b"        # who may read it
 //! path = "to-b"               # folder inside the owner's compartment; "." for all of it
 //! until = "2027-03-31"        # last day it applies (UTC), inclusive; omit for no end
+//! backup = true               # the owner lets the reader back it up; false forbids it;
+//!                             # omit to leave it to the reader person's claim (see crate::backup)
 //! ```
 //!
 //! An agreement grants reading only. Nothing grants writing into another compartment,
@@ -32,6 +34,10 @@ pub struct Agreement {
     pub path: PathBuf,
     #[serde(default)]
     pub until: Option<String>,
+    /// The owner's word on the reader's backups: `true` lets them in, `false` keeps them out;
+    /// absent, the reader person's claim decides (see [`crate::backup`]).
+    #[serde(default)]
+    pub backup: Option<bool>,
 }
 
 #[derive(Deserialize)]

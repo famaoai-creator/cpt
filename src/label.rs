@@ -98,6 +98,9 @@ pub struct Label {
     /// Places outside the tree its things may be handed to (see [`crate::handover`]).
     #[serde(default)]
     pub handover: std::collections::BTreeMap<String, crate::handover::Dest>,
+    /// Places outside the tree its generations go to (see [`crate::backup`]).
+    #[serde(default)]
+    pub backup: std::collections::BTreeMap<String, crate::backup::Place>,
 }
 
 /// The variable that names the role a session was started as.
@@ -274,6 +277,7 @@ impl Label {
         crate::keep::check(&l)?;
         crate::expiry::check(&l)?;
         crate::handover::check(&l)?;
+        crate::backup::check(&l)?;
         for (name, u) in &l.process {
             u.check(name)?;
         }
@@ -496,6 +500,17 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     }
     if !kept(&new.handover, &old.handover) {
         return say("handover");
+    }
+    // A place or a claim added or changed takes more out of the tree: the person's. Fewer
+    // generations kept, a longer every, a place or a claim removed narrow it.
+    for (name, p) in &new.backup {
+        let ok = old
+            .backup
+            .get(name)
+            .is_some_and(|o| o.path == p.path && p.include.iter().all(|a| o.include.contains(a)) && p.claims.iter().all(|(k, v)| o.claims.get(k) == Some(v)));
+        if !ok {
+            return Some(format!("backup.{name}"));
+        }
     }
     crate::expiry::wider(old, new).map(str::to_owned)
 }

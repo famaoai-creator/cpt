@@ -109,3 +109,19 @@ pub fn mcp_call(s: &cpt::mcp::Server, name: &str, args: serde_json::Value) -> (b
 pub fn day(n: i64) -> String {
     cpt::clock::date(cpt::clock::now_unix() + n * 86_400)
 }
+
+/// A session in compartment `compartment` (run `run`, working in folder `who`) reads `from`
+/// and then writes `to` through the hook: `to` carries what it read. Both are relative to
+/// `root`; the file itself is not written (the hook only decides).
+pub fn carry(root: &Path, compartment: &str, run: &str, who: &str, from: &str, to: &str) {
+    for (tool, rel) in [("Read", from), ("Write", to)] {
+        let input = if tool == "Read" {
+            serde_json::json!({ "file_path": root.join(rel) })
+        } else {
+            serde_json::json!({ "file_path": root.join(rel), "content": "x" })
+        };
+        let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s", "cwd": root.join(who), "tool_name": tool, "tool_input": input });
+        let env = cpt::hook::HookEnv { session: Some(compartment), run: Some(run), ..Default::default() };
+        assert_eq!(cpt::hook::pre_tool_use(&payload.to_string(), &env), None, "{tool} {rel}");
+    }
+}

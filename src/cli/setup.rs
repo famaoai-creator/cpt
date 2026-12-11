@@ -494,9 +494,10 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let id = cpt::CompartmentId::new(name)?;
             let root = root_of(None, &cwd)?;
             // Deleting the data: under the label's lock, so nothing lands in out/ (an accept)
-            // between the look at the handover and the close.
+            // between the look at the handover and the backup and the close.
             let _lock = if delete_data { Some(cpt::label::lock(&root, id.as_str())?) } else { None };
             let handed_over = delete_data && cpt::handover::handed_over(&root, &id)?;
+            let backed_up = delete_data && cpt::backup::backed_up(&root, &id)?;
             let a = cpt::autonomy::Ask {
                 decision: "close",
                 compartment: id.as_str(),
@@ -504,12 +505,16 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 what: "close",
                 delete_data,
                 handed_over,
+                backed_up,
                 ..Default::default()
             };
             let (by, rule) = person_or_rule("cpt close", &a, env_session.as_deref(), &root, None)?;
             // The person may delete what was never handed over: told so before confirming.
             if !rule && delete_data && !handed_over {
                 eprintln!("cpt: no bundle holds '{id}''s out/ as it is now (cpt handover plan/pack): its data goes without a handover");
+            }
+            if !rule && delete_data && !backed_up {
+                eprintln!("cpt: no backup holds '{id}' as it is now (cpt backup plan/pack): its data goes without a backup");
             }
             if !rule && ask(&format!("close '{id}'{}? type the name to confirm: ", if delete_data { " and delete its data" } else { "" }))? != id.as_str() {
                 eprintln!("cpt: not closed");
