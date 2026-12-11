@@ -290,10 +290,6 @@ struct LlmDef {
     settings: toml::Table,
 }
 
-fn valid_name(n: &str) -> bool {
-    crate::name::ok(n)
-}
-
 impl Connections {
     /// `<dir>/connections.toml`; a missing file defines nothing.
     pub fn load(dir: &Path) -> Result<Self, String> {
@@ -332,7 +328,7 @@ impl Connections {
             }
         }
         for (name, v) in table {
-            if !valid_name(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
+            if !crate::name::ok(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
                 return Err(format!(
                     "'{name}' cannot be defined: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63, and not a built-in name"
                 )

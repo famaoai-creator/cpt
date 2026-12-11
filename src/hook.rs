@@ -860,7 +860,7 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
                 let base = f.parent().unwrap_or(root).to_path_buf();
                 for import in imports(&text) {
                     let p = match import.strip_prefix("~/") {
-                        Some(rest) => std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(rest),
+                        Some(rest) => cpt_client::env::home().unwrap_or_default().join(rest),
                         None => base.join(&import),
                     };
                     if p.exists() {
@@ -1026,8 +1026,7 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
     let reads = match env.reads {
         Some(v) if !v.is_null() => v,
         _ => {
-            from_config =
-                crate::secrets::config_dir_from_env().and_then(|c| crate::connect::Connections::load(&c).ok()).map(|c| json!(c.reads)).unwrap_or(Value::Null);
+            from_config = cpt_client::env::config_dir().and_then(|c| crate::connect::Connections::load(&c).ok()).map(|c| json!(c.reads)).unwrap_or(Value::Null);
             &from_config
         }
     };
@@ -1041,7 +1040,7 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
     }
     // A write the operator declared (`effects`) goes on to cpt's bridge, which stands on the
     // data path and decides it: inline, deferred or refused (see `crate::act`).
-    let declared = crate::secrets::config_dir_from_env()
+    let declared = cpt_client::env::config_dir()
         .and_then(|c| crate::connect::Connections::load(&c).ok())
         .is_some_and(|c| c.effects.get(name).is_some_and(|t| crate::act::effect_of(t, own).is_some()));
     if declared {

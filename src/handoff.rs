@@ -111,7 +111,7 @@ fn lock(state: &Path, c: &CompartmentId) -> Result<Option<fs::File>, String> {
 /// What goes wrong with one work is that work's outcome; the others still go.
 pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str) -> Result<Vec<Ran>, crate::CptError> {
     // A policy that cannot be read stops the handoffs: what it should decide is unknown.
-    let policy = match crate::secrets::config_dir_from_env() {
+    let policy = match cpt_client::env::config_dir() {
         Some(d) => crate::autonomy::load(&d)?,
         None => crate::autonomy::Policy::default(),
     };
@@ -275,7 +275,7 @@ fn hand_one(
             return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds)", w.handoffs));
         }
         // What the agent would read first: an item a filter holds goes to no agent.
-        if let (Some(item), Some(config)) = (f.item.as_ref().filter(|i| c.dir.join(i).is_file()), crate::secrets::config_dir_from_env()) {
+        if let (Some(item), Some(config)) = (f.item.as_ref().filter(|i| c.dir.join(i).is_file()), cpt_client::env::config_dir()) {
             let o = crate::filter::item(&place.root, &config, state, &c.id, &c.dir, item)?;
             if let Some(why) = crate::filter::person_only(Some(&o)) {
                 return Err(format!("{id} is not handed on: its item {item}: {why}"));

@@ -751,8 +751,8 @@ impl Policy {
     }
 
     fn write(&self, e: &Enforce, call: Option<&Value>, tool: &str, args: &Value) -> Result<Verdict, String> {
-        let config = crate::secrets::config_dir_from_env().ok_or("no config folder")?;
-        let state = crate::act::state_dir_from_env().ok_or("no state folder")?;
+        let config = cpt_client::env::config_dir().ok_or("no config folder")?;
+        let state = cpt_client::env::state_dir().ok_or("no state folder")?;
         let conns = crate::connect::Connections::load(&config)?;
         let Some(effect) = conns.effects.get(&self.connection).and_then(|t| crate::act::effect_of(t, tool)) else {
             return Ok(Verdict::Refuse(format!(
@@ -803,7 +803,7 @@ impl Policy {
         let act = self.inline.lock().ok().and_then(|mut l| l.iter().position(|(t, _)| *t == key).map(|i| l.remove(i).1));
         if let Some(act) = act {
             let answer: Result<Value, String> = serde_json::from_slice(response).map_err(|x| x.to_string());
-            if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), crate::act::state_dir_from_env()) {
+            if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
                 let _ = crate::act::finish(&e.root, &state, &c, &act, &answer, crate::clock::now_unix());
             }
         }

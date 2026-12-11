@@ -239,7 +239,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["llms"] => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+            let home = cpt_client::env::home().ok_or("HOME is not set")?;
             let config = config_dir().ok_or("HOME is not set")?;
             let defined = cpt::connect::Connections::load(&config)?;
             let found = cpt::detect::detect(&home);

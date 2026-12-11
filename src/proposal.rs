@@ -551,8 +551,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                         return Err(format!("the policy changed since {id} was written: ask for it again"));
                     }
                     let path = config.join(crate::autonomy::POLICY_FILE);
-                    let tmp = config.join(".autonomy.toml.cpt-tmp");
-                    fs::write(&tmp, &after).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                    cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
                     if root.join(crate::ROOT_FILE).is_file() {
                         crate::audit::append(
                             root,
@@ -578,8 +577,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     let dir = config.join(crate::store::EXT_DIR);
                     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                     let path = config.join(ext_relative(name));
-                    let tmp = dir.join(format!(".{name}.cpt-tmp"));
-                    fs::write(&tmp, &p.text).and_then(|_| fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+                    cpt_client::files::replace(&path, p.text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
                     let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), &sha(&p.text), by, id)?;
                     json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
                 }

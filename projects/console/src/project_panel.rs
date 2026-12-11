@@ -141,7 +141,7 @@ pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, 
     if c.schema != SCHEMA {
         return Err(format!("{}: schema {:?}: {SCHEMA}", path.display(), c.schema));
     }
-    if !config::valid_name(&c.project) {
+    if !cpt_client::name::ok(&c.project) {
         return Err(format!("{}: project {:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", path.display(), c.project));
     }
     match (c.kind.as_str(), c.panel, c.form) {

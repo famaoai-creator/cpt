@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use std::error::Error;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -104,10 +103,6 @@ struct Request {
 enum Point {
     Launch,
     Tool,
-}
-
-fn now() -> Result<i64> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs().try_into()?)
 }
 
 fn token(s: &str) -> bool {
@@ -383,7 +378,7 @@ fn gate() -> Result<()> {
     let store = cpt_client::Store::for_gate(&raw, OPERATOR)
         .ok_or("cpt gave the gate no store: write store = \"control\" in gate.toml (beside command = [\"cpt-control\", \"gate\"])")?;
     let req: Request = serde_json::from_value(raw)?;
-    if decide(&store, &req, now()?)? {
+    if decide(&store, &req, cpt_client::now_unix())? {
         println!("{}", json!({"decision": "allow"}));
     } else {
         println!("{}", json!({"decision": "deny", "reason": "no matching current business authority or the operation is outside the local-work profile"}));
@@ -420,7 +415,7 @@ fn main() -> Result<()> {
     let store = client.store(EXT, OPERATOR);
     let db: &dyn Db = &store;
     db.migrate(&steps())?;
-    let time = now()?;
+    let time = cpt_client::now_unix();
     if !tail.iter().enumerate().all(|(index, part)| (verb == "project" && index == 4) || (verb == "work-owner" && index == 0) || token(part)) {
         return Err("expected identifiers or numeric values up to 128 ASCII characters".into());
     }

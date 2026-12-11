@@ -51,7 +51,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 _ => return Err(CptError::usage("usage: cpt run [--print] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--ref <id>] [--carries <owner>:<agreement>]... [-- <agent args>...]")),
             };
             let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
-            let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+            let home = cpt_client::env::home().ok_or("HOME is not set")?;
             let today = match find_root(&cwd) {
                 Some(r) => cpt::clock::today(&r)?,
                 None => cpt::clock::date(cpt::clock::now_unix()),

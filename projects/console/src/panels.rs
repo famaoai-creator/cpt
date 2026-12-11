@@ -1185,7 +1185,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         args.extend(["--to", t.as_str()]);
     }
     let v = src.json(None, &args, "cpt.agenda/1")?;
-    let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now_unix = cpt_client::now_unix();
     let list = items(&v);
     let kind_word = |k: &str| {
         match k {

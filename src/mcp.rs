@@ -1353,7 +1353,7 @@ impl Server {
                     None => None,
                 };
                 if let Some(m) = &matter {
-                    let config = crate::secrets::config_dir_from_env().ok_or("no config folder")?;
+                    let config = cpt_client::env::config_dir().ok_or("no config folder")?;
                     let action = format!("send:{}", s("channel")?);
                     crate::act::matter_allows(&root, &config, &self.state_dir, me, m, &action, &serde_json::json!({ "to": s("to")? }))?;
                 }

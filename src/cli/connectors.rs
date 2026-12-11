@@ -4,7 +4,7 @@ use crate::*;
 
 /// `cpt connectors`: the MCP servers the LLMs on this machine are connected to.
 pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+    let home = cpt_client::env::home().ok_or("HOME is not set")?;
     let config = config_dir().ok_or("HOME is not set")?;
     let defined = cpt::connect::Connections::load(&config)?;
     let labels: Vec<(cpt::CompartmentId, cpt::label::Label)> = match find_root(cwd) {

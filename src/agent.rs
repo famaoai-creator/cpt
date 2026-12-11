@@ -302,7 +302,7 @@ impl Agent {
             None if config.key_secret.is_some() => {
                 let name = config.key_secret.as_deref().unwrap_or_default();
                 let id = crate::CompartmentId::new(config.compartment.as_deref().ok_or("key_secret needs the session's compartment")?)?;
-                let dir = crate::secrets::config_dir_from_env().ok_or("HOME is not set")?;
+                let dir = cpt_client::env::config_dir().ok_or("HOME is not set")?;
                 Some(crate::secrets::Store::host(&dir)?.get(&id, name)?)
             }
             None => None,
@@ -427,8 +427,7 @@ impl Agent {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         let v = json!({ "protocol": self.config.protocol, "model": self.config.model, "messages": self.messages });
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, v.to_string()).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| format!("cannot keep the conversation: {e}"))
+        cpt_client::files::replace(&p, v.to_string().as_bytes()).map_err(|e| format!("cannot keep the conversation in {}: {e}", p.display()))
     }
 
     fn record(&self, u: &Usage) -> Result<(), String> {

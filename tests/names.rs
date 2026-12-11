@@ -10,7 +10,11 @@ fn kinds() -> Vec<(&'static str, Check)> {
     vec![
         ("compartment", |s| CompartmentId::new(s).is_ok()),
         ("secret", |s| cpt::secrets::valid_name(s).is_ok()),
-        ("extension", cpt::store::valid_name),
+        // A good name gets as far as looking for the file (not there: not registered).
+        (
+            "extension",
+            |s| !matches!(cpt::store::registered(std::path::Path::new("/nonexistent-cpt"), s), Err(e) if e.to_string().starts_with("invalid extension name")),
+        ),
         ("loop", cpt::loops::name_ok),
         ("definition", cpt::defs::name_ok),
         ("process", cpt::process::name_ok),

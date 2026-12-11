@@ -326,7 +326,7 @@ impl Config {
             p.push(format!("start {:?}: no [layout.{}]", self.start, self.start));
         }
         if let Some(s) = &self.surface {
-            if !valid_name(s) {
+            if !cpt_client::name::ok(s) {
                 p.push(format!("surface {s:?}: an extension's name (a-z, 0-9, -)"));
             }
         }
@@ -353,7 +353,7 @@ impl Config {
             p.push("refresh.seconds: 2 to 3600".into());
         }
         for (name, t) in &self.theme {
-            if !valid_name(name) || ["auto", "light", "dark"].contains(&name.as_str()) {
+            if !cpt_client::name::ok(name) || ["auto", "light", "dark"].contains(&name.as_str()) {
                 p.push(format!("[theme.{name}]: a name of a-z, 0-9, - (not auto, light, dark)"));
             }
             if !["light", "dark"].contains(&t.base.as_str()) {
@@ -381,7 +381,7 @@ impl Config {
             }
         }
         for (name, l) in &self.layout {
-            if !valid_name(name) {
+            if !cpt_client::name::ok(name) {
                 p.push(format!("[layout.{name}]: a name of a-z, 0-9, -"));
             }
             if !(1..=24).contains(&l.columns) {
@@ -391,7 +391,7 @@ impl Config {
                 let at = format!("[layout.{name}] panel {}", i + 1);
                 // An extension panel need not be registered yet: until it is, the panel
                 // says how (a shared layout works before every extension is put in).
-                let ext_ok = s.kind.strip_prefix("ext:").is_some_and(valid_name);
+                let ext_ok = s.kind.strip_prefix("ext:").is_some_and(cpt_client::name::ok);
                 if !panels.contains(&s.kind) && !ext_ok {
                     p.push(format!(
                         "{at}: no panel {:?} (built in: {}; extensions: ext:<name>)",
@@ -412,10 +412,6 @@ impl Config {
         }
         p
     }
-}
-
-pub fn valid_name(n: &str) -> bool {
-    cpt_client::name::ok(n)
 }
 
 pub fn is_color(s: &str) -> bool {
@@ -450,7 +446,7 @@ pub fn set_value(text: &str, dotted: &str, value: &serde_json::Value) -> Result<
 
 /// Put layout `name` as given (replacing the one there), keeping the rest of the file.
 pub fn set_layout(text: &str, name: &str, layout: &Layout) -> Result<String, String> {
-    if !valid_name(name) {
+    if !cpt_client::name::ok(name) {
         return Err(format!("{name:?}: a layout's name is a-z, 0-9, -"));
     }
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;

@@ -1108,17 +1108,12 @@ fn ask(prompt: &str) -> Result<String, CptError> {
 
 /// The operator's configuration: `$CPT_CONFIG_DIR`, else `~/.config/cpt`.
 fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("CPT_CONFIG_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config/cpt"))).map(|p| settled(&p))
-}
-
-/// The user's home: `HOME`, else (Windows) `USERPROFILE`.
-fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()).map(PathBuf::from)
+    cpt_client::env::config_dir().map(|p| settled(&p))
 }
 
 /// Where sessions are pinned: `$CPT_STATE_DIR`, else `~/.local/state/cpt`.
 fn state_dir() -> Option<PathBuf> {
-    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| home().map(|h| h.join(".local/state/cpt"))).map(|p| settled(&p))
+    cpt_client::env::state_dir().map(|p| settled(&p))
 }
 
 /// A folder as the rules compare it: absolute, links resolved, no `.` or `..` (the part

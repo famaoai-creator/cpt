@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 const MAX_CALENDAR_BYTES: u64 = 256 * 1024;
@@ -50,7 +50,7 @@ fn read_schedule(tick: &Value, folder: &str, client: &Cpt) -> Result<Schedule> {
         if !answer.held {
             return Err("cpt agenda did not answer".into());
         }
-        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        let now = cpt_client::now_unix();
         let sources: BTreeSet<String> = match tick.get("calendar_sources") {
             None => BTreeSet::new(),
             Some(value) => serde_json::from_value(value.clone()).map_err(|_| "calendar_sources is a list of calendar intake names")?,
@@ -381,7 +381,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             .is_ok_and(|answer| answer.held && answer.value["event"] == id && answer.value["finished_unix"].is_i64())
     };
     let calendar = read_schedule(tick, folder, &client)?;
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let now = cpt_client::now_unix();
     if calendar.schema != "cpt.meeting-calendar/1" || !(now - max_age..=now).contains(&calendar.generated_at_unix) {
         return Err("calendar snapshot schema or freshness check failed".into());
     }

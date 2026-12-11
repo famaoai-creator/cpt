@@ -35,7 +35,7 @@ pub fn builtin_names() -> &'static [&'static str] {
 /// Where `a`'s program is: `PATH`, then where it installs itself ([`Adapter::install_paths`],
 /// `~/` the person's home).
 pub fn program_path(a: &dyn Adapter) -> Option<std::path::PathBuf> {
-    program_path_on(a, std::env::var_os("PATH").as_deref(), std::env::var_os("HOME").map(std::path::PathBuf::from).as_deref())
+    program_path_on(a, std::env::var_os("PATH").as_deref(), cpt_client::env::home().as_deref())
 }
 
 /// [`program_path`] with a given `PATH` and home.

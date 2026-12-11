@@ -68,7 +68,7 @@ impl Form {
     /// its schema says only what the console draws.
     pub fn check(&self) -> Result<(), String> {
         let name = self.file.strip_prefix("ext/").and_then(|f| f.strip_suffix(".toml")).unwrap_or_default();
-        if !crate::config::valid_name(name) || name == "console" {
+        if !cpt_client::name::ok(name) || name == "console" {
             return Err(format!("file {:?}: a form sets one extension's settings, ext/<name>.toml (not ext/console.toml, nor cpt's own files)", self.file));
         }
         if !(self.title.is_string() || self.title.is_object()) {

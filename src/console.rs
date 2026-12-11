@@ -36,7 +36,7 @@ pub struct Grant {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    u64::try_from(crate::clock::now_unix()).unwrap_or(0)
 }
 
 fn path(state: &Path, id: &str) -> PathBuf {

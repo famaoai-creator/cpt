@@ -150,13 +150,9 @@ impl State {
     }
 }
 
+/// `s` on one line (runs of white space made one space), cut to `n` characters.
 fn clip(s: &str, n: usize) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > n {
-        format!("{}…", one.chars().take(n).collect::<String>())
-    } else {
-        one
-    }
+    cpt_client::clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), n)
 }
 
 /// What waits on the person now, read from where it lives.
@@ -266,7 +262,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         ));
     }
     // Changes to a label or to the policy that an agent or a program proposed.
-    let config = crate::secrets::config_dir_from_env().unwrap_or_default();
+    let config = cpt_client::env::config_dir().unwrap_or_default();
     for p in crate::proposal::waiting(state)? {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         out.push((

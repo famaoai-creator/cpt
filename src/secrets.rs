@@ -84,6 +84,8 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 /// usual config folder (`~/.config/cpt`), `cpt:<id>:<hash of the folder>` for any other, so
 /// two cpt setups on one account (a test, another tree) never read each other's secrets.
 pub fn service(config_dir: &Path, id: &CompartmentId) -> String {
+    // `HOME` only, not `cpt_client::env::home()`: on Windows (no `HOME`) every name has had
+    // the hash, and the secrets already kept in the Credential Manager are found by it.
     let usual = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/cpt"));
     let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(x, y)| x == y);
     match usual {
@@ -127,23 +129,7 @@ impl Store {
 
     fn write_private(path: &Path, text: &str) -> Result<(), String> {
         // A temp file of this writer's own: two writers at once do not share one.
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
-        {
-            use std::io::Write;
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-            f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            f.sync_all().map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+        cpt_client::files::replace_private(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn save_names(&self, id: &CompartmentId, n: &Names) -> Result<(), String> {
@@ -296,10 +282,4 @@ pub fn fill(store: &Store, id: &CompartmentId, text: &str) -> Result<String, Str
     }
     out.push_str(rest);
     Ok(out)
-}
-
-/// cpt's config folder as the agent process finds it: `CPT_CONFIG_DIR`, else
-/// `~/.config/cpt`.
-pub fn config_dir_from_env() -> Option<PathBuf> {
-    std::env::var_os("CPT_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/cpt")))
 }

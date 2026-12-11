@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 
 /// Now (UTC): days since 1970 and seconds into the day.
 fn clock_parts() -> (i64, i64) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = cpt_client::now_unix();
     (secs.div_euclid(86_400), secs.rem_euclid(86_400))
 }
 
