@@ -552,6 +552,34 @@ fn only_the_person_adds_a_backup_place_or_a_claim() {
 }
 
 #[test]
+fn a_rule_restores_missing_files_but_never_replaces_or_reopens() {
+    let t = T::new();
+    with_backup(&t, "");
+    t.w(&t.root.join("company-b/work/notes.md"), "notes\n");
+    t.policy("[[rule]]\ndecision = \"backup\"\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["backup", "pack", "company-b", "nas"]);
+    assert!(ok, "{err}");
+    let g: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let g = g["id"].as_str().unwrap().to_owned();
+    fs::remove_file(t.root.join("company-b/work/notes.md")).unwrap();
+    // No restore rule: a program does not restore.
+    let (ok, _, err) = t.cpt(&["restore", &g, "--missing"]);
+    assert!(!ok && err.contains("for a person"), "{err}");
+    t.policy("[[rule]]\ndecision = \"restore\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["restore", &g, "--missing"]);
+    assert!(ok, "{err}");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/work/notes.md")).unwrap(), "notes\n");
+    // Replacing, and so opening a closed compartment again, is the person's alone.
+    let (ok, _, err) = t.cpt(&["restore", &g, "--replace"]);
+    assert!(!ok && err.contains("--replace is for a person"), "{err}");
+    let (ok, _, err) = t.cpt(&["audit", "restore", "nas"]);
+    assert!(!ok && err.contains("for a person"), "{err}");
+    // A session never restores.
+    let (ok, _, err) = t.cpt_in("company-b", &["restore", &g, "--missing"], Some("company-b"));
+    assert!(!ok && err.contains("a session never restores"), "{err}");
+}
+
+#[test]
 fn a_share_passes_the_senders_filters_before_anyone_decides() {
     let t = T::new();
     t.policy("[[rule]]\ndecision = \"share\"\ncompartment = \"company-b\"\nto = [\"company-c\"]\nmode = \"live\"\n");

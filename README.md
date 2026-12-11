@@ -54,7 +54,7 @@ cd company-a && cpt run                             # 初回は /login（その�
 # company-a/.label.toml
 compartment = "company-a"
 allow = ["a-bedrock", "claude", "gmail", "web", "github.com"]   # このデータを出してよい先。既定は空（どこにも出さない）
-status = "active"      # active | closing | closed。cpt new / cpt close が書く（省略時は active）
+status = "active"      # active | closing | closed | restoring。cpt new / cpt close / cpt restore が書く（省略時は active）
 until = "2027-03-31"   # 最終日（UTC、当日を含む）。省略すると終わらない（下の「期限と猶予」）
 ```
 
@@ -1360,6 +1360,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | dispatch | `cpt intake dispatch`、`cpt intake poll`/`watch`（振り分け役の案） | `source`（`<c>/<源>`）、`keys`（項目が来たコンパートメントの役割が、送る前に項目を読む） |
   | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
   | backup | `cpt backup pack`、`cpt backup audit`、`cpt autonomy tick`（ラベルの `every`、監査ログは1日1回） | `to`（ラベルの `[backup.<名前>]`、監査ログは `<config>/backup.toml` の `[audit.<名前>]`）。監査ログの写しは `compartment = "*"` の規則だけ |
+  | restore | `cpt restore <世代> --missing` | （今のラベルのまま、無いファイルを足すだけ）。`--as` は `new` の規則で決まり、`--replace`（閉じたものの開き直しを含む）と `cpt audit restore` は人だけ |
   | release | `cpt release` | `from`（印を消してよい持ち主）、`keys`（必須） |
   | send | `cpt send deliver`、`cpt queue answer` | `to`（**チャンネル名**。`[channel.<name>]` の name で、チャンネルの中の送り先ではありません）、`keys` |
   | dispose | `cpt agreement dispose`、`cpt autonomy tick` | |
@@ -2630,6 +2631,8 @@ Kyberion の secret-actuator にあたるものです。OS ごとの違いは `c
 ```
 cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
                                 （途中で止まったら cpt close で再開）
+active / closed ──cpt restore --replace──▶ restoring ──▶ 世代のラベル（active）
+                                （途中で止まったら cpt restore --replace で再開）
 ```
 
 | コマンド | すること |
@@ -2638,10 +2641,11 @@ cpt new ──▶ active ──cpt close──▶ closing ──▶ closed
 | `cpt close <名前> [--delete-data]` | 実行中のセッションがあれば断る。記憶（`<state>/agents/<名前>` と、ほかのエージェントの `<state>/agents/<名前>.<エージェント>`：Codex・Devin・Grok・agy などのサインインと会話）、認証情報（`<config>/secrets/<名前>`）、OS の保管庫にあるそのコンパートメントの秘密（`cpt secret`）を消し、`--delete-data` ならラベル以外のデータも消す。ラベルは記録として残す。他のコンパートメントに残っている、このコンパートメント由来のファイルを一覧にする |
 | `cpt handover plan/pack/verify/list/ack` | ラベルの `[handover.<名前>]` へ、`out/` などの写しを manifest 付きの束として渡す（下の「引き渡し」） |
 | `cpt backup plan/pack/verify/list/audit` | ラベルの `[backup.<名前>]` へ、コンパートメントの世代を作る。監査ログも写す（下の「バックアップ」） |
+| `cpt restore [plan] <世代> [--as <名前> \| --missing \| --replace]`、`cpt audit restore <宛先>` | 世代をツリーへ戻す。新しいツリーに監査ログの写しを置く（下の「復元」） |
 
 active でないコンパートメントは、どのセッションも読み書きできません（契約による読み取りも止まります）。どちらのコマンドも人だけが実行できます。
 
-`cpt close` と `cpt run` が同時に動いても、閉じているコンパートメントでセッションは動きません。`cpt run` は開始を記録した後にラベルをもう一度読み、active でなければ終了を記録して始めません。`cpt close` は closing にした後に実行中のセッションをもう一度確かめ、その間に始まったセッションがあれば、closing のまま断ります（そのセッションが終わってから、もう一度 `cpt close` を実行してください）。
+`cpt close` と `cpt run` が同時に動いても、閉じているコンパートメントでセッションは動きません。`cpt run` は開始を記録した後にラベルをもう一度読み、active でなければ終了を記録して始めません。`cpt close` は closing にした後に実行中のセッションをもう一度確かめ、その間に始まったセッションがあれば、closing のまま断ります（そのセッションが終わってから、もう一度 `cpt close` を実行してください）。`cpt restore --replace` と `--as` も同じく、restoring にした後にもう一度確かめます（形式モデル A13）。
 
 ### 期限と猶予
 
@@ -2742,7 +2746,28 @@ cpt backup audit nas              # 監査ログを <config>/backup.toml の [au
   [audit.nas]
   path = "/Volumes/nas/cpt-backup/audit"
   ```
-- **戻すこと**（`cpt restore`）はまだありません。構想は [バックアップと復元](docs/compartment-backup-restore-concept.md) にあります。
+
+### 復元
+
+世代をツリーへ戻します。戻すのはファイルだけです。監査ログと時計は戻しません（`restore` の行を足して記録します）。
+
+```sh
+cpt restore plan company-c-20261211-b1 --missing   # 何が戻り、何が戻らないか（cpt.restore-plan/1）
+cpt restore company-c-20261211-b1 --as company-c2  # 新しいコンパートメントとして（名前を省くと世代の名前）
+cpt restore company-c-20261211-b1 --missing        # 無くなったファイルだけ（人、または restore の規則）
+cpt restore company-c-20261211-b1 --replace        # 今の中身の代わりに（人だけ。先に今の中身を世代にする）
+cpt audit restore nas                              # 新しいツリーに、監査ログの写しを置く（人だけ）
+```
+
+- **確かめてから戻します。** 世代は `cpt backup verify` と同じ検査（manifest と、このツリーの監査ログ）に通ったものだけを戻します。計画は、ラベルのロックの中でもう一度作り、同じでなければ断ります。動いているセッションがあれば断ります。
+- **`--as`：** 新しいコンパートメントを作り、世代のラベル（名前だけ変えたもの）と中身を置きます。元のコンパートメントには触りません。`new` と同じく、人か `new` の規則が決めます。
+- **`--missing`：** 無いファイルだけを足し、何も上書きしません。違う中身のファイルがあれば、隣に `<名前>.restored-<世代>.<拡張子>` として置きます。`out/` は版を残す領域なので、違っていても置きません。ファイルは一時の名前で丸ごと書いてから、そこに何も無いときだけ一手で置くので、その間にセッションが書いたものも上書きしません（形式モデル A13）。ラベルはそのままです。閉じたコンパートメントには使えません。
+- **`--replace`：** 今の中身を、世代の宛先へ先に世代として写してから、世代の中身とラベルに置き換えます。世代に無いファイルは消します（`out/` の版は残します）。先に写す世代に入らないもの（契約の情報で申告の無いものなど）を消すことになるなら断ります。書くあいだラベルは `restoring` で、セッションは始まりません。閉じたコンパートメントを開き直すのは、この人の操作だけです。
+- **契約の情報：** 契約が今も有効で、読む側がそのコンパートメントで、世代を作ったあとに破棄していないときだけ戻します。契約は名前で結ばれるので、`--as` で別の名前に戻すときは入れません。戻したファイルには、ファイルを置く前に、監査ログへ印（`derived_from`）を付け直します。
+- **期限：** 時計は戻らないので、期限の過ぎたラベルを戻せば、戻したときから期限切れか猶予です（`phase` に出ます）。延ばすのは今までどおり人だけです。
+- **秘密：** 世代には入っていません。名前の一覧（`secrets`）を見て、`cpt secret set` で入れ直してください。
+- **新しいツリーへ移す：** 新しいツリーで、何かを記録する前に `cpt audit restore <宛先>` で監査ログの写しを置きます。写しが検証に通り、`head.json` の先頭で終わっているときだけ置き、`audit-restored` の行を足します。すでに監査ログのあるツリーには置けません（鎖を二本にしない）。写したあとに元のツリーで記録したことは入りません。そのあと `cpt restore <世代> --as <元の名前>` で、契約の情報も含めて戻せます。
+- **破棄の記録：** `cpt agreement dispose` は、消す前に `dispose` の行（ファイルごとの行とは別）を監査ログに残すようになりました。ツリーの中に消すものが無くても、破棄したことが分かり、復元がそれを見ます。
 
 ### セッション
 
@@ -2838,4 +2863,4 @@ monthly = 50.0     # 料金表の通貨で、暦月（UTC）ごと
 - [docs/extending.md](docs/extending.md)：cpt の上にプログラムを作る（`cpt store`、`cpt dialog`、`cpt settings`、`cpt_client`）、拡張点（`cpt ext`）、エージェントの adapter と WebAssembly、ドライバ、OS の違い、外部ツール（Kyberion など）とのやり取り、開発とテストの手順。
 - [docs/development-policy.md](docs/development-policy.md)：開発の方針。
 - [docs/formal/README.md](docs/formal/README.md)：形式モデルと、その検査の結果。
-- 設計の文書：[案件と工程](docs/case-draft.md)、[窓口とスレッド](docs/desk-concept.md)、[外へ出るものの検査](docs/egress-enforcement.md)、[知識の工場](docs/knowledge-factory-plan.md)、[文書の読み取りと操作](docs/document-media-port-plan.md)、[音声セッション](docs/voice-concept.md)、[バックアップと復元](docs/compartment-backup-restore-concept.md)（構想）。
+- 設計の文書：[案件と工程](docs/case-draft.md)、[窓口とスレッド](docs/desk-concept.md)、[外へ出るものの検査](docs/egress-enforcement.md)、[知識の工場](docs/knowledge-factory-plan.md)、[文書の読み取りと操作](docs/document-media-port-plan.md)、[音声セッション](docs/voice-concept.md)、[バックアップと復元](docs/compartment-backup-restore-concept.md)。

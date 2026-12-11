@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.restore-plan/1",
+  "title": "cpt restore plan result",
+  "description": "What restoring a backup generation would put back, what it keeps as it is, and what stays out (disposed of, ended, another compartment's agreement). Secrets: names only.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "generation",
+    "compartment",
+    "into",
+    "mode",
+    "path",
+    "to",
+    "manifest_sha256",
+    "place",
+    "same",
+    "kept",
+    "refused",
+    "remove",
+    "label",
+    "reopens",
+    "phase",
+    "secrets",
+    "digest"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.restore-plan/1"
+    },
+    "generation": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "into": {
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "as",
+        "missing",
+        "replace"
+      ]
+    },
+    "path": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "place": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "from",
+          "sha256",
+          "how"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "how": {
+            "enum": [
+              "new",
+              "beside",
+              "replace"
+            ]
+          },
+          "agreement": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "same": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "remove": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "label": {
+      "enum": [
+        "new",
+        "kept",
+        "restored",
+        "same"
+      ]
+    },
+    "reopens": {
+      "type": "boolean"
+    },
+    "until": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "enum": [
+        "open",
+        "grace",
+        "ended",
+        "closing",
+        "closed"
+      ]
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

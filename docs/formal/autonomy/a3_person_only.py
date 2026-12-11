@@ -7,8 +7,9 @@ Part 1, who may act (every combination, exhaustively):
   people_only(op) = person(); src/cli/decide.rs person_or_rule: the person, else refused in
     or under a session, else a live rule (by_rule) for a program.
   Person-only operations and their guards:
-    cpt unhold, cpt autonomy check, cpt ext accept, cpt secret set, cpt label set that widens:
-      people_only.
+    cpt unhold, cpt autonomy check, cpt ext accept, cpt secret set, cpt label set that widens,
+    cpt restore --replace (which alone reopens a closed compartment; src/cli/restore.rs decide),
+    cpt audit restore: people_only.
     a proposal (policy rule, extension grant, label that widens) applied from the queue
       (src/queue.rs answer -> src/proposal.rs decide): answered at the terminal
       (cpt queue answer: people_only, by person:<name>), on a channel (src/cli/matters.rs:
@@ -51,7 +52,7 @@ def const_list(name):
 # ---- part 1 ----
 
 PERSON_ONLY = ["cpt unhold", "cpt autonomy check", "cpt ext accept", "cpt secret set", "cpt label set (widens)",
-               "proposal apply (policy, ext, widening label)"]
+               "cpt restore --replace", "cpt audit restore", "proposal apply (policy, ext, widening label)"]
 CALLERS = ["terminal", "console", "channel", "surface", "answer rule", "program"]
 
 

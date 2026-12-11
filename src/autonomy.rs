@@ -75,6 +75,7 @@ pub const DELEGABLE: &[&str] = &[
     "share",
     "handover",
     "backup",
+    "restore",
     "release",
     "dispose",
     "prune",
@@ -1566,6 +1567,13 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
         ctx["owner_consent"] = json!(a.owner_consent);
         if let Some(n) = a.claimed {
             ctx["claimed"] = json!(n);
+        }
+    }
+    if a.decision == "restore" {
+        for (k, v) in [("files", a.files), ("refused", a.refused)] {
+            if let Some(v) = v {
+                ctx[k] = json!(v);
+            }
         }
     }
     if a.decision == "handover" || a.decision == "backup" {

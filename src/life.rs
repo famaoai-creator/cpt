@@ -169,7 +169,7 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
 }
 
 /// Rewrite the `status` line of a label, keeping the rest of the text.
-fn set_status(dir: &Path, status: Status) -> Result<(), String> {
+pub(crate) fn set_status(dir: &Path, status: Status) -> Result<(), String> {
     let path = dir.join(LABEL_FILE);
     let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let line = format!("status = \"{status}\"");
@@ -351,7 +351,7 @@ pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), S
     }
     end(root, run, "the compartment was being closed")?;
     Err(match status {
-        Ok(s) => format!("compartment '{id}' is {s}: a cpt close began while this session started, so it does not start"),
+        Ok(s) => format!("compartment '{id}' is {s}: a cpt close or restore began while this session started, so it does not start"),
         Err(e) => format!("the label of '{id}' cannot be read again, so the session does not start: {e}"),
     })
 }

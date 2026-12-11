@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-restored/1",
+  "title": "cpt audit restore result",
+  "description": "A new tree's audit log placed from its copy (cpt backup audit): where the copy ends. What was recorded after the copy is not there.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "from",
+    "lines",
+    "head",
+    "segments"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.audit-restored/1"
+    },
+    "from": {
+      "type": "string"
+    },
+    "lines": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "segments": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

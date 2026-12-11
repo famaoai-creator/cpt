@@ -57,7 +57,7 @@ pub enum Area {
 impl Area {
     pub const ALL: [Area; 6] = [Area::Inbox, Area::Work, Area::Out, Area::Share, Area::Defs, Area::Knowledge];
 
-    fn folder(self) -> &'static str {
+    pub fn folder(self) -> &'static str {
         match self {
             Area::Inbox => crate::life::INBOX,
             Area::Work => crate::life::WORK,
@@ -176,7 +176,7 @@ pub struct Plan {
 
 /// Every file a backup of compartment folder `dir` takes from `areas`: its label first,
 /// then each area's plain files, nothing inside another compartment's folder.
-fn listing(root: &Path, dir: &Path, areas: &[Area]) -> Result<Vec<(String, PathBuf)>, String> {
+pub(crate) fn listing(root: &Path, dir: &Path, areas: &[Area]) -> Result<Vec<(String, PathBuf)>, String> {
     let inner: Vec<PathBuf> = crate::run::compartments(root)?.into_iter().map(|(_, d)| d).filter(|d| d != dir && d.starts_with(dir)).collect();
     let mut out = vec![(crate::LABEL_FILE.to_owned(), dir.join(crate::LABEL_FILE))];
     let mut areas = areas.to_vec();
@@ -233,6 +233,16 @@ fn part_dir(agreement: &str) -> String {
 /// `config`: the operator's folder, to list the secrets' names. `claims`: whether a claim is
 /// a basis (false where a pack wants the owner's consent for what a rule backs up).
 pub fn plan(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool) -> Result<Plan, crate::CptError> {
+    plan_of(root, config, c, to, today, claims, false)
+}
+
+/// [`plan`] of what a compartment holds before a restore replaces it ([`crate::restore`]),
+/// whatever its status: a closed one is backed up too before it is reopened.
+pub(crate) fn plan_before_restore(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str) -> Result<Plan, crate::CptError> {
+    plan_of(root, config, c, to, today, true, true)
+}
+
+fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
     let dir = crate::life::folder_of(root, c)?;
     let label = crate::life::read_label(&dir)?;
     let place = label.backup.get(to).ok_or_else(|| {
@@ -241,7 +251,7 @@ pub fn plan(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, tod
             label.backup.keys().cloned().collect::<Vec<_>>().join(", ")
         ))
     })?;
-    if label.status != crate::label::Status::Active {
+    if label.status != crate::label::Status::Active && !any_status {
         return Err(crate::CptError::refused(format!("compartment '{c}' is {}: nothing is backed up", label.status)));
     }
     if !crate::bundle::outside(root, &place.path)? {
@@ -382,9 +392,16 @@ pub struct Packed {
 /// agreement that has ended, and a disposal after it reaches it.
 pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> {
     let _lock = crate::label::lock(root, p.compartment.as_str())?;
+    pack_held(root, p, by, false)
+}
+
+/// [`pack`], with the label lock already held by the caller. `for_restore`: a restore
+/// backing up what it replaces, whatever the compartment's status; it removes no older
+/// generation (the one being restored among them): the next backup does.
+pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> Result<Packed, crate::CptError> {
     let dir = crate::life::folder_of(root, &p.compartment)?;
     let label = crate::life::read_label(&dir)?;
-    let place = label.backup.get(&p.to).filter(|d| d.path == p.path && label.status == crate::label::Status::Active);
+    let place = label.backup.get(&p.to).filter(|d| d.path == p.path && (for_restore || label.status == crate::label::Status::Active));
     let Some(place) = place else {
         return Err(crate::CptError::refused(format!("'{}' or its backup.{} changed since the plan: plan again", p.compartment, p.to)));
     };
@@ -425,7 +442,7 @@ pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> 
         }),
     )?;
     let mut removed = Vec::new();
-    if let Some(keep) = place.keep {
+    if let Some(keep) = place.keep.filter(|_| !for_restore) {
         let mine: Vec<Generation> = generations(root, &p.compartment)?.into_iter().filter(|g| g.to == p.to).collect();
         let extra = mine.len().saturating_sub(keep as usize);
         for g in mine.into_iter().take(extra) {

@@ -37,5 +37,7 @@ mod setup;
 pub(crate) use setup::*;
 mod backup;
 pub(crate) use backup::*;
+mod restore;
+pub(crate) use restore::*;
 mod handover;
 pub(crate) use handover::*;

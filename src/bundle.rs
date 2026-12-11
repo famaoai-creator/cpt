@@ -216,7 +216,8 @@ pub fn check(dir: &Path, schemas: &[&str]) -> Result<Checked, String> {
     Ok(c)
 }
 
-fn plain_rel(p: &str) -> bool {
+/// Whether `p` is a plain relative path: no root, `..`, `.` or backslash.
+pub fn plain_rel(p: &str) -> bool {
     !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_))) && !p.contains('\\')
 }
 
