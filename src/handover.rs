@@ -11,25 +11,25 @@
 //! What goes is checked as `cpt share` checks it: a file carrying another compartment's
 //! information stays (release it first), and the filters' `send` stage refuses or holds
 //! what they find. The log records each bundle's manifest SHA-256: the sender's proof of
-//! what went, when and on whose decision.
+//! what went, when and on whose decision. Listing, writing and checking the files is
+//! [`crate::bundle`]'s, as for every kind of bundle.
 
+use crate::bundle::{Entry, Source, MAX_FILES};
 use crate::label::{CompartmentId, Label};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// A bundle's manifest.
 pub const SCHEMA: &str = "cpt.handover/1";
 /// What a bundle would hold (`cpt handover plan`).
 pub const PLAN_SCHEMA: &str = "cpt.handover-plan/1";
-pub const MANIFEST: &str = "manifest.json";
+pub use crate::bundle::MANIFEST;
 /// The bundle's folder of copied files.
 pub const FILES: &str = "files";
 const AGENDA: &str = "agenda.json";
 const AUDIT: &str = "audit.jsonl";
-/// The most files one bundle holds.
-const MAX_FILES: usize = 10_000;
 
 /// What a place takes of the compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -78,25 +78,12 @@ pub struct Dest {
 /// The label's places, checked when it is read.
 pub fn check(l: &Label) -> Result<(), String> {
     for (name, d) in &l.handover {
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-            return Err(format!("handover.{name}: a name of a-z, 0-9, - and _"));
-        }
-        if !d.path.is_absolute() || d.path.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(format!("handover.{name}: path {} is an absolute folder, without ..", d.path.display()));
-        }
+        crate::bundle::check_place("handover", name, &d.path)?;
         if d.include.is_empty() {
             return Err(format!("handover.{name}: include names what it takes (out, knowledge, work, inbox, agenda, audit)"));
         }
     }
     Ok(())
-}
-
-/// One thing a bundle holds: where it is in the bundle, its size and SHA-256.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    pub path: String,
-    pub size: u64,
-    pub sha256: String,
 }
 
 /// A thing that does not go, and why.
@@ -124,42 +111,9 @@ pub struct Plan {
     sources: Vec<Source>,
 }
 
-#[derive(Debug, Clone)]
-enum Source {
-    File(PathBuf),
-    Bytes(Vec<u8>),
-}
-
 /// The digest of `out/` as it is: its files' paths and SHA-256, in order.
 pub fn out_digest(dir: &Path) -> Result<String, String> {
-    let out = dir.join(crate::life::OUT);
-    let mut files = crate::life::plain_files(&out, usize::MAX);
-    files.sort();
-    let mut lines = String::new();
-    for f in files {
-        let bytes = fs::read(out.join(&f)).map_err(|e| format!("{f}: {e}"))?;
-        lines.push_str(&format!("{f}\t{}\n", crate::audit::sha256_hex(&bytes)));
-    }
-    Ok(crate::audit::sha256_hex(lines.as_bytes()))
-}
-
-/// Whether `dest` is outside the tree at `root`: by the nearest folder of it that exists,
-/// with its links followed.
-fn outside(root: &Path, dest: &Path) -> Result<bool, String> {
-    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
-    let mut probe = dest.to_path_buf();
-    let mut rest = Vec::new();
-    while !probe.exists() {
-        rest.push(probe.file_name().map(|n| n.to_owned()));
-        if !probe.pop() {
-            break;
-        }
-    }
-    let mut real = probe.canonicalize().map_err(|e| format!("{}: {e}", probe.display()))?;
-    for n in rest.into_iter().rev().flatten() {
-        real.push(n);
-    }
-    Ok(!real.starts_with(&root) && !root.starts_with(&real))
+    crate::bundle::digest(&dir.join(crate::life::OUT))
 }
 
 /// What a bundle of compartment `c` to its place `to` would hold now. `filters`: the
@@ -176,7 +130,7 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
     if label.status != crate::label::Status::Active {
         return Err(crate::CptError::refused(format!("compartment '{c}' is {}: nothing is handed over", label.status)));
     }
-    if !outside(root, &dest.path)? {
+    if !crate::bundle::outside(root, &dest.path)? {
         return Err(crate::CptError::refused(format!("handover.{to}: {} is inside the managed tree; between compartments use cpt share", dest.path.display())));
     }
     let index = crate::index::load(root)?;
@@ -228,7 +182,7 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
                     p.refused.push(Refused { path: rel, why });
                 }
                 None => {
-                    p.files.push(Entry { path: format!("{FILES}/{rel}"), size: bytes.len() as u64, sha256: crate::audit::sha256_hex(&bytes) });
+                    p.files.push(Entry::of(format!("{FILES}/{rel}"), &bytes));
                     p.sources.push(Source::File(abs));
                 }
             }
@@ -244,7 +198,7 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
         let w = crate::agenda::Window { closed: true, ..Default::default() };
         let items = crate::agenda::list(root, Some(std::slice::from_ref(c)), &w)?;
         let bytes = serde_json::to_vec_pretty(&json!({ "compartment": c, "items": items })).map_err(|e| e.to_string())?;
-        p.files.push(Entry { path: AGENDA.into(), size: bytes.len() as u64, sha256: crate::audit::sha256_hex(&bytes) });
+        p.files.push(Entry::of(AGENDA.into(), &bytes));
         p.sources.push(Source::Bytes(bytes));
     }
     if include.contains(&Part::Audit) {
@@ -253,7 +207,7 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
             bytes.extend(serde_json::to_vec(l).map_err(|e| e.to_string())?);
             bytes.push(b'\n');
         }
-        p.files.push(Entry { path: AUDIT.into(), size: bytes.len() as u64, sha256: crate::audit::sha256_hex(&bytes) });
+        p.files.push(Entry::of(AUDIT.into(), &bytes));
         p.sources.push(Source::Bytes(bytes));
     }
     if p.files.len() > MAX_FILES {
@@ -289,43 +243,12 @@ pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> 
     let day = crate::clock::date(now).replace('-', "");
     let n = list(root, Some(&p.compartment))?.iter().filter(|e| e["event"] == "handover-pack").count() + 1;
     let id = format!("{}-{day}-h{n}", p.compartment);
-    fs::create_dir_all(&p.path).map_err(|e| format!("{}: {e}", p.path.display()))?;
-    let tmp = p.path.join(format!(".{id}.{}.tmp", std::process::id()));
-    let fin = p.path.join(&id);
-    if fin.exists() {
-        return Err(format!("{} is there already", fin.display()).into());
-    }
-    let made = (|| -> Result<String, String> {
-        fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        for (e, s) in p.files.iter().zip(&p.sources) {
-            let bytes = match s {
-                Source::File(f) => fs::read(f).map_err(|err| format!("{}: {err}", f.display()))?,
-                Source::Bytes(b) => b.clone(),
-            };
-            if crate::audit::sha256_hex(&bytes) != e.sha256 {
-                return Err(format!("{} changed since the plan: plan again", e.path));
-            }
-            let to = tmp.join(&e.path);
-            fs::create_dir_all(to.parent().expect("in the bundle")).map_err(|err| err.to_string())?;
-            fs::write(&to, &bytes).map_err(|err| format!("{}: {err}", to.display()))?;
-        }
-        let manifest = json!({
-            "schema": SCHEMA, "id": id, "compartment": p.compartment, "to": p.to,
-            "at": crate::clock::rfc3339(now), "by": by, "include": p.include,
-            "files": p.files, "refused": p.refused.len(), "out_sha256": p.out_sha256,
-        });
-        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-        fs::write(tmp.join(MANIFEST), &bytes).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &fin).map_err(|e| format!("{}: {e}", fin.display()))?;
-        Ok(crate::audit::sha256_hex(&bytes))
-    })();
-    let manifest_sha256 = match made {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = fs::remove_dir_all(&tmp);
-            return Err(e.into());
-        }
-    };
+    let manifest = json!({
+        "schema": SCHEMA, "id": id, "compartment": p.compartment, "to": p.to,
+        "at": crate::clock::rfc3339(now), "by": by, "include": p.include,
+        "files": p.files, "refused": p.refused.len(), "out_sha256": p.out_sha256,
+    });
+    let (fin, manifest_sha256) = crate::bundle::write(&p.path, &id, &p.files, &p.sources, &manifest)?;
     crate::audit::append(
         root,
         &json!({
@@ -363,10 +286,6 @@ pub struct Verified {
     pub recorded: Option<&'static str>,
 }
 
-fn plain_rel(p: &str) -> bool {
-    !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_))) && !p.contains('\\')
-}
-
 /// Check bundle `dir` against its manifest: every file there, as named; nothing else. With
 /// `root`, the sending tree's log is compared too.
 pub fn verify(dir: &Path, root: Option<&Path>) -> Result<Verified, String> {
@@ -381,61 +300,13 @@ pub fn verify(dir: &Path, root: Option<&Path>) -> Result<Verified, String> {
         problems: Vec::new(),
         recorded: None,
     };
-    let bytes = match fs::read(dir.join(MANIFEST)) {
-        Ok(b) => b,
-        Err(e) => {
-            v.problems.push(format!("{MANIFEST}: {e}"));
-            return Ok(v);
-        }
-    };
-    v.manifest_sha256 = Some(crate::audit::sha256_hex(&bytes));
-    let m: Value = match serde_json::from_slice(&bytes) {
-        Ok(m) => m,
-        Err(e) => {
-            v.problems.push(format!("{MANIFEST}: {e}"));
-            return Ok(v);
-        }
-    };
-    if m["schema"] != SCHEMA {
-        v.problems.push(format!("{MANIFEST}: schema {} is not {SCHEMA}", m["schema"]));
-        return Ok(v);
-    }
-    v.id = m["id"].as_str().map(str::to_owned);
-    v.compartment = m["compartment"].as_str().map(str::to_owned);
-    let entries: Vec<Entry> = match serde_json::from_value(m["files"].clone()) {
-        Ok(e) => e,
-        Err(e) => {
-            v.problems.push(format!("{MANIFEST}: files: {e}"));
-            return Ok(v);
-        }
-    };
-    v.files = entries.len();
-    let mut named = std::collections::BTreeSet::new();
-    for e in &entries {
-        if !plain_rel(&e.path) || e.path == MANIFEST {
-            v.problems.push(format!("{}: not a plain path in the bundle", e.path));
-            continue;
-        }
-        named.insert(e.path.clone());
-        let f = dir.join(&e.path);
-        match fs::symlink_metadata(&f) {
-            Ok(md) if md.is_file() => {}
-            _ => {
-                v.problems.push(format!("{}: missing", e.path));
-                continue;
-            }
-        }
-        let b = fs::read(&f).map_err(|err| format!("{}: {err}", f.display()))?;
-        if b.len() as u64 != e.size || crate::audit::sha256_hex(&b) != e.sha256 {
-            v.problems.push(format!("{}: changed since it was packed", e.path));
-        }
-    }
-    let mut there = Vec::new();
-    walk_all(dir, dir, &mut there)?;
-    for f in there {
-        if f != MANIFEST && !named.contains(&f) {
-            v.problems.push(format!("{f}: not in the manifest"));
-        }
+    let c = crate::bundle::check(dir, &[SCHEMA])?;
+    v.manifest_sha256 = c.manifest_sha256;
+    v.files = c.files;
+    v.problems = c.problems;
+    if let Some(m) = &c.manifest {
+        v.id = m["id"].as_str().map(str::to_owned);
+        v.compartment = m["compartment"].as_str().map(str::to_owned);
     }
     if let (Some(root), Some(id)) = (root, &v.id) {
         let packs = list(root, None)?;
@@ -450,25 +321,6 @@ pub fn verify(dir: &Path, root: Option<&Path>) -> Result<Verified, String> {
     }
     v.ok = v.problems.is_empty();
     Ok(v)
-}
-
-/// Every entry under `dir` but folders, dot files included (a bundle holds only what it names).
-fn walk_all(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
-    for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-        let e = e.map_err(|e| e.to_string())?;
-        let t = e.file_type().map_err(|e| e.to_string())?;
-        if t.is_dir() {
-            walk_all(base, &e.path(), out)?;
-        } else {
-            let rel =
-                e.path().strip_prefix(base).map_err(|e| e.to_string())?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>();
-            out.push(rel.join("/"));
-        }
-        if out.len() > MAX_FILES + 1 {
-            return Err(format!("more than {MAX_FILES} files under {}", base.display()));
-        }
-    }
-    Ok(())
 }
 
 /// The log's handover lines (`handover-pack`, `handover-ack`), of compartment `c` or all.
@@ -551,14 +403,6 @@ mod tests {
         assert!(label("customer", &format!("{abs}/../h"), "").unwrap_err().contains("absolute"));
         assert!(label("customer", &abs, "include = []\n").unwrap_err().contains("include"));
         assert!(label("customer", &abs, "include = [\"secrets\"]\n").is_err(), "secrets are no part");
-        assert!(label("Cust", &abs, "").unwrap_err().contains("a-z"));
-    }
-
-    #[test]
-    fn only_plain_paths_are_in_a_bundle() {
-        assert!(plain_rel("files/out/a.md"));
-        for p in ["", "/etc/passwd", "../x", "files/../../x", "files\\x"] {
-            assert!(!plain_rel(p), "{p}");
-        }
+        assert!(label("Cust", &abs, "").unwrap_err().contains("use"), "named as cpt names things");
     }
 }
