@@ -295,7 +295,7 @@ fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
     if let Some(d) = c.path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Err(e) = replace_file(&c.path, text) {
+    if let Err(e) = cpt_client::files::replace(&c.path, text.as_bytes()) {
         return err(500, format!("{}: {e}", c.path.display()));
     }
     match c.reload() {
@@ -330,25 +330,6 @@ pub(crate) fn write_operator(c: &Console, file: &str, text: &str, if_sha256: Opt
         Some(p) => Ok((std::path::PathBuf::from(p), v["sha256"].as_str().unwrap_or_default().to_owned())),
         None => Err(format!("cpt config put did not say where it wrote {file}: look at it with cpt config get {file} before saving again")),
     }
-}
-
-/// Put `text` in place of the file `p` at once: written whole to a file of this write's own
-/// (a new name, created here), then renamed over `p`. Two writes at once (two requests, two
-/// consoles) each rename a whole text: `p` is never a half-written or mixed file.
-pub fn replace_file(p: &std::path::Path, text: &str) -> std::io::Result<()> {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let tmp = p.with_extension(format!("console-tmp-{}-{n}", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all()))
-        .and_then(|_| std::fs::rename(&tmp, p));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
 }
 
 pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) -> Response {

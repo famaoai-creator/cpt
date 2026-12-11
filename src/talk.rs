@@ -76,10 +76,6 @@ pub struct Talk {
     said: Vec<Said>,
 }
 
-fn valid_name(n: &str) -> bool {
-    crate::name::ok(n)
-}
-
 impl Talk {
     /// Start every member. They share the working directory, so they are sessions of the
     /// same compartment.
@@ -88,7 +84,7 @@ impl Talk {
             return Err("a talk needs two members or more: --member <name>=<llm> --member <name>=<llm> <topic>...".into());
         }
         for (i, m) in members.iter().enumerate() {
-            if !valid_name(&m.name) {
+            if !crate::name::ok(&m.name) {
                 return Err(format!("member name {:?}: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", m.name));
             }
             if members[..i].iter().any(|o| o.name == m.name) {

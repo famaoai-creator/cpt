@@ -108,7 +108,7 @@ impl Gate {
             if self.command.is_empty() {
                 return Err("store is for the gate's program: name it in command".into());
             }
-            if !crate::store::valid_name(s) {
+            if !crate::name::ok(s) {
                 return Err(format!(
                     "store {s:?}: a registered extension's name (lowercase letters, digits, '-' and '_', a letter or digit first, at most 63)"
                 ));
@@ -313,7 +313,7 @@ fn store_grant(root: &Path, gate: &Gate, request: &Value) -> Result<Option<crate
     if gate.command.is_empty() {
         return Ok(None);
     }
-    let state = crate::act::state_dir_from_env().ok_or("HOME is not set")?;
+    let state = cpt_client::env::state_dir().ok_or("HOME is not set")?;
     let point = request["point"].as_str().unwrap_or_default();
     let until_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default() + u128::from(gate.timeout_ms);
     let g = crate::store::Grant {

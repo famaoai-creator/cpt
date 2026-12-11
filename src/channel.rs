@@ -761,7 +761,7 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
     }
     // What the words are: a filter may refuse them, hold them for the person, or flag them.
     let mut filtered = Vec::new();
-    if let Some(config) = crate::secrets::config_dir_from_env() {
+    if let Some(config) = cpt_client::env::config_dir() {
         let o = crate::filter::check(root, &config, state, c, "send", text.as_bytes(), json!({ "channel": channel, "to": to }))?;
         if o.effective() == crate::filter::Verdict::Refuse {
             return Err(crate::CptError::refused(format!("a filter refuses these words ({}): nothing is written", o.flags().join(", "))));

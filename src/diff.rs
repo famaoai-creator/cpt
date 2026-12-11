@@ -84,10 +84,7 @@ fn save(path: &Path, s: &Snapshot) -> Result<(), String> {
         fs::create_dir_all(p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
     }
     // Whole or not at all: a snapshot cut short would fail every later look.
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec(s).map_err(|e| e.to_string())?)
-        .and_then(|_| fs::rename(&tmp, path))
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    cpt_client::files::replace(path, &serde_json::to_vec(s).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// One look at a launch's snapshot at a time (shell commands of one launch end together:

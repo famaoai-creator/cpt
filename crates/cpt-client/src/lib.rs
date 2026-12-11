@@ -75,6 +75,19 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 /// them by these, never by cpt's internals or a copy of the string.
 pub mod name;
 
+/// `text` cut to its first `max` characters, with `…` when something was cut.
+pub fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text.to_owned(),
+    }
+}
+
+/// Now, in seconds since 1970 (UTC); 0 on a clock set before then.
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// The SHA-256 of `bytes` as cpt writes hashes everywhere: 64 lowercase hex digits.
 pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     use sha2::Digest;
@@ -108,6 +121,71 @@ pub mod env {
     /// A file where cpt also writes its `cpt.error/1` line, for a caller whose standard error
     /// is the person's terminal ([`super::Cpt::call_terminal`] sets it).
     pub const ERROR_FILE: &str = "CPT_ERROR_FILE";
+
+    use std::path::PathBuf;
+
+    /// The user's home folder: `HOME`, else (Windows) `USERPROFILE`; an empty value is none.
+    pub fn home() -> Option<PathBuf> {
+        ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|h| !h.is_empty()).map(PathBuf::from)
+    }
+
+    /// cpt's configuration folder as this process's environment names it: `CPT_CONFIG_DIR`,
+    /// else `~/.config/cpt`. As written: not made absolute, links not resolved.
+    pub fn config_dir() -> Option<PathBuf> {
+        folder(CONFIG_DIR, ".config/cpt")
+    }
+
+    /// cpt's state folder as this process's environment names it: `CPT_STATE_DIR`, else
+    /// `~/.local/state/cpt`. As written, like [`config_dir`].
+    pub fn state_dir() -> Option<PathBuf> {
+        folder(STATE_DIR, ".local/state/cpt")
+    }
+
+    fn folder(var: &str, under_home: &str) -> Option<PathBuf> {
+        std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| home().map(|h| h.join(under_home)))
+    }
+}
+
+/// Writing a file whole.
+pub mod files {
+    use std::io::{self, Write};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Put `bytes` in place of the file `path` at once: written whole (and synced) to a new
+    /// file of this write's own beside it, then renamed over `path`. A reader sees the old
+    /// file or the new one, never half of one; two writes at once each rename a whole file.
+    /// The temporary name is a dot-file ending in `.tmp` (intake skips dot-files, cleanup
+    /// removes old `.tmp` files).
+    pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write(path, bytes, false)
+    }
+
+    /// [`replace`], the file readable by its owner only (on Unix, mode 600).
+    pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write(path, bytes, true)
+    }
+
+    fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".{}.{}-{n}.tmp", name.to_string_lossy(), std::process::id()));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        let r = o.open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, path));
+        if r.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        r
+    }
 }
 
 /// What `cpt run` sets for a session: cpt tells a call from a session by them.

@@ -395,9 +395,8 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
             t.extend(entries);
         }
         // Written whole, then put in place: a reader never sees half a file.
-        let tmp = sources_path.with_extension("toml.cpt-tmp");
-        fs::write(&tmp, toml::to_string(&sources).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &sources_path).map_err(|e| e.to_string())?;
+        let text = toml::to_string(&sources).map_err(|e| e.to_string())?;
+        cpt_client::files::replace(&sources_path, text.as_bytes()).map_err(|e| format!("{}: {e}", sources_path.display()))?;
         wrote.push(sources_path.display().to_string());
     }
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;

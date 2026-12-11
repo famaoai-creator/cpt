@@ -368,10 +368,6 @@ impl Host for Cpt {
     }
 }
 
-fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default()
-}
-
 /// A token naming this process's lane and claims (not a secret: it only tells them apart).
 fn token() -> String {
     let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
@@ -380,13 +376,6 @@ fn token() -> String {
 
 fn sql(text: &str) -> Sql {
     Sql::numbered(text)
-}
-
-fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text.to_owned(),
-    }
 }
 
 fn steps() -> Vec<(i64, Sql)> {
@@ -482,9 +471,9 @@ fn log(db: &Dbs, who: &str, text: &str) -> Result<()> {
 /// A line of the desk's conversation, as a statement of a transaction.
 fn log_statement(who: &str, text: &str) -> Statement {
     Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
-        .param(now())
+        .param(cpt_client::now_unix())
         .param(who)
-        .param(clip(text, MAX_TEXT))
+        .param(cpt_client::clip(text, MAX_TEXT))
         .changed(1)
 }
 
@@ -497,7 +486,7 @@ struct Lane<'a> {
 impl<'a> Lane<'a> {
     fn take(db: &'a Dbs) -> Result<Option<Lane<'a>>> {
         let owner = token();
-        let t = now();
+        let t = cpt_client::now_unix();
         let taken = one(
             db,
             Statement::new(sql("INSERT INTO lanes (name, owner, until) VALUES ('desk', ?1, ?2) \
@@ -516,7 +505,7 @@ impl Lane<'_> {
     fn renew(&self) {
         let _ = self.db.tx(&[Statement::new(sql("UPDATE lanes SET until = ?2 WHERE name = 'desk' AND owner = ?1"))
             .param(self.owner.as_str())
-            .param(now() + LANE_SECONDS)]);
+            .param(cpt_client::now_unix() + LANE_SECONDS)]);
     }
 }
 
@@ -650,7 +639,7 @@ fn open_thread(db: &Dbs, s: &Settings, title: &str, role: &str, goal: &str) -> R
     }
     let n = db.query(sql("SELECT count(*) AS n FROM threads"), &[])?[0]["n"].as_i64().unwrap_or_default();
     let id = format!("t{}", n + 1);
-    let t = now();
+    let t = cpt_client::now_unix();
     let statement = Statement::new(sql("INSERT INTO threads (id, title, role, status, pending, created, updated) VALUES (?1, ?2, ?3, 'queued', ?4, ?5, ?5)"))
         .param(id.as_str())
         .param(title)
@@ -663,7 +652,7 @@ fn open_thread(db: &Dbs, s: &Settings, title: &str, role: &str, goal: &str) -> R
 
 /// Carry out one checked action: what was done, or why not.
 fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
-    let t = now();
+    let t = cpt_client::now_unix();
     Ok(match a {
         Action::Issue { title, body } => {
             let Some(source) = &s.issues else { return Ok(Err("this desk files no issues".into())) };
@@ -777,7 +766,7 @@ const FOUND: &str = "desk:found";
 /// once and is not lost when the coordinator's turn fails (it stays until the desk's next
 /// answer). Returns the threads marked.
 fn sweep(db: &Dbs) -> Result<Vec<String>> {
-    let at = now();
+    let at = cpt_client::now_unix();
     let cut = db.query(sql("SELECT id, claim, title FROM threads WHERE status = 'running' AND claim_until < ?1 ORDER BY id"), &[json!(at)])?;
     let mut marked = Vec::new();
     for r in cut {
@@ -818,7 +807,7 @@ fn backing_off(db: &Dbs) -> Result<bool> {
         return Ok(false);
     }
     let wait = (60_i64 << (n - 1).min(6)).min(3600);
-    Ok(now() < r[0]["last"].as_i64().unwrap_or(0) + wait)
+    Ok(cpt_client::now_unix() < r[0]["last"].as_i64().unwrap_or(0) + wait)
 }
 
 fn found(db: &Dbs) -> Result<Vec<String>> {
@@ -839,7 +828,7 @@ fn desk_scopes(s: &Settings) -> Vec<String> {
 /// Run the queued thread turns, at most `max_turns` (and what is left of `daily_turns`).
 fn run_threads(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut ran = Vec::new();
-    let since = now() - 86_400;
+    let since = cpt_client::now_unix() - 86_400;
     let today = db.query(sql("SELECT count(*) AS n FROM log WHERE who LIKE 'thread:%' AND at >= ?1"), &[json!(since)])?[0]["n"].as_i64().unwrap_or_default();
     let budget = (s.daily_turns - today).clamp(0, s.max_turns as i64) as usize;
     let queued = db.query(sql("SELECT * FROM threads WHERE status = 'queued' ORDER BY updated, id"), &[])?;
@@ -881,7 +870,7 @@ fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Optio
         return Ok(Some(json!({"thread": id, "held": h})));
     }
     let claim = token();
-    let t = now();
+    let t = cpt_client::now_unix();
     let claimed = one(
         db,
         Statement::new(sql("UPDATE threads SET status = 'running', claim = ?2, claim_until = ?3, updated = ?4 WHERE id = ?1 AND status = 'queued'"))
@@ -908,13 +897,13 @@ fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Optio
     let role = th["role"].as_str().unwrap_or_default();
     // The claim is renewed while the turn runs (until max_turn_minutes, if set): a live
     // turn, however long, is not swept (F8).
-    let started = now();
+    let started = cpt_client::now_unix();
     let renew = || {
-        if s.max_turn_minutes == 0 || now() - started < s.max_turn_minutes * 60 {
+        if s.max_turn_minutes == 0 || cpt_client::now_unix() - started < s.max_turn_minutes * 60 {
             let _ = db.tx(&[Statement::new(sql("UPDATE threads SET claim_until = ?3 WHERE id = ?1 AND status = 'running' AND claim = ?2"))
                 .param(id.as_str())
                 .param(claim.as_str())
-                .param(now() + CLAIM_SECONDS)]);
+                .param(cpt_client::now_unix() + CLAIM_SECONDS)]);
         }
     };
     // What the thread does as it runs goes into its own history (its card shows it).
@@ -930,7 +919,7 @@ fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Optio
         Ok(Turned { answer, conversation, error: Some(e) }) => ("failed", format!("{e}\n{answer}"), conversation),
         Err(e) => ("failed", e.to_string(), None),
     };
-    let report = clip(report.trim(), MAX_TEXT);
+    let report = cpt_client::clip(report.trim(), MAX_TEXT);
     let kept = one(
         db,
         Statement::new(sql("UPDATE threads SET status = ?3, report = ?4, conversation = coalesce(?5, conversation), pending = NULL, \
@@ -940,11 +929,11 @@ fn run_turn(db: &Dbs, host: &dyn Host, s: &Settings, th: &Value) -> Result<Optio
         .param(status)
         .param(report.as_str())
         .param(conv.map_or(Value::Null, Value::from))
-        .param(now())
+        .param(cpt_client::now_unix())
         .changed(1),
     )?;
     log(db, &format!("thread:{id}"), &report)?;
-    Ok(Some(json!({"thread": id, "status": if kept { status } else { "superseded" }, "report": clip(&report, REPORT_TO_COORDINATOR)})))
+    Ok(Some(json!({"thread": id, "status": if kept { status } else { "superseded" }, "report": cpt_client::clip(&report, REPORT_TO_COORDINATOR)})))
 }
 
 /// What an audit event of the compartment brought from an intake source: (source, text for
@@ -988,13 +977,15 @@ fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
                     Statement::new(sql("INSERT INTO heard (line, channel, at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING"))
                         .param(*line)
                         .param(e["channel"].clone())
-                        .param(now()),
+                        .param(cpt_client::now_unix()),
                 );
                 continue;
             }
             let Some((source, text)) = intake_event(*line, e) else { continue };
             for w in watches.iter().filter(|w| w["source"] == source.as_str()) {
-                note.push(Statement::new(sql("INSERT INTO wakes (thread, text) VALUES (?1, ?2)")).param(w["thread"].clone()).param(clip(&text, MAX_TEXT)));
+                note.push(
+                    Statement::new(sql("INSERT INTO wakes (thread, text) VALUES (?1, ?2)")).param(w["thread"].clone()).param(cpt_client::clip(&text, MAX_TEXT)),
+                );
             }
         }
         db.tx(&note)?;
@@ -1006,7 +997,7 @@ fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
         let upto = w["upto"].as_i64().unwrap_or_default();
         let texts = db.query(sql("SELECT text FROM wakes WHERE thread = ?1 AND seq <= ?2 ORDER BY seq"), &[json!(id), json!(upto)])?;
         let body = texts.iter().filter_map(|r| r["text"].as_str()).collect::<Vec<_>>().join("\n");
-        let say = clip(&format!("{body}\n\nThis came in for what you watch. Do what your goal needs with it, if anything."), MAX_TEXT);
+        let say = cpt_client::clip(&format!("{body}\n\nThis came in for what you watch. Do what your goal needs with it, if anything."), MAX_TEXT);
         let queued = db
             .tx(&[
                 Statement::new(sql(
@@ -1014,7 +1005,7 @@ fn wake(db: &Dbs, host: &dyn Host, channels: &[String]) -> Result<Vec<Value>> {
                 ))
                 .param(id.as_str())
                 .param(say.as_str())
-                .param(now())
+                .param(cpt_client::now_unix())
                 .changed(1),
                 Statement::new(sql("DELETE FROM wakes WHERE thread = ?1 AND seq <= ?2")).param(id.as_str()).param(upto),
             ])?
@@ -1048,7 +1039,7 @@ fn ledger(db: &Dbs) -> Result<String> {
                 r["turns"].as_i64().unwrap_or_default(),
                 r["title"].as_str().unwrap_or_default(),
                 watching(&r["id"]).map(|w| format!(" · watches {w}")).unwrap_or_default(),
-                clip(r["report"].as_str().unwrap_or("-"), 400).replace('\n', " ")
+                cpt_client::clip(r["report"].as_str().unwrap_or("-"), 400).replace('\n', " ")
             )
         })
         .collect::<Vec<_>>()
@@ -1174,7 +1165,7 @@ fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     if s.channels.is_empty() {
         return Ok(out);
     }
-    for r in db.query(sql("SELECT line, channel FROM heard WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
+    for r in db.query(sql("SELECT line, channel FROM heard WHERE status = 'answering' AND at < ?1"), &[json!(cpt_client::now_unix() - HEARD_CUT)])? {
         let (Some(line), Some(channel)) = (r["line"].as_i64(), r["channel"].as_str()) else { continue };
         let text = format!("a message on {channel} (audit line {line}) was being answered when its process ended: it was not answered");
         if db
@@ -1227,7 +1218,7 @@ fn hear(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                 .param(line)
                 .param(place)
                 .param(thread.as_str())
-                .param(now())
+                .param(cpt_client::now_unix())
                 .changed(1)];
         if r["logged"].as_i64() == Some(0) {
             claim.push(log_statement(&format!("person:{channel}"), said));
@@ -1399,7 +1390,7 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         let thread_id = w["thread"].as_str().unwrap_or_default();
         let kind = w["kind"].as_str().unwrap_or_default();
         // Given up after expire_days (the recipe may have a new version by now).
-        if w["at"].as_i64().unwrap_or(0) < now() - imp.expire_days * 86_400 {
+        if w["at"].as_i64().unwrap_or(0) < cpt_client::now_unix() - imp.expire_days * 86_400 {
             let text =
                 format!("the change {thread_id} made to the procedure of {recipe} ({kind}) was not judged: too few works came in {} days", imp.expire_days);
             db.tx(&[
@@ -1527,7 +1518,11 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             decided(&row),
             row["reworks"].as_i64().unwrap_or(0),
             row["rejected"].as_i64().unwrap_or(0),
-            if notes.is_empty() { "(no notes)".to_owned() } else { notes.iter().map(|n| format!("- {}", clip(n, 300))).collect::<Vec<_>>().join("\n") }
+            if notes.is_empty() {
+                "(no notes)".to_owned()
+            } else {
+                notes.iter().map(|n| format!("- {}", cpt_client::clip(n, 300))).collect::<Vec<_>>().join("\n")
+            }
         );
         match change(db, host, s, imp, recipe, "improve", r, &goal)? {
             Ok((id, mut st)) => {
@@ -1575,7 +1570,7 @@ fn change(
     baseline: f64,
     goal: &str,
 ) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
-    let title = clip(&format!("{kind} procedure of {recipe}"), 80);
+    let title = cpt_client::clip(&format!("{kind} procedure of {recipe}"), 80);
     let (id, open) = match open_thread(db, s, &title, &imp.role, goal)? {
         Ok(x) => x,
         Err(why) => return Ok(Err(why)),
@@ -1594,7 +1589,7 @@ fn change(
             .param(id.as_str())
             .param(baseline)
             .param(since)
-            .param(now())
+            .param(cpt_client::now_unix())
             .changed(1),
             open,
         ],
@@ -1605,24 +1600,24 @@ fn change(
 fn stop_statement(recipe: &str, why: &str) -> Statement {
     Statement::new(sql("INSERT INTO stopped (recipe, why, at) VALUES (?1, ?2, ?3) ON CONFLICT (recipe) DO NOTHING"))
         .param(recipe)
-        .param(clip(why, 400))
-        .param(now())
+        .param(cpt_client::clip(why, 400))
+        .param(cpt_client::now_unix())
 }
 
 /// A line for the coordinator from the desk itself (told at its next answer), as a
 /// statement of a transaction that changes what it tells.
 fn line_statement(text: &str) -> Statement {
     Statement::new(sql("INSERT INTO log (seq, at, who, text) SELECT coalesce(max(seq), 0) + 1, ?1, ?2, ?3 FROM log"))
-        .param(now())
+        .param(cpt_client::now_unix())
         .param(FOUND)
-        .param(clip(text, MAX_TEXT))
+        .param(cpt_client::clip(text, MAX_TEXT))
         .changed(1)
 }
 
 /// What an OS timer runs: the queued turns, and the coordinator's word on them.
 fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
     db.migrate(&steps())?;
-    let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "at": now()});
+    let mut answer = json!({"schema": "cpt.desk/1", "compartment": s.compartment, "at": cpt_client::now_unix()});
     if let Some(h) = held(host, &desk_scopes(s))? {
         answer["held"] = json!(h);
         return Ok(answer);
@@ -1670,7 +1665,7 @@ fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
                 let (report, later) = match coordinate(db, host, s, Heard::Reports, &reports(&ran, &[])) {
                     Ok(x) => x,
                     Err(e) => {
-                        log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                        log(db, COORDINATOR_FAILED, &cpt_client::clip(&e.to_string(), 300))?;
                         return Err(e);
                     }
                 };
@@ -1702,7 +1697,7 @@ fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
 /// answering by a killed process is given up after HEARD_CUT and told, never answered twice.
 fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let mut out = Vec::new();
-    for r in db.query(sql("SELECT id FROM asks WHERE status = 'answering' AND at < ?1"), &[json!(now() - HEARD_CUT)])? {
+    for r in db.query(sql("SELECT id FROM asks WHERE status = 'answering' AND at < ?1"), &[json!(cpt_client::now_unix() - HEARD_CUT)])? {
         let Some(id) = r["id"].as_i64() else { continue };
         let text = format!("what the person said on the screen (ask {id}) was being answered when its process ended: it was not answered");
         if db
@@ -1716,7 +1711,10 @@ fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let rows = db.query(sql("SELECT id, text, attempts FROM asks WHERE status = 'new' ORDER BY id"), &[])?;
     for r in rows.into_iter().take(MAX_HEARD) {
         let (Some(id), Some(said), attempts) = (r["id"].as_i64(), r["text"].as_str(), r["attempts"].as_i64().unwrap_or(0)) else { continue };
-        let claim = Statement::new(sql("UPDATE asks SET status = 'answering', at = ?2 WHERE id = ?1 AND status = 'new'")).param(id).param(now()).changed(1);
+        let claim = Statement::new(sql("UPDATE asks SET status = 'answering', at = ?2 WHERE id = ?1 AND status = 'new'"))
+            .param(id)
+            .param(cpt_client::now_unix())
+            .changed(1);
         if !db.tx(&[claim])?.committed {
             continue;
         }
@@ -1733,7 +1731,7 @@ fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                 db.tx(&[Statement::new(sql("UPDATE asks SET status = ?2, attempts = attempts + 1 WHERE id = ?1 AND status = 'answering'"))
                     .param(id)
                     .param(if gone { "failed" } else { "new" })])?;
-                log(db, COORDINATOR_FAILED, &clip(&e.to_string(), 300))?;
+                log(db, COORDINATOR_FAILED, &cpt_client::clip(&e.to_string(), 300))?;
                 if gone {
                     let _ = host
                         .inform(&format!("ask:{id}"), &format!("The desk of {} could not answer what you said ({HEARD_ATTEMPTS} tries): {e}", s.compartment));
@@ -1750,7 +1748,7 @@ fn answer_asks(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
 /// conversation shows them; answered in a tick.
 fn ask(db: &Dbs, s: &Settings, message: &str) -> Result<i64> {
     db.migrate(&steps())?;
-    let t = now();
+    let t = cpt_client::now_unix();
     let done = db.tx(&[
         log_statement("person", message),
         Statement::new(sql("INSERT INTO asks (id, text, at) SELECT coalesce(max(id), 0) + 1, ?1, ?2 FROM asks")).param(message).param(t).changed(1),
@@ -2734,7 +2732,7 @@ mod tests {
         db.tx(&[Statement::new(sql("UPDATE lanes SET until = 1"))]).unwrap();
         lane.renew();
         let until = db.query(sql("SELECT until FROM lanes"), &[]).unwrap()[0]["until"].as_i64().unwrap();
-        assert!(until > now(), "renewed");
+        assert!(until > cpt_client::now_unix(), "renewed");
         assert!(Lane::take(&db).unwrap().is_none(), "kept while renewed");
         drop(lane);
         assert!(Lane::take(&db).unwrap().is_some());

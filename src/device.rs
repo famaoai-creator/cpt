@@ -118,7 +118,7 @@ fn send_text(root: &Path, state: &Path, me: &CompartmentId, role: Option<&str>, 
         }
         let _held = lock(state, device, me)?;
         may_use(root, me, role, device)?;
-        let config_dir = crate::secrets::config_dir_from_env();
+        let config_dir = cpt_client::env::config_dir();
         let config = if device == "speaker" {
             crate::seam::Config::load(config_dir.as_deref())?
         } else {

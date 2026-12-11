@@ -458,12 +458,6 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
     }
 }
 
-/// cpt's state folder as a program started by an agent finds it: `$CPT_STATE_DIR`, else
-/// `~/.local/state/cpt`.
-pub fn state_dir_from_env() -> Option<PathBuf> {
-    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/cpt")))
-}
-
 /// Ask for a write outside any session (a program, or cpt itself for a state's `do`) and,
 /// when it is decided at once, make it now: the same decision as a session's write.
 pub fn request_now(r: Request<'_>) -> Result<Value, String> {

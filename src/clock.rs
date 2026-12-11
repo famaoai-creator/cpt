@@ -1,10 +1,7 @@
 //! UTC dates without a date library.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-pub fn now_unix() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
+/// Now, in seconds since 1970 (UTC).
+pub use cpt_client::now_unix;
 
 /// `YYYY-MM-DD` (UTC) for a unix time.
 pub fn date(unix: i64) -> String {

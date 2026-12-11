@@ -357,7 +357,7 @@ pub fn narrow(l: &Label, role: &str) -> Result<Vec<String>, String> {
 pub fn check(l: &Label) -> Result<(), String> {
     let custom = l.devices.iter().chain(l.lend.keys()).any(|d| !crate::platform::LENT.contains(&d.as_str()))
         || l.intake.values().any(|s| s.kind == Kind::Device && s.device.as_deref().is_some_and(|d| !crate::platform::DEVICES.contains(&d)));
-    let classes = if custom { crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref())? } else { crate::seam::Config::default() };
+    let classes = if custom { crate::seam::Config::load(cpt_client::env::config_dir().as_deref())? } else { crate::seam::Config::default() };
     let takes = |d: &str| classes.outputs().any(|name| name == d);
     for d in &l.devices {
         if !takes(d) {
@@ -730,20 +730,7 @@ impl Works {
 
 /// Write `bytes` to `path` through a temp file of this writer's own, then rename.
 pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
-    let mut o = fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    cpt_client::files::replace_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A safe form of an item id for file names and goals: letters, digits, `-` and `_`, and
@@ -900,7 +887,7 @@ pub(crate) fn confirm_front_window(app: &str, title: &str, timeout: std::time::D
 /// backend took another app's window, or one whose title does not hold `title`.
 pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
     use crate::platform::{parse_front_window, Os};
-    let backend = crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref())?.here("app-window")?;
+    let backend = crate::seam::Config::load(cpt_client::env::config_dir().as_deref())?.here("app-window")?;
     let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
     let out = dir.join("c.png");
     let r = (|| -> Result<Option<Capture>, String> {
@@ -955,7 +942,7 @@ fn capture_checked(
         }
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     };
-    let seams = Config::load(crate::secrets::config_dir_from_env().as_deref())?;
+    let seams = Config::load(cpt_client::env::config_dir().as_deref())?;
     let ext = seams.capture_ext(device).ok_or_else(|| format!("cpt does not capture '{device}'"))?;
     let backend = seams.here(device)?;
     let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
@@ -1082,7 +1069,7 @@ impl Reader for SignIns {
         if !c.label.allow.contains(&llm) {
             return Err(format!("the label allows '{from}' but not '{llm}', the sign-in it is read through"));
         }
-        let state = state_of_env().ok_or("HOME is not set")?;
+        let state = cpt_client::env::state_dir().ok_or("HOME is not set")?;
         let connector = from.strip_prefix(&format!("{}:", h.kind)).unwrap_or_default();
         let mut u = crate::hosted::Use::open(adapter, &state, &c.id)?;
         let crate::hosted::Answer::Found { connector, tool: t } = u.run(&crate::hosted::Op::Find { connector: connector.into(), tool: tool.into() })? else {
@@ -1113,11 +1100,6 @@ fn answer_data(structured: &Value, content: &Value) -> Result<Value, String> {
         let start: String = t.trim().chars().take(160).collect();
         format!("the answer is neither structured nor JSON text: intake cannot find items in it (it begins: {start:?})")
     })
-}
-
-/// cpt's state folder as this process finds it.
-pub fn state_of_env() -> Option<PathBuf> {
-    std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/cpt")))
 }
 
 /// Hold the intake lock for one poll: two polls (a watcher and a schedule) never work on
@@ -1188,7 +1170,7 @@ pub(crate) fn land_with(
     }
     // What it is, looked at once it is here (recorded; enforced where an agent would read
     // it and where a write would rest on it).
-    if let Some(config) = crate::secrets::config_dir_from_env() {
+    if let Some(config) = cpt_client::env::config_dir() {
         let _ = crate::filter::item(ctx.root, &config, ctx.state, &to.id, &to.dir, rel);
     }
     let mut done = Works::load(ctx.state, &to.id, source)?;
@@ -1821,7 +1803,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                 }
                 Kind::Device => {
                     let device = s.device.as_deref().unwrap_or_default();
-                    match crate::seam::Config::load(crate::secrets::config_dir_from_env().as_deref()).and_then(|c| c.here(device)) {
+                    match crate::seam::Config::load(cpt_client::env::config_dir().as_deref()).and_then(|c| c.here(device)) {
                         Ok(_) => {}
                         Err(e) => missing.push(e),
                     }

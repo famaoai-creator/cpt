@@ -703,7 +703,7 @@ fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: 
     if runs.iter().any(|run| run["status"] != "ended" && run["status"] != "aborted") {
         return Err("a launch for this attempt may still be running; stop it first".into());
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let now = cpt_client::now_unix();
     let mut statements = vec![
         st("SELECT 1 AS unconfirmed FROM attempts WHERE reference=?1 AND phase='launching' AND run IS NULL", vec![json!(state.reference)]).rows(true),
         st(

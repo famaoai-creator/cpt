@@ -202,14 +202,14 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
                 } else {
                     t(req, "← 報告", "← report")
                 };
-                format!("{mark}: {}", clip(h["text"].as_str().unwrap_or_default().trim(), 400))
+                format!("{mark}: {}", cpt_client::clip(h["text"].as_str().unwrap_or_default().trim(), 400))
             })
             .collect();
         out.push((
             lane.to_owned(),
             json!({
                 "title": format!("{id} · {}", r["title"].as_str().unwrap_or_default()),
-                "subtitle": clip(report.trim(), 240).replace('\n', " "),
+                "subtitle": cpt_client::clip(report.trim(), 240).replace('\n', " "),
                 "tone": tone,
                 "badges": badges,
                 "compartment": c,
@@ -219,7 +219,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
         ));
     }
     let last = db.query(sql("SELECT text FROM log WHERE who = 'desk' ORDER BY seq DESC LIMIT 1"), &[])?;
-    Ok((out, last.first().and_then(|r| r["text"].as_str()).map(|t| format!("{c}: {}", clip(t, 600)))))
+    Ok((out, last.first().and_then(|r| r["text"].as_str()).map(|t| format!("{c}: {}", cpt_client::clip(t, 600)))))
 }
 
 fn status_word<'a>(req: &Value, status: &'a str) -> &'a str {
@@ -271,7 +271,7 @@ fn act(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, name: &str, input: &
             let done = apply(db, &host, &s, &Action::Continue { thread: id.to_owned(), say: say_text.clone() })?;
             match done {
                 Ok(d) => {
-                    log(db, BY_HAND, &format!("continued {id} from the console: {}", clip(&say_text, 200)))?;
+                    log(db, BY_HAND, &format!("continued {id} from the console: {}", cpt_client::clip(&say_text, 200)))?;
                     Ok(d)
                 }
                 Err(e) => Err(e.into()),

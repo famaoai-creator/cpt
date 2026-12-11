@@ -7,7 +7,6 @@ use std::error::Error;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -262,7 +261,7 @@ fn checked_launch(profile: &Profile, id: &str, view: &Value, pinned_gate: Option
 }
 
 fn timestamp() -> Result<u64> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+    Ok(u64::try_from(cpt_client::now_unix())?)
 }
 
 fn tick_store(profile: &Profile) -> cpt_client::Store {
@@ -282,7 +281,7 @@ impl<'a> TickLease<'a> {
 
     fn take(store: &'a cpt_client::Store, project: &str) -> Result<Option<Self>> {
         let key = format!("tick-lease:{project}");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let now = timestamp()?;
         let held = store.get(&key)?;
         if held.value.as_ref().is_some_and(|v| v["until"].as_u64().is_some_and(|until| until > now)) {
             return Ok(None);

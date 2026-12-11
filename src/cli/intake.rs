@@ -399,7 +399,7 @@ pub(crate) fn os_schedule(
             "every_seconds": job.every.max(60), "log": job.log
         })));
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("HOME is not set")?;
+    let home = cpt_client::env::home().ok_or("HOME is not set")?;
     #[cfg(unix)]
     let uid = rustix::process::getuid().as_raw();
     #[cfg(not(unix))]

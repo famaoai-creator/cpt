@@ -580,7 +580,7 @@ fn open_lock(path: &Path) -> Result<std::fs::File, String> {
 /// `scratch`, where it starts, and has no network.
 pub fn confine_for_request(hidden: &[&Path], readable: &[&Path], scratch: &Path) -> Confine {
     let real = |p: &Path| p.canonicalize().ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = cpt_client::env::home();
     let mut hide: Vec<PathBuf> = hidden.iter().filter_map(|p| real(p)).chain(home.as_deref().and_then(real)).collect();
     hide.sort();
     hide.dedup();

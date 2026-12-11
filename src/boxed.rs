@@ -236,7 +236,7 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     // cpt itself (the box's probe runs it), wherever it is installed.
     read.extend(exe.parent().map(real));
     let mut hide = vec![real(root)];
-    hide.extend(std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()).map(|h| real(&h)));
+    hide.extend(cpt_client::env::home().filter(|h| h.is_dir()).map(|h| real(&h)));
     let hosts = shell_hosts(root, dir, config)?;
     let mut c = crate::platform::Confine {
         hide,

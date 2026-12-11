@@ -237,7 +237,7 @@ impl Extensions {
                 (None, None) => Err(format!("panel {}: file or command is needed", p.name)),
                 (Some(_), Some(_)) => Err(format!("panel {}: file and command are alternatives, not both", p.name)),
             };
-            if !crate::config::valid_name(&p.name) {
+            if !cpt_client::name::ok(&p.name) {
                 x.problems.push(format!("panel {:?}: a name of a-z, 0-9, -", p.name));
                 continue;
             }
@@ -258,7 +258,7 @@ impl Extensions {
         for w in s.view {
             if !valid_pin(&w.sha256) {
                 x.problems.push(format!("view {}: sha256 is 64 hexadecimal digits", w.name));
-            } else if !crate::config::valid_name(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) {
+            } else if !cpt_client::name::ok(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) {
                 x.problems.push(format!("view {:?}: a new type's name (a-z, 0-9, -), not one the console draws", w.name));
             } else if !w.script.is_absolute() {
                 x.problems.push(format!("view {}: script is an absolute path", w.name));
@@ -267,7 +267,7 @@ impl Extensions {
             }
         }
         for mut f in s.form {
-            if !crate::config::valid_name(&f.name) || !valid_pin(&f.sha256) {
+            if !cpt_client::name::ok(&f.name) || !valid_pin(&f.sha256) {
                 x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 hexadecimal digits", f.name));
                 continue;
             }

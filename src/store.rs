@@ -91,13 +91,9 @@ struct CptPart {
     surface: bool,
 }
 
-pub fn valid_name(n: &str) -> bool {
-    crate::name::ok(n)
-}
-
 /// The registration of extension `name`, from `<config>/ext/<name>.toml`.
 pub fn registered(config: &Path, name: &str) -> Result<Registered, crate::CptError> {
-    if !valid_name(name) {
+    if !crate::name::ok(name) {
         return Err(format!("invalid extension name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63").into());
     }
     let file = config.join(EXT_DIR).join(format!("{name}.toml"));
@@ -114,7 +110,7 @@ pub fn registered(config: &Path, name: &str) -> Result<Registered, crate::CptErr
 /// A registration from its bytes, checked as cpt reads `<config>/ext/<name>.toml` (`file`
 /// names it in errors). A proposed registration (`cpt ext propose`) is checked with this too.
 pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Registered, String> {
-    if !valid_name(name) {
+    if !crate::name::ok(name) {
         return Err(format!("invalid extension name {name:?}: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
     }
     if bytes.len() > 256 << 10 {

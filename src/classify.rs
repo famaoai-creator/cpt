@@ -179,7 +179,7 @@ pub const TRIES: u32 = 3;
 pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> Result<Vec<Classified>, String> {
     let all = compartments(root)?;
     let today: String = crate::clock::rfc3339(now).chars().take(10).collect();
-    let policy = match crate::secrets::config_dir_from_env() {
+    let policy = match cpt_client::env::config_dir() {
         Some(d) => crate::autonomy::load(&d)?,
         None => crate::autonomy::Policy::default(),
     };

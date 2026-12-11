@@ -555,8 +555,7 @@ pub fn set(
     if after_sha == before_sha {
         return Ok(serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }));
     }
-    let tmp = dir.join(".label.toml.cpt-tmp");
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("{}: {e}", file.display()))?;
+    cpt_client::files::replace(&file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     crate::audit::append(
         root,
         &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
