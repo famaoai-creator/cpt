@@ -59,6 +59,11 @@ struct Settings {
     /// compartment's calendar events without a grant per event (audio only, to `output`).
     #[serde(default)]
     rule_record: bool,
+    /// The person's grant of ad hoc recordings: an event no calendar scheduled and no grant
+    /// names is started now (`cpt capture-audio start`, by the person or a `record` rule
+    /// with `adhoc_minutes`), audio only, for at most this many minutes.
+    #[serde(default)]
+    adhoc_minutes: Option<u32>,
     /// The person's grant of screenshots of the event's window (`cpt capture-audio screen`).
     screen: Option<ScreenGrant>,
     /// How a segment is kept: one stereo WAV (left microphone, right loopback), or one mono
@@ -137,8 +142,42 @@ pub struct RuleHook<'a> {
     /// Whether the registration, as read for this use, is the one the person accepted (what
     /// runs on its own; see [`crate::ext::registration_accepted`]).
     pub accepted: &'a dyn Fn(&store::Registered) -> Result<(), crate::CptError>,
+    /// Who starts an ad hoc recording of `minutes` (`cpt capture-audio start`): the person,
+    /// or a live `record` rule with `adhoc_minutes`.
+    pub adhoc: &'a dyn Fn(&str, u32) -> Result<RuleStart, crate::CptError>,
+    /// Whether the ad hoc recording of `minutes` a rule started may go on now.
+    pub adhoc_goes_on: &'a dyn Fn(&str, u32) -> Result<(), crate::CptError>,
     /// Set when a rule's recording opened the devices: the rule, for its breaker.
     pub started: std::cell::RefCell<Option<String>>,
+}
+
+/// An ad hoc recording as its start row says (verified audit log).
+struct Adhoc {
+    from: i64,
+    until: i64,
+    rule: Option<String>,
+    by: String,
+}
+
+impl Adhoc {
+    fn minutes(&self) -> u32 {
+        u32::try_from((self.until - self.from + 59) / 60).unwrap_or(u32::MAX)
+    }
+
+    fn grant(&self, event: &str) -> Grant {
+        Grant {
+            event: event.into(),
+            start_unix: self.from,
+            end_unix: self.until,
+            camera: false,
+            window: None,
+            stream: false,
+            playback: false,
+            stream_tail_seconds: None,
+            destinations: Vec::new(),
+            replay_files: Vec::new(),
+        }
+    }
 }
 
 /// Who starts a calendar event's recording, and how far around its scheduled time.
@@ -210,12 +249,14 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
         .collect();
     let granted_end = granted.iter().filter_map(|g| g["end_unix"].as_i64()).max();
     let scheduled_end = calendared.as_ref().map(|c| c.end_unix);
+    let adhoc = adhoc_started(place, event)?;
     if done {
         let begun = calendared
             .as_ref()
             .map(|c| c.start_unix)
             .into_iter()
             .chain(granted.iter().filter_map(|g| g["start_unix"].as_i64()))
+            .chain(adhoc.as_ref().map(|a| a.from))
             .min()
             .ok_or("no calendar event or recording grant of this event: there is no event to mark done (cpt capture-audio stop stops a recording)")?;
         if now < begun {
@@ -225,7 +266,7 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
             ));
         }
     }
-    let until = [scheduled_end.map(|e| e + i64::from(crate::autonomy::RECORD_OVERRUN_MAX) * 60), granted_end]
+    let until = [scheduled_end.map(|e| e + i64::from(crate::autonomy::RECORD_OVERRUN_MAX) * 60), granted_end, adhoc.as_ref().map(|a| a.until)]
         .into_iter()
         .flatten()
         .max()
@@ -233,8 +274,9 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
         .max(now + 60);
     // The rule that started this recording: the last start row of this event (a rule that
     // recorded it at an earlier time, before the calendar moved it, is not the one stopped).
-    let rule = record_started(place, event)?.and_then(|(_, _, rule)| rule);
-    let early = scheduled_end.is_none_or(|end| now < end);
+    let rule = record_started(place, event)?.and_then(|(_, _, rule)| rule).or_else(|| adhoc.as_ref().and_then(|a| a.rule.clone()));
+    // An ad hoc recording has no scheduled end: ending it is not the rule's mistake.
+    let early = if adhoc.is_some() && scheduled_end.is_none() && granted.is_empty() { false } else { scheduled_end.is_none_or(|end| now < end) };
     let key = stop_key(place, event)?;
     platform::create_private_dir(&state.join("capture-audio")).map_err(|e| format!("{}: {e}", state.join("capture-audio").display()))?;
     // One stop at a time: two at once must not drop one of them.
@@ -485,8 +527,14 @@ pub fn run(
     if settings.keep_days.is_some_and(|d| !(1..=KEEP_DAYS_MAX).contains(&d)) {
         return Err(format!("keep_days is 1 to {KEEP_DAYS_MAX} days").into());
     }
+    if settings.adhoc_minutes.is_some_and(|m| !(1..=crate::autonomy::RECORD_ADHOC_MAX).contains(&m)) {
+        return Err(format!("adhoc_minutes is 1 to {} minutes", crate::autonomy::RECORD_ADHOC_MAX).into());
+    }
     if args == ["expire"] && !camera && !window {
         return Ok(expire(place, &settings, crate::clock::now_unix())?);
+    }
+    if args == ["recordings"] && !camera && !window {
+        return Ok(adhoc_recordings(state, place, crate::clock::now_unix())?);
     }
     let controlled_playback = matches!(args, ["play-controlled", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);
@@ -524,7 +572,8 @@ pub fn run(
         }
         ["probe", event] => (*event, None, true, None),
         ["select", event, options @ ..] => (*event, Some(options), false, None),
-        _ => return Err("expected devices | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
+        ["start", event] | ["start", event, "--minutes", _] if !camera && !window => (*event, None, false, None),
+        _ => return Err("expected devices | recordings | start <event> [--minutes <n>] | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
     if !crate::name::id_ok(event) {
         return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
@@ -534,18 +583,49 @@ pub fn run(
     // rule starts, under the person's standing grant (`rule_record`), audio only.
     let synthesized;
     let mut ruled: Option<RuleStart> = None;
-    // The calendar entry a rule's recording follows: its segment stops when the rule may
-    // no longer go on (see `running`).
-    let mut ruled_calendared: Option<crate::agenda_in::Calendared> = None;
     let mut screen_rule: Option<String> = None;
+    // What keeps a rule's recording going while a segment runs (see `running`).
+    let mut rule_check: Option<Box<dyn Fn() -> Result<(), crate::CptError> + '_>> = None;
+    if let ["start", _, rest @ ..] = args {
+        return start_adhoc(state, place, &settings, &reg.sha256, event, rest, hook);
+    }
+    let adhoc = adhoc_started(place, event)?;
     let grant = match (grants.next(), hook) {
         (Some(grant), _) => grant,
+        // The next segment of an ad hoc recording: while the person's ad hoc grant stands,
+        // until its end, not after a stop; one a rule started, while the rule may go on.
+        (None, Some(hook)) if adhoc.is_some() && !camera && !window && matches!(args, ["capture", _] | ["select", ..]) => {
+            let a = adhoc.as_ref().ok_or("no ad hoc recording")?;
+            if settings.adhoc_minutes.is_none() {
+                return Err("media.toml no longer grants ad hoc recordings (adhoc_minutes)".into());
+            }
+            if stopped(state, place, event)? {
+                return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done)").into());
+            }
+            if a.rule.is_some() {
+                let minutes = a.minutes();
+                (hook.adhoc_goes_on)(event, minutes)?;
+                rule_check = Some(Box::new(move || (hook.adhoc_goes_on)(event, minutes)));
+            }
+            ruled = Some(RuleStart { by: a.by.clone(), rule: a.rule.clone(), fresh: false, lead: 0, overrun: 0, policy_sha256: None });
+            synthesized = a.grant(event);
+            &synthesized
+        }
         (None, Some(hook)) if !camera && !window && matches!(args, ["capture", _]) => {
             if !settings.rule_record {
                 return Err("no recording grant for this event, and media.toml gives no standing grant for rules (rule_record = true)".into());
             }
             if stopped(state, place, event)? {
                 return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
+            }
+            // Held to its start row (see `starts_lock`).
+            let _lock = starts_lock(state)?;
+            if let Some((other, until)) = running_now(state, place, &settings.grants, event, crate::clock::now_unix(), false)? {
+                return Err(format!(
+                    "the ad hoc recording {other} runs until {}: stop it (cpt capture-audio done {other}) first",
+                    crate::clock::rfc3339(until)
+                )
+                .into());
             }
             let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event)?;
             // Two events are never one recording: a lead starts only once the event
@@ -600,9 +680,15 @@ pub fn run(
                 )?;
             }
             if start.rule.is_some() {
-                ruled_calendared = Some(calendared);
+                rule_check = Some(Box::new(move || (hook.goes_on)(event, &calendared)));
             }
             ruled = Some(start);
+            &synthesized
+        }
+        // The evidence of an ad hoc recording: while the person's ad hoc grant stands, for
+        // the span its start row says.
+        (None, _) if matches!(args, ["evidence", _]) && settings.adhoc_minutes.is_some() && adhoc.is_some() => {
+            synthesized = adhoc.as_ref().ok_or("no ad hoc recording")?.grant(event);
             &synthesized
         }
         // The evidence of an event started without a grant of its own: only while the
@@ -882,7 +968,6 @@ pub fn run(
     // A rule's recording goes on only while the rule may (live, no hold on it, its decision
     // or its source, no Cedar forbid): checked as at a segment's start, at most once a second
     // (it reads the policy), so a hold or a forbid stops the segment, not only the next one.
-    let rule_goes_on = hook.zip(ruled_calendared.as_ref());
     let rule_checked = std::cell::Cell::new(None::<std::time::Instant>);
     // What keeps a segment authorized while it runs. A stop (`cpt capture-audio stop` or
     // `done`) is not among them: it closes the segment, keeping what it recorded until then.
@@ -903,9 +988,9 @@ pub fn run(
         {
             return Err("capture authorization expired or was revoked".into());
         }
-        if let Some((hook, calendared)) = rule_goes_on {
+        if let Some(check) = &rule_check {
             if rule_checked.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-                (hook.goes_on)(event, calendared)?;
+                check()?;
                 rule_checked.set(Some(std::time::Instant::now()));
             }
         }
@@ -1375,8 +1460,122 @@ fn record_started(place: &work::Place, event: &str) -> Result<Option<(i64, i64, 
     Ok(capture_log(place, Some(event))?
         .iter()
         .rev()
-        .filter(|row| row["event"] == "capture-record-start")
+        .filter(|row| row["event"] == "capture-record-start" && row["adhoc"] != true)
         .find_map(|row| Some((row["from"].as_i64()?, row["until"].as_i64()?, row["rule"].as_str().map(str::to_owned)))))
+}
+
+/// The ad hoc recording of `event`, if one was started (verified audit log).
+fn adhoc_started(place: &work::Place, event: &str) -> Result<Option<Adhoc>, String> {
+    Ok(capture_log(place, Some(event))?.iter().rev().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true).find_map(|row| {
+        Some(Adhoc {
+            from: row["from"].as_i64()?,
+            until: row["until"].as_i64()?,
+            rule: row["rule"].as_str().map(str::to_owned),
+            by: row["by"].as_str().unwrap_or_default().to_owned(),
+        })
+    }))
+}
+
+/// Another recording of this compartment that runs now (not stopped, not over), if one
+/// does: an ad hoc one, or with `all`, one a calendar event or the person's grant started.
+/// One microphone, one recording: an ad hoc start waits for it to stop.
+fn running_now(state: &Path, place: &work::Place, grants: &[Grant], except: &str, now: i64, all: bool) -> Result<Option<(String, i64)>, String> {
+    let started = capture_log(place, None)?
+        .into_iter()
+        .filter(|row| row["event"] == "capture-record-start" && (all || row["adhoc"] == true))
+        .filter_map(|row| Some((row["event_id"].as_str()?.to_owned(), row["from"].as_i64()?, row["until"].as_i64()?)));
+    let granted = grants.iter().filter(|_| all).map(|g| (g.event.clone(), g.start_unix, g.end_unix));
+    for (event, from, until) in started.chain(granted) {
+        if event != except && (from..until).contains(&now) && !stopped(state, place, &event)? {
+            return Ok(Some((event, until)));
+        }
+    }
+    Ok(None)
+}
+
+/// Start an ad hoc recording of `event` now (`cpt capture-audio start <event> [--minutes
+/// <n>]`): an event no calendar scheduled and no grant names. Under the person's ad hoc
+/// grant (media.toml `adhoc_minutes`), audio only, for at most that long; decided by the
+/// person or a live `record` rule with `adhoc_minutes`. An event id is one event: one
+/// already granted, on the agenda or recorded is not started again. One recording at a
+/// time: refused while another of this compartment runs. Records nothing yet: each segment
+/// is `cpt capture-audio capture <event>`, as for the other recordings.
+fn start_adhoc(
+    state: &Path,
+    place: &work::Place,
+    settings: &Settings,
+    registration: &str,
+    event: &str,
+    rest: &[&str],
+    hook: Option<&RuleHook>,
+) -> Result<Value, crate::CptError> {
+    let hook = hook.ok_or("only cpt capture-audio decides who starts an ad hoc recording")?;
+    let most = settings.adhoc_minutes.ok_or(format!(
+        "media.toml does not grant ad hoc recordings: the person adds adhoc_minutes = <n> (1 to {}) and accepts it",
+        crate::autonomy::RECORD_ADHOC_MAX
+    ))?;
+    let minutes = match rest {
+        [] => most,
+        ["--minutes", n] => n.parse::<u32>().ok().filter(|m| (1..=most).contains(m)).ok_or(format!("--minutes is 1 to {most} (media.toml adhoc_minutes)"))?,
+        _ => return Err("expected start <event-id> [--minutes <n>]".into()),
+    };
+    if settings.grants.iter().any(|g| g.event == event) {
+        return Err(format!("{event} has a recording grant of its own: record it with cpt capture-audio capture {event}").into());
+    }
+    if crate::agenda_in::calendared(&place.root, state, &place.compartment, event).is_ok() {
+        return Err(format!("{event} is on the agenda from its calendar: record it with cpt capture-audio capture {event}").into());
+    }
+    // One start at a time: two at once must not both pass the checks below.
+    let _lock = starts_lock(state)?;
+    if capture_log(place, Some(event))?.iter().any(|row| row["event"] == "capture-record-start") {
+        return Err(format!("{event} was recorded already: an ad hoc recording takes an event id of its own").into());
+    }
+    let now = crate::clock::now_unix();
+    if let Some((other, until)) = running_now(state, place, &settings.grants, event, now, true)? {
+        return Err(format!("{other} is being recorded until {}: end it first (cpt capture-audio done {other})", crate::clock::rfc3339(until)).into());
+    }
+    let start = (hook.adhoc)(event, minutes)?;
+    let until = now + i64::from(minutes) * 60;
+    audit::append(
+        &place.root,
+        &json!({"tool":"cpt capture-audio","access":"capture","event":"capture-record-start","event_id":event,"compartment":place.compartment,
+        "adhoc":true,"from":now,"until":until,"minutes":minutes,"rule":start.rule,"by":start.by,"policy_sha256":start.policy_sha256,
+        "registration_sha256":registration}),
+    )?;
+    Ok(json!({"event":event,"status":"started","adhoc":true,"from":now,"until":until,"rule":start.rule,"by":start.by,
+        "next":format!("each segment: cpt capture-audio capture {event} (a tick does it); the event is over: cpt capture-audio done {event}")}))
+}
+
+/// The lock a recording's start holds from its checks to its start row: an ad hoc start and
+/// a calendar event's start never both see no other recording.
+fn starts_lock(state: &Path) -> Result<std::fs::File, String> {
+    let dir = state.join("capture-audio");
+    platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".starts.lock")).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| format!("cannot lock the recordings' starts: {e}"))?;
+    Ok(lock)
+}
+
+/// How long after its end an ad hoc recording is still listed (`cpt capture-audio
+/// recordings`): what a tick may still have to write up.
+pub const ADHOC_LISTED_DAYS: i64 = 7;
+
+/// The ad hoc recordings of this compartment that run now or ended in the last
+/// [`ADHOC_LISTED_DAYS`], each with its span, who started it and whether it was stopped:
+/// what a tick records segment by segment, then writes up.
+fn adhoc_recordings(state: &Path, place: &work::Place, now: i64) -> Result<Value, String> {
+    let mut items = Vec::new();
+    for row in capture_log(place, None)?.iter().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true) {
+        let (Some(event), Some(from), Some(until)) = (row["event_id"].as_str(), row["from"].as_i64(), row["until"].as_i64()) else {
+            continue;
+        };
+        if until <= now - ADHOC_LISTED_DAYS * 86_400 {
+            continue;
+        }
+        items.push(json!({"event":event,"from":from,"until":until,"running":(from..until).contains(&now) && !stopped(state, place, event)?,
+            "stopped":stopped(state, place, event)?,"rule":row["rule"],"by":row["by"]}));
+    }
+    Ok(json!({"items":items}))
 }
 
 /// The latest end of what was recorded under the standing grant for the other events of
@@ -1501,6 +1700,70 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tree whose company-a records under media.toml `settings` (as JSON), and who starts
+    /// an ad hoc recording: the person.
+    fn adhoc_tree(extra: Value) -> (tempfile::TempDir, work::Place, PathBuf, Settings) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("work");
+        let dir = root.join("company-a");
+        std::fs::create_dir_all(dir.join("work/recordings")).unwrap();
+        std::fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        std::fs::write(dir.join(".label.toml"), "compartment = \"company-a\"\nallow = []\n").unwrap();
+        let state = base.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut settings = json!({"folder": dir, "output": "work/recordings", "segment_seconds": 60, "grants": []});
+        settings.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let place = work::Place { compartment: crate::CompartmentId::new("company-a").unwrap(), dir, root };
+        (tmp, place, state, serde_json::from_value(settings).unwrap())
+    }
+
+    fn by_person<R>(f: impl FnOnce(&RuleHook) -> R) -> R {
+        let start = |_: &str, _: &crate::agenda_in::Calendared| -> Result<RuleStart, crate::CptError> { Err("no calendar here".into()) };
+        let goes_on = |_: &str, _: &crate::agenda_in::Calendared| -> Result<(), crate::CptError> { Ok(()) };
+        let adhoc = |_: &str, _: u32| -> Result<RuleStart, crate::CptError> {
+            Ok(RuleStart { by: "person:t".into(), rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None })
+        };
+        let adhoc_goes_on = |_: &str, _: u32| -> Result<(), crate::CptError> { Ok(()) };
+        let accepted = |_: &store::Registered| -> Result<(), crate::CptError> { Ok(()) };
+        f(&RuleHook { start: &start, goes_on: &goes_on, adhoc: &adhoc, adhoc_goes_on: &adhoc_goes_on, accepted: &accepted, started: Default::default() })
+    }
+
+    #[test]
+    fn an_ad_hoc_recording_starts_now_alone_once_per_event_id_under_the_persons_grant() {
+        let (_tmp, place, state, settings) = adhoc_tree(json!({}));
+        let err = by_person(|h| start_adhoc(&state, &place, &settings, "r", "standup", &[], Some(h))).unwrap_err().to_string();
+        assert!(err.contains("adhoc_minutes"), "{err}");
+        let (_tmp, place, state, settings) = adhoc_tree(json!({"adhoc_minutes": 30, "grants": [{"event": "granted", "start_unix": 0, "end_unix": 60}]}));
+        let start = |event: &str, rest: &[&str]| by_person(|h| start_adhoc(&state, &place, &settings, "r", event, rest, Some(h)));
+        assert!(start("standup", &["--minutes", "31"]).unwrap_err().to_string().contains("--minutes is 1 to 30"));
+        assert!(start("standup", &["--minutes", "0"]).is_err());
+        assert!(start("granted", &[]).unwrap_err().to_string().contains("a recording grant of its own"));
+        let v = start("standup", &["--minutes", "20"]).unwrap();
+        assert_eq!((v["status"].as_str(), v["until"].as_i64().unwrap() - v["from"].as_i64().unwrap()), (Some("started"), 20 * 60));
+        let a = adhoc_started(&place, "standup").unwrap().unwrap();
+        assert_eq!((a.minutes(), a.rule.as_deref(), a.by.as_str()), (20, None, "person:t"));
+        // Not a calendar event's start: its evidence and screenshots do not follow it.
+        assert!(record_started(&place, "standup").unwrap().is_none());
+        // One at a time.
+        assert!(start("retro", &[]).unwrap_err().to_string().contains("standup is being recorded"));
+        let now = crate::clock::now_unix();
+        assert_eq!(running_now(&state, &place, &settings.grants, "retro", now, false).unwrap().map(|(e, _)| e).as_deref(), Some("standup"));
+        let listed = adhoc_recordings(&state, &place, now).unwrap();
+        assert_eq!((listed["items"][0]["event"].as_str(), listed["items"][0]["running"].as_bool()), (Some("standup"), Some(true)), "{listed}");
+        // Done ends it: not early (it has no scheduled end), stopped, and the next may start.
+        let done = stop(&place.root, &state, &place, "standup", "person:t", true).unwrap();
+        assert_eq!((done["status"].as_str(), done["early"].as_bool()), (Some("done"), Some(false)), "{done}");
+        assert!(done["until"].as_i64().unwrap() >= a.until);
+        assert_eq!(adhoc_recordings(&state, &place, now).unwrap()["items"][0]["running"].as_bool(), Some(false));
+        assert!(running_now(&state, &place, &settings.grants, "retro", now, true).unwrap().is_none());
+        assert!(start("standup", &[]).unwrap_err().to_string().contains("recorded already"));
+        assert!(start("retro", &[]).is_ok());
+        // Listed for a week after its end, then not.
+        assert_eq!(adhoc_recordings(&state, &place, a.until + ADHOC_LISTED_DAYS * 86_400 - 1).unwrap()["items"].as_array().unwrap().len(), 2);
+        assert_eq!(adhoc_recordings(&state, &place, now + 13 * 3600 + ADHOC_LISTED_DAYS * 86_400).unwrap()["items"].as_array().unwrap().len(), 0);
+    }
 
     #[test]
     fn select_audio_by_uid_ignoring_video_and_ambiguous_display_names() {

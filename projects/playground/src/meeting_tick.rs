@@ -314,6 +314,41 @@ fn ended_status(memo: bool) -> &'static str {
     }
 }
 
+/// The ad hoc recordings on a `cpt capture-audio recordings` answer (meetings no calendar
+/// scheduled, started with `cpt capture-audio start`): each a meeting from its start to its
+/// end, and whether cpt says it runs now. Not those whose id a calendar meeting has.
+fn adhoc_from(answer: &Value, calendar: &BTreeSet<String>) -> Result<Vec<(Event, bool)>> {
+    let items = answer["items"].as_array().ok_or("cpt capture-audio recordings without items")?;
+    let mut out = Vec::new();
+    for item in items {
+        let (Some(id), Some(start_unix), Some(end_unix)) = (item["event"].as_str(), item["from"].as_i64(), item["until"].as_i64()) else {
+            return Err("an ad hoc recording without event, from or until".into());
+        };
+        if calendar.contains(id) || out.iter().any(|(e, _): &(Event, bool)| e.id == id) {
+            continue;
+        }
+        out.push((Event { id: id.to_owned(), start_unix, end_unix, confirmed: true, calendared: false }, item["running"] == true));
+    }
+    Ok(out)
+}
+
+/// What the tick does with an ad hoc recording now: records its next segment while cpt says
+/// it runs; once it is over (its end passed, or `done`), writes it up; stopped before its end
+/// without `done`, waits for the end.
+fn adhoc_status(running: bool, end: i64, now: i64, after: bool, done: impl FnOnce() -> bool) -> &'static str {
+    if running {
+        "adhoc-eligible"
+    } else if now >= end || done() {
+        if after {
+            "memo-eligible"
+        } else {
+            "finished"
+        }
+    } else {
+        "stopped"
+    }
+}
+
 /// For each meeting, the start of the next confirmed meeting after it (where its overrun stops).
 fn next_starts(events: &[Event]) -> Vec<Option<i64>> {
     events
@@ -392,6 +427,18 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
     let mut items = Vec::new();
     let mut ended = Vec::new();
     let nexts = next_starts(&calendar.events);
+    // The ad hoc recordings of the folder's compartment (no calendar, no grant): cpt lists
+    // them, the tick records each segment while it runs and writes it up once it is over.
+    let calendar_ids: BTreeSet<String> = calendar.events.iter().map(|event| event.id.clone()).collect();
+    let mut adhoc_error = None;
+    let adhoc = match client.call_bounded(&["capture-audio", "recordings"], "cpt.capture-audio/1", 1024 * 1024) {
+        Ok(answer) if answer.held => adhoc_from(&answer.value, &calendar_ids)?,
+        Ok(_) => Vec::new(),
+        Err(error) => {
+            adhoc_error = Some(error.to_string());
+            Vec::new()
+        }
+    };
     for (event, next) in calendar.events.into_iter().zip(nexts) {
         if event.calendared {
             // No grant per event: the tick asks, cpt decides (a live `record` rule under the
@@ -482,6 +529,26 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             json!({"event":event.id,"status":status})
         });
     }
+    for (event, running) in adhoc {
+        match adhoc_status(running, event.end_unix, now, after, || done(&event.id)) {
+            "memo-eligible" => {
+                let index = items.len();
+                items.push(json!({"event":event.id,"status":ended_status,"adhoc":true}));
+                ended.push((index, event));
+            }
+            "adhoc-eligible" if live => {
+                let request = ["capture-audio", "capture", event.id.as_str()];
+                let mut item = match client.call_bounded(&request, "cpt.capture-audio/1", 1024 * 1024) {
+                    Ok(answer) if answer.held => json!({"event":event.id,"status":answer.value["status"],"adhoc":true,"capture":answer.value}),
+                    Ok(_) => json!({"event":event.id,"status":"not-authorized","adhoc":true}),
+                    Err(error) => json!({"event":event.id,"status":"not-recorded","adhoc":true,"error":error.to_string()}),
+                };
+                transcript(&mut item, &event);
+                items.push(item);
+            }
+            status => items.push(json!({"event":event.id,"status":status,"adhoc":true})),
+        }
+    }
     for (index, event) in ended.into_iter().filter(|_| live) {
         // The transcript's last segments first, then the memo.
         let text = transcribe.as_ref().map(|t| t.run(exe, &client, &event));
@@ -503,6 +570,9 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
     // What was recorded longer ago than the person's keep_days (media.toml) goes:
     // cpt removes its recordings, Voice the transcripts of them.
     let mut tick_report = json!({"schema":"cpt.meeting-tick/1","live":live,"items":items});
+    if let Some(error) = adhoc_error {
+        tick_report["adhoc_error"] = json!(error);
+    }
     if let (true, Some(days)) = (live, settings.get("keep_days").and_then(Value::as_u64)) {
         tick_report["expired"] = match client.call_bounded(&["capture-audio", "expire"], "cpt.capture-audio/1", 4 * 1024 * 1024) {
             Ok(answer) if answer.held => answer.value,
@@ -539,6 +609,27 @@ mod tests {
         assert!(!transcript_kept(&dir, &json!({})));
         assert!(!transcript_kept(&dir, &json!({"ja": {"raw": "../x", "clean": "m-1-transcript.ja.clean.md"}})));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ad_hoc_recordings_are_recorded_while_they_run_and_written_up_once_over() {
+        let answer = json!({"items": [
+            {"event": "standup", "from": 100, "until": 1000, "running": true},
+            {"event": "weekly", "from": 100, "until": 1000, "running": true},
+            {"event": "old", "from": 10, "until": 50, "running": false},
+        ]});
+        let calendar: BTreeSet<String> = ["weekly".to_owned()].into();
+        let got = adhoc_from(&answer, &calendar).unwrap();
+        let ids: Vec<(&str, i64, i64, bool)> = got.iter().map(|(e, r)| (e.id.as_str(), e.start_unix, e.end_unix, *r)).collect();
+        assert_eq!(ids, [("standup", 100, 1000, true), ("old", 10, 50, false)], "a calendar meeting's id stays the calendar's");
+        // Its memo checks the evidence is exactly its span.
+        assert!(covers(&got[0].0, (100, 1000)) && !covers(&got[0].0, (90, 1000)));
+        assert!(adhoc_from(&json!({"items": [{"event": "x"}]}), &calendar).is_err());
+        assert_eq!(adhoc_status(true, 1000, 500, true, || unreachable!()), "adhoc-eligible");
+        assert_eq!(adhoc_status(false, 1000, 1000, true, || false), "memo-eligible");
+        assert_eq!(adhoc_status(false, 1000, 500, true, || true), "memo-eligible", "done before its end");
+        assert_eq!(adhoc_status(false, 1000, 500, false, || true), "finished");
+        assert_eq!(adhoc_status(false, 1000, 500, true, || false), "stopped");
     }
 
     #[test]
