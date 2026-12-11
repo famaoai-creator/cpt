@@ -111,6 +111,9 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 | 本人だけのフォルダ | 0700 | 0700 | ユーザーのプロファイルの下 |
 | ファイルのすり替え検出 | デバイスと inode | 同左 | パスの再解決だけ |
 | 受信箱の取りかけの時刻 | ctime | ctime | 移した直後に更新時刻を付ける |
+| 会議の録音（`cpt capture-audio`、`driver::media`） | AVFoundation | PulseAudio（PipeWire も）と Video4Linux2 | DirectShow（相手の声はループバックの機器） |
+| 録音中のスリープ止め | `caffeinate -i -w` | `systemd-inhibit` と `tail --pid` | PowerShell の `SetThreadExecutionState` と `Wait-Process` |
+| 前面のウィンドウ | `osascript` | `xdotool` と `xprop`（X11） | PowerShell と user32 |
 
 コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方）は、OS を引数に取る関数にしてあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
 

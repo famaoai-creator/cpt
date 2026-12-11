@@ -11,7 +11,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
   |---|---|---|
   | アダプター（`crates/cpt-adapter` の trait、組み込みは `builtin/`） | エージェント・LLM ごとの起動、出力の読み方、失敗の説明、サインイン経由のコネクタ、インストール先 | `explain_failure`（Claude の未ログインの案内）、`hosted_step`（claude.ai・ChatGPT のコネクタ）、`install_paths`（Claude Code の置き場所） |
   | WASM アダプター（`wire.rs` の `Request`、ホストは `src/adapter/wasm.rs`） | 上と同じ。差し替えと隔離が要るもの | 新しい要求を足したら、古いモジュールには `None` で応じる |
-  | seam / WASM ドライバー（`devices.toml`、`drivers/`） | 画面・音声・カメラなど OS の機器 | AVFoundation の会議音声 |
+  | seam / WASM ドライバー（`devices.toml`、`drivers/`） | 画面・音声・カメラなど OS の機器 | OS ごとの会議音声（AVFoundation、PulseAudio、DirectShow） |
   | コマンド・ワーカー契約（`cpt.voice-transcribe/1` など） | STT、OCR、要約など外部プログラム | whisper-cpp、Vision |
   | マシンのアダプター（`cpt.machine/1`、`adapters/machine/cpt-machine.py`） | 中核の外のプログラムが要るマシンの状態（空きメモリ・ディスク・コア数）、スリープ止め、優先度を下げた実行 | vm_stat と caffeinate（macOS）、/proc/meminfo と systemd-inhibit（Linux）。窓口やキットのコネクタは OS を知らない |
   | チャンネルのプログラム（`cpt.channel/1`、`channels.toml`、同梱は `cpt-channel-<kind>`） | 外部サービスとの送受信 | Slack（`adapters/channel-slack/`）、メール |

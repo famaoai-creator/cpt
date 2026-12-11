@@ -21,7 +21,12 @@ fn each_system_has_its_backends_and_the_one_that_can_run_is_chosen() {
     let e = pick(&c, Os::Linux, "screen", &[], &[]).unwrap_err();
     assert!(e.contains("wayland-grim needs grim") && e.contains("x11-import needs import"), "{e}");
     assert_eq!(pick(&c, Os::Win32, "speaker", &["powershell"], &[]).unwrap(), "windows-sapi");
-    assert!(pick(&c, Os::Win32, "window", &["powershell"], &[]).unwrap_err().contains("devices.toml can add one"));
+    let win = c.choose(Os::Win32, "window", &|p| p == "powershell", &|_| false).unwrap();
+    assert_eq!(win.id, "windows-window");
+    assert!(win.plan(&Req::Probe, Path::new("C:/o.png")).unwrap()[4].contains("GetForegroundWindow"));
+    let w = FrontWindow { app: "Teams".into(), title: "t".into(), bounds: Some((1, 2, 3, 4)), id: None };
+    assert!(win.plan(&Req::Shot(&Shot::Window(w)), Path::new("C:/o.png")).unwrap()[4].contains("CopyFromScreen(1,2,0,0"));
+    assert!(pick(&c, Os::Win32, "window", &[], &[]).unwrap_err().contains("needs powershell"));
     let mac = c.choose(Os::Darwin, "window", &|_| true, &|_| true).unwrap();
     assert_eq!(mac.plan(&Req::Probe, Path::new("/o.png")).unwrap()[0], "osascript");
     let w = FrontWindow { app: "a".into(), title: "t".into(), bounds: Some((1, 2, 3, 4)), id: None };

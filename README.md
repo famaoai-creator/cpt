@@ -2173,27 +2173,27 @@ key_record = { settled = 20, agreement = 0.95, false_ok = 0 }
   ```toml
   segment_seconds = 300       # 1回の録音の長さ（3〜300秒）
   tracks = "split"            # "stereo"（既定。1つの WAV、左マイク・右ループバック）か、"split"（トラックごとのモノラル WAV）
-  keep_awake = "/usr/bin/caffeinate"   # 録音している間だけ、Mac のアイドルスリープを止める（任意）
+  keep_awake = "/usr/bin/caffeinate"   # 録音している間だけ、アイドルスリープを止める（任意。Linux は /usr/bin/systemd-inhibit、Windows は powershell.exe の絶対パス）
   ```
 
   - **区間は許可の終わりを越えません：** 区間の終わりは、許可（または規則の `until`、次の会議の開始）までに切ります。`stop` と `done` では、録音中の区間をその場で閉じ、そこまでに録れた分を残します（監査ログと証拠に `closed_early`）。hold、登録の変更、時間切れのときは、途中の音声を残しません。
   - **60秒を超える区間はドライバーが宣言したときだけ：** 組み込みのドライバー（と、この版からビルドした WASM ドライバー）は `meeting-audio-segments-300` を宣言します。宣言の無い古い WASM ドライバーでは、60秒を超える区間を録る前に断ります（作り直すか、`segment_seconds` を60以下にします）。ステレオ・トラック別のどちらも、cpt がドライバーの収音を分けて書くので、古いドライバーでも使えます。
   - **トラック別（`split`）：** 区間ごとに `<イベント>-<枠>-mic.wav` と `<イベント>-<枠>-loopback.wav` を書き、それぞれの SHA-256 を監査ログ（`capture-audio-recorded` に `track`）に残します。`cpt capture-audio evidence` の `artifacts` には `track = "mic" | "loopback"` 付きで1つずつ並び、両方そろって確かめられた枠だけが録れた枠です（片方が欠ければ `missing_audio_slots` に入ります）。Voice と `segment-monitor` はどちらの形も読みます。
-  - **スリープ防止：** `keep_awake` を書くと、区間を録っている間だけ、ドライバーの `meeting-audio-keep-awake` の手順（macOS は `caffeinate -i -w <cpt のプロセス ID>`）を動かし、区間が終われば止めます。cpt が落ちても、`-w` でそのプログラムも終わります。始めたときと止めたときを監査ログに `capture-audio-keep-awake`（`on`、`status`）として残します。ドライバーが宣言していなければ `unavailable` と残して録音は続けます。書かなければ何もしません。
+  - **スリープ防止：** `keep_awake` を書くと、区間を録っている間だけ、ドライバーの `meeting-audio-keep-awake` の手順を動かし、区間が終われば止めます。macOS は `caffeinate -i -w <cpt のプロセス ID>`、Linux は `systemd-inhibit --what=idle:sleep … tail --pid=<cpt のプロセス ID> -f /dev/null`（systemd-logind が要ります）、Windows は PowerShell で `SetThreadExecutionState` を立てて `Wait-Process -Id <cpt のプロセス ID>` で待ちます。cpt が落ちても、そのプロセスを待つのでそのプログラムも終わります。始めたときと止めたときを監査ログに `capture-audio-keep-awake`（`on`、`status`）として残します。ドライバーが宣言していなければ `unavailable` と残して録音は続けます。書かなければ何もしません。
 - **残す日数（`keep_days`）。** `media.toml` に `keep_days = 30`（1〜3650）と書くと、`cpt capture-audio expire` が、監査ログの `capture-*-recorded` に cpt が書いたと残っているファイル（音声と画面）のうち、枠がその日数より前のものを、保存先の中にあるときだけ消し、`capture-artifact-expired` を残します（`{"status":"expired","removed":[...]}`）。人が置いたほかのファイルは消しません。書かなければ何も消しません（`"status":"kept"`）。Playground の `meeting-tick` は、live のとき毎回これを呼び、Voice の文字起こしも同じ日数で消します（`projects/voice/README.md`）。
 - **会議の画面を撮る（`cpt capture-audio screen`）。** 会議のウィンドウ（Teams、Zoom など）を、前面に無くても撮ります。人が別のウィンドウで作業していても、撮るのは会議のウィンドウだけです。
 
   ```toml
   # <config>/ext/media.toml（人が受け入れたもの）
   [screen]
-  apps = ["com.microsoft.teams2", "us.zoom.xos"]   # 撮ってよいアプリ（macOS はバンドル ID）。最初のものが既定
+  apps = ["com.microsoft.teams2", "us.zoom.xos"]   # 撮ってよいアプリ（macOS はバンドル ID、Linux はウィンドウのクラス、Windows はプロセス名）。最初のものが既定
   interval_seconds = 60       # 何秒に1枚か（10〜600、既定60）。音声の segment_seconds とは別
   dedupe_distance = 4         # 直前に残した画像との差がこのビット数以下なら残さない（0〜16、既定4。64ビットの指紋）
   rule_screenshots = false    # record の規則が始めた録音でも撮るか（既定 false）
   title = "Weekly sync"       # --title が無いときに探すタイトルの一部（任意）
   ```
 
-  - **撮る：** `cpt capture-audio screen <イベント> [--app <バンドル ID>] [--title <タイトルの一部>]`（`cpt.capture-audio/1`）。`--app` は `apps` にあるものだけで、無いものは撮る前に断ります。`--title` は、同じアプリの中から選ぶための絞り込みです。`--title` が無いときは `[screen] title` を使います。どちらも無ければアプリのどのウィンドウでも撮るので（チャットの窓かもしれません）、返事と監査ログの `capture-screen-start` に `any_window = true` と出します。会議とチャットが同じアプリなら `title` を書いてください。撮るのは `devices.toml` の `app-window` の backend です（組み込みはありません。macOS は `projects/playground/screen/macos-app-window.swift`、ScreenCaptureKit の1ウィンドウだけのフィルター）。backend が撮ったと言うウィンドウのアプリやタイトルが違えば、何も残しません（`window-mismatch`）。backend に与える時間は最長15秒で、許可の終わりまでです（終わりを過ぎて画面を読まないよう、そこで止めます）。
+  - **撮る：** `cpt capture-audio screen <イベント> [--app <アプリ>] [--title <タイトルの一部>]`（`cpt.capture-audio/1`）。`--app` は `apps` にあるものだけで、無いものは撮る前に断ります。`--title` は、同じアプリの中から選ぶための絞り込みです。`--title` が無いときは `[screen] title` を使います。どちらも無ければアプリのどのウィンドウでも撮るので（チャットの窓かもしれません）、返事と監査ログの `capture-screen-start` に `any_window = true` と出します。会議とチャットが同じアプリなら `title` を書いてください。撮るのは `devices.toml` の `app-window` の backend です（組み込みはありません。見本は `projects/playground/screen/` に、macOS は `macos-app-window.swift`（ScreenCaptureKit の1ウィンドウだけのフィルター）、Linux（X11）は `linux-app-window.sh`（xdotool・xprop・ImageMagick の import）、Windows は `windows-app-window.ps1`（PrintWindow）。Wayland はほかのアプリのウィンドウを渡さないので、見本はありません）。backend が撮ったと言うウィンドウのアプリやタイトルが違えば、何も残しません（`window-mismatch`）。backend に与える時間は最長15秒で、許可の終わりまでです（終わりを過ぎて画面を読まないよう、そこで止めます）。
   - **いつ撮れるか：** 会議ごとの許可（`[[grants]]`）のある会議はその時間の中だけ。許可の無い会議は、人の `rule_record = true` のもとで録音を始めた範囲（監査ログの `capture-record-start` の `from`〜`until`）の中だけです。規則が始めた録音は、さらに `rule_screenshots = true` が要り、規則が live で hold も Cedar の forbid も無い間だけです（新しい判断はしません）。`cpt hold`、`cpt capture-audio stop` でも止まります。
   - **間隔：** 許可の範囲を `interval_seconds` ごとの枠に分け、枠に1回だけ撮ります（同じ枠で2回目は `already-taken`）。Playground の `meeting-tick` は、`[screen]` があると録音のたびに頼み、間隔は cpt が守ります。
   - **同じ画像は残しません：** 撮った画像の指紋（灰色にして 9×8 に縮めた差分ハッシュ）を、直前に残した画像の指紋と比べ、`dedupe_distance` 以下なら残さず `unchanged` を返します。同じスライドが映っている間は増えません。
@@ -2290,10 +2290,11 @@ from = "self/win"
 - **記録：** 監査ログには、置いた場所とハッシュだけを残します。ウィンドウのタイトルは残しません（メールの件名などが入るため）。
 - **OS ごとの撮り方：**
   - macOS：`screencapture`。前面のウィンドウの位置は `osascript` で調べます。
-  - Linux（X11）：`import` と `xdotool`
-  - Windows：画面全体を PowerShell で撮ります。前面のウィンドウはまだです。
+  - Linux（X11）：`import` と `xdotool`。前面のウィンドウのアプリ（WM_CLASS のクラス）は `xprop` で調べます（Ubuntu 24.04 の xdotool には `getwindowclassname` が無いため）。
+  - Windows：PowerShell で撮ります。前面のウィンドウ（`windows-window`）は、user32 でプロセス名・タイトル・位置を調べ、その範囲を撮ります。
 
-  どれも、実行するコマンドを組み立てるのは `cpt-adapter` の組み込みのドライバ（`driver::devices`）です。どの OS の分も、この Mac の上で試験しています。
+  どれも、実行するコマンドを組み立てるのは `cpt-adapter` の組み込みのドライバ（`driver::devices`）です。どの OS の分も、組み立てる命令をユニットテストで確かめています。
+  - **変わったこと（Linux の前面ウィンドウ）：** `x11-window` は `xprop`（x11-utils）も要るようになりました。無い機械では `cpt device list` がそう言い、前面のウィンドウを撮りません。入れてください（`apt install x11-utils`）。
 - **人が許すこと：** macOS では、cpt を動かす端末（またはアプリ）に「画面収録」と「アクセシビリティ」の許可が要ります。cpt からは付けられません。許可がないと、デスクトップの背景だけが撮れることがあります。
 
 ```sh
@@ -2308,7 +2309,7 @@ cpt device capture win         # 人か capture の規則：今すぐ1枚撮っ�
   - マイクは `seconds`（1〜60秒、既定10秒）の WAV です。
   - カメラは写真1枚（JPEG）です。
   - どちらも ffmpeg で撮ります。`input` で使う機器を選べます。Windows では、機器の名前の指定が要ります。
-  - macOS では、端末に「マイク」「カメラ」の許可が要ります。
+  - macOS では、端末に「マイク」「カメラ」の許可が要ります。Windows では「設定 > プライバシーとセキュリティ」の「マイク」「カメラ」で、デスクトップアプリに許可します。
 
 ```toml
 # self/.label.toml
@@ -2330,7 +2331,13 @@ device = "camera"
 - **機器の実装の差し替え（seam）：** 機器をどう動かすかは、seam（差し込み口）に分けています。Kyberion の `screen.capture-backend` や音声の seam と同じ考え方です。
   - **backend：** 機器ごとに、backend が複数あります。backend は、名前、動く OS、要るプログラム、人が付ける許可、優先度、そして実行する命令の組み立てを持ちます。
   - **組み込み：** macOS は `screencapture`・`osascript`・ffmpeg（avfoundation）・`say`、Linux は X11 の `import`・`xdotool`、Wayland の `grim`、ffmpeg（alsa・v4l2）・`espeak-ng`、Windows は PowerShell・ffmpeg（dshow）・SAPI です。画面とウィンドウの撮り方、マイクとカメラの録り方、読み上げ方（どのプログラムを、どの引数で動かすか）は、中核ではなく `cpt-adapter` の組み込みのドライバ（`driver::devices`）が決めます。要る環境変数（X11 は `DISPLAY`、Wayland は `WAYLAND_DISPLAY`）と優先度も、ドライバが持ちます。seam が頼むのは、画面全体かウィンドウか（ウィンドウなら位置か ID）、機器・入力・秒数、書き出すファイル、読み上げるファイルだけです。
-  - **会議の録音の機器：** `cpt capture-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::media::approved`、macOS は AVFoundation）の計画だけです。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`media.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。
+  - **会議の録音の機器：** `cpt capture-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::media::approved`）の計画だけです。macOS は AVFoundation、Linux は PulseAudio（PipeWire の pipewire-pulse でも）と Video4Linux2、Windows は DirectShow です（下の「OS ごとの会議の録音」）。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`media.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。
+  - **OS ごとの会議の録音：** 入力は、一覧（`cpt capture-audio devices`）の `uid` で選びます（`microphone = { uid = "..." }`）。Linux と Windows は、その名前で機器を開きます。
+    - **macOS：** AVFoundation。相手の声（ループバック）は BlackHole などの経路を入力として選びます。
+    - **Linux：** PulseAudio の源（`ffmpeg -sources pulse`）。`uid` は源の名前です。相手の声は、出力の「モニター」（`<出力>.monitor`）を選びます。カメラは Video4Linux2（`uid` は `/dev/video0` など）。PipeWire の機械は pipewire-pulse があれば同じです。
+    - **Windows：** DirectShow（`ffmpeg -list_devices true -f dshow -i dummy`）。`uid` は機器の別名（`@device_cm_…`）、無ければ名前です。名前に `:` や `"` があれば開きません（別の機器を名指しできるため）。相手の声は、ループバックの機器（サウンドの設定で有効にした「ステレオ ミキサー」、または VB-CABLE などの仮想ケーブル）を選びます。ffmpeg の DirectShow は、出力そのものは録れません。
+    - **長さ：** PulseAudio と DirectShow の時刻は壁時計なので、区間の長さは時刻（`-t`）ではなくサンプルの数（`atrim=end_sample`）で決めます。AVFoundation は今までどおりです。
+    - **配信（`stream`・`stream-mono`）** は、今までどおり Unix（macOS と Linux）だけです。
   - **選び方：** `<config>/devices.toml` の `[use]` に書いたものを使います。書いていなければ、その機械で動くもののうち、運用者が足した backend を優先し、その次に優先度の高い組み込みを使います。Wayland では `grim` が X11 の `import` より先です。
   - **運用者が足す：** `devices.toml` に、機器ごとに決まった置き換えだけを使う命令として書きます。命令の各語は、そのまま1つの引数になります（シェルを通しません）。
 

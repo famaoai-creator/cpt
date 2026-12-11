@@ -13,6 +13,8 @@ crate-type = ["cdylib"]
 [features]
 whisper = []
 meeting-audio = []
+meeting-audio-linux = []
+meeting-audio-windows = []
 
 [dependencies]
 cpt-adapter = { path = "../../crates/cpt-adapter" }

@@ -2,14 +2,12 @@
 //! only in its start window, under the person's standing grant (`rule_record` in an accepted
 //! media.toml), within its daily cap, and stopped by the shadow, holds, Cedar
 //! forbids, its breaker, and the person. FFmpeg is a stand-in script (no microphone opens).
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 use std::fs;
 
 #[path = "support/media.rs"]
 mod media;
 use media::*;
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_record_rule_starts_a_calendar_meeting_in_its_window_announced_like_the_persons() {
     let t = T::new(true);
@@ -135,8 +133,6 @@ fn a_hold_or_a_cedar_forbid_stops_a_rule_from_starting_it() {
     assert!(!ok && err.contains("no-recording-a"), "{err}");
     assert_eq!(t.rows("capture-audio-start"), 0);
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn the_person_stopping_a_rules_recording_early_trips_its_breaker() {
     let t = T::new(true);
@@ -153,8 +149,6 @@ fn the_person_stopping_a_rules_recording_early_trips_its_breaker() {
     let (ok, _, err) = t.capture(&other);
     assert!(!ok && err.contains("held") && err.contains("breaker"), "{err}");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn the_person_saying_a_rules_meeting_is_done_does_not_trip_its_breaker() {
     let t = T::new(true);
@@ -172,8 +166,6 @@ fn the_person_saying_a_rules_meeting_is_done_does_not_trip_its_breaker() {
     let (ok, _, err) = t.capture(&other);
     assert!(ok, "the rule goes on starting meetings: {err}");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn failures_in_a_row_of_what_a_rule_started_hold_the_rule() {
     let t = T::new(true);
@@ -188,8 +180,6 @@ fn failures_in_a_row_of_what_a_rule_started_hold_the_rule() {
     let (ok, _, err) = t.capture(&m);
     assert!(!ok && err.contains("held"), "{err}");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_rules_recording_stops_at_the_scheduled_end_and_its_overrun() {
     let t = T::new(true);
@@ -215,8 +205,6 @@ mode = ",
     let (_, end) = scheduled(&t, &m);
     assert_eq!(started_span(&t, &m).unwrap().1, end + 60);
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_hold_on_record_decisions_stops_a_rules_segment_while_it_records() {
     let t = T::new(true);
@@ -240,8 +228,6 @@ fn a_hold_on_record_decisions_stops_a_rules_segment_while_it_records() {
     assert!(held.elapsed() < std::time::Duration::from_secs(10), "stopped within the segment, not at its end");
     assert_eq!(t.wavs(), 0, "a revoked segment keeps nothing");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_record_rule_starts_a_meeting_a_rule_accepted_only_when_it_says_rule_accepted() {
     let t = T::new(true);
@@ -262,8 +248,6 @@ fn a_record_rule_starts_a_meeting_a_rule_accepted_only_when_it_says_rule_accepte
     assert!(ok, "{err}");
     assert_eq!(v["status"], "recorded", "{v}");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn the_evidence_of_a_rules_recording_follows_its_audited_start_under_the_standing_grant() {
     let t = T::new(true);
@@ -293,19 +277,15 @@ fn a_calendar_meeting_nobody_started_has_no_evidence_without_a_grant() {
 }
 
 /// The scheduled start and end of a calendar meeting, as cpt reads its agenda.
-#[cfg(target_os = "macos")]
 fn scheduled(t: &T, event: &str) -> (i64, i64) {
     let c = cpt::agenda_in::calendared(&t.root, &t.state, &cpt::CompartmentId::new("company-a").unwrap(), event).unwrap();
     (c.start_unix, c.end_unix)
 }
 
 /// The span `capture-record-start` gave `event`: (from, until).
-#[cfg(target_os = "macos")]
 fn started_span(t: &T, event: &str) -> Option<(i64, i64)> {
     t.log().iter().find(|l| l["event"] == "capture-record-start" && l["event_id"] == event).map(|l| (l["from"].as_i64().unwrap(), l["until"].as_i64().unwrap()))
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn back_to_back_meetings_are_two_recordings_the_overrun_stopping_at_the_next_start() {
     let t = T::new(true);
@@ -324,8 +304,6 @@ fn back_to_back_meetings_are_two_recordings_the_overrun_stopping_at_the_next_sta
     let decided = cpt::autonomy::ledger(&t.state).unwrap().iter().filter(|d| d.decision == "record").count();
     assert_eq!((decided, t.rows("capture-record-start"), started_span(&t, &second)), (1, 1, None));
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_rules_lead_does_not_reach_back_into_the_meeting_before() {
     let t = T::new(true);
@@ -338,8 +316,6 @@ fn a_rules_lead_does_not_reach_back_into_the_meeting_before() {
     let (from, _) = started_span(&t, &next).unwrap();
     assert_eq!(from, before_end, "the 5-minute lead starts where the meeting before was scheduled to end");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn without_margins_a_conversation_between_two_meetings_is_in_neither_recording() {
     let t = T::new(true);
@@ -379,8 +355,6 @@ fn the_calendar_time_governs_not_the_time_the_person_remembered() {
     assert_eq!((t.wavs(), t.rows("capture-record-start")), (0, 0));
     assert!(cpt::autonomy::ledger(&t.state).unwrap().is_empty(), "nothing was decided");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn the_person_capturing_a_meeting_a_rule_started_goes_on_with_its_recording() {
     let t = T::new(true);
@@ -394,8 +368,6 @@ fn the_person_capturing_a_meeting_a_rule_started_goes_on_with_its_recording() {
     assert_eq!((started_span(&t, &m), t.rows("capture-record-start")), (Some(span), 1));
     assert_eq!(cpt::autonomy::ledger(&t.state).unwrap().iter().filter(|d| d.decision == "record").count(), 1);
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn the_person_stopping_a_rules_recording_is_told_the_rule_is_held() {
     let t = T::new(true);

@@ -1,27 +1,23 @@
 //! Recording segments of a granted event: up to 300 s, never past the grant's end, kept as
 //! one stereo WAV or one mono WAV per track, closed early (and kept) by a stop, finalized by
 //! `done`, and the machine kept awake while one is captured. FFmpeg is a stand-in script.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
 #[path = "support/tree.rs"]
 mod tree;
 
 /// The stand-in FFmpeg: lists two inputs and gives silence of the planned length; while a
 /// `slow` file is next to it, it gives one second, says so (`given-<pid>`), and runs on.
-const FFMPEG: &str = r#"#!/bin/sh
-case "$*" in *list_devices*)
-  printf '[av] AVFoundation audio devices:\n[av] [0] Mic [uid:mic]\n[av] [1] Loop [uid:loop]\n' >&2; exit 1;;
-esac
-here="$(dirname "$0")"
-n=0; prev=""; per=4
+const FFMPEG: &str = r#"here="$(dirname "$0")"
 # When the test expects keep-awake, wait (up to 3 s) until its stand-in has noted itself,
 # so a fast capture does not end it before it has run.
 if [ -e "$here/expect-awake" ]; then i=0; while [ ! -e "$here/awake" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; fi
-for a in "$@"; do [ "$prev" = "-t" ] && n=$a; [ "$a" = "-ac" ] && per=2; prev=$a; done
 if [ -e "$here/slow" ]; then
   head -c $((16000 * per)) /dev/zero; touch "$here/given-$$"; exec sleep 60
 fi
@@ -50,8 +46,8 @@ impl T {
         t.w(&t.root.join(cpt::ROOT_FILE), "");
         t.w(&t.root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = []\n");
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
-        for (name, text) in [("ffmpeg", FFMPEG), ("awake", AWAKE)] {
-            t.w(&t.bin.join(name), text);
+        for (name, text) in [("ffmpeg", ffmpeg::script(FFMPEG)), ("awake", AWAKE.to_owned())] {
+            t.w(&t.bin.join(name), &text);
             Command::new("chmod").arg("+x").arg(t.bin.join(name)).status().unwrap();
         }
         // The stand-in notes itself as `awake`; its program is `awake-program`.
@@ -269,7 +265,9 @@ fn the_machine_is_kept_awake_only_while_a_segment_is_captured() {
     assert!(ok, "{err}");
     let noted = fs::read_to_string(t.bin.join("awake")).unwrap();
     let (pid, args) = noted.trim().split_once(' ').unwrap();
-    assert!(args.starts_with("-i -w "), "bound to the capturing process: {args}");
+    // macOS: caffeinate -i -w <pid>; Linux: systemd-inhibit … tail --pid=<pid> -f /dev/null.
+    let bound = if cfg!(target_os = "macos") { args.starts_with("-i -w ") } else { args.starts_with("--what=idle:sleep ") && args.contains(" tail --pid=") };
+    assert!(bound, "bound to the capturing process: {args}");
     let alive = Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success();
     assert!(!alive, "the keep-awake program ended with the segment");
     let rows: Vec<(bool, String)> = t

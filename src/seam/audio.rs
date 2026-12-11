@@ -205,12 +205,15 @@ impl CaptureDevices {
             ("loopback".into(), loopback.index.to_string()),
             ("seconds".into(), seconds.to_string()),
         ]);
+        named(&mut job, "microphone", microphone);
+        named(&mut job, "loopback", loopback);
         self.command(&job)
     }
 
     pub fn frame(&self, camera: &Input, fps: Option<u32>, timeout: Duration, authorize: impl FnMut() -> Result<(), String>) -> Result<Vec<u8>, String> {
         let mut job = self.job(FRAME);
         job.options.insert("camera".into(), camera.index.to_string());
+        named(&mut job, "camera", camera);
         if let Some(fps) = fps {
             job.options.insert("camera_fps".into(), fps.to_string());
         }
@@ -219,6 +222,13 @@ impl CaptureDevices {
             return Err("camera backend returned an incomplete JPEG".into());
         }
         Ok(bytes)
+    }
+}
+
+/// The system name (uid) of `input` for the drivers that open inputs by name.
+fn named(job: &mut Job, field: &str, input: &Input) {
+    if let Some(uid) = &input.uid {
+        job.options.insert(format!("{field}_uid"), uid.clone());
     }
 }
 
@@ -262,11 +272,16 @@ fn collect_until(
     mut finish: impl FnMut() -> Result<bool, String>,
 ) -> Result<Vec<u8>, String> {
     authorize()?;
-    let mut child = command
-        .stdout(if listing { Stdio::null() } else { Stdio::piped() })
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start audio backend: {e}"))?;
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start audio backend: {e}"))?;
+    // A listing is on stderr (AVFoundation, DirectShow) or on stdout (`ffmpeg -sources`):
+    // it is read from both, stderr first, each as long as a listing may be.
+    let listed = listing.then(|| {
+        let stdout = child.stdout.take().expect("the media program's stdout is piped");
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
+        })
+    });
     let stream: Box<dyn Read + Send> = if listing {
         Box::new(child.stderr.take().expect("the media program's stderr is piped"))
     } else {
@@ -313,11 +328,13 @@ fn collect_until(
         let _ = child.wait();
     }
     let status = status?;
-    let bytes = reader.join().map_err(|_| "audio reader stopped")?.map_err(|e| e.to_string())?;
+    let mut bytes = reader.join().map_err(|_| "audio reader stopped")?.map_err(|e| e.to_string())?;
+    let stdout = listed.map(|listed| listed.join().map_err(|_| "audio reader stopped")?.map_err(|e| e.to_string())).transpose()?;
     let diagnostics = diagnostics.and_then(|reader| reader.join().ok().and_then(Result::ok));
-    if bytes.len() > max {
+    if bytes.len() > max || stdout.as_ref().is_some_and(|out| out.len() > max) {
         return Err("device backend exceeded the allowed sample size".into());
     }
+    bytes.extend(stdout.unwrap_or_default());
     if !listing && status.is_some_and(|status| !status.success()) {
         let message = diagnostics.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
         return Err(device_failure(&message).into());
@@ -364,6 +381,7 @@ impl CaptureDevices {
     fn mono_command(&self, input: &Input, seconds: u32) -> Result<Command, String> {
         let mut job = self.job(CAPTURE_MONO);
         job.options.extend([("input".into(), input.index.to_string()), ("seconds".into(), seconds.to_string())]);
+        named(&mut job, "input", input);
         self.command(&job)
     }
 

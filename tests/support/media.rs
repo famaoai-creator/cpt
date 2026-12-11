@@ -5,20 +5,16 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "ffmpeg.rs"]
+mod ffmpeg;
 #[path = "tree.rs"]
 mod tree;
 
 /// The stand-in FFmpeg: lists two inputs, and gives silence of the planned length (or fails
 /// while a `fail` file is next to it, or records on without giving anything while a `slow`
 /// file is).
-pub const FFMPEG: &str = r#"#!/bin/sh
-case "$*" in *list_devices*)
-  printf '[av] AVFoundation audio devices:\n[av] [0] Mic [uid:mic]\n[av] [1] Loop [uid:loop]\n' >&2; exit 1;;
-esac
-[ -e "$(dirname "$0")/fail" ] && exit 1
+pub const FFMPEG: &str = r#"[ -e "$(dirname "$0")/fail" ] && exit 1
 [ -e "$(dirname "$0")/slow" ] && exec sleep 60
-n=0; prev=""; per=4
-for a in "$@"; do [ "$prev" = "-t" ] && n=$a; [ "$a" = "-ac" ] && per=2; prev=$a; done
 head -c $((n * 16000 * per)) /dev/zero
 "#;
 
@@ -49,7 +45,7 @@ impl T {
             );
         }
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
-        t.w(&t.ffmpeg, FFMPEG);
+        t.w(&t.ffmpeg, &ffmpeg::script(FFMPEG));
         Command::new("chmod").arg("+x").arg(&t.ffmpeg).status().unwrap();
         t.w(
             &t.config.join("ext/media.toml"),

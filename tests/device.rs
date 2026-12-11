@@ -387,7 +387,10 @@ fn the_recorders_and_their_arguments_are_the_drivers() {
         devices::record_argv("linux", "microphone", Some("hw:1"), 3, "/tmp/a.wav").unwrap()
     );
     assert!(devices::record_argv("plan9", "microphone", None, 3, "/x").unwrap_err().contains("this system"));
-    assert!(media::approved("darwin").is_some() && media::approved("linux").is_none());
+    for os in ["darwin", "linux", "win32"] {
+        assert_eq!(media::approved(os).unwrap().describe().platforms, [os]);
+    }
+    assert!(media::approved("plan9").is_none());
 }
 
 /// Which program takes a picture of the screen or the front window, and how, is the built-in
@@ -414,7 +417,7 @@ fn the_capturers_and_their_arguments_are_the_drivers() {
 
 /// The capture-audio settings give each program the approved device driver runs under its
 /// tool's name; the one its inventory runs is required, and the core names no tool itself.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[test]
 fn the_capture_settings_name_their_programs_by_the_drivers_tools() {
     let e = cpt::seam::audio::programs(&json!({ "folder": "/x" })).unwrap_err();

@@ -2,9 +2,9 @@
 //! (`cpt capture-audio start`) under the person's ad hoc grant (`adhoc_minutes` in an
 //! accepted media.toml), by the person or a live `record` rule with `adhoc_minutes`; each
 //! segment is `cpt capture-audio capture`, the end `done`. FFmpeg is a stand-in script.
-//! Recording is macOS's (its approved capture profile); `src/capture.rs` tests the rest on
-//! every system.
-#![cfg(target_os = "macos")]
+//! Runs where the stand-in (a shell script) runs: macOS and Linux, each under its approved
+//! capture profile; `src/capture.rs` tests the rest on every system.
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "support/media.rs"]
 mod media;
 use media::*;

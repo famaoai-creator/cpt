@@ -39,7 +39,7 @@ cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observation
 
 ## 会議音声の収集（macOS）
 
-`<config>/ext/media.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。実際の macOS のマイク権限と、会議アプリの出力を流す BlackHole などの経路は事前に設定します。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
+`<config>/ext/media.toml` に、収集先、FFmpeg、事前許可したイベントを登録します。マイクの権限と、会議アプリの出力を録る経路は事前に設定します。macOS は BlackHole などの経路、Linux は PulseAudio（PipeWire）の出力のモニター（`<出力>.monitor`）、Windows は「ステレオ ミキサー」や VB-CABLE などのループバックの機器です（本体 README「OS ごとの会議の録音」）。ほかのアプリの音声が同じ経路に入らないよう、会議専用の出力経路を使ってください。CPT はシステムの既定出力を切り替えません。
 
 ```toml
 folder = "/absolute/tree/company-a"
@@ -76,11 +76,11 @@ cpt-playground --settings "$CPT" capture-audio capture approved-meeting-occurren
 
 ### 音声デバイスの WASM seam
 
-会議音声は既定で AVFoundation の組み込みドライバを使います。同じ実装を WASM としてビルドし、CPT の設定ディレクトリに置いて差し替えられます。
+会議音声は既定で、その OS の組み込みドライバを使います（macOS は AVFoundation、Linux は PulseAudio と Video4Linux2、Windows は DirectShow）。同じ実装を WASM としてビルドし、CPT の設定ディレクトリに置いて差し替えられます。feature は macOS が `meeting-audio`、Linux が `meeting-audio-linux`、Windows が `meeting-audio-windows` です。
 
 ```sh
 cargo build --locked --manifest-path drivers/builtin-wasm/Cargo.toml --release \
-  --target wasm32-unknown-unknown --features capture-audio
+  --target wasm32-unknown-unknown --features meeting-audio
 ```
 
 ```toml
@@ -90,11 +90,11 @@ driver = "drivers/capture-audio.wasm"
 sha256 = "<WASM ファイルの SHA-256>"
 ```
 
-WASM ドライバは既存の CPT Driver ABI を使います。機器の列挙結果の読み取りと、FFmpeg コマンドの計画を返します。CPT ホストが機器 ID、実行計画、時間・出力上限、録音許可、保存先を検証します。現在の許可済みプロファイルは macOS の AVFoundation です。将来ほかの OS に対応する場合は、その OS のデバイスドライバとホストで許可する実行計画を追加します。
+WASM ドライバは既存の CPT Driver ABI を使います。機器の列挙結果の読み取りと、FFmpeg コマンドの計画を返します。CPT ホストが機器 ID、実行計画、時間・出力上限、録音許可、保存先を検証します。許可済みのプロファイルは OS ごとに1つ（macOS は AVFoundation、Linux は PulseAudio と Video4Linux2、Windows は DirectShow）で、WASM ドライバはその OS のものと同じ計画を出すときだけ動きます。ほかの OS の WASM は断ります。
 
 ### カメラ・OBS Virtual Camera
 
-同じ AVFoundation seam で、物理カメラと仮想カメラを列挙できます。カメラで撮影する会議には、`media.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
+同じ seam で、物理カメラと仮想カメラを列挙できます（macOS は AVFoundation、Linux は Video4Linux2、Windows は DirectShow）。カメラで撮影する会議には、`media.toml` の該当する `[[grants]]` に `camera = true` を追加します。音声とカメラの選択は別々に保存されます。
 
 ```sh
 cpt-playground --settings "$CPT" capture-camera devices
@@ -349,9 +349,23 @@ os = ["darwin"]
 command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"]
 ```
 
-そのアプリの画面に出ているウィンドウのうち、タイトルに `{title}`（空なら何でも）を含む最も大きいものを撮り、`バンドル ID TAB タイトル TAB ウィンドウ ID` を表示します。見つからなければ終了コード3です。画面収録の権限は、上の `--check-permission` と同じく起動元ごとに要ります（前面ウィンドウ用のバンドルに同じ手順で入れられます）。
+そのアプリの画面に出ているウィンドウのうち、タイトルに `{title}`（空なら何でも）を含む最も大きいものを撮り、`バンドル ID TAB タイトル TAB ウィンドウ ID` を表示します。見つからなければ終了コード3です。
 
-このプログラムは CI では試せません（画面が無いため。cpt 側は `tests/meeting_screen.rs` が代わりのスクリプトで確かめます）。入れたときに人が手で確かめます。
+Linux（X11）は [linux-app-window.sh](screen/linux-app-window.sh)（xdotool・xprop・ImageMagick の `import` が要ります）、Windows は [windows-app-window.ps1](screen/windows-app-window.ps1)（PrintWindow。覆われていても、そのウィンドウの絵だけを撮ります。最小化したウィンドウは撮れません）を同じように登録します。アプリは、Linux はウィンドウのクラス（会議のウィンドウで `xprop WM_CLASS` を実行し、2つ目の値）、Windows はプロセス名（`Get-Process` の `ProcessName`。`.exe` は付けません）で、`[screen] apps` にも同じ名前を書きます。X11 は合成（compositor）が無いと覆われた部分を持たないので、前にあるウィンドウも写ります。Wayland はほかのアプリのウィンドウを渡さないので、見本はありません。
+
+```toml
+[backend.linux-app-window]
+device = "app-window"
+os = ["linux"]
+command = ["/absolute/path/to/linux-app-window.sh", "{app}", "{title}", "{out}"]
+
+[backend.windows-app-window]
+device = "app-window"
+os = ["win32"]
+command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "C:\\absolute\\path\\to\\windows-app-window.ps1", "{app}", "{title}", "{out}"]
+```画面収録の権限は、上の `--check-permission` と同じく起動元ごとに要ります（前面ウィンドウ用のバンドルに同じ手順で入れられます）。
+
+これらのプログラムは CI では試せません（画面が無いため。cpt 側は `tests/capture_screen.rs` が代わりのスクリプトで確かめます。Linux の見本は Xvfb の上で、クラスとタイトルの絞り込み、見つからないときの終了コード3を確かめました）。入れたときに人が手で確かめます（下の手順の `target/cpt-macos-app-window` を、Linux と Windows ではそれぞれの見本に読み替えます）。
 
 1. Teams か Zoom で会議（または練習用の会議）を開き、別のアプリ（ブラウザなど）を前面にします。
 2. `target/cpt-macos-app-window com.microsoft.teams2 "" /tmp/t.png` を実行し、表示されたタイトルが会議のウィンドウで、`/tmp/t.png` に前面のアプリではなく会議のウィンドウだけが写っていることを見ます。
@@ -364,6 +378,6 @@ command = ["/absolute/path/to/cpt-macos-app-window", "{app}", "{title}", "{out}"
 
 一回のストリームは許可された収録スロット内に収まります。端末への直接出力は拒否します。コンパートメントの停止、登録ファイルの変更や削除、時間切れ、接続先の切断でデバイスを閉じます。CPT はストリーム開始と終了を監査に記録します。PCM は CPT の収録ファイルには保存されません。終了コードが非ゼロの場合は、途中まで受信した PCM を記録済みと扱わないでください。
 
-`cpt capture-audio play <event-id>` は、登録済みのイベントの `playback = true` と設定の `ffplay` 絶対パスを使い、標準入力からモノラル PCM16 LE（16 kHz）を macOS の既定出力へ再生します。時間切れ、コンパートメントの停止、登録変更で再生バックエンドを終了します。WASM ドライバーを使う場合は再生 verb を含むビルドとその SHA-256 を登録してください。
+`cpt capture-audio play <event-id>` は、登録済みのイベントの `playback = true` と設定の `ffplay` 絶対パスを使い、標準入力からモノラル PCM16 LE（16 kHz）をシステムの既定出力へ再生します。時間切れ、コンパートメントの停止、登録変更で再生バックエンドを終了します。WASM ドライバーを使う場合は再生 verb を含むビルドとその SHA-256 を登録してください。
 
 Voice の `--play` は同じ再生 seam の `play-controlled` を使います。標準入力のパケットは2バイトの LE 長さと、その長さの PCM 本文です。正の偶数長は640バイトまで、長さ0は再生プロセスの停止、65535は正常終了です。終了パケットなしの切断では再生プロセスを停止します。

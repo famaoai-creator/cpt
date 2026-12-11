@@ -4,11 +4,13 @@
 //! dropping a picture near-identical to the last one kept; of a meeting a `record` rule
 //! started only when the person's grant says `rule_screenshots = true`. The window backend is
 //! a stand-in script (no screen in tests): it holds a list of windows, the first in front.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
 #[path = "support/tree.rs"]
 mod tree;
 
@@ -25,17 +27,10 @@ printf '%s\t42\n' "$line"
 "#;
 
 /// The stand-in FFmpeg of tests/rule_recording.rs: two inputs, silence of the planned length.
-const FFMPEG: &str = r#"#!/bin/sh
-case "$*" in *list_devices*)
-  printf '[av] AVFoundation audio devices:\n[av] [0] Mic [uid:mic]\n[av] [1] Loop [uid:loop]\n' >&2; exit 1;;
-esac
-n=0; prev=""; per=4
-for a in "$@"; do [ "$prev" = "-t" ] && n=$a; [ "$a" = "-ac" ] && per=2; prev=$a; done
-head -c $((n * 16000 * per)) /dev/zero
+const FFMPEG: &str = r#"head -c $((n * 16000 * per)) /dev/zero
 "#;
 
 const TEAMS: &str = "com.microsoft.teams2";
-#[cfg(target_os = "macos")]
 const RULE: &str = "[[rule]]\ndecision = \"record\"\ncompartment = \"company-a\"\nsource = \"company-a/cal\"\ndaily = 2\nlead_minutes = 5\ngrace_minutes = 5\nmode = \"live\"\n";
 
 struct T {
@@ -66,8 +61,8 @@ impl T {
             "compartment = \"company-a\"\nallow = []\n[intake.cal]\nkind = \"drop\"\n[intake.cal.agenda]\nzone = \"+00:00\"\n",
         );
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
-        for (name, text) in [("window", WINDOW), ("ffmpeg", FFMPEG)] {
-            t.w(&t.bin.join(name), text);
+        for (name, text) in [("window", WINDOW.to_owned()), ("ffmpeg", ffmpeg::script(FFMPEG))] {
+            t.w(&t.bin.join(name), &text);
             Command::new("chmod").arg("+x").arg(t.bin.join(name)).status().unwrap();
         }
         // In front: a browser; behind it, the meeting.
@@ -131,7 +126,6 @@ impl T {
         cpt::audit::read(&self.root, None, None).unwrap()
     }
     /// A meeting the calendar scheduled now, accepted onto the agenda: its event id.
-    #[cfg(target_os = "macos")]
     fn meeting(&self, uid: &str) -> String {
         let now = cpt::clock::now_unix();
         let ics_time = |t: i64| cpt::clock::rfc3339(now + t).replace(['-', ':'], "");
@@ -234,8 +228,6 @@ fn a_frame_like_the_last_kept_one_is_dropped_a_changed_one_kept_and_the_audit_ha
     let text = serde_json::to_string(&rows).unwrap();
     assert!(!text.contains("Weekly sync") && !text.contains("iVBOR") && !text.contains("PNG"), "{text}");
 }
-
-#[cfg(target_os = "macos")]
 #[test]
 fn a_rules_recording_takes_no_screenshots_unless_the_persons_grant_allows_it() {
     let t = T::new(false, &format!("[screen]\napps = [\"{TEAMS}\"]\n"));
