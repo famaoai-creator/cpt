@@ -116,6 +116,7 @@ impl Adapter for Cursor {
             model_limits: Vec::new(),
             // cpt's servers are in the folder cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
+            memory: Vec::new(),
             endpoint_setting: None,
         }
     }

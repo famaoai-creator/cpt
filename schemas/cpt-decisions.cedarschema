@@ -33,6 +33,7 @@ namespace Cpt {
     refused?: Long,            // handover, backup: how many stay (another compartment's information, a filter); restore: parts that stay out
     owner_consent?: Bool,      // backup: every agreement part rests on its owner's consent (backup = true)
     claimed?: Long,            // backup: how many agreement parts rest on the reader person's claim
+    memory?: Bool,             // backup: the agents' memory and conversation records go too (memory = true)
     age_days?: Long,           // prune: how old the newest line removed is
     until_days?: Long,         // new: how many days ahead the new compartment's until is (absent: it has none)
     grace_days?: Long,         // new: the new compartment's days of grace

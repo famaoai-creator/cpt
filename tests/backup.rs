@@ -74,7 +74,7 @@ fn a_persons_claim_lets_an_agreements_information_in_apart_and_is_recorded() {
     assert_eq!((part["agreement"].as_str(), part["basis"].as_str()), (Some(NDA), Some("claim")));
     assert_eq!(part["claim_sha256"].as_str().map(str::len), Some(64), "the claim, by its digest");
     // Without claims (a pack wants the owner's consent for a rule's backups): it stays out.
-    let p = backup::plan(&t.root, None, &T::a(), "nas", &day(0), false).unwrap();
+    let p = backup::plan(&t.root, t.folders(), &T::a(), "nas", &day(0), false).unwrap();
     assert!(p.refused.iter().any(|r| r.why.contains("owner's consent")), "{:?}", p.refused);
 }
 
@@ -182,4 +182,111 @@ fn the_audit_log_is_copied_with_its_head() {
     assert!(fs::read_to_string(dest.join("audit.jsonl")).unwrap().lines().count() as u64 <= c.lines);
     let e = backup::audit_copy(&t.root, "nas", &t.root.join("b/log"), "person:me").unwrap_err();
     assert!(e.to_string().contains("inside the managed tree"), "{e}");
+}
+
+#[test]
+fn a_log_rewritten_whole_no_longer_goes_on_from_its_copy() {
+    let t = T::new("", "");
+    t.pack();
+    let dest = t.base.join("backup/log");
+    let c = backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap();
+    // The log goes on: it still holds the copy's head.
+    t.pack();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert_eq!(a.matches, Some(true), "{a:?}");
+    assert_eq!((a.copy_lines, a.copy_head.as_str()), (c.lines, c.head.as_str()));
+    // Rewritten from the start: it verifies on its own, and the copy finds it out.
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    for i in 0..(c.lines + 3) {
+        audit::append(&t.root, &serde_json::json!({ "tool": "test", "access": "note", "note": i })).unwrap();
+    }
+    audit::verify(&t.root).unwrap();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert_eq!(a.matches, Some(false), "{a:?}");
+    assert!(a.problems.iter().any(|p| p.contains("rewritten")), "{:?}", a.problems);
+    // The copy is evidence: the next copy does not replace it.
+    let before = fs::read(dest.join("head.json")).unwrap();
+    let e = backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap_err();
+    assert!(e.to_string().contains("does not go on from the copy"), "{e}");
+    assert_eq!(fs::read(dest.join("head.json")).unwrap(), before);
+    // Cut back below the copy: lines were removed.
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    let a = backup::audit_against(&t.root, &dest).unwrap();
+    assert!(a.matches == Some(false) && a.problems.iter().any(|p| p.contains("fewer")), "{a:?}");
+}
+
+#[test]
+fn audit_verify_against_says_so_by_its_exit_code() {
+    let t = T::new("", "");
+    t.pack();
+    let dest = t.base.join("backup/log");
+    backup::audit_copy(&t.root, "nas", &dest, "person:me").unwrap();
+    let run = || {
+        support::cpt()
+            .args(["audit", "verify", "--against", dest.to_str().unwrap()])
+            .current_dir(&t.root)
+            .env("CPT_CONFIG_DIR", t.base.join("config"))
+            .env("CPT_STATE_DIR", t.base.join("state"))
+            .output()
+            .unwrap()
+    };
+    let o = run();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((v["schema"].as_str(), v["matches"].as_bool()), (Some("cpt.audit-against/1"), Some(true)));
+    fs::remove_file(audit::log_path(&t.root)).unwrap();
+    for i in 0..5 {
+        audit::append(&t.root, &serde_json::json!({ "tool": "test", "access": "note", "note": i })).unwrap();
+    }
+    assert_eq!(run().status.code(), Some(1), "a rewritten log");
+}
+
+#[test]
+fn memory_goes_in_only_where_the_adapter_names_it_and_never_the_sign_in() {
+    let t = T::new("memory = true\n", "");
+    support::write(&t.home(), "projects/-work-a/conv-own11111.jsonl", "our own conversation");
+    support::write(&t.home(), ".credentials.json", "{\"token\":\"secret\"}");
+    support::write(&t.home(), "settings.json", "{}");
+    support::write(&t.state, "agents/company-a.codex/history.jsonl", "codex history");
+    support::write(&t.state, "agents/company-a.codex/auth.json", "{}");
+    let p = t.pack();
+    let dir = t.place().join(&p.id);
+    assert_eq!(fs::read_to_string(dir.join("own/memory/claude/projects/-work-a/conv-own11111.jsonl")).unwrap(), "our own conversation");
+    assert_eq!(fs::read_to_string(dir.join("own/memory/codex/history.jsonl")).unwrap(), "codex history");
+    for never in ["own/memory/claude/.credentials.json", "own/memory/claude/settings.json", "own/memory/codex/auth.json"] {
+        assert!(!dir.join(never).exists(), "{never}");
+    }
+    let v = backup::verify(&dir, Some(&t.root)).unwrap();
+    assert!(v.ok, "{v:?}");
+    // Without memory = true, nothing of it goes.
+    let t = T::new("", "");
+    support::write(&t.home(), "projects/-work-a/conv-own11111.jsonl", "our own conversation");
+    assert!(!t.plan().unwrap().files.iter().any(|f| f.path.contains("memory/")));
+}
+
+#[test]
+fn a_conversation_that_took_in_an_agreements_information_goes_into_its_part() {
+    let claim = "memory = true\n[backup.nas.claims]\nnda-ba = \"NDA 5\"\n";
+    let t = T::new(claim, "");
+    t.session_reads_b("ra", "conv-1234abcd", "projects/-work-a/memory/prices.md");
+    let p = t.plan().unwrap();
+    assert!(p.refused.is_empty(), "{:?}", p.refused);
+    let paths: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"agreements/nda-ba/memory/claude/projects/-work-a/conv-1234abcd.jsonl"), "{paths:?}");
+    // A file the session wrote into the agent's own memory is tagged where it lies.
+    assert!(paths.contains(&"agreements/nda-ba/memory/claude/projects/-work-a/memory/prices.md"), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.starts_with("own/memory/")), "{paths:?}");
+}
+
+#[test]
+fn memory_no_disposal_could_find_stays_out() {
+    let t = T::new("memory = true\n[backup.nas.claims]\nnda-ba = \"NDA 5\"\n", "");
+    t.session_reads_b("ra", "conv-1234abcd", "projects/-work-a/memory/prices.md");
+    // Written outside any session cpt saw: once a session here took another's information
+    // in, it may carry it, and no disposal would find it.
+    support::write(&t.home(), "projects/-work-a/unseen.md", "who knows");
+    let p = t.plan().unwrap();
+    let r = p.refused.iter().find(|r| r.path.ends_with("projects/-work-a/unseen.md")).expect("it stays out");
+    assert!(r.why.contains("no disposal could find"), "{}", r.why);
+    assert!(p.covers.is_some(), "the areas are whole: a backup of them still counts");
 }

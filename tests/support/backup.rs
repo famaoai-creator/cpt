@@ -12,6 +12,8 @@ pub struct T {
     _tmp: tempfile::TempDir,
     pub base: PathBuf,
     pub root: PathBuf,
+    /// cpt's state folder: the agents' folders under `agents/`.
+    pub state: PathBuf,
 }
 
 impl T {
@@ -20,7 +22,7 @@ impl T {
     pub fn new(place: &str, terms: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
-        let t = T { root: base.join("work"), base, _tmp: tmp };
+        let t = T { root: base.join("work"), state: base.join("state"), base, _tmp: tmp };
         t.w(ROOT_FILE, "");
         t.label(place);
         t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\"]\n");
@@ -41,11 +43,15 @@ impl T {
     pub fn w(&self, rel: &str, text: &str) {
         crate::support::write(&self.root, rel, text);
     }
+    /// The folders a plan reads: the state only (no operator's folder).
+    pub fn folders(&self) -> backup::Folders<'_> {
+        backup::Folders { config: None, state: Some(&self.state) }
+    }
     pub fn a() -> CompartmentId {
         CompartmentId::new("company-a").unwrap()
     }
     pub fn plan(&self) -> Result<backup::Plan, CptError> {
-        backup::plan(&self.root, None, &T::a(), "nas", &day(0), true)
+        backup::plan(&self.root, self.folders(), &T::a(), "nas", &day(0), true)
     }
     pub fn pack(&self) -> backup::Packed {
         backup::pack(&self.root, &self.plan().unwrap(), "person:me").unwrap()
@@ -55,6 +61,29 @@ impl T {
         self.w("b/share/company-a/price.md", "B's price");
         crate::support::carry(&self.root, "company-a", "ra", "a", "b/share/company-a/price.md", "a/work/answer.md");
         self.w("a/work/answer.md", "built on B's price");
+    }
+    /// A's Claude folder in the state (the agent's memory lies under it).
+    pub fn home(&self) -> PathBuf {
+        self.state.join("agents/company-a")
+    }
+    /// A Claude session in A (run `run`, conversation `conv`) reads B's price: its transcript
+    /// lies in A's Claude folder, and it writes `note` into the agent's memory.
+    pub fn session_reads_b(&self, run: &str, conv: &str, note: &str) {
+        self.w("b/share/company-a/price.md", "B's price");
+        crate::support::write(&self.home(), &format!("projects/-work-a/{conv}.jsonl"), "the transcript, with B's price");
+        let serde_json::Value::Object(m) = serde_json::json!({ "agent_home": self.home() }) else { panic!() };
+        life::start_with(&self.root, &T::a(), run, "claude", 0, m).unwrap();
+        let env = hook::HookEnv { session: Some("company-a"), run: Some(run), agent_home: Some(&self.home()), ..Default::default() };
+        let call = |event: &str, tool: &str, file: Option<PathBuf>| {
+            let payload = serde_json::json!({ "cwd": self.root.join("a"), "session_id": conv, "hook_event_name": event, "tool_name": tool,
+                                              "tool_input": { "file_path": file, "content": "x" } });
+            assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None, "{event} {tool}");
+        };
+        call("SessionStart", "", None);
+        call("PreToolUse", "Read", Some(self.root.join("b/share/company-a/price.md")));
+        let f = self.home().join(note);
+        call("PreToolUse", "Write", Some(f.clone()));
+        crate::support::write(&self.home(), note, "derived from B's price");
     }
     pub fn log(&self) -> Vec<Value> {
         audit::read(&self.root, None, None).unwrap()

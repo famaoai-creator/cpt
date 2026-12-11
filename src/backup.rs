@@ -89,6 +89,10 @@ pub struct Place {
     /// How many generations stay there (the oldest go first); absent: all.
     #[serde(default)]
     pub keep: Option<u32>,
+    /// It also takes the agents' memory and their sessions' records (what each agent's
+    /// adapter names in its folder of the compartment: never its sign-ins).
+    #[serde(default)]
+    pub memory: bool,
     /// The reader person's claims: agreement id = why the contract allows a backup.
     #[serde(default)]
     pub claims: BTreeMap<String, String>,
@@ -166,6 +170,8 @@ pub struct Plan {
     /// Every agreement part rests on the owner's consent (true when there is none).
     pub owner_consent: bool,
     /// How many agreement parts rest on a claim.
+    /// The agents' memory goes too (`memory = true`).
+    pub memory: bool,
     pub claimed: usize,
     #[serde(skip)]
     sources: Vec<Source>,
@@ -229,20 +235,91 @@ fn part_dir(agreement: &str) -> String {
     }
 }
 
+/// cpt's own folders a plan reads besides the tree: the operator's (`config`: the secrets'
+/// names, the agents cpt loads) and cpt's state (`state`: the agents' folders, for a place
+/// that takes their memory).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Folders<'a> {
+    pub config: Option<&'a Path>,
+    pub state: Option<&'a Path>,
+}
+
 /// What a generation of compartment `c` to its place `to` would hold on `today`.
-/// `config`: the operator's folder, to list the secrets' names. `claims`: whether a claim is
-/// a basis (false where a pack wants the owner's consent for what a rule backs up).
-pub fn plan(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool) -> Result<Plan, crate::CptError> {
-    plan_of(root, config, c, to, today, claims, false)
+/// `claims`: whether a claim is a basis (false where a pack wants the owner's consent for
+/// what a rule backs up).
+pub fn plan(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str, claims: bool) -> Result<Plan, crate::CptError> {
+    plan_of(root, folders, c, to, today, claims, false)
 }
 
 /// [`plan`] of what a compartment holds before a restore replaces it ([`crate::restore`]),
 /// whatever its status: a closed one is backed up too before it is reopened.
-pub(crate) fn plan_before_restore(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str) -> Result<Plan, crate::CptError> {
-    plan_of(root, config, c, to, today, true, true)
+pub(crate) fn plan_before_restore(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str) -> Result<Plan, crate::CptError> {
+    plan_of(root, folders, c, to, today, true, true)
 }
 
-fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
+/// A file that may go into a generation.
+struct Candidate {
+    /// Its path in the generation's part: `<area>/...`, `memory/<agent>/...`.
+    rel: String,
+    abs: PathBuf,
+    /// The agreements whose information it carries, with their owners.
+    foreign: Vec<(String, CompartmentId)>,
+    /// Memory that may carry another compartment's information no disposal could find.
+    unknown: bool,
+}
+
+/// The agents' memory a place with `memory = true` takes of compartment `c`: each file their
+/// adapters name ([`crate::adapter::Describe::memory`]) in their folders under `state`, as
+/// (`memory/<agent>/<path>`, the file, the agreements whose information it carries). A
+/// session's record carries the agreements its session took in (as a disposal finds it);
+/// memory that names no session carries what any session of `c` took in, which cannot be
+/// told apart: it goes in only while no session of `c` took another compartment's
+/// information in.
+fn memory_of(root: &Path, folders: Folders, c: &CompartmentId, today: &str) -> Result<Vec<Candidate>, crate::CptError> {
+    let Some(state) = folders.state else { return Ok(Vec::new()) };
+    let mut records: Vec<(PathBuf, String, CompartmentId)> = Vec::new();
+    let mut took_in = false;
+    for a in crate::agreement::load(root)?.into_iter().filter(|a| &a.reader == c) {
+        let h = crate::dispose::holdings(root, &a.id, today)?;
+        took_in |= !h.conversations.is_empty();
+        // What a session wrote into the agent's memory is tagged where it lies.
+        records.extend(h.held.iter().filter(|x| x.kind == "memory").map(|x| (x.path.clone(), a.id.clone(), a.owner.clone())));
+        for conv in &h.conversations {
+            records.extend(conv.records.iter().map(|r| (r.clone(), a.id.clone(), a.owner.clone())));
+        }
+    }
+    let mut out = Vec::new();
+    for adapter in crate::adapter::every(folders.config) {
+        let d = adapter.describe();
+        let home = crate::hosted::home(&*adapter, state, c);
+        for m in &d.memory {
+            let base = home.join(m.trim_end_matches('/'));
+            let files: Vec<(String, PathBuf)> = if m.ends_with('/') {
+                let mut f = crate::life::plain_files(&base, usize::MAX);
+                f.sort();
+                f.into_iter().map(|f| (format!("{}/{f}", m.trim_end_matches('/')), base.join(f))).collect()
+            } else if fs::symlink_metadata(&base).is_ok_and(|md| md.is_file()) {
+                vec![(m.clone(), base.clone())]
+            } else {
+                Vec::new()
+            };
+            for (rel, abs) in files {
+                let mut foreign: Vec<(String, CompartmentId)> =
+                    records.iter().filter(|(r, ..)| abs.starts_with(r)).map(|(_, id, owner)| (id.clone(), owner.clone())).collect();
+                foreign.sort();
+                foreign.dedup();
+                let unknown = foreign.is_empty() && took_in;
+                out.push(Candidate { rel: format!("memory/{}/{rel}", d.name), abs, foreign, unknown });
+            }
+        }
+        if out.len() > MAX_FILES {
+            return Err(format!("more than {MAX_FILES} files of the agents' memory of '{c}'").into());
+        }
+    }
+    Ok(out)
+}
+
+fn plan_of(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
     let dir = crate::life::folder_of(root, c)?;
     let label = crate::life::read_label(&dir)?;
     let place = label.backup.get(to).ok_or_else(|| {
@@ -271,6 +348,7 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
         secrets: Vec::new(),
         covers: None,
         owner_consent: true,
+        memory: place.memory,
         claimed: 0,
         sources: Vec::new(),
         bases: Vec::new(),
@@ -278,15 +356,35 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
     let mut items = Vec::new();
     let mut own = 0usize;
     let mut held: BTreeMap<String, Part> = BTreeMap::new();
+    // The label and the areas, by their tags; then the agents' memory, by the sessions'
+    // records (see memory_of).
+    let mut candidates: Vec<Candidate> = Vec::new();
     for (rel, abs) in listing(root, &dir, &place.include)? {
-        let bytes = fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?;
-        let sha = crate::audit::sha256_hex(&bytes);
-        items.push((rel.clone(), sha.clone()));
         let tags = crate::origin::of_path_in(&index, &abs)?;
         let mut foreign: Vec<(String, CompartmentId)> = tags.iter().filter(|s| &s.owner != c).map(|s| (s.agreement.clone(), s.owner.clone())).collect();
         foreign.sort();
         foreign.dedup();
+        candidates.push(Candidate { rel, abs, foreign, unknown: false });
+    }
+    let areas = candidates.len();
+    if place.memory {
+        candidates.extend(memory_of(root, folders, c, today)?);
+    }
+    let mut area_refused = None;
+    for (i, Candidate { rel, abs, foreign, unknown }) in candidates.into_iter().enumerate() {
+        if i == areas {
+            area_refused = Some(p.refused.len());
+        }
+        let bytes = fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?;
+        let sha = crate::audit::sha256_hex(&bytes);
+        if i < areas {
+            items.push((rel.clone(), sha.clone()));
+        }
         let refuse = |p: &mut Plan, why: String| p.refused.push(Refused { path: rel.clone(), why });
+        if unknown {
+            refuse(&mut p, "the agent's memory, while sessions here took in another compartment's information: no disposal could find what it carries".into());
+            continue;
+        }
         let dir_in = match foreign.as_slice() {
             [] => {
                 own += 1;
@@ -357,13 +455,15 @@ fn plan_of(root: &Path, config: Option<&Path>, c: &CompartmentId, to: &str, toda
         p.bases.push((id, a.and_then(|a| a.backup), part.claim.clone()));
         p.parts.push(part);
     }
+    let area_refused = area_refused.unwrap_or(p.refused.len());
     let mut include = place.include.clone();
     include.sort();
     include.dedup();
-    if include == Area::ALL.to_vec() && p.refused.is_empty() {
+    // What it covers is the label and the areas: the agents' memory left out does not count.
+    if include == Area::ALL.to_vec() && area_refused == 0 {
         p.covers = Some(digest_of(&items));
     }
-    if let Some(config) = config {
+    if let Some(config) = folders.config {
         let store = crate::secrets::Store::host(config).unwrap_or_else(|_| crate::secrets::Store::new(config, crate::secrets::Backend::File));
         p.secrets = store.list(c).map(|v| v.into_iter().map(|i| i.name).collect()).unwrap_or_default();
     }
@@ -676,6 +776,16 @@ struct ConfigFile {
     audit: BTreeMap<String, AuditPlace>,
 }
 
+/// The folder of an audit copy: the operator's `[audit.<place>]`, or `place` itself when it
+/// is an absolute folder.
+pub fn audit_folder(config: &Path, place: &str) -> Result<PathBuf, crate::CptError> {
+    match audit_places(config)?.remove(place) {
+        Some(p) => Ok(p.path),
+        None if Path::new(place).is_absolute() => Ok(PathBuf::from(place)),
+        None => Err(crate::CptError::not_found(format!("no [audit.{place}] in {}, and {place} is no absolute folder", config.join(CONFIG_FILE).display()))),
+    }
+}
+
 /// The places the operator names for the audit log (`<config>/backup.toml`); none without it.
 pub fn audit_places(config: &Path) -> Result<BTreeMap<String, AuditPlace>, String> {
     let p = config.join(CONFIG_FILE);
@@ -711,12 +821,106 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A copy of the audit log held against the tree's (`cpt.audit-against/1`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditAgainst {
+    pub schema: &'static str,
+    pub copy: PathBuf,
+    /// The lines and the head the copy holds (its `head.json`).
+    pub copy_lines: u64,
+    pub copy_head: String,
+    /// The tree's log now.
+    pub lines: u64,
+    pub head: String,
+    /// Whether the tree's log goes on from the copy: its line where the copy ends has the
+    /// copy's head, and the seals both hold agree. `None`: the tree no longer keeps that
+    /// line (its segment pruned) and no seal ends there.
+    pub matches: Option<bool>,
+    pub problems: Vec<String>,
+}
+
+/// Hold the copy of the audit log at `copy` ([`audit_copy`]) against the tree's log: a log
+/// rewritten whole, so that it verifies on its own, no longer goes on from the head written
+/// down outside the tree. The tree's log is verified first.
+pub fn audit_against(root: &Path, copy: &Path) -> Result<AuditAgainst, String> {
+    let v = crate::audit::verify(root)?;
+    let hp = copy.join("head.json");
+    let h: Value = serde_json::from_slice(&fs::read(&hp).map_err(|e| format!("{}: {e}", hp.display()))?).map_err(|e| format!("{}: {e}", hp.display()))?;
+    let (Some(n), Some(head)) = (h["lines"].as_u64(), h["head"].as_str()) else {
+        return Err(format!("{} names no lines and head", hp.display()));
+    };
+    let mut a = AuditAgainst {
+        schema: "cpt.audit-against/1",
+        copy: copy.to_path_buf(),
+        copy_lines: n,
+        copy_head: head.to_owned(),
+        lines: v.lines,
+        head: v.head.clone(),
+        matches: None,
+        problems: Vec::new(),
+    };
+    let seals = crate::audit::seals(root)?;
+    // The seals the copy holds: each must be the tree's seal of the same lines.
+    let copied = fs::read_to_string(copy.join("segments").join("seals.jsonl")).unwrap_or_default();
+    for (i, l) in copied.lines().enumerate() {
+        let Ok(c) = serde_json::from_str::<crate::audit::Seal>(l) else {
+            a.problems.push(format!("the copy's seals.jsonl line {}: not a seal", i + 1));
+            continue;
+        };
+        match seals.iter().find(|s| s.first == c.first) {
+            Some(s) if *s == c => {}
+            Some(_) => a.problems.push(format!("the seal of lines {}-{} differs from the copy's", c.first + 1, c.last + 1)),
+            None => a.problems.push(format!("the tree has no seal of lines {}-{}, which the copy holds", c.first + 1, c.last + 1)),
+        }
+    }
+    let at = if n == 0 {
+        Some(crate::audit::genesis().to_owned())
+    } else if v.lines < n {
+        a.problems.push(format!("the tree's log has {} lines, fewer than the {n} the copy holds: lines were removed", v.lines));
+        None
+    } else if let Some(s) = seals.iter().find(|s| s.last == n - 1) {
+        Some(s.head.clone())
+    } else {
+        let mut found = None;
+        crate::audit::scan(root, n - 1, &mut |seq, line| {
+            if seq == n - 1 {
+                found = serde_json::from_str::<Value>(line).ok().and_then(|l| l["hash"].as_str().map(str::to_owned));
+            }
+            Ok(false)
+        })?;
+        found
+    };
+    match at {
+        Some(h) if h == head => {}
+        Some(_) => a.problems.push(format!("line {n} of the tree's log is not the one the copy ends with: the log was rewritten since the copy")),
+        None if v.lines >= n => {
+            a.problems.push(format!("the tree no longer keeps line {n} (its segment was pruned): compare the head with a later copy"));
+            a.matches = None;
+            return Ok(a);
+        }
+        None => {}
+    }
+    a.matches = Some(a.problems.is_empty());
+    Ok(a)
+}
+
 /// Copy the tree's audit log to place `to` at `dest`: the sealed segments not there yet
 /// (they never change; those there are checked against their seals), the seals, and the
 /// open segment's whole lines, whose chain is recomputed: the copy's head is recorded.
 pub fn audit_copy(root: &Path, to: &str, dest: &Path, by: &str) -> Result<AuditCopied, crate::CptError> {
     if !crate::bundle::outside(root, dest)? {
         return Err(crate::CptError::refused(format!("audit.{to}: {} is inside the managed tree", dest.display())));
+    }
+    // A copy there already is evidence: the log must go on from it before it is replaced.
+    if dest.join("head.json").is_file() {
+        let a = audit_against(root, dest)?;
+        if a.matches == Some(false) {
+            return Err(crate::CptError::refused(format!(
+                "the tree's log does not go on from the copy at {}: {}. The copy is kept as it is (cpt audit verify --against)",
+                dest.display(),
+                a.problems.join("; ")
+            )));
+        }
     }
     let segs = dest.join("segments");
     fs::create_dir_all(&segs).map_err(|e| format!("{}: {e}", segs.display()))?;
@@ -789,7 +993,8 @@ mod tests {
         assert!(label("keep = 0\n").unwrap_err().contains("keep"));
         assert!(label("[backup.nas.claims]\nnda-1 = \"\"\n").unwrap_err().contains("why"));
         assert!(label("[backup.nas.claims]\nnda-1 = \"NDA 5: copies to our own storage\"\n").is_ok());
-        assert!(label("memory = true\n").is_err(), "the agents' memory is not copied yet");
+        assert!(label("memory = true\n").unwrap().backup["nas"].memory);
+        assert!(!label("").unwrap().backup["nas"].memory, "not by default");
     }
 
     #[test]

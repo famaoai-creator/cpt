@@ -1340,6 +1340,8 @@ pub struct Ask<'a> {
     /// backup: every agreement part rests on its owner's consent; how many rest on a claim.
     pub owner_consent: bool,
     pub claimed: Option<u32>,
+    /// backup: the agents' memory goes too (`memory = true`).
+    pub memory: bool,
     /// handover, backup: what the place takes, how many files go and how many stay.
     pub include: Vec<String>,
     pub files: Option<u32>,
@@ -1681,6 +1683,7 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
     });
     if a.decision == "backup" {
         ctx["owner_consent"] = json!(a.owner_consent);
+        ctx["memory"] = json!(a.memory);
         if let Some(n) = a.claimed {
             ctx["claimed"] = json!(n);
         }
