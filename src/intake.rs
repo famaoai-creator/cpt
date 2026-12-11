@@ -421,7 +421,7 @@ pub fn check(l: &Label) -> Result<(), String> {
                 }
                 if manual_device(d) {
                     if s.every.is_some() {
-                        return bad(format!("a {d} records only when a person asks (cpt device capture): no every"));
+                        return bad(format!("a {d} records only when asked for (cpt device capture, by the person or a capture rule that names it): no every"));
                     }
                     if !s.route.is_empty() {
                         return bad(format!("a {d} goes where the person's focus is: no routes"));
@@ -1308,8 +1308,8 @@ pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Res
             let o = match s.kind {
                 Kind::Pull => pull(ctx, &all, c, name, s, reader),
                 Kind::Drop => drop_scan(ctx, c, name, s),
-                // Captured on a poll only when the label says how often; else when a
-                // person asks (cpt device capture).
+                // Captured on a poll only when the label says how often; else when asked
+                // for (cpt device capture).
                 Kind::Device if s.every.is_none() => continue,
                 Kind::Device => device_poll(ctx, &all, c, name, s, reader, false),
                 Kind::Routed => continue,
@@ -1498,7 +1498,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         }
         let device = s.device.as_deref().unwrap_or_default();
         if manual_device(device) && !asked {
-            return Err(format!("a {device} records only when a person asks (cpt device capture)"));
+            return Err(format!("a {device} records only when asked for (cpt device capture)"));
         }
         let cap = reader.capture(s)?;
         o.items = 1;

@@ -146,7 +146,7 @@ fn a_key_must_be_a_role_that_only_reads() {
 }
 
 #[test]
-fn a_microphone_is_never_a_rules_and_close_keeps_data_unless_the_rule_says() {
+fn a_microphone_is_only_a_rule_that_names_it_and_close_keeps_data_unless_the_rule_says() {
     let t = T::new();
     t.w(
         &t.root.join("self/.label.toml"),
@@ -154,7 +154,34 @@ fn a_microphone_is_never_a_rules_and_close_keeps_data_unless_the_rule_says() {
     );
     t.policy("[[rule]]\ndecision = \"capture\"\nmode = \"live\"\n[[rule]]\ndecision = \"close\"\nmode = \"live\"\n");
     let (ok, _, err) = t.cpt(&["device", "capture", "mic"]);
-    assert!(!ok && err.contains("microphone or a camera"), "{err}");
+    assert!(!ok && err.contains("only a capture rule that names it"), "{err}");
+    // Its check is the same: a rule for every source does not open the microphone.
+    let (ok, _, err) = t.cpt(&["device", "doctor", "microphone"]);
+    assert!(!ok && err.contains("only a capture rule that names it"), "{err}");
+    // A rule of another source, or one in the shadow, does not either.
+    t.policy("[[rule]]\ndecision = \"capture\"\ncompartment = \"self\"\nsource = \"self/cam\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["device", "capture", "mic"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    t.policy("[[rule]]\ndecision = \"capture\"\ncompartment = \"self\"\nsource = \"self/mic\"\n");
+    let (ok, _, err) = t.cpt(&["device", "capture", "mic"]);
+    assert!(!ok && err.contains("runs in the shadow"), "{err}");
+    // The rule that names it, live, decides: the recording is asked of the system (none here).
+    t.policy(
+        "[[rule]]\ndecision = \"capture\"\ncompartment = \"self\"\nsource = \"self/mic\"\nmode = \"live\"\n[[rule]]\ndecision = \"close\"\nmode = \"live\"\n",
+    );
+    let (_, out, err) = t.cpt(&["device", "capture", "mic"]);
+    assert!(!err.contains("for a person"), "{err}");
+    let decided: Vec<_> = t.log().into_iter().filter(|l| l["decision"] == "capture" && l["subject"] == "self/mic").collect();
+    assert!(decided.iter().any(|l| l["by"].as_str().is_some_and(|b| b.starts_with("policy:"))), "{out} {err} {:?}", t.log());
+    // Choosing an event's inputs is a capture rule's too (only = "select" keeps it to that):
+    // with none for the compartment, the person chooses.
+    let (ok, _, err) = t.cpt_in("company-b", &["capture-audio", "select", "m1"], None);
+    assert!(!ok && err.contains("capture-audio select") && err.contains("no rule delegates it"), "{err}");
+    // Held, the rule stops.
+    let (ok, _, err) = t.cpt(&["hold", "decision:capture", "--reason", "quiet"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = t.cpt(&["device", "capture", "mic"]);
+    assert!(!ok && err.contains("held"), "{err}");
     let (ok, _, err) = t.cpt(&["close", "company-c", "--delete-data"]);
     assert!(!ok && err.contains("no rule delegates it"), "{err}");
 }

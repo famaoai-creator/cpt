@@ -1185,6 +1185,9 @@ pub struct Ask<'a> {
     pub scheduled: Option<(i64, i64)>,
     /// record: a rule, not a person, accepted the calendar entry onto the agenda.
     pub rule_accepted: bool,
+    /// capture: the device hears or sees other people too (a microphone, a camera): only a
+    /// rule that names this very source decides it.
+    pub bystanders: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1349,7 +1352,15 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         None => matches(&e.rule, a),
         Some(b) => e.covers(a.decision) && b.allows(actor, a.decision, resource, ctx_of(e)),
     };
-    let Some(e) = p.rules.iter().find(|e| takes(e)) else {
+    // A microphone or a camera: a rule for every source, or one written in Cedar, is not enough.
+    let names_source = |e: &Effective| !a.bystanders || (a.source.is_some() && e.bound.is_none() && e.rule.source.as_deref() == a.source);
+    let Some(e) = p.rules.iter().find(|e| takes(e) && names_source(e)) else {
+        if a.bystanders && p.rules.iter().any(takes) {
+            return Ok(Considered::Person(
+                "a microphone or a camera hears and sees other people too: only a capture rule that names it (source = \"<compartment>/<source>\") starts it"
+                    .into(),
+            ));
+        }
         return Ok(Considered::Person("no rule delegates it".into()));
     };
     if let (Some(pack), "close", true, false) = (&e.requires_handover, a.decision, a.delete_data, a.handed_over) {

@@ -97,8 +97,34 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             // Each device once, into a private temporary place removed at once: whether the
             // system lets cpt use it (macOS gives the wallpaper alone when it does not).
             // The speaker, the microphone and the camera only when named.
-            people_only("cpt device doctor", env_session)?;
             let which: Vec<&str> = if which.is_empty() { vec!["screen", "window"] } else { which.to_vec() };
+            if let Some(d) = which.iter().find(|d| !seams.outputs().any(|name| name == **d) && seams.capture_ext(d).is_none()) {
+                return Err(format!("{d:?} is not a device: {}", seams.names().filter(|name| *name != "app-window").collect::<Vec<_>>().join(", ")).into());
+            }
+            // The person, or for a program a live `capture` rule (`only = "doctor"` keeps a
+            // rule to this). A microphone or a camera, as in `cpt device capture`: only a
+            // rule that names the personal compartment's source of that device.
+            let root = root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf());
+            let personal =
+                if person(env_session) { None } else { cpt::intake::compartments(&root).ok().and_then(|all| all.into_iter().find(|c| c.label.personal)) };
+            for d in &which {
+                let bystanders = seams.capture_ext(d).is_some() && cpt::intake::manual_device(d);
+                let cid = personal.as_ref().map(|c| c.id.to_string()).unwrap_or_else(|| "*".into());
+                let src = personal
+                    .as_ref()
+                    .and_then(|c| c.label.intake.iter().find(|(_, s)| s.device.as_deref() == Some(*d)).map(|(name, _)| format!("{cid}/{name}")));
+                let subject = format!("doctor:{d}");
+                let a = cpt::autonomy::Ask {
+                    decision: "capture",
+                    compartment: &cid,
+                    source: src.as_deref(),
+                    subject: &subject,
+                    what: "doctor",
+                    bystanders,
+                    ..Default::default()
+                };
+                person_or_rule("cpt device doctor", &a, env_session, &root, None)?;
+            }
             let mut out = Vec::new();
             for d in which {
                 let r = match d {
@@ -125,20 +151,22 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         }
         ["capture", source, dir @ ..] if dir.len() <= 1 => {
             let root = root_of(dir.first().copied(), cwd)?;
-            // The screen and a window may be a rule's; a microphone or a camera hears and sees
-            // other people too, so only the person starts them.
+            // The screen and a window may be any `capture` rule's; a microphone or a camera
+            // hears and sees other people too, so only a rule that names this source starts them.
             let personal = cpt::intake::compartments(&root)?.into_iter().find(|c| c.label.personal && c.label.intake.contains_key(*source));
-            let device = personal.as_ref().and_then(|c| c.label.intake.get(*source)).and_then(|s| s.device.clone());
-            if let Some(manual) = device.as_deref().filter(|d| cpt::intake::manual_device(d) && !person(env_session)) {
-                let source = match manual {
-                    "microphone" | "camera" => "a microphone or a camera",
-                    name => name,
-                };
-                return Err(CptError::people_only(format!("cpt device capture of {source} is for a person at a terminal")));
-            }
+            let bystanders =
+                personal.as_ref().and_then(|c| c.label.intake.get(*source)).and_then(|s| s.device.as_deref()).is_some_and(cpt::intake::manual_device);
             let cid = personal.map(|c| c.id.to_string()).unwrap_or_default();
             let src = format!("{cid}/{source}");
-            let a = cpt::autonomy::Ask { decision: "capture", compartment: &cid, source: Some(&src), subject: &src, what: "capture", ..Default::default() };
+            let a = cpt::autonomy::Ask {
+                decision: "capture",
+                compartment: &cid,
+                source: Some(&src),
+                subject: &src,
+                what: "capture",
+                bystanders,
+                ..Default::default()
+            };
             person_or_rule("cpt device capture", &a, env_session, &root, None)?;
             let state = state_dir().ok_or("HOME is not set")?;
             let Some(_lock) = cpt::intake::lock(&state)? else {

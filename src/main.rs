@@ -622,13 +622,19 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let camera = *device == "capture-camera";
             let window = *device == "capture-window";
             operator_program(&tool, env_session.as_deref())?;
-            if rest.first() == Some(&"select") {
-                people_only(&format!("{tool} select"), env_session.as_deref())?;
-            }
             let config = config_dir().ok_or("HOME is not set")?;
             let state = state_dir().ok_or("HOME is not set")?;
             let scope = hook::session_for(None, &cwd)?;
             let place = cpt::work::place(scope.as_ref(), &cwd)?;
+            if let ["select", event, ..] = rest {
+                // Which inputs an event's recording uses, inside the grant the event already
+                // has (it starts nothing): the person, or for a program a live `capture`
+                // rule of the compartment (`only = "select"` keeps a rule to this).
+                let compartment = place.compartment.as_str().to_owned();
+                let subject = format!("{compartment}:capture:{event}");
+                let a = cpt::autonomy::Ask { decision: "capture", compartment: &compartment, subject: &subject, what: "select", ..Default::default() };
+                person_or_rule(&format!("{tool} select"), &a, env_session.as_deref(), &place.root, None)?;
+            }
             if let (false, false, [verb @ ("stop" | "done"), event]) = (camera, window, rest) {
                 // Anyone outside a session stops a recording, or says the event is over
                 // (`done`: it only narrows, and the evidence is final sooner). The person
