@@ -11,6 +11,9 @@
 //!   once; otherwise (the default) it is a proposal a person confirms or overrides
 //!   (`cpt intake dispatch`). Until then, or when it says none, the item stays where it
 //!   came in, and that compartment's recipes open their works once it is decided.
+//! * Whoever decides (the receiver's `auto`, a rule, a person), the receiver's filters are
+//!   asked before the item lands there, and before a rule or its keys are asked: what they
+//!   hold waits where it came in until a person lets it through ([`release_held`]).
 //! * The log has what was decided and by which launch, and hashes; not the item, not the
 //!   classifier's reasons (kept in the state folder, the person's to read).
 use crate::audit;
@@ -42,6 +45,14 @@ pub struct Pending {
     /// What the classifier said it asks of whom (kept with the item where it goes).
     #[serde(default)]
     pub triage: Option<crate::triage::Triage>,
+    /// The compartment it is for, kept back by a filter of that compartment until a person
+    /// lets it through (`cpt filter pass`): it stays where it came in, with no work opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<String>,
+    /// Who had decided that it goes there (a route, a rule, the receiver's `auto`, a person):
+    /// let through, it goes on in that name. `None`: nobody yet; it is a proposal again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -89,11 +100,94 @@ fn with_book<T>(state: &Path, c: &CompartmentId, source: &str, f: impl FnOnce(&m
 
 /// Note an item for the classifier (a poll does, holding the intake lock).
 pub(crate) fn wait(state: &Path, c: &CompartmentId, source: &str, id: &str, hash: &str, path: &str, now: i64) -> Result<(), String> {
+    note(state, c, source, id, hash, path, now, None)
+}
+
+/// Note an item a route sent to `to` and a filter of `to` kept back (a poll does, holding
+/// the intake lock): it waits where it came in until a person lets it through.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hold(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    source: &str,
+    id: &str,
+    hash: &str,
+    path: &str,
+    to: &CompartmentId,
+    by: &str,
+    now: i64,
+) -> Result<(), String> {
+    note(state, c, source, id, hash, path, now, Some((to.as_str(), by)))?;
+    held_row(root, c, source, path, hash, to, by)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn note(state: &Path, c: &CompartmentId, source: &str, id: &str, hash: &str, path: &str, now: i64, held: Option<(&str, &str)>) -> Result<(), String> {
     with_book(state, c, source, |b| {
         b.items.retain(|p| p.id != id);
-        b.items.push(Pending { id: id.into(), hash: hash.into(), path: path.into(), at: now, tries: 0, proposed: None, reason: None, run: None, triage: None });
+        b.items.push(Pending {
+            id: id.into(),
+            hash: hash.into(),
+            path: path.into(),
+            at: now,
+            tries: 0,
+            proposed: None,
+            reason: None,
+            run: None,
+            triage: None,
+            held_for: held.map(|(to, _)| to.to_owned()),
+            held_by: held.map(|(_, by)| by.to_owned()),
+        });
         Ok(())
     })
+}
+
+/// The log's line of an item kept back: where it is, its hash, where it was going. What the
+/// filter found is on the filter's own line (the receiver's), never the item's text.
+fn held_row(root: &Path, c: &CompartmentId, source: &str, path: &str, hash: &str, to: &CompartmentId, by: &str) -> Result<(), String> {
+    audit::append(
+        root,
+        &json!({ "tool": "cpt intake", "access": "intake", "event": "held", "allowed": false, "compartment": c, "source": source,
+                 "path": path, "sha256": hash, "for": to, "by": by }),
+    )
+    .map(|_| ())
+}
+
+/// The item's bytes, as they came in.
+fn body_of(c: &Compartment, p: &Pending) -> Result<Vec<u8>, String> {
+    let from_path = c.dir.join(&p.path);
+    let body = fs::read(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
+    if audit::sha256_hex(&body) != p.hash {
+        return Err(format!("{} changed since it came in: nothing sent", p.path));
+    }
+    Ok(body)
+}
+
+/// Where `p` lands in `x`.
+fn rel_in(x: &Candidate, p: &Pending) -> String {
+    format!("{}/{}/{}.json", crate::life::INBOX, x.source, intake::sid(&p.id))
+}
+
+/// Why a filter of `x` keeps `p` from going there now, if one does. The item is then noted
+/// as held for `x`; `decided_by`: who decided that it goes (kept for when it is let through).
+fn kept_back(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, x: &Candidate, decided_by: Option<&str>) -> Result<Option<String>, String> {
+    let Some(why) = intake::stops_at(root, state, &x.compartment, &body_of(c, p)?, &rel_in(x, p))? else {
+        return Ok(None);
+    };
+    let fresh = with_book(state, &c.id, source, |b| {
+        let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) else { return Ok(false) };
+        let fresh = i.held_for.as_deref() != Some(x.compartment.as_str());
+        i.held_for = Some(x.compartment.to_string());
+        if let Some(by) = decided_by {
+            i.held_by = Some(by.to_owned());
+        }
+        Ok(fresh)
+    })?;
+    if fresh {
+        held_row(root, &c.id, source, &p.path, &p.hash, &x.compartment, decided_by.unwrap_or("cpt"))?;
+    }
+    Ok(Some(why))
 }
 
 /// A compartment the classifier may name: its id, the routed source that accepts, what that
@@ -163,8 +257,8 @@ pub struct Classified {
     pub compartment: String,
     pub source: String,
     pub id: String,
-    /// sent (to `to`), proposed (to `to`), kept (stays, its works opened), waiting (asked
-    /// again next time), error.
+    /// sent (to `to`), proposed (to `to`), held (for `to`: a filter of `to` keeps it back),
+    /// kept (stays, its works opened), waiting (asked again next time), error.
     pub outcome: &'static str,
     pub to: Option<String>,
     pub run: Option<String>,
@@ -174,9 +268,65 @@ pub struct Classified {
 /// How often the classifier may fail on one item before it stays where it came in.
 pub const TRIES: u32 = 3;
 
+/// Whether a live `dispatch` rule takes this question, its keys (which read the item, the
+/// file given) agreeing: the name the rule decides in, or `None` (the person decides).
+pub type ByRule<'a> = &'a dyn Fn(&crate::autonomy::Ask, &Path) -> Option<String>;
+
+/// Items a filter kept back that are let through now (`cpt filter pass`): one whose going
+/// was decided goes on, in that decision's name; one nobody had decided is a proposal again.
+pub fn release_held(root: &Path, state: &Path) -> Result<Vec<Classified>, String> {
+    let all = compartments(root)?;
+    let mut out = Vec::new();
+    for c in &all {
+        for name in c.label.intake.keys() {
+            let held: Vec<Pending> = load(state, &c.id, name)?.items.into_iter().filter(|p| p.held_for.is_some()).collect();
+            if held.is_empty() || crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("source:{}/{name}", c.id)])?.is_some() {
+                continue;
+            }
+            for p in held {
+                let to = p.held_for.clone().expect("filtered");
+                let Some(x) = candidates(&all, &c.id, name).into_iter().find(|x| x.compartment.as_str() == to) else { continue };
+                let row = |outcome: &'static str, error: Option<String>| Classified {
+                    compartment: c.id.to_string(),
+                    source: name.clone(),
+                    id: p.id.clone(),
+                    outcome,
+                    to: Some(to.clone()),
+                    run: p.run.clone(),
+                    error,
+                };
+                // One item that cannot be read does not keep the others back.
+                let went = (|| -> Result<Option<&'static str>, String> {
+                    if kept_back(root, state, c, name, &p, &x, None)?.is_some() {
+                        return Ok(None);
+                    }
+                    match &p.held_by {
+                        Some(by) => Ok(match send(root, state, c, name, &p, &x, by, p.run.as_deref(), "a filter let it through").map_err(|e| e.message)? {
+                            Went::Sent => Some("sent"),
+                            Went::Held(_) => None,
+                        }),
+                        None => with_book(state, &c.id, name, |b| {
+                            if let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) {
+                                i.held_for = None;
+                            }
+                            Ok(Some("proposed"))
+                        }),
+                    }
+                })();
+                match went {
+                    Ok(Some(outcome)) => out.push(row(outcome, None)),
+                    Ok(None) => {}
+                    Err(e) => out.push(row("error", Some(e))),
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Ask the classifiers about the items waiting, at most each source's `classify_daily`
-/// a day, and act on their word.
-pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> Result<Vec<Classified>, String> {
+/// a day, and act on their word. `rule`: what decides a proposal in a rule's name.
+pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rule: ByRule) -> Result<Vec<Classified>, String> {
     let all = compartments(root)?;
     let today: String = crate::clock::rfc3339(now).chars().take(10).collect();
     let policy = match cpt_client::env::config_dir() {
@@ -193,7 +343,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
             let role = s.classify.clone().expect("filtered");
             // Proposals that wait on the person: a live dispatch rule written since takes them.
             // Only a live rule acts here; the shadow was recorded when the classifier answered.
-            let proposed: Vec<Pending> = load(state, &c.id, name)?.items.into_iter().filter(|p| p.proposed.is_some()).collect();
+            let proposed: Vec<Pending> = load(state, &c.id, name)?.items.into_iter().filter(|p| p.proposed.is_some() && p.held_for.is_none()).collect();
             for p in proposed {
                 let to = p.proposed.clone().expect("filtered");
                 let Some(x) = candidates(&all, &c.id, name).into_iter().find(|x| x.compartment.as_str() == to) else { continue };
@@ -212,17 +362,26 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                 if !live {
                     continue;
                 }
-                if let crate::autonomy::Outcome::Live { by: rule_by, .. } = crate::autonomy::decide(root, state, &policy, &ask, now)? {
-                    send(root, state, c, name, &p, &x, &rule_by, p.run.as_deref(), "policy")?;
-                    out.push(Classified {
-                        compartment: c.id.to_string(),
-                        source: name.clone(),
-                        id: p.id.clone(),
-                        outcome: "sent",
-                        to: Some(to),
-                        run: p.run.clone(),
-                        error: None,
-                    });
+                let row = |outcome: &'static str| Classified {
+                    compartment: c.id.to_string(),
+                    source: name.clone(),
+                    id: p.id.clone(),
+                    outcome,
+                    to: Some(to.clone()),
+                    run: p.run.clone(),
+                    error: None,
+                };
+                // The receiver's filters first: a rule is not asked, nor its keys turned,
+                // about what is kept back.
+                if kept_back(root, state, c, name, &p, &x, None)?.is_some() {
+                    out.push(row("held"));
+                    continue;
+                }
+                if let Some(rule_by) = rule(&ask, &c.dir.join(&p.path)) {
+                    out.push(row(match send(root, state, c, name, &p, &x, &rule_by, p.run.as_deref(), "policy")? {
+                        Went::Sent => "sent",
+                        Went::Held(_) => "held",
+                    }));
                 }
             }
             let waiting: Vec<Pending> = with_book(state, &c.id, name, |b| {
@@ -230,7 +389,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                     (b.day, b.read_today) = (today.clone(), 0);
                 }
                 let left = s.classify_daily.saturating_sub(b.read_today) as usize;
-                Ok(b.items.iter().filter(|p| p.proposed.is_none()).take(left).cloned().collect())
+                Ok(b.items.iter().filter(|p| p.proposed.is_none() && p.held_for.is_none()).take(left).cloned().collect())
             })?;
             for p in waiting {
                 let cands = candidates(&all, &c.id, name);
@@ -283,9 +442,13 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                         let p = Pending { triage: crate::triage::parse(&h.answer), ..p.clone() };
                         let reason: String =
                             h.answer.lines().filter(|l| !crate::triage::is_triage_line(l)).take(5).collect::<Vec<_>>().join(" ").chars().take(1000).collect();
-                        // The receiver's choice first; then the person's policy.
+                        // The receiver's filters first (a rule is not asked, nor its keys turned,
+                        // about what is kept back); then the receiver's choice; then the
+                        // person's policy.
                         let item = format!("{}/{name}/{}", c.id, intake::sid(&p.id));
-                        let delegated = if x.classified == intake::Classified::Auto {
+                        let auto = x.classified == intake::Classified::Auto;
+                        let held = kept_back(root, state, c, name, &p, x, auto.then_some(by))?.is_some();
+                        let delegated = if auto || held {
                             None
                         } else {
                             let src = format!("{}/{name}", c.id);
@@ -298,17 +461,18 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                                 what: to.as_str(),
                                 ..Default::default()
                             };
-                            match crate::autonomy::decide(root, state, &policy, &ask, now)? {
-                                crate::autonomy::Outcome::Live { by, .. } => Some(by),
-                                _ => None,
-                            }
+                            rule(&ask, &c.dir.join(&p.path))
                         };
-                        if x.classified == intake::Classified::Auto {
-                            send(root, state, c, name, &p, x, by, h.run.as_deref(), "auto")?;
-                            out.push(row("sent", Some(to.to_string()), h.run.clone(), None));
+                        let went = |w: Went| match w {
+                            Went::Sent => "sent",
+                            Went::Held(_) => "held",
+                        };
+                        if auto && !held {
+                            let w = send(root, state, c, name, &p, x, by, h.run.as_deref(), "auto")?;
+                            out.push(row(went(w), Some(to.to_string()), h.run.clone(), None));
                         } else if let Some(rule_by) = delegated {
-                            send(root, state, c, name, &p, x, &rule_by, h.run.as_deref(), "policy")?;
-                            out.push(row("sent", Some(to.to_string()), h.run.clone(), None));
+                            let w = send(root, state, c, name, &p, x, &rule_by, h.run.as_deref(), "policy")?;
+                            out.push(row(went(w), Some(to.to_string()), h.run.clone(), None));
                         } else {
                             with_book(state, &c.id, name, |b| {
                                 if let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) {
@@ -322,7 +486,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64) -> 
                                          "path": p.path, "sha256": p.hash, "proposed": to, "role": role, "run": h.run, "by": by, "triage": crate::triage::logged(p.triage.as_ref()) }),
                             )
                             .map(|_| ())?;
-                            out.push(row("proposed", Some(to.to_string()), h.run.clone(), None));
+                            out.push(row(if held { "held" } else { "proposed" }, Some(to.to_string()), h.run.clone(), None));
                         }
                     }
                 }
@@ -354,8 +518,16 @@ fn keep(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, b
     .map(|_| ())
 }
 
+/// What became of an item sent on.
+enum Went {
+    Sent,
+    /// A filter of the receiver keeps it back (why): it stays, noted as held for it.
+    Held(String),
+}
+
 /// Send the item to `x`: it lands in x's inbox (its recipes open their works) and leaves
-/// the compartment it came into.
+/// the compartment it came into. A filter of `x` is asked first, whoever decided (`by`):
+/// what it holds or refuses does not land there.
 #[allow(clippy::too_many_arguments)]
 fn send(
     root: &Path,
@@ -367,18 +539,19 @@ fn send(
     by: &str,
     run: Option<&str>,
     how: &str,
-) -> Result<(), crate::CptError> {
+) -> Result<Went, crate::CptError> {
     let _held = intake::lock_wait(state)?;
     let all = compartments(root)?;
     let to =
         all.iter().find(|y| y.id == x.compartment).ok_or_else(|| crate::CptError::not_found(format!("'{}' is not an active compartment", x.compartment)))?;
-    let from_path = c.dir.join(&p.path);
-    let body = fs::read(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
-    if audit::sha256_hex(&body) != p.hash {
-        return Err(format!("{} changed since it came in: nothing sent", p.path).into());
+    // Asked with the intake lock held: no other poll or dispatch lands it meanwhile.
+    if let Some(why) = kept_back(root, state, c, source, p, x, Some(by))? {
+        return Ok(Went::Held(why));
     }
+    let from_path = c.dir.join(&p.path);
+    let body = body_of(c, p)?;
     let ctx = Ctx { root, state, now: crate::clock::now_unix(), force: false };
-    let rel = format!("{}/{}/{}.json", crate::life::INBOX, x.source, intake::sid(&p.id));
+    let rel = rel_in(x, p);
     let l = intake::land_with(&ctx, to, &x.source, &p.id, &p.hash, Some(&body), &rel, &format!("intake:{}/{source}", c.id), true)?;
     fs::remove_file(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
     with_book(state, &c.id, source, |b| {
@@ -394,7 +567,7 @@ fn send(
         &json!({ "tool": "cpt intake", "access": "intake", "event": "classified", "compartment": c.id, "source": source,
                  "path": p.path, "sha256": p.hash, "sent": x.compartment, "to_source": x.source, "how": how, "works": l.works, "run": run, "by": by, "triage": crate::triage::logged(p.triage.as_ref()) }),
     )
-    .map(|_| ())?)
+    .map(|_| Went::Sent)?)
 }
 
 /// The proposals waiting for a person, and the items still waiting for the classifier.
@@ -402,13 +575,14 @@ pub fn proposals(root: &Path, state: &Path) -> Result<Vec<Value>, String> {
     let all = compartments(root)?;
     let mut rows = Vec::new();
     for c in &all {
-        for (name, _) in c.label.intake.iter().filter(|(_, s)| s.classify.is_some()) {
+        // Every source: a route's item a filter kept back waits here too, classifier or not.
+        for name in c.label.intake.keys() {
             let cands: Vec<String> = candidates(&all, &c.id, name).iter().map(|x| x.compartment.to_string()).collect();
             for p in load(state, &c.id, name)?.items {
                 rows.push(json!({
                     "item": format!("{}/{name}/{}", c.id, intake::sid(&p.id)), "path": c.dir.join(&p.path),
-                    "state": if p.proposed.is_some() { "proposed" } else { "waiting for the classifier" },
-                    "proposed": p.proposed, "reason": p.reason, "run": p.run, "tries": p.tries,
+                    "state": if p.held_for.is_some() { "held by a filter" } else if p.proposed.is_some() { "proposed" } else { "waiting for the classifier" },
+                    "held_for": p.held_for, "proposed": p.proposed, "reason": p.reason, "run": p.run, "tries": p.tries,
                     "triage": p.triage.as_ref().map(crate::triage::line),
                     "came_in_at": crate::clock::rfc3339(p.at), "may_go_to": cands,
                 }));
@@ -449,7 +623,12 @@ pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Res
                 )
             })?;
             let how = if p.proposed.as_deref() == Some(to.as_str()) { "a person confirmed" } else { "a person chose" };
-            send(root, state, c, source, &p, x, by, p.run.as_deref(), how)?;
+            if let Went::Held(why) = send(root, state, c, source, &p, x, by, p.run.as_deref(), how)? {
+                return Err(crate::CptError::refused(format!(
+                    "{item} does not go to '{to}' now: {why}. Held content goes on by itself once a person lets it through (cpt filter pass {to} {}); --keep leaves it in '{cc}'",
+                    &p.hash[..12]
+                )));
+            }
             crate::autonomy::person_decided(state, &["dispatch"], item, to.as_str(), by)?;
             Ok(json!({ "item": item, "sent": to }))
         }

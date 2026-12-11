@@ -361,6 +361,17 @@ pub fn strongest(outcomes: &[Outcome]) -> (Verdict, Vec<String>) {
     (v, flags)
 }
 
+/// Why content with this outcome does not go on now (out of its compartment, or into
+/// another's inbox), if it does not: a filter refuses it, or holds it until a person lets
+/// it through. One reading for every such move, so none of them is the lenient one.
+pub fn stops(o: &Outcome) -> Option<String> {
+    match o.effective() {
+        Verdict::Refuse => Some(format!("a filter refuses it ({})", o.flags().join(", "))),
+        Verdict::Hold => Some(format!("a filter holds it for the person ({}): cpt filter lists it", o.flags().join(", "))),
+        _ => None,
+    }
+}
+
 /// Why `outcomes` keep a rule (not a person) from deciding, if they do.
 pub fn person_only_any(outcomes: &[Outcome]) -> Option<String> {
     let (v, flags) = strongest(outcomes);

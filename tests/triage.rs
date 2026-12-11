@@ -55,7 +55,7 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     label("company-c", "[intake.from-me]\nkind = \"routed\"\nfrom = \"self/mail\"\nabout = \"C: plans and contracts\"\nclassified = \"auto\"\n");
     std::env::set_var("CPT_CONFIG_DIR", &config);
     intake::poll(&Ctx { root: &root, state: &state, now: 1000, force: true }, None, &Mail).unwrap();
-    let out = classify::run(&root, &state, &Sorter, "program", 1000).unwrap();
+    let out = classify::run(&root, &state, &Sorter, "program", 1000, &|_, _| None).unwrap();
     assert_eq!(out.iter().filter(|x| x.outcome == "sent").count(), 2, "{out:?}");
 
     // Mine: one, with what and by when, and a note in the queue under company-c.

@@ -242,20 +242,20 @@ fn share_takes_results_from_out_and_holds_back_third_compartment_information() {
     // An untagged result goes to share/<to>/.
     t.w("company-a/work/plan.md", "A plan");
     let out = accept(&t, "company-a", "company-a/work/plan.md");
-    let shared = life::share(&out[0], &T::id("company-b"), &t.root, "person:me").unwrap();
+    let shared = life::share(&out[0], &T::id("company-b"), &t.root, "person:me", None).unwrap();
     assert_eq!(shared, t.p("company-a/share/company-b/plan.md"));
     assert_eq!(t.tool("company-b", "rb", "Read", "company-a/share/company-b/plan.md"), None, "the agreement covers it");
     // Only from out/.
-    assert!(life::share(&t.p("company-a/work/plan.md"), &T::id("company-b"), &t.root, "me").unwrap_err().message.contains("out/"));
+    assert!(life::share(&t.p("company-a/work/plan.md"), &T::id("company-b"), &t.root, "me", None).unwrap_err().message.contains("out/"));
 
     // B's result carries A's information: not to C, but back to A it may go.
     t.tool("company-b", "rb", "Read", "company-a/share/company-b/plan.md");
     t.tool("company-b", "rb", "Write", "company-b/work/answer.md");
     t.w("company-b/work/answer.md", "answer");
     let out = accept(&t, "company-b", "company-b/work/answer.md");
-    let why = life::share(&out[0], &T::id("company-c"), &t.root, "me").unwrap_err();
+    let why = life::share(&out[0], &T::id("company-c"), &t.root, "me", None).unwrap_err();
     assert!(why.message.contains("company-a (nda-ab)") && why.message.contains("cpt release"), "{why}");
-    assert!(life::share(&out[0], &T::id("company-a"), &t.root, "me").is_ok());
+    assert!(life::share(&out[0], &T::id("company-a"), &t.root, "me", None).is_ok());
 }
 
 // ---- memory carries provenance across sessions -------------------------------------------

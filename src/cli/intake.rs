@@ -251,22 +251,29 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         // The poll's lock is let go first: agents take long, and the next poll (or a
         // capture) need not wait for them. Handoffs have their own lock per compartment.
         // The classifiers first: what they send on opens works that are handed on next.
-        let classified = if no_run {
-            Vec::new()
-        } else {
-            match cpt::classify::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix()) {
-                Ok(c) => c,
-                Err(e) => vec![cpt::classify::Classified {
-                    compartment: String::new(),
-                    source: String::new(),
-                    id: String::new(),
-                    outcome: "error",
-                    to: None,
-                    run: None,
-                    error: Some(e),
-                }],
-            }
+        let failed = |e: String| cpt::classify::Classified {
+            compartment: String::new(),
+            source: String::new(),
+            id: String::new(),
+            outcome: "error",
+            to: None,
+            run: None,
+            error: Some(e),
         };
+        // What a filter kept back and a person let through goes on (no agent is asked).
+        let mut classified = cpt::classify::release_held(&root, &state).unwrap_or_else(|e| vec![failed(e)]);
+        if !no_run {
+            // A dispatch rule's keys read the item where it came in, before it is sent on.
+            let by_rule = |a: &cpt::autonomy::Ask, item: &Path| {
+                let c = cpt::CompartmentId::new(a.compartment).ok()?;
+                let task = key_task(item, &format!("it is sent on to the compartment '{}', as that compartment's own", a.what));
+                by_rule("cpt intake dispatch", a, &root, Some((&c, task))).ok()
+            };
+            match cpt::classify::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &by_rule) {
+                Ok(c) => classified.extend(c),
+                Err(e) => classified.push(failed(e)),
+            }
+        }
         let ran = if no_run {
             Vec::new()
         } else {
