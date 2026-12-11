@@ -9,26 +9,15 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 fn tree(labels: &[(&str, &str)]) -> T {
-    // Never the person's own policy (~/.config/cpt): one empty place for every test here.
-    std::env::set_var("CPT_CONFIG_DIR", std::env::temp_dir().join("cpt-teams-test-no-config"));
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    for (c, rest) in labels {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{rest}")).unwrap();
-    }
-    T { root, state: base.join("state"), _t: t }
+    tree::no_own_config("teams");
+    let t = T::new();
+    t.labels(labels);
+    t
 }
 
 struct Mail(Mutex<Value>);
@@ -415,8 +404,7 @@ fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
     };
     let tools = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
     assert!(!tools.to_string().contains("\"delegate\""));
-    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "delegate", "arguments": { "role": "writer", "task": "x", "writes": ["work/reports/a.html"] } } })).unwrap();
-    assert_eq!(r["result"]["isError"], true);
+    assert!(!tree::mcp_call(&s, "delegate", json!({ "role": "writer", "task": "x", "writes": ["work/reports/a.html"] })).0);
 }
 
 #[test]
@@ -440,12 +428,10 @@ fn labels_check_orchestrators_and_their_teams() {
 #[test]
 fn no_launch_is_started_as_a_member_without_a_live_grant() {
     let t = team_tree();
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let o = tree::cpt()
         .args(["run", "--client-cpt-ask", "--delegated-by", "run-1-1", "--role", "writer", "--print"])
         .current_dir(t.root.join("company-b"))
         .env("CPT_STATE_DIR", &t.state)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
         .output()
         .unwrap();
     assert!(!o.status.success());

@@ -4,6 +4,8 @@ use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
     _tmp: tempfile::TempDir,
@@ -190,7 +192,7 @@ fn a_launch_is_the_one_whose_key_is_shown_not_the_one_named() {
     assert!(l.claimed(Some(&key), Some("company-c"), Some("reader")).unwrap_err().contains("was started for 'company-b'"));
     assert!(l.claimed(Some(&key), Some("company-b"), Some("coder")).unwrap_err().contains("was started as 'reader'"));
     let cpt = |key: Option<&str>| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(["check", "read", "x.md"]).current_dir(t.p("b")).env("CPT_SESSION", "company-b").env("CPT_RUN", "r7").env("CPT_ROOT", &t.root);
         c.env("CPT_STATE_DIR", t.base.join("state")).env("CPT_CONFIG_DIR", t.base.join("config")).env_remove(life::KEY_ENV);
         if let Some(k) = key {

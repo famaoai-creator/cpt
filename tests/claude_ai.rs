@@ -4,10 +4,12 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
-    _t: tempfile::TempDir,
+    _t: tree::Tree,
     root: PathBuf,
     state: PathBuf,
     bin: PathBuf,
@@ -36,23 +38,11 @@ fn spilled_transcript(input: &str, path: &str) -> String {
 }
 
 fn tree(allow: &str) -> T {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    for c in ["company-a", "company-b"] {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n")).unwrap();
-    }
-    fs::write(
-        root.join("company-b/.label.toml"),
-        format!("compartment = \"company-b\"\nallow = [{allow}]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\nllms = []\n"),
-    )
-    .unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    let state = base.join("state");
-    fs::create_dir_all(state.join("agents/company-b")).unwrap();
-    let bin = base.join("bin");
-    fs::create_dir_all(&bin).unwrap();
+    let t = tree::Tree::new();
+    t.label("company-a", "company-a", "");
+    t.label("company-b", "company-b", &format!("allow = [{allow}]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\nllms = []\n"));
+    fs::create_dir_all(t.state.join("agents/company-b")).unwrap();
+    let bin = t.base.join("bin");
     // A fake claude: records its arguments and environment, prints the transcript in ./answer.
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = mcp ]; then printf 'claude.ai Gmail: https://g - \\342\\234\\223 Connected\\nclaude.ai Slack: https://s - \\342\\234\\223 Connected\\n'; exit 0; fi\n\
@@ -61,19 +51,14 @@ fn tree(allow: &str) -> T {
          sed -e \"s#@SPILL@#$d/r.txt#g\" -e \"s#@HOME@#$CLAUDE_CONFIG_DIR#g\" '{b}/answer'\n",
         b = bin.display()
     );
-    fs::write(bin.join("claude"), script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    T { root, state, bin, _t: t }
+    tree::program(&bin.join("claude"), &script);
+    T { root: t.root.clone(), state: t.state.clone(), bin, _t: t }
 }
 
 impl T {
     /// The cpt MCP server of a company-b session: the answers to `calls`, in order.
     fn mcp(&self, role: Option<&str>, calls: &[Value]) -> Vec<Value> {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.arg("mcp").current_dir(self.root.join("company-b")).env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
         c.env("CPT_SESSION", "company-b").env("CPT_RUN", "r1").env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", self.state.join("cfg"));
         c.env("ANTHROPIC_API_KEY", "sk-from-the-shell").env("HOME", &self.state).env_remove("CPT_ROLE");

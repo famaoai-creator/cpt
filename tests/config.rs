@@ -6,7 +6,9 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -31,11 +33,9 @@ impl T {
 
     /// `cpt <args>` with `input` on its standard input: success, its JSON answer or error line, exit code.
     fn cpt(&self, args: &[&str], input: Option<&Value>, session: Option<&str>) -> (bool, Value, i32) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(args)
             .current_dir(&self.root)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::piped())

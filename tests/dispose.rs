@@ -4,9 +4,11 @@ use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
-    _tmp: tempfile::TempDir,
+    _t: tree::Tree,
     root: PathBuf,
     home: PathBuf,
 }
@@ -14,22 +16,14 @@ struct Tree {
 const LATER: &str = "2031-01-01";
 
 fn tree() -> Tree {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let root = base.join("work");
-    let home = base.join("state/agents/company-b");
-    let w = |p: PathBuf, s: &str| {
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, s).unwrap();
-    };
-    w(root.join(ROOT_FILE), "");
-    w(root.join("a/.label.toml"), "compartment = \"company-a\"\n");
-    w(root.join("a/to-b/price.md"), "A's prices");
-    w(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n");
-    w(root.join(AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\nuntil = \"2030-12-31\"\n");
-    w(home.join("projects/-work-b/conv-1234abcd.jsonl"), "the transcript, with A's prices");
-    w(home.join("projects/-work-b/conv-other99.jsonl"), "another conversation");
-    Tree { _tmp: tmp, root, home }
+    let t = tree::Tree::named("work");
+    t.label("a", "company-a", "").write("a/to-b/price.md", "A's prices");
+    t.label("b", "company-b", "allow = [\"claude\"]\n");
+    t.write(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\nuntil = \"2030-12-31\"\n");
+    let home = t.state.join("agents/company-b");
+    tree::write(&home, "projects/-work-b/conv-1234abcd.jsonl", "the transcript, with A's prices");
+    tree::write(&home, "projects/-work-b/conv-other99.jsonl", "another conversation");
+    Tree { root: t.root.clone(), home, _t: t }
 }
 
 fn call(t: &Tree, event: &str, tool: &str, file: Option<PathBuf>) -> Option<String> {
@@ -102,13 +96,7 @@ fn disposal_waits_for_the_end_and_for_the_sessions_then_deletes_and_records() {
 #[test]
 fn only_a_person_disposes() {
     let t = tree();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-        .args(["agreement", "dispose", "nda-ab"])
-        .current_dir(t.root.join("b"))
-        .env_remove("CPT_SESSION")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let out = tree::cpt().args(["agreement", "dispose", "nda-ab"]).current_dir(t.root.join("b")).stdin(std::process::Stdio::null()).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("for a person at a terminal"));
 }

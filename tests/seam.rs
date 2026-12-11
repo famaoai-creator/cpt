@@ -5,6 +5,8 @@ use cpt::seam::{Config, Req};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+#[path = "support/tree.rs"]
+mod tree;
 
 fn pick(c: &Config, os: Os, device: &str, have: &[&str], env: &[&str]) -> Result<String, String> {
     c.choose(os, device, &|p| have.contains(&p), &|e| env.contains(&e)).map(|b| b.id)
@@ -124,7 +126,7 @@ fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
         ),
     )
     .unwrap();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut cmd = tree::cpt();
     cmd.arg("mcp").current_dir(root.join("company-b")).env("PATH", "/usr/bin:/bin");
     cmd.env("CPT_SESSION", "company-b").env("CPT_RUN", "r1").env("CPT_STATE_DIR", base.join("state")).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_ROLE");
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -137,8 +139,7 @@ fn the_operators_speaker_backend_is_what_a_lent_session_speaks_through() {
     assert_ne!(r["result"]["isError"], true, "{r}");
     assert_eq!(fs::read_to_string(&said).unwrap(), "via the operator's backend");
     // cpt device list shows the choice.
-    let o =
-        std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).args(["device", "list"]).env("CPT_CONFIG_DIR", &cfg).env_remove("CPT_SESSION").output().unwrap();
+    let o = tree::cpt().args(["device", "list"]).env("CPT_CONFIG_DIR", &cfg).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     let speaker = v["items"].as_array().unwrap().iter().find(|d| d["device"] == "speaker").unwrap().clone();
     assert_eq!(speaker["backend"], "copy");
@@ -170,7 +171,7 @@ kind = \"output\"
 #[test]
 fn a_declared_output_requires_the_accepted_backend_lending_and_the_sessions_role() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let t = tempfile::tempdir().unwrap();
     let base = t.path().canonicalize().unwrap();
     let root = base.join("tree");
@@ -194,7 +195,7 @@ fn a_declared_output_requires_the_accepted_backend_lending_and_the_sessions_role
     );
     fs::write(&file, &manifest).unwrap();
     let invoke = |session: &str, role: Option<&str>| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.arg("mcp").current_dir(root.join(session)).env("CPT_CONFIG_DIR", &cfg).env("CPT_STATE_DIR", &state);
         cmd.env("CPT_SESSION", session).env("CPT_RUN", "r1").env_remove("CPT_ROLE");
         if let Some(role) = role {

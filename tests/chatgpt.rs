@@ -5,10 +5,12 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
-    _t: tempfile::TempDir,
+    _t: tree::Tree,
     root: PathBuf,
     state: PathBuf,
     bin: PathBuf,
@@ -37,33 +39,18 @@ done
 "#;
 
 fn tree(allow: &str) -> T {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    for c in ["company-a", "company-b"] {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n")).unwrap();
-    }
-    fs::write(root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\nallow = [{allow}]\n")).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    let state = base.join("state");
-    fs::create_dir_all(state.join("agents/company-b.codex")).unwrap();
-    fs::write(state.join("agents/company-b.codex/auth.json"), "{}").unwrap();
-    let bin = base.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("codex"), FAKE).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    T { root, state, bin, _t: t }
+    let t = tree::Tree::new();
+    t.label("company-a", "company-a", "").label("company-b", "company-b", &format!("allow = [{allow}]\n"));
+    tree::write(&t.state, "agents/company-b.codex/auth.json", "{}");
+    let bin = t.base.join("bin");
+    tree::program(&bin.join("codex"), FAKE);
+    T { root: t.root.clone(), state: t.state.clone(), bin, _t: t }
 }
 
 impl T {
     fn mcp(&self, calls: &[Value]) -> Vec<Value> {
         let _ = fs::remove_file(self.bin.join("got"));
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.arg("mcp").current_dir(self.root.join("company-b")).env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
         c.env("CPT_SESSION", "company-b").env("CPT_RUN", "r1").env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", self.state.join("cfg"));
         c.env("OPENAI_API_KEY", "sk-from-the-shell").env("HOME", &self.state).env_remove("CPT_ROLE");

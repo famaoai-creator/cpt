@@ -7,7 +7,10 @@ use cpt_client::{Asked, Cpt, Question, Sql, Statement, OPERATOR};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::w;
 
 struct T {
     root: PathBuf,
@@ -15,10 +18,6 @@ struct T {
     config: PathBuf,
     _tmp: tempfile::TempDir,
 }
-
-#[path = "support/files.rs"]
-mod files;
-use files::w;
 
 impl T {
     fn new() -> T {
@@ -39,11 +38,9 @@ impl T {
         Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(self.root.join("company-a")).env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", &self.config)
     }
     fn raw(&self, args: &[&str]) -> (bool, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(&self.root)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())
@@ -251,7 +248,7 @@ fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
 #[test]
 fn a_session_has_no_store_and_a_changed_registration_stops_unattended_use() {
     let t = T::new();
-    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let out = tree::cpt()
         .args(["store"])
         .current_dir(&t.root)
         .env("CPT_RUN", "r1")
@@ -349,7 +346,7 @@ fn the_clients_layout_rule_is_cpts() {
     w(&t.root.join("company-a/sub/.cpt-root.toml"), "");
     fs::create_dir_all(t.root.join("unlabeled")).unwrap();
     for dir in [t.root.join("company-a"), t.root.join("company-a/sub"), t.root.join("unlabeled"), t.root.clone(), outside.clone()] {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["which"]).arg(&dir).current_dir(&t.root).output().unwrap();
+        let out = tree::cpt().args(["which"]).arg(&dir).current_dir(&t.root).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let cpt_root = v["root"].as_str().map(PathBuf::from);
         assert_eq!(cpt_client::layout::managed_root(&dir).unwrap(), cpt_root, "{}", dir.display());
@@ -359,7 +356,7 @@ fn the_clients_layout_rule_is_cpts() {
     assert!(cpt_client::layout::is_managed_root(&t.root).unwrap());
     assert!(!cpt_client::layout::is_managed_root(&t.root.join("company-a/sub")).unwrap());
     // A label outside every tree: an error to cpt, and still no operator's folder.
-    let out = Command::new(env!("CARGO_BIN_EXE_cpt")).args(["which"]).arg(&loose).output().unwrap();
+    let out = tree::cpt().args(["which"]).arg(&loose).output().unwrap();
     assert!(!out.status.success());
     assert!(cpt_client::layout::ruled_by_cpt(&loose).unwrap());
     assert_eq!(cpt_client::layout::managed_root(&loose).unwrap(), None);

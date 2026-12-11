@@ -93,7 +93,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
   - 中核の中だけで使うもの：その処理を受け持つモジュール。時刻は `clock`。ロックは `platform::lock_file` と `platform::try_lock_file`。依頼ごとに動かすプログラムの箱は `platform::confine_for_request`。内部のアドレスの判定と、検査済みのアドレスだけを返すリゾルバーは `egress::internal` と `egress::Pinned`。
   - 中核の外（`projects/`、アダプター、kit）でも使うもの：`cpt_client`（Rust と、その写しの `cpt_client.py`）。名前の検査は `cpt_client::name`、SHA-256 の16進は `cpt_client::sha256_hex`（中核の `audit::sha256_hex` も同じ関数）。ファイルを丸ごと置き換える書き込み（一時ファイルに書いて名前を変える）は `cpt_client::files::replace` と `replace_private`。ホームと cpt の設定・状態のフォルダーは `cpt_client::env::home`、`config_dir`、`state_dir`。今の時刻（秒）は `cpt_client::now_unix`（中核の `clock::now_unix` も同じ関数）。文を切り詰めるのは `cpt_client::clip`。中核の内部を呼ぶために写すことはしません。
   - `cpt_client` に依存しないプログラム（`cpt-box`、`cpt-browser` のように単体で動く MCP サーバー）は、そのクレートの中で一つにまとめます。
-  - テストのヘルパー（木を作る、`cpt` を起動する）：`tests/support/`。
+  - テストのヘルパー：`tests/support/tree.rs`。テスト用のツリー（`Tree`：一時フォルダーにツリー・設定・状態のフォルダー、ラベル、ファイル）、`cpt` の起動（`cpt()`、`Tree::cpt`）、代わりのプログラム（`program`）、MCP ツールの呼び出し（`mcp_call`）。テストのファイルごとに写しを作らず、足りなければここに足します。
 - 安全や整合性を決める処理（内部アドレスの判定、ロック、名前の検証、箱に入れるパスの組み立て、ハッシュ、原子的な書き込み）は、必ず一つの実装にします。写しがあると、片方だけ直って穴になります。
 - 規則が違ってよいのは、理由があるときだけです（例：名前の長さの上限が種類ごとに違う）。そのときも共通の関数に違いを引数で渡し、理由をコメントに書きます。
 - 共通化しなくてよいもの：数行で、変えるときに揃える必要が無いもの。意図した写しで、一致をテストが確かめているもの（`cpt_client.py`）。外部から取り込んだもの（`projects/console/assets/kyberion-ui/`。直すなら上流です）。trait や探索器に差し込む、同じ名前の実装。

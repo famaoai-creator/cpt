@@ -4,6 +4,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// The stand-in: answers each message. A message asking it to `READ-SHARED` makes it read
 /// compartment A's shared file through `cpt read` (recorded like any read under the
@@ -60,10 +62,9 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str], stdin: Option<&str>) -> (bool, String, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(args)
             .current_dir(self.root.join("company-b"))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_CLAUDE", &self.agent)
@@ -208,7 +209,7 @@ fn a_talk_is_checked_before_anything_starts() {
         let (ok, _, err) = t.cpt(&args, None);
         assert!(!ok && err.contains(why), "{args:?}: {err}");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let out = tree::cpt()
         .args(["talk", "--member", "a=claude", "--member", "b=claude", "hi"])
         .current_dir(t.root.join("company-b"))
         .env("CPT_SESSION", "company-b")
@@ -231,7 +232,7 @@ fn a_session_starts_another_to_talk_with() {
     let o: cpt::origin::Origin = [cpt::origin::Source { agreement: "nda-ab".into(), owner: cpt::label::CompartmentId::new("company-a").unwrap() }].into();
     cpt::mail::carry(&t.root, &b, "run-1-1", &o, "test").unwrap();
 
-    let mut mcp = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let mut mcp = tree::cpt()
         .arg("mcp")
         .current_dir(t.root.join("company-b"))
         .env("CPT_SESSION", "company-b")

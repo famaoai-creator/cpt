@@ -2,10 +2,9 @@
 //! may read, leaves out cpt's own files, and every listing is in the log.
 use serde_json::{json, Value};
 use std::fs;
-
-#[path = "support/files.rs"]
-mod files;
-use files::w;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::w;
 
 #[test]
 fn a_session_lists_what_it_may_read_and_nothing_else() {

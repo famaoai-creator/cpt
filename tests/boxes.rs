@@ -1,5 +1,7 @@
 //! The box agents' checks run in: it is tried before it is trusted.
 use cpt::platform::{self, Confine, Os};
+#[path = "support/tree.rs"]
+mod tree;
 
 fn cpt_net_client() -> Vec<String> {
     vec![env!("CARGO_BIN_EXE_cpt").to_owned(), "__netprobe".into()]
@@ -96,7 +98,7 @@ fn the_box_is_chosen_in_the_operators_config() {
     let dir = tempfile::tempdir().unwrap();
     let cpt = |toml: &str| {
         std::fs::write(dir.path().join("box.toml"), toml).unwrap();
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).arg("box").env("CPT_CONFIG_DIR", dir.path()).output().unwrap();
+        let o = tree::cpt().arg("box").env("CPT_CONFIG_DIR", dir.path()).output().unwrap();
         (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
     assert!(cpt("kind = \"container\"\n").1.contains("needs image"));

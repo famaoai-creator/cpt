@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 fn kit_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/meeting-minutes")
@@ -33,14 +35,13 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let o = tree::cpt()
             .args(args)
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .env("HOME", &self.base)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_STATE_DIR", &self.state)
-            .env_remove("CPT_SESSION")
             .output()
             .unwrap();
         let out = String::from_utf8_lossy(&o.stdout).into_owned();

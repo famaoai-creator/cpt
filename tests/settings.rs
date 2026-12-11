@@ -4,24 +4,22 @@ use cpt::*;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
-    _tmp: tempfile::TempDir,
+    _t: tree::Tree,
     root: PathBuf,
     home: PathBuf,
 }
 
 fn tree() -> Tree {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let root = base.join("work");
-    let home = base.join("state/agents/company-b.codex");
-    fs::create_dir_all(root.join("b")).unwrap();
+    let t = tree::Tree::named("work");
+    t.label("b", "company-b", "allow = [\"codex\"]\n");
+    let home = t.state.join("agents/company-b.codex");
+    tree::write(&home, "config.toml", "# cpt's");
     fs::create_dir_all(home.join("memories")).unwrap();
-    fs::write(root.join(ROOT_FILE), "").unwrap();
-    fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"codex\"]\n").unwrap();
-    fs::write(home.join("config.toml"), "# cpt's").unwrap();
-    Tree { _tmp: tmp, root, home }
+    Tree { root: t.root.clone(), home, _t: t }
 }
 
 fn write(t: &Tree, run: &str, file: &Path) -> Option<String> {

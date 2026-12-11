@@ -5,27 +5,16 @@
 use serde_json::json;
 use std::fs;
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-struct T {
-    _t: tempfile::TempDir,
-    root: std::path::PathBuf,
-    config: std::path::PathBuf,
-    state: std::path::PathBuf,
-}
-
 fn tree() -> T {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(root.join("company-a")).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = [\"claude\"]\n").unwrap();
-    let (config, state) = (base.join("config"), base.join("state"));
-    fs::create_dir_all(&config).unwrap();
-    fs::create_dir_all(&state).unwrap();
-    T { _t: t, root, config, state }
+    let t = T::new();
+    t.label("company-a", "company-a", "allow = [\"claude\"]\n");
+    t
 }
 
 /// A grant for `pid` as `cpt console grant` keeps it (made here: no terminal in tests).
@@ -38,7 +27,7 @@ fn plant(t: &T, id: &str, pid: u32, expires_in: i64) {
 }
 
 fn cpt(t: &T, args: &[&str], grant: Option<&str>) -> std::process::Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(args)
         .current_dir(&t.root)
         .env_clear()
@@ -107,7 +96,7 @@ fn nothing_else_acts_for_the_person() {
         .unwrap();
     assert!(refused(o), "only the granted process's own children");
     // Under an agent session, never.
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["ext", "accept"])
         .current_dir(&t.root)
         .env_clear()
@@ -133,7 +122,7 @@ fn nothing_else_acts_for_the_person() {
 
 fn send(t: &T, args: &[&str], input: &serde_json::Value, grant: Option<&str>) -> std::process::Output {
     use std::io::Write;
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(args)
         .current_dir(&t.root)
         .env_clear()
@@ -255,7 +244,7 @@ fn the_person_keeps_an_agenda_per_compartment() {
     let all = run(&["agenda", "--to", "2099-12-31"]).unwrap();
     let ids: Vec<&str> = all["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
     assert!(ids.contains(&a.as_str()) && ids.contains(&b.as_str()) && ids.iter().filter(|i| **i == "agreement:nda").count() == 2, "{ids:?}");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut c = tree::cpt();
     c.args(["agenda", "--to", "2099-12-31"])
         .current_dir(&t.root)
         .env_clear()
@@ -281,7 +270,7 @@ fn the_person_keeps_an_agenda_per_compartment() {
     let open = run(&["agenda", "--to", "2099-12-31"]).unwrap();
     assert!(!open["items"].as_array().unwrap().iter().any(|i| i["id"] == b.as_str()), "cancelled: out of the default view");
     // A program set up in one compartment's folder reads that compartment's agenda.
-    let mut here = Command::new(env!("CARGO_BIN_EXE_cpt"));
+    let mut here = tree::cpt();
     here.args(["agenda", "--here", "--to", "2099-12-31", "--all"])
         .current_dir(t.root.join("company-b"))
         .env("CPT_CONFIG_DIR", &t.config)

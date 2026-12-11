@@ -2,9 +2,11 @@
 use cpt::perceive::{self, Engine, Verb};
 use cpt::work::{self, Criterion, Status, Verdict};
 use cpt::*;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
     _tmp: tempfile::TempDir,
@@ -55,12 +57,6 @@ impl Tree {
             terminals: Default::default(),
         }
     }
-}
-
-fn call(s: &mcp::Server, name: &str, args: Value) -> (bool, String) {
-    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
-    let res = &r["result"];
-    (!res["isError"].as_bool().unwrap(), res["content"][0]["text"].as_str().unwrap().to_owned())
 }
 
 // ---- connections ---------------------------------------------------------------------
@@ -499,11 +495,9 @@ fn pptx_filter_remove_names_the_slides_that_go() {
     let base = dir.path().canonicalize().unwrap();
     fs::write(base.join("d.md"), "# One\n\nfirst\n\n---\n\n# Two\n\nsecond\n").unwrap();
     let cpt = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(&base)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env("CPT_STATE_DIR", base.join("state"))
             .env("CPT_CONFIG_DIR", base.join("config"))
             .stdin(std::process::Stdio::null())
@@ -590,13 +584,8 @@ fn rework_reopens_and_works_stay_in_their_compartment() {
 #[test]
 fn the_cli_keeps_review_for_people() {
     let t = Tree::new();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
-        .args(["work", "review", "w1"])
-        .current_dir(t.p("b"))
-        .env("CPT_SESSION", "company-b")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let out =
+        tree::cpt().args(["work", "review", "w1"]).current_dir(t.p("b")).env("CPT_SESSION", "company-b").stdin(std::process::Stdio::null()).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("for a person"));
 }
 
@@ -619,12 +608,12 @@ fn mcp_speaks_the_protocol() {
 #[test]
 fn mcp_needs_a_compartment_and_checks_it() {
     let t = Tree::new();
-    let (ok, text) = call(&t.mcp(None, "r1"), "read", json!({ "path": "notes.txt" }));
+    let (ok, text) = tree::mcp_call(&t.mcp(None, "r1"), "read", json!({ "path": "notes.txt" }));
     assert!(!ok && text.contains("CPT_SESSION"));
     let s = t.mcp(Some("company-b"), "r1");
-    let (ok, text) = call(&s, "read", json!({ "path": "notes.txt" }));
+    let (ok, text) = tree::mcp_call(&s, "read", json!({ "path": "notes.txt" }));
     assert!(ok && text.contains("B notes"), "{text}");
-    let (ok, text) = call(&s, "read", json!({ "path": "../a/secret.md" }));
+    let (ok, text) = tree::mcp_call(&s, "read", json!({ "path": "../a/secret.md" }));
     assert!(!ok && text.contains("may not read"), "{text}");
 }
 
@@ -632,7 +621,7 @@ fn mcp_needs_a_compartment_and_checks_it() {
 fn what_mcp_reads_tags_what_the_same_run_writes() {
     let t = Tree::new();
     let s = t.mcp(Some("company-b"), "run-9");
-    assert!(call(&s, "read", json!({ "path": "../a/to-b/price.md" })).0);
+    assert!(tree::mcp_call(&s, "read", json!({ "path": "../a/to-b/price.md" })).0);
     // The same launch writes through Claude Code's Write tool.
     let payload = json!({
         "cwd": t.p("b"), "session_id": "claude-1", "hook_event_name": "PreToolUse",
@@ -648,13 +637,13 @@ fn what_mcp_reads_tags_what_the_same_run_writes() {
 fn mcp_runs_the_work_loop_up_to_delivery() {
     let t = Tree::new();
     let s = t.mcp(Some("company-b"), "r1");
-    let (ok, text) = call(&s, "work_open", json!({ "goal": "summary", "artifacts": ["summary.md"], "asks": ["clear?"] }));
+    let (ok, text) = tree::mcp_call(&s, "work_open", json!({ "goal": "summary", "artifacts": ["summary.md"], "asks": ["clear?"] }));
     assert!(ok && text == "opened w1", "{text}");
     t.w("b/summary.md", "s");
-    assert!(call(&s, "work_evidence", json!({ "id": "w1", "criterion": 0 })).0);
-    let (ok, text) = call(&s, "work_deliver", json!({ "id": "w1" }));
+    assert!(tree::mcp_call(&s, "work_evidence", json!({ "id": "w1", "criterion": 0 })).0);
+    let (ok, text) = tree::mcp_call(&s, "work_deliver", json!({ "id": "w1" }));
     assert!(ok && text.contains("cpt work review w1"), "{text}");
-    let (_, shown) = call(&s, "work_show", json!({ "id": "w1" }));
+    let (_, shown) = tree::mcp_call(&s, "work_show", json!({ "id": "w1" }));
     assert!(shown.contains("\"delivered\"") && shown.contains("agent:r1"), "{shown}");
 }
 
@@ -785,9 +774,7 @@ fn detection_suggests_connections_without_revealing_secrets() {
     let bin = home.path().join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     let fake = bin.join("claude");
-    fs::write(&fake, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    tree::program(&fake, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n");
     let found = detect::agents(home.path(), Some(std::ffi::OsStr::new("/nonexistent")));
     assert_eq!(found.len(), 1);
     assert!(found[0].detail.starts_with("9.9.9 (Claude Code)") && found[0].usable_by_cpt_run);

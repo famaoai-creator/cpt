@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -33,11 +35,9 @@ impl T {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut c = tree::cpt();
         c.args(args)
             .current_dir(self.root.join("b"))
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .env_remove("CPT_ROOT")
             .env_remove("CPT_ROLE")
             .env_remove("CPT_AGENT_HOME")

@@ -5,7 +5,9 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -42,10 +44,9 @@ impl T {
         p.display().to_string()
     }
     fn cpt_in(&self, dir: &str, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(args)
             .current_dir(self.root.join(dir))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())
@@ -194,12 +195,7 @@ fn a_session_cannot_write_or_read_another_compartments_definitions() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |args: Value| {
-        server
-            .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "definitions", "arguments": args } }))
-            .unwrap()
-            .to_string()
-    };
+    let call = |args: Value| tree::mcp_call(&server, "definitions", args).1;
     assert!(call(json!({ "type": "cpt.glossary/1", "name": "staff" })).contains("of company-b"));
     assert!(call(json!({ "compartment": "common" })).contains("staff"));
     let r = call(json!({ "compartment": "company-c" }));

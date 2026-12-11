@@ -6,7 +6,9 @@ use cpt::proposal;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -54,10 +56,9 @@ impl T {
         serde_json::to_string(&cpt::audit::read(&self.root, None, None).unwrap()).unwrap()
     }
     fn cpt_in(&self, dir: &str, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.args(args)
             .current_dir(self.root.join(dir))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())
@@ -166,12 +167,7 @@ fn a_grant_for_another_compartment_or_every_one_is_not_proposed() {
         talks: Default::default(),
         terminals: Default::default(),
     };
-    let call = |text: &str| {
-        server
-            .handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "propose_extension_grant", "arguments": { "name": "recorder", "text": text, "why": "meeting" } } }))
-            .unwrap()
-            .to_string()
-    };
+    let call = |text: &str| tree::mcp_call(&server, "propose_extension_grant", json!({ "name": "recorder", "text": text, "why": "meeting" })).1;
     assert!(call(&grant("[\"company-b\"]")).contains("alone"));
     assert!(call(&grant("[\"company-a\"]")).contains("waits in the person's queue"));
     // On the command line too: a session of company-a does not name company-b.
@@ -184,10 +180,9 @@ fn a_grant_for_another_compartment_or_every_one_is_not_proposed() {
     assert_eq!((v["what"].as_str(), v["ext"].as_str(), v["compartment"].as_str()), (Some("ext"), Some("recorder"), Some("company-a")), "{v}");
     // A session whose compartment cpt cannot tell (outside every compartment) names none.
     t.w(&t.root.join("recorder.toml"), &grant("[\"company-b\"]"));
-    let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let out = tree::cpt()
         .args(["ext", "propose", "recorder.toml", "--compartment", "company-b", "--why", "x"])
         .current_dir(&t.root)
-        .env_remove("CPT_SESSION")
         .env("CPT_RUN", "r1")
         .env("CPT_STATE_DIR", &t.state)
         .env("CPT_CONFIG_DIR", &t.config)

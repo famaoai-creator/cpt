@@ -2,12 +2,14 @@
 use cpt::*;
 use serde_json::json;
 use std::fs;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
-fn tree() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    fs::write(root.join(ROOT_FILE), "").unwrap();
-    (tmp, root)
+fn tree() -> (Tree, std::path::PathBuf) {
+    let t = Tree::new();
+    let root = t.root.clone();
+    (t, root)
 }
 
 fn read_event(root: &std::path::Path, run: &str, owner: &str) {

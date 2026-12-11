@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 struct T {
     _t: tempfile::TempDir,
@@ -35,15 +37,7 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
-            .args(args)
-            .current_dir(&self.root)
-            .env("CPT_STATE_DIR", &self.state)
-            .env("CPT_CONFIG_DIR", &self.config)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
-            .output()
-            .unwrap();
+        let o = tree::cpt().args(args).current_dir(&self.root).env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", &self.config).output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout).into_owned();
         (o.status.success(), serde_json::from_str(&out).unwrap_or(Value::Null), String::from_utf8_lossy(&o.stderr).into_owned())
     }
@@ -124,7 +118,7 @@ fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
     let (ok, _, err) = t.cpt(&["loop", "schedule", "x", "install"]);
     assert!(!ok && err.contains("for a person"), "{err}");
     // A session does not run loops.
-    let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let o = tree::cpt()
         .args(["loop", "run", "x"])
         .current_dir(&t.root)
         .env("CPT_STATE_DIR", &t.state)
@@ -140,14 +134,7 @@ fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
     let t = T::new();
     let mark = t.mark();
     t.define(&format!("echo start >> {m}; (sleep 3; echo descendant >> {m}) & wait; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
-    let first = Command::new(env!("CARGO_BIN_EXE_cpt"))
-        .args(["loop", "run", "x"])
-        .current_dir(&t.root)
-        .env("CPT_STATE_DIR", &t.state)
-        .env("CPT_CONFIG_DIR", &t.config)
-        .env_remove("CPT_SESSION")
-        .spawn()
-        .unwrap();
+    let first = tree::cpt().args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).spawn().unwrap();
     // Wait until the first has started its program.
     for _ in 0..100 {
         if lines(&mark) > 0 {
@@ -278,7 +265,7 @@ esac
     unlockpt(&master).unwrap();
     let terminal = ptsname(&master, Vec::new()).unwrap();
     let run = |action| {
-        Command::new(env!("CARGO_BIN_EXE_cpt"))
+        tree::cpt()
             .args(["intake", "schedule", action])
             .stdin(fs::File::open(terminal.to_str().unwrap()).unwrap())
             .current_dir(&t.root)
@@ -286,8 +273,6 @@ esac
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("CPT_STATE_DIR", &t.state)
             .env("CPT_CONFIG_DIR", &t.config)
-            .env_remove("CPT_SESSION")
-            .env_remove("CPT_RUN")
             .output()
             .unwrap()
     };

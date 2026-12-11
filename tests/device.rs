@@ -5,7 +5,10 @@ use cpt::platform::{parse_front_window, FrontWindow, Os, Shot};
 use cpt::CompartmentId;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree as T;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake";
 
@@ -31,23 +34,10 @@ goal = "Write down what {path} shows"
 artifact = ["work/notes/{sid}.md"]
 "#;
 
-struct T {
-    _t: tempfile::TempDir,
-    root: PathBuf,
-    state: PathBuf,
-}
-
 fn tree(labels: &[(&str, &str)]) -> T {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let root = base.join("tree");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    for (c, rest) in labels {
-        fs::create_dir_all(root.join(c)).unwrap();
-        fs::write(root.join(c).join(".label.toml"), format!("compartment = \"{c}\"\n{rest}")).unwrap();
-    }
-    T { root, state: base.join("state"), _t: t }
+    let t = T::new();
+    t.labels(labels);
+    t
 }
 
 /// A screen whose front window is `app`.
@@ -195,8 +185,8 @@ fn each_os_sees_its_screen_its_own_way() {
 fn the_commands_are_the_persons() {
     let t = tree(&[("self", SELF), ("company-b", ACCEPTS)]);
     let cpt = |args: &[&str], session: Option<&str>| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        let mut c = tree::cpt();
+        c.args(args).current_dir(&t.root).env("CPT_STATE_DIR", &t.state);
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
@@ -319,16 +309,14 @@ fn each_os_records_and_speaks_its_own_way() {
 #[test]
 fn a_session_says_things_only_where_the_speaker_is_lent() {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     let t = tree(&[("self", MIC), ("company-b", MIC_IN), ("company-a", "")]);
     let bin = t.root.parent().unwrap().join("bin");
     fs::create_dir_all(&bin).unwrap();
     for name in ["say", "espeak-ng"] {
-        fs::write(bin.join(name), "#!/bin/sh\ncat \"$2\" > \"$(dirname \"$0\")/said\"\n").unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        tree::program(&bin.join(name), "#!/bin/sh\ncat \"$2\" > \"$(dirname \"$0\")/said\"\n");
     }
     let mcp = |c: &str, calls: &[Value]| -> Vec<Value> {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = tree::cpt();
         cmd.arg("mcp").current_dir(t.root.join(c)).env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         cmd.env("CPT_SESSION", c).env("CPT_RUN", "r1").env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", t.state.join("cfg")).env_remove("CPT_ROLE");
         cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -458,8 +446,8 @@ fn a_declared_input_lands_only_after_a_person_captures_it() {
     )
     .unwrap();
     let caller = |args: &[&str]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args).current_dir(&t.root).env("CPT_CONFIG_DIR", &config).env("CPT_STATE_DIR", &t.state).env_remove("CPT_SESSION").env_remove("CPT_RUN");
+        let mut c = tree::cpt();
+        c.args(args).current_dir(&t.root).env("CPT_CONFIG_DIR", &config).env("CPT_STATE_DIR", &t.state);
         c
     };
     let out = |args: &[&str]| caller(args).output().unwrap();

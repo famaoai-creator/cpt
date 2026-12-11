@@ -1,7 +1,8 @@
 //! Proofs about the person's policy with Cedar's symbolic compiler. They need cvc5 (the
 //! `CVC5` variable or `cvc5` on PATH); without it these tests say so and pass.
 use std::fs;
-use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 fn have_cvc5() -> bool {
     std::env::var_os("CVC5").is_some() || std::process::Command::new("cvc5").arg("--version").output().is_ok()
@@ -77,7 +78,7 @@ done
     assert_eq!(r.solver, "local");
     assert!(!r.ok && !r.complete);
     assert!(r.inconclusive.iter().any(|f| f.note.as_deref().is_some_and(|e| e.to_lowercase().contains("unknown"))), "{r:?}");
-    let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let o = tree::cpt()
         .args(["autonomy", "verify", "--prove"])
         .env("CPT_CONFIG_DIR", t.path())
         .env("CPT_STATE_DIR", t.path())
@@ -109,7 +110,7 @@ fn a_session_cannot_start_a_custom_solver_from_substituted_config() {
     let t = tempfile::tempdir().unwrap();
     policy(t.path(), "owner = \"P\"\n", None);
     for env in ["CPT_SESSION", "CPT_RUN"] {
-        let o = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let o = tree::cpt()
             .args(["autonomy", "verify", "--prove", "--solver", "local"])
             .env("CPT_CONFIG_DIR", t.path())
             .env("CPT_STATE_DIR", t.path())

@@ -4,29 +4,17 @@
 use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-
-struct Tree {
-    _t: tempfile::TempDir,
-    root: std::path::PathBuf,
-    config: std::path::PathBuf,
-    state: std::path::PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
 fn tree(llm: &str) -> Tree {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let (root, config, state) = (base.join("work"), base.join("cfg"), base.join("state"));
-    std::fs::create_dir_all(root.join("b/work")).unwrap();
-    std::fs::create_dir_all(root.join("a")).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    std::fs::write(root.join("b/.label.toml"), format!("compartment = \"company-b\"\nallow = [\"{llm}\"]\n")).unwrap();
-    std::fs::write(root.join("a/.label.toml"), "compartment = \"company-a\"\nallow = []\n").unwrap();
-    std::fs::write(root.join("a/secret.txt"), "company-a secret").unwrap();
-    std::fs::write(root.join("b/hello.txt"), "hello-in-b").unwrap();
-    cpt::life::start_with(&root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", llm, 99999990, Default::default()).unwrap();
-    Tree { root, config, state, _t: t }
+    let t = Tree::named("work");
+    t.label("b", "company-b", &format!("allow = [\"{llm}\"]\n")).label("a", "company-a", "allow = []\n");
+    t.write("a/secret.txt", "company-a secret").write("b/hello.txt", "hello-in-b");
+    std::fs::create_dir_all(t.root.join("b/work")).unwrap();
+    cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", llm, 99999990, Default::default()).unwrap();
+    t
 }
 
 fn server(t: &Tree) -> cpt::mcp::Server {
@@ -49,8 +37,8 @@ fn list(server: &cpt::mcp::Server) -> Vec<String> {
 }
 
 fn call(server: &cpt::mcp::Server, name: &str, args: Value) -> (bool, String) {
-    let r = server.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
-    (r["result"]["isError"] == true, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    let (ok, text) = tree::mcp_call(server, name, args);
+    (!ok, text)
 }
 
 #[test]

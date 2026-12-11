@@ -4,13 +4,14 @@ use cpt::*;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
-fn tree() -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("work");
-    fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(ROOT_FILE), "").unwrap();
-    (tmp, root)
+fn tree() -> (Tree, PathBuf) {
+    let t = Tree::named("work");
+    let root = t.root.clone();
+    (t, root)
 }
 
 fn note(root: &std::path::Path, i: usize) {
@@ -276,7 +277,7 @@ fn an_index_from_the_start_refuses_a_sealed_segment_that_does_not_begin_at_its_s
 #[test]
 fn a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes() {
     let (t, root) = tree();
-    let state = t.path().join("state");
+    let state = t.state.clone();
     let judged = |subject: &str| {
         json!({ "tool": "cpt judgment", "access": "judgment", "event": "judged", "compartment": "b",
         "decision": "act", "subject": subject, "judge": "role:checker", "passed": true })

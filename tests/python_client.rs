@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 fn canonical() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-client/python/cpt_client.py")
@@ -85,10 +87,8 @@ impl Tree {
 
     /// A stand-in for cpt: a shell script at an absolute path.
     fn fake(&self, name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let p = self.base.join(name);
-        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        tree::program(&p, &format!("#!/bin/sh\n{body}\n"));
         p.display().to_string()
     }
 }

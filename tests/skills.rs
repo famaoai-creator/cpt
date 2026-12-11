@@ -6,40 +6,35 @@ use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+#[path = "support/tree.rs"]
+mod tree;
 
 struct Tree {
-    _tmp: tempfile::TempDir,
+    _t: tree::Tree,
     root: PathBuf,
     agents: PathBuf,
 }
 
 fn tree() -> Tree {
-    let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
-    let t = Tree { root: base.join("work"), agents: base.join("state/agents"), _tmp: tmp };
-    t.w(ROOT_FILE, "");
-    t.w("common/.label.toml", "compartment = \"common\"\n");
-    t.w("a/.label.toml", "compartment = \"company-a\"\n");
-    t.w("a/to-b/price.md", "A's prices");
-    t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude\", \"codex\", \"grok\"]\n");
-    t.w(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+    let t = tree::Tree::named("work");
+    t.label("common", "common", "").label("a", "company-a", "").write("a/to-b/price.md", "A's prices");
+    t.label("b", "company-b", "allow = [\"claude\", \"codex\", \"grok\"]\n")
+        .write(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+    let t = Tree { root: t.root.clone(), agents: t.state.join("agents"), _t: t };
     t.skill("common/knowledge/skills/fix-ci", "Fix CI (common).");
     t
 }
 
 impl Tree {
     fn w(&self, rel: &str, text: &str) {
-        let p = self.root.join(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
+        tree::write(&self.root, rel, text);
     }
     fn p(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
     }
     fn skill(&self, rel: &str, text: &str) {
         self.w(&format!("{rel}/SKILL.md"), text);
-        self.w(&format!("{rel}/scripts/run.sh"), "#!/bin/sh\necho ok\n");
-        fs::set_permissions(self.p(&format!("{rel}/scripts/run.sh")), fs::Permissions::from_mode(0o755)).unwrap();
+        tree::program(&self.p(&format!("{rel}/scripts/run.sh")), "#!/bin/sh\necho ok\n");
     }
     fn plan(&self, llm: &str) -> Result<run::Plan, cpt::CptError> {
         let c = connect::Connections::default();

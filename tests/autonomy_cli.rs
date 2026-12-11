@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
 #[path = "support/tree.rs"]
 mod support;
 
@@ -67,10 +66,9 @@ impl T {
         self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{rules}"));
     }
     fn cpt_in(&self, dir: &str, args: &[&str], session: Option<&str>) -> (bool, String, String) {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cpt"));
+        let mut cmd = support::cpt();
         cmd.args(args)
             .current_dir(self.root.join(dir))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .env("CPT_CLAUDE", &self.agent)
@@ -276,10 +274,9 @@ fn a_failed_turn_says_what_the_agent_said_and_what_fixes_it() {
 /// `cpt` in `dir` by a program, with `input` on standard input.
 fn cpt_fed(t: &T, dir: &str, args: &[&str], input: &str) -> (bool, String, String) {
     use std::io::Write;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cpt"))
+    let mut child = support::cpt()
         .args(args)
         .current_dir(t.root.join(dir))
-        .env_remove("CPT_SESSION")
         .env("CPT_STATE_DIR", &t.state)
         .env("CPT_CONFIG_DIR", &t.config)
         .stdin(Stdio::piped())

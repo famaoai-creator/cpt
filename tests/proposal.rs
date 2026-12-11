@@ -2,15 +2,15 @@
 //! or a program: it waits in the person's queue and is applied by their one word.
 use cpt::proposal;
 use std::fs;
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
-fn tree() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let (root, state, config) = (base.join("tree"), base.join("state"), base.join("config"));
-    fs::create_dir_all(root.join("company-b")).unwrap();
-    fs::create_dir_all(&config).unwrap();
-    fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
-    fs::write(root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = []\n").unwrap();
+/// A tree with company-b; the tree, its config and state folders.
+fn tree() -> (Tree, std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let t = Tree::new();
+    t.label("company-b", "company-b", "allow = []\n");
+    let (root, state, config) = (t.root.clone(), t.state.clone(), t.config.clone());
     (t, root, state, config)
 }
 

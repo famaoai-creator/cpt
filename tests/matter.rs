@@ -7,7 +7,8 @@ use cpt::work::{self, Verdict};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+#[path = "support/tree.rs"]
+mod tree;
 
 const PROCESS: &str = r#"schema = "cpt.process/1"
 name = "fix-issue"
@@ -77,9 +78,7 @@ impl T {
         fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
         fs::write(config.join("processes/fix-issue.toml"), PROCESS).unwrap();
         let script = base.join("bin/gh-facts");
-        fs::write(&script, format!("#!/bin/sh\ncat {}\n", base.join("bin/answer.json").display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        tree::program(&script, &format!("#!/bin/sh\ncat {}\n", base.join("bin/answer.json").display()));
         let sha = cpt::runtime::sha256_file(&script).unwrap();
         fs::write(config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"0s\"\n", script.display())).unwrap();
         let t = T { _t: t, base, root, config, state };
@@ -101,13 +100,8 @@ impl T {
     }
 
     fn cpt(&self, args: &[&str], session: Option<&str>) -> (bool, Value, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-        c.args(args)
-            .current_dir(&self.root)
-            .env("HOME", &self.base)
-            .env("CPT_CONFIG_DIR", &self.config)
-            .env("CPT_STATE_DIR", &self.state)
-            .env_remove("CPT_SESSION");
+        let mut c = tree::cpt();
+        c.args(args).current_dir(&self.root).env("HOME", &self.base).env("CPT_CONFIG_DIR", &self.config).env("CPT_STATE_DIR", &self.state);
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
         }
@@ -532,14 +526,11 @@ fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_recei
     let t = T::new();
     fs::write(t.config.join("processes/wait-ci.toml"), PUSHED).unwrap();
     let script = t.base.join("bin/ci-events");
-    fs::write(
+    tree::program(
         &script,
         "#!/bin/sh\nf=$(/usr/bin/grep -o '\"/[^\"]*/inbox/ci/[^\"]*\"' \"$1\" | /usr/bin/tail -1 | /usr/bin/tr -d '\"')\n\
          if [ -n \"$f\" ]; then /bin/cat \"$f\"; else echo '{\"facts\":[]}'; fi\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let sha = cpt::runtime::sha256_file(&script).unwrap();
     fs::write(
         t.config.join("sources.toml"),

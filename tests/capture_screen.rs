@@ -9,6 +9,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/tree.rs"]
+mod tree;
 
 /// The stand-in app-window backend: `<app> <title> <out>`. Picks the first window of `windows`
 /// (`app<TAB>title` lines; the first is the one in front) of that app whose title holds
@@ -99,10 +101,9 @@ impl T {
         fs::write(p, text).unwrap();
     }
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_cpt"))
+        let out = tree::cpt()
             .args(args)
             .current_dir(self.root.join("company-a"))
-            .env_remove("CPT_SESSION")
             .env("CPT_STATE_DIR", &self.state)
             .env("CPT_CONFIG_DIR", &self.config)
             .stdin(Stdio::null())

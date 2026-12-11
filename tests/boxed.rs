@@ -4,25 +4,16 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-
-struct Tree {
-    _t: tempfile::TempDir,
-    root: std::path::PathBuf,
-    config: std::path::PathBuf,
-    state: std::path::PathBuf,
-}
+#[path = "support/tree.rs"]
+mod tree;
+use tree::Tree;
 
 fn tree(hosts: &str) -> Tree {
-    let t = tempfile::tempdir().unwrap();
-    let base = t.path().canonicalize().unwrap();
-    let (root, config, state) = (base.join("work"), base.join("cfg"), base.join("state"));
-    std::fs::create_dir_all(root.join("b/work")).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(root.join(cpt::ROOT_FILE), "").unwrap();
+    let t = Tree::named("work");
     let allow = if hosts.is_empty() { String::new() } else { format!(", \"{hosts}\"") };
-    std::fs::write(root.join("b/.label.toml"), format!("compartment = \"company-b\"\nallow = [\"claude\"{allow}]\n")).unwrap();
-    Tree { root, config, state, _t: t }
+    t.label("b", "company-b", &format!("allow = [\"claude\"{allow}]\n"));
+    std::fs::create_dir_all(t.root.join("b/work")).unwrap();
+    t
 }
 
 /// An upstream answering anything with a token.

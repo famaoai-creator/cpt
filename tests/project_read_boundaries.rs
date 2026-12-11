@@ -1,16 +1,10 @@
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
+#[path = "support/tree.rs"]
+mod tree;
 
 fn cpt(cwd: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_cpt"))
-        .current_dir(cwd)
-        .args(args)
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
-        .env("CPT_CONFIG_DIR", cwd.join(".test-config"))
-        .env("CPT_STATE_DIR", cwd.join(".test-state"))
-        .output()
-        .unwrap()
+    tree::cpt().current_dir(cwd).args(args).env("CPT_CONFIG_DIR", cwd.join(".test-config")).env("CPT_STATE_DIR", cwd.join(".test-state")).output().unwrap()
 }
 
 #[test]
