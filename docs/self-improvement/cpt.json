@@ -1,0 +1,36 @@
+{
+  "schema": "cpt.dev-project/1",
+  "name": "cpt",
+  "test": {
+    "argv": ["cargo", "test", "--offline", "--workspace", "--locked"],
+    "target": ["--test", "{target}"],
+    "filter": ["{filter}"]
+  },
+  "checks": [
+    { "name": "fmt", "argv": ["cargo", "fmt", "--all", "--check"] },
+    { "name": "clippy", "argv": ["cargo", "clippy", "--offline", "--workspace", "--all-targets", "--", "-D", "warnings"] },
+    { "name": "formal", "argv": ["python3", "docs/formal/check_all.py"] }
+  ],
+  "build": {
+    "output": ".sf-target",
+    "env": {
+      "CARGO_TARGET_DIR": "{output}",
+      "CARGO_BUILD_JOBS": "{jobs}",
+      "RUST_TEST_THREADS": "{jobs}"
+    },
+    "lean_env": {
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_PROFILE_TEST_DEBUG": "line-tables-only",
+      "CARGO_INCREMENTAL": "0"
+    }
+  },
+  "failures": {
+    "names": "^test (.+?) \\.\\.\\. FAILED$",
+    "blocks": [
+      "^---- .+? ----\\n.*?(?=^---- .+? ----$|^failures:$|^test result: |\\Z)",
+      "^error(?:\\[E\\d+\\])?: .*?(?=\\n\\n|\\Z)"
+    ]
+  },
+  "skills": ["rust-implementer"],
+  "documents": ["docs/development-policy.md"]
+}

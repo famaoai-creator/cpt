@@ -1965,7 +1965,13 @@ do = "github:merge_pull_request"          # 入ったら cpt が頼む。戻せ�
 
 ### キット：仕事のやり方をまとめて入れる（`cpt kit`）
 
-cpt 自身を、窓口の会話から PR まで連続で直す組み合わせ（software-factory キットの検証・検査・PR、レビューの指摘でもう1回まわすこと）は [docs/self-improvement.md](docs/self-improvement.md) にあります。
+software-factory キット（issue から PR まで：案件ごとのチェックアウト、検証・検査・PR、レビューの指摘でもう1回まわすこと）は、どのプロジェクトにも使える進め方です。言語もプロジェクトも知りません。何をテストと検査として流すか、ビルドの環境、失敗の読み方、実装役の skill と従う文書は、運用者が書くプロジェクト定義（`cpt.dev-project/1`、接続 `dev` の `DEV_MCP_PROJECT`）が決めます。書き方は [kits/software-factory/README.md](kits/software-factory/README.md) にあります。cpt 自身を、窓口の会話から PR まで連続で直す設定（cpt のプロジェクト定義）は [docs/self-improvement.md](docs/self-improvement.md) にあります。
+
+- **既存の環境に効く変更（software-factory キットの版 2）：** 入れてある版 1 は、入れ直すまでそのまま動きます。版 2 を入れると、次が通らなくなります。直し方は、エラーの文言と [キットの README の「Moving from version 1 of the kit」](kits/software-factory/README.md#moving-from-version-1-of-the-kit) にあります。
+  - プロジェクト定義が無い（`DEV_MCP_PROJECT` を書いていない）：木を作る・テスト・検査・PR の道具が、何を書くかを言って断ります（cpt は案件を止めて人に知らせます）。コマンドを推測して流すことはしません。
+  - `DEV_MCP_CHECKS`：検査はプロジェクト定義の `checks` に書きます。残っていると、移すように言って断ります。書いていないときに流れていた既定の検査（clippy）はなくなりました。
+  - 道具 `cargo_test`（引数 `test`）は `test`（引数 `target`）になりました。前の名前は、工程 develop の版 1 を固定しているラベルのために、同じ動きで答え続けます。工程の版 2 は `dev:test` を頼みます（状態の名前は同じなので、進行中の案件は、人が版 2 を固定した後、今の状態から続きます）。
+  - キットが入れる skill は `implementer` になりました。`rust-implementer` は cpt のもので、キットの外（`docs/self-improvement/skills/`）にあります。ラベルの `[role.implementer]` の `skills` に前の名前だけを書いていると `implementer` が届かないので、足します。
 
 software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。
 
