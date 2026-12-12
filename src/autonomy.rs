@@ -497,6 +497,11 @@ pub struct Effective {
     pub shadowed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_agreed_min: Option<u32>,
+    /// The decisions a pack's `keys_min` leaves this rule too few keys for, and why: it
+    /// never decides them, and no later rule decides in its place (see `consider`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
+    pub keys_short: BTreeMap<String, String>,
     /// close: a pack that says `close_requires_handover` (its name): the rule deletes no
     /// data before the compartment is handed over.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -845,9 +850,10 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
             continue;
         }
+        // A rule short of keys is not dropped: it never decides, but it keeps any
+        // rule behind it from deciding in its place.
         if let Some((name, n)) = packs.iter().find_map(|(name, p)| p.keys_min.get(&r.decision).filter(|n| (r.keys.len() as u32) < **n).map(|n| (name, n))) {
             dropped.push(say(format!("pack '{name}' needs {n} key(s) for {}; the rule names {}", r.decision, r.keys.len())));
-            continue;
         }
         let decisions = vec![r.decision.clone()];
         rules.push(fold(&packs, id, r, decisions, POLICY_FILE.into(), None));
@@ -932,9 +938,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             // What the TOML packs take away, per decision.
             let mut decisions = spec.actions.clone();
             decisions.retain(|d| !packs.values().any(|p| p.forbid.contains(d)));
-            decisions.retain(|d| !packs.values().any(|p| p.keys_min.get(d).is_some_and(|n| (rule.keys.len() as u32) < *n)));
             if decisions.is_empty() {
-                dropped.push(say("the packs forbid every decision it names (or need more keys)".into()));
+                dropped.push(say("the packs forbid every decision it names".into()));
                 continue;
             }
             let written_in = format!("{CEDAR_FILE} ({})", spec.name);
@@ -1113,6 +1118,14 @@ fn fold(
             agreed_min = Some(agreed_min.map_or(n, |m| m.max(n)));
         }
     }
+    let mut keys_short = BTreeMap::new();
+    for (name, p) in packs {
+        for d in &decisions {
+            if let Some(n) = p.keys_min.get(d).filter(|n| (rule.keys.len() as u32) < **n) {
+                keys_short.entry(d.clone()).or_insert_with(|| format!("pack '{name}' needs {n} key(s) for {d}; the rule names {}", rule.keys.len()));
+            }
+        }
+    }
     Effective {
         id,
         rule,
@@ -1121,6 +1134,7 @@ fn fold(
         bound,
         windows,
         shadowed_by,
+        keys_short,
         shadow_agreed_min: agreed_min,
         requires_handover,
         requires_backup,
@@ -1631,6 +1645,11 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
         }
         return Ok(Considered::Person("no rule delegates it".into()));
     };
+    // Keep the first match even when a pack requires more keys. Skipping it could
+    // promote a later live rule when another pack is added.
+    if let Some(reason) = e.keys_short.get(a.decision) {
+        return Ok(Considered::Person(reason.clone()));
+    }
     if let (Some(pack), "close", true, false) = (&e.requires_handover, a.decision, a.delete_data, a.handed_over) {
         return Ok(Considered::Person(format!(
             "pack '{pack}' says close_requires_handover: no rule deletes '{}''s data before it is handed over (cpt handover pack)",
@@ -1906,6 +1925,9 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
     let Some(e) = p.rules.iter().find(|e| e.id == rule && e.covers(a.decision)) else {
         return Ok(Some(format!("rule {rule} is no longer in the policy")));
     };
+    if let Some(reason) = e.keys_short.get(a.decision) {
+        return Ok(Some(reason.clone()));
+    }
     if e.rule.mode != Mode::Live || e.shadowed_by.is_some() {
         return Ok(Some(format!("rule {rule} is no longer live")));
     }
@@ -2740,6 +2762,103 @@ mod tests {
         for bad in ["ext:desk", "ext:Desk/company-b", "ext:desk/Nope", "ext:desk/company-b/", "ext:desk/company-b/a/b"] {
             assert!(check_scope(bad).is_err(), "{bad}");
         }
+    }
+
+    fn share_ask<'a>() -> Ask<'a> {
+        Ask { decision: "share", compartment: "company-b", subject: "company-b:w1", what: "share", ..Default::default() }
+    }
+
+    #[test]
+    fn a_short_cedar_rule_reserves_its_place_only_when_it_matches() {
+        let d = tmp("short_cedar");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n");
+        write(&cfg, "controls/k.toml", "keys_min = { share = 2 }");
+        write(
+            &cfg,
+            CEDAR_FILE,
+            r#"@id("first") @keys("a")
+            permit (principal, action == Cpt::Action::"share", resource == Cpt::Compartment::"company-b");
+            @id("second") @mode("live") @keys("a,b")
+            permit (principal, action == Cpt::Action::"share", resource);"#,
+        );
+        let p = load(&cfg).unwrap();
+        let mut a = share_ask();
+        let now = 1_765_000_000;
+        assert!(matches!(decide(&root, &state, &p, &a, now).unwrap(), Outcome::Person { .. }));
+        a.compartment = "company-c";
+        assert!(matches!(decide(&root, &state, &p, &a, now).unwrap(), Outcome::Live { .. }));
+    }
+
+    #[test]
+    fn tightening_two_packs_cannot_promote_the_third_rule() {
+        let d = tmp("three_rules");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(
+            &cfg,
+            POLICY_FILE,
+            r#"
+owner = "P"
+packs = ["base", "k"]
+[[rule]]
+decision = "share"
+keys = ["a"]
+mode = "live"
+[[rule]]
+decision = "share"
+keys = ["a","b"]
+mode = "shadow"
+[[rule]]
+decision = "share"
+keys = ["a","b","c"]
+mode = "live"
+"#,
+        );
+        write(&cfg, "controls/base.toml", "keys_min = { share = 2 }");
+        for n in [2, 3] {
+            write(&cfg, "controls/k.toml", &format!("keys_min = {{ share = {n} }}\n"));
+            let o = decide(&root, &state.join(n.to_string()), &load(&cfg).unwrap(), &share_ask(), 1_765_000_000).unwrap();
+            assert!(matches!(o, Outcome::Person { .. }), "minimum {n}: {o:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_short_of_keys_never_passes_the_decision_to_a_wider_rule() {
+        let d = tmp("keysmin");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, "controls/k.toml", "keys_min = { share = 2 }\n");
+        let now = 1_765_000_000;
+        // A shadow rule short of keys, a live one behind it: the share is the person's,
+        // not the live rule's (before the fix the live rule decided).
+        write(
+            &cfg,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"shadow\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"live\"\n",
+        );
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Person { .. }), "{o:?}");
+        // A live rule short of keys, even a later shadow rule cannot take over.
+        write(
+            &cfg,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"live\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"shadow\"\n",
+        );
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Person { .. }), "{o:?}");
+        // Keys enough from the start: unchanged.
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"live\"\n");
+        let p = load(&cfg).unwrap();
+        assert!(matches!(decide(&root, &state, &p, &share_ask(), now).unwrap(), Outcome::Live { .. }));
+        // No rule behind it: the person, told why (the rule names too few keys).
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"shadow\"\n");
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Person { why } if why.contains("key")), "{o:?}");
     }
 
     #[test]

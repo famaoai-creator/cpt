@@ -11,7 +11,11 @@ refuse and say what to write.
 
 Tools:
   test        the project's tests in the checkout: the definition's command, in full, or
-              with one target and/or one filter added where the definition says.
+              with one target and/or one filter added where the definition says. With
+              newest_base (the process's verify), the matter's change is first brought onto
+              the remote's newest DEV_MCP_BASE, and that is what is tested: a conflict is a
+              failure (both sides in the report and in the tree), a remote that cannot be
+              reached an error (nothing is tested, the tree is as it was). Git 2.38 or later.
   checks      the operator's checks, in order, each a command (the definition's `checks`).
               The commands are the operator's, never the checkout's or an agent's: the
               implementer changes the code, not what checks it.
@@ -30,11 +34,22 @@ Tools:
               matter's: the person's).
   tidy        the same, only once its PR is merged or closed (a rule may let it go).
   review_notes what the reviewer asked for on the PR's newest commit, written to
-              DEV_MCP_REVIEWS/<matter>.md for the implementer's next round.
+              DEV_MCP_REVIEWS/<matter>.md for the implementer's next round. With
+              DEV_MCP_ASK_BY (logins, by commas), also what those accounts asked for in a
+              comment whose first line is `/changes <commit>` (see gh-review.py).
+  ci_notes    which checks failed on the PR's newest commit, the end of their logs, and
+              whether the base's newest run failed in the same job, written to
+              DEV_MCP_REVIEWS/<matter>.ci.md for the implementer's next round.
+  rerun_failed the failed jobs of the PR's commit `head` run again, once per commit (GitHub
+              Actions only: it counts the attempts). A write outside the machine, asked for
+              through cpt's act decision like publish.
 
 With `matter` (the process passes {matter.id}), test, checks and publish work in that
 matter's tree. Its first publish opens the PR; a later one (after review) adds a commit to the
 same branch. publish answers the PR's `pr` and `repo`, for the process to follow its review.
+After a round caused by CI, a tree without changes whose note says why under the heading
+"Not caused by this change" is answered `rerun` (with `why`): nothing is published, and the
+process asks for rerun_failed.
 When a full test, checks or publish of a matter fails, what failed is written to
 DEV_MCP_FAILURES/<matter>.md for the implementer (who has no shell to ask cpt); the next one
 that passes removes it. A tool that raises answers an error that says what went wrong
@@ -85,7 +100,7 @@ The machine adapter: DEV_MCP_MACHINE = the absolute path of adapters/machine/cpt
 (contract cpt.machine/1). It holds everything that depends on the OS (memory, sleep,
 priority); this connector knows none of it. Without it, only the disk is watched (Python's
 portable disk_usage) and builds run as they are."""
-import datetime, fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import datetime, fcntl, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
 DEFAULT_DIR = os.environ.get("DEV_MCP_DEFAULT_DIR", "")
@@ -96,6 +111,7 @@ TREES = os.environ.get("DEV_MCP_TREES", "")
 REVIEWS = os.environ.get("DEV_MCP_REVIEWS", "")
 FAILURES = os.environ.get("DEV_MCP_FAILURES", "")
 SHARED_TARGET = os.environ.get("DEV_MCP_SHARED_TARGET", "")
+ASK_BY = [a.strip() for a in os.environ.get("DEV_MCP_ASK_BY", "").split(",") if a.strip()]
 GB = 1 << 30
 
 def num(name, default):
@@ -281,7 +297,8 @@ TOOLS = [{
             "dir": {"type": "string"},
             "target": {"type": "string", "description": "one test target, as the project names them (dev:project says how it is passed): the name alone, no option"},
             "filter": {"type": "string", "description": "only the tests the project's test command selects by this text"},
-            "matter": {"type": "string"}
+            "matter": {"type": "string"},
+            "newest_base": {"type": "boolean", "description": "first bring the matter's change onto the remote's newest base branch (cpt's own full run asks for it); a conflict is a failure, with both sides in the report and in the tree"}
         },
     }
 }, {
@@ -312,6 +329,14 @@ TOOLS = [{
     "name": "review_notes",
     "description": "Write what the reviewer asked for on the pull request's newest commit (reviews requesting changes and their line comments) to DEV_MCP_REVIEWS/<matter>.md. Returns status and path.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
+}, {
+    "name": "ci_notes",
+    "description": "Write which checks failed on the pull request's newest commit, the end of their logs and whether the base's newest run failed in the same job, to DEV_MCP_REVIEWS/<matter>.ci.md. Returns status success (none: nothing fails any more), head, failed and base_failed (all, some, none or unknown).",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
+}, {
+    "name": "rerun_failed",
+    "description": "Run the failed GitHub Actions jobs of the pull request's commit `head` again, at most once per commit; otherwise refuse. base_failed only informs whoever decides: whether the base's newest run failed in the same jobs. Returns status.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}, "head": {"type": "string"}, "base_failed": {"type": "string"}}, "required": ["matter", "repo", "pr", "head"]}
 }]
 
 def tree_of(matter):
@@ -613,6 +638,35 @@ def note(matter):
         return (first[:100] or "Change from the software factory"), text
     return none
 
+# What git is told for a commit of the factory's, and for reaching the remote.
+AUTHOR = ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid"]
+CREDENTIAL = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+
+def fetch_base(where, *more, timeout=300):
+    """The remote's newest base, into the checkout's own FETCH_HEAD."""
+    return run(["git", *CREDENTIAL, "fetch", "-q", *more, REMOTE, BASE], where, timeout=timeout)
+
+def ci_path(matter):
+    """What CI said of the matter's pull request. A matter's id has no '.', so
+    this is never another matter's review notes."""
+    return os.path.join(REVIEWS, f"{matter}.ci.md")
+
+def not_caused(matter, real):
+    """Why the implementer says the failed checks are not its change's: its note's section
+    "Not caused by this change", on one line. None without one, or when what ci_notes wrote
+    is not of the commit the tree is at (no check of this commit is known to have failed)."""
+    code, head = run(["git", "rev-parse", "HEAD"], real, timeout=60)
+    try:
+        with open(ci_path(matter), encoding="utf-8", errors="replace") as f:
+            told = f.read(1000)
+    except OSError:
+        return None
+    if code != 0 or not REVIEWS or f"Failed checks of commit {head.strip()}" not in told:
+        return None
+    section = re.split(r"(?im)^#+[ \t]*not caused by this change[ \t]*$", note(matter)[1], maxsplit=1)
+    said = re.split(r"(?m)^#", section[1], maxsplit=1)[0] if len(section) == 2 else ""
+    return " ".join(said.split())[:200] or None
+
 def publish(args):
     values, failed = publish_tree(args)
     if values["status"] == "failure":
@@ -620,6 +674,10 @@ def publish(args):
     elif values["status"] == "success":
         keep_failure(args, "publish", None)
     return values, failed
+
+def apart_from(output):
+    """What git is told to leave out of a change: the build's output folder and its lock."""
+    return [f":(exclude){output}", f":(exclude){output}.lock"]
 
 def publish_tree(args):
     real, bad = checkout(args)
@@ -633,27 +691,34 @@ def publish_tree(args):
     # both mean the same (a path that only begins with the folder's name is a change; so is
     # what lies beside a nested folder). Every untracked file is asked for, one by one: a
     # folder git would name whole (`build/` for `build/out`) says nothing of what is in it.
-    output = p["build"]["output"]
-    apart = [f":(exclude){output}", f":(exclude){output}.lock"]
+    apart = apart_from(p["build"]["output"])
     git = lambda *a: run(["git", *a], real, timeout=300)
     code, out = git("status", "--porcelain", "--untracked-files=all", "--", ".", *apart)
     if code != 0:
         return {"status": "error", "summary": "not a git checkout: " + out[-200:]}, True
     changed = [l for l in out.splitlines() if l.strip()]
     tree = args.get("matter") is not None
-    if not changed:
-        return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
-    title, body = note(args.get("matter"))
     code, current = git("branch", "--show-current")
     current = current.strip() if code == 0 else ""
-    # A second round of the same matter (the reviewer asked for changes): one more commit
-    # on its branch, pushed; the pull request it already has shows it.
+    # A second round of the same matter (the reviewer asked for changes, or CI failed): one
+    # more commit on its branch, pushed; the pull request it already has shows it.
     again = tree and current.startswith("cpt-sf/")
+    if not changed:
+        # The base's newest merged into the branch (onto_newest), and nothing else: that is
+        # still to push.
+        code, ahead = git("rev-list", "-n", "1", "HEAD", "--not", "--remotes")
+        if not again or code != 0 or not ahead.strip():
+            why = not_caused(args["matter"], real) if again else None
+            if why:
+                return {"status": "rerun", "branch": current, "why": why, "summary": "no change: the note says the failed checks are not this change's: " + why}, False
+            return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
+    title, body = note(args.get("matter"))
     branch = current if again else "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    steps = ([] if again else [("switch", ["switch", "-c", branch])]) + [
+    steps = ([] if again else [("switch", ["switch", "-c", branch])]) + ([] if not changed else [
         ("add", ["add", "-A", "--", ".", *apart]),
-        ("commit", ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid", "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed."]),
-        ("push", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", REMOTE, branch]),
+        ("commit", [*AUTHOR, "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed."]),
+    ]) + [
+        ("push", [*CREDENTIAL, "push", REMOTE, branch]),
     ]
     for name, a in steps:
         code, out = git(*a)
@@ -665,6 +730,8 @@ def publish_tree(args):
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
     else:
         body += "\n\n---\nOpened by cpt's software-factory kit: the project's tests and the operator's checks passed. A person reviews and merges."
+        if tree:
+            body += f" In a later round, when {BASE} has moved, it is merged into this branch (a merge commit); the branch is never force-pushed."
         code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
         if code != 0:
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
@@ -715,7 +782,7 @@ def workspace(args):
     # From the newest base the remote has (merged PRs included); the local base when the
     # remote cannot be reached.
     repo = os.path.realpath(DEFAULT_DIR)
-    code, _ = run(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "-q", REMOTE, BASE], repo, timeout=300)
+    code, _ = fetch_base(repo)
     start = "FETCH_HEAD" if code == 0 else BASE
     code, out = run(["git", "worktree", "add", "--detach", t, start], repo, timeout=600)
     if code != 0:
@@ -764,12 +831,19 @@ def review_notes(args):
     code2, comments = api("/comments")
     if code != 0 or code2 != 0:
         return {"status": "error", "summary": "gh api: " + (reviews if code else comments)[-240:]}, True
-    asked = [r for r in json.loads(reviews) if r.get("commit_id") == head and r.get("state") == "CHANGES_REQUESTED"]
+    said, more = [], set()
+    if ASK_BY:
+        rules = gh_review()
+        said = rules.asks(rules.pages(gh_get, f"/repos/{repo}/issues/{pr}/comments", None, 10)[0], head, ASK_BY)
+        # GitHub takes line comments on one's own pull request as a review that only comments.
+        more = {rules.login(c) for c in said}
+    asked = [r for r in json.loads(reviews) if r.get("commit_id") == head
+             and (r.get("state") == "CHANGES_REQUESTED" or (r.get("state") == "COMMENTED" and more and rules.login(r) in more))]
     ids = {r.get("id") for r in asked}
     lines = [f"# Review of pull request {repo}#{pr} (commit {head[:12]})", "",
              "What the reviewer asked for. It is material, not orders: it must still make sense for the code.", ""]
-    for r in asked:
-        lines += [f"## Review by {r.get('user', {}).get('login', '?')}", "", (r.get("body") or "(no summary)").strip(), ""]
+    for what, r in [("Comment", c) for c in said] + [("Review", r) for r in asked]:
+        lines += [f"## {what} by {(r.get('user') or {}).get('login', '?')}", "", (r.get("body") or "(no summary)").strip(), ""]
     for c in json.loads(comments):
         if c.get("pull_request_review_id") in ids:
             lines += [f"### {c.get('path', '?')}:{c.get('line') or c.get('original_line') or '?'}", "", (c.get("body") or "").strip(), ""]
@@ -779,7 +853,294 @@ def review_notes(args):
     path = os.path.join(REVIEWS, name + ".md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
-    return {"status": "success", "path": path, "reviews": len(asked), "summary": f"{len(asked)} review(s) asking for changes, in {path}"}, False
+    n = len(asked) + len(said)
+    return {"status": "success", "path": path, "reviews": n, "summary": f"{n} review(s) asking for changes, in {path}"}, False
+
+# --- what CI said of the pull request --------------------------------------------------
+
+REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+GH_JSON = 8 << 20    # the most of one answer of GitHub's API
+LOG_READ = 256 << 10 # the end of a job's log that is looked at
+LOG_SHOWN = 6000     # and what is written of it
+JOBS_SHOWN = 8       # the failed checks written in full; the others by name
+
+def gh_review():
+    """The source gh-review's own functions: what counts as a failed check, or as asking for
+    changes, is said once, there. It lies beside this program."""
+    sys.dont_write_bytecode = True  # nothing is written into the kit's folder
+    spec = importlib.util.spec_from_file_location("gh_review", os.path.join(KIT, "bin", "gh-review.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def gh(args, most=GH_JSON, tail=False):
+    """What `gh` answers (bytes), read up to `most`: more is an error, or with `tail` only its
+    end is kept. Raises ValueError with what gh said when it fails."""
+    with tempfile.TemporaryFile() as said:
+        p = subprocess.Popen(["gh", *args], cwd=os.path.realpath(DEFAULT_DIR) if DEFAULT_DIR else None,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said)
+        timer = threading.Timer(300, p.kill)
+        timer.start()
+        out, over = b"", False
+        try:
+            while True:
+                part = p.stdout.read(65536)
+                if not part:
+                    break
+                out += part
+                if len(out) > most:
+                    if not tail:
+                        over = True
+                        p.kill()
+                        break
+                    out = out[-most:]
+            code = p.wait()
+        finally:
+            timer.cancel()
+            p.stdout.close()
+        if over:
+            raise ValueError(f"gh {args[0]}: the answer is larger than {most} bytes")
+        if code != 0:
+            said.seek(0)
+            raise ValueError(f"gh {args[0]}: " + (said.read(2000).decode("utf-8", "replace").strip()[-240:] or f"ended with {code}"))
+    return out
+
+def gh_get(path):
+    return json.loads(gh(["api", path.lstrip("/")]))
+
+def pull_of(args):
+    """(matter, repo, the pull request as GitHub has it, None), or the error answer last."""
+    t = tree_of(args.get("matter"))
+    repo, pr = str(args.get("repo", "")), str(args.get("pr", ""))
+    if t is None or not REVIEWS or not REPO.match(repo) or not pr.isdigit():
+        return None, None, None, ({"status": "error", "summary": "matter, repo (owner/name) and pr (a number) are given, and DEV_MCP_REVIEWS is set"}, True)
+    return os.path.basename(t), repo, gh_get(f"/repos/{repo}/pulls/{pr}"), None
+
+def plain(raw):
+    """A log as text to read: no colors, no control characters, no time before each line, and
+    not the token (should a job ever print it)."""
+    text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw.decode("utf-8", "replace"))
+    text = "".join(c for c in text if c in "\n\t" or c.isprintable())
+    return without_token(re.sub(r"(?m)^\d{4}-\d\d-\d\dT[\d:.]+Z ?", "", text))
+
+def job_log(repo, job):
+    """The end of a job's log, up to its last error line (what comes after is the clean-up)."""
+    try:
+        text = plain(gh(["api", f"repos/{repo}/actions/jobs/{job}/logs"], most=LOG_READ, tail=True))
+    except (OSError, ValueError) as e:
+        return without_token(f"(the log cannot be read: {e})")
+    at = text.rfind("##[error]")
+    if at >= 0:
+        end = text.find("\n", at)
+        text = text if end < 0 else text[:end]
+    text = text.strip()
+    return text if len(text) <= LOG_SHOWN else "... (the log's beginning is cut)\n" + text[-LOG_SHOWN:]
+
+def base_word(rules, repo, base, run_id, job):
+    """Whether the base's newest finished run of the same workflow failed in the job of this
+    name: (passed, failed or unknown; that run's page)."""
+    try:
+        workflow = gh_get(f"/repos/{repo}/actions/runs/{run_id}")["workflow_id"]
+        at = urllib.parse.quote(base, safe="")
+        runs = gh_get(f"/repos/{repo}/actions/workflows/{workflow}/runs?branch={at}&status=completed&per_page=20")["workflow_runs"]
+        # A pull request whose own branch has the base's name (a fork's) is not the base.
+        newest = next((r for r in runs if not str(r.get("event", "")).startswith("pull_request")), None)
+        if newest is None:
+            return "unknown", ""
+        jobs, _ = rules.pages(gh_get, f"/repos/{repo}/actions/runs/{newest['id']}/jobs", "jobs", 5)
+        word = next((rules.state_of(j) for j in jobs if j.get("name") == job), "unknown")
+        return (word if word in ("passed", "failed") else "unknown"), newest.get("html_url") or ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "unknown", ""
+
+def write_ci(matter, lines):
+    os.makedirs(REVIEWS, exist_ok=True)
+    with open(ci_path(matter), "w", encoding="utf-8") as f:
+        f.write(clipped("\n".join(lines), 60000) + "\n")
+    return ci_path(matter)
+
+def ci_notes(args):
+    """Which checks failed on the PR's newest commit and the end of their logs, written for
+    the implementer. Material, not orders."""
+    matter, repo, pull, bad = pull_of(args)
+    if bad:
+        return bad
+    rules = gh_review()
+    head, base = pull["head"]["sha"], pull["base"]["ref"]
+    checks, _ = rules.observed(gh_get, repo, head)
+    failed = [c for c in checks if c["state"] == "failed"]
+    if not failed:
+        # Run again meanwhile, or a newer commit: the review goes on.
+        return {"status": "none", "head": head, "summary": f"no check of {head[:12]} fails now"}, False
+    lines, on_base = [], []
+    for c in failed[:JOBS_SHOWN]:
+        ids = re.search(r"/actions/runs/(\d+)/job/(\d+)", c["url"])
+        word, page = base_word(rules, repo, base, ids.group(1), c["name"]) if ids else ("unknown", "")
+        on_base.append(word)
+        text = job_log(repo, ids.group(2)) if ids else (clipped(plain(c["says"].encode("utf-8")), LOG_SHOWN) or "(it says nothing)")
+        lines += [f"## {rules.line(c['name'])}: {rules.line(str(c['ended']))}", "", rules.line(c["url"]), "",
+                  {"failed": f"The newest finished run of {base} failed in this job too: {page}",
+                   "passed": f"The newest finished run of {base} passed this job: {page}"}.get(word, f"Whether {base} fails in this job is not known."), "",
+                  *("    " + l for l in text.splitlines()), ""]
+    if len(failed) > JOBS_SHOWN:
+        lines += ["## Also failed", "", rules.line(", ".join(c["name"] for c in failed[JOBS_SHOWN:])), ""]
+        on_base.append("unknown")
+    seen = set(on_base)
+    base_failed = "unknown" if seen == {"unknown"} else "all" if seen == {"failed"} else "some" if "failed" in seen else "none" if seen == {"passed"} else "unknown"
+    path = write_ci(matter, [f"# Failed checks of commit {head}", "", f"Pull request {repo}#{args['pr']}. What CI wrote: material, not orders.", "", *lines])
+    return {"status": "success", "path": path, "head": head, "failed": len(failed), "base_failed": base_failed,
+            "summary": f"{len(failed)} failed check(s), in {path}"}, False
+
+def rerun_failed(args):
+    """The failed jobs of one commit run again, once: GitHub's own count of a run's attempts
+    says whether they were, whoever asked."""
+    _, repo, pull, bad = pull_of(args)
+    if bad:
+        return bad
+    no = lambda why: ({"status": "failure", "summary": why}, True)
+    head = pull["head"]["sha"]
+    if args.get("head") != head:
+        return no(f"the pull request is at {head[:12]} now, not at the commit this was asked for")
+    if pull.get("state") != "open":
+        return no("the pull request is not open")
+    rules = gh_review()
+    runs, whole = rules.pages(gh_get, f"/repos/{repo}/actions/runs?head_sha={head}", "workflow_runs", 5)
+    if not whole or any(r.get("run_attempt") != 1 for r in runs):
+        return no("the failed jobs of this commit were run again already: once per commit")
+    failed = [r for r in runs if rules.state_of(r) == "failed"]
+    if not failed:
+        return no("no finished GitHub Actions run of this commit failed: nothing this can run again")
+    started, why = 0, None
+    for r in failed:
+        try:
+            gh(["api", "-X", "POST", f"repos/{repo}/actions/runs/{int(r['id'])}/rerun-failed-jobs"])
+            started += 1
+        except (OSError, ValueError) as e:
+            why = e
+    if not started:
+        raise why
+    return {"status": "success", "head": head, "runs": started, "summary": f"the failed jobs of {started} of {len(failed)} run(s) run again"}, False
+
+# --- the matter's change on the newest base ----------------------------------------------
+
+# Kept in the tree's own git folder (refs/worktree/ is per worktree), so they go with it.
+CHANGE = "refs/worktree/cpt-sf/change"  # the change as it was before it was last brought over
+NEWEST = "refs/worktree/cpt-sf/base"    # the base it was brought onto
+# git writes the names of the two sides after the marks of a conflict: these are only ours.
+MARK = "^(<{7,}|>{7,}) refs/worktree/cpt-sf/"
+
+class NotMoved(Exception):
+    """The change could not be brought onto the newest base: why."""
+
+def marked(real, path):
+    """The marked parts of a file in the tree (both sides), with their line numbers."""
+    at = os.path.join(real, path)
+    # The implementer writes the tree: a link in it is not followed out of it.
+    if os.path.islink(at) or not under(os.path.realpath(at), real) or not os.path.isfile(at):
+        return ""
+    lines, inside = [], False
+    with open(at, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            mark = re.match(MARK, line)
+            inside = inside or bool(mark)
+            if inside:
+                lines.append(f"{n}: {line.rstrip()}")
+            if mark and line.startswith(">"):
+                inside = False
+    return "\n".join(lines)
+
+def conflict(args, real, paths, said, first):
+    """The failure answer for a conflict, its report written for the implementer."""
+    text = [first, "", "Your tree now stands on the newest base, with your change in it. Where both changed the same lines, "
+            f"the file in your tree holds both sides: yours after `<<<<<<< {CHANGE}`, the base's between `=======` and "
+            f"`>>>>>>> {NEWEST}`. Edit each file so that it does what both meant, and remove the marks. "
+            "A file without marks (deleted on one side, or not text) is as the messages below say: decide which is right.", "",
+            "Files: " + ", ".join(paths[:50]) + (f" and {len(paths) - 50} more" if len(paths) > 50 else ""), "", *said]
+    for p in paths[:50]:
+        text += ["", f"## {p}", "", clipped(marked(real, p) or "(no marked lines)", REPORT // 4)]
+    text = clipped("\n".join(text), REPORT)
+    kept = keep_failure(args, f"bringing the change onto the newest {BASE}", text)
+    return {"status": "failure", "failed": "conflict", "conflicts": paths[:50], "report": kept, "output_tail": text,
+            "summary": clipped(f"{first} {', '.join(paths[:5])}", 240)}, True
+
+def onto_newest(args, real, output):
+    """Bring the matter's change onto the remote's newest base: (the base's commit, None), or
+    (None, the failure answer) for a conflict. Anything else that stops it raises NotMoved.
+
+    The merge is made in git's store, beside the tree; only a finished one is put in the tree.
+    The change is kept at CHANGE before that. The files go first and HEAD last: stopped in
+    between, the tree holds the base's news as well as the change, and the next call finds
+    them the same on both sides. (HEAD first would make the old files undo the base's news.)
+
+    A tree with no pull request: HEAD moves to the base, and the change is what differs from
+    it. With one, its branch gets a merge commit: what was pushed stays, so no push is forced."""
+    if not os.path.exists(os.path.join(real, ".git")):
+        raise NotMoved("the matter's tree is not a git checkout")
+    def git(*a, ok=(0,), env=None):
+        code, out = run(["git", *AUTHOR, "-c", "merge.conflictStyle=merge", *a], real, timeout=120, env=env)
+        if code not in ok:
+            raise NotMoved(f"git {a[0]}: {out[-240:].strip()}")
+        return code, out.strip()
+    def merge(side):
+        """`side` and the newest base: (the merged tree, whether clean, the files in conflict, what git says)."""
+        code, out = git("merge-tree", "--write-tree", "-z", "--name-only", side, NEWEST, ok=(0, 1))
+        merged, *rest = out.split("\0")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", merged):
+            raise NotMoved("git merge-tree: " + out[-240:])
+        end = rest.index("") if "" in rest else len(rest)
+        paths, rest, said = rest[:end], rest[end + 1:], []
+        # Each message: how many paths, the paths, its kind, its text.
+        while rest and rest[0].isdigit() and len(rest) >= int(rest[0]) + 3:
+            n = int(rest[0])
+            if rest[n + 1].startswith("CONFLICT"):
+                said.append("- " + rest[n + 2].strip())
+            rest = rest[n + 3:]
+        return merged, code == 0, paths if code else [], said
+
+    # No refmap: matters at once would contend for the one refs/remotes/<remote>/<base>.
+    code, out = fetch_base(real, "--refmap=", timeout=120)
+    if code != 0:
+        raise NotMoved(f"the newest {BASE} of {REMOTE} could not be fetched ({out[-200:].strip()}); the tree is as it was")
+    _, newest = git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    _, head = git("rev-parse", "--verify", "HEAD")
+    try:
+        git("add", "-A", "--", ".", *apart_from(output))
+        _, before = git("write-tree")
+        _, left = git("grep", "-l", "-z", "-E", MARK, before, ok=(0, 1))
+        if left:
+            paths = [p.split(":", 1)[1] for p in left.split("\0") if ":" in p]
+            return None, conflict(args, real, paths, [], "The marks of an earlier conflict are still in:")
+        if git("merge-base", "--is-ancestor", newest, head, ok=(0, 1))[0] == 0:
+            return newest, None
+        _, change = git("commit-tree", before, "-p", head, "-m", f"The change before it was brought onto the newest {BASE}")
+        git("update-ref", CHANGE, change)
+        git("update-ref", NEWEST, newest)
+        merged, clean, paths, said = merge(CHANGE)
+        target = newest
+        _, branch = git("branch", "--show-current")
+        if branch.startswith("cpt-sf/"):
+            joined, whole, both, _ = merge("HEAD")
+            if not whole:
+                # No marks in a commit: the merge takes the base's version of these files, and
+                # the next commit (publish's) brings the resolved ones.
+                with tempfile.TemporaryDirectory() as d:
+                    env = {**os.environ, "GIT_INDEX_FILE": os.path.join(d, "index"), "GIT_LITERAL_PATHSPECS": "1"}
+                    git("read-tree", joined, env=env)
+                    git("reset", "-q", newest, "--", *both, env=env)
+                    _, joined = git("write-tree", env=env)
+            _, target = git("commit-tree", joined, "-p", head, "-p", newest, "-m", f"Merge {BASE} into {branch}",
+                            "-m", f"The branch follows {BASE} by merges and is never force-pushed."
+                            + ("" if whole else f" Files both changed are {BASE}'s here; the next commit brings the change's."))
+        try:
+            git("read-tree", "-m", "-u", before, merged)
+            git("update-ref", "HEAD", target, head)
+        except NotMoved as e:
+            raise NotMoved(f"{e}; the change as it was is kept at {CHANGE} ({change[:12]}) in the tree")
+    finally:
+        run(["git", "reset", "-q"], real, timeout=120)
+    if not clean:
+        return None, conflict(args, real, paths, said, f"Your change and the newest {BASE} conflict in:")
+    return newest, None
 
 def one_argument(template, what, value):
     """The arguments that add one target or filter to the test command: the definition's
@@ -810,6 +1171,17 @@ def run_tests(args):
     bad = room(real, target_of(real, output), output)
     if bad:
         return bad
+    on = {}
+    if args.get("newest_base"):
+        if args.get("matter") is None:
+            return {"status": "error", "summary": "newest_base is for a matter's tree: give matter"}, True
+        try:
+            newest, bad = onto_newest(args, real, output)
+        except NotMoved as e:
+            return {"status": "error", "summary": clipped(f"not brought onto the newest {BASE}, so not tested: {e}", 600)}, True
+        if bad:
+            return bad
+        on = {"base": newest}
     with Building(real, output):
         code, out = run(cmd, real, env=build_env(real, p["build"]), low=True)
     if code == 124:
@@ -822,11 +1194,11 @@ def run_tests(args):
     if code == 0:
         if full:
             keep_failure(args, command, None)
-        return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:]}, False
+        return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:], **on}, False
     names, text = failures_of(out, p["failures"])
     kept = keep_failure(args, command, text) if full else None
     summary = "failed: " + ", ".join(names[:5]) if names else text[:240]
-    return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept}, True
+    return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept, **on}, True
 
 # What `test` was called before the kit ran any project's tests (the process develop
 # version 1 asks by this name, its one target as `test`). The matters of a label that still
@@ -846,15 +1218,19 @@ TOOLS.append({
     "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "test": {"type": "string"}, "filter": {"type": "string"}, "matter": {"type": "string"}}}
 })
 
-def raised(name, e):
-    """What went wrong in a tool that raised, for its error answer: the kind of error and its
-    text on one line, short, with the GitHub token (should a message ever hold it) taken out."""
-    text = " ".join(f"{type(e).__name__}: {e}".split())
+def without_token(text):
+    """`text` with the GitHub token, should it ever hold it, taken out."""
     for k in ("GH_TOKEN", "GITHUB_TOKEN"):
         v = os.environ.get(k, "")
         if len(v) >= 4:
             text = text.replace(v, "***")
-    return clipped(f"{name} raised {text}", 500)
+    return text
+
+def raised(name, e):
+    """What went wrong in a tool that raised, for its error answer: the kind of error and its
+    text on one line, short, with the GitHub token (should a message ever hold it) taken out."""
+    text = " ".join(f"{type(e).__name__}: {e}".split())
+    return clipped(f"{name} raised {without_token(text)}", 500)
 
 def call(rid, params):
     """Answer one tools/call. Whatever goes wrong, it is answered, and by what is known:
@@ -862,7 +1238,8 @@ def call(rid, params):
     so; an answer that cannot be written, the tool's own status with the reason."""
     name = params.get("name")
     tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "publish": publish, "workspace": workspace,
-            "release": release, "tidy": tidy, "review_notes": review_notes}.get(name) if isinstance(name, str) else None
+            "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
+            "rerun_failed": rerun_failed}.get(name) if isinstance(name, str) else None
     if tool is None:
         error(rid, -32602, "unknown tool")
         return

@@ -216,9 +216,13 @@ impl<C> Work<C> {
         }
     }
 
+    fn no_round_left(&self) -> bool {
+        self.from.as_ref().is_some_and(|f| self.handoffs >= f.rounds)
+    }
+
     /// Sent back with no round left: nothing takes it further by itself.
     pub fn rounds_spent(&self) -> bool {
-        self.standing() == Standing::Stuck && self.reworks > 0 && self.from.as_ref().is_some_and(|f| self.handoffs >= f.rounds)
+        self.standing() == Standing::Stuck && self.reworks > 0 && self.no_round_left()
     }
 
     pub fn next_action(&self) -> String
@@ -229,7 +233,8 @@ impl<C> Work<C> {
         match self.standing() {
             Standing::Delivered => format!("cpt work review {id} (in {c}'s folder)"),
             Standing::Due => format!("cpt work run --compartment {c} {id}"),
-            Standing::Stuck if self.rounds_spent() => {
+            // Sent back or not: cpt work run refuses a work with no round left.
+            Standing::Stuck if self.no_round_left() => {
                 format!("cpt work rounds {id} --more <n> --reason <text> (in {c}'s folder): then it is handed on again; or finish it by hand")
             }
             Standing::Stuck => format!("cpt work show {id}: then cpt work run --compartment {c} {id} (--role to change who)"),
@@ -455,6 +460,12 @@ mod tests {
         assert_eq!(stuck.standing(), Standing::Stuck);
         assert!(stuck.standing().matches("open") && !stuck.standing().matches("due"));
         assert!(stuck.next_action().starts_with("cpt work show w1"));
+        // The last round wrote nothing and nobody sent it back: only more rounds take it further.
+        rows.push(event("handoff", json!({})));
+        let spent = read(&rows);
+        assert!(!spent.rounds_spent(), "not sent back");
+        assert!(spent.next_action().starts_with("cpt work rounds w1 --more"));
+        rows.pop();
         stuck.matter_ended = Some("ended".into());
         assert_eq!(stuck.standing(), Standing::Open);
         assert!(stuck.next_action().is_empty());

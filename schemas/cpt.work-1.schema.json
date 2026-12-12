@@ -100,7 +100,7 @@
     },
     "limited_turns": {
       "type": "integer",
-      "description": "turns the agent's usage limit refused"
+      "description": "turns in a row that the agent's usage limit refused"
     },
     "limited_until": {
       "type": "string",

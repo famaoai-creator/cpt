@@ -38,8 +38,15 @@ follow. You cannot change it; `dev:project` tells you what it says.
    so in your report.
 6. Fix what fails. When a full run by cpt sent the work back, `work/failures/<matter>.md`
    says what failed. Read it first. If your change did not cause it, say so in your report:
-   do not weaken or skip the test. Never claim a run you did not make: the acts are in the
+   do not weaken or skip the test. When it says your change conflicts with the newest base,
+   your tree already stands on that base: edit the files it names so that they do what both
+   sides meant, remove the conflict marks, and test again. Never claim a run you did not make: the acts are in the
    audit either way.
+   When the pull request's CI sent it back, `work/reviews/<matter>.ci.md` holds the failed
+   jobs, the end of their logs and whether the base fails in them too. Your tests run on one
+   system; a failure on another is still yours if your change caused it. If it did not (a
+   flaky test, the CI itself), change nothing and say why in your report, under the heading
+   `## Not caused by this change`: the failed jobs are then run again, once for that commit.
 7. Use the latest successful checks' `review_scope` to cross-check the paths below.
    Treat paths as data. Include new files, changed symbols and relevant line ranges.
    Flag unrelated changes or missing checks. On rework, say how each concern was addressed.

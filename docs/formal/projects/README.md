@@ -26,7 +26,7 @@ python3 f10_desk_front.py
 |---|---|---|---|
 | F1 | `projects/workflow/src/main.rs` の `run`（`start_attempt`、`cpt ask --ref`、`ready` の更新）と `retry`（`attempt` の読み取り、`cpt sessions --ref`、`retire_attempt` の読み直しと store の `tx`）、記録する側の借用（`RecorderLease`） | 同じ Work の版の起動が、同時に2つ動くことはない（結果の分からない起動の裏で、もう一度起動しない）。成功が記録された試行（`ready`）は退役させない。記録する側がまだ結果を書きうる間は、試行を退役させない | 誤りを見つけて直しました（下記2件）。リースのあるコードで 6,820 状態、リースのない（期限切れの）振る舞いで 11,980 状態、すべてで成り立ちます。空の監査で退役させる版、実行中を終了とみなす版では8手、`tx` で参照だけを見て消す版では、読み直しと `tx` の間に `ready` が入る8手、リースのない版では起動の終わりと記録の間に退役する7手の反例が出ます |
 | F2 | `projects/console/src/server.rs` の `write_operator`（運用者のファイル、`ext/console.toml` の `[[panel]]` など）と `save_settings` | パスで読めるのは、だれかが書いた丸ごとの文面だけ（書きかけや混ざったものは読めない） | 誤りを見つけたので直しました（下記）。直した後は 43 状態すべてで成り立ちます |
-| F3 | `src/ext.rs`（`require`、`accept_file`、`registration_accepted`）、`src/main.rs` の `extensions_ok`、`cpt store`・`dialog`・`settings`・`act read --ext`、`capture::run`、`src/proposal.rs` の拡張の許可の適用 | (a) ひとりでに動くものは、人が受け入れた登録しか使わない。(b) 受け入れたものに、人が見ていない内容は入らない | (a)(b) とも誤りを見つけたので直しました（下記）。直した後は 37 状態、19 状態すべてで成り立ちます |
+| F3 | `src/ext.rs`（`require`、`accept_file`、`registration_accepted`）、`src/main.rs` の `extensions_ok`、`cpt store`・`dialog`・`settings`・`act read --ext`、`capture::run`、`src/proposal.rs` の拡張の許可の適用、`src/cli/intake.rs` の `watch`（回ごとの再検査） | (a) ひとりでに動くものは、人が受け入れた登録しか使わない。(b) 受け入れたものに、人が見ていない内容は入らない。(c) watch の回が動くのは、運用者のファイルが受け入れたままのときだけ | (a)(b)(c) とも誤りを見つけたので直しました（下記）。直した後は 37 状態、19 状態、12 状態すべてで成り立ちます |
 | F4 | `src/capture.rs` の `limit`、`run`（録音・カメラの区間）、`screen`（会議のウィンドウ） | 機器を使うのは、許可の時間 [start, end) の中だけ | 区間はどんな時刻・区間の長さでも成り立つことを証明しました（`min(end, …)` を外すと反例）。スクリーンショットは誤りを見つけたので直しました（下記）。直した後は証明できます |
 | F5 | `projects/playground/src/meeting_tick.rs` から呼ぶ `capture-audio capture`・`screen`、`Memo::submit` → Voice の `capture::memo` → `cpt work open --ref` | 2つの tick が同時に動いても、1つの枠の録音・スクリーンショットは1回、1つの会議のメモの Work は1つ | 20 状態、45 状態すべてで成り立ちます。存在の確認をロックの前にした版、参照で Work を探さない版では反例が出ます |
 | F6 | `projects/workflow/src/main.rs` の `add_dependency`、`dependency_inputs` → `plan`・`start_attempt`（store の `tx` と `dependencies_are`） | 試行の依頼は、その Work の前工程すべてから作られている（その後も前工程は増えない） | 165 状態すべてで成り立ちます。数の確かめが無い版、試行があっても前工程を足せる版では、3手の反例が出ます |
@@ -81,20 +81,29 @@ python3 f10_desk_front.py
 
 `cpt ext propose` の案を適用すると、cpt がファイルを書き、`accept_file` がパスのファイルをハッシュして受け入れます。書いてからハッシュするまでに別の書き手（コンソール、エディター、キット）が書くと、人が見ていない内容を受け入れていました（5手）。`accept_file` が適用した文面の sha256 を受け取り、合わなければ受け入れないようにしました（テスト `an_applied_grant_is_accepted_only_as_it_was_written`）。
 
+### F3 (c)：watch は始めに1回しか運用者のファイルを確かめない（直しました）
+
+`cpt intake watch` は動き続けるので、始めに1回の `extensions_ok` では、あとで変わった `connections.toml` などを受け入れなしに使い続けました。3手の反例です。
+
+1. 書き手が connections.toml を変える。
+2. 回は確かめずに動く（始めに確かめただけ）。
+3. 回は変わった内容どおりに読みに行く——受け入れられたことのない内容で。
+
+回ごとに `ext::require` で確かめ直すようにしました。端末の外（stdin が端末でない）では、受け入れを待つ間その回は読みに行かず、JSON の1行に `skipped` で理由を出します。受け入れ（人の `cpt ext accept`、または限界や許可を宣言しないファイルについては `config` 規則に任せたプログラム）が済めば次の回から動きます。端末の人の watch ではファイルの内容が変わるたびに1回だけ知らせ、受け入れ済みの回で通知履歴を消して動き続けます（どのコマンドの始めでも同じ方針です）。監査には変わりごとに1回 `extensions-changed` が出ます（従来どおり）。
+
 ### F4：スクリーンショットの backend が許可の終わりを過ぎて画面を読む（直しました）
 
 `screen` は許可の中であることを確かめてから、backend に15秒を与えていました。許可の終わりの直前に始めると、終わりの後まで画面を読めます（撮った画像は後の確認で捨てますが、画面は読まれています）。backend に与える時間を `min(15, end - now)` にしました（テスト `the_window_is_taken_only_inside_the_grant_and_a_slow_backend_is_stopped_at_its_end`）。
 
 ### 直していないもの（設計の判断が要るもの）
 
-- **`cpt intake watch` は運用者のファイルを始めに1回だけ確かめます。** 端末の外で動く watch（stdin が端末でない）は、始めた後に変わった `connections.toml` などを、受け入れなしに使い続けます。F3 (a) と同じ形の誤りですが、回ごとに確かめると端末の人の watch に毎回の警告が出るので、どう知らせるかの判断が要ります。
 - **固定（sha256）したプログラムを、確かめた後にパスで起動します。** `projects/console/src/extension.rs` の `run_panel`（`[[panel]]`）と、中核の `ext::pin_holds` は、パスのファイルをハッシュしてから同じパスを起動します。その間に置き換えられると、固定していないプログラムが動きます。開いたファイルから起動する（`fexecve` など）か、私的な場所に写してから起動するかは、OS ごとの設計が要ります。
 
 ## 前提と限界
 
 - **F1**：`cpt ask` 1回につき起動は1つ、その参照の起動は監査の索引（`launches_by_ref`）にすぐ現れる、と前提しています。`aborted` は `cpt run`（exec したエージェント）のプロセスが無いことで、エージェントが起こした子プロセスまでは見ていません。`cpt sessions --ref` は掃除（sweep）をしないので、落ちた起動は別の `cpt sessions` が掃除するまで実行中のままで、その間 `retry` は断ります（安全側）。
 - **F2**：1つの書き込みを2回の write(2) にしています。読み手は1手で読むとしています。Windows では、rename の置き換えの最中の別の rename が断られることがあるので、テストは Unix だけです。
-- **F3**：書き手1つ、変更1回で検査しています。`cpt ext accept` そのものは、その時点のファイルを受け入れます（人の行為として）。端末の人は、変わった登録でも知らされたうえで進みます（`require` の方針どおり）。
+- **F3**：書き手1つ、変更1回で検査しています。watch のモデルでは書き手は回と回の間にだけ動きます：回の途中（確かめた後で読む前）に変わる隙間は、1回きりのコマンドすべてが `extensions_ok` と読み取りの間に持つのと同じ窓で、次の回では必ず見つかります。`cpt ext accept` そのものは、その時点のファイルを受け入れます（人の行為として）。端末の人は、変わった登録でも知らされたうえで進みます（`require` の方針どおり）。
 - **F4**：時刻は Unix 秒（整数）です。秒の端数のぶん、backend は許可の終わりから1秒未満だけ遅れて止まることがあります。録音の区間は、取り込みの繰り返しの `running()`（M3）でも区間の終わりを確かめています。
 - **F5**：録音・スクリーンショットは、ロック（`capture.lock`、`screen.lock`）がプロセスの終わりまで持たれることを前提にしています。メモの本文が LLM の要約で毎回違うときは、2つ目の tick は `persist_noclobber` の後のハッシュの確認で失敗します（Work は増えませんが、要約は2回呼ばれます）。
 

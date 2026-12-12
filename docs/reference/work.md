@@ -103,7 +103,7 @@ artifact = ["work/replies/{sid}.md"]
 ```sh
 cpt intake status               # 源ごとに、すぐ動けるか（armed）、足りないもの、いつ読むか（read）、最後に動いた時刻（*_at）、止まっていないか
 cpt intake poll [--now]         # 期限の来た源を1回読む（--now：全部）。失敗した源があれば終了コード 1
-cpt intake watch [--tick 1m]    # この端末で読み続ける（1回ごとに JSON を1行）
+cpt intake watch [--tick 1m]    # 毎回設定を再確認。端末外では未承認の変更がある間は読み込まず、JSON に skipped を出す
 cpt intake schedule [show]      # OS の定期実行の形を表示するだけ
 cpt intake schedule install     # 人または schedule 規則で OS に定期実行を登録する（remove で外す）
 ```
