@@ -249,10 +249,15 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
 }
 
 fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
-    if let Some(sha) = &l.sha256 {
-        crate::ext::pin_holds(&l.program.to_string_lossy(), sha)?;
-    }
-    let mut command = std::process::Command::new(&l.program);
+    // A pinned loop runs the copy the pin was checked on: rewriting its program
+    // afterwards — or between the check and this start — changes nothing.
+    let (mut command, _pinned) = match &l.sha256 {
+        Some(sha) => {
+            let (c, g) = cpt_client::pinned::pinned_command(&l.program.to_string_lossy(), sha)?;
+            (c, Some(g))
+        }
+        None => (std::process::Command::new(&l.program), None),
+    };
     command.args(l.argv(cpt)).stdin(std::process::Stdio::null());
     crate::platform::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;

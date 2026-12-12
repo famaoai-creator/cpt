@@ -97,7 +97,7 @@ python3 f10_desk_front.py
 
 ### 直していないもの（設計の判断が要るもの）
 
-- **固定（sha256）したプログラムを、確かめた後にパスで起動します。** `projects/console/src/extension.rs` の `run_panel`（`[[panel]]`）と、中核の `ext::pin_holds` は、パスのファイルをハッシュしてから同じパスを起動します。その間に置き換えられると、固定していないプログラムが動きます。開いたファイルから起動する（`fexecve` など）か、私的な場所に写してから起動するかは、OS ごとの設計が要ります。
+- **固定したプログラムの起動**：2026-12-13 に直しました。起動するものは、ピンを確かめたバイトそのものです（`cpt_client::pinned::pinned_command`）。macOS で実体が読み取り専用のルートボリュームの /bin、/sbin、/usr/bin、/usr/sbin 直下にあり、祖先を含め root 所有と確認できた場合だけ実体の絶対パスから起動します。ほかは専用フォルダ（Unix は作成時から 0700）に写し、写したものを検証して起動します。同じユーザー権限で専用フォルダを書き換えられるプロセスは信頼する前提です。テスト：`pinned::tests`（cpt-client）、`a_pinned_loop_runs_the_program_that_was_pinned_and_nothing_else`、`tests/channels.rs`、`projects/console/tests/extension.rs`。変わったこと：写して起動するプログラムは、自分の場所を基準にファイルを探すと写した先になります。ヘルパーは絶対パスで指定するか、いっしょにピン留めしてください。検査だけの経路（`ext::pin_holds` による ext check など）は変わりません。generation の外部実行ファイルも検証したパスを隔離環境に渡します（WASM は別の仕組み）。
 
 ## 前提と限界
 

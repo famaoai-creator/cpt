@@ -134,14 +134,16 @@ impl Drop for Scratch {
 /// Run worker `name` on `req`: what it answered `ok` with (its reference), or why not.
 fn call(name: &str, w: &Worker, req: &Value) -> Result<Option<String>, String> {
     let (prog, args) = w.command.split_first().ok_or_else(|| format!("put worker '{name}': no command"))?;
-    crate::ext::pin_holds(prog, &w.sha256).map_err(|e| format!("put worker '{name}': {e}"))?;
+    // The worker that runs is the copy the pin was checked on, not whatever the path
+    // holds by the time it starts.
+    let (pinned_cmd, _pinned) = cpt_client::pinned::pinned_command(prog, &w.sha256).map_err(|e| format!("put worker '{name}': {e}"))?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     let dir = std::env::temp_dir().join(format!("cpt-put-{}-{nanos}", std::process::id()));
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let scratch = Scratch(dir);
     let req_path = scratch.0.join("request.json");
     std::fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
-    let mut c = std::process::Command::new(prog);
+    let mut c = pinned_cmd;
     c.args(args).arg(&req_path);
     crate::ext::program_env(&mut c);
     c.envs(&w.env).current_dir(&scratch.0);

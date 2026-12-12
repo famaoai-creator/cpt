@@ -451,28 +451,7 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// A new folder under the system's temp folder that nobody else made: created (not
 /// reused: a folder already there, perhaps planted, is skipped) and readable by its owner only.
-pub fn fresh_private_dir(prefix: &str) -> std::io::Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let base = std::env::temp_dir();
-    for _ in 0..1000 {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let d = base.join(format!("{prefix}-{}-{nanos:x}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        match b.create(&d) {
-            Ok(()) => return Ok(d),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::other("no fresh temp folder"))
-}
+pub use cpt_client::platform::fresh_private_dir;
 
 /// Let the owner run `p` (POSIX mode 0755; nothing to do on Windows).
 pub fn make_executable(p: &Path) -> std::io::Result<()> {

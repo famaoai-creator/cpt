@@ -332,6 +332,33 @@ esac
 }
 
 #[test]
+fn a_pinned_loop_runs_the_program_that_was_pinned_and_nothing_else() {
+    let t = T::new();
+    let mark = t.mark();
+    let prog = t.config.join("bin/loop.sh");
+    fs::create_dir_all(prog.parent().unwrap()).unwrap();
+    fs::write(&prog, format!("#!/bin/sh\necho ran >> {}\n", mark.display())).unwrap();
+    fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let sha = cpt::runtime::sha256_file(&prog).unwrap();
+    fs::write(
+        t.config.join("loops.toml"),
+        format!("[loop.x]\ncompartment = \"acme\"\nprogram = {:?}\nevery = \"5m\"\nsha256 = \"{sha}\"\n", prog.display().to_string()),
+    )
+    .unwrap();
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(ok && v["run"]["exit"] == 0, "{err} {v}");
+    assert!(mark.is_file(), "the pinned loop ran");
+
+    // Rewritten after the accept: it does not run, whether or not it still resembles itself.
+    fs::write(&prog, format!("#!/bin/sh\necho changed >> {}\n", mark.display())).unwrap();
+    fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (_, v, _) = t.cpt(&["loop", "run", "x"]);
+    assert!(v["run"]["error"].to_string().contains("pinned"), "{v}");
+    assert_eq!(lines(&mark), 1, "the changed program never ran");
+}
+
+#[test]
 fn a_different_exit_code_during_the_same_stall_does_not_break_the_watch() {
     let t = T::new();
     t.define("exit 3", "");

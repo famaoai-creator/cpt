@@ -21,14 +21,6 @@
 
 ## B. 次に決めたいもの（隙間が小さい）
 
-### 4. 固定したプログラムを、確かめた後にパスで起動している
-
-- 範囲：projects。詳しくは [projects/README.md](projects/README.md)。
-- 場所：`projects/console/src/extension.rs` の `run_panel`、中核の `ext::pin_holds`。
-- 何が起きるか：sha256 を確かめてから起動するまでの間に、ファイルを差し替えられます。
-- おすすめ：確かめたファイルを開いたまま、それを起動します。Linux では `fexecve` か `/proc/self/fd` を使います。macOS では、私的な場所に写してから、写したものを確かめて起動します。
-- 2026-12-12 再確認：残っています（projects/README.md に在籍）。
-
 ### 6. 境界の小さな隙間
 
 - 範囲：boundaries（C3、C4）。詳しくは [boundaries/README.md](boundaries/README.md) の「前提と限界」。
@@ -61,6 +53,7 @@
 - B5（F3）では、`intake watch` が毎回運用者のファイルを確認します。端末外では未承認の間は読み込みを見送り、端末では変更を知らせます。[検証範囲](projects/README.md)。
 - A2（S7）では、セッションの中かどうか判断できないとき（起動の記録が読めない、親のプロセスを全部読めない）に、セッションとして断ります。`cpt caller` は `unclear` に理由を返します。残る限界（pid 名前空間の中、管理ツリーの外に出られてからの逃避）は [sessions/README.md](sessions/README.md) に残しています。
 - C7 では、会話の相手の数を初回の開始前に監査ログの `peer_of` から復元し、以降は受理した開始ごとに加算します。MCP サーバーが起動し直されてもラベルの `peers` を超えません。[前提](sessions/README.md)。
+- B4 では、ピン留めしたプログラムを、ピンを確かめたバイトそのものから起動します（写して確かめる。書き換えられない OS のものはそのまま）。[起きることと移行](projects/README.md)。
 
 - **`retry` が、`ready` を書く前の起動を退役させた**（2026-12-13）：`run` は起動の前に試行の参照の借用（`RecorderLease`）を store に取り、結果の記録が終わるまで背景で更新し続けます。プロセスが死ねば借用は期限で切れ、`retry` は借用のある試行を退役させません（「記録する側がまだ生きているかもしれない」と断ります）。退役したときは、起動が結果の記録前に終わっていたことをメッセージに残し、起動の記録は `retired_attempts` に残ります。テスト：`an_attempt_whose_recorder_may_still_write_is_not_retired`、`a_recorder_lease_is_held_until_released_and_expires_by_itself`。モデル：F1（リースのない版で7手の反例、リースのある版で全6,820状態）。 リース取得は予約確定前に行います。取得失敗後の再実行は計画の有無の両方で検査しました。
 - **ラベルと方針の提案に、監査されたハッシュの照合がなかった**（2026-12-12）：提案時に文面の sha256 を監査ログに残し（`proposed`）、適用時に照合します。書き換えられた提案は断られます。テスト：`a_label_or_policy_proposal_changed_since_it_was_proposed_is_not_applied`。モデル：A4 のモデル2（確かめのない版で反例）。この変更より前に作られた提案は監査の行が無いので適用できません（もう一度提案します）。 対象と版も監査記録に照合します。再提出時に未監査の旧提案を失効させ、新規 ID で判断を求めます。
@@ -73,4 +66,4 @@
 
 ## おすすめの順
 
-次は OS ごとの作業が要る 4（固定したプログラムの起動）を進めます。
+4 の起動経路と検証の前提は [projects/README.md](projects/README.md) に記載しました。
