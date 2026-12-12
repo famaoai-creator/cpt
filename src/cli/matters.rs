@@ -124,7 +124,8 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
                         format!("held ({h}): cpt autonomy release")
                     } else if !acts.is_empty() {
                         format!("a decision on write {} (cpt queue)", acts.join(", "))
-                    } else if let Some(w) = &m.work {
+                    } else if let (Some(w), true) = (&m.work, m.status == cpt::matter::Status::Active) {
+                        // An abandoned matter keeps the work of its last state: it waits for nothing.
                         format!("work {w}")
                     } else if m.status == cpt::matter::Status::Active {
                         "a recorded cause for one of its edges (cpt matter show)".to_owned()

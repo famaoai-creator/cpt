@@ -271,6 +271,18 @@ pub fn of_launch(root: &Path, start: &Value) -> Option<(CompartmentId, String)> 
     Some((c, m))
 }
 
+/// Why a work opened by `opened_by` (`matter:<id>`) waits for nobody: its matter ended, by
+/// being abandoned or by reaching a final state (a person's edge, a fact) while the work
+/// was not yet accepted or rejected. `None`: not a matter's work, or its matter is active.
+pub fn ended_why(matters: &BTreeMap<String, Matter>, opened_by: &str) -> Option<String> {
+    let m = matters.get(opened_by.strip_prefix("matter:")?)?;
+    match m.status {
+        Status::Active => None,
+        Status::Abandoned => Some(format!("its matter {} was abandoned", m.id)),
+        Status::Done => Some(format!("its matter {} ended in state {}", m.id, m.state)),
+    }
+}
+
 /// The scopes a hold may cover a matter by.
 pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
     vec![format!("compartment:{c}"), format!("process:{c}/{process}"), format!("matter:{c}/{matter}")]
@@ -1181,7 +1193,10 @@ pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, ma
     Ok(())
 }
 
-/// Anyone outside sessions may end a matter: it only narrows.
+/// Anyone outside sessions may end a matter: it only narrows. It records the matter's end
+/// and nothing else; a work the matter opened that is still open or delivered is read from
+/// then on as waiting for nobody (see [`ended_why`], [`crate::work::load`]): not due, so not
+/// handed to an agent on its own. Its rows and files are untouched, nothing is accepted.
 pub fn abandon(root: &Path, state: &Path, c: &CompartmentId, matter: &str, reason: &str, by: &str) -> Result<(), crate::CptError> {
     if reason.trim().is_empty() {
         return Err("give a reason".into());

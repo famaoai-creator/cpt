@@ -86,6 +86,10 @@ pub struct Work {
     /// Waits for its agent: opened by a recipe with `run`, or sent back for rework since
     /// it was last handed on.
     pub due: bool,
+    /// Why it waits for nobody: the matter that opened it ended (was abandoned, or reached
+    /// a final state) while it was open or delivered. Such a work is never `due`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matter_ended: Option<String>,
     /// The reviewer's note of the last rework: what the agent is told next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rework_note: Option<String>,
@@ -158,7 +162,21 @@ pub fn actor(person: bool, run: Option<&str>) -> String {
 pub fn load(root: &Path, compartment: &CompartmentId) -> Result<BTreeMap<String, Work>, String> {
     // The index checks each line it takes in against the chain.
     let index = crate::index::load(root)?;
-    load_at(&index, compartment, index.lines())
+    let mut works = load_at(&index, compartment, index.lines())?;
+    // A work of a matter that ended waits for nobody: read with the matters of the same
+    // index, so no handoff sees the work without its matter's end. Nothing is recorded:
+    // the work's own rows, its evidence and its files are as they were.
+    let waits = |w: &Work| matches!(w.status, Status::Open | Status::Delivered) && w.opened_by.starts_with("matter:");
+    if works.values().any(waits) {
+        let matters = crate::matter::fold(&index.matters(compartment.as_str())?);
+        for w in works.values_mut().filter(|w| waits(w)) {
+            if let Some(why) = crate::matter::ended_why(&matters, &w.opened_by) {
+                w.due = false;
+                w.matter_ended = Some(why);
+            }
+        }
+    }
+    Ok(works)
 }
 
 pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, cutoff: u64) -> Result<BTreeMap<String, Work>, String> {
@@ -197,6 +215,7 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                         last_role: None,
                         reworks: 0,
                         due,
+                        matter_ended: None,
                         rework_note: None,
                         last_error: None,
                         advice: None,
