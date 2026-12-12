@@ -28,8 +28,11 @@ cause = { act = "dev:workspace", is = { status = "success" } }
 # compartment. It has no shell: builds and tests run only through the dev connector,
 # every one an audited act. rework stays inside the work (rounds), so a reviewer's
 # CONCERNS do not move the matter; only accept does.
+# Its runs, of this matter's tree only, are its own evidence: an answer asked for here never
+# moves the matter past verify or check.
 [state.implement]
 work = "fix"
+actions = [{ tool = "dev:cargo_test", args = { matter = "{matter.id}" } }, { tool = "dev:checks", args = { matter = "{matter.id}" } }]
 max_visits = 5
 exclusive = "tree"
 slots = 3
