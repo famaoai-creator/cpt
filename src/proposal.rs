@@ -216,7 +216,18 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
         return Err("the proposed label is the label as it is: nothing to propose".into());
     }
     shown_in_full(changes(&before, text).len())?;
-    add(root, state, What::Label, id, None, text, sha(&before), why, by, now).map(|x| x.0)
+    let base = sha(&before);
+    let (p, new) = add(root, state, What::Label, id, None, text, base.clone(), why, by, now)?;
+    audit_proposed(
+        root,
+        &p,
+        new,
+        "label",
+        &file.strip_prefix(root).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| file.display().to_string()),
+        &base,
+        by,
+    )?;
+    Ok(p)
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
@@ -271,7 +282,10 @@ pub fn propose_policy(
     }
     shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
-    add(root, state, What::Policy, shown_under.as_str(), None, rules, sha(&before), why, by, now).map(|x| x.0)
+    let base = sha(&before);
+    let (p, new) = add(root, state, What::Policy, shown_under.as_str(), None, rules, base.clone(), why, by, now)?;
+    audit_proposed(root, &p, new, "policy", crate::autonomy::POLICY_FILE, &base, by)?;
+    Ok(p)
 }
 
 /// The largest extension grant that may be proposed (bytes).
@@ -384,14 +398,28 @@ pub fn propose_ext(
     Ok(p)
 }
 
-/// The sha256 audited when extension grant `id` was proposed (fail closed: none, none).
-fn audited_ext_sha(root: &Path, id: &str) -> Result<String, String> {
+/// The sha256 audited when proposal `id` was made (fail closed: none, none).
+fn audited_sha(root: &Path, id: &str) -> Result<String, String> {
     crate::audit::read(root, None, None)?
         .into_iter()
         .rev()
-        .find(|e| e["event"] == "ext-proposed" && e["proposal"] == id)
+        .find(|e| (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == id)
         .and_then(|e| e["sha256"].as_str().map(str::to_owned))
-        .ok_or_else(|| format!("{id} is not in the audit log as proposed: not applied"))
+        .ok_or_else(|| format!("{id} is not in the audit log as proposed: not applied; ask for it again"))
+}
+
+/// Audit the sha256 of a proposal's text when it is made: what is applied is checked
+/// against this, so a writer of <state>/proposals.json cannot change what the person read.
+#[allow(clippy::too_many_arguments)]
+fn audit_proposed(root: &Path, p: &Proposal, new: bool, what: &str, file: &str, base: &str, by: &str) -> Result<(), String> {
+    if new && root.join(crate::ROOT_FILE).is_file() {
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt proposal", "access": "proposal", "allowed": true, "event": "proposed", "proposal": p.id, "what": what,
+            "compartment": p.compartment, "file": file, "sha256": sha(&p.text), "before_sha256": base, "by": by }),
+        )?;
+    }
+    Ok(())
 }
 
 /// The proposals that wait on the person.
@@ -558,10 +586,16 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
+                    if audited_sha(root, id)? != sha(&p.text) {
+                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
+                    }
                     let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?;
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {
+                    if audited_sha(root, id)? != sha(&p.text) {
+                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
+                    }
                     let (before, after) = policy_with(config, &p.text)?;
                     if sha(&before) != p.base_sha256 {
                         return Err(format!("the policy changed since {id} was written: ask for it again"));
@@ -581,7 +615,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     let name = p.ext.as_deref().ok_or_else(|| format!("{id} names no extension"))?;
                     // Checked again as when proposed, then against the sha256 audited then.
                     ext_for(config, name, &p.text, &p.compartment)?;
-                    if audited_ext_sha(root, id)? != sha(&p.text) {
+                    if audited_sha(root, id)? != sha(&p.text) {
                         return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
                     }
                     let before = ext_now(config, name, &p.compartment)?;

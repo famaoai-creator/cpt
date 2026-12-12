@@ -138,3 +138,37 @@ fn two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_an
         assert_eq!(policy.contains("\"capture\""), b, "round {round}: {policy}");
     }
 }
+
+#[test]
+fn a_label_or_policy_proposal_changed_since_it_was_proposed_is_not_applied() {
+    // A writer of <state>/proposals.json changing a proposal's text: the extension grant
+    // already refuses it (its sha256 is audited when proposed); a label and a policy did not
+    // (docs/formal/autonomy A4).
+    let (_t, root, state, config) = tree();
+    let tamper = |id: &str, text: &str| {
+        let path = state.join("proposals.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for p in v["items"].as_array_mut().unwrap() {
+            if p["id"] == id {
+                p["text"] = serde_json::json!(text);
+            }
+        }
+        fs::write(&path, serde_json::to_vec(&v).unwrap()).unwrap();
+    };
+    // A label proposal, tampered to widen further than what was proposed.
+    let wider = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    let p = proposal::propose_label(&root, &state, "company-b", wider, "to read mail", "program", 1).unwrap();
+    tamper(&p.id, "compartment = \"company-b\"\nallow = [\"claude\", \"codex\"]\n");
+    let err = proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &|_| true).unwrap_err();
+    assert!(err.contains("changed since it was proposed"), "{err}");
+    assert_eq!(fs::read_to_string(root.join("company-b/.label.toml")).unwrap(), "compartment = \"company-b\"\nallow = []\n", "the label is unchanged");
+    // A policy proposal, tampered the same way.
+    fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let rule = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n";
+    let q = proposal::propose_policy(&root, &config, &state, &b, rule, "classify mail", "program", 1).unwrap();
+    tamper(&q.id, "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let err = proposal::decide(&root, &state, &config, &q.id, "apply", "person:me", &|_| true).unwrap_err();
+    assert!(err.contains("changed since it was proposed"), "{err}");
+    assert_eq!(fs::read_to_string(config.join("autonomy.toml")).unwrap(), "owner = \"P\"\n", "the policy is unchanged");
+}
