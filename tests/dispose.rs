@@ -99,7 +99,8 @@ fn disposal_waits_for_the_end_and_for_the_sessions_then_deletes_and_records() {
 #[test]
 fn only_a_person_disposes() {
     let t = tree();
-    let out = tree::cpt().args(["agreement", "dispose", "nda-ab"]).current_dir(t.root.join("b")).stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("for a person at a terminal"));
+    let out = t._t.cpt("b").args(["agreement", "dispose", "nda-ab"]).stdin(std::process::Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("for a person at a terminal"), "{said}");
 }

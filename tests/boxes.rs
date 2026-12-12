@@ -4,6 +4,8 @@ use cpt::platform::{self, Confine, Os};
 mod tree;
 
 fn cpt_net_client() -> Vec<String> {
+    // The probe starts it with this process's environment: none of a caller's cpt variables.
+    tree::apart_here();
     vec![env!("CARGO_BIN_EXE_cpt").to_owned(), "__netprobe".into()]
 }
 
