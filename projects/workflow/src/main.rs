@@ -684,12 +684,95 @@ fn start_attempt(
     }
 }
 
+/// What a recorder lease is kept in: cpt's store in production, a test's memory.
+trait LeaseStore: Clone + Send + 'static {
+    /// The lease's value (`{"until": ...}`), or `None` when the key does not exist.
+    fn lease_get(&self, key: &str) -> Result<Option<Value>>;
+    /// Write the lease (in production: one compare-and-set per write; the attempt's
+    /// reservation itself keeps two recorders of one reference from racing here).
+    fn lease_put(&self, key: &str, value: &Value) -> Result<()>;
+}
+
+impl LeaseStore for cpt_client::Store {
+    fn lease_get(&self, key: &str) -> Result<Option<Value>> {
+        Ok(self.get(key)?.value)
+    }
+    fn lease_put(&self, key: &str, value: &Value) -> Result<()> {
+        let held = self.get(key)?;
+        self.cas(key, value, held.version)?.ok_or("the recorder lease changed meanwhile")?;
+        Ok(())
+    }
+}
+
+/// A live recorder's hold on its attempt: given back when the recording ends, and over by
+/// itself after [`RecorderLease::SECONDS`] when the process was killed. While it is held,
+/// `retry` does not retire the attempt: the launch may have ended with its result not yet
+/// recorded, and starting the revision again would discard and repeat the agent's work.
+/// Renewed in the background while the recording goes on: a launch may outlast one lease.
+struct RecorderLease<S: LeaseStore> {
+    store: S,
+    key: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<S: LeaseStore> RecorderLease<S> {
+    const SECONDS: u64 = 3600;
+
+    fn key(reference: &str) -> String {
+        format!("attempt-recorder:{reference}")
+    }
+
+    fn lease(until: u64) -> Value {
+        json!({"pid": std::process::id(), "until": until})
+    }
+
+    fn take(store: &S, reference: &str) -> Result<Self> {
+        let key = Self::key(reference);
+        if Self::held(store, reference) {
+            return Err(format!("a recorder of {reference} is still live: it may still record the launch's result").into());
+        }
+        store.lease_put(&key, &Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS))?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (renewing, key2, stop2) = (store.clone(), key.clone(), stop.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(Self::SECONDS / 2));
+            if stop2.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if renewing.lease_put(&key2, &Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS)).is_err() {
+                break;
+            }
+        });
+        Ok(RecorderLease { store: store.clone(), key, stop })
+    }
+
+    /// Whether a recorder of `reference` may still be live (fail closed: unreadable counts as live).
+    fn held(store: &S, reference: &str) -> bool {
+        let now = cpt_client::now_unix() as u64;
+        match store.lease_get(&Self::key(reference)) {
+            Ok(Some(v)) => v["until"].as_u64().is_some_and(|u| u > now),
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+}
+
+impl<S: LeaseStore> Drop for RecorderLease<S> {
+    /// Give the lease back. The renewal thread is not joined (it may sleep for half a
+    /// lease): one renewal already past the flag may write after this release, which retry
+    /// then reads as live for at most SECONDS: annoying, never unsafe.
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.store.lease_put(&self.key, &Self::lease(0));
+    }
+}
+
 /// Retire an attempt whose launch never confirmed success, so the same revision can run again.
 /// Only when the audit shows at least one launch for it and every one of them is over: a launch
 /// that may still be running, or that cannot be found, is never retried behind its back.
 /// `runs` are the launches of `reference`: an attempt that is not that one (another retry
 /// retired it and a new attempt began meanwhile) is left alone.
-fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: &[Value]) -> Result<String> {
+fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: &[Value], recorder_live: &dyn Fn(&str) -> bool) -> Result<String> {
     let state = attempt(db, scope, work)?.ok_or("no attempt for current revision")?;
     if state.reference != reference {
         return Err(format!("the attempt is now {}, not {reference} whose launches were checked; run retry again", state.reference).into());
@@ -702,6 +785,9 @@ fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: 
     }
     if runs.iter().any(|run| run["status"] != "ended" && run["status"] != "aborted") {
         return Err("a launch for this attempt may still be running; stop it first".into());
+    }
+    if recorder_live(&state.reference) {
+        return Err("the launch's recorder may still record its result; retire only after it ends".into());
     }
     let now = cpt_client::now_unix();
     let mut statements = vec![
@@ -900,6 +986,9 @@ fn main() -> Result<()> {
             } else {
                 let before = before.ok_or("missing initial artifact fingerprints")?;
                 let reference = start_attempt(db, scope, &work, role, &hash, pinned.map(|(expected, _, _)| expected), (&inputs, prerequisites))?;
+                // Held until the recording ends (or this process dies, when it expires by
+                // itself): retry does not retire the attempt meanwhile.
+                let _recorder = RecorderLease::take(&store, &reference)?;
                 let start = Instant::now();
                 match cpt.launch(&work, &task, role, &reference, pinned.map(|(_, gate, llm)| (gate, llm)), knowledge.as_ref()) {
                     Ok(run) => {
@@ -930,8 +1019,8 @@ fn main() -> Result<()> {
             }
             let state = attempt(db, scope, &work)?.ok_or("no attempt for current revision")?;
             let runs = cpt.audit_runs(&work.compartment, &state.reference)?;
-            let retired = retire_attempt(db, scope, &work, &state.reference, &runs)?;
-            eprintln!("cpt-workflow: retired {retired}; run the Work again to start a new attempt");
+            let retired = retire_attempt(db, scope, &work, &state.reference, &runs, &|reference| RecorderLease::held(&store, reference))?;
+            eprintln!("cpt-workflow: retired {retired} (its launches ended before their result was recorded; they are kept in retired_attempts); run the Work again to start a new attempt");
         }
         ("status", []) => {}
         ("stop", []) => {
@@ -1105,18 +1194,68 @@ mod tests {
         let first = prepare(&db, "/scope", &work).unwrap();
         let run = |status: &str| json!({"run":"run-1","start_seq":1,"status":status,"stop_recorded":false});
         // Nothing in the audit, or a launch that may still run: left alone.
-        assert!(retire_attempt(&db, "/scope", &work, &first, &[]).is_err());
-        assert!(retire_attempt(&db, "/scope", &work, &first, &[run("running")]).is_err());
+        assert!(retire_attempt(&db, "/scope", &work, &first, &[], &dead).is_err());
+        assert!(retire_attempt(&db, "/scope", &work, &first, &[run("running")], &dead).is_err());
         assert!(prepare(&db, "/scope", &work).is_err());
         // Every launch is over: the revision may run again, and the old attempt is kept on record.
-        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &[run("ended")]).unwrap(), first);
+        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &[run("ended")], &dead).unwrap(), first);
         let second = prepare(&db, "/scope", &work).unwrap();
         assert_ne!(first, second);
         let kept = db.value(&format!("SELECT count(*) FROM retired_attempts WHERE reference='{first}'"));
         assert_eq!(kept, json!(1));
         // A confirmed success is submitted, not retried.
         db.exec(&format!("UPDATE attempts SET phase='ready', run='run-2' WHERE reference='{second}'"));
-        assert!(retire_attempt(&db, "/scope", &work, &second, &[run("ended")]).is_err());
+        assert!(retire_attempt(&db, "/scope", &work, &second, &[run("ended")], &dead).is_err());
+    }
+
+    /// No recorder of this attempt is live (the common case in these tests).
+    fn dead(_: &str) -> bool {
+        false
+    }
+
+    /// A lease memory for the recorder lease's tests.
+    #[derive(Clone, Default)]
+    struct Memory(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Value>>>);
+
+    impl LeaseStore for Memory {
+        fn lease_get(&self, key: &str) -> Result<Option<Value>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn lease_put(&self, key: &str, value: &Value) -> Result<()> {
+            self.0.lock().unwrap().insert(key.into(), value.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_recorder_lease_is_held_until_released_and_expires_by_itself() {
+        let memory = Memory::default();
+        assert!(!RecorderLease::held(&memory, "workflow:r1"));
+        let lease = RecorderLease::take(&memory, "workflow:r1").unwrap();
+        assert!(RecorderLease::held(&memory, "workflow:r1"));
+        // A second recorder of the same reference does not take it.
+        assert!(RecorderLease::take(&memory, "workflow:r1").is_err());
+        // Given back when the recording ends.
+        drop(lease);
+        assert!(!RecorderLease::held(&memory, "workflow:r1"));
+        // A lease whose process died is over by itself after SECONDS.
+        memory.lease_put(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 - 1)).unwrap();
+        assert!(!RecorderLease::held(&memory, "workflow:r2"));
+        memory.lease_put(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 + 60)).unwrap();
+        assert!(RecorderLease::held(&memory, "workflow:r2"));
+    }
+
+    #[test]
+    fn an_attempt_whose_recorder_may_still_write_is_not_retired() {
+        let db = local();
+        let work = work("w1", "tenant", vec![]);
+        let first = prepare(&db, "/scope", &work).unwrap();
+        let ended = [json!({"run":"run-1","start_seq":1,"status":"ended","stop_recorded":false})];
+        // The launch is over, but its recorder may still write 'ready': left alone.
+        assert!(retire_attempt(&db, "/scope", &work, &first, &ended, &|_| true).is_err());
+        assert!(attempt(&db, "/scope", &work).unwrap().is_some(), "not retired");
+        // Once the recorder is gone, the same retirement goes through.
+        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &ended, &dead).unwrap(), first);
     }
 
     #[test]
@@ -1126,13 +1265,13 @@ mod tests {
         let ended = [json!({"run":"run-1","start_seq":1,"status":"ended","stop_recorded":false})];
         let first = prepare(&db, "/scope", &work).unwrap();
         // Another retry retired the first attempt, and a new one began.
-        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &ended).unwrap(), first);
+        assert_eq!(retire_attempt(&db, "/scope", &work, &first, &ended, &dead).unwrap(), first);
         let second = prepare(&db, "/scope", &work).unwrap();
         // A retry that checked the first attempt's launches leaves the new one alone.
-        assert!(retire_attempt(&db, "/scope", &work, &first, &ended).is_err());
+        assert!(retire_attempt(&db, "/scope", &work, &first, &ended, &dead).is_err());
         assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().reference, second);
         // Checked against its own launches, the new one is retired.
-        assert_eq!(retire_attempt(&db, "/scope", &work, &second, &ended).unwrap(), second);
+        assert_eq!(retire_attempt(&db, "/scope", &work, &second, &ended, &dead).unwrap(), second);
     }
 
     #[test]

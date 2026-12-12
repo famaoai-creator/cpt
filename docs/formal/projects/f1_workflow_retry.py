@@ -41,44 +41,51 @@ RUNS = ("A", "B", "C")
 RETRIES = ("T1", "T2")
 
 
-def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=True):
+def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=True, lease=True, race=True):
     procs = RUNS + RETRIES
     # state: (attempt: None | (ref, phase), next_ref, launches: tuple of (ref, status),
     #         pcs, seen: per process (ref or 0), snap: per process (tuple of statuses or None),
-    #         lost: a 'ready' attempt was retired)
-    init = (None, 1, (), tuple("start" for _ in procs), tuple(0 for _ in procs), tuple(None for _ in procs), False)
+    #         lost: a 'ready' attempt was retired,
+    #         leases: refs whose recorder is live (taken before the launch, released when the
+    #         recording ends; expiring by itself when the process dies — modelled as exact),
+    #         owners: ref -> the run process recording it,
+    #         raced: an attempt was retired while its recorder could still write 'ready')
+    init = (None, 1, (), tuple("start" for _ in procs), tuple(0 for _ in procs), tuple(None for _ in procs), False, (), (), False)
 
     def actions(s):
-        attempt, nxt, launches, pcs, seen, snap, lost = s
+        attempt, nxt, launches, pcs, seen, snap, lost, leases, owners, raced = s
         out = []
         L = dict(launches)
+        lease_set = set(leases)
+        owner_map = dict(owners)
         for k, p in enumerate(procs):
             pc = pcs[k]
 
-            def go(new_pc, label, attempt=attempt, nxt=nxt, L=L, seen_k=seen[k], snap_k=snap[k], lost=lost):
+            def go(new_pc, label, attempt=attempt, nxt=nxt, L=L, seen_k=seen[k], snap_k=snap[k], lost=lost, lease_set=lease_set, owner_map=owner_map, raced=raced):
                 pcs2 = pcs[:k] + (new_pc,) + pcs[k + 1:]
                 seen2 = seen[:k] + (seen_k,) + seen[k + 1:]
                 snap2 = snap[:k] + (snap_k,) + snap[k + 1:]
-                out.append((f"{p}: {label}", (attempt, nxt, tuple(sorted(L.items())), pcs2, seen2, snap2, lost)))
+                out.append((f"{p}: {label}", (attempt, nxt, tuple(sorted(L.items())), pcs2, seen2, snap2, lost, tuple(sorted(lease_set)), tuple(sorted(owner_map.items())), raced)))
 
             if p in RUNS:
                 if pc == "start":
                     if attempt is None:
-                        go("reserved", f"reserve attempt R{nxt} (phase launching)", attempt=(nxt, "launching"), nxt=nxt + 1, seen_k=nxt)
+                        ls = set(lease_set) | ({nxt} if lease else set())
+                        go("reserved", f"reserve attempt R{nxt} (phase launching)" + (", recorder lease taken" if lease else ""), attempt=(nxt, "launching"), nxt=nxt + 1, seen_k=nxt, lease_set=ls, owner_map={**owner_map, nxt: k})
                     else:
-                        go("done", "start_attempt refused: the revision has an attempt")
+                        go("done", "start_attempt refused: the revision has an attempt", lease_set=lease_set - ({seen[k]} if lease else set()))
                 elif pc == "reserved":
                     r = seen[k]
                     go("launched", f"cpt ask --ref R{r}: start line (running)", L={**L, r: "running"})
-                    go("done", "stops before cpt ask starts a launch")
+                    go("done", "stops before cpt ask starts a launch (the lease expires)", lease_set=lease_set - {r})
                 elif pc == "launched":
                     r = seen[k]
                     go("ended", f"launch of R{r}: end line (ended)", L={**L, r: "ended"})
                 elif pc == "ended":
                     r = seen[k]
                     a = (r, "ready") if attempt == (r, "launching") else attempt
-                    go("done", f"UPDATE phase='ready' WHERE reference=R{r}", attempt=a)
-                    go("done", "stops before recording ready")
+                    go("done", f"UPDATE phase='ready' WHERE reference=R{r}, lease released", attempt=a, lease_set=lease_set - {r})
+                    go("done", "stops before recording ready (the lease expires)", lease_set=lease_set - {r})
             else:
                 if pc == "start":
                     if attempt is None:
@@ -98,6 +105,7 @@ def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=T
                         and (not ref_check or attempt[0] == seen[k])
                         and (not empty_check or len(runs) > 0)
                         and all(x in over for x in runs)
+                        and (not lease or attempt[0] not in lease_set)
                     )
                     if ok:
                         # The tx's guard names the attempt read again (`state.reference`).
@@ -111,17 +119,23 @@ def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=T
                     else:
                         hit = attempt is not None and attempt[0] == r
                     if hit:
-                        go("done", f"tx: retires R{r} ({attempt[1]})", attempt=None, lost=lost or attempt[1] == "ready")
+                        recorder = owner_map.get(r)
+                        active = recorder is not None and pcs[recorder] != "done"
+                        go("done", f"tx: retires R{r} ({attempt[1]})", attempt=None, lost=lost or attempt[1] == "ready", raced=raced or active)
                     else:
                         go("done", "tx: the guard does not hold, nothing kept")
         return out
 
     def invariant(s):
-        _, _, launches, _, _, _, lost = s
+        _, _, launches, _, _, _, lost, _, _, raced = s
         running = [f"R{r}" for r, v in launches if v == "running"]
         if len(running) > 1:
             return f"two launches of one revision run at once: {running}"
-        return "an attempt recorded ready (a confirmed success) was retired" if lost else None
+        if lost:
+            return "an attempt recorded ready (a confirmed success) was retired"
+        if raced and race:
+            return "an attempt was retired while its recorder could still write ready"
+        return None
 
     return init, actions, invariant
 
@@ -129,9 +143,17 @@ def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=T
 if __name__ == "__main__":
     ok = True
     print("F1 cpt-workflow retry: no second launch while one may still run")
-    ok &= not report("before the fix: retire re-reads the attempt but not which one (expect a counterexample)", check(*model(ref_check=False)))
-    ok &= not report("without the empty-snapshot check (expect a counterexample)", check(*model(empty_check=False)))
-    ok &= not report("a running launch taken as over (expect a counterexample)", check(*model(running_is_over=True)))
-    ok &= not report("the retire tx deletes by reference without its guard (expect a counterexample)", check(*model(guard_in_tx=False)))
-    ok &= report("with the fix: retire only the attempt whose launches were seen, guarded in its tx", check(*model()))
+    # The transactional guards must carry the invariant even when the lease does not
+    # protect (it expires by itself when the recorder outlives it): the mutants are
+    # checked without it. The lease itself is one more gate in front of them.
+    # Without the lease, retiring between the launch's end and its recording is the
+    # (pre-fix) design: `race=False` leaves it out of the invariant so the mutants show
+    # the violations they target.
+    ok &= not report("before the fix: retire re-reads the attempt but not which one (expect a counterexample)", check(*model(ref_check=False, lease=False, race=False)))
+    ok &= not report("without the empty-snapshot check (expect a counterexample)", check(*model(empty_check=False, lease=False, race=False)))
+    ok &= not report("a running launch taken as over (expect a counterexample)", check(*model(running_is_over=True, lease=False, race=False)))
+    ok &= not report("the retire tx deletes by reference without its guard (expect a counterexample)", check(*model(guard_in_tx=False, lease=False, race=False)))
+    ok &= report("with the fix: retire only the attempt whose launches were seen, guarded in its tx", check(*model(lease=False, race=False)))
+    ok &= not report("without the recorder lease: retired between the launch's end and its recording (expect a counterexample)", check(*model(lease=False, race=True)))
+    ok &= report("with the recorder lease: no retirement while the recorder may still write", check(*model(lease=True, race=True)))
     sys.exit(0 if ok else 1)
