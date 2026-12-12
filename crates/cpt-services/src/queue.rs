@@ -1,4 +1,6 @@
 //! Queue snapshots. Callers supply pending decisions and per-compartment retention.
+mod decision;
+pub use decision::{AgendaAction, Decision};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
