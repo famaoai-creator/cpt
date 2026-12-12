@@ -3,6 +3,7 @@
 //! facts of the platform instead of testing the OS itself, so that a new OS is one more
 //! row here, and a test can ask for another OS's facts on this machine.
 
+pub use cpt_client::files::Locked;
 use std::path::{Path, PathBuf};
 
 /// The operating systems cpt tells apart, named as Kyberion's records name them.
@@ -613,21 +614,14 @@ pub fn job_env(os: Os, scratch: &Path, path: Option<&std::ffi::OsStr>) -> std::i
 }
 
 /// Open `path` as a lock file (made if it is missing, never emptied) and hold it, waiting
-/// for whoever holds it. The lock is let go when the file is dropped. The folder exists.
-pub fn lock_file(path: &Path) -> Result<std::fs::File, String> {
-    let f = open_lock(path)?;
-    f.lock().map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-    Ok(f)
+/// for whoever holds it. The lock is let go when the guard is dropped. The folder exists.
+pub fn lock_file(path: &Path) -> Result<Locked, String> {
+    Locked::wait(open_lock(path)?).map_err(|e| format!("cannot lock {}: {e}", path.display()))
 }
 
 /// [`lock_file`] without waiting: `None` when another holds it.
-pub fn try_lock_file(path: &Path) -> Result<Option<std::fs::File>, String> {
-    let f = open_lock(path)?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
-    }
+pub fn try_lock_file(path: &Path) -> Result<Option<Locked>, String> {
+    Locked::take(open_lock(path)?).map_err(|e| format!("cannot lock {}: {e}", path.display()))
 }
 
 fn open_lock(path: &Path) -> Result<std::fs::File, String> {

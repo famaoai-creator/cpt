@@ -1,4 +1,13 @@
 target/
+adapters/generation/windows/bin/
+adapters/generation/windows/obj/
+adapters/generation/windows/AppPackages/
+adapters/generation/windows/*.msix
+adapters/generation/windows/*.msixbundle
+adapters/generation/windows/*.cer
+adapters/generation/windows/*.pfx
+adapters/windows-media/bin/
+adapters/windows-media/obj/
 .DS_Store
 *.swp
 __pycache__/

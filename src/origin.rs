@@ -129,7 +129,7 @@ pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {
 /// Keep an unfinished launch visible until the caller has captured the bytes and
 /// checked their tags. A concurrent intake can still begin, so check again after
 /// capture. No lock is held while filters or external tools run.
-pub(crate) fn disclosure_lock(root: &Path, owner: &CompartmentId) -> Result<fs::File, String> {
+pub(crate) fn disclosure_lock(root: &Path, owner: &CompartmentId) -> Result<crate::platform::Locked, String> {
     let dir = root.join(audit::AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     crate::platform::lock_file(&dir.join(format!("disclose-{}.lock", audit::sha256_hex(owner.as_str().as_bytes()))))

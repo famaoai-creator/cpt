@@ -114,7 +114,7 @@ pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
 }
 
 /// A per-compartment lock: one writer of matters at a time.
-fn lock(state: &Path, c: &CompartmentId) -> Result<fs::File, String> {
+fn lock(state: &Path, c: &CompartmentId) -> Result<crate::platform::Locked, String> {
     let d = state.join("matter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;

@@ -925,26 +925,21 @@ pub fn run(
         crate::channel::write_json(&selection_path, &value)?;
         return Ok(response);
     }
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_dir.join(if playing {
-            "playback.lock"
-        } else if camera {
-            "camera.lock"
-        } else if window {
-            "window.lock"
-        } else {
-            "capture.lock"
-        }))
-        .map_err(|e| e.to_string())?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) if streaming || playing => return Err("audio device is busy".into()),
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"event":event,"status":"busy","usable":false})),
-        Err(e) => return Err(e.to_string().into()),
-    }
+    let lock_name = if playing {
+        "playback.lock"
+    } else if camera {
+        "camera.lock"
+    } else if window {
+        "window.lock"
+    } else {
+        "capture.lock"
+    };
+    let Some(_lock) = platform::try_lock_file(&lock_dir.join(lock_name))? else {
+        if streaming || playing {
+            return Err("audio device is busy".into());
+        }
+        return Ok(json!({"event":event,"status":"busy","usable":false}));
+    };
     let (slot, end) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
     if after_window.is_some_and(|confirmed| confirmed != slot) {
         return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));

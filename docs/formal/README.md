@@ -14,6 +14,7 @@ python3 m2_record_decisions.py
 python3 m5_adhoc_recording.py
 python3 m6_capture_io.py
 python3 m7_screen_history.py
+python3 m7_lock_guard.py          # M8
 uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 ```
 
@@ -36,7 +37,7 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 
 ## 方法
 
-- **M1、M2、M5（並行）**：`explore.py` は TLC と同じ考え方の、明示状態のモデル検査器です。到達できるすべての状態を幅優先でたどり、不変条件を確かめます。破れたときは、そこに至るいちばん短い手順を示します。
+- **M1、M2、M5、M8（並行）**：`explore.py` は TLC と同じ考え方の、明示状態のモデル検査器です。到達できるすべての状態を幅優先でたどり、不変条件を確かめます。破れたときは、そこに至るいちばん短い手順を示します。
 - **M3 と M4（時刻と数）**：Z3 で、性質の否定を満たす値が無いこと（unsat）を示します。どんな時刻やどんな台帳でも成り立つ、という証明です。
 
 ## モデルと結果
@@ -50,6 +51,7 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 | M4 | `src/autonomy.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
 | M6 | `src/capture_io.rs`、`src/capture.rs` の continuous I/O invocation | 終了または期限切れの invocation を次の validation point が通さない | 87 状態すべてで成り立ちます。開くときだけ確かめる版、期限を確かめない版では反例が出ます |
 | M7 | `crates/cpt-services/src/capture.rs` の `ScreenHistory` | 画面の保存・スキップを監査順に読み、対象枠の処理済み判定、直近の保存画像、破損時の拒否が従来の一覧方式と一致する | 最大3行の履歴と対象枠の組み合わせ16,842通りで一致。スキップ画像を比較元にする版と、対象枠で読み取りを打ち切る版には反例が出ます |
+| M8 | `cpt_client::files::Locked`（`platform::lock_file`・`try_lock_file`、`device`、`src/capture.rs`、`meeting_transcript.rs` が使うロック） | 持ち主が手放した後は、別のスレッドがプログラムを起動している途中（fork から exec まで）でも、ロックを取れる。同時に2者は持たない | 到達できるすべての状態で成り立ちます。ファイルを閉じるだけで手放す直す前のコードでは、手放した後に断られる反例が出ます |
 
 M2 の I1〜I6 は次のとおりです。
 

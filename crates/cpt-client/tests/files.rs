@@ -63,6 +63,59 @@ fn a_private_file_is_its_owners_only() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+fn lock_file(p: &std::path::Path) -> std::fs::File {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(p).unwrap()
+}
+
+#[test]
+fn a_lock_is_one_holders_until_its_guard_is_dropped() {
+    let d = scratch("lock");
+    let p = d.join("a.lock");
+    let held = files::Locked::take(lock_file(&p)).unwrap().expect("free");
+    assert!(files::Locked::take(lock_file(&p)).unwrap().is_none(), "held");
+    drop(held);
+    let waited = files::Locked::wait(lock_file(&p)).unwrap();
+    assert!(files::Locked::take(lock_file(&p)).unwrap().is_none(), "held by the one that waited");
+    drop(waited);
+    assert!(files::Locked::take(lock_file(&p)).unwrap().is_some());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A program that another thread is starting has a copy of the lock's open file until it
+/// execs, and the OS keeps a file lock as long as any copy is open: the lock is free when its
+/// holder lets go, not when that copy closes.
+#[cfg(unix)]
+#[test]
+fn a_program_being_started_does_not_keep_a_lock_held() {
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    let d = scratch("starting");
+    let p = d.join("a.lock");
+    let held = files::Locked::take(lock_file(&p)).unwrap().expect("free");
+    let (mut forked, mut says_forked) = std::io::pipe().unwrap();
+    let (mut may_exec, mut go) = std::io::pipe().unwrap();
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", ":"]);
+    // SAFETY: between fork and exec the child only writes one byte and reads one byte.
+    unsafe {
+        cmd.pre_exec(move || {
+            says_forked.write_all(b"1")?;
+            may_exec.read_exact(&mut [0u8])
+        });
+    }
+    let starting = std::thread::spawn(move || cmd.status());
+    // The child is forked (it has its copy of the lock's file) and has not exec'd.
+    forked.read_exact(&mut [0u8]).unwrap();
+    let while_held = files::Locked::take(lock_file(&p)).unwrap().is_none();
+    drop(held);
+    let after = files::Locked::take(lock_file(&p)).unwrap().is_some();
+    go.write_all(b"1").unwrap();
+    assert!(starting.join().unwrap().unwrap().success());
+    assert!(while_held, "its holder has it");
+    assert!(after, "let go");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 // The one test that sets the process's environment (tests of a file run on threads).
 #[test]
 fn the_folders_follow_the_environment_then_the_home() {

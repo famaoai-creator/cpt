@@ -36,6 +36,14 @@ max_turn_minutes = 0            # 1ターンの上限（分）。0 は上限な�
 scopes = ["acme"]
 ```
 
+`stay_awake` は、実行ファイルの絶対パスか、そのパスと引数を並べた配列で指定できます。Windows で同梱のマシンアダプターを使う設定例です。
+
+```toml
+stay_awake = ['C:\Python312\python.exe', 'C:\src\cpt\adapters\machine\cpt-machine.py']
+```
+
+Desk は設定したコマンドに `awake --pid <Desk の PID>` を渡し、`say` または `tick` が終わるとそのプロセスを終了します。
+
 ```sh
 cpt-desk --settings "$CPT" say "来週の勉強会の案内文を書いて"   # まとめ役 → スレッド → まとめ役の報告
 cpt-desk --settings "$CPT" tick          # 待っているスレッドを進める（OS のタイマーから。24/365）

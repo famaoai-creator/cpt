@@ -380,6 +380,10 @@ Apple Silicon でのローカル全二重対話には、英語の Moshiko 4-bit 
 
 Haru の対話カードを指定する場合は、ラッパーで `CPT_HARU_CARD` にローカル JSON ファイルの絶対パスを設定します。JSON には `name`、`persona`、`relationship`、`situation` など、Haru のカード項目を指定します。未指定時は、指定言語に対応する公式の雑談カードを使用します。
 
+## Windows 標準音声を文字起こし・会話に使う
+
+[Windows メディアワーカー](../../adapters/windows-media/README.md) を、`command` の STT プロバイダーや会話・通訳の TTS に指定できます。インストール済みの Windows デスクトップ音声と言語資産を使ってローカルで処理します。
+
 ## macOS標準音声を会話と通訳に使う
 
 付属の [macOS TTSワーカー](adapters/macos/tts.py) は入力を `say` で合成し、

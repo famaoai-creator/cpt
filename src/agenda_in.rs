@@ -216,7 +216,7 @@ fn path(state: &Path, c: &str) -> PathBuf {
 
 /// One writer of a compartment's proposals at a time (an intake proposing, the person or a
 /// rule deciding): each reads, changes and saves the whole file under it.
-fn lock(state: &Path, c: &str) -> Result<std::fs::File, String> {
+fn lock(state: &Path, c: &str) -> Result<crate::platform::Locked, String> {
     let d = state.join("agenda");
     crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;

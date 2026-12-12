@@ -170,8 +170,9 @@ pub mod env {
     }
 }
 
-/// Writing a file whole.
+/// Writing a file whole, and holding a lock file.
 pub mod files {
+    use std::fs::{File, TryLockError};
     use std::io::{self, Write};
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,6 +210,42 @@ pub mod files {
             let _ = std::fs::remove_file(&tmp);
         }
         r
+    }
+
+    /// An open file whose OS lock this holds, let go when this is dropped. The lock is taken
+    /// off, not only the file closed: a program this process is starting on another thread has
+    /// a copy of the open file until it execs, and the OS keeps a lock as long as any copy is
+    /// open.
+    #[derive(Debug)]
+    #[must_use = "the lock is let go when this is dropped"]
+    pub struct Locked(File);
+
+    impl Locked {
+        /// Lock `file`, waiting for whoever holds it.
+        pub fn wait(file: File) -> io::Result<Locked> {
+            file.lock()?;
+            Ok(Locked(file))
+        }
+
+        /// Lock `file` without waiting: `None` when another holds it.
+        pub fn take(file: File) -> io::Result<Option<Locked>> {
+            match file.try_lock() {
+                Ok(()) => Ok(Some(Locked(file))),
+                Err(TryLockError::WouldBlock) => Ok(None),
+                Err(TryLockError::Error(e)) => Err(e),
+            }
+        }
+
+        /// The file locked.
+        pub fn file(&self) -> &File {
+            &self.0
+        }
+    }
+
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = self.0.unlock();
+        }
     }
 }
 
