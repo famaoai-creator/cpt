@@ -23,6 +23,7 @@
 //! importing nothing, fresh for every call.
 
 pub mod archives;
+pub mod calendar;
 pub mod devices;
 pub mod media;
 pub mod process;
