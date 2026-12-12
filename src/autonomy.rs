@@ -365,6 +365,9 @@ pub struct Via {
     /// `<compartment>/<channel>`.
     pub channel: String,
     pub decisions: Vec<String>,
+    /// Only these extensions may receive the person's confirmation or choice here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dialog_choices: Vec<String>,
 }
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
@@ -523,8 +526,15 @@ pub struct Policy {
 
 impl Policy {
     /// Whether the person's reply on `channel` (`<compartment>/<name>`) answers `decision`.
-    pub fn answers_via(&self, channel: &str, decision: &str) -> bool {
-        self.via.iter().any(|v| v.channel == channel && v.decisions.iter().any(|d| d == decision))
+    pub fn answers_via(&self, channel: &str, q: &crate::queue::Question) -> bool {
+        q.remote_reply()
+            && self.via.iter().any(|v| {
+                v.channel == channel
+                    && v.decisions.contains(&q.decision)
+                    && (q.kind != crate::queue::Kind::Answer
+                        || !q.requires_choice()
+                        || q.from.strip_prefix("ext:").is_some_and(|ext| v.dialog_choices.iter().any(|n| n == ext)))
+            })
     }
 }
 
@@ -943,6 +953,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         let bad = |why: String| Err(format!("{}: via {:?}: {why}", path.display(), v.channel));
         if v.channel.split('/').count() != 2 || v.channel.split('/').any(|x| x.is_empty()) {
             return bad("name the channel as <compartment>/<channel>".into());
+        }
+        if !v.dialog_choices.is_empty() && (!v.decisions.iter().any(|d| d == "answer") || v.dialog_choices.iter().any(|name| !crate::name::ok(name))) {
+            return bad("dialog_choices needs the answer decision and exact extension names".into());
         }
         if let Some(d) = v.decisions.iter().find(|d| NEVER.contains(&d.as_str())) {
             return bad(format!("'{d}' is the person's alone and is answered only at a terminal"));

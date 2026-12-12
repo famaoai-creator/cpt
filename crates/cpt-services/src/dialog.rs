@@ -85,3 +85,13 @@ pub fn kind_of<C>(q: &Question<C>) -> &'static str {
         "choose"
     }
 }
+
+/// Return only fields a surface may show after the host checks scope and tree.
+pub fn surface_item<C: Serialize>(q: &Question<C>) -> Value {
+    let hidden = q.reply_scope() == crate::queue::ReplyScope::Hidden;
+    let prompt = (!hidden).then_some(&q.title);
+    let options = if hidden { &[][..] } else { q.options.as_slice() };
+    json!({ "id": q.id, "scope": q.compartment, "from": q.from, "kind": kind_of(q),
+            "prompt": prompt, "options": options, "answerable": q.remote_reply(),
+            "person_only": q.person_only, "carries": q.carries, "created": q.created })
+}

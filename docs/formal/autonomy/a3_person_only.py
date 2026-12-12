@@ -8,7 +8,7 @@ Part 1, who may act (every combination, exhaustively):
     or under a session, else a live rule (by_rule) for a program.
   Person-only operations and their guards (policy section 2: writing and ratifying the rules,
   and what makes a program the person; every other decision a rule may take, see A14):
-    cpt autonomy init, cpt autonomy check, cpt ext accept (every file: the limits and grants),
+    cpt autonomy init, cpt autonomy check, cpt ext generation register, cpt ext accept (every file: the limits and grants),
     cpt console grant (a terminal on stdin), cpt audit restore (no log yet to record a rule's
     decision in): people_only.
     a proposal (policy rule, extension grant, label that widens) applied from the queue
@@ -53,7 +53,7 @@ def const_list(name):
 
 # ---- part 1 ----
 
-PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt ext accept", "cpt console grant", "cpt audit restore",
+PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt ext accept", "cpt ext generation register", "cpt console grant", "cpt audit restore",
                "proposal apply (policy, ext, widening label)"]
 CALLERS = ["terminal", "console", "channel", "surface", "answer rule", "program"]
 
@@ -65,6 +65,8 @@ def person(session, under, tty, console, parents_check=True):
 def succeeds(op, caller, session, under, tty, console, parents_check=True, proposal_guards=2, via_asked=True):
     """Whether `op` is done when asked by `caller` in that environment."""
     p = person(session, under, tty, console, parents_check)
+    if op == "cpt console grant":
+        return caller in ("terminal", "program") and tty and p
     if op != PERSON_ONLY[-1]:
         # people_only: the CLI is the only way in (a program or a session runs the same CLI).
         return caller in ("terminal", "console", "program") and p

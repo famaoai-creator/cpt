@@ -214,7 +214,10 @@ fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
     let d = t.cpt().dialog("workflow");
     let Asked::Queued { id: q1 } = d.ask("company-a", &Question::confirm("Run w1 now?")).unwrap() else { panic!() };
     let Asked::Queued { id: q2 } = d.ask("company-a", &Question::choose("Which plan?", &["A", "B"]).person_only()).unwrap() else { panic!() };
-    let Asked::Queued { id: q3 } = d.ask("company-a", &Question::text("What does company-b's draft say?").carries()).unwrap() else { panic!() };
+    let Asked::Queued { id: q3 } = d.ask("company-a", &Question::choose("What does company-b's draft say?", &["private-a", "private-b"]).carries()).unwrap()
+    else {
+        panic!()
+    };
     let Asked::Queued { id: q4 } = d.ask("company-a", &Question::text("Why?")).unwrap() else { panic!() };
     assert!(d.ask("company-b", &Question::confirm("x")).is_err(), "not its scope");
     assert!(d.ask("company-a", &Question::choose("x", &["only"])).is_err());
@@ -230,6 +233,9 @@ fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
     let of = |id: &str| items.iter().find(|x| x["id"] == id).unwrap().clone();
     assert_eq!(of(&q1)["kind"], "confirm");
     assert_eq!(of(&q2)["answerable"], false);
+    assert_eq!(of(&q2)["options"], json!(["a", "b"]));
+    assert_eq!(of(&q3)["options"], json!([]));
+    assert!(!items.iter().any(|item| item.to_string().contains("private-")));
     assert!(of(&q3)["prompt"].is_null() && of(&q3)["answerable"] == false);
 
     assert_eq!(web.answer(&q1, "maybe", "").unwrap_err().kind, "usage");
@@ -243,6 +249,18 @@ fn questions_wait_for_the_person_and_a_surface_carries_only_what_it_may() {
     // Not a surface; not someone else's question.
     assert_eq!(d.pending().unwrap_err().kind, "refused");
     assert_eq!(web.status(&q1).unwrap_err().kind, "not_found");
+}
+
+#[test]
+fn queued_terminal_text_keeps_the_first_word_out_of_the_decision_log() {
+    let t = T::new();
+    let d = t.cpt().dialog("workflow");
+    let Asked::Queued { id } = d.ask("company-a", &Question::text("Where?").person_only()).unwrap() else { panic!() };
+    let result = cpt::queue::answer(&t.root, &t.state, &t.config, &id, "CaseSensitive", "Folder", "person:test", "terminal", 42).unwrap();
+    assert_eq!(result["word"], "");
+    assert!(matches!(d.status(&id).unwrap(), Asked::Answered { value, .. } if value == "CaseSensitive Folder"));
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|e| e["event"] == "answered" && e["question"] == id && e["word"] == ""));
 }
 
 #[test]

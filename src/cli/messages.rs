@@ -250,7 +250,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
         }
         ["post"] => {
             cpt::queue::sync(&root, &state, now)?;
-            print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config)? }));
+            print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config, &cpt::autonomy::load(&config)?)? }));
             Ok(ExitCode::SUCCESS)
         }
         ["auto"] => {
@@ -470,12 +470,13 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
                         .map(|e| e.id.as_str())
                         .collect();
                     let answers: Vec<&String> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.decisions).collect();
+                    let dialog_choices: Vec<_> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.dialog_choices).collect();
                     if !answers.is_empty() && ch.questions.is_none() {
                         problems.push("[[via]] names it, but it takes no questions (questions, person)".into());
                     }
                     ok &= problems.is_empty();
                     rows.push(json!({ "channel": via, "kind": ch.kind, "sends_to": ch.to, "questions": ch.questions, "listens": ch.listen,
-                                      "send_rules": rules, "answers_here": answers, "problems": problems }));
+                                      "send_rules": rules, "answers_here": answers, "dialog_choices": dialog_choices, "problems": problems }));
                 }
             }
             let unmatched = cpt::autonomy::unmatched(&policy, &compartments);

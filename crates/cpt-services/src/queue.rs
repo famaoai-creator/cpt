@@ -151,3 +151,70 @@ impl<C: Eq + std::hash::Hash> Store<C> {
         }
     }
 }
+
+/// Minimum restrictions on a question. The host still checks the caller and policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyScope {
+    Hidden,
+    PersonOnly,
+    Ordinary,
+}
+
+impl<C> Question<C> {
+    pub fn reply_scope(&self) -> ReplyScope {
+        if self.carries {
+            ReplyScope::Hidden
+        } else if self.person_only {
+            ReplyScope::PersonOnly
+        } else {
+            ReplyScope::Ordinary
+        }
+    }
+
+    pub fn remote_reply(&self) -> bool {
+        self.state == State::Open && self.kind != Kind::Inform && self.reply_scope() == ReplyScope::Ordinary
+    }
+
+    /// A candidate still requires an applicable answer rule and verified source.
+    pub fn answer_candidate(&self) -> bool {
+        self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || (self.from.starts_with("ext:") && self.options.is_empty()))
+    }
+
+    /// Options from a session are suggestions. Dialog choices and decisions require a word.
+    pub fn requires_choice(&self) -> bool {
+        !self.options.is_empty() && (self.kind != Kind::Answer || self.from.starts_with("ext:"))
+    }
+
+    pub fn split_reply<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        let text = text.trim();
+        if self.kind == Kind::Answer && !self.requires_choice() {
+            ("", text)
+        } else {
+            text.split_once(char::is_whitespace).map(|(w, n)| (w, n.trim())).unwrap_or((text, ""))
+        }
+    }
+
+    pub fn reply_hint(&self, via_allowed: bool) -> String {
+        if self.kind == Kind::Inform {
+            return "Nothing to answer.".into();
+        }
+        if !via_allowed || !self.remote_reply() {
+            return format!("Answer at the terminal: cpt queue answer {} <word>", self.id);
+        }
+        if self.requires_choice() {
+            return format!("Reply in this thread with one word: {} (and a note after it, if you like).", self.options.join(" | "));
+        }
+        "Reply in this thread with your answer.".into()
+    }
+}
+
+impl<C: std::fmt::Display> Question<C> {
+    pub fn channel_text(&self, via_allowed: bool) -> String {
+        let title = if self.reply_scope() == ReplyScope::Hidden {
+            "It is about another compartment's information, so it is shown and answered at the terminal only: cpt queue"
+        } else {
+            &self.title
+        };
+        format!("[cpt {}] {} — {}\n{}\n{}", self.id, self.compartment, self.decision, title, self.reply_hint(via_allowed))
+    }
+}

@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cpt_services::queue::ReplyScope;
 pub use cpt_services::queue::{Answer, Kind, Posted, State, KEEP_DAYS};
 pub type Question = cpt_services::queue::Question<CompartmentId>;
 type Store = cpt_services::queue::Store<CompartmentId>;
@@ -359,8 +360,7 @@ pub fn of_run(state: &Path, run: &str) -> Result<Vec<Question>, String> {
 /// say who answered and where; the caller has checked that they may.
 #[allow(clippy::too_many_arguments)]
 pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, note: &str, by: &str, via: &str, now: i64) -> Result<Value, crate::CptError> {
-    let word = word.trim().to_lowercase();
-    let given = Answer { word: word.clone(), note: note.into(), by: by.into(), via: via.into(), at: now };
+    let mut given = Answer { word: String::new(), note: note.into(), by: by.into(), via: via.into(), at: now };
     // Taken under the lock before anything is done: a reply on a channel and the person at
     // the terminal at once do it once.
     let q = locked(state, |s| {
@@ -368,27 +368,40 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
         if q.state != State::Open {
             return Err(format!("{id} is {}, not open", q.state.word()).into());
         }
-        if q.carries && via != "terminal" {
-            return Err(crate::CptError::refused(format!(
-                "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
-            )));
+        if via != "terminal" {
+            match q.reply_scope() {
+                ReplyScope::Hidden => {
+                    return Err(crate::CptError::refused(format!(
+                        "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
+                    )))
+                }
+                ReplyScope::PersonOnly => {
+                    return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")))
+                }
+                ReplyScope::Ordinary => {}
+            }
         }
-        if q.person_only && via != "terminal" {
-            return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")));
+        // Free text belongs in the note, including the CLI's first argument. The
+        // decision word is lowercased and copied into the audit log.
+        if q.kind == Kind::Answer && !q.requires_choice() {
+            if !word.is_empty() {
+                given.note = format!("{word} {note}").trim().to_owned();
+            }
+        } else {
+            given.word = word.trim().to_lowercase();
         }
-        // A session's question takes any answer; a decision's and an extension's, one of its options.
-        let free = q.kind == Kind::Answer && !q.from.starts_with("ext:");
-        if !q.options.is_empty() && !q.options.contains(&word) && !free {
+        if q.requires_choice() && !q.options.contains(&given.word) {
             return Err(crate::CptError::usage(format!("{id} is answered with one of: {}", q.options.join(", "))));
         }
         q.state = State::Answered;
         q.answer = Some(given.clone());
         Ok(q.clone())
     })?;
+    let Answer { word, note, .. } = given;
     let done = match q.kind {
         Kind::Inform => Ok(json!({ "seen": true })),
-        Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note.to_owned() } else { format!("{word} {note}").trim().to_owned() } })),
-        Kind::Decide => decide(root, state, config, &q, &word, note, by, now),
+        Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } })),
+        Kind::Decide => decide(root, state, config, &q, &word, &note, by, now),
     };
     let done = match done {
         Ok(d) => d,
@@ -498,32 +511,17 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
     }
 }
 
-/// The text cpt posts for a question.
-pub fn text_of(q: &Question) -> String {
-    let how = match q.kind {
-        Kind::Decide => format!("Reply in this thread with one word: {} (and a note after it, if you like).", q.options.join(" | ")),
-        Kind::Answer => "Reply in this thread with your answer.".into(),
-        Kind::Inform => "Nothing to answer.".into(),
-    };
-    if q.person_only && !q.carries {
-        return format!(
-            "[cpt {}] {} — {}\n{}\nOnly the person answers this, at the terminal: cpt queue answer {} <word>",
-            q.id, q.compartment, q.decision, q.title, q.id
-        );
-    }
-    if q.carries {
-        return format!(
-            "[cpt {}] {} — {}\nIt is about another compartment's information, so it is shown and answered at the terminal only: cpt queue",
-            q.id, q.compartment, q.decision
-        );
-    }
-    format!("[cpt {}] {} — {}\n{}\n{how}", q.id, q.compartment, q.decision, q.title)
+/// Use the same restrictions for instructions and for the actual reply.
+pub fn answers_here(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy, q: &Question, name: &str) -> bool {
+    policy.answers_via(&format!("{}/{name}", q.compartment), q)
+        && (q.kind != Kind::Answer || !q.requires_choice() || crate::dialog::accepted_question(root, state, config, q).is_some())
 }
 
 /// Post every open question on its compartment's channels that take questions, once each.
-pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, String> {
+pub fn post(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy) -> Result<Vec<Value>, String> {
     let mut done = Vec::new();
-    let open: Vec<Question> = load(state)?.questions.into_iter().filter(|q| q.state == State::Open).collect();
+    let tree = crate::store::tree_identity(root)?;
+    let open: Vec<Question> = load(state)?.questions.into_iter().filter(|q| q.state == State::Open && crate::dialog::in_channel_tree(&tree, q)).collect();
     let compartments = crate::intake::compartments(root)?;
     let shared = channel::contested(&compartments);
     for q in open {
@@ -543,7 +541,7 @@ pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, Stri
             if q.posted.iter().any(|p| &p.channel == name) {
                 continue;
             }
-            match channel::say(root, config, &q.compartment, name, place, None, &text_of(&q), &q.id) {
+            match channel::say(root, config, &q.compartment, name, place, None, &q.channel_text(answers_here(root, state, config, policy, &q, name)), &q.id) {
                 Ok(posted) => {
                     locked(state, |s| {
                         if let Some(x) = s.questions.iter_mut().find(|x| x.id == q.id) {
@@ -567,11 +565,12 @@ pub fn post(root: &Path, state: &Path, config: &Path) -> Result<Vec<Value>, Stri
 /// A question posted on a channel: (question, place, posted id, last reply read).
 pub type PostedOpen = (String, String, String, Option<String>);
 
-pub fn posted_open(state: &Path, c: &CompartmentId, name: &str) -> Result<Vec<PostedOpen>, String> {
+pub fn posted_open(root: &Path, state: &Path, c: &CompartmentId, name: &str) -> Result<Vec<PostedOpen>, String> {
+    let tree = crate::store::tree_identity(root)?;
     Ok(load(state)?
         .questions
         .into_iter()
-        .filter(|q| q.state == State::Open && &q.compartment == c)
+        .filter(|q| q.state == State::Open && &q.compartment == c && crate::dialog::in_channel_tree(&tree, q))
         .flat_map(|q| q.posted.into_iter().filter(|p| p.channel == name).map(move |p| (q.id.clone(), p.place, p.id, p.read)))
         .collect())
 }
@@ -587,24 +586,33 @@ pub fn mark_read(state: &Path, id: &str, channel: &str, msg: &str) -> Result<(),
 
 /// Say again, in its threads, what has waited past `r.after_secs` (and then every
 /// `r.every_secs`). A question nobody posted waits in `cpt queue` only.
-pub fn remind(root: &Path, state: &Path, config: &Path, r: crate::autonomy::Remind, now: i64) -> Result<Vec<Value>, String> {
+pub fn remind(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy, now: i64) -> Result<Vec<Value>, String> {
     let mut done = Vec::new();
+    let r = policy.remind;
     if r.after_secs == 0 {
         return Ok(done);
     }
+    let tree = crate::store::tree_identity(root)?;
     let due: Vec<Question> = load(state)?
         .questions
         .into_iter()
-        .filter(|q| q.state == State::Open && !q.posted.is_empty() && now - q.created >= r.after_secs && q.reminded.is_none_or(|t| now - t >= r.every_secs))
+        .filter(|q| {
+            q.state == State::Open
+                && crate::dialog::in_channel_tree(&tree, q)
+                && !q.posted.is_empty()
+                && now - q.created >= r.after_secs
+                && q.reminded.is_none_or(|t| now - t >= r.every_secs)
+        })
         .collect();
     for q in due {
         let hours = (now - q.created) / 3600;
         for p in &q.posted {
-            let text = format!(
-                "[cpt {}] still waits ({hours} h). {}",
-                q.id,
-                if q.carries { "Answer at the terminal: cpt queue" } else { "Reply here, or at the terminal: cpt queue" }
-            );
+            let hint = if answers_here(root, state, config, policy, &q, &p.channel) {
+                "Reply here, or at the terminal: cpt queue".to_owned()
+            } else {
+                q.reply_hint(false)
+            };
+            let text = format!("[cpt {}] still waits ({hours} h). {hint}", q.id);
             match channel::say(root, config, &q.compartment, &p.channel, &p.place, Some(&p.id), &text, &q.id) {
                 Ok(_) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "waited_hours": hours })),
                 Err(e) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "error": e })),
