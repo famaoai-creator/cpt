@@ -83,6 +83,8 @@ pub struct Finding {
 /// What the filters said about one content at one stage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     pub stage: String,
     pub sha256: String,
     pub verdict: Verdict,
@@ -228,7 +230,8 @@ pub fn check(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
     // An operator's program may answer by what the content is for (a tool, a channel):
     // that is part of the key too.
     let meta_print = if filters.iter().any(|(id, _)| id != BUILTIN) { audit::sha256_hex(meta.to_string().as_bytes())[..12].to_owned() } else { String::new() };
-    let key = format!("{stage}:{sha}:{}{meta_print}", &print[..16]);
+    let tree = crate::store::tree_identity(root)?;
+    let key = format!("{tree}:{stage}:{sha}:{}{meta_print}", &print[..16]);
     if let Some(o) = cache(state, c).get(&key) {
         return Ok(o.clone());
     }
@@ -250,7 +253,7 @@ pub fn check(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
         }
     }
     let verdict = findings.iter().map(|f| f.verdict).max().unwrap_or_default();
-    let o = Outcome { stage: stage.into(), sha256: sha.clone(), verdict, findings, passed_by: None, kept_by: None };
+    let o = Outcome { tree, stage: stage.into(), sha256: sha.clone(), verdict, findings, passed_by: None, kept_by: None };
     if verdict != Verdict::Pass {
         audit::append(
             root,
@@ -299,10 +302,10 @@ pub fn rule_may_pass(kind: &str) -> Result<(), String> {
 
 /// The kinds found in what waits in `c` with sha256 `sha` (held or flagged, not refused,
 /// not let through): what a `filter` rule must name, every one, to let it through.
-pub fn waiting_kinds(state: &Path, c: &CompartmentId, sha: &str) -> Vec<String> {
+pub fn waiting_kinds(tree: &str, state: &Path, c: &CompartmentId, sha: &str) -> Vec<String> {
     let mut v: Vec<String> = cache(state, c)
         .into_values()
-        .filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass && o.verdict != Verdict::Refuse)
+        .filter(|o| o.tree == tree && o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass && o.verdict != Verdict::Refuse)
         .flat_map(|o| o.flags())
         .collect();
     v.sort();
@@ -316,9 +319,10 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
     if sha.len() < 12 || !sha.chars().all(|x| x.is_ascii_hexdigit()) {
         return Err("give the content's sha256 (at least 12 hex digits), as cpt filter list shows it".into());
     }
+    let tree = crate::store::tree_identity(root)?;
     let n = with_cache(state, c, |m| {
         let mut n = 0;
-        for o in m.values_mut().filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass) {
+        for o in m.values_mut().filter(|o| o.tree == tree && o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass) {
             if o.verdict == Verdict::Refuse {
                 return Err(crate::CptError::refused(format!(
                     "{} was refused by a filter: refused content is not let through; change it, or change the filter",
@@ -347,9 +351,10 @@ pub fn list(state: &Path, c: &CompartmentId) -> Vec<Outcome> {
 
 /// The person keeps held content held: it is not asked about again (still held).
 pub fn keep(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str) -> Result<usize, String> {
+    let tree = crate::store::tree_identity(root)?;
     let n = with_cache(state, c, |m| {
         let mut n = 0;
-        for o in m.values_mut().filter(|o| o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict == Verdict::Hold) {
+        for o in m.values_mut().filter(|o| o.tree == tree && o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict == Verdict::Hold) {
             o.kept_by = Some(by.into());
             n += 1;
         }
@@ -361,10 +366,10 @@ pub fn keep(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str) -
 
 /// What a filter holds that waits on the person: holds not passed nor kept, at `stages`
 /// (all when empty) or with these content hashes.
-pub fn held(state: &Path, c: &CompartmentId, stages: &[&str], shas: &[String]) -> Vec<Outcome> {
+pub fn held(tree: &str, state: &Path, c: &CompartmentId, stages: &[&str], shas: &[String]) -> Vec<Outcome> {
     let mut v: Vec<Outcome> = cache(state, c)
         .into_values()
-        .filter(|o| o.verdict == Verdict::Hold && o.passed_by.is_none() && o.kept_by.is_none())
+        .filter(|o| o.tree == tree && o.verdict == Verdict::Hold && o.passed_by.is_none() && o.kept_by.is_none())
         .filter(|o| stages.contains(&o.stage.as_str()) || shas.contains(&o.sha256))
         .collect();
     v.sort_by(|a, b| a.sha256.cmp(&b.sha256));
@@ -377,7 +382,9 @@ pub fn now(state: &Path, c: &CompartmentId, outcomes: &[Outcome]) -> Vec<Outcome
     let all = cache(state, c);
     outcomes
         .iter()
-        .map(|o| all.values().find(|x| x.stage == o.stage && x.sha256 == o.sha256 && x.passed_by.is_some()).cloned().unwrap_or_else(|| o.clone()))
+        .map(|o| {
+            all.values().find(|x| x.tree == o.tree && x.stage == o.stage && x.sha256 == o.sha256 && x.passed_by.is_some()).cloned().unwrap_or_else(|| o.clone())
+        })
         .collect()
 }
 

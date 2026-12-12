@@ -355,9 +355,21 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
         let title =
             format!("loop {} ({}) has stopped: {what}. cpt loop status {} shows its runs; its output is in the schedule's log", l.name, l.compartment, l.name);
         let before = crate::queue::all(state)?.iter().any(|q| q.subject == subject);
-        let id =
-            crate::queue::put_referenced(state, &l.compartment, crate::queue::Kind::Inform, &title, &[], "cpt loop", false, false, now, Some(&subject), true)
-                .map_err(|e| e.to_string())?;
+        let id = crate::queue::put_referenced(
+            None,
+            state,
+            &l.compartment,
+            crate::queue::Kind::Inform,
+            &title,
+            &[],
+            "cpt loop",
+            false,
+            false,
+            now,
+            Some(&subject),
+            true,
+        )
+        .map_err(|e| e.to_string())?;
         if !before {
             out.push(id);
         }

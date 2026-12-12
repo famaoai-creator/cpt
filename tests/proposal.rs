@@ -23,6 +23,9 @@ fn a_proposed_label_waits_in_the_queue_and_only_the_person_applies_it() {
     let p = proposal::propose_label(&root, &state, "company-b", wider, "to read its mail with Claude", "program", 1).unwrap();
     // The same proposal twice is one.
     assert_eq!(proposal::propose_label(&root, &state, "company-b", wider, "again", "program", 2).unwrap().id, p.id);
+    let (_other, other, _, _) = tree();
+    assert!(cpt::queue::sync(&other, &state, 2).unwrap().is_empty());
+    assert!(proposal::decide(&other, &state, &config, &p.id, "reject", "person:test", &|_| true).is_err());
     let qs = cpt::queue::sync(&root, &state, 3).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
     assert_eq!(q.options, vec!["apply", "reject"]);
@@ -49,15 +52,16 @@ fn a_proposal_written_against_an_older_label_or_policy_is_not_applied() {
     fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
     let b = cpt::CompartmentId::new("company-b").unwrap();
     assert!(
-        proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"policy\"\n", "why", "program", 1).is_err(),
+        proposal::propose_policy(&root, &config, &state, &b, "[[rule]]\ndecision = \"policy\"\n", "why", "program", 1).is_err(),
         "a rule cpt refuses is not proposed"
     );
     let rule = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n";
-    let p = proposal::propose_policy(&config, &state, &b, rule, "classify mail", "program", 1).unwrap();
+    let p = proposal::propose_policy(&root, &config, &state, &b, rule, "classify mail", "program", 1).unwrap();
     proposal::decide(&root, &state, &config, &p.id, "apply", "person:me", &|_| true).unwrap();
     assert!(fs::read_to_string(config.join("autonomy.toml")).unwrap().contains("decision = \"dispatch\""));
     assert!(cpt::autonomy::load(&config).is_ok());
-    let r = proposal::propose_policy(&config, &state, &b, "[[rule]]\ndecision = \"accept\"\ncompartment = \"company-b\"\n", "why", "program", 2).unwrap();
+    let r =
+        proposal::propose_policy(&root, &config, &state, &b, "[[rule]]\ndecision = \"accept\"\ncompartment = \"company-b\"\n", "why", "program", 2).unwrap();
     proposal::decide(&root, &state, &config, &r.id, "reject", "person:me", &|_| true).unwrap();
     assert!(!fs::read_to_string(config.join("autonomy.toml")).unwrap().contains("\"accept\""));
 }
@@ -88,7 +92,7 @@ fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
     let b = cpt::CompartmentId::new("company-b").unwrap();
     fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
     let rules = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n".repeat(11);
-    assert!(proposal::propose_policy(&config, &state, &b, &rules, "many rules", "program", 3).is_err());
+    assert!(proposal::propose_policy(&root, &config, &state, &b, &rules, "many rules", "program", 3).is_err());
 }
 
 #[test]
@@ -116,8 +120,8 @@ fn two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_an
         fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
         let b = cpt::CompartmentId::new("company-b").unwrap();
         let rule = |d: &str| format!("[[rule]]\ndecision = \"{d}\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n");
-        let p1 = proposal::propose_policy(&config, &state, &b, &rule("dispatch"), "why", "program", 1).unwrap();
-        let p2 = proposal::propose_policy(&config, &state, &b, &rule("capture"), "why", "program", 1).unwrap();
+        let p1 = proposal::propose_policy(&root, &config, &state, &b, &rule("dispatch"), "why", "program", 1).unwrap();
+        let p2 = proposal::propose_policy(&root, &config, &state, &b, &rule("capture"), "why", "program", 1).unwrap();
         let go = std::sync::Arc::new(std::sync::Barrier::new(2));
         let run = |id: String| {
             let (root, state, config, go) = (root.clone(), state.clone(), config.clone(), go.clone());

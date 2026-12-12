@@ -197,7 +197,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         let root = root_of(None, cwd)?;
         let state = state_dir().ok_or("HOME is not set")?;
         match args {
-            ["done", item] => print_json("cpt.intake-triage/1", &cpt::triage::done(&state, item, &caller(), cpt::clock::now_unix())?),
+            ["done", item] => print_json("cpt.intake-triage/1", &cpt::triage::done(&root, &state, item, &caller(), cpt::clock::now_unix())?),
             _ => {
                 let (mut f, mut only) = (cpt::triage::Filter::Mine, None);
                 let mut i = 0;

@@ -287,7 +287,8 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let mut out = Vec::new();
             for (c, _) in cpt::run::compartments(&root)? {
                 if flags.get("compartment").is_none_or(|x| x == c.as_str()) {
-                    out.extend(cpt::filter::list(&state, &c).into_iter().map(|o| json!({ "compartment": c, "outcome": o })));
+                    let tree = cpt::store::tree_identity(&root)?;
+                    out.extend(cpt::filter::list(&state, &c).into_iter().filter(|o| o.tree == tree).map(|o| json!({ "compartment": c, "outcome": o })));
                 }
             }
             print_json("cpt.filter-list/1", &json!(out));
@@ -299,7 +300,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let id = cpt::CompartmentId::new(c)?;
             // The person, or for a program a filter rule naming every kind found (never a
             // secret's: `cpt::filter::rule_may_pass`).
-            let kinds = cpt::filter::waiting_kinds(&state, &id, sha);
+            let kinds = cpt::filter::waiting_kinds(&cpt::store::tree_identity(&root)?, &state, &id, sha);
             if kinds.is_empty() && !person(env_session) {
                 return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
             }

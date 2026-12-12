@@ -57,7 +57,7 @@ pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -
         }
         None => (format!("dialog:{tree}"), false),
     };
-    let id = queue::put_referenced(state, &c, k, prompt, &options, &from_of(&reg.name), r.carries, r.person_only, now, Some(&subject), reuse)?;
+    let id = queue::put_referenced(Some(root), state, &c, k, prompt, &options, &from_of(&reg.name), r.carries, r.person_only, now, Some(&subject), reuse)?;
     crate::audit::append(
         root,
         &json!({ "tool": "cpt dialog", "access": "queue", "allowed": true, "event": "asked", "question": id, "compartment": scope,
@@ -78,27 +78,30 @@ pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Ques
     Ok(q)
 }
 
-/// A shared queue can contain dialogs from several trees with the same compartment names.
-pub(crate) fn in_channel_tree(tree: &str, q: &Question) -> bool {
-    !q.from.starts_with("ext:") || in_tree(tree, q)
-}
-
-/// Recheck ownership and the accepted manifest for an unattended operation.
-pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+pub(crate) fn registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
     let ext = q.from.strip_prefix("ext:")?;
     if q.compartment.as_str() == store::OPERATOR {
         return None;
     }
     let reg = store::registered(config, ext).ok()?;
     crate::ext::registration_accepted(state, &reg, false).ok()?;
-    let now = own(root, state, &reg, &q.id).ok()?;
-    (now.remote_reply()
+    store::scope_ok(&reg, q.compartment.as_str(), root).ok()?;
+    Some(reg.sha256)
+}
+
+/// Recheck ownership and the accepted manifest for an unattended operation.
+pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+    let hash = registration(root, state, config, q)?;
+    let now = queue::get(state, &q.id).ok()?;
+    (now.from == q.from
+        && now.in_tree(&tree_identity(root).ok()?)
+        && now.remote_reply()
         && now.kind == q.kind
         && now.options == q.options
         && now.subject == q.subject
         && now.compartment == q.compartment
         && now.title == q.title)
-        .then_some(reg.sha256)
+        .then_some(hash)
 }
 
 pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {

@@ -1291,7 +1291,7 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
                 if let Some(for_) = &held_for {
                     crate::classify::hold(ctx.root, ctx.state, &c.id, name, &id, &hash, &rel_for(name), for_, &by, ctx.now)?;
                 } else if classify {
-                    crate::classify::wait(ctx.state, &c.id, name, &id, &hash, &rel_for(name), ctx.now)?;
+                    crate::classify::wait(ctx.root, ctx.state, &c.id, name, &id, &hash, &rel_for(name), ctx.now)?;
                     o.to_classify += 1;
                 }
             }
@@ -1522,10 +1522,23 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
                 o.refused_bundles += 1;
                 let sha = why.split(';').next().unwrap_or_default();
                 let subject = format!("handover:refused:{}:{name}:{top}:{sha}", c.id);
-                if !crate::queue::asked(ctx.state, &subject)? {
+                if !crate::queue::asked(ctx.root, ctx.state, &subject)? {
                     let title = format!("A bundle dropped in {}/{name}/{top} does not match its manifest and stays out:{}", c.id, &why[sha.len() + 1..]);
-                    crate::queue::put_referenced(ctx.state, &c.id, crate::queue::Kind::Inform, &title, &[], "cpt", false, false, ctx.now, Some(&subject), true)
-                        .map_err(|e| e.to_string())?;
+                    crate::queue::put_referenced(
+                        Some(ctx.root),
+                        ctx.state,
+                        &c.id,
+                        crate::queue::Kind::Inform,
+                        &title,
+                        &[],
+                        "cpt",
+                        false,
+                        false,
+                        ctx.now,
+                        Some(&subject),
+                        true,
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
         }

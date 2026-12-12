@@ -173,7 +173,9 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             let state = state_dir().ok_or("HOME is not set")?;
             let policy = cpt::autonomy::load(&config_dir().ok_or("HOME is not set")?)?;
             let decision = cpt::handoff::review_delivered(&p, &state, &policy, id)?;
-            print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?);
+            let mut result = serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?;
+            result["decision"] = decision.clone();
+            print_json("cpt.work/1", &result);
             if decision["as"] != "live" {
                 eprintln!("cpt: {decision}");
             }

@@ -70,8 +70,8 @@ fn book_path(state: &Path, c: &CompartmentId, source: &str) -> PathBuf {
     state.join("intake").join(c.as_str()).join(format!("{source}.classify.json"))
 }
 
-fn load(state: &Path, c: &CompartmentId, source: &str) -> Result<Book, String> {
-    let p = book_path(state, c, source);
+fn load(root: &Path, state: &Path, c: &CompartmentId, source: &str) -> Result<Book, String> {
+    let p = book_path(&state.join("trees").join(crate::store::tree_identity(root)?), c, source);
     match fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Book::default()),
@@ -79,28 +79,29 @@ fn load(state: &Path, c: &CompartmentId, source: &str) -> Result<Book, String> {
     }
 }
 
-fn save(state: &Path, c: &CompartmentId, source: &str, b: &Book) -> Result<(), String> {
-    let p = book_path(state, c, source);
+fn save(root: &Path, state: &Path, c: &CompartmentId, source: &str, b: &Book) -> Result<(), String> {
+    let p = book_path(&state.join("trees").join(crate::store::tree_identity(root)?), c, source);
     let dir = p.parent().expect("in a folder");
     crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     intake::write_new(&p, serde_json::to_string(b).map_err(|e| e.to_string())?.as_bytes())
 }
 
 /// The book of one source, locked while it is changed.
-fn with_book<T>(state: &Path, c: &CompartmentId, source: &str, f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
+fn with_book<T>(root: &Path, state: &Path, c: &CompartmentId, source: &str, f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
     let lock_path = state.join("intake").join(c.as_str()).join(format!("{source}.classify.lock"));
     crate::platform::create_private_dir(lock_path.parent().expect("in a folder"))
         .map_err(|e| format!("{}: {e}", lock_path.parent().expect("in a folder").display()))?;
     let _lock = crate::platform::lock_file(&lock_path)?;
-    let mut b = load(state, c, source)?;
+    let mut b = load(root, state, c, source)?;
     let out = f(&mut b)?;
-    save(state, c, source, &b)?;
+    save(root, state, c, source, &b)?;
     Ok(out)
 }
 
 /// Note an item for the classifier (a poll does, holding the intake lock).
-pub(crate) fn wait(state: &Path, c: &CompartmentId, source: &str, id: &str, hash: &str, path: &str, now: i64) -> Result<(), String> {
-    note(state, c, source, id, hash, path, now, None)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wait(root: &Path, state: &Path, c: &CompartmentId, source: &str, id: &str, hash: &str, path: &str, now: i64) -> Result<(), String> {
+    note(root, state, c, source, id, hash, path, now, None)
 }
 
 /// Note an item a route sent to `to` and a filter of `to` kept back (a poll does, holding
@@ -118,13 +119,23 @@ pub(crate) fn hold(
     by: &str,
     now: i64,
 ) -> Result<(), String> {
-    note(state, c, source, id, hash, path, now, Some((to.as_str(), by)))?;
+    note(root, state, c, source, id, hash, path, now, Some((to.as_str(), by)))?;
     held_row(root, c, source, path, hash, to, by)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn note(state: &Path, c: &CompartmentId, source: &str, id: &str, hash: &str, path: &str, now: i64, held: Option<(&str, &str)>) -> Result<(), String> {
-    with_book(state, c, source, |b| {
+fn note(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    source: &str,
+    id: &str,
+    hash: &str,
+    path: &str,
+    now: i64,
+    held: Option<(&str, &str)>,
+) -> Result<(), String> {
+    with_book(root, state, c, source, |b| {
         b.items.retain(|p| p.id != id);
         b.items.push(Pending {
             id: id.into(),
@@ -175,7 +186,7 @@ fn kept_back(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pendi
     let Some(why) = intake::stops_at(root, state, &x.compartment, &body_of(c, p)?, &rel_in(x, p))? else {
         return Ok(None);
     };
-    let fresh = with_book(state, &c.id, source, |b| {
+    let fresh = with_book(root, state, &c.id, source, |b| {
         let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) else { return Ok(false) };
         let fresh = i.held_for.as_deref() != Some(x.compartment.as_str());
         i.held_for = Some(x.compartment.to_string());
@@ -279,7 +290,7 @@ pub fn release_held(root: &Path, state: &Path) -> Result<Vec<Classified>, String
     let mut out = Vec::new();
     for c in &all {
         for name in c.label.intake.keys() {
-            let held: Vec<Pending> = load(state, &c.id, name)?.items.into_iter().filter(|p| p.held_for.is_some()).collect();
+            let held: Vec<Pending> = load(root, state, &c.id, name)?.items.into_iter().filter(|p| p.held_for.is_some()).collect();
             if held.is_empty() || crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("source:{}/{name}", c.id)])?.is_some() {
                 continue;
             }
@@ -305,7 +316,7 @@ pub fn release_held(root: &Path, state: &Path) -> Result<Vec<Classified>, String
                             Went::Sent => Some("sent"),
                             Went::Held(_) => None,
                         }),
-                        None => with_book(state, &c.id, name, |b| {
+                        None => with_book(root, state, &c.id, name, |b| {
                             if let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) {
                                 i.held_for = None;
                             }
@@ -343,7 +354,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
             let role = s.classify.clone().expect("filtered");
             // Proposals that wait on the person: a live dispatch rule written since takes them.
             // Only a live rule acts here; the shadow was recorded when the classifier answered.
-            let proposed: Vec<Pending> = load(state, &c.id, name)?.items.into_iter().filter(|p| p.proposed.is_some() && p.held_for.is_none()).collect();
+            let proposed: Vec<Pending> = load(root, state, &c.id, name)?.items.into_iter().filter(|p| p.proposed.is_some() && p.held_for.is_none()).collect();
             for p in proposed {
                 let to = p.proposed.clone().expect("filtered");
                 let Some(x) = candidates(&all, &c.id, name).into_iter().find(|x| x.compartment.as_str() == to) else { continue };
@@ -384,7 +395,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
                     }));
                 }
             }
-            let waiting: Vec<Pending> = with_book(state, &c.id, name, |b| {
+            let waiting: Vec<Pending> = with_book(root, state, &c.id, name, |b| {
                 if b.day != today {
                     (b.day, b.read_today) = (today.clone(), 0);
                 }
@@ -407,7 +418,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
                     out.push(row("kept", None, None, None));
                     continue;
                 }
-                with_book(state, &c.id, name, |b| {
+                with_book(root, state, &c.id, name, |b| {
                     b.read_today += 1;
                     Ok(())
                 })?;
@@ -418,7 +429,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
                 };
                 match said {
                     Err(e) => {
-                        let tries = with_book(state, &c.id, name, |b| {
+                        let tries = with_book(root, state, &c.id, name, |b| {
                             let n = b.items.iter_mut().find(|x| x.id == p.id).map(|x| {
                                 x.tries += 1;
                                 x.tries
@@ -474,7 +485,7 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
                             let w = send(root, state, c, name, &p, x, &rule_by, h.run.as_deref(), "policy")?;
                             out.push(row(went(w), Some(to.to_string()), h.run.clone(), None));
                         } else {
-                            with_book(state, &c.id, name, |b| {
+                            with_book(root, state, &c.id, name, |b| {
                                 if let Some(i) = b.items.iter_mut().find(|i| i.id == p.id) {
                                     (i.proposed, i.reason, i.run, i.triage) = (Some(to.to_string()), Some(reason.clone()), h.run.clone(), p.triage.clone());
                                 }
@@ -502,13 +513,13 @@ fn keep(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, b
     let _held = intake::lock_wait(state)?;
     let ctx = Ctx { root, state, now: crate::clock::now_unix(), force: false };
     let l = intake::land_with(&ctx, c, source, &p.id, &p.hash, None, &p.path, &format!("intake:{}/{source}", c.id), true)?;
-    with_book(state, &c.id, source, |b| {
+    with_book(root, state, &c.id, source, |b| {
         b.items.retain(|i| i.id != p.id);
         Ok(())
     })?;
     if let Some(t) = &p.triage {
         let item = format!("{}/{source}/{}", c.id, intake::sid(&p.id));
-        crate::triage::record(state, &c.id, &item, &p.path, &format!("{}/{source}", c.id), t, ctx.now)?;
+        crate::triage::record(ctx.root, state, &c.id, &item, &p.path, &format!("{}/{source}", c.id), t, ctx.now)?;
     }
     audit::append(
         root,
@@ -554,13 +565,13 @@ fn send(
     let rel = rel_in(x, p);
     let l = intake::land_with(&ctx, to, &x.source, &p.id, &p.hash, Some(&body), &rel, &format!("intake:{}/{source}", c.id), true)?;
     fs::remove_file(&from_path).map_err(|e| format!("{}: {e}", from_path.display()))?;
-    with_book(state, &c.id, source, |b| {
+    with_book(root, state, &c.id, source, |b| {
         b.items.retain(|i| i.id != p.id);
         Ok(())
     })?;
     if let Some(t) = &p.triage {
         let item = format!("{}/{}/{}", x.compartment, x.source, intake::sid(&p.id));
-        crate::triage::record(state, &x.compartment, &item, &rel, &format!("{}/{source}", c.id), t, ctx.now)?;
+        crate::triage::record(ctx.root, state, &x.compartment, &item, &rel, &format!("{}/{source}", c.id), t, ctx.now)?;
     }
     Ok(audit::append(
         root,
@@ -578,7 +589,7 @@ pub fn proposals(root: &Path, state: &Path) -> Result<Vec<Value>, String> {
         // Every source: a route's item a filter kept back waits here too, classifier or not.
         for name in c.label.intake.keys() {
             let cands: Vec<String> = candidates(&all, &c.id, name).iter().map(|x| x.compartment.to_string()).collect();
-            for p in load(state, &c.id, name)?.items {
+            for p in load(root, state, &c.id, name)?.items {
                 rows.push(json!({
                     "item": format!("{}/{name}/{}", c.id, intake::sid(&p.id)), "path": c.dir.join(&p.path),
                     "state": if p.held_for.is_some() { "held by a filter" } else if p.proposed.is_some() { "proposed" } else { "waiting for the classifier" },
@@ -607,7 +618,7 @@ pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Res
     };
     let all = compartments(root)?;
     let c = all.iter().find(|x| x.id.as_str() == cc).ok_or_else(|| crate::CptError::not_found(format!("'{cc}' is not an active compartment")))?;
-    let p = load(state, &c.id, source)?.items.into_iter().find(|p| intake::sid(&p.id) == sid).ok_or_else(|| format!("no item {item} waits"))?;
+    let p = load(root, state, &c.id, source)?.items.into_iter().find(|p| intake::sid(&p.id) == sid).ok_or_else(|| format!("no item {item} waits"))?;
     match d {
         Decide::Keep => {
             keep(root, state, c, source, &p, by, None, "a person kept it")?;

@@ -275,6 +275,8 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Proposal {
+    #[serde(default)]
+    pub tree: String,
     pub id: String,
     pub compartment: String,
     /// The intake source it came from.
@@ -381,6 +383,7 @@ pub fn propose(
     let _lock = lock(state, c.as_str())?;
     let entries = agenda::list(root, Some(std::slice::from_ref(c)), &Window { closed: true, ..Window::default() })?;
     let mut all = load(state, c.as_str())?;
+    let tree = crate::store::tree_identity(root)?;
     let mut made = 0;
     for e in events {
         let r = reference(source, &e.key);
@@ -398,16 +401,17 @@ pub fn propose(
         };
         let sha = sha256_hex(json!([action, entry.map(|i| &i.id), kind, e.title, e.start, e.end]).to_string().as_bytes());
         // What waited on this event is out of date now (or the same as this).
-        if all.iter().any(|p| p.r#ref == r && p.sha256 == sha && matches!(p.state, State::Proposed | State::Declined)) {
+        if all.iter().any(|p| p.tree == tree && p.r#ref == r && p.sha256 == sha && matches!(p.state, State::Proposed | State::Declined)) {
             continue;
         }
-        for p in all.iter_mut().filter(|p| p.r#ref == r && p.state == State::Proposed) {
+        for p in all.iter_mut().filter(|p| p.tree == tree && p.r#ref == r && p.state == State::Proposed) {
             p.state = State::Superseded;
             p.decided_at = Some(now);
         }
         let Some(action) = action else { continue };
-        let pid = format!("ap-{}", &sha256_hex(format!("{c}|{r}|{sha}|{now}").as_bytes())[..12]);
+        let pid = format!("ap-{}", &sha256_hex(format!("{tree}|{c}|{r}|{sha}|{now}").as_bytes())[..12]);
         let p = Proposal {
+            tree: tree.clone(),
             id: pid.clone(),
             compartment: c.to_string(),
             source: source.to_owned(),
@@ -480,7 +484,8 @@ pub fn calendared(root: &Path, state: &Path, c: &CompartmentId, event: &str) -> 
         return Err(format!("agenda entry {} is not an event with a time and an end", item.id));
     };
     let r = format!("intake:{source}{tail}");
-    let accepted = load(state, c.as_str())?.into_iter().rev().find(|p| p.r#ref == r && p.state == State::Accepted);
+    let tree = crate::store::tree_identity(root)?;
+    let accepted = load(state, c.as_str())?.into_iter().rev().find(|p| p.tree == tree && p.r#ref == r && p.state == State::Accepted);
     match accepted {
         Some(p) if p.action != Action::Cancel && p.start == item.start && p.end == item.end => {
             let others = || {
@@ -516,8 +521,9 @@ pub fn waiting(state: &Path, compartments: &[CompartmentId]) -> Result<Vec<Propo
 
 /// The proposal `pid`, in whichever compartment it waits.
 pub fn find(state: &Path, root: &Path, pid: &str) -> Result<Proposal, String> {
+    let tree = crate::store::tree_identity(root)?;
     for c in crate::run::compartments(root)? {
-        if let Some(p) = load(state, c.0.as_str())?.into_iter().find(|p| p.id == pid) {
+        if let Some(p) = load(state, c.0.as_str())?.into_iter().find(|p| p.tree == tree && p.id == pid) {
             return Ok(p);
         }
     }
