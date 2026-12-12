@@ -5,14 +5,14 @@ in the operator's context; it restricts `dir` to ALLOWED_ROOT (env, default: non
 refuse everything).
 
 Tools:
-  cargo_test  `cargo test` in the checkout.
+  cargo_test  `cargo test --workspace` in the checkout: every package, not the root one alone.
   checks      the operator's checks, in order, each a command (env DEV_MCP_CHECKS: a JSON
               list of {"name", "argv"}; default: cargo clippy on all targets, warnings as
               errors). The commands are the operator's, never the checkout's or an agent's:
               the implementer changes the code, not what checks it.
   publish     the change as a pull request: a new branch from the checkout's changes, one
-              commit, pushed, a PR opened with `gh` (title and body from the newest note in
-              DEV_MCP_NOTES, the work's change notes). It goes to the person's review; it
+              commit, pushed, a PR opened with `gh` (title and body from the change note:
+              DEV_MCP_NOTES/<matter>.md; without a matter, the newest one there). It goes to the person's review; it
               never merges. A write outside the machine: the process asks for it through
               cpt's act decision (a rule or the person).
   workspace   this matter's own checkout: a git worktree of the base checkout at
@@ -104,7 +104,7 @@ def checks_of():
 
 TOOLS = [{
     "name": "cargo_test",
-    "description": "Run `cargo test` (or one test target/filter) in a checkout. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional test (e.g. --test matter), optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
+    "description": "Run `cargo test --workspace` (or one test target/filter) in a checkout. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional test (e.g. --test matter), optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -120,7 +120,7 @@ TOOLS = [{
     "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "matter": {"type": "string"}}}
 }, {
     "name": "publish",
-    "description": "Open a pull request from the checkout's changes: a new branch, one commit, pushed, a PR for the person to review (never merged here). Title and body from the newest change note. Returns status success/failure and the PR's url.",
+    "description": "Open a pull request from the checkout's changes: a new branch, one commit, pushed, a PR for the person to review (never merged here). Title and body from the matter's own change note. Returns status success/failure and the PR's url.",
     "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "matter": {"type": "string"}}}
 }, {
     "name": "workspace",
@@ -378,11 +378,14 @@ def checks(args):
     keep_failure(args, "checks", None)
     return {"status": "success", "checks": ran, "summary": ", ".join(c["name"] for c in ran) + " passed"}, False
 
-def note():
-    """The newest change note: (title, body)."""
+def note(matter):
+    """The change note: (title, body). A matter's is its own, never another's (matters run at
+    once, so the newest may be any of them); without a matter, the newest."""
     files = sorted(glob.glob(os.path.join(NOTES, "*.md")), key=os.path.getmtime) if NOTES else []
+    if matter is not None:
+        files = [f for f in files if os.path.basename(f) == f"{matter}.md"]
     if not files:
-        return "Change from the software factory", "(no change note)"
+        return "Change from the software factory" + (f" ({matter})" if matter is not None else ""), "(no change note)"
     text = open(files[-1], encoding="utf-8", errors="replace").read()[:60000]
     first = next((l.lstrip("# ").strip() for l in text.splitlines() if l.strip()), "")
     return (first[:100] or "Change from the software factory"), text
@@ -407,7 +410,7 @@ def publish_tree(args):
     tree = args.get("matter") is not None
     if not changed:
         return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
-    title, body = note()
+    title, body = note(args.get("matter"))
     code, current = git("branch", "--show-current")
     current = current.strip() if code == 0 else ""
     # A second round of the same matter (the reviewer asked for changes): one more commit
@@ -549,7 +552,7 @@ def cargo_test(args):
     # Keep Cargo off the network. A committed lockfile is also kept unchanged; a fresh
     # library checkout often has none, and `--offline` can still resolve a dependency-free
     # or already cached lockfile there, whereas `--locked` fails before compiling.
-    cmd = ["cargo", "test", "--offline"]
+    cmd = ["cargo", "test", "--offline", "--workspace"]
     if os.path.isfile(os.path.join(real, "Cargo.lock")):
         cmd.append("--locked")
     if args.get("test"):
