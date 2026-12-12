@@ -495,6 +495,44 @@ pub fn handle(mb: &Mailbox, inbox: &Path, m: &Value, at: i64) -> Value {
     }
 }
 
+fn answer_watching(out: &Mutex<impl Write>) -> Result<(), String> {
+    let mut o = out.lock().map_err(|_| "stdout")?;
+    write_frame(&mut *o, &json!({ "ok": true, "watching": true })).map_err(|e| e.to_string())
+}
+
+/// Start watching: answer `watching: true`, then say `mailbox_hint` whenever `signature`
+/// changes (looked at each `every`) and `mailbox_heartbeat` after 16 looks without one.
+/// The first signature is taken before the answer goes out: what comes after the answer
+/// differs from it, so it is told (taken later, it would be part of the first signature).
+fn watch<W: Write + Send + 'static>(out: &Arc<Mutex<W>>, every: Duration, mut signature: impl FnMut() -> String + Send + 'static) -> Result<(), String> {
+    let mut last = signature();
+    answer_watching(out)?;
+    let out = out.clone();
+    std::thread::spawn(move || {
+        let mut ticks = 0;
+        loop {
+            std::thread::sleep(every);
+            let now_sig = signature();
+            ticks += 1;
+            let frame = if now_sig != last {
+                last = now_sig;
+                ticks = 0;
+                json!({ "ok": true, "type": "mailbox_hint" })
+            } else if ticks >= 16 {
+                ticks = 0;
+                json!({ "ok": true, "type": "mailbox_heartbeat" })
+            } else {
+                continue;
+            };
+            let Ok(mut o) = out.lock() else { return };
+            if write_frame(&mut *o, &frame).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
 /// Serve the extension over stdio until it goes. `watch_mailbox` keeps the connection and
 /// says when a request comes (and every ~24 s, to keep the extension's worker awake).
 pub fn host(mb: Mailbox, inbox: PathBuf) -> Result<(), String> {
@@ -504,35 +542,13 @@ pub fn host(mb: Mailbox, inbox: PathBuf) -> Result<(), String> {
     let mut stdin = std::io::stdin().lock();
     while let Some(m) = read_frame(&mut stdin)? {
         if m["type"] == "watch_mailbox" {
-            if !watching {
+            if watching {
+                answer_watching(&out)?;
+            } else {
                 watching = true;
-                let (out, mb) = (out.clone(), mb.clone());
-                std::thread::spawn(move || {
-                    let mut last = mb.signature();
-                    let mut ticks = 0;
-                    loop {
-                        std::thread::sleep(Duration::from_millis(1500));
-                        let now_sig = mb.signature();
-                        ticks += 1;
-                        let frame = if now_sig != last {
-                            last = now_sig;
-                            ticks = 0;
-                            json!({ "ok": true, "type": "mailbox_hint" })
-                        } else if ticks >= 16 {
-                            ticks = 0;
-                            json!({ "ok": true, "type": "mailbox_heartbeat" })
-                        } else {
-                            continue;
-                        };
-                        let Ok(mut o) = out.lock() else { return };
-                        if write_frame(&mut *o, &frame).is_err() {
-                            return;
-                        }
-                    }
-                });
+                let mb = mb.clone();
+                watch(&out, Duration::from_millis(1500), move || mb.signature())?;
             }
-            let mut o = out.lock().map_err(|_| "stdout")?;
-            write_frame(&mut *o, &json!({ "ok": true, "watching": true })).map_err(|e| e.to_string())?;
             continue;
         }
         if m["type"] == "keepalive" {
@@ -868,6 +884,61 @@ mod tests {
         for bad in ["file:///x", "chrome://settings", "https://a@b.c/", "https:///x", "javascript:1"] {
             assert!(origin_of(bad).is_none(), "{bad}");
         }
+    }
+
+    /// The extension's end of the host's stdout: the frames written, and a request that
+    /// comes the moment `watching: true` is out.
+    struct Wire {
+        frames: Arc<Mutex<Vec<Value>>>,
+        mailbox: Arc<Mutex<String>>,
+        buf: Vec<u8>,
+    }
+
+    impl Write for Wire {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.buf.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let frame: Value = serde_json::from_slice(&self.buf[4..]).unwrap();
+            self.buf.clear();
+            let mut frames = self.frames.lock().unwrap();
+            if frames.len() >= 2 {
+                // The test has what it came for: the watcher goes.
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            if frame["watching"] == true {
+                *self.mailbox.lock().unwrap() = "a request".into();
+            }
+            frames.push(frame);
+            Ok(())
+        }
+    }
+
+    /// The watcher's thread is held at its first look until the answer is out and the
+    /// request is in: the worst turn the threads can take, every time. A first signature
+    /// taken on that thread would have the request in it (a heartbeat, no hint).
+    #[test]
+    fn a_request_that_comes_as_the_answer_goes_out_is_hinted() {
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let mailbox = Arc::new(Mutex::new(String::new()));
+        let out = Arc::new(Mutex::new(Wire { frames: frames.clone(), mailbox: mailbox.clone(), buf: Vec::new() }));
+        let asker = std::thread::current().id();
+        let answered = frames.clone();
+        let signature = move || {
+            while std::thread::current().id() != asker && answered.lock().unwrap().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            mailbox.lock().unwrap().clone()
+        };
+        watch(&out, Duration::from_millis(5), signature).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while frames.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames[0], json!({ "ok": true, "watching": true }));
+        assert_eq!(frames.get(1).map(|f| f["type"].clone()), Some(json!("mailbox_hint")), "{frames:?}");
     }
 
     #[test]
