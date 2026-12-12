@@ -31,6 +31,8 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 | [work/](work/README.md) | 作業、案件、書き込み（`cpt act`）、送る封筒 |
 | [projects/](projects/README.md) | `projects/` の拡張、拡張の受け入れ、会議の機器の許可 |
 
+直していない設計上の問題は、急ぐ順に [HANDOFF.md](HANDOFF.md) にまとめました。
+
 ## 方法
 
 - **M1、M2、M5（並行）**：`explore.py` は TLC と同じ考え方の、明示状態のモデル検査器です。到達できるすべての状態を幅優先でたどり、不変条件を確かめます。破れたときは、そこに至るいちばん短い手順を示します。
