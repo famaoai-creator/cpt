@@ -5,7 +5,9 @@ use cpt::intake::{self, Compartment, Ctx, Reader, Source};
 use cpt::label::Label;
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::Mutex;
 #[path = "support/tree.rs"]
 mod tree;
@@ -684,4 +686,35 @@ fn a_program_puts_an_item_in_a_drop_source_once_checked_and_audited_and_the_poll
     let o = &t.poll(1000, false, &Fake::new(json!({})))[0];
     assert_eq!(o.landed, 1, "{o:?}");
     assert_eq!(t.works("company-b")[0].goal, "Fix inbox/issues/desk-1-slow-console.md");
+}
+
+#[test]
+fn a_watch_outside_a_terminal_stops_polling_when_the_operators_files_change_until_accepted() {
+    let t = tree(&[("company-b", "[intake.asks]\nkind = \"drop\"\n")]);
+    fs::write(t.config.join("connections.toml"), "# none yet\n").unwrap();
+    let mut c = t.cpt("");
+    c.args(["intake", "watch", "--tick", "10s"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let line = |secs: u64| rx.recv_timeout(std::time::Duration::from_secs(secs)).expect("a round line");
+    // The first round polls as usual (stdin is no terminal here: the watch runs on its own).
+    let first: Value = serde_json::from_str(&line(15)).unwrap();
+    assert!(first.get("sources").is_some(), "{first}");
+    // The operator's files change after it started: the next round does not poll.
+    fs::write(t.config.join("connections.toml"), "[x]\nkind = \"connector\"\ncommand = \"x\"\n").unwrap();
+    let second: Value = serde_json::from_str(&line(15)).unwrap();
+    assert!(second["skipped"].as_str().is_some_and(|s| s.contains("cpt ext accept")), "{second}");
+    // Accepted again (the person, or a rule they delegated it to): the round after polls.
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let third: Value = serde_json::from_str(&line(15)).unwrap();
+    assert!(third.get("sources").is_some(), "{third}");
+    let _ = child.kill();
 }

@@ -99,6 +99,46 @@ def apply_model(fixed):
     return init, actions, invariant
 
 
+def watch_model(fixed):
+    # (c) The watch. state: (file, accepted, ever_accepted, writer_done, accept_done, pc, used)
+    init = ("v0", "v0", frozenset({"v0"}), False, False, "check", None)
+
+    def actions(s):
+        f, acc, ever, wd, kd, pc, u = s
+        out = []
+        # The writer acts at a round's edge, never inside one: a change that lands in the
+        # middle of a round (after its check, before a read) is the same window every
+        # single-shot command accepts between `extensions_ok` and its reads; the round
+        # after it is covered here (see README's assumptions).
+        if not wd and pc == "check":
+            out.append(("writer: changes connections.toml to v1", ("v1", acc, ever, True, kd, pc, u)))
+        if not kd and f != acc:
+            out.append((f"person or rule: cpt ext accept ({f})", (f, f, ever | {f}, wd, True, pc, u)))
+        if pc == "check":
+            if fixed:
+                # Every round looks at the operator's files again; a round whose files are
+                # not the accepted ones does not poll.
+                if f == acc:
+                    out.append(("round: the files are the accepted ones", (f, acc, ever, wd, kd, "use", u)))
+                else:
+                    out.append(("round: changed, the round is skipped", (f, acc, ever, wd, kd, "check", u)))
+            else:
+                # Before the fix the check ran once, when the watch started; a round after
+                # it reads what is there without looking again.
+                out.append(("round: no check (checked at the start only)", (f, acc, ever, wd, kd, "use", u)))
+        elif pc == "use":
+            out.append((f"round: polls as {f} says", (f, acc, ever, wd, kd, "check", f)))
+        return out
+
+    def invariant(s):
+        u = s[6]
+        if u is not None and u not in s[2]:
+            return f"a round polled as {u} says, which was never accepted"
+        return None
+
+    return init, actions, invariant
+
+
 if __name__ == "__main__":
     ok = True
     print("F3 extension registrations: used only as accepted")
@@ -106,4 +146,6 @@ if __name__ == "__main__":
     ok &= report("(a) use, with the fix: the bytes read are checked", check(*use_model(fixed=True)))
     ok &= not report("(b) apply, before the fix: accept_file hashes whatever is there (expect a counterexample)", check(*apply_model(fixed=False)))
     ok &= report("(b) apply, with the fix: accepted only as written", check(*apply_model(fixed=True)))
+    ok &= not report("(c) watch, before the fix: the operator's files checked once, at the start (expect a counterexample)", check(*watch_model(fixed=False)))
+    ok &= report("(c) watch, with the fix: every round re-checks, a changed round is skipped", check(*watch_model(fixed=True)))
     sys.exit(0 if ok else 1)

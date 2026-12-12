@@ -338,35 +338,64 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         ["watch"] => {
             let tick = tick.unwrap_or_else(|| cpt::intake::tick(&root)).max(10);
             eprintln!("cpt: watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display());
+            // The operator's files are looked at again every round, not only at the start:
+            // a watch runs on after them. Outside a terminal a round does not poll while
+            // they wait for the person's accept (cpt ext accept; a `config` rule may accept
+            // the files that do not declare limits or grants). At a terminal the person is
+            // told once of each change and the watch goes on, as at any command's start.
+            let at_terminal = person(env_session);
+            let config = config_dir();
+            let mut warned: Option<String> = None;
             loop {
-                let line = match poll_once(false) {
-                    Ok((out, classified, ran, waiting)) => {
-                        for c in &classified {
-                            eprintln!(
-                                "cpt: {}/{} item {}: {}{}",
-                                c.compartment,
-                                c.source,
-                                c.id,
-                                c.outcome,
-                                c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
-                            );
-                        }
-                        for r in &ran {
-                            eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
-                        }
-                        for o in out.iter().filter(|o| o.landed > 0 || o.error.is_some()) {
-                            eprintln!(
-                                "cpt: {}/{}: {} landed, works {}{}",
-                                o.compartment,
-                                o.source,
-                                o.landed,
-                                if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
-                                o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
-                            );
-                        }
-                        json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) })
+                let gate = match &config {
+                    Some(c) => cpt::ext::require(Some(&root), c, &state, at_terminal).map_err(|e| e.to_string()),
+                    None => Ok(None),
+                };
+                if let Ok(Some(s)) = &gate {
+                    let key = format!("{:?}\u{1}{:?}\u{1}{:?}", s.added, s.changed, s.removed);
+                    if warned.as_deref() != Some(key.as_str()) {
+                        warned = Some(key);
+                        let what: Vec<String> = s
+                            .added
+                            .iter()
+                            .map(|x| format!("{x} (new)"))
+                            .chain(s.changed.iter().map(|x| format!("{x} (changed)")))
+                            .chain(s.removed.iter().map(|x| format!("{x} (removed)")))
+                            .collect();
+                        eprintln!("cpt: the operator's files changed since you accepted them ({}): cpt ext accept when you have looked", what.join(", "));
                     }
+                }
+                let line = match gate {
                     Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
+                    Ok(_) => match poll_once(false) {
+                        Ok((out, classified, ran, waiting)) => {
+                            for c in &classified {
+                                eprintln!(
+                                    "cpt: {}/{} item {}: {}{}",
+                                    c.compartment,
+                                    c.source,
+                                    c.id,
+                                    c.outcome,
+                                    c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                                );
+                            }
+                            for r in &ran {
+                                eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
+                            }
+                            for o in out.iter().filter(|o| o.landed > 0 || o.error.is_some()) {
+                                eprintln!(
+                                    "cpt: {}/{}: {} landed, works {}{}",
+                                    o.compartment,
+                                    o.source,
+                                    o.landed,
+                                    if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
+                                    o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                                );
+                            }
+                            json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) })
+                        }
+                        Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
+                    },
                 };
                 println!("{line}");
                 std::thread::sleep(std::time::Duration::from_secs(tick as u64));
