@@ -77,6 +77,11 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                 ("show", Some(v)) => print_json("cpt.loop-schedule/1", &v),
                 ("install", _) => {
                     cpt::loops::mark_installed(&state, &l.name, Some(now))?;
+                    // Where the OS job writes (not always <state>: launchd cannot reach an
+                    // external disk), kept for the status and for a stall's inform.
+                    let home = cpt_client::env::home().ok_or("HOME is not set")?;
+                    let job = cpt::platform::Job { key: &key, program: &program, args: &args, env: &[], every: l.every as u64, log: &log, workdir: &root };
+                    cpt::loops::mark_log(&state, &l.name, Some(&cpt::platform::schedule_log(cpt::platform::Os::host(), &job, &home)))?;
                     // A loop alone cannot tell that it stopped: its first schedule brings
                     // the watch with it (one OS job for every loop). The loop stands even if
                     // the watch cannot be installed now (another decision: a rule for this
@@ -90,6 +95,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                 }
                 _ => {
                     cpt::loops::mark_installed(&state, &l.name, None)?;
+                    cpt::loops::mark_log(&state, &l.name, None)?;
                     // The last scheduled loop gone: its watch goes too (nothing left to watch).
                     let others = loops.iter().any(|o| cpt::loops::record(&state, &o.name).installed_at.is_some());
                     if !others && cpt::loops::watch_record(&state).installed_at.is_some() {

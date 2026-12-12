@@ -162,6 +162,9 @@ pub struct Record {
     /// The last run that did not start, and why (held, running).
     #[serde(default)]
     pub skipped: Option<String>,
+    /// Where its OS job appends its output, as installed (see [`log_of`] when not kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<PathBuf>,
 }
 
 fn dir(state: &Path) -> PathBuf {
@@ -198,6 +201,18 @@ pub fn mark_installed(state: &Path, name: &str, at: Option<i64>) -> Result<(), S
     update(state, name, |r| r.installed_at = at).map(|_| ())
 }
 
+/// Where the installed OS job appends its output (`crate::platform::schedule_log`), kept
+/// with the record so that the status and a stall's inform can name it (`None`: removed).
+pub fn mark_log(state: &Path, name: &str, log: Option<&Path>) -> Result<(), String> {
+    update(state, name, |r| r.log = log.map(Path::to_path_buf)).map(|_| ())
+}
+
+/// Where a loop's output is: what its install kept, else `<state>/loops/<name>.log` (where
+/// a job installed before the place was kept writes).
+pub fn log_of(state: &Path, name: &str, r: &Record) -> PathBuf {
+    r.log.clone().unwrap_or_else(|| dir(state).join(format!("{name}.log")))
+}
+
 /// Why a loop is stalled, if it is.
 pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     if r.failures >= 2 {
@@ -207,8 +222,11 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     // keeps the OS job from running (its log may be empty: the OS stopped it before cpt ran).
     if let (None, Some(i)) = (r.started_at, r.installed_at) {
         if now - i > 2 * l.every + 60 {
-            let exe = std::env::current_exe().unwrap_or_default();
-            let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&l.program, &exe]).map(|h| format!("; {h}")).unwrap_or_default();
+            // The job's log is (or was, before a re-install) under the state folder: where the
+            // OS's scheduler cannot open it, the job never starts. A state folder that is not
+            // named in the environment is under the person's home.
+            let state = std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).unwrap_or_default();
+            let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&state]).map(|h| format!("; {h}")).unwrap_or_default();
             return Some(format!("installed {}s ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", now - i, l.name));
         }
     }
@@ -230,7 +248,7 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
 pub fn status(state: &Path, l: &Loop, now: i64) -> Value {
     let r = record(state, &l.name);
     json!({ "name": l.name, "compartment": l.compartment, "program": l.program, "every_seconds": l.every,
-            "stall_after_seconds": l.stall_after, "record": r, "stalled": stalled(l, &r, now) })
+            "stall_after_seconds": l.stall_after, "record": r, "log": log_of(state, &l.name, &r), "stalled": stalled(l, &r, now) })
 }
 
 /// The run's lock: `None` when another run of the loop holds it.
@@ -329,6 +347,9 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
         } else {
             format!("no successful run since {}", crate::clock::rfc3339(since))
         };
+        // The title is a function of the subject (the queue refuses another title under one
+        // subject): the log's place, which an install may change, is not in it. `cpt loop
+        // status`, which it names, shows the place (`log`).
         let title =
             format!("loop {} ({}) has stopped: {what}. cpt loop status {} shows its runs; its output is in the schedule's log", l.name, l.compartment, l.name);
         let before = crate::queue::all(state)?.iter().any(|q| q.subject == subject);
@@ -404,8 +425,7 @@ pub fn watch_late(state: &Path, loops: &[Loop], now: i64) -> Option<String> {
         return Some("a loop is scheduled but the watch is not: a stall is told only when another cpt run comes by (cpt loop watch schedule install)".into());
     };
     (now - since > WATCH_LATE_AFTER).then(|| {
-        let exe = std::env::current_exe().unwrap_or_default();
-        let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&exe, state]).map(|h| format!("; {h}")).unwrap_or_default();
+        let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[state]).map(|h| format!("; {h}")).unwrap_or_default();
         format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show){hint}", now - since)
     })
 }
@@ -454,8 +474,9 @@ mod tests {
         assert_eq!(stalled(l, &ran, 1000 + 661), None);
         // The hint where the OS has one.
         use crate::platform::{unstarted_hint, Os};
-        let ext = std::path::Path::new("/Volumes/data/run/bin/cpt");
-        assert!(unstarted_hint(Os::Darwin, &[std::path::Path::new("/usr/bin/x"), ext]).unwrap().contains("Full Disk Access"));
+        let ext = std::path::Path::new("/Volumes/data/run/state");
+        let hint = unstarted_hint(Os::Darwin, &[std::path::Path::new("/usr/bin/x"), ext]).unwrap();
+        assert!(hint.contains("a log or a state folder under /Volumes is the likely cause") && !hint.contains("Full Disk Access"), "{hint}");
         assert_eq!(unstarted_hint(Os::Darwin, &[std::path::Path::new("/Users/a/cpt")]), None);
         assert_eq!(unstarted_hint(Os::Linux, &[ext]), None);
     }
