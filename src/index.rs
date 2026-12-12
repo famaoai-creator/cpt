@@ -667,12 +667,20 @@ fn bring_up(c: &mut Connection, root: &Path) -> Result<(), String> {
 
 /// The index, brought up to date with the log.
 pub fn load(root: &Path) -> Result<Arc<Index>, String> {
-    if !root.join(audit::AUDIT_DIR).is_dir() {
-        // No log yet: an index of nothing, kept in memory.
-        let c = Connection::open_in_memory().map_err(sql)?;
-        c.execute_batch(SCHEMA).map_err(sql)?;
-        write_pos(&c, &Pos::start())?;
-        return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start() }));
+    let dir = root.join(audit::AUDIT_DIR);
+    // Only a missing directory means a new tree. A broken link, a file or
+    // a failed lookup must not erase evidence of unfinished launches.
+    match dir.symlink_metadata() {
+        Ok(meta) if meta.is_dir() || (meta.is_symlink() && dir.is_dir()) => {}
+        Ok(_) => return Err(format!("{}: expected the audit log directory. Restore the original directory", dir.display())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", dir.display())),
+        Err(_) => {
+            // No log yet: an index of nothing, kept in memory.
+            let c = Connection::open_in_memory().map_err(sql)?;
+            c.execute_batch(SCHEMA).map_err(sql)?;
+            write_pos(&c, &Pos::start())?;
+            return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start() }));
+        }
     }
     let mut c = open(&path(root))?;
     let pos = match read_pos(&c)? {

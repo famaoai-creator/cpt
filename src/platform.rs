@@ -278,35 +278,99 @@ pub fn started(pid: u32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0).
-pub fn parents(pid: u32, max: usize) -> Vec<u32> {
+/// The parents of `pid`, nearest first, and whether the chain was read whole. The
+/// difference matters at a boundary: a chain cut short by a refused or failed look-up
+/// may continue past what is returned, so "no launch among the parents" is not known.
+pub enum Ancestry {
+    /// Every parent up to pid 1 (or 0) was read.
+    Whole(Vec<u32>),
+    /// A look-up failed or was refused before the chain's end (or the chain runs past
+    /// `max`): what was read before that, nearest first.
+    Cut(Vec<u32>),
+}
+
+impl Ancestry {
+    /// The parents read, however far the walk got.
+    pub fn chain(&self) -> &[u32] {
+        match self {
+            Ancestry::Whole(c) | Ancestry::Cut(c) => c,
+        }
+    }
+}
+
+/// Windows must positively report the end of the chain. Keep any complete
+/// prefix even on failure, since a launch in it is sufficient evidence.
+fn windows_ancestry(stdout: &[u8], success: bool, max: usize) -> Ancestry {
+    let mut out = Vec::new();
+    let text = String::from_utf8_lossy(stdout);
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Ok(pid) = line.trim().parse::<u32>() else { break };
+        if pid == 0 {
+            if success && lines.next().is_none() {
+                return Ancestry::Whole(out);
+            }
+            break;
+        }
+        if out.len() == max {
+            break;
+        }
+        out.push(pid);
+    }
+    Ancestry::Cut(out)
+}
+
+/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0), and
+/// whether the walk reached the chain's end: a look-up that fails or is refused (a
+/// sandbox denying `ps`, a `/proc` entry that cannot be read) cuts the chain short, and
+/// a pid whose parent is 1 or 0 ends it whole.
+pub fn ancestry(pid: u32, max: usize) -> Ancestry {
     let mut out = Vec::new();
     match Os::host() {
         Os::Win32 => {
-            if let Some(o) = quiet(&parents_argv(Os::Win32, pid)) {
-                out.extend(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).take_while(|p| *p > 1));
-            }
+            let Some(o) = quiet(&parents_argv(Os::Win32, pid)) else { return Ancestry::Cut(out) };
+            return windows_ancestry(&o.stdout, o.status.success(), max);
         }
         os => {
             let mut p = pid;
-            while out.len() < max {
+            loop {
+                if out.len() >= max {
+                    return Ancestry::Cut(out);
+                }
                 let parent = if os == Os::Linux {
                     proc_stat(p).and_then(|s| proc_stat_fields(&s)?.get(1)?.parse::<u32>().ok())
                 } else {
-                    quiet(&parents_argv(os, p)).and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+                    match quiet(&parents_argv(os, p)) {
+                        // A refused or failed look-up cuts the chain here; so does an
+                        // answer that is not a number (the look-up's output is not trusted).
+                        Some(o) if o.status.success() => match String::from_utf8_lossy(&o.stdout).trim().parse::<u32>() {
+                            Ok(q) => Some(q),
+                            Err(_) => return Ancestry::Cut(out),
+                        },
+                        _ => return Ancestry::Cut(out),
+                    }
                 };
                 match parent {
                     Some(q) if q > 1 => {
                         out.push(q);
                         p = q;
                     }
-                    _ => break,
+                    // Read to a parent of 1 or 0: the chain's end.
+                    Some(_) => break,
+                    // The process's own entry cannot be read: the walk cannot even step.
+                    None => return Ancestry::Cut(out),
                 }
             }
         }
     }
     out.truncate(max);
-    out
+    Ancestry::Whole(out)
+}
+
+/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0),
+/// however far the walk got before a refused or failed look-up.
+pub fn parents(pid: u32, max: usize) -> Vec<u32> {
+    ancestry(pid, max).chain().to_vec()
 }
 
 /// Stop process `pid`. True if the OS took the order.
@@ -938,6 +1002,22 @@ mod tests {
         assert!(m.apple && !Facts::of(Os::Linux).apple);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_missing_process_is_not_the_end_of_a_chain() {
+        assert!(matches!(ancestry(u32::MAX, 64), Ancestry::Cut(c) if c.is_empty()));
+    }
+
+    #[test]
+    fn windows_requires_a_successful_explicit_end_and_keeps_the_valid_prefix() {
+        assert!(matches!(windows_ancestry(b"7\r\n2\r\n0\r\n", true, 2), Ancestry::Whole(c) if c == [7, 2]));
+        assert!(matches!(windows_ancestry(b"", true, 64), Ancestry::Cut(c) if c.is_empty()));
+        for (output, success) in [("7", true), ("7\nbad\n0", true), ("7\n0\n3", true), ("7\n0", false), ("7", false)] {
+            assert!(matches!(windows_ancestry(output.as_bytes(), success, 64), Ancestry::Cut(c) if c == [7]));
+        }
+        assert!(matches!(windows_ancestry(b"7\n2\n0", true, 1), Ancestry::Cut(c) if c == [7]));
+    }
+
     #[test]
     fn each_os_stops_and_asks_about_processes_its_own_way() {
         assert_eq!(stop_argv(Os::Darwin, 42, Stop::Ask), ["/bin/kill", "-TERM", "42"]);
@@ -958,6 +1038,13 @@ mod tests {
         assert!(alive(me));
         assert_eq!(started(me), started(me));
         assert!(!parents(me, 64).is_empty());
+        // Windows can retain the PID of an exited parent. Missing CIM rows
+        // cannot certify a complete chain.
+        if Os::host() != Os::Win32 {
+            assert!(matches!(ancestry(me, 64), Ancestry::Whole(ref c) if !c.is_empty()));
+        }
+        // A walk of depth zero is cut short by definition: the chain may continue.
+        assert!(matches!(ancestry(me, 0), Ancestry::Cut(ref c) if c.is_empty()));
         assert!(!alive(0));
     }
 

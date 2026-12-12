@@ -693,7 +693,7 @@ struct DoActs {
 /// A request that failed before its envelope was written leaves none, so it may be tried
 /// again after the operator repairs the cause and lifts the hold. A withdrawn or finished
 /// write is never made twice by this path.
-fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoActs, String> {
+fn do_acts(state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoActs, String> {
     let entered_at = crate::clock::parse(&m.entered_at).unwrap_or(0);
     let mut out = Vec::new();
     let mut ambiguous = Vec::new();
@@ -703,7 +703,7 @@ fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -
             MatterKey::Unrelated => continue,
             MatterKey::Entry { matter, state, entry, tool: action } => {
                 if matter == &m.id && state == &m.state && *entry == m.entered_seq && action == tool {
-                    let effect = verified_effect(root, c, &id, &fate);
+                    let effect = verified_effect(c, &id, &fate);
                     out.push((fate, effect));
                 }
                 continue;
@@ -717,7 +717,7 @@ fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -
             continue;
         }
         let verified =
-            crate::act::load(root, &c.id, &id).ok().filter(|e| fate.sha256.is_some() && crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref());
+            crate::act::load_in(&c.dir, &c.id, &id).ok().filter(|e| fate.sha256.is_some() && crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref());
         let Some(e) = verified else {
             ambiguous.push(fate);
             continue;
@@ -737,8 +737,8 @@ fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -
 
 /// The effect of a write whose fate is keyed, for the retriable check: the envelope's when
 /// the envelope is verifiably what was asked, else irreversible (never retried of itself).
-fn verified_effect(root: &Path, c: &Compartment, id: &str, fate: &crate::act::Fate) -> crate::act::Effect {
-    crate::act::load(root, &c.id, id)
+fn verified_effect(c: &Compartment, id: &str, fate: &crate::act::Fate) -> crate::act::Effect {
+    crate::act::load_in(&c.dir, &c.id, id)
         .ok()
         .filter(|e| crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref() && fate.sha256.is_some())
         .map(|e| e.effect)
@@ -764,7 +764,7 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     // after the matter's hold is lifted. An unknown answer is never repeated by itself:
     // whether the write happened is not known, until someone who looked says it was not
     // made (`crate::act::settle`); said to be made, it is not asked again either.
-    let DoActs { matched, ambiguous } = do_acts(root, state, c, m, tool)?;
+    let DoActs { matched, ambiguous } = do_acts(state, c, m, tool)?;
     // A write that cannot be told apart may have been this stay's: nothing is asked again
     // while it is unaccounted for (a person looks; the matter is held, see do_blocked).
     // Said not to have been made, it stands in the way no longer.
@@ -819,7 +819,7 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
 /// Why the matter is held for its state's write, if it is: the write ended in error or its
 /// answer is unknown; or a write of the compartment cannot be told apart from it.
 fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Option<&'static str>, String> {
-    let DoActs { matched, ambiguous } = do_acts(root, state, c, m, tool)?;
+    let DoActs { matched, ambiguous } = do_acts(state, c, m, tool)?;
     for (f, _) in &matched {
         // An unknown outcome someone has spoken of (made or not) is no longer one to hold for.
         if f.status == crate::act::Status::Done
