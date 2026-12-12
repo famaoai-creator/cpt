@@ -98,7 +98,7 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 
 ## OS の違い（`src/platform.rs`）
 
-ホスト OS の共通情報と実行制御は `src/platform.rs` にあります。ツールごとのコマンド組み立ては `crates/cpt-adapter/src/driver/` のドライバーが担当します。
+ホスト OS の共通情報と実行制御は `src/platform.rs` にあります。OS・デバイス・囲い・スケジューラーのコマンド組み立ては `crates/cpt-adapter/src/driver/` のドライバーが、知覚エンジンが使うツールごとの呼び方は `crates/cpt-perception` が担当します。
 
 | 何 | macOS | Linux | Windows |
 |---|---|---|---|
