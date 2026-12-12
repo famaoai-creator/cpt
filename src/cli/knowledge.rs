@@ -80,8 +80,11 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                             a.retain(|n| n["compartment"] == own.as_str() || n["common"] == true);
                         }
                     }
-                    v["proposed"] =
-                        json!(cpt::knowledge::proposals(&state)?.into_iter().filter(|p| own.as_ref().is_none_or(|o| o == &p.compartment)).collect::<Vec<_>>());
+                    let tree = cpt::store::tree_identity(&root)?;
+                    v["proposed"] = json!(cpt::knowledge::proposals(&state)?
+                        .into_iter()
+                        .filter(|p| p.tree == tree && own.as_ref().is_none_or(|o| o == &p.compartment))
+                        .collect::<Vec<_>>());
                     print_json("cpt.knowledge/1", &v);
                 }
                 ["health", more @ ..] => {

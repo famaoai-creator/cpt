@@ -271,6 +271,7 @@ fn only_explicit_rules_reconsider_a_current_review() {
         autonomy::unhold(&t.root, &t.state, &scope, "person:me").unwrap();
         let result = auto();
         assert!(result.status.success(), "{result:?}");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["decision"]["as"], "live");
         assert_eq!(t.work("w1").status, status, "{result:?}");
         assert!(!auto().status.success());
         if status == Status::Accepted {

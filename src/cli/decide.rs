@@ -254,7 +254,7 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
             turn_keys(root, compartment, &ready, &task, a, true)?;
         }
     }
-    match cpt::autonomy::record(root, &state, &policy, a, &ready, now)? {
+    match cpt::autonomy::record(root, &state, &policy, a, &ready, cpt::clock::now_unix())? {
         Outcome::Live { by, again, .. } => Ok((by, again)),
         Outcome::Shadow { rule, why } => Err(CptError::people_only(format!("{what} is for a person at a terminal: rule {rule} runs in the shadow ({why}), and what it would do is recorded; cpt autonomy digest shows how often it agreed with you, and mode = \"live\" in autonomy.toml lets it decide"))),
         Outcome::Person { why } => Err(CptError::people_only(format!("{what} is for a person at a terminal ({why})"))),
@@ -353,69 +353,62 @@ pub(crate) fn turn_keys(
 /// A key that cannot starts with ESCALATE, and the question stays the person's. Each
 /// question is tried once; a question that holds another compartment's information, or that
 /// only the person answers, is never tried. `only`: the questions of this compartment.
-pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec<serde_json::Value>, CptError> {
-    use cpt::autonomy::{Considered, Mode, Outcome};
-    use cpt::queue::State;
+pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, explain: bool) -> Result<Vec<serde_json::Value>, CptError> {
+    use cpt::autonomy::{Mode, Outcome};
+    use cpt::queue::{attempt, AnswerBatch, Plan};
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     if !root.join(ROOT_FILE).is_file() {
         return Ok(Vec::new());
     }
-    let policy = cpt::autonomy::load(&config)?;
-    if !policy.rules.iter().any(|r| r.covers("answer")) {
-        return Ok(Vec::new());
-    }
-    let all = cpt::queue::all(&state)?;
-    // Only open questions are tried: the others leave the record, which so stays small.
-    let open_ids: std::collections::BTreeSet<String> = all.iter().filter(|q| q.state == State::Open).map(|q| q.id.clone()).collect();
-    let tried = prune_answers_tried(&state, &open_ids)?;
+    let mut batch = AnswerBatch::load(root, &state, &config)?;
     let mut done = Vec::new();
-    let open: Vec<cpt::queue::Question> =
-        all.into_iter().filter(|q| q.answer_candidate()).filter(|q| only.is_none_or(|c| c == &q.compartment)).filter(|q| !tried.contains(&q.id)).collect();
-    for q in open {
-        let now = cpt::clock::now_unix();
-        let source = q.from.starts_with("ext:").then(|| format!("{}/{}", q.compartment, q.from));
-        let a = cpt::autonomy::Ask {
-            decision: "answer",
-            source: source.as_deref(),
-            compartment: q.compartment.as_str(),
-            subject: &q.id,
-            what: "answer",
-            ..Default::default()
-        };
-        let ready = match cpt::autonomy::consider(&state, &policy, &a, now)? {
-            Considered::Person(_) => continue,
-            Considered::Rule(r) => r,
-        };
-        let registration = || source.as_ref().and_then(|_| cpt::dialog::delegated_text_registration(root, &state, &config, &q));
-        let accepted = registration();
-        if source.is_some() && accepted.is_none() {
+    for q in cpt::queue::all(&state)? {
+        if !q.in_tree(&batch.tree) || q.kind != cpt::queue::Kind::Answer || q.state != cpt::queue::State::Open || only.is_some_and(|c| c != &q.compartment) {
             continue;
         }
-        // Tried once, whatever comes of it: an answer asked for until one comes is chance.
-        // Claimed under a lock: `cpt ask`'s answerer and a tick never both take it.
-        if !claim_answer(&state, &q.id)? {
+        let now = cpt::clock::now_unix();
+        let source = q.from.starts_with("ext:").then(|| format!("{}/{}", q.compartment, q.from));
+        let a = cpt::queue::answer_request(&q, source.as_deref());
+        let Plan { ready, compartment: c, registration: accepted } = match batch.plan(&q, now) {
+            Ok(plan) => plan,
+            Err((reason, retryable)) => {
+                if !explain && matches!(reason, "already_tried" | "no_matching_rule" | "person_only" | "cross_compartment" | "human_choice") {
+                    continue;
+                }
+                let reason = if reason == "already_tried" { q.answer_attempt.as_deref().unwrap_or(reason) } else { reason };
+                let why = if reason == "role_must_only_read" { "key must only read: set shell = false and write = []" } else { reason };
+                done.push(json!({"question":q.id,"decision":"answer","not_done":why,"reason":reason,"retryable":retryable}));
+                continue;
+            }
+        };
+        let c_dir = c.dir.clone();
+        let label = c.label.clone();
+        if !attempt(&state, &q, None, Some("in_progress"))? {
             continue;
         }
         if ready.mode != Mode::Live {
-            let out = cpt::autonomy::record(root, &state, &policy, &a, &ready, now)?;
-            done.push(json!({ "question": q.id, "decision": "answer", "shadow": format!("{out:?}") }));
+            let out = cpt::autonomy::record(root, &state, &batch.policy, &a, &ready, now)?;
+            attempt(&state, &q, Some("in_progress"), Some("shadow"))?;
+            done.push(json!({"question":q.id,"decision":"answer","shadow":out,"reason":"shadow","retryable":false}));
             continue;
         }
-        let Some(c) = cpt::intake::compartments(root)?.into_iter().find(|c| c.id == q.compartment) else { continue };
-        for role in &ready.keys {
-            let rl = c.label.role(role)?;
-            if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
-                return Err(
-                    format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {}'s label", ready.rule, q.compartment).into()
-                );
-            }
-        }
+        let authority_current = || {
+            cpt::intake::compartments(root).is_ok_and(|cs| cs.iter().any(|c| c.id == q.compartment && c.dir == c_dir && c.label == label))
+                && (source.is_none() || cpt::dialog::delegated_text_registration(root, &state, &config, &q) == accepted)
+        };
+        let mut started = false;
+        let mut reason = "launch_failed";
         let task = answer_task(&q);
         let mut answered = None;
         for role in &ready.keys {
-            use cpt::handoff::Agent;
-            let h = ask_agent().ask(&c.dir, role, None, &task, &format!("answer:{}", q.id));
+            // A previous question or key may have taken minutes since batch selection.
+            if !authority_current() || !cpt::autonomy::still_live(&state, &batch.policy, &a, &ready, cpt::clock::now_unix()).unwrap_or(false) {
+                reason = "authority_changed";
+                break;
+            }
+            let (h, turn_started) = ask_agent().ask_tracked(&c_dir, role, None, &task, &format!("answer:{}", q.id));
+            started |= turn_started;
             // What the key read of another compartment must not pass to the session untagged.
             let foreign = match &h.run {
                 Some(r) => cpt::origin::of_session(root, r)?.iter().any(|x| x.owner != q.compartment),
@@ -424,81 +417,60 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) ->
             let text = h.answer.trim();
             // Only a reply that starts with ANSWER is an answer; anything else stays the person's.
             let first = text.split_whitespace().next().map(|w| w.trim_matches(|c: char| !c.is_alphabetic()).to_ascii_uppercase());
-            let word = match (&h.error, foreign, first.as_deref() != Some("ANSWER")) {
+            let body = text
+                .trim_start_matches(|c: char| !c.is_alphabetic())
+                .get("ANSWER".len()..)
+                .unwrap_or_default()
+                .trim_start_matches([':', ' ', '\n', '*'])
+                .trim();
+            let word = match (&h.error, foreign, first.as_deref()) {
                 (Some(_), _, _) => "none",
-                (None, true, _) => "foreign",
-                (None, false, true) => "escalate",
-                (None, false, false) => "answer",
+                (_, true, _) => "foreign",
+                (_, _, Some("ANSWER")) if body.is_empty() => "empty_answer",
+                (_, _, Some("ANSWER")) => "answer",
+                _ => "escalate",
             };
+            if word != "none" {
+                reason = word
+            } else if started {
+                reason = "agent_failed"
+            }
             audit::append(
                 root,
                 &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "key", "decision": "answer", "subject": q.id,
                          "rule": ready.rule, "role": role, "word": word, "run": h.run, "error": h.error, "by": format!("policy:{}", ready.rule) }),
             )?;
             if word == "answer" {
-                let body = text
-                    .trim_start_matches(|c: char| !c.is_alphabetic())
-                    .get("ANSWER".len()..)
-                    .unwrap_or_default()
-                    .trim_start_matches([':', ' ', '\n', '*'])
-                    .to_owned();
-                answered = Some((role.clone(), body));
+                answered = Some((role.clone(), body.to_owned()));
                 break;
             }
         }
         let Some((role, body)) = answered else {
-            done.push(json!({ "question": q.id, "decision": "answer", "not_done": "no key could answer it from the files: the person answers" }));
+            attempt(&state, &q, Some("in_progress"), started.then_some(reason))?;
+            done.push(json!({"question":q.id,"decision":"answer","not_done":reason,"reason":reason,"retryable":!started}));
             continue;
         };
-        if registration() != accepted {
+        if !authority_current() || !attempt(&state, &q, Some("in_progress"), Some("evaluated"))? {
+            attempt(&state, &q, Some("in_progress"), Some("authority_changed"))?;
+            done.push(json!({"question":q.id,"decision":"answer","not_done":"authority_changed","reason":"authority_changed","retryable":false}));
             continue;
         }
-        match cpt::autonomy::record(root, &state, &policy, &a, &ready, cpt::clock::now_unix())? {
-            Outcome::Live { by, .. } => {
+        match cpt::autonomy::record(root, &state, &batch.policy, &a, &ready, cpt::clock::now_unix()) {
+            Err(error) => {
+                attempt(&state, &q, Some("evaluated"), Some("policy_error"))?;
+                done.push(json!({"question":q.id,"decision":"answer","not_done":error,"reason":"policy_error","retryable":false}));
+            }
+            Ok(Outcome::Live { by, .. }) => {
                 cpt::queue::answer(root, &state, &config, &q.id, "", &body, &by, &format!("rule:{role}"), cpt::clock::now_unix())?;
                 done.push(json!({ "question": q.id, "decision": "answer", "by": by, "role": role }));
             }
-            other => done.push(json!({ "question": q.id, "decision": "answer", "not_done": format!("{other:?}") })),
+            Ok(other) => {
+                attempt(&state, &q, Some("evaluated"), Some("policy_changed"))?;
+                done.push(json!({"question":q.id,"decision":"answer","not_done":other,"reason":"policy_changed","retryable":false}));
+            }
         }
     }
     Ok(done)
-}
-
-pub(crate) fn answers_tried_file(state: &Path) -> PathBuf {
-    state.join("autonomy").join("answers-tried.json")
-}
-
-/// The questions an answer rule has tried.
-pub(crate) fn answers_tried(state: &Path) -> Result<std::collections::BTreeSet<String>, CptError> {
-    Ok(std::fs::read(answers_tried_file(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
-}
-
-/// The record of questions tried, changed by `f` under its lock (and written if it changed).
-pub(crate) fn with_answers_tried<T>(state: &Path, f: impl FnOnce(&mut std::collections::BTreeSet<String>) -> T) -> Result<T, CptError> {
-    let file = answers_tried_file(state);
-    let dir = file.parent().expect("in a folder");
-    cpt::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let _lock = cpt::platform::lock_file(&dir.join(".answers-tried.lock"))?;
-    let mut tried = answers_tried(state)?;
-    let before = tried.clone();
-    let out = f(&mut tried);
-    if tried != before {
-        cpt::channel::write_json(&file, &json!(tried))?;
-    }
-    Ok(out)
-}
-
-/// Take question `id` for an answer rule: false when another process took it first.
-pub(crate) fn claim_answer(state: &Path, id: &str) -> Result<bool, CptError> {
-    with_answers_tried(state, |tried| tried.insert(id.to_owned()))
-}
-
-/// Forget the questions that are no longer open; the rest, as they are.
-pub(crate) fn prune_answers_tried(state: &Path, open: &std::collections::BTreeSet<String>) -> Result<std::collections::BTreeSet<String>, CptError> {
-    with_answers_tried(state, |tried| {
-        tried.retain(|id| open.contains(id));
-        tried.clone()
-    })
 }
 
 /// The task of a key that answers a session's question.
@@ -530,7 +502,7 @@ pub(crate) fn answerer_while(cwd: &Path) -> Option<(std::sync::Arc<std::sync::at
     let flag = stop.clone();
     let join = std::thread::spawn(move || {
         while !flag.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Err(e) = answer_by_rules(&root, Some(&compartment)) {
+            if let Err(e) = answer_by_rules(&root, Some(&compartment), false) {
                 eprintln!("cpt: answering by rule: {e}");
             }
             for _ in 0..20 {

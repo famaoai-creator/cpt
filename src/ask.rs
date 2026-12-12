@@ -801,28 +801,40 @@ pub struct Launcher {
 
 impl crate::handoff::Agent for Launcher {
     fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext_ref: &str) -> crate::work::Handed {
+        self.ask_tracked(dir, role, resume, task, ext_ref).0
+    }
+}
+
+impl Launcher {
+    /// Report whether a turn began, even if closing the session lost its run ID.
+    pub fn ask_tracked(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext_ref: &str) -> (crate::work::Handed, bool) {
+        let mut started = false;
         let mut h = crate::work::Handed { role: role.to_owned(), ..Default::default() };
-        let go = || -> Result<Asked, String> {
+        let mut go = || -> Result<Asked, String> {
             let config = self.config.as_deref().ok_or("cpt's config folder is not set (HOME)")?;
             let (name, adapter) = agent_for(dir, config, None, Some(role))?;
             let exe = exe()?;
-            ask(&Request {
-                cpt_exe: &exe,
-                cwd: dir,
-                llm: Some(&name),
-                model: None,
-                effort: None,
-                role: Some(role),
-                ext_ref: Some(ext_ref),
-                carries: &[],
-                adapter: &*adapter,
-                resume,
-                tasks: &[task.to_owned()],
-                turn_timeout: Duration::from_secs(1800),
-                state_dir: self.state.as_deref(),
-                peer_of: None,
-                delegated_by: self.delegated_by.as_deref(),
-            })
+            ask_streaming(
+                &Request {
+                    cpt_exe: &exe,
+                    cwd: dir,
+                    llm: Some(&name),
+                    model: None,
+                    effort: None,
+                    role: Some(role),
+                    ext_ref: Some(ext_ref),
+                    carries: &[],
+                    adapter: &*adapter,
+                    resume,
+                    tasks: &[task.to_owned()],
+                    turn_timeout: Duration::from_secs(1800),
+                    state_dir: self.state.as_deref(),
+                    peer_of: None,
+                    delegated_by: self.delegated_by.as_deref(),
+                },
+                None,
+                &mut |event| started |= matches!(event, AskEvent::TurnStarted { .. }),
+            )
         };
         match go() {
             Ok(a) => {
@@ -832,7 +844,7 @@ impl crate::handoff::Agent for Launcher {
             }
             Err(e) => h.error = Some(e),
         }
-        h
+        (h, started)
     }
 }
 

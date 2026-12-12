@@ -49,6 +49,8 @@ pub enum State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Proposal {
+    #[serde(default)]
+    pub tree: String,
     pub id: String,
     pub what: What,
     /// The compartment whose label it changes; for a policy, the compartment it is shown under.
@@ -154,6 +156,7 @@ fn shown_in_full(lines: usize) -> Result<(), String> {
 /// Add a proposal; the same one waiting already is that one (`false`: not new).
 #[allow(clippy::too_many_arguments)]
 fn add(
+    root: &Path,
     state: &Path,
     what: What,
     compartment: &str,
@@ -167,20 +170,22 @@ fn add(
     if why.trim().is_empty() {
         return Err("say why: the person reads it before deciding".into());
     }
+    let tree = crate::store::tree_identity(root)?;
     locked(state, |s| {
-        if let Some(p) =
-            s.items.iter().find(|p| p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text)
-        {
+        if let Some(p) = s.items.iter().find(|p| {
+            p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text
+        }) {
             return Ok((p.clone(), false));
         }
         if what == What::Ext {
-            let n = s.items.iter().filter(|p| p.state == State::Proposed && p.what == What::Ext && p.compartment == compartment).count();
+            let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == What::Ext && p.compartment == compartment).count();
             if n >= MAX_EXT_WAITING {
                 return Err(format!("{compartment} has {n} extension grants waiting on the person already (at most {MAX_EXT_WAITING}): wait for their answer"));
             }
         }
         s.next = s.next.max(1);
         let p = Proposal {
+            tree,
             id: format!("p{}", s.next),
             what,
             compartment: compartment.into(),
@@ -211,7 +216,7 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
         return Err("the proposed label is the label as it is: nothing to propose".into());
     }
     shown_in_full(changes(&before, text).len())?;
-    add(state, What::Label, id, None, text, sha(&before), why, by, now).map(|x| x.0)
+    add(root, state, What::Label, id, None, text, sha(&before), why, by, now).map(|x| x.0)
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
@@ -250,13 +255,23 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Propose `rules` (TOML: `[[rule]]` tables) to be added to the person's policy.
-pub fn propose_policy(config: &Path, state: &Path, shown_under: &CompartmentId, rules: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn propose_policy(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    shown_under: &CompartmentId,
+    rules: &str,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<Proposal, String> {
     if rules.trim().is_empty() {
         return Err("no rules to propose".into());
     }
     shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
-    add(state, What::Policy, shown_under.as_str(), None, rules, sha(&before), why, by, now).map(|x| x.0)
+    add(root, state, What::Policy, shown_under.as_str(), None, rules, sha(&before), why, by, now).map(|x| x.0)
 }
 
 /// The largest extension grant that may be proposed (bytes).
@@ -358,7 +373,7 @@ pub fn propose_ext(
     }
     shown_in_full(changes(before.as_deref().unwrap_or_default(), text).len())?;
     let base = before.as_deref().map(sha).unwrap_or_default();
-    let (p, new) = add(state, What::Ext, c.as_str(), Some(name), text, base.clone(), why, by, now)?;
+    let (p, new) = add(root, state, What::Ext, c.as_str(), Some(name), text, base.clone(), why, by, now)?;
     if new {
         crate::audit::append(
             root,
@@ -511,7 +526,8 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
     // once (the terminal and the console) apply neither one proposal twice nor two proposals
     // written against the same version over each other (docs/formal/autonomy A4).
     locked(state, |s| {
-        let p = s.items.iter().find(|p| p.id == id).cloned().ok_or(format!("no proposal {id}"))?;
+        let tree = crate::store::tree_identity(root)?;
+        let p = s.items.iter().find(|p| p.tree == tree && p.id == id).cloned().ok_or(format!("no proposal {id}"))?;
         if p.state != State::Proposed {
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }

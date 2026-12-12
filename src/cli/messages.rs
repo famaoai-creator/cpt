@@ -237,7 +237,18 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             if !args.contains(&"--all") {
                 qs.retain(|q| q.state == cpt::queue::State::Open);
             }
-            print_json("cpt.queue/1", &json!({ "items": qs }));
+            let mut batch = cpt::queue::AnswerBatch::load(&root, &state, &config).ok();
+            let items: Vec<_> = qs
+                .iter()
+                .map(|q| {
+                    let mut row = json!(q);
+                    if q.kind == cpt::queue::Kind::Answer {
+                        row["automation"] = cpt::queue::automation(batch.as_mut(), q, now);
+                    }
+                    row
+                })
+                .collect();
+            print_json("cpt.queue/1", &json!({ "items": items }));
             Ok(ExitCode::SUCCESS)
         }
         ["answer", id, word, note @ ..] => {
@@ -254,7 +265,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             Ok(ExitCode::SUCCESS)
         }
         ["auto"] => {
-            print_json("cpt.queue-auto/1", &json!({ "items": answer_by_rules(&root, None)? }));
+            print_json("cpt.queue-auto/1", &json!({ "items": answer_by_rules(&root, None,true)? }));
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&["queue"])),

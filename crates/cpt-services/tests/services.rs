@@ -13,17 +13,17 @@ fn sync_preserves_dialogs_first_match_and_retention_boundary() {
         "title":"Where?","created":0,"from":"ext:notes","state":"open"
     }]}))
     .unwrap();
-    let wait = |carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), "Review".into(), vec![], carries);
+    let wait = |carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), "Review".into(), vec![], carries, "v1".into());
     let keep = HashMap::from([("b".to_string(), 10)]);
-    store.sync(vec![wait(false)], &keep, 1);
-    store.sync(vec![wait(true), wait(false)], &keep, 2);
+    store.sync("t", vec![wait(true)], &keep, 1);
+    store.sync("t", vec![wait(true), wait(false)], &keep, 2);
     assert_eq!(store.questions.len(), 2);
     assert_eq!(store.questions[1].id, "q2");
     assert!(store.questions[1].carries);
-    store.sync(vec![], &keep, 3);
-    store.sync(vec![], &keep, 12);
+    store.sync("t", vec![], &keep, 3);
+    store.sync("t", vec![], &keep, 12);
     assert_eq!(store.questions[1].state, State::Closed);
-    store.sync(vec![], &keep, 13);
+    store.sync("t", vec![], &keep, 13);
     assert_eq!(store.questions.len(), 1);
     assert!(dialog::in_tree("t", &store.questions[0]));
     assert!(!dialog::in_tree("other", &store.questions[0]));
@@ -56,4 +56,21 @@ fn inline_execution_requires_timeout_and_ended_launch() {
     assert!(fate.left(1501, Some("r"), |run| run == "r"));
     fate.settled = Some(cpt_services::act::Settled { made: true, by: "owner".into(), at: 1502 });
     assert!(!fate.left(1503, Some("r"), |_| true));
+}
+
+#[test]
+fn sync_reissues_changed_decisions_and_never_adopts_an_unbound_legacy_id() {
+    let mut store: Store<String> = serde_json::from_value(json!({"next":2,"questions":[{
+        "id":"q1","compartment":"b","kind":"decide","decision":"accept","subject":"work:b:w1",
+        "title":"old","created":0,"from":"cpt","state":"open"
+    }]}))
+    .unwrap();
+    let wait = |version: &str, carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), "Review".into(), vec![], carries, version.into());
+    let keep = HashMap::new();
+    for (n, (tree, version, carries)) in [("A", "v1", false), ("B", "v1", false), ("A", "v2", false), ("A", "v2", true)].into_iter().enumerate() {
+        store.sync(tree, vec![wait(version, carries)], &keep, n as i64);
+    }
+    let open = |tree: &str| store.questions.iter().filter(|q| q.in_tree(tree) && q.state == State::Open).map(|q| q.id.clone()).collect::<Vec<_>>();
+    assert_eq!(open("A"), ["q5"]);
+    assert_eq!(open("B"), ["q3"]);
 }

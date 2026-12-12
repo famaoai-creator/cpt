@@ -376,6 +376,8 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
     };
     let call = |name: &str, args: Value| tree::mcp_call(&server, name, args).1;
     assert!(call("ask_person", json!({ "question": "Which client is the report for?" })).contains("asked as q1"));
+    let preview: Value = serde_json::from_str(&call("ask_answers", json!({}))).unwrap();
+    assert_eq!(preview[0]["automation"]["reason"], "no_matching_rule");
     // A delivered work waits in the same queue.
     let place = cpt::work::Place { compartment: b.clone(), dir: t.root.join("company-b"), root: t.root.clone() };
     let w = cpt::work::open(&place, "draft the minutes", vec![cpt::work::Criterion::Artifact(t.root.join("company-b/work/m.md"))], "run:r-ask").unwrap();
@@ -385,6 +387,7 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
     let (ok, out, err) = t.cpt("", &["queue"]);
     assert!(ok, "{err}");
     let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["items"][0]["automation"], preview[0]["automation"]);
     let kinds: Vec<(&str, &str)> = v["items"].as_array().unwrap().iter().map(|q| (q["kind"].as_str().unwrap(), q["decision"].as_str().unwrap())).collect();
     assert!(kinds.contains(&("answer", "answer")) && kinds.contains(&("decide", "accept")), "{kinds:?}");
 

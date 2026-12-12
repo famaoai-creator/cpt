@@ -132,7 +132,7 @@ fn the_command_line_helps_and_says_what_went_wrong() {
     let (_t, root) = tree();
     let help = cpt(&["help"], &root);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("People only"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Outside sessions"));
     let v = cpt(&["--version"], &root);
     assert!(v.status.success() && String::from_utf8_lossy(&v.stdout).starts_with("cpt "));
 

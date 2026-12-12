@@ -1,4 +1,4 @@
-"""E11. Compare src/queue.rs's original scan to cpt-services queue::Store::sync.
+"""E11. Compare src/queue.rs's reference scan to cpt-services queue::Store::sync.
 One row is (subject, kind, state, carries, age since answer). Age is measured
 relative to the retention boundary. Row order represents question ID order.
 """
@@ -17,7 +17,7 @@ def sync(rows, pending, mode):
                 match = next((v for s, v in pending if s == subject), None)
             else:
                 match = index.get(subject)
-            if match is None:
+            if match is None or (match != carries and mode != "reuse_changed"):
                 state, age = "closed", -1
             else:
                 carries = match
@@ -35,7 +35,7 @@ def sync(rows, pending, mode):
 def check():
     bits = (False, True)
     events = list(product(("a", "b"), bits))
-    variants = ("last", "close_dialog", "keep_expired", "duplicate")
+    variants = ("reuse_changed", "last", "close_dialog", "keep_expired", "duplicate")
     witnesses = {}
     count = 0
     for state, carries, age, size in product(("absent", "open", "answered", "closed"), bits, (-1, 0, 1), range(4)):
