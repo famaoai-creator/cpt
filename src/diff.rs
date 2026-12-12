@@ -138,17 +138,27 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
     // One line per set of tags, naming every file that takes it: a build that writes
     // thousands of files adds a line, not thousands.
     let mut groups: BTreeMap<String, (origin::Origin, Vec<serde_json::Value>, Vec<PathBuf>)> = BTreeMap::new();
+    // What the earlier files of one content carry, and which of them: looked up once for each
+    // content. A build leaves thousands of empty or equal files, and asking for each pair of
+    // a new and an earlier one would ask millions of times. (A changed file is never among
+    // the earlier files of its new content: it held another, or was not there.)
+    let mut earlier: BTreeMap<&str, (origin::Origin, Vec<PathBuf>)> = BTreeMap::new();
     for p in changed {
         let sha = &now.files[&p].sha256;
-        let mut carried = tags.clone();
-        let mut from = Vec::new();
-        for src in by_content.get(sha.as_str()).into_iter().flatten().filter(|s| **s != &p) {
-            let had = origin::of_path(root, src)?;
-            if !had.is_empty() {
-                from.push((*src).clone());
-                carried.extend(had);
+        if !earlier.contains_key(sha.as_str()) {
+            let (mut had, mut from) = (origin::Origin::new(), Vec::new());
+            for src in by_content.get(sha.as_str()).into_iter().flatten() {
+                let o = origin::of_path(root, src)?;
+                if !o.is_empty() {
+                    from.push((*src).clone());
+                    had.extend(o);
+                }
             }
+            earlier.insert(sha.as_str(), (had, from));
         }
+        let (had, from) = &earlier[sha.as_str()];
+        let mut carried = tags.clone();
+        carried.extend(had.iter().cloned());
         if carried.is_empty() {
             continue;
         }
