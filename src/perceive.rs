@@ -38,7 +38,7 @@ pub fn check_operator_engine(engine: &Engine) -> Result<(), String> {
     engine.check_declaration()?;
     if let Some(word) = engine.internal_command() {
         return Err(format!(
-            "engine '{}': {word:?} is a bundled implementation entry point, not an operator command; use the bundled engine, an external command, or a pinned driver",
+            "engine '{}': command word {word:?} is in the reserved internal: namespace; use the bundled engine, an external command, or a pinned driver",
             engine.name
         ));
     }
@@ -1041,8 +1041,8 @@ fn stderr_tail(err: &[u8]) -> String {
     tail.trim().to_owned()
 }
 
-/// A program of cpt's own (its source and how to compile it are the adapter crate's,
-/// [`cpt_perception::engines::helper`]), compiled once into cpt's state and run as a
+/// A program of cpt's own (its source and how to compile it are the bundled perception
+/// extension's, [`cpt_perception::engines::helper`]), compiled once into cpt's state and run as a
 /// program in the job's box: compiling needs the person's caches, running does not.
 /// Named by the source's hash, so a new cpt compiles its own.
 fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {

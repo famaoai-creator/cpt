@@ -103,8 +103,11 @@ fn connections_are_defined_once_and_checked() {
     assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = []\ncommand = []\nsends = \"any\"\n").message.contains("sends"));
     for command in ["[\"internal:text\"]", "[\"cat\", \"internal:text\"]", "[\"cat\", \"internal:future\"]"] {
         let err = bad(&format!("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = {command}\n"));
-        assert!(err.message.contains("bundled implementation entry point"), "{err}");
+        assert!(err.message.contains("reserved internal: namespace"), "{err}");
     }
+    assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = [\"cat\", \"{in}\"]\nplatforms = [\"plan9\"]\n")
+        .message
+        .contains("unknown platform"));
     assert!(bad("[x]\nkind = \"magic\"\n").message.contains("magic"));
 }
 

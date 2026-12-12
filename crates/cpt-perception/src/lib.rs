@@ -3,7 +3,9 @@
 //! cpt's core admits, sandboxes, audits and runs engines. It does not own the table of
 //! engines that ship with cpt: those declarations live here, with the first-party
 //! perception bundle. `internal:<name>` commands name entry points of that bundled
-//! implementation. They are not part of the operator-facing command contract.
+//! implementation. They are not part of the operator-facing command contract. `Verb` is
+//! the engine seam's shared action vocabulary, so it also names image, video and music
+//! generation even though this bundle ships no generation engine.
 #![forbid(unsafe_code)]
 
 pub mod builtin_driver;
@@ -171,6 +173,11 @@ impl Engine {
         if self.network && !self.hosts.is_empty() {
             return Err(format!("engine '{name}': hosts narrows the network to a door; drop network = true"));
         }
+        for platform in &self.platforms {
+            if !matches!(cpt_adapter::driver::os_name(platform), "darwin" | "linux" | "win32") {
+                return Err(format!("engine '{name}': unknown platform {platform:?} (use darwin, linux or win32; macos and windows are aliases)"));
+            }
+        }
         match (&self.driver, self.command.is_empty()) {
             (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
             (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
@@ -215,7 +222,7 @@ impl Engine {
         Ok(Some((tool, name)))
     }
 
-    /// The first command word in the bundled implementation namespace, if any.
+    /// The first command word found in the bundled implementation namespace, wherever it appears.
     pub fn internal_command(&self) -> Option<&str> {
         self.command.iter().map(String::as_str).find(|word| word.starts_with(INTERNAL_PREFIX))
     }
@@ -248,9 +255,10 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
 
 /// The engines that ship with cpt, in registry order: cpt's own readers, then this
 /// extension's table of tools, the built-in drivers among them. `os` is cpt's OS name
-/// (`darwin`, `linux`, `win32`).
+/// (`darwin`, `linux`, `win32`) or an operator alias (`macos`, `windows`).
 pub fn builtin(os: &str) -> Vec<Engine> {
     use Verb::*;
+    let os = cpt_adapter::driver::os_name(os);
     let zip = cpt_adapter::driver::archives::zip(os).list("");
     let zip_program = zip.first().map(String::as_str).unwrap_or_default();
     let own = vec![
@@ -292,7 +300,7 @@ fn of_builtin_driver(name: &str) -> Option<Engine> {
     let exts: Vec<&str> = about.exts.iter().map(String::as_str).collect();
     let tools: Vec<&str> = about.tools.iter().map(String::as_str).collect();
     let options = d.env_options().into_iter().filter_map(|(o, var)| std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| (o, v))).collect();
-    Some(Engine { driver: Some(format!("builtin:{name}")), options, ..e(&about.name, verb, &exts, &[], &[]).tools(&tools) })
+    Some(Engine { driver: Some(format!("builtin:{name}")), platforms: about.platforms.clone(), options, ..e(&about.name, verb, &exts, &[], &[]).tools(&tools) })
 }
 
 #[cfg(test)]
@@ -322,13 +330,18 @@ mod tests {
     fn platform_names_keep_the_operator_aliases() {
         let mut engine = e("x", Verb::Read, &["txt"], &["cat"], &[]);
         engine.platforms = vec!["macos".into(), "windows".into()];
+        assert!(engine.check_declaration().is_ok());
         assert!(engine.runs_on("darwin") && engine.runs_on("win32"));
         assert!(!engine.runs_on("linux"));
+        engine.platforms = vec!["plan9".into()];
+        assert!(engine.check_declaration().unwrap_err().contains("unknown platform"), "a typo must not hide an engine everywhere");
+
+        let ooxml_needs = |os| builtin(os).into_iter().find(|engine| engine.name == "ooxml").map(|engine| engine.needs);
+        assert_eq!(ooxml_needs("windows"), ooxml_needs("win32"), "the registry accepts the same OS aliases");
     }
 
-    #[test]
-    fn the_builtin_registry_starts_with_the_bundled_readers() {
-        let os = if cfg!(windows) {
+    fn host_os() -> &'static str {
+        if cfg!(windows) {
             "win32"
         } else if cfg!(target_os = "linux") {
             "linux"
@@ -336,10 +349,45 @@ mod tests {
             "darwin"
         } else {
             "unknown"
-        };
-        let all = builtin(os);
+        }
+    }
+
+    #[test]
+    fn the_builtin_registry_starts_with_the_bundled_readers() {
+        let all = builtin(host_os());
         let names: Vec<&str> = all.iter().take(3).map(|engine| engine.name.as_str()).collect();
         assert_eq!(names, ["document", "text", "ooxml"]);
         assert!(all.iter().take(3).all(|engine| engine.uses_internal_command()));
+    }
+
+    #[test]
+    fn the_builtin_registry_is_well_formed_unique_and_resolves_what_it_names() {
+        let all = builtin(host_os());
+        assert!(all.len() > 3);
+        let mut names = std::collections::BTreeSet::new();
+        for engine in &all {
+            assert!(names.insert(engine.name.as_str()), "duplicate engine '{}'; selection order would hide one", engine.name);
+            engine.check_declaration().unwrap_or_else(|error| panic!("engine '{}': {error}", engine.name));
+            assert!(engine.builtin && !engine.network && engine.hosts.is_empty(), "engine '{}' must stay local", engine.name);
+            for role in &engine.roles {
+                assert!(matches!(role.as_str(), "ocr" | "fallback"), "engine '{}': undocumented role {role:?}", engine.name);
+            }
+            for platform in &engine.platforms {
+                assert!(matches!(platform.as_str(), "darwin" | "linux" | "win32"), "engine '{}': bundled registries use canonical OS names", engine.name);
+            }
+            for word in &engine.command {
+                if let Some(name) = word.strip_prefix("{helper:").and_then(|word| word.strip_suffix('}')) {
+                    let helper = engines::helper(name).unwrap_or_else(|| panic!("engine '{}': no helper {name:?}", engine.name));
+                    assert!(helper.compile.iter().any(|arg| arg.contains("{bin}")) && helper.compile.iter().any(|arg| arg.contains("{src}")));
+                }
+            }
+            if engine.uses_internal_command() {
+                assert!(
+                    engine.command.first().map(String::as_str).and_then(internal_entry).is_some(),
+                    "engine '{}' names internal:* where execution will not resolve it",
+                    engine.name
+                );
+            }
+        }
     }
 }

@@ -164,3 +164,23 @@ fn the_command_and_a_session_ask_the_same_way() {
     assert!(text.contains("[engine: img-a") && text.contains("[engine: img-b") && text.contains("img-bad failed"), "{text}");
     assert!(m.root.join("b/work/d.img-b.png").is_file());
 }
+
+#[test]
+fn a_registered_generation_command_may_not_use_the_internal_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir(&config).unwrap();
+    let manifest = dir.path().join("internal-image.json");
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let definition = serde_json::json!({
+        "schema": "cpt.generation-extension/1", "id": "internal-image", "backend": "model-tool", "capability": "image",
+        "network": false, "transport": {
+            "kind":"command",
+            "argv":[program, "{in}", "{out}", "internal:text"],
+            "sha256":"0".repeat(64),
+        }
+    });
+    fs::write(&manifest, definition.to_string()).unwrap();
+    let error = generation_registry::check(&config, &manifest).unwrap_err();
+    assert!(error.contains("reserved internal: namespace"), "{error}");
+}
