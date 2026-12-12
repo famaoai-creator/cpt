@@ -1,9 +1,9 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 1
-description = "Continuous development loop: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, and removes the worktree once the PR is merged or closed."
+version = 2
+description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
 processes = ["processes/develop.toml"]
-skills = ["skills/rust-implementer"]
+skills = ["skills/implementer"]
 programs = ["bin/dev-mcp.py"]
 
 # The pull request's review, followed while the matter waits on it (the fact pr.review:
@@ -29,11 +29,12 @@ run = "implementer"
 review = "implementer-check"
 rounds = 3
 
+# Its skills: the kit's `implementer` and the ones the project definition names. To give it
+# only those, add skills = ["implementer", "<the project's>"] here (absent: all it can get).
 [role.implementer]
 write = ["trees", "work"]
 shell = false
 connections = ["dev"]
-skills = ["rust-implementer"]
 
 [role.implementer-check]
 write = []
@@ -49,8 +50,13 @@ connections = """
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
 env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures" }
+# DEV_MCP_PROJECT = "/abs/path/<project>.json" (needed; yours to add): the project definition
+# (cpt.dev-project/1): the test command, the checks, the build's environment and output
+# folder, how failures are read, the implementer's skills and documents. The operator's
+# file, outside the checkout and this kit's folder (cpt's config folder is a good place).
+# Without it the connector refuses and says what to write. See the kit's README.
 # Matters at once (develop.toml's slots) each build in their own tree; what they may use:
 # DEV_MCP_TARGET_BUDGET_GB (20: build output of all trees), DEV_MCP_MIN_FREE_GB (10),
 # DEV_MCP_MIN_FREE_MEM_GB (2), DEV_MCP_JOBS (cores / 2), DEV_MCP_NICE (10),
@@ -60,7 +66,6 @@ env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{com
 # (cpt.machine/1), which knows the OS: with it, builds wait for memory
 # (DEV_MCP_MIN_FREE_MEM_GB), run at lower priority (DEV_MCP_NICE) and, with DEV_MCP_AWAKE=1,
 # keep the machine awake. Without it, only the disk is watched.
-# DEV_MCP_CHECKS (optional): the checks, a JSON list of {"name", "argv"}; default cargo clippy.
 # DEV_MCP_BASE / DEV_MCP_REMOTE (optional): the PR's base branch (main) and the remote (origin).
 # publish pushes and opens the PR with git and gh: give gh a token of the compartment's
 # secrets, GH_TOKEN = "{secret:github}" (cpt secret set <compartment> github).
@@ -70,7 +75,7 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "cargo_test", "checks", "review_notes"]
+tools = ["workspace", "test", "checks", "project", "review_notes"]
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks

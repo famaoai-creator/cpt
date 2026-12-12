@@ -45,14 +45,17 @@ fn minutes_checks_follow_the_artifact_and_leave_review_to_a_person() {
     fs::write(common.join(cpt_client::layout::LABEL_FILE), "compartment = \"common\"\nallow = []\n").unwrap();
     let command = |program: &Path| {
         let mut command = Command::new(program);
+        // None of the caller's cpt variables (a session's, a real cpt's folders): only these.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("CPT_") {
+                command.env_remove(key);
+            }
+        }
         command
             .current_dir(&compartment)
             .env(cpt_client::env::CONFIG_DIR, &config)
             .env(cpt_client::env::STATE_DIR, temp.join("state"))
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        for key in [cpt_client::env::SESSION, cpt_client::env::RUN, cpt_client::env::ROOT, cpt_client::env::ROLE, cpt_client::env::AGENT_HOME] {
-            command.env_remove(key);
-        }
         command
     };
     let cpt_command = |args: &[&str]| command(&cpt).args(args).output().unwrap();

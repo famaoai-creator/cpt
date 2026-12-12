@@ -365,6 +365,9 @@ pub struct Via {
     /// `<compartment>/<channel>`.
     pub channel: String,
     pub decisions: Vec<String>,
+    /// Only these extensions may receive the person's confirmation or choice here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dialog_choices: Vec<String>,
 }
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
@@ -500,6 +503,8 @@ pub struct Effective {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Policy {
+    #[serde(skip)]
+    config_dir: Option<PathBuf>,
     pub owner: Option<String>,
     pub tz: String,
     #[serde(skip)]
@@ -523,8 +528,15 @@ pub struct Policy {
 
 impl Policy {
     /// Whether the person's reply on `channel` (`<compartment>/<name>`) answers `decision`.
-    pub fn answers_via(&self, channel: &str, decision: &str) -> bool {
-        self.via.iter().any(|v| v.channel == channel && v.decisions.iter().any(|d| d == decision))
+    pub fn answers_via(&self, channel: &str, q: &crate::queue::Question) -> bool {
+        q.remote_reply()
+            && self.via.iter().any(|v| {
+                v.channel == channel
+                    && v.decisions.contains(&q.decision)
+                    && (q.kind != crate::queue::Kind::Answer
+                        || !q.requires_choice()
+                        || q.from.strip_prefix("ext:").is_some_and(|ext| v.dialog_choices.iter().any(|n| n == ext)))
+            })
     }
 }
 
@@ -664,10 +676,14 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         Err(e) => return Err(format!("cannot read {}: {e}", cedar_path.display())),
     };
     // No policy: only cpt's built-in rules (below).
-    let f = read_toml::<PolicyFile>(&path)?.unwrap_or_default();
-    // What every decision names: both files' text.
-    let sha256 =
-        Some(audit::sha256_hex(format!("{}\n--\n{}", fs::read_to_string(&path).unwrap_or_default(), cedar_text.clone().unwrap_or_default()).as_bytes()));
+    // Parse and fingerprint the same snapshot, even during an atomic replacement.
+    let text = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let f: PolicyFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sha256 = Some(audit::sha256_hex(format!("{text}\n--\n{}", cedar_text.as_deref().unwrap_or_default()).as_bytes()));
     let tz = f.tz.clone().unwrap_or_else(|| "+00:00".into());
     let zone = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
     let cedar_rules = match &cedar_text {
@@ -944,6 +960,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         if v.channel.split('/').count() != 2 || v.channel.split('/').any(|x| x.is_empty()) {
             return bad("name the channel as <compartment>/<channel>".into());
         }
+        if !v.dialog_choices.is_empty() && (!v.decisions.iter().any(|d| d == "answer") || v.dialog_choices.iter().any(|name| !crate::name::ok(name))) {
+            return bad("dialog_choices needs the answer decision and exact extension names".into());
+        }
         if let Some(d) = v.decisions.iter().find(|d| NEVER.contains(&d.as_str())) {
             return bad(format!("'{d}' is the person's alone and is answered only at a terminal"));
         }
@@ -975,7 +994,21 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             Remind { after_secs: after, every_secs: every }
         }
     };
-    Ok(Policy { owner: f.owner, tz, zone, packs, rules, dropped, breaker, sha256, cedar, cedar_policies, via: f.via, remind })
+    Ok(Policy {
+        config_dir: Some(config_dir.to_owned()),
+        owner: f.owner,
+        tz,
+        zone,
+        packs,
+        rules,
+        dropped,
+        breaker,
+        sha256,
+        cedar,
+        cedar_policies,
+        via: f.via,
+        remind,
+    })
 }
 
 /// What a record rule must say: one compartment, a calendar source of it, a daily cap, and
@@ -1528,7 +1561,7 @@ pub fn decide(root: &Path, state: &Path, p: &Policy, a: &Ask, now: i64) -> Resul
 }
 
 /// A rule's answer before it is recorded: what keys are checked against.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
     pub rule: String,
     pub mode: Mode,
@@ -1769,6 +1802,13 @@ fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, live_today:
     ctx
 }
 
+/// Re-read both policy files and the effective grant, including pack constraints.
+pub fn still_live(state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<bool, String> {
+    let Some(config) = &p.config_dir else { return Ok(r.mode == Mode::Live) };
+    let fresh = load(config)?;
+    Ok(r.mode == Mode::Live && fresh.sha256 == p.sha256 && matches!(consider(state, &fresh, a, now)?, Considered::Rule(ref next) if next==r))
+}
+
 /// Record a rule's decision on `a` (after its keys, if it has any, said OK).
 pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<Outcome, String> {
     let _l = lock(state)?;
@@ -1798,6 +1838,11 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         if let Some(min) = r.agreed_min.filter(|m| agreed_in_a_row(&l, &r.rule) < *m) {
             (mode, why) = (Mode::Shadow, format!("{} of {min} agreed shadow decisions in a row before it goes live", agreed_in_a_row(&l, &r.rule)));
         }
+    }
+    // Keys can run for minutes. Re-evaluate the live grant and the current
+    // controls before committing a decision made with an earlier snapshot.
+    if mode == Mode::Live && !still_live(state, p, a, r, now)? {
+        return Ok(Outcome::Person { why: "policy or effective grant changed before commit".into() });
     }
     // What a rule in the shadow would do is recorded once per subject, not once a round.
     if mode == Mode::Shadow

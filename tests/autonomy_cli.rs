@@ -213,7 +213,7 @@ fn a_rule_written_in_cedar_lets_a_program_add_only_the_compartment_it_names() {
 
 fn put_question(t: &T, title: &str) -> String {
     let b = cpt::CompartmentId::new("company-b").unwrap();
-    cpt::queue::put(&t.state, &b, cpt::queue::Kind::Answer, title, &[], "run:r-q", false, 1_800_000_000).unwrap()
+    cpt::queue::put(&t.root, &t.state, &b, cpt::queue::Kind::Answer, title, &[], "run:r-q", false, 1_800_000_000).unwrap()
 }
 
 fn question(t: &T, id: &str) -> cpt::queue::Question {
@@ -227,7 +227,7 @@ fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_th
     let q1 = put_question(&t, "Where are the minutes of the last meeting?");
     let (ok, out, err) = t.cpt(&["queue", "auto"]);
     assert!(ok, "{err}");
-    assert!(out.contains("\"items\": []"), "{out}");
+    assert!(out.contains("no_matching_rule"), "{out}");
     assert_eq!(question(&t, &q1).state, cpt::queue::State::Open);
     // An answer rule names the roles that answer.
     t.policy("[[rule]]\ndecision = \"answer\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
@@ -883,4 +883,66 @@ fn dialog_answers_require_a_named_source_current_registration_and_the_same_tree(
         assert_eq!(question(&t, &id).state, State::Open);
     }
     assert_eq!(t.log().iter().filter(|e| e["event"] == "key" && e["decision"] == "answer").count(), 1);
+}
+
+#[test]
+fn queue_binds_a_work_verdict_to_one_tree_and_delivery() {
+    use cpt::{queue, work};
+    let t = T::new();
+    let other = T::new();
+    let deliver = |x: &T, goal: &str| {
+        let p = work::Place { root: x.root.clone(), dir: x.root.join("company-b"), compartment: cpt::CompartmentId::new("company-b").unwrap() };
+        let id = work::open(&p, goal, vec![work::Criterion::Ask("check".into())], "person:test").unwrap();
+        work::deliver(&p, &id, "", "person:test").unwrap();
+        p
+    };
+    let a = deliver(&t, "tree A");
+    let b = deliver(&other, "tree B");
+    let open = |x: &T| {
+        let mut qs = queue::sync(&x.root, &t.state, 100).unwrap();
+        qs.retain(|q| q.state == queue::State::Open);
+        assert_eq!(qs.len(), 1);
+        qs.remove(0)
+    };
+    let qa = open(&t);
+    let qb = open(&other);
+    assert_ne!(qa.id, qb.id);
+    let reject = |x: &T| queue::answer(&x.root, &t.state, &t.config, &qa.id, "reject", "", "person:test", "terminal", 101);
+    assert!(reject(&other).is_err());
+    assert_eq!(open(&other).id, qb.id);
+    work::verdict(&a, "w1", work::Verdict::Rework, "revise", "person:test").unwrap();
+    work::deliver(&a, "w1", "new", "person:test").unwrap();
+    assert!(reject(&t).is_err());
+    assert_ne!(open(&t).id, qa.id);
+    assert_eq!(open(&other).id, qb.id);
+    assert_eq!(work::show(&b, "w1").unwrap().goal, "tree B");
+}
+
+#[test]
+fn answer_retries_a_missing_role_but_never_an_empty_reply_or_revoked_rule() {
+    let t = T::new();
+    let rule = "[[rule]]\ndecision='answer'\ncompartment='company-b'\nkeys=['checker']\nmode='live'\n";
+    let id = put_question(&t, "Minutes?");
+    t.policy(&rule.replace("checker", "missing"));
+    let run = |command: &str| {
+        let (ok, out, err) = t.cpt(&["queue", command]);
+        assert!(ok, "{err}");
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["items"][0].clone()
+    };
+    assert_eq!(run("list")["automation"]["reason"], "role_not_found");
+    assert_eq!(run("auto")["retryable"], true);
+    assert!(question(&t, &id).answer_attempt.is_none());
+    t.policy(rule);
+    assert_eq!(run("list")["automation"]["eligible"], true);
+    let script = fs::read_to_string(&t.agent).unwrap();
+    t.w(&t.agent, &script.replace("ANSWER: the minutes are in inbox/minutes.md", "ANSWER: "));
+    assert_eq!(run("auto")["reason"], "empty_answer");
+    assert_eq!(run("list")["automation"]["retryable"], false);
+    assert_eq!(question(&t, &id).state, cpt::queue::State::Open);
+    let next = put_question(&t, "Minutes again?");
+    t.w(&t.agent, &script.replace("    if q:", "    if q:\n        open(os.path.join(os.environ[\"CPT_CONFIG_DIR\"], \"autonomy.toml\"), \"w\").close()"));
+    run("auto");
+    assert_eq!(question(&t, &next).answer_attempt.as_deref(), Some("policy_changed"));
+    assert_eq!(question(&t, &next).state, cpt::queue::State::Open);
+    assert_eq!(t.log().iter().filter(|l| l["event"] == "key").count(), 2);
 }

@@ -64,11 +64,16 @@ impl T {
             "<!DOCTYPE html><html><head><style>h1{color:red}</style></head><body><h1>週次定例</h1><script>alert(1)</script></body></html>",
         )
         .unwrap();
-        // HOME and cpt's folders are the test's: the console's cpt sees them too.
+        // HOME and cpt's folders are the test's: the console's cpt sees them too. None of
+        // the caller's cpt variables (a session's) stay.
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("CPT_") {
+                std::env::remove_var(k);
+            }
+        }
         std::env::set_var("HOME", &base);
         std::env::set_var(cpt_client::env::CONFIG_DIR, base.join("config"));
         std::env::set_var(cpt_client::env::STATE_DIR, base.join("state"));
-        std::env::remove_var(cpt_client::env::SESSION);
         let mut me = T { _t: t, base, root, work: String::new() };
         me.work = me.open("work/minutes/m1.md");
         me

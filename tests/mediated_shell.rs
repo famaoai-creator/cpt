@@ -269,11 +269,10 @@ fn a_boxed_command_has_no_terminal_of_the_persons() {
 fn the_watcher_ends_the_group_when_its_starter_is_gone() {
     // A starter that goes away, and a group with the watcher and a long sleep in it.
     let mut starter = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-    let mut group = std::process::Command::new("/bin/sh")
-        .args(["-c", &format!("( '{}' __watch {} 60 ) & exec sleep 60", env!("CARGO_BIN_EXE_cpt"), starter.id())])
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut sh = std::process::Command::new("/bin/sh");
+    tree::apart(&mut sh);
+    let mut group =
+        sh.args(["-c", &format!("( '{}' __watch {} 60 ) & exec sleep 60", env!("CARGO_BIN_EXE_cpt"), starter.id())]).process_group(0).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(700));
     assert!(group.try_wait().unwrap().is_none(), "runs while its starter does");
     starter.kill().unwrap();

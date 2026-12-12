@@ -176,6 +176,7 @@ Programs built on cpt (registered by the person in <config>/ext/<name>.toml; cra
 
 People and channels (receive, send, ask; a label's [channel.<name>], autonomy.toml's [[via]]):
   cpt queue [list [--all]] | answer <id> <word> [<note>...] | post | auto
+      list shows answer eligibility, reason and retryability. auto reports skipped candidates.
                                            what waits on the person, in one queue: works to accept,
                                            envelopes to send, items to dispatch, sessions' questions
                                            (answer: the person only; post: on each compartment's own channels;
@@ -243,8 +244,10 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
   cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
                                            (open answers cpt.work-open/1, deliver cpt.work-deliver/1)
 
-People only (at a terminal, outside cpt run; a program outside sessions too, when a live rule of
-<config>/autonomy.toml delegates it: see Autonomy):
+Outside sessions (sessions cannot grant themselves authority):
+  Automatic checks need no decision. A live rule can delegate supported decisions.
+  A person can reserve a question. Person-only actions require a terminal.
+  A forbidden action cannot be delegated. See Autonomy.
   cpt close <compartment> [--delete-data]  remove its memory and credentials (and data); keep the label
   cpt share <file in out/> <compartment>   show an accepted result to another compartment (share/<it>/)
   cpt handover plan <compartment> <place>  what a bundle to the label's [handover.<place>] would hold, and what stays

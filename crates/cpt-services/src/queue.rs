@@ -42,6 +42,13 @@ pub struct Posted {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Question<C> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_sha256: Option<String>,
+    /// A claim is persisted before starting a key. An interrupted run stays claimed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_attempt: Option<String>,
     pub id: String,
     pub compartment: C,
     pub kind: Kind,
@@ -92,8 +99,8 @@ impl State {
     }
 }
 
-/// One decision that waits: (compartment, decision, subject, title, options, carries).
-pub type Waiting<C> = (C, String, String, String, Vec<String>, bool);
+/// One decision that waits: (compartment, decision, subject, title, options, carries, target hash).
+pub type Waiting<C> = (C, String, String, String, Vec<String>, bool, String);
 
 impl<C: Eq + std::hash::Hash> Store<C> {
     /// Decisions and dialog questions share one sequence in the persisted queue.
@@ -104,26 +111,33 @@ impl<C: Eq + std::hash::Hash> Store<C> {
     }
 
     /// Refresh pending decisions without closing unrelated dialogs.
-    pub fn sync(&mut self, w: Vec<Waiting<C>>, keep: &HashMap<C, i64>, now: i64) {
+    pub fn sync(&mut self, tree: &str, w: Vec<Waiting<C>>, keep: &HashMap<C, i64>, now: i64) {
         let mut waits = HashMap::new();
-        for (_, _, subject, _, _, carries) in &w {
-            waits.entry(subject.as_str()).or_insert(*carries);
+        for (c, decision, subject, _, _, carries, hash) in &w {
+            waits.entry(subject.as_str()).or_insert((c, decision, *carries, hash));
         }
-        for q in self.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Decide) {
-            if let Some(&carries) = waits.get(q.subject.as_str()) {
-                q.carries = carries;
-            } else {
+        for q in self.questions.iter_mut().filter(|q| q.in_tree(tree) && q.state == State::Open && q.kind == Kind::Decide) {
+            if !waits.get(q.subject.as_str()).is_some_and(|&(c, decision, carries, hash)| {
+                &q.compartment == c && &q.decision == decision && q.carries == carries && q.target_sha256.as_ref() == Some(hash)
+            }) {
                 q.state = State::Closed;
-                q.answer.get_or_insert(Answer { word: String::new(), note: "decided elsewhere".into(), by: String::new(), via: String::new(), at: now });
+                q.answer.get_or_insert(Answer {
+                    word: String::new(),
+                    note: "target changed or no longer pending".into(),
+                    by: String::new(),
+                    via: String::new(),
+                    at: now,
+                });
             }
         }
         // What is done is kept a while, then left to the audit log.
         self.questions.retain(|q| {
             let limit = keep.get(&q.compartment).copied().unwrap_or(KEEP_DAYS * 86_400);
-            q.state == State::Open || now - q.answer.as_ref().map(|a| a.at).unwrap_or(q.created) < limit
+            !q.in_tree(tree) || q.state == State::Open || now - q.answer.as_ref().map(|a| a.at).unwrap_or(q.created) < limit
         });
-        let mut open: std::collections::HashSet<String> = self.questions.iter().filter(|q| q.state == State::Open).map(|q| q.subject.clone()).collect();
-        for (c, decision, subject, title, options, carries) in w {
+        let mut open: std::collections::HashSet<String> =
+            self.questions.iter().filter(|q| q.in_tree(tree) && q.state == State::Open).map(|q| q.subject.clone()).collect();
+        for (c, decision, subject, title, options, carries, hash) in w {
             if !open.insert(subject.clone()) {
                 continue;
             }
@@ -132,6 +146,9 @@ impl<C: Eq + std::hash::Hash> Store<C> {
             // An extension grant too: applied at the terminal, never on a channel.
             let person_only = decision == "filter" || decision == "ext";
             self.questions.push(Question {
+                tree: Some(tree.to_owned()),
+                target_sha256: Some(hash),
+                answer_attempt: None,
                 id,
                 compartment: c,
                 kind: Kind::Decide,
@@ -149,5 +166,82 @@ impl<C: Eq + std::hash::Hash> Store<C> {
                 person_only,
             });
         }
+    }
+}
+
+/// Minimum restrictions on a question. The host still checks the caller and policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyScope {
+    Hidden,
+    PersonOnly,
+    Ordinary,
+}
+
+impl<C> Question<C> {
+    /// Legacy dialogs already carry the tree in their reference. Never infer a
+    /// decision's origin from the first process to open the shared queue.
+    pub fn in_tree(&self, tree: &str) -> bool {
+        match &self.tree {
+            Some(t) => t == tree,
+            None if self.from.starts_with("ext:") => crate::dialog::in_tree(tree, self),
+            None => self.kind == Kind::Inform && self.from == "cpt loop",
+        }
+    }
+
+    pub fn reply_scope(&self) -> ReplyScope {
+        if self.carries {
+            ReplyScope::Hidden
+        } else if self.person_only {
+            ReplyScope::PersonOnly
+        } else {
+            ReplyScope::Ordinary
+        }
+    }
+
+    pub fn remote_reply(&self) -> bool {
+        self.state == State::Open && self.kind != Kind::Inform && self.reply_scope() == ReplyScope::Ordinary
+    }
+
+    /// A candidate still requires an applicable answer rule and verified source.
+    pub fn answer_candidate(&self) -> bool {
+        self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || (self.from.starts_with("ext:") && self.options.is_empty()))
+    }
+
+    /// Options from a session are suggestions. Dialog choices and decisions require a word.
+    pub fn requires_choice(&self) -> bool {
+        !self.options.is_empty() && (self.kind != Kind::Answer || self.from.starts_with("ext:"))
+    }
+
+    pub fn split_reply<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        let text = text.trim();
+        if self.kind == Kind::Answer && !self.requires_choice() {
+            ("", text)
+        } else {
+            text.split_once(char::is_whitespace).map(|(w, n)| (w, n.trim())).unwrap_or((text, ""))
+        }
+    }
+
+    pub fn reply_hint(&self, via_allowed: bool) -> String {
+        if self.kind == Kind::Inform {
+            return "Nothing to answer.".into();
+        }
+        if !via_allowed || !self.remote_reply() {
+            return format!("Answer at the terminal: cpt queue answer {} <word>", self.id);
+        }
+        if self.requires_choice() {
+            return format!("Reply in this thread with one word: {} (and a note after it, if you like).", self.options.join(" | "));
+        }
+        "Reply in this thread with your answer.".into()
+    }
+}
+
+impl<C: std::fmt::Display> Question<C> {
+    pub fn channel_text(&self, via_allowed: bool) -> String {
+        let title = if self.reply_scope() == ReplyScope::Hidden {
+            "It is about another compartment's information, so it is shown and answered at the terminal only: cpt queue"
+        } else {
+            &self.title
+        };
+        format!("[cpt {}] {} — {}\n{}\n{}", self.id, self.compartment, self.decision, title, self.reply_hint(via_allowed))
     }
 }

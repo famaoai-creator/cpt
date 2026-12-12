@@ -138,6 +138,8 @@ pub fn parse(answer: &str) -> Option<Triage> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default)]
+    pub tree: String,
     /// `<compartment>/<source>/<sid>`: where it is now.
     pub item: String,
     pub path: String,
@@ -179,18 +181,42 @@ fn subject(item: &str) -> String {
 
 /// Keep the triage of `item`, now in compartment `c` at `path`; an action of the person's own
 /// becomes a note in their queue.
-pub fn record(state: &Path, c: &CompartmentId, item: &str, path: &str, came_from: &str, t: &Triage, now: i64) -> Result<Option<String>, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn record(root: &Path, state: &Path, c: &CompartmentId, item: &str, path: &str, came_from: &str, t: &Triage, now: i64) -> Result<Option<String>, String> {
+    let tree = crate::store::tree_identity(root)?;
     let question = if t.mine() {
         let due = t.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
         let title =
             format!("to do (you){due}: {} — {item} ({path}); when it is done: cpt intake triage done {item}", t.todo.as_deref().unwrap_or("see the item"));
-        Some(crate::queue::put_referenced(state, c, crate::queue::Kind::Inform, &title, &[], "cpt triage", false, false, now, Some(&subject(item)), true)?)
+        Some(crate::queue::put_referenced(
+            Some(root),
+            state,
+            c,
+            crate::queue::Kind::Inform,
+            &title,
+            &[],
+            "cpt triage",
+            false,
+            false,
+            now,
+            Some(&subject(item)),
+            true,
+        )?)
     } else {
         None
     };
     with(state, c, |v| {
-        v.retain(|e| e.item != item);
-        v.push(Entry { item: item.into(), path: path.into(), came_from: came_from.into(), triage: t.clone(), at: now, done: None, question: question.clone() });
+        v.retain(|e| e.tree != tree || e.item != item);
+        v.push(Entry {
+            tree,
+            item: item.into(),
+            path: path.into(),
+            came_from: came_from.into(),
+            triage: t.clone(),
+            at: now,
+            done: None,
+            question: question.clone(),
+        });
         Ok(())
     })?;
     Ok(question)
@@ -222,12 +248,16 @@ impl Filter {
 
 /// The triage of every compartment (or of `only`), soonest due first.
 pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) -> Result<Vec<Value>, String> {
+    let tree = crate::store::tree_identity(root)?;
     let mut rows: Vec<(String, Value)> = Vec::new();
     for c in crate::intake::compartments(root)? {
         if only.is_some_and(|o| o != &c.id) || !file(state, &c.id).is_file() {
             continue;
         }
         for e in with(state, &c.id, |v| Ok(v.clone()))? {
+            if e.tree != tree {
+                continue;
+            }
             let open = e.done.is_none();
             let keep = match f {
                 Filter::Mine => open && e.triage.mine(),
@@ -257,15 +287,16 @@ pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) 
 }
 
 /// Close the action of `item` (`<compartment>/<source>/<sid>`): it is done, by `by`.
-pub fn done(state: &Path, item: &str, by: &str, now: i64) -> Result<Value, String> {
+pub fn done(root: &Path, state: &Path, item: &str, by: &str, now: i64) -> Result<Value, String> {
     let c = CompartmentId::new(item.split('/').next().unwrap_or_default())?;
+    let tree = crate::store::tree_identity(root)?;
     let q = with(state, &c, |v| {
-        let e = v.iter_mut().find(|e| e.item == item).ok_or(format!("no triage of {item} (cpt intake triage all lists them)"))?;
+        let e = v.iter_mut().find(|e| e.tree == tree && e.item == item).ok_or(format!("no triage of {item} (cpt intake triage all lists them)"))?;
         e.done = Some(by.into());
         Ok(e.question.clone())
     })?;
     if q.is_some() {
-        crate::queue::close_subject(state, &subject(item), by, now)?;
+        crate::queue::close_subject(root, state, &subject(item), by, now)?;
     }
     Ok(json!({ "item": item, "done": by }))
 }

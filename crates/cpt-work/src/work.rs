@@ -49,6 +49,9 @@ pub struct Work<C> {
     #[serde(skip)]
     opened_seq: u64,
     pub opened_sha256: String,
+    /// The delivery or retraction being reviewed, even if the same bytes are delivered again.
+    #[serde(skip)]
+    pub delivery_hash: Option<String>,
     pub criteria: Vec<Criterion>,
     pub opened_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +173,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     Work {
                         id,
                         opened_seq: l["seq"].as_u64().ok_or("work event has no sequence")?,
+                        delivery_hash: None,
                         opened_sha256: l["hash"].as_str().ok_or("work event has no hash")?.to_owned(),
                         compartment: compartment.clone(),
                         goal: l["goal"].as_str().unwrap_or_default().into(),
@@ -217,6 +221,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     }
                     "deliver" => {
                         w.status = Status::Delivered;
+                        w.delivery_hash = l["hash"].as_str().map(str::to_owned);
                         w.advice = None;
                     }
                     "advice" => {
@@ -246,6 +251,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         // A withdrawn acceptance invalidates the previous review.
                         w.advice = None;
                         w.status = Status::Delivered;
+                        w.delivery_hash = l["hash"].as_str().map(str::to_owned);
                         w.out.clear();
                     }
                     "verdict" => {

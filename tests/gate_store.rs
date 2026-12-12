@@ -12,6 +12,7 @@ use tree::w;
 #[cfg(unix)]
 #[test]
 fn the_gate_reads_its_store_with_its_grant_and_writes_only_at_launch() {
+    tree::apart_here();
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let (root, state, config) = (base.join("tree"), base.join("state"), base.join("config"));

@@ -26,6 +26,8 @@ pub const DIR: &str = "knowledge";
 /// A session's proposal to make a note common.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proposal {
+    #[serde(default)]
+    pub tree: String,
     pub compartment: CompartmentId,
     /// The note, relative to the compartment's `knowledge/`.
     pub note: String,
@@ -351,19 +353,21 @@ pub fn propose(root: &Path, state: &Path, c: &CompartmentId, note: &str, why: &s
     if !p.is_file() && !is_skill(&p) {
         return Err(format!("no note {note} in {}'s knowledge/ (a skill is named by its folder, with its SKILL.md)", c));
     }
+    let tree = crate::store::tree_identity(root)?;
     let mut all = proposals(state)?;
-    if !all.iter().any(|x| &x.compartment == c && x.note == note) {
-        all.push(Proposal { compartment: c.clone(), note: note.clone(), why: why.chars().take(500).collect(), by: by.into(), at: now });
+    if !all.iter().any(|x| x.tree == tree && &x.compartment == c && x.note == note) {
+        all.push(Proposal { tree, compartment: c.clone(), note: note.clone(), why: why.chars().take(500).collect(), by: by.into(), at: now });
         save(state, &all)?;
     }
     Ok(format!("proposed: the person decides whether {c}/knowledge/{note} becomes common (it waits in their queue)"))
 }
 
 /// Drop a proposal (kept, not promoted).
-pub fn keep(state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
+pub fn keep(root: &Path, state: &Path, c: &CompartmentId, note: &str) -> Result<(), String> {
     let note = clean(note)?;
+    let tree = crate::store::tree_identity(root)?;
     let mut all = proposals(state)?;
-    all.retain(|x| !(&x.compartment == c && x.note == note));
+    all.retain(|x| !(x.tree == tree && &x.compartment == c && x.note == note));
     save(state, &all)
 }
 
@@ -435,7 +439,7 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
                  "compartment": "common", "from_compartment": c, "content_sha256": sha, "derived_from": [], "by": by }),
     )?;
     fs::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
-    keep(state, c, &note)?;
+    keep(root, state, c, &note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "by": by }))
 }
 
@@ -452,6 +456,23 @@ fn own(knowledge: &Path, p: &Path) -> Result<PathBuf, String> {
 }
 
 /// A skill: a folder (not a link) with its `SKILL.md`.
+/// Bind a queue decision to the bytes of a note or every file of a skill.
+pub(crate) fn version(root: &Path, p: &Proposal) -> Result<String, String> {
+    let dir = compartment_dir(root, &p.compartment).map_err(|e| e.to_string())?.join(DIR);
+    let src = own(&dir, &dir.join(clean(&p.note)?))?;
+    let hash = |path: &Path| crate::work::read_artifact(path).map(|bytes| crate::audit::sha256_hex(&bytes)).map_err(|e| e.to_string());
+    if !is_skill(&src) {
+        return hash(&src);
+    }
+    let mut files = crate::life::plain_files(&src, usize::MAX).into_iter().collect::<Vec<_>>();
+    files.sort();
+    let mut hashed = String::new();
+    for rel in files {
+        hashed.push_str(&format!("{rel}\0{}\n", hash(&src.join(&rel))?));
+    }
+    Ok(crate::audit::sha256_hex(hashed.as_bytes()))
+}
+
 fn is_skill(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) && p.join("SKILL.md").is_file()
 }
@@ -516,7 +537,7 @@ fn promote_skill(
         }
         fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    keep(state, c, note)?;
+    keep(root, state, c, note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "files": files.len(), "by": by }))
 }
 

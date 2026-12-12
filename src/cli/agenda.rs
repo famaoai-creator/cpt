@@ -127,7 +127,9 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             // What calendars proposed, waiting on the person.
             let state = state_dir().ok_or("HOME is not set")?;
             let all: Vec<cpt::label::CompartmentId> = cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).collect();
-            let proposals = cpt::agenda_in::waiting(&state, w.compartments.as_deref().unwrap_or(&all))?;
+            let tree = cpt::store::tree_identity(&root)?;
+            let mut proposals = cpt::agenda_in::waiting(&state, w.compartments.as_deref().unwrap_or(&all))?;
+            proposals.retain(|p| p.tree == tree);
             print_json(
                 "cpt.agenda/1",
                 &json!({ "now": cpt::clock::rfc3339(now), "from": w.from.map(cpt::clock::rfc3339), "to": w.to.map(cpt::clock::rfc3339), "items": items, "proposals": proposals }),

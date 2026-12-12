@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-use cpt_services::dialog::{in_tree, kind_of, options_of};
+use cpt_services::dialog::{in_tree, options_of, surface_item};
 pub use cpt_services::dialog::{view, Request, OPS};
 fn from_of(ext: &str) -> String {
     format!("ext:{ext}")
@@ -57,7 +57,7 @@ pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -
         }
         None => (format!("dialog:{tree}"), false),
     };
-    let id = queue::put_referenced(state, &c, k, prompt, &options, &from_of(&reg.name), r.carries, r.person_only, now, Some(&subject), reuse)?;
+    let id = queue::put_referenced(Some(root), state, &c, k, prompt, &options, &from_of(&reg.name), r.carries, r.person_only, now, Some(&subject), reuse)?;
     crate::audit::append(
         root,
         &json!({ "tool": "cpt dialog", "access": "queue", "allowed": true, "event": "asked", "question": id, "compartment": scope,
@@ -78,25 +78,37 @@ pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Ques
     Ok(q)
 }
 
-/// An extension must still own this open question in this tree and have an
-/// accepted registration when its answer is requested and when it is returned.
-pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+pub(crate) fn registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
     let ext = q.from.strip_prefix("ext:")?;
     if q.compartment.as_str() == store::OPERATOR {
         return None;
     }
     let reg = store::registered(config, ext).ok()?;
     crate::ext::registration_accepted(state, &reg, false).ok()?;
-    let now = own(root, state, &reg, &q.id).ok()?;
-    (now.state == State::Open
+    store::scope_ok(&reg, q.compartment.as_str(), root).ok()?;
+    Some(reg.sha256)
+}
+
+/// Recheck ownership and the accepted manifest for an unattended operation.
+pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+    let hash = registration(root, state, config, q)?;
+    let now = queue::get(state, &q.id).ok()?;
+    (now.from == q.from
+        && now.in_tree(&tree_identity(root).ok()?)
+        && now.remote_reply()
+        && now.kind == q.kind
+        && now.options == q.options
         && now.subject == q.subject
         && now.compartment == q.compartment
-        && now.title == q.title
-        && now.kind == Kind::Answer
-        && now.options.is_empty()
-        && !now.person_only
-        && !now.carries)
-        .then_some(reg.sha256)
+        && now.title == q.title)
+        .then_some(hash)
+}
+
+pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+    if !q.answer_candidate() {
+        return None;
+    }
+    accepted_question(root, state, config, q)
 }
 
 fn surface(reg: &Registered) -> Result<(), crate::CptError> {
@@ -117,11 +129,7 @@ pub fn pending(root: &Path, state: &Path, reg: &Registered) -> Result<Vec<Value>
     let tree = tree_identity(root)?;
     let mut out = Vec::new();
     for q in queue::all(state)?.into_iter().filter(|q| q.state == State::Open && shown_to(reg, q) && in_tree(&tree, q)) {
-        let answerable = !q.carries && !q.person_only && q.kind != Kind::Inform;
-        // Another compartment's information is not shown: only that something waits.
-        let prompt = if q.carries { Value::Null } else { json!(q.title) };
-        out.push(json!({ "id": q.id, "scope": q.compartment, "from": q.from, "kind": kind_of(&q),
-                         "prompt": prompt, "options": q.options, "answerable": answerable, "person_only": q.person_only, "carries": q.carries, "created": q.created }));
+        out.push(surface_item(&q));
     }
     Ok(out)
 }
@@ -134,8 +142,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, reg: &Registered, id: &s
     if !shown_to(reg, &q) || !in_tree(&tree_identity(root)?, &q) || q.kind == Kind::Inform {
         return Err(crate::CptError::refused(format!("{id} is not a question surface '{}' may answer (cpt's decisions are answered where they are; a surface answers extensions' questions of its scopes)", reg.name)));
     }
-    let (word, note) = if q.options.is_empty() && q.kind == Kind::Answer { ("", format!("{word} {note}").trim().to_owned()) } else { (word, note.to_owned()) };
-    queue::answer(root, state, config, id, word, &note, &format!("person via {}", reg.name), &from_of(&reg.name), now)?;
+    queue::answer(root, state, config, id, word, note, &format!("person via {}", reg.name), &from_of(&reg.name), now)?;
     Ok(view(&queue::get(state, id)?))
 }
 

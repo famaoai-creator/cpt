@@ -201,11 +201,18 @@ fn unmark(state: &std::path::Path, c: &crate::label::CompartmentId, until: &str,
 }
 
 /// Tell the person once (a note in their queue), by subject.
-fn inform(state: &std::path::Path, c: &crate::label::CompartmentId, subject: &str, title: &str, now: i64) -> Result<Option<String>, String> {
-    if crate::queue::asked(state, subject)? {
+fn inform(
+    root: &std::path::Path,
+    state: &std::path::Path,
+    c: &crate::label::CompartmentId,
+    subject: &str,
+    title: &str,
+    now: i64,
+) -> Result<Option<String>, String> {
+    if crate::queue::asked(root, state, subject)? {
         return Ok(None);
     }
-    crate::queue::put_referenced(state, c, crate::queue::Kind::Inform, title, &[], "cpt", false, false, now, Some(subject), true)
+    crate::queue::put_referenced(Some(root), state, c, crate::queue::Kind::Inform, title, &[], "cpt", false, false, now, Some(subject), true)
         .map(Some)
         .map_err(|e| e.to_string())
 }
@@ -242,7 +249,7 @@ pub fn tick(
                             n => format!(", then its sessions only read for {n} days"),
                         }
                     );
-                    if let Some(q) = inform(state, &id, &format!("expiry:warn:{id}:{until}"), &title, now)? {
+                    if let Some(q) = inform(root, state, &id, &format!("expiry:warn:{id}:{until}"), &title, now)? {
                         out.push(serde_json::json!({ "compartment": id, "until": until, "told": "ends soon", "question": q }));
                     }
                 }
@@ -270,6 +277,7 @@ pub fn tick(
                 }
                 let ask_person = |why: &str| -> Result<Option<String>, String> {
                     inform(
+                        root,
                         state,
                         &id,
                         &format!("expiry:ended:{id}:{until}"),

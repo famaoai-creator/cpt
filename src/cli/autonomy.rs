@@ -143,6 +143,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
                 .map(|c| c.id.clone())
                 .ok_or("no active compartment to show it under")?;
             let p = cpt::proposal::propose_policy(
+                &root,
                 &config,
                 &state,
                 &under,
@@ -295,7 +296,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
     let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix())?;
     // Sessions' questions an answer rule takes (after the flows: answers read from channels
     // first). A failure here is reported and does not stop the rest of the tick.
-    match answer_by_rules(root, None) {
+    match answer_by_rules(root, None, false) {
         Ok(answered) => done.extend(answered),
         Err(e) => done.push(json!({ "decision": "answer", "error": e.to_string() })),
     }

@@ -84,7 +84,7 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     assert!(log.contains("\"who\":\"me\"") && log.contains("\"who\":\"person\"") && !log.contains("法務部") && !log.contains("承認"), "{log}");
 
     // Done: it leaves the list and the queue.
-    triage::done(&state, mine[0]["item"].as_str().unwrap(), "person:me", 1002).unwrap();
+    triage::done(&root, &state, mine[0]["item"].as_str().unwrap(), "person:me", 1002).unwrap();
     assert!(triage::list(&root, &state, None, Filter::Mine).unwrap().is_empty());
     let qs = cpt::queue::sync(&root, &state, 1003).unwrap();
     assert!(!qs.iter().any(|q| q.decision == "inform" && q.state == cpt::queue::State::Open));

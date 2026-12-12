@@ -130,6 +130,7 @@ impl T {
     /// materials-prep for a compartment and meeting w1: exit code, answer, all it printed.
     fn prep(&self, c: &str) -> (Option<i32>, Value, String) {
         let mut cmd = Command::new("python3");
+        tree::without_cpt_env(&mut cmd);
         cmd.arg(kit_dir().join("bin/materials-prep.py")).args(["--cpt", env!("CARGO_BIN_EXE_cpt"), "--compartment", c, "--event", "w1"]);
         self.env(&mut cmd);
         let o = cmd.output().unwrap();

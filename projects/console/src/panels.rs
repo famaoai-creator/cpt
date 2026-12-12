@@ -304,8 +304,12 @@ fn person(label: &str, argv: &[&str], compartment: Option<&str>, fields: Vec<Fie
 
 fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
     let qs = items(&src.json(None, &["queue", "list"], "cpt.queue/1")?);
+    Ok(queue_panel(&qs, a))
+}
+
+fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
     let mut rows = Vec::new();
-    for q in &qs {
+    for q in qs {
         let id = s(&q["id"]);
         let c = s(&q["compartment"]);
         let kind = s(&q["kind"]);
@@ -363,12 +367,31 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
         let mut detail = q.clone();
         if carries && !a.person {
             detail["title"] = Value::Null;
+            detail["options"] = json!([]);
         }
         rows.push(Row {
             key: id.clone(),
             cells: cells(&[
                 ("compartment", json!(c)),
                 ("what", json!(what)),
+                (
+                    "automation",
+                    match q["automation"]["reason"].as_str() {
+                        Some("eligible") => json!(a.t("自動回答可", "Eligible")),
+                        Some("shadow") => json!(a.t("記録のみ", "Shadow only")),
+                        Some("person_only") => json!(a.t("本人指定", "Reserved")),
+                        Some("cross_compartment") => json!(a.t("区画をまたぐ情報", "Cross-compartment")),
+                        Some("human_choice") => json!(a.t("本人の選択", "Your choice")),
+                        Some("no_matching_rule") => json!(a.t("委任なし", "No delegation")),
+                        Some("empty_answer") => json!(a.t("空回答のため保留", "Empty reply")),
+                        Some("policy_changed" | "authority_changed") => json!(a.t("権限が変更されました", "Authority changed")),
+                        Some("role_not_found" | "role_must_only_read") => json!(a.t("回答役の設定を確認", "Check role settings")),
+                        Some("in_progress") => json!(a.t("回答中", "In progress")),
+                        Some(_) if q["automation"]["retryable"] == true => json!(a.t("再試行可", "Retry possible")),
+                        Some(_) => json!(a.t("手動回答待ち", "Manual reply needed")),
+                        None => Value::Null,
+                    },
+                ),
                 ("title", json!(title)),
                 ("created", when(&q["created"])),
                 ("from", q["from"].clone()),
@@ -392,11 +415,24 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
     let cols = vec![
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("what", a.t("種類", "Kind"), "badge"),
+        col("automation", a.t("自動回答", "Auto-answer"), "badge"),
         col("title", a.t("内容", "What"), "text"),
         col("created", a.t("いつから", "Since"), "time"),
         col("from", a.t("から", "From"), "code"),
     ];
-    Ok(panel(table(cols, rows, a.t("待っていることはありません", "Nothing waits on you")), Some(n)))
+    panel(table(cols, rows, a.t("待っていることはありません", "Nothing waits on you")), Some(n))
+}
+
+#[test]
+fn queue_explains_automation_without_exposing_hidden_choices() {
+    let rows = [
+        json!({"id":"q1","kind":"answer","from":"ext:notes","carries":true,"title":"private question","options":["private option"],"automation":{"reason":"cross_compartment","retryable":false}}),
+    ];
+    let visible = serde_json::to_string(&queue_panel(&rows, &Ask::default())).unwrap();
+    assert!(visible.contains("区画をまたぐ情報") && visible.contains("cross_compartment"));
+    assert!(!visible.contains("private"));
+    let person = serde_json::to_string(&queue_panel(&rows, &Ask { person: true, ..Default::default() })).unwrap();
+    assert!(person.contains("private question") && person.contains("private option"));
 }
 
 /// The review form of work `w`: its questions, the verdict, a note (filled with `note`, such

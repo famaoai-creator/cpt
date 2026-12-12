@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""dev connector: cargo builds and tests as MCP tools, for compartments whose role has
+"""dev connector: a project's builds and tests as MCP tools, for compartments whose role has
 no shell. Every call comes through cpt's act gate. The connector runs outside sessions,
 in the operator's context; it restricts `dir` to ALLOWED_ROOT (env, default: none ->
 refuse everything).
 
+It knows no language and no project. What a project's tests and checks are is said by the
+project definition, the operator's file (DEV_MCP_PROJECT: its absolute path; JSON, schema
+cpt.dev-project/1; see "The project definition" below). Without one, the tools that build
+refuse and say what to write.
+
 Tools:
-  cargo_test  `cargo test --workspace` in the checkout: every package, not the root one alone.
-  checks      the operator's checks, in order, each a command (env DEV_MCP_CHECKS: a JSON
-              list of {"name", "argv"}; default: cargo clippy on all targets, warnings as
-              errors). The commands are the operator's, never the checkout's or an agent's:
-              the implementer changes the code, not what checks it.
+  test        the project's tests in the checkout: the definition's command, in full, or
+              with one target and/or one filter added where the definition says.
+  checks      the operator's checks, in order, each a command (the definition's `checks`).
+              The commands are the operator's, never the checkout's or an agent's: the
+              implementer changes the code, not what checks it.
+  project     what the definition in force says (its commands, the skills and the documents
+              the implementer follows), for the implementer to read. It changes nothing.
   publish     the change as a pull request: a new branch from the checkout's changes, one
               commit, pushed, a PR opened with `gh` (title and body from the change note:
               DEV_MCP_NOTES/<matter>.md; without a matter, the newest one there). It goes to the person's review; it
@@ -25,10 +32,10 @@ Tools:
   review_notes what the reviewer asked for on the PR's newest commit, written to
               DEV_MCP_REVIEWS/<matter>.md for the implementer's next round.
 
-With `matter` (the process passes {matter.id}), cargo_test, checks and publish work in that
+With `matter` (the process passes {matter.id}), test, checks and publish work in that
 matter's tree. Its first publish opens the PR; a later one (after review) adds a commit to the
 same branch. publish answers the PR's `pr` and `repo`, for the process to follow its review.
-When a full cargo_test, checks or publish of a matter fails, what failed is written to
+When a full test, checks or publish of a matter fails, what failed is written to
 DEV_MCP_FAILURES/<matter>.md for the implementer (who has no shell to ask cpt); the next one
 that passes removes it. A tool that raises answers an error that says what went wrong
 (status error; the GitHub token never in it), and the connector goes on with the next call.
@@ -36,15 +43,36 @@ that passes removes it. A tool that raises answers an error that says what went 
 Builds, tests and checks run the checkout's code, so they get neither the GitHub token nor
 cpt's own variables (CPT_*).
 
-What it uses of the machine, so that matters at once do not fill it (debug builds do):
-  disk    builds are lean (CARGO_PROFILE_DEV_DEBUG=line-tables-only, CARGO_INCREMENTAL=0;
-          DEV_MCP_LEAN=0 for the usual). The build output of all trees together is kept
+The project definition (every key but schema, name and test may be left out):
+  {"schema": "cpt.dev-project/1",
+   "name": "<project>",
+   "test": {"argv": ["<command>", "<arg>", ...],     the full run
+            "target": ["<arg>", "{target}"],         added for one target
+            "filter": ["{filter}"]},                 added for a filter
+   "checks": [{"name": "<name>", "argv": ["<command>", ...]}, ...],
+   "build": {"output": ".sf-target",                 the build's output folder, in the checkout
+             "env": {"<VARIABLE>": "<value>"},       {output}: that folder; {jobs}: the cores
+             "lean_env": {"<VARIABLE>": "<value>"}}, the same, unless DEV_MCP_LEAN=0
+   "failures": {"names": "<regex, one group>",       the failed tests' names in the output
+                "blocks": ["<regex>", ...]},         what to show: the first that matches
+   "skills": ["<skill>", ...],                       the implementer's skills, by name
+   "documents": ["<path in the checkout>", ...]}     what the implementer must follow
+A command is a list of arguments, run as it is: never a shell line. A target or a filter is
+put, whole, where {target} or {filter} stands, in one argument; one that begins with '-' is
+refused, so it cannot become an option. Where `failures` matches nothing (or is left out),
+the end of the output is shown. The file is the operator's: it is refused inside the
+checkout, the folder of the matters' trees, the work folders or the kit's own folder, so
+the implementer cannot change the definition in force. It is read at each call.
+
+What it uses of the machine, so that matters at once do not fill it (builds do):
+  disk    builds are lean where the definition says how (`lean_env`; DEV_MCP_LEAN=0 for the
+          usual). The build output of all trees together is kept
           under DEV_MCP_TARGET_BUDGET_GB (default 20): over it, idle trees' output is removed,
           the longest unused first (never one a build is using: a lock). Before a tree or a
           build, at least DEV_MCP_MIN_FREE_GB (default 10) stays free: idle output is removed
           first; still short, it waits (DEV_MCP_WAIT_MINUTES, default 20) and then answers
           an error (cpt holds the matter for the person). DEV_MCP_SHARED_TARGET=<dir>: one
-          build output for all trees (dependencies built once; cargo builds one at a time).
+          build output for all trees (for a build tool that shares it safely).
           At most DEV_MCP_MAX_TREES (default 8) trees.
   cpu     each build uses DEV_MCP_JOBS cores (default: the cores / 2); with the machine
           adapter, at lower priority DEV_MCP_NICE (default 10).
@@ -57,7 +85,7 @@ The machine adapter: DEV_MCP_MACHINE = the absolute path of adapters/machine/cpt
 (contract cpt.machine/1). It holds everything that depends on the OS (memory, sleep,
 priority); this connector knows none of it. Without it, only the disk is watched (Python's
 portable disk_usage) and builds run as they are."""
-import datetime, fcntl, glob, json, os, re, shutil, subprocess, sys, time
+import datetime, fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, time
 
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
 DEFAULT_DIR = os.environ.get("DEV_MCP_DEFAULT_DIR", "")
@@ -78,7 +106,6 @@ def num(name, default):
         return default
 
 MATTER = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
-DEFAULT_CHECKS = [{"name": "clippy", "argv": ["cargo", "clippy", "--offline", "--all-targets", "--", "-D", "warnings"]}]
 
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
@@ -90,36 +117,181 @@ def result(rid, res):
 def error(rid, code, message):
     send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
 
-def checks_of():
-    raw = os.environ.get("DEV_MCP_CHECKS", "")
-    if not raw:
-        return DEFAULT_CHECKS, None
+# --- the project definition ------------------------------------------------------------
+
+PROJECT = os.environ.get("DEV_MCP_PROJECT", "")
+PROJECT_SCHEMA = "cpt.dev-project/1"
+PROJECT_BYTES = 64 * 1024
+# The kit's own folder (this program is its bin/dev-mcp.py): a definition is kept apart from it.
+KIT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SKELETON = '{"schema": "cpt.dev-project/1", "name": "<project>", "test": {"argv": ["<command>", "<arg>"]}, "checks": [{"name": "<name>", "argv": ["<command>", "<arg>"]}]}'
+NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+VARIABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+FOLDER = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+
+class Wrong(Exception):
+    """The definition is not one: what is wrong with it."""
+
+def keys(v, where, known, needed=()):
+    if not isinstance(v, dict):
+        raise Wrong(f"{where} is a table")
+    unknown = sorted(set(v) - set(known))
+    if unknown:
+        raise Wrong(f"{where} has the unknown key {unknown[0]!r} (known: {', '.join(known)})")
+    for k in needed:
+        if k not in v:
+            raise Wrong(f"{where} needs {k!r}")
+    return v
+
+def words(v, where, least, most):
+    """A list of arguments (or names): each a string that is not empty."""
+    if not isinstance(v, list) or not least <= len(v) <= most or not all(
+            isinstance(a, str) and a and "\0" not in a and len(a) <= 4000 for a in v):
+        raise Wrong(f"{where} is a list of {least} to {most} strings, none empty (a command is its arguments, not a shell line)")
+    return v
+
+def place(v, where):
+    """A path inside the checkout: relative, no '..', not git's own."""
+    if not isinstance(v, str) or len(v) > 200 or not FOLDER.match(v) or any(p in ("..", ".", ".git") for p in v.split("/")):
+        raise Wrong(f"{where} is a path in the checkout: letters, digits, '.', '_', '-' and '/', without '..' (not {v!r})")
+    return v
+
+def pattern(v, where, flags, groups=0):
     try:
-        v = json.loads(raw)
-    except json.JSONDecodeError as e:
-        return None, f"DEV_MCP_CHECKS is not JSON: {e}"
-    if not isinstance(v, list) or not v or len(v) > 20 or not all(
-        isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("argv"), list) and c["argv"]
-        and all(isinstance(a, str) for a in c["argv"]) for c in v):
-        return None, "DEV_MCP_CHECKS: a list of 1 to 20 {\"name\": \"...\", \"argv\": [\"cmd\", ...]}"
-    return v, None
+        rx = re.compile(v, flags) if isinstance(v, str) and 0 < len(v) <= 1000 else None
+    except re.error as e:
+        raise Wrong(f"{where} is not a regular expression: {e}")
+    if rx is None or rx.groups < groups:
+        raise Wrong(f"{where} is a regular expression of at most 1000 characters" + (", with a group for the name" if groups else ""))
+    return rx
+
+def shaped(v):
+    """The definition, checked once, with what was left out filled in."""
+    keys(v, "the definition", ("schema", "name", "test", "checks", "build", "failures", "skills", "documents"), ("schema", "name", "test"))
+    if v["schema"] != PROJECT_SCHEMA:
+        raise Wrong(f"schema is \"{PROJECT_SCHEMA}\", not {v['schema']!r}")
+    if not isinstance(v["name"], str) or not NAME.match(v["name"]):
+        raise Wrong("name is lowercase letters, digits, '-' and '_', at most 63")
+    t = keys(v["test"], "test", ("argv", "target", "filter"), ("argv",))
+    test = {"argv": words(t["argv"], "test.argv", 1, 64)}
+    for what in ("target", "filter"):
+        test[what] = None
+        if what in t:
+            test[what] = words(t[what], f"test.{what}", 1, 8)
+            if sum(a.count("{" + what + "}") for a in test[what]) != 1:
+                raise Wrong(f"test.{what} holds {{{what}}} once: the one argument the {what} is put in")
+    checks = v.get("checks", [])
+    if not isinstance(checks, list) or len(checks) > 20:
+        raise Wrong("checks is a list of at most 20 {\"name\": \"...\", \"argv\": [\"<command>\", ...]}")
+    for i, c in enumerate(checks):
+        keys(c, f"checks[{i}]", ("name", "argv"), ("name", "argv"))
+        if not isinstance(c["name"], str) or not NAME.match(c["name"]):
+            raise Wrong(f"checks[{i}].name is lowercase letters, digits, '-' and '_', at most 63")
+        words(c["argv"], f"checks[{i}].argv", 1, 64)
+    b = keys(v.get("build", {}), "build", ("output", "env", "lean_env"))
+    build = {"output": place(b.get("output", ".sf-target"), "build.output")}
+    for what in ("env", "lean_env"):
+        e = b.get(what, {})
+        # Never the token's or cpt's own names: the checkout's code gets neither.
+        if not isinstance(e, dict) or len(e) > 32 or not all(
+                VARIABLE.match(k) and k not in ("GH_TOKEN", "GITHUB_TOKEN") and not k.startswith("CPT_")
+                and isinstance(x, str) and "\0" not in x and len(x) <= 4000 for k, x in e.items()):
+            raise Wrong(f"build.{what} is at most 32 variables, each a name and a string (not GH_TOKEN, GITHUB_TOKEN or CPT_*)")
+        build[what] = e
+    f = keys(v.get("failures", {}), "failures", ("names", "blocks"))
+    blocks = f.get("blocks", [])
+    if not isinstance(blocks, list) or len(blocks) > 8:
+        raise Wrong("failures.blocks is a list of at most 8 regular expressions")
+    failures = {"names": pattern(f["names"], "failures.names", re.M, 1) if "names" in f else None,
+                "blocks": [pattern(x, f"failures.blocks[{i}]", re.M | re.S) for i, x in enumerate(blocks)]}
+    skills = words(v.get("skills", []), "skills", 0, 16)
+    if not all(NAME.match(s) for s in skills):
+        raise Wrong("skills are names: lowercase letters, digits, '-' and '_'")
+    documents = [place(d, f"documents[{i}]") for i, d in enumerate(words(v.get("documents", []), "documents", 0, 16))]
+    return {"name": v["name"], "test": test, "checks": checks, "build": build, "failures": failures, "skills": skills, "documents": documents}
+
+def project():
+    """The project definition in force (read at each call: the operator's file is the word),
+    or an error answer that says what to write."""
+    def no(why):
+        return None, ({"status": "error", "summary": f"project definition: {why}"}, True)
+    if not PROJECT:
+        return no("none is set. The kit runs the tests and checks the project declares: write a JSON file such as "
+                  f"{SKELETON} outside the checkout and the kit's folder, and set DEV_MCP_PROJECT to its absolute path in the "
+                  "connection's env (every key: the kit's README, \"The project definition\")")
+    if os.environ.get("DEV_MCP_CHECKS"):
+        return no(f"DEV_MCP_CHECKS is set, and the checks are the definition's now: move its list to \"checks\" in {PROJECT} "
+                  "and remove DEV_MCP_CHECKS from the connection's env")
+    if not os.path.isabs(PROJECT):
+        return no(f"DEV_MCP_PROJECT is an absolute path, not {PROJECT!r}")
+    real = os.path.realpath(PROJECT)
+    # Where a session of the compartment writes (the kit's layout: the trees and work/ lie in
+    # the compartment's folder), and the kit's own folder: a definition there is not the operator's.
+    for what, d in (("the checkout", ALLOWED), ("the base checkout", DEFAULT_DIR), ("the folder that holds the matters' trees", TREES and os.path.dirname(os.path.realpath(TREES))),
+                    ("the change notes", NOTES), ("the review notes", REVIEWS), ("the failure notes", FAILURES), ("the kit's own folder", KIT)):
+        if d and under(real, d):
+            return no(f"{PROJECT} is inside {what} ({os.path.realpath(d)}): keep it where no session writes, such as cpt's config folder")
+    try:
+        with open(real, "rb") as f:
+            raw = f.read(PROJECT_BYTES + 1)
+    except OSError as e:
+        return no(f"{PROJECT}: {e.strerror or e}")
+    if len(raw) > PROJECT_BYTES:
+        return no(f"{PROJECT} is larger than {PROJECT_BYTES} bytes")
+    try:
+        p = shaped(json.loads(raw.decode("utf-8")))
+    except (ValueError, RecursionError) as e:
+        return no(f"{PROJECT} is not JSON: {e}")
+    except Wrong as e:
+        return no(f"{PROJECT}: {e}")
+    p["sha256"] = hashlib.sha256(raw).hexdigest()
+    return p, None
+
+def about(args):
+    """What the definition in force says, for the implementer; with `matter`, which of its
+    documents that matter's tree does not hold."""
+    p, bad = project()
+    if bad:
+        return bad
+    t = p["test"]
+    missing = []
+    if args.get("matter") is not None:
+        real, bad = checkout(args)
+        if bad:
+            return bad
+        missing = [d for d in p["documents"] if not os.path.isfile(os.path.join(real, d))]
+    text = "\n".join([
+        f"Project {p['name']} (definition sha256 {p['sha256']})",
+        "Tests (dev:test): " + " ".join(t["argv"]),
+        "  one target: " + (" ".join(t["target"]) if t["target"] else "not declared"),
+        "  a filter: " + (" ".join(t["filter"]) if t["filter"] else "not declared"),
+        "Checks (dev:checks): " + (", ".join(f"{c['name']} ({' '.join(c['argv'])})" for c in p["checks"]) or "none"),
+        "Skills to use: " + (", ".join(p["skills"]) or "none"),
+        "Documents to follow (paths in your tree; read them before you change anything): " + (", ".join(p["documents"]) or "none"),
+    ] + (["Not in your tree (say so in your report): " + ", ".join(missing)] if missing else []))
+    return {"status": "success", "name": p["name"], "sha256": p["sha256"], "test": t, "checks": p["checks"], "skills": p["skills"],
+            "documents": p["documents"], "missing_documents": missing, "summary": f"project {p['name']}", "output_tail": text}, False
 
 TOOLS = [{
-    "name": "cargo_test",
-    "description": "Run `cargo test --workspace` (or one test target/filter) in a checkout. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional test (e.g. --test matter), optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
+    "name": "test",
+    "description": "Run the project's tests in a checkout: the command the operator's project definition declares, in full, or for one target and/or a filter. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional target, optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
     "inputSchema": {
         "type": "object",
         "properties": {
             "dir": {"type": "string"},
-            "test": {"type": "string", "description": "one test target's name, as in tests/<name>.rs: `matter`, not `--test matter`"},
-            "filter": {"type": "string", "description": "only the tests whose name holds this text"},
+            "target": {"type": "string", "description": "one test target, as the project names them (dev:project says how it is passed): the name alone, no option"},
+            "filter": {"type": "string", "description": "only the tests the project's test command selects by this text"},
             "matter": {"type": "string"}
         },
     }
 }, {
     "name": "checks",
-    "description": "Run the operator's checks (lint, models, boundaries) in the checkout, in order; stops at the first that fails. Returns status success/failure, each check's result and the failing one's output tail.",
+    "description": "Run the operator's checks (the project definition's: lint, models, boundaries) in the checkout, in order; stops at the first that fails. Returns status success/failure, each check's result and the failing one's output tail.",
     "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "matter": {"type": "string"}}}
+}, {
+    "name": "project",
+    "description": "What the operator's project definition says: the test command and how one target or a filter is added, the checks, the skills to use and the documents to follow (with matter: which of them its tree lacks). Read-only.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}}
 }, {
     "name": "publish",
     "description": "Open a pull request from the checkout's changes: a new branch, one commit, pushed, a PR for the person to review (never merged here). Title and body from the matter's own change note. Returns status success/failure and the PR's url.",
@@ -170,8 +342,9 @@ def checkout(args):
 
 # --- what a build uses of the machine -------------------------------------------------
 
-def target_of(real):
-    return os.path.realpath(SHARED_TARGET) if SHARED_TARGET else os.path.join(real, ".sf-target")
+def target_of(real, output):
+    """The build's output folder for the checkout `real`: the definition's `build.output` in it."""
+    return os.path.realpath(SHARED_TARGET) if SHARED_TARGET else os.path.join(real, output)
 
 def size_of(d):
     total = 0
@@ -183,14 +356,14 @@ def size_of(d):
                 pass
     return total
 
-def targets():
+def targets(output):
     """Every build output the connector made: (path, its lock file)."""
     if SHARED_TARGET:
         t = os.path.realpath(SHARED_TARGET)
         return [(t, t + ".lock")]
     out = []
     for d in ([os.path.realpath(DEFAULT_DIR)] if DEFAULT_DIR else []) + sorted(glob.glob(os.path.join(os.path.realpath(TREES), "*")) if TREES else []):
-        out.append((os.path.join(d, ".sf-target"), os.path.join(d, ".sf-target.lock")))
+        out.append((os.path.join(d, output), os.path.join(d, output + ".lock")))
     return out
 
 def last_used(lock):
@@ -199,11 +372,11 @@ def last_used(lock):
     except OSError:
         return 0
 
-def prune(keep, enough):
+def prune(keep, enough, output):
     """Remove idle build output (not `keep`, none a build holds), the longest unused first,
     until enough() says so. Returns what was removed."""
     removed = []
-    for t, lock in sorted(targets(), key=lambda x: last_used(x[1])):
+    for t, lock in sorted(targets(output), key=lambda x: last_used(x[1])):
         if enough():
             break
         if t == keep or not os.path.isdir(t):
@@ -250,17 +423,18 @@ def machine(at):
 def free_memory(at):
     return machine(at).get("memory_available_bytes")
 
-def room(at, keep, build=True):
-    """Make room for a tree or a build at `at`: idle output pruned over the budget and when
-    the disk is short; then wait for disk (and memory, for a build). None, or an error answer."""
+def room(at, keep, output, build=True):
+    """Make room for a tree or a build at `at`: idle output (the folders named `output`) pruned
+    over the budget and when the disk is short; then wait for disk (and memory, for a build).
+    None, or an error answer."""
     min_free = num("DEV_MCP_MIN_FREE_GB", 10) * GB
     budget = num("DEV_MCP_TARGET_BUDGET_GB", 20) * GB
     min_mem = num("DEV_MCP_MIN_FREE_MEM_GB", 2) * GB
     sizes = {}
     def total():
-        return sum(sizes.setdefault(t, size_of(t)) if os.path.isdir(t) else 0 for t, _ in targets())
-    pruned = prune(keep, lambda: total() <= budget)
-    pruned += prune(keep, lambda: free_disk(at) >= min_free)
+        return sum(sizes.setdefault(t, size_of(t)) if os.path.isdir(t) else 0 for t, _ in targets(output))
+    pruned = prune(keep, lambda: total() <= budget, output)
+    pruned += prune(keep, lambda: free_disk(at) >= min_free, output)
     deadline = time.time() + num("DEV_MCP_WAIT_MINUTES", 20) * 60
     while True:
         disk, mem = free_disk(at), (free_memory(at) if build else None)
@@ -274,27 +448,28 @@ def room(at, keep, build=True):
         if time.time() >= deadline:
             return {"status": "error", "summary": "not enough room after waiting: " + "; ".join(short), "pruned": pruned}, True
         time.sleep(min(30, max(1, deadline - time.time())))
-        pruned += prune(keep, lambda: free_disk(at) >= min_free)
+        pruned += prune(keep, lambda: free_disk(at) >= min_free, output)
 
-def build_env(real):
+def build_env(real, build):
     # The checkout's code runs in this environment (tests, build scripts): no token in it,
     # and nothing of cpt's own (CPT_*: the session that asked, the operator's config and
     # state), so a run means the same whoever asks for it and reads no settings of this cpt.
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN") and not k.startswith("CPT_")}
-    env["CARGO_TARGET_DIR"] = target_of(real)
-    if os.environ.get("DEV_MCP_LEAN", "1") != "0":
-        env.setdefault("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
-        env.setdefault("CARGO_PROFILE_TEST_DEBUG", "line-tables-only")
-        env.setdefault("CARGO_INCREMENTAL", "0")
+    # What the project's build tool is told (the definition's `build`): where its output
+    # goes and how many cores it may use. The definition's word stands over the connector's
+    # own environment, so a run does not depend on where cpt was started.
     jobs = int(num("DEV_MCP_JOBS", max(1, (os.cpu_count() or 2) // 2))) or 1
-    env["CARGO_BUILD_JOBS"] = str(jobs)
-    env.setdefault("RUST_TEST_THREADS", str(jobs))
+    said = dict(build["env"])
+    if os.environ.get("DEV_MCP_LEAN", "1") != "0":
+        said.update(build["lean_env"])
+    for k, v in said.items():
+        env[k] = v.replace("{output}", target_of(real, build["output"])).replace("{jobs}", str(jobs))
     return env
 
 class Building:
     """Held while a build uses its output: pruning leaves it alone."""
-    def __init__(self, real):
-        self.lock = target_of(real).rstrip("/") + ".lock"
+    def __init__(self, real, output):
+        self.lock = target_of(real, output).rstrip("/") + ".lock"
     def __enter__(self):
         os.makedirs(os.path.dirname(self.lock), exist_ok=True)
         self.fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o644)
@@ -318,16 +493,21 @@ def clipped(text, limit):
     """At most `limit` characters, the cut said."""
     return text if len(text) <= limit else text[:limit] + f"\n... ({len(text) - limit} more characters cut)"
 
-def failures_of(out):
-    """What went wrong in cargo test's output: (the failed tests' names, the text to read).
-    Cargo says which target failed on stderr, after everything the tests wrote to stdout, so
-    the end of the output alone does not show the failure."""
-    names = list(dict.fromkeys(re.findall(r"^test (.+?) \.\.\. FAILED$", out, re.M)))
-    blocks = re.findall(r"^---- .+? ----\n.*?(?=^---- .+? ----$|^failures:$|^test result: |\Z)", out, re.M | re.S)
-    if not blocks:
-        # It did not build: the compiler's errors, each up to the blank line that ends it.
-        blocks = re.findall(r"^error(?:\[E\d+\])?: .*?(?=\n\n|\Z)", out, re.M | re.S)
-    text = "\n\n".join(b.strip() for b in blocks) or out[-3500:]
+def failures_of(out, failures):
+    """What went wrong in the test run's output: (the failed tests' names, the text to read).
+    The definition's `failures` says how this project's test tool writes them: a tool may
+    say which test failed long before its last lines, so the end of the output alone need
+    not show the failure. What it shows is the first of `blocks` that matches anything;
+    where none does (or none is declared), the end of the output."""
+    names = []
+    if failures["names"] is not None:
+        names = list(dict.fromkeys(m.group(1) for m in failures["names"].finditer(out) if m.group(1)))
+    text = ""
+    for rx in failures["blocks"]:
+        text = "\n\n".join(m.group(0).strip() for m in rx.finditer(out) if m.group(0).strip())
+        if text:
+            break
+    text = text or out[-3500:]
     if names:
         text = "Failed: " + ", ".join(names[:50]) + "\n\n" + text
     return names, clipped(text, REPORT)
@@ -356,31 +536,42 @@ def run(cmd, cwd, timeout=1500, env=None, low=False):
     except subprocess.TimeoutExpired:
         return 124, f"{cmd[0]} timed out"
     except OSError as e:
-        return 127, str(e)
+        return NOT_STARTED, str(e)
     return p.returncode, (p.stdout + p.stderr)
+
+# The command itself could not be started (no such program): no code a program exits with.
+NOT_STARTED = -1
+
+def not_started(what, argv, out):
+    """A declared command that is not on this machine is the operator's to fix (the
+    definition, or the machine), not the implementer's: an error, not a failure."""
+    return {"status": "error", "summary": clipped(f"{what}: cannot start {argv[0]!r} ({out}): the project definition names a command this machine does not have", 500)}, True
 
 def checks(args):
     real, bad = checkout(args)
     if bad:
         return bad
-    todo, err = checks_of()
-    if err:
-        return {"status": "error", "summary": err}, True
-    bad = room(real, target_of(real))
+    p, bad = project()
     if bad:
         return bad
-    env = build_env(real)
+    output = p["build"]["output"]
+    bad = room(real, target_of(real, output), output)
+    if bad:
+        return bad
+    env = build_env(real, p["build"])
     ran = []
-    with Building(real):
-        for c in todo:
+    with Building(real, output):
+        for c in p["checks"]:
             code, out = run(c["argv"], real, env=env, low=True)
+            if code == NOT_STARTED:
+                return not_started(f"check {c['name']}", c["argv"], out)
             ran.append({"name": c["name"], "exit": code})
             if code != 0:
                 tail = out[-3500:]
                 kept = keep_failure(args, f"checks: {c['name']}", out[-REPORT:])
                 return {"status": "failure", "failed": c["name"], "checks": ran, "summary": tail[-240:], "output_tail": tail, "report": kept}, True
     keep_failure(args, "checks", None)
-    return {"status": "success", "checks": ran, "summary": ", ".join(c["name"] for c in ran) + " passed"}, False
+    return {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks"}, False
 
 def note(matter):
     """The change note: (title, body). A matter's is its own, never another's (matters run at
@@ -417,11 +608,21 @@ def publish_tree(args):
     real, bad = checkout(args)
     if bad:
         return bad
+    p, bad = project()
+    if bad:
+        return bad
+    # The build's output and its lock are the connector's, never part of the change: exactly
+    # that folder, what is in it, and its lock. git leaves them out, here and at the add, so
+    # both mean the same (a path that only begins with the folder's name is a change; so is
+    # what lies beside a nested folder). Every untracked file is asked for, one by one: a
+    # folder git would name whole (`build/` for `build/out`) says nothing of what is in it.
+    output = p["build"]["output"]
+    apart = [f":(exclude){output}", f":(exclude){output}.lock"]
     git = lambda *a: run(["git", *a], real, timeout=300)
-    code, out = git("status", "--porcelain")
+    code, out = git("status", "--porcelain", "--untracked-files=all", "--", ".", *apart)
     if code != 0:
         return {"status": "error", "summary": "not a git checkout: " + out[-200:]}, True
-    changed = [l for l in out.splitlines() if l.strip() and not l[3:].startswith(".sf-target")]
+    changed = [l for l in out.splitlines() if l.strip()]
     tree = args.get("matter") is not None
     if not changed:
         return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
@@ -433,8 +634,8 @@ def publish_tree(args):
     again = tree and current.startswith("cpt-sf/")
     branch = current if again else "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     steps = ([] if again else [("switch", ["switch", "-c", branch])]) + [
-        ("add", ["add", "-A", "--", ".", ":(exclude).sf-target", ":(exclude).sf-target.lock"]),
-        ("commit", ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid", "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after cargo test and the operator's checks passed."]),
+        ("add", ["add", "-A", "--", ".", *apart]),
+        ("commit", ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid", "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed."]),
         ("push", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", REMOTE, branch]),
     ]
     for name, a in steps:
@@ -446,7 +647,7 @@ def publish_tree(args):
         if code != 0:
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
     else:
-        body += "\n\n---\nOpened by cpt's software-factory kit: cargo test and the operator's checks passed. A person reviews and merges."
+        body += "\n\n---\nOpened by cpt's software-factory kit: the project's tests and the operator's checks passed. A person reviews and merges."
         code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
         if code != 0:
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
@@ -467,7 +668,7 @@ def remove_tree(matter):
     t = tree_of(matter)
     if t is None or not os.path.isdir(t):
         return False
-    shutil.rmtree(os.path.join(t, ".sf-target"), ignore_errors=True)
+    # Its build output lies in it (whatever the definition names it) and goes with it.
     run(["git", "worktree", "remove", "--force", t], os.path.realpath(DEFAULT_DIR), timeout=300)
     shutil.rmtree(t, ignore_errors=True)
     run(["git", "worktree", "prune"], os.path.realpath(DEFAULT_DIR), timeout=300)
@@ -478,6 +679,11 @@ def workspace(args):
     t = tree_of(args.get("matter"))
     if t is None or not DEFAULT_DIR or not os.path.isdir(DEFAULT_DIR):
         return {"status": "error", "summary": "matter is a matter id, and DEV_MCP_TREES and DEV_MCP_DEFAULT_DIR are set"}, True
+    # No tree for a project nothing is declared for: the matter stops here, where the
+    # answer says what to write, not after an implementer's work that nothing could test.
+    p, bad = project()
+    if bad:
+        return bad
     if os.path.isdir(t):
         return {"status": "success", "dir": t, "summary": f"{t} (kept)"}, False
     os.makedirs(os.path.realpath(TREES), exist_ok=True)
@@ -486,7 +692,7 @@ def workspace(args):
     if len(trees) >= most:
         idle = sorted(trees, key=os.path.getmtime)[:5]
         return {"status": "error", "summary": f"{len(trees)} trees already (DEV_MCP_MAX_TREES {most}); release the trees of dropped matters: " + ", ".join(os.path.basename(d) for d in idle)}, True
-    bad = room(os.path.realpath(TREES), None, build=False)
+    bad = room(os.path.realpath(TREES), None, p["build"]["output"], build=False)
     if bad:
         return bad
     # From the newest base the remote has (merged PRs included); the local base when the
@@ -558,40 +764,70 @@ def review_notes(args):
         f.write(text)
     return {"status": "success", "path": path, "reviews": len(asked), "summary": f"{len(asked)} review(s) asking for changes, in {path}"}, False
 
-def cargo_test(args):
+def one_argument(template, what, value):
+    """The arguments that add one target or filter to the test command: the definition's
+    template with the value put, whole, where {target} or {filter} stands. The value comes
+    from a session, so it is one plain name: never an option of the command (a leading
+    '-'), never more than the one argument it is put in. (arguments, None) or (None, why)."""
+    if template is None:
+        return None, f"the project definition declares no way to run one {what} (test.{what}): run the tests in full"
+    if not isinstance(value, str) or len(value) > 200 or value.startswith("-") or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return None, f"{what} is one name of at most 200 characters, without control characters, that does not begin with '-'"
+    return [a.replace("{" + what + "}", value) for a in template], None
+
+def run_tests(args):
     real, bad = checkout(args)
     if bad:
         return bad
-    if not os.path.isfile(os.path.join(real, "Cargo.toml")):
-        return {"status": "error", "summary": "no Cargo.toml in dir"}, True
-    # Keep Cargo off the network. A committed lockfile is also kept unchanged; a fresh
-    # library checkout often has none, and `--offline` can still resolve a dependency-free
-    # or already cached lockfile there, whereas `--locked` fails before compiling.
-    cmd = ["cargo", "test", "--offline", "--workspace"]
-    if os.path.isfile(os.path.join(real, "Cargo.lock")):
-        cmd.append("--locked")
-    if args.get("test"):
-        cmd += ["--test", args["test"]]
-    if args.get("filter"):
-        cmd += [args["filter"]]
-    bad = room(real, target_of(real))
+    p, bad = project()
     if bad:
         return bad
-    with Building(real):
-        code, out = run(cmd, real, env=build_env(real), low=True)
+    cmd = list(p["test"]["argv"])
+    for what in ("target", "filter"):
+        if args.get(what):
+            more, why = one_argument(p["test"][what], what, args[what])
+            if why:
+                return {"status": "error", "summary": why}, True
+            cmd += more
+    output = p["build"]["output"]
+    bad = room(real, target_of(real, output), output)
+    if bad:
+        return bad
+    with Building(real, output):
+        code, out = run(cmd, real, env=build_env(real, p["build"]), low=True)
     if code == 124:
-        return {"status": "error", "summary": "cargo test timed out (25m)"}, True
+        return {"status": "error", "summary": "the tests timed out (25m)"}, True
+    if code == NOT_STARTED:
+        return not_started("test", cmd, out)
     # Only the full run's failure is kept: one test passing is not the suite passing.
-    full = not args.get("test") and not args.get("filter")
+    full = not args.get("target") and not args.get("filter")
     command = " ".join(cmd)
     if code == 0:
         if full:
             keep_failure(args, command, None)
         return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:]}, False
-    names, text = failures_of(out)
+    names, text = failures_of(out, p["failures"])
     kept = keep_failure(args, command, text) if full else None
     summary = "failed: " + ", ".join(names[:5]) if names else text[:240]
     return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept}, True
+
+# What `test` was called before the kit ran any project's tests (the process develop
+# version 1 asks by this name, its one target as `test`). The matters of a label that still
+# pins that process go on by it, with the same project definition; a label that pins version
+# 2 never asks for it. To be removed once no installation pins version 1.
+FORMER_TEST = "cargo_test"
+
+def former_test(args):
+    args = dict(args)
+    if "test" in args:
+        args["target"] = args.pop("test")
+    return run_tests(args)
+
+TOOLS.append({
+    "name": FORMER_TEST,
+    "description": "The former name of `test`, for a matter whose process still asks by it: the same run, the one target given as `test`. Use `test` where the matter's state allows it.",
+    "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "test": {"type": "string"}, "filter": {"type": "string"}, "matter": {"type": "string"}}}
+})
 
 def raised(name, e):
     """What went wrong in a tool that raised, for its error answer: the kind of error and its
@@ -608,8 +844,8 @@ def call(rid, params):
     before the tool ran, an error (nothing was done); a tool that raised, an error that says
     so; an answer that cannot be written, the tool's own status with the reason."""
     name = params.get("name")
-    tool = {"cargo_test": cargo_test, "checks": checks, "publish": publish, "workspace": workspace, "release": release,
-            "tidy": tidy, "review_notes": review_notes}.get(name) if isinstance(name, str) else None
+    tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "publish": publish, "workspace": workspace,
+            "release": release, "tidy": tidy, "review_notes": review_notes}.get(name) if isinstance(name, str) else None
     if tool is None:
         error(rid, -32602, "unknown tool")
         return

@@ -111,7 +111,7 @@ fn tick_tells_records_once_and_closes_an_expired_compartment_only_through_close(
     let never = |_: &CompartmentId, _: &Label| -> Result<Value, String> { Err("no rule".into()) };
     let out = expiry::tick(&soon.root, state, &day(0), clock::now_unix(), &never).unwrap();
     assert_eq!(out.len(), 1, "{out:?}");
-    assert!(queue::asked(state, &format!("expiry:warn:company-a:{}", day(2))).unwrap());
+    assert!(queue::asked(&soon.root, state, &format!("expiry:warn:company-a:{}", day(2))).unwrap());
     assert!(expiry::tick(&soon.root, state, &day(0), clock::now_unix(), &never).unwrap().is_empty(), "told once");
 
     // In its grace: recorded once, whoever ticks.
@@ -126,7 +126,7 @@ fn tick_tells_records_once_and_closes_an_expired_compartment_only_through_close(
     let ended = Tree::new(&format!("until = \"{}\"\ngrace = \"1d\"\nend = \"close\"\n", day(-3)), "");
     let out = expiry::tick(&ended.root, state, &day(0), clock::now_unix(), &never).unwrap();
     assert!(out.iter().any(|e| e["not_done"] == "no rule"), "{out:?}");
-    assert!(queue::asked(state, &format!("expiry:ended:company-a:{}", day(-3))).unwrap());
+    assert!(queue::asked(&ended.root, state, &format!("expiry:ended:company-a:{}", day(-3))).unwrap());
     let closed = std::cell::Cell::new(0);
     let close = |c: &CompartmentId, _: &Label| -> Result<Value, String> {
         closed.set(closed.get() + 1);
@@ -142,7 +142,7 @@ fn tick_tells_records_once_and_closes_an_expired_compartment_only_through_close(
     let state2 = tempfile::tempdir().unwrap();
     expiry::tick(&stop.root, state2.path(), &day(0), clock::now_unix(), &close).unwrap();
     assert_eq!(closed.get(), 1);
-    assert!(queue::asked(state2.path(), &format!("expiry:ended:company-a:{}", day(-2))).unwrap());
+    assert!(queue::asked(&stop.root, state2.path(), &format!("expiry:ended:company-a:{}", day(-2))).unwrap());
 }
 
 #[test]

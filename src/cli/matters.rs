@@ -287,7 +287,8 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let mut out = Vec::new();
             for (c, _) in cpt::run::compartments(&root)? {
                 if flags.get("compartment").is_none_or(|x| x == c.as_str()) {
-                    out.extend(cpt::filter::list(&state, &c).into_iter().map(|o| json!({ "compartment": c, "outcome": o })));
+                    let tree = cpt::store::tree_identity(&root)?;
+                    out.extend(cpt::filter::list(&state, &c).into_iter().filter(|o| o.tree == tree).map(|o| json!({ "compartment": c, "outcome": o })));
                 }
             }
             print_json("cpt.filter-list/1", &json!(out));
@@ -299,7 +300,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let id = cpt::CompartmentId::new(c)?;
             // The person, or for a program a filter rule naming every kind found (never a
             // secret's: `cpt::filter::rule_may_pass`).
-            let kinds = cpt::filter::waiting_kinds(&state, &id, sha);
+            let kinds = cpt::filter::waiting_kinds(&cpt::store::tree_identity(&root)?, &state, &id, sha);
             if kinds.is_empty() && !person(env_session) {
                 return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
             }
@@ -571,7 +572,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
                 let _ = cpt::channel::say(root, config, c, name, place, Some(id), text, qid);
             }
         };
-        if !policy.answers_via(&via, &q.decision) {
+        if !cpt::queue::answers_here(root, state, config, policy, &q, name) {
             let why = format!("the person's policy does not take answers to '{}' on {via}", q.decision);
             reply(&format!("cpt: not taken here — {why}. Answer at the terminal: cpt queue answer {qid} <word>"));
             audit::append(
@@ -581,11 +582,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             )?;
             return Err(why);
         }
-        let text = m.text.trim();
-        let (word, note) = match q.kind {
-            cpt::queue::Kind::Answer => ("", text),
-            _ => text.split_once(char::is_whitespace).map(|(w, n)| (w, n.trim())).unwrap_or((text, "")),
-        };
+        let (word, note) = q.split_reply(&m.text);
         let by = format!("person:{}@{via}", m.user);
         match cpt::queue::answer(root, state, config, qid, word, note, &by, &via, now) {
             Ok(v) => {
@@ -642,8 +639,8 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         Ok(q) => informed.extend(q),
         Err(e) => errors.push(format!("loops: {e}")),
     }
-    let posted = cpt::queue::post(root, state, config)?;
-    let reminded = cpt::queue::remind(root, state, config, policy.remind, now)?;
+    let posted = cpt::queue::post(root, state, config, policy)?;
+    let reminded = cpt::queue::remind(root, state, config, policy, now)?;
     let expired = cpt::keep::apply(root, state, now)?;
     Ok(json!({ "read": read, "sent": sent, "posted": posted, "reminded": reminded, "informed": informed, "expired": expired, "errors": errors }))
 }

@@ -237,7 +237,18 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             if !args.contains(&"--all") {
                 qs.retain(|q| q.state == cpt::queue::State::Open);
             }
-            print_json("cpt.queue/1", &json!({ "items": qs }));
+            let mut batch = cpt::queue::AnswerBatch::load(&root, &state, &config).ok();
+            let items: Vec<_> = qs
+                .iter()
+                .map(|q| {
+                    let mut row = json!(q);
+                    if q.kind == cpt::queue::Kind::Answer {
+                        row["automation"] = cpt::queue::automation(batch.as_mut(), q, now);
+                    }
+                    row
+                })
+                .collect();
+            print_json("cpt.queue/1", &json!({ "items": items }));
             Ok(ExitCode::SUCCESS)
         }
         ["answer", id, word, note @ ..] => {
@@ -250,11 +261,11 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
         }
         ["post"] => {
             cpt::queue::sync(&root, &state, now)?;
-            print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config)? }));
+            print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config, &cpt::autonomy::load(&config)?)? }));
             Ok(ExitCode::SUCCESS)
         }
         ["auto"] => {
-            print_json("cpt.queue-auto/1", &json!({ "items": answer_by_rules(&root, None)? }));
+            print_json("cpt.queue-auto/1", &json!({ "items": answer_by_rules(&root, None,true)? }));
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&["queue"])),
@@ -470,12 +481,13 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
                         .map(|e| e.id.as_str())
                         .collect();
                     let answers: Vec<&String> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.decisions).collect();
+                    let dialog_choices: Vec<_> = policy.via.iter().filter(|v| v.channel == via).flat_map(|v| &v.dialog_choices).collect();
                     if !answers.is_empty() && ch.questions.is_none() {
                         problems.push("[[via]] names it, but it takes no questions (questions, person)".into());
                     }
                     ok &= problems.is_empty();
                     rows.push(json!({ "channel": via, "kind": ch.kind, "sends_to": ch.to, "questions": ch.questions, "listens": ch.listen,
-                                      "send_rules": rules, "answers_here": answers, "problems": problems }));
+                                      "send_rules": rules, "answers_here": answers, "dialog_choices": dialog_choices, "problems": problems }));
                 }
             }
             let unmatched = cpt::autonomy::unmatched(&policy, &compartments);

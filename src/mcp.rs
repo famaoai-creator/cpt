@@ -1440,6 +1440,7 @@ impl Server {
                 // A session that read another compartment's information may put it in its question.
                 let carries = crate::origin::of_session(&self.root()?, run)?.iter().any(|x| &x.owner != me);
                 let id = crate::queue::put(
+                    &self.root()?,
                     &self.state_dir,
                     me,
                     crate::queue::Kind::Answer,
@@ -1456,17 +1457,20 @@ impl Server {
                 let until = Instant::now() + Duration::from_secs(a["wait_seconds"].as_u64().unwrap_or(0).min(MAX_WAIT_S));
                 // Back as soon as one more question is answered (or none is open).
                 let settled = |qs: &[crate::queue::Question]| qs.iter().filter(|q| q.state != crate::queue::State::Open).count();
-                let before = settled(&crate::queue::of_run(&self.state_dir, run)?);
+                let tree = crate::store::tree_identity(&self.root()?)?;
+                let before = settled(&crate::queue::of_run(&tree, &self.state_dir, run)?);
                 while Instant::now() < until {
-                    let qs = crate::queue::of_run(&self.state_dir, run)?;
+                    let qs = crate::queue::of_run(&tree, &self.state_dir, run)?;
                     if settled(&qs) > before || !qs.iter().any(|q| q.state == crate::queue::State::Open) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                let rows: Vec<Value> = crate::queue::of_run(&self.state_dir, run)?
+                let root = self.root()?;
+                let mut batch = self.config_dir.as_deref().and_then(|cfg| crate::queue::AnswerBatch::load(&root, &self.state_dir, cfg).ok());
+                let rows: Vec<Value> = crate::queue::of_run(&tree,&self.state_dir, run)?
                     .into_iter()
-                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note) }) }))
+                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),&q,crate::clock::now_unix()), "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note).trim().to_owned() }) }))
                     .collect();
                 Ok(pretty(&rows))
             }
