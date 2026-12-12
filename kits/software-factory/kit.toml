@@ -28,7 +28,6 @@ artifact = ["work/changes/{matter}.md"]
 run = "implementer"
 review = "implementer-check"
 rounds = 3
-daily = 5
 
 [role.implementer]
 write = ["trees", "work"]

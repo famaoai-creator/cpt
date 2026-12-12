@@ -39,7 +39,7 @@
 //! * Only tools that only read are used. A recipe opens a work item; nothing is sent or
 //!   changed outside. A recipe with `run` hands its works to an agent of a narrow role
 //!   (no shell, no talk, no devices, its writes and connections named), at most `daily`
-//!   a day; the person reviews what it delivers.
+//!   a day when the recipe says so; the person reviews what it delivers.
 //! * Routes are matched on one field, never on an object's joined values; `domains`
 //!   matches the address of a mail field, not the name the sender wrote beside it.
 //! * Item text never goes into a work's goal: only the place it landed (`{path}`), a safe
@@ -209,10 +209,12 @@ pub struct Recipe {
     /// reviews it. It decides nothing.
     #[serde(default)]
     pub review: Option<String>,
-    /// How many works of this recipe are handed to the agent a day, at most (a flood of
-    /// mail opens works; it does not start agents without end).
-    #[serde(default = "ten")]
-    pub daily: u32,
+    /// How many times a day the recipe's agent is started, at most: every handoff counts,
+    /// rework and retries too (1 to 1000; the day is the policy's `tz`). None: no daily
+    /// limit. What bounds a loop without it: `rounds`, a process's `max_visits` and
+    /// `slots`, the compartment's budget, holds.
+    #[serde(default)]
+    pub daily: Option<u32>,
     /// Instead of `run`: the label's role whose agent plans how the work gets done (which
     /// roles of `team` write what, in what order); cpt checks the plan and runs it step by
     /// step. When a step fails the plan is made again; when that fails too, the
@@ -229,10 +231,6 @@ pub struct Recipe {
 
 fn six() -> u32 {
     6
-}
-
-fn ten() -> u32 {
-    10
 }
 
 fn three() -> u32 {
@@ -585,8 +583,10 @@ pub fn check(l: &Label) -> Result<(), String> {
         } else if !r.team.is_empty() {
             return bad("team is for a recipe with orchestrate".into());
         }
-        if !(1..=100).contains(&r.daily) {
-            return bad("daily is from 1 to 100".into());
+        // Rework and retries count, so a busy recipe passes 100 a day; past 1000 (one start
+        // every 90 seconds) a number bounds nothing.
+        if r.daily.is_some_and(|d| !(1..=1000).contains(&d)) {
+            return bad("daily is from 1 to 1000 (leave it out for no daily limit)".into());
         }
         if let Some(role) = &r.review {
             let Some(rr) = l.role.get(role) else {

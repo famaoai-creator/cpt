@@ -309,6 +309,31 @@ fn a_recipe_hands_on_at_most_daily_works_a_day_and_runs_only_as_a_narrow_role() 
     t.drop_doc("b.txt", "two");
     assert_eq!(t.run(Pick::Due(3), &Fake::new(true)).len(), 1);
     assert!(t.run(Pick::Due(3), &Fake::new(true)).is_empty(), "the day's one is used");
+    // Why the other waits is said: the limit, the day's count, and when it starts again.
+    let now = cpt::clock::now_unix();
+    let held = handoff::waiting_with(&t.root, &t.state, None, &cpt::autonomy::Policy::default(), now).unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].work.as_str(), held[0].recipe.as_str(), held[0].daily, held[0].used), ("w2", "reply@1", 1, 1));
+    let again = cpt::clock::parse(&held[0].again).unwrap();
+    assert!(again > now && again <= now + 86_400 && again % 86_400 == 0, "the next day's start: {}", held[0].again);
+    // The day is the policy's (tz), as for the rules' daily: it starts again at its midnight.
+    fs::write(t.config.join("autonomy.toml"), "tz = \"+09:00\"\n").unwrap();
+    let tokyo = handoff::waiting_with(&t.root, &t.state, None, &cpt::autonomy::load(&t.config).unwrap(), now).unwrap();
+    let at = cpt::clock::parse(&tokyo[0].again).unwrap();
+    assert!(at > now && at <= now + 86_400 && (at + 9 * 3600) % 86_400 == 0, "{}", tokyo[0].again);
+    let o = tree::cpt().args(["work", "list"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let w2 = v["items"].as_array().unwrap().iter().find(|i| i["id"] == "company-b:w2").unwrap().clone();
+    assert_eq!((w2["stands"].clone(), w2["waits"]["daily"].clone(), w2["waits"]["used"].clone()), (json!("due"), json!(1), json!(1)));
+    assert_eq!(w2["waits"]["again"], json!(held[0].again));
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["id"] == "company-b:w1" && i["waits"].is_null()));
+    // A poll hands nothing on (no agent starts) and says why.
+    let o = tree::cpt().args(["intake", "poll"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+    assert_eq!(v["handed"], json!([]), "{v}");
+    assert_eq!(v["waiting"], json!([{ "compartment": "company-b", "work": "w2", "recipe": "reply@1", "daily": 1, "used": 1, "again": held[0].again }]), "{v}");
+    // A person who names the work hands it on whatever the day's count.
+    assert_eq!(t.run(Pick::These(&["w2".into()], None), &Fake::new(true)).len(), 1);
     let bad = |from: &str, to: &str| cpt::label::Label::parse(&LABEL.replace(from, to)).unwrap_err();
     assert!(bad("shell = false", "shell = true").contains("no shell"));
     assert!(bad("write = [\"work/replies\"]\n", "").contains("write names"));
@@ -316,6 +341,19 @@ fn a_recipe_hands_on_at_most_daily_works_a_day_and_runs_only_as_a_narrow_role() 
     assert!(bad("connections = []\n", "").contains("connections"));
     assert!(bad("allow = [\"claude\"]", "allow = [\"claude\"]\n[talk]\nmessages = 5").contains("talk"));
     assert!(bad("rounds = 2", "rounds = 2\ndaily = 0").contains("daily"));
+    assert!(bad("rounds = 2", "rounds = 2\ndaily = 1001").contains("leave it out"));
+    assert!(cpt::label::Label::parse(&LABEL.replace("rounds = 2", "rounds = 2\ndaily = 1000")).is_ok());
+}
+
+#[test]
+fn a_recipe_without_daily_has_no_daily_limit() {
+    let t = tree(LABEL);
+    // More than the ten a day a recipe without `daily` used to get.
+    for i in 0..12 {
+        t.drop_doc(&format!("d{i}.txt"), "one");
+    }
+    assert_eq!(t.run(Pick::Due(20), &Fake::new(true)).len(), 12);
+    assert!(handoff::waiting_with(&t.root, &t.state, None, &cpt::autonomy::Policy::default(), cpt::clock::now_unix()).unwrap().is_empty());
 }
 
 #[test]

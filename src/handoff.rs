@@ -111,11 +111,78 @@ fn lock(state: &Path, c: &CompartmentId) -> Result<Option<fs::File>, String> {
 /// What goes wrong with one work is that work's outcome; the others still go.
 pub fn run(root: &Path, state: &Path, only: Option<&CompartmentId>, pick: Pick, agent: &dyn Agent, by: &str) -> Result<Vec<Ran>, crate::CptError> {
     // A policy that cannot be read stops the handoffs: what it should decide is unknown.
-    let policy = match cpt_client::env::config_dir() {
-        Some(d) => crate::autonomy::load(&d)?,
-        None => crate::autonomy::Policy::default(),
-    };
+    let policy = the_policy()?;
     run_with(root, state, only, pick, agent, by, &policy)
+}
+
+fn the_policy() -> Result<crate::autonomy::Policy, String> {
+    match cpt_client::env::config_dir() {
+        Some(d) => crate::autonomy::load(&d),
+        None => Ok(crate::autonomy::Policy::default()),
+    }
+}
+
+/// A due work that a recipe's `daily` keeps back until the next day.
+#[derive(Debug, Clone, Serialize)]
+pub struct Waiting {
+    pub compartment: String,
+    pub work: String,
+    pub recipe: String,
+    /// The recipe's `daily`.
+    pub daily: u32,
+    /// The recipe's handoffs today (rework and retries too).
+    pub used: u32,
+    /// When the count starts again: the start of the next day of the policy's `tz`.
+    pub again: String,
+}
+
+/// Per recipe (`name@version`), its handoffs on the day of `now`. The day is the policy's
+/// (`tz`), as for the rules' `daily`: one day for every daily count.
+fn handed_today(works: &BTreeMap<String, Work>, policy: &crate::autonomy::Policy, now: i64) -> BTreeMap<String, u32> {
+    let day = |at: i64| crate::clock::date(policy.local(at));
+    let today = day(now);
+    let mut by: BTreeMap<String, u32> = BTreeMap::new();
+    for w in works.values() {
+        if let Some(f) = &w.from {
+            *by.entry(f.recipe.clone()).or_default() += w.handed_at.iter().filter(|t| crate::clock::parse(t).is_some_and(|at| day(at) == today)).count() as u32;
+        }
+    }
+    by
+}
+
+/// When the policy's next day starts after `now` (unix seconds). The offset is read again
+/// at the time found: a named zone may change it before that midnight.
+fn next_day(policy: &crate::autonomy::Policy, now: i64) -> i64 {
+    let midnight = (policy.local(now).div_euclid(86_400) + 1) * 86_400;
+    let at = midnight - (policy.local(now) - now);
+    midnight - (policy.local(at) - at)
+}
+
+/// The due works a recipe's `daily` keeps back now, with the count and when it starts
+/// again: what `cpt work list` and a poll show, so that a standstill has its reason.
+/// A work a hold stops is not listed: the hold is why it waits, and it has its own telling.
+pub fn waiting(root: &Path, state: &Path, only: Option<&CompartmentId>) -> Result<Vec<Waiting>, crate::CptError> {
+    Ok(waiting_with(root, state, only, &the_policy()?, crate::clock::now_unix())?)
+}
+
+/// [`waiting`] under the policy given, at `now`.
+pub fn waiting_with(root: &Path, state: &Path, only: Option<&CompartmentId>, policy: &crate::autonomy::Policy, now: i64) -> Result<Vec<Waiting>, String> {
+    let again = crate::clock::rfc3339(next_day(policy, now));
+    let mut out = Vec::new();
+    for c in compartments(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
+        let works = work::load(root, &c.id)?;
+        let today_by = handed_today(&works, policy, now);
+        for w in works.values().filter(|w| w.due && w.status == Status::Open) {
+            let Some(f) = &w.from else { continue };
+            let name = f.recipe.split('@').next().unwrap_or_default();
+            let Some(daily) = c.label.recipe.get(name).and_then(|r| r.daily) else { continue };
+            let used = today_by.get(&f.recipe).copied().unwrap_or(0);
+            if used >= daily && crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("recipe:{}/{name}", c.id)])?.is_none() {
+                out.push(Waiting { compartment: c.id.to_string(), work: w.id.clone(), recipe: f.recipe.clone(), daily, used, again: again.clone() });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// [`run`] under the policy given.
@@ -133,7 +200,6 @@ pub fn run_with(
     if let (Some(o), true) = (only, targets.is_empty()) {
         return Err(crate::CptError::not_found(format!("'{o}' is not an active compartment of this tree")));
     }
-    let today = crate::clock::rfc3339(crate::clock::now_unix()).chars().take(10).collect::<String>();
     let mut out = Vec::new();
     for c in targets {
         let place = Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.to_path_buf() };
@@ -148,13 +214,8 @@ pub fn run_with(
         let num = |id: &str| id.trim_start_matches('w').parse::<u64>().unwrap_or(u64::MAX);
         let chosen: Vec<(String, String)> = match &pick {
             Pick::Due(n) => {
-                // Per recipe, how many were handed on today: `daily` bounds it.
-                let mut today_by: BTreeMap<String, u32> = BTreeMap::new();
-                for w in works.values() {
-                    if let Some(f) = &w.from {
-                        *today_by.entry(f.recipe.clone()).or_default() += w.handed_at.iter().filter(|t| t.starts_with(&today)).count() as u32;
-                    }
-                }
+                // Per recipe, how many were handed on today: `daily` bounds it when written.
+                let mut today_by = handed_today(&works, policy, crate::clock::now_unix());
                 let mut due: Vec<&Work> = works.values().filter(|w| w.due && w.status == Status::Open).collect();
                 due.sort_by_key(|w| num(&w.id));
                 let mut v = Vec::new();
@@ -166,9 +227,10 @@ pub fn run_with(
                     if crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("recipe:{}/{name}", c.id)])?.is_some() {
                         continue;
                     }
-                    let daily = c.label.recipe.get(name).map_or(10, |r| r.daily);
+                    // No `daily`: no daily limit ([`waiting`] tells the works one keeps back).
+                    let daily = c.label.recipe.get(name).and_then(|r| r.daily);
                     let used = today_by.entry(f.recipe.clone()).or_default();
-                    if *used >= daily || v.len() >= *n {
+                    if daily.is_some_and(|d| *used >= d) || v.len() >= *n {
                         continue;
                     }
                     *used += 1;
@@ -544,4 +606,19 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_next_day_starts_at_the_zones_midnight_across_a_change_of_offset() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("autonomy.toml"), "tz = \"America/New_York\"\n").unwrap();
+        let p = crate::autonomy::load(t.path()).unwrap();
+        let at = |s: &str| crate::clock::parse(s).unwrap();
+        // 01:00 on the day summer time ends (06:00 UTC): that day has 25 hours.
+        assert_eq!(super::next_day(&p, at("2026-11-01T05:00:00Z")), at("2026-11-02T05:00:00Z"));
+        assert_eq!(super::next_day(&p, at("2026-07-01T12:00:00Z")), at("2026-07-02T04:00:00Z"));
+        assert_eq!(super::next_day(&crate::autonomy::Policy::default(), at("2026-07-01T12:00:00Z")), at("2026-07-02T00:00:00Z"));
+    }
 }

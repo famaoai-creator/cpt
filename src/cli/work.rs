@@ -202,6 +202,9 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
     if compartment.is_none() && dir.is_none() {
         compartment = locate(cwd, cwd).ok().and_then(|r| r.location.compartment().cloned());
     }
+    // The due works a recipe's `daily` keeps back. A policy that cannot be read (its tz
+    // names the day) stops the handoffs and says so there: the list still shows the works.
+    let waiting = state_dir().and_then(|s| cpt::handoff::waiting(&root, &s, compartment.as_ref()).ok()).unwrap_or_default();
     let mut items = Vec::new();
     for (c, _) in cpt::run::compartments(&root)? {
         if compartment.as_ref().is_some_and(|o| o != &c) {
@@ -225,6 +228,7 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
                 "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": rounds,
                 "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
                 "why": w.matter_ended,
+                "waits": waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again })),
                 "next": match stands {
                     "delivered" => format!("cpt work review {} (in {c}'s folder)", w.id),
                     "due" => format!("cpt work run --compartment {c} {}", w.id),
