@@ -223,8 +223,10 @@ mod tests {
             workdir: Path::new("/Volumes/data/work"),
         };
         let home = Path::new("/Users/me");
-        let kept = "/Users/me/Library/Logs/cpt/loop-desk-1234abcd.log";
-        assert_eq!(log_path("darwin", &job, home), Path::new(kept));
+        let kept = log_path("darwin", &job, home);
+        assert_eq!(kept, Path::new("/Users/me/Library/Logs/cpt/loop-desk-1234abcd.log"));
+        // As this machine writes it (the tests run on Windows too).
+        let kept = kept.display();
         let plist = &schedule("darwin", &job, home, 501, Path::new("/Volumes/data/state/loops")).unwrap().files[0].1;
         let logs: Vec<&str> = plist.lines().filter(|l| l.contains("StandardOutPath") || l.contains("StandardErrorPath")).collect();
         assert_eq!(logs.len(), 2, "{plist}");
