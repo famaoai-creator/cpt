@@ -493,7 +493,7 @@ fn promote_skill(
     src: &Path,
     name: Option<&str>,
     by: &str,
-    capture: fs::File,
+    capture: crate::platform::Locked,
 ) -> Result<Value, crate::CptError> {
     let mut files = Vec::new();
     files.extend(crate::life::plain_files(src, usize::MAX));

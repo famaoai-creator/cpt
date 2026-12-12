@@ -1010,14 +1010,14 @@ fn answer_data(structured: &Value, content: &Value) -> Result<Value, String> {
 
 /// Hold the intake lock for one poll: two polls (a watcher and a schedule) never work on
 /// the same ledgers at once. `None`: another holds it.
-pub fn lock(state: &Path) -> Result<Option<fs::File>, String> {
+pub fn lock(state: &Path) -> Result<Option<crate::platform::Locked>, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     crate::platform::try_lock_file(&dir.join(".lock"))
 }
 
 /// [`lock`], waiting for it.
-pub fn lock_wait(state: &Path) -> Result<fs::File, String> {
+pub fn lock_wait(state: &Path) -> Result<crate::platform::Locked, String> {
     let dir = state.join("intake");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let f = crate::platform::lock_file(&dir.join(".lock"))?;
