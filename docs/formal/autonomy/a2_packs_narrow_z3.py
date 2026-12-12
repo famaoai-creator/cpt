@@ -7,8 +7,7 @@ Claim: for any rule, any request and any packs, adding packs never raises the ra
 raises the breaker's limits.
 
 One rule (the code, step by step):
-  load   a TOML pack that forbids the decision, or whose keys_min the rule's keys do not
-         reach, drops the rule
+  load   a forbid removes the decision. A short key list reserves its place for Person
   fold   sample = max(rule, packs' sample_min); daily = min(rule, packs' daily_max) (None:
          no cap); windows = the rule's and every pack's hours; shadowed_by when a pack has
          live = false and the rule is live; shadow_agreed_min = max of the packs'
@@ -26,10 +25,9 @@ One rule (the code, step by step):
          (3 failures, 1 disagreement) when it names none. Before the fix the fold was over
          the Options, so a pack's looser limit replaced the default.
 
-Several rules: consider takes the FIRST rule that takes the request. A pack's forbid drops
-every rule of that decision, but keys_min drops only the rules with too few keys, so a later
-rule with more keys may take the request instead. Checked as merged (a counterexample:
-an open finding) and with the dropped rule refusing in its place (proved).
+Several rules: three fixed match predicates and ranks, with two successive keys_min
+packs. A matching rule short of keys refuses in place. Both dropping it and comparing
+only with the first skipped rule can widen the decision.
 
 The gate (src/gate.rs ask): it is asked only after the core allowed; a Cedar forbid, a Cedar
 error, the program's deny or failure refuse. Claim: allowed with the gate => allowed by the
@@ -130,24 +128,31 @@ def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
     return s.check()
 
 
-def first_match(refuse_in_place=False):
-    """Two rules of one keyed decision (share), both matching; one pack's keys_min, absent
-    or present. consider takes the first rule left."""
-    k1, k2, n = Int("k1"), Int("k2"), Int("keys_min")
-    live1, live2, pack = Bool("live1"), Bool("live2"), Bool("pack")
+def first_match(strategy):
+    """Hold the request fixed and add a second pack, possibly stricter than the first."""
     s = Solver()
-    s.add(k1 >= 0, k2 >= 0, n >= 0)
+    base, extra = Int("minimum"), Int("extra")
+    s.add(base >= 0, extra >= 0)
+    rules = []
+    for i in range(3):
+        keys, rank = Int(f"keys{i}"), Int(f"rank{i}")
+        s.add(keys >= 0, rank >= 0, rank <= 3)
+        rules.append((Bool(f"matches{i}"), keys, rank))
 
-    def rank(with_pack):
-        drop1 = And(BoolVal(with_pack), pack, k1 < n)
-        drop2 = And(BoolVal(with_pack), pack, k2 < n)
-        if refuse_in_place:
-            return If(drop1, 0, If(live1, 3, 1))
-        return If(Not(drop1), If(live1, 3, 1), If(Not(drop2), If(live2, 3, 1), 0))
+    def result(minimum):
+        first, eligible, refused = 0, 0, 0
+        for matches, keys, rank in reversed(rules):
+            first = If(matches, rank, first)
+            eligible = If(And(matches, keys >= minimum), rank, eligible)
+            refused = If(matches, If(keys >= minimum, rank, 0), refused)
+        if strategy == "skip":
+            return eligible
+        if strategy == "compare":
+            return If(eligible <= first, eligible, 0)
+        return refused
 
-    s.add(rank(True) > rank(False))
-    r = s.check()
-    return r, (s.model() if r == sat else None), (k1, k2, n, live1, live2)
+    s.add(result(If(extra > base, extra, base)) > result(base))
+    return s.check()
 
 
 def gate(more_policies=False):
@@ -180,16 +185,10 @@ if __name__ == "__main__":
     r = one_rule(until_fold="max")
     print(f"  {'OK  ' if r == sat else 'FAIL'} mutation: until_max_days folded with max (expect a counterexample): {'found' if r == sat else 'none?'}")
     ok &= r == sat
-    r, m, (k1, k2, n, live1, live2) = first_match()
-    if r == sat:
-        print(f"  OK   several rules as merged (expect the open finding): adding keys_min = {m.eval(n)} turns "
-              f"rule 1 (keys {m.eval(k1)}, {'live' if m.eval(live1) else 'shadow'}) into rule 2 (keys {m.eval(k2)}, {'live' if m.eval(live2) else 'shadow'}): wider")
-    else:
-        print("  FAIL several rules as merged: no counterexample?")
-    ok &= r == sat
-    r, _, _ = first_match(refuse_in_place=True)
-    print(f"  {'OK  ' if r == unsat else 'FAIL'} several rules, a dropped rule refusing in its place: never wider ({'proved' if r == unsat else 'counterexample'})")
-    ok &= r == unsat
+    for strategy, expected in [("skip", sat), ("compare", sat), ("refuse", unsat)]:
+        r = first_match(strategy)
+        print(f"  {'OK  ' if r == expected else 'FAIL'} three rules, two packs ({strategy}): wider result {r}, expected {expected}")
+        ok &= r == expected
     r1, r2 = gate(), gate(True)
     print(f"  {'OK  ' if r1 == unsat and r2 == unsat else 'FAIL'} the gate: allowed => the core allowed; more policies never allow more ({'proved' if r1 == unsat and r2 == unsat else 'counterexample'})")
     ok &= r1 == unsat and r2 == unsat

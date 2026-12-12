@@ -31,7 +31,7 @@ python3 a14_rule_unhold.py
 | モデル | 対象 | 性質 | 結果 |
 |---|---|---|---|
 | A1 | `src/autonomy.rs` の `consider`、`record`、`check`、`failures_in_a_row`、`hold`、`src/cli/decide.rs` の `by_rule` | 2つの tick が同じ規則で決める間に、人が hold・不一致・抜き取りの不同意をしても、H〜E が成り立つ | 誤りを2つ見つけて直しました（下記）。直した後は 534 状態（失敗のブレーカーは 15 状態）すべてで成り立ちます |
-| A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない。`until_max_days` はきつい方を取り、`close_requires_handover` は引き渡しの前の削除を、`close_requires_backup` はバックアップの無い削除を、`backup_requires_owner_consent` は申告で入れるバックアップを、人に戻すだけ | 1つの規則について、パック3つまでで証明しました。`until_max_days` を大きい方で畳む誤りの版では反例が出ます。誤りを1つ見つけて直しました。規則が複数のときの誤りは、直さずに報告します（下記） |
+| A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない。`until_max_days` はきつい方を取り、`close_requires_handover` は引き渡しの前の削除を、`close_requires_backup` はバックアップの無い削除を、`backup_requires_owner_consent` は申告で入れるバックアップを、人に戻すだけ | 1つの規則について、パック3つまでで証明しました。`until_max_days` を大きい方で畳む誤りの版では反例が出ます。誤りを2つ見つけて直しました（下記）。最初に一致した規則で鍵が足りなければ人に回します。3規則と2パックで、最低数を上げても判断が広がらないことを確認しました |
 | A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作（規則を書く・承認する、`cpt ext generation register`、一括の `cpt ext accept`、`cpt console grant`、`cpt audit restore`、方針と拡張の提案の適用）は、規則にもセッションにもできない。広げると決めていない書き込み（狭める規則）は、ラベルを広げない | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます。`label::set` は書き手の名前ではなく、広げると決めたか（`may_widen`：人か、`what = ["widen"]` の規則）で確かめます |
 | A4 | `src/queue.rs` の `answer`、`src/proposal.rs` の `decide`・`policy_with`・`audited` | 提案は1回だけ、提案されたとおりに、見ていない変更の上には書かない | 誤りを見つけて直しました。直した後は 27 状態（質問の取り合いが無くても 32 状態）すべてで成り立ちます。ラベル、方針、拡張の対象・変更前の版・提案者・文面の一致は 144 状態で確認しました。文面だけの照合では反例が出ます |
 | A5 | `src/autonomy.rs` の `builtin_rules`・`load`・`matches`・`consider`、`src/cli/decide.rs` の `knowledge_by` | cpt の組み込みの規則（`default-knowledge-used`）は、プログラムからの `cpt knowledge used` だけを決める。人が `knowledge` の規則を書いたとき（別のコンパートメント向けでも）、パックが禁じたとき、hold の間は決めない。パックの影モードはこの規則にも効く | 人の方針4通り×パック3通り×hold×種類×呼び手の 96 通りすべてで成り立ちます。`only` を外した版（レシピの採用まで通る）、人の規則があっても足す版、パックの禁止を見ない版では反例が出ます |
@@ -82,22 +82,8 @@ A3 は `autonomy init`、`autonomy check`、一括の `ext accept`、`ext genera
 
 5. **同じ版に対する2つの提案が互いを消した（A4 の N）。** `proposal::decide` は提案を読むとき、方針の版を確かめて書くとき、Applied にするときで、別々に処理していました。ターミナルとコンソールから2つの方針の提案を同時に apply すると、どちらも同じ版 B を読んで確かめに通り、後の書き込みが先の規則を消します（8手）。監査ログには両方の `policy-changed` が残ります。直した後は、読む・確かめる・書く・Applied にするを、提案のロックの中の1つの処理にしました。テスト：`two_policy_proposals_written_against_one_policy_answered_at_once_apply_one_and_refuse_the_other`（直す前のコードでは2回目で失敗します）。
 
-### 直していないもの（設計の判断が要るため報告）
+6. **規則の鍵が不足すると、後続の規則が判断を引き継いだ（A2）。** 鍵が1・2・3個で順に live・shadow・live の規則が一致するとき、最初の規則と代替候補だけを比べる実装では、最低数を2から3に上げると shadow から live に広がります。TOML と Cedar のどちらも、最初に一致した規則の鍵が足りなければ人に回します。理由は判断ごとに `keys_short` に残します。`first_match` は3規則の一致条件と順位を固定し、2つ目のパックで最低数を強めた場合を調べます。規則を飛ばす版と最初の規則だけを比較する版に反例が出ます。実装は `tightening_two_packs_cannot_promote_the_third_rule` と `a_short_cedar_rule_reserves_its_place_only_when_it_matches` で確認します。
 
-- **パックの `keys_min` が、後ろの規則に判断を渡す（A2）。** `consider` は依頼を取る最初の規則を使います。パックの `forbid` はその判断の規則をすべて落としますが、`keys_min` は鍵の足りない規則だけを落とします。そのため、次の方針にパック `keys_min = { share = 2 }` を足すと、影モードだった share が live になります（`autonomy.rs` の一時的なテストでも確かめました）。
-
-  ```toml
-  [[rule]]
-  decision = "share"
-  keys = ["a"]          # mode = shadow（既定）
-
-  [[rule]]
-  decision = "share"
-  keys = ["a", "b"]
-  mode = "live"
-  ```
-
-  パックが無ければ1つ目の規則が取って影モード、パックがあれば1つ目が落ちて2つ目が live で決めます。Cedar の規則でも、`keys_min` が判断を外すので同じです。落ちた規則がその場で断る（人に回す）ようにすれば締めるだけになることは、モデルで証明しています。ただし、断るか影にとどめるか、`dropped` と `cpt autonomy verify --prove` での見え方をどうするかは、設計の判断です。
 
 ## 前提と限界
 
