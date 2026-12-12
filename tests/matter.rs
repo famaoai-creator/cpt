@@ -730,6 +730,60 @@ fn a_work_of_a_matter_that_ended_goes_to_no_agent_on_its_own_and_the_list_says_w
     assert!(handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap().is_empty());
 }
 
+/// A hold on a matter (as cpt places one itself) or on its process stops the automatic
+/// handoff of that matter's work, also when it is placed while the poll that chose the work
+/// runs another's agent. The work stays open and due, and goes on when the hold is lifted.
+#[test]
+fn a_held_matters_work_is_not_handed_on_until_the_hold_is_lifted() {
+    use cpt::handoff::{self, Agent, Pick};
+    tree::no_own_config("matter");
+    let t = T::new();
+    let sha = cpt::audit::sha256_hex(PROCESS.as_bytes());
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\nallow = [\"claude\"]\n\
+             [role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work/fix\"]\nshell = false\n\
+             [intake.issues]\nkind = \"drop\"\n\
+             [recipe.fix]\ngoal = \"fix {{path}} ({{matter}}) {{why}}\"\nartifact = [\"work/fix/{{sid}}.md\"]\nrun = \"writer\"\nrounds = 2\n\
+             [process.fix-issue]\nfile = \"fix-issue.toml\"\nsha256 = \"{sha}\"\n"
+        ),
+    )
+    .unwrap();
+    t.issue("1");
+    t.issue("2");
+    t.tick();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    /// While the first work's agent runs, the other work's matter is held.
+    struct Holding<'a>(Writer<'a>);
+    impl Agent for Holding<'_> {
+        fn ask(&self, dir: &std::path::Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> work::Handed {
+            if self.0.asked.lock().unwrap().is_empty() {
+                cpt::autonomy::hold(&self.0.t.root, &self.0.t.state, "matter:company-b/m2", "its state's write (do) ended in error", "matter").unwrap();
+            }
+            self.0.ask(dir, role, resume, task, ext)
+        }
+    }
+    let a = Holding(Writer { t: &t, abandon: None, asked: Default::default() });
+    let run = |a: &dyn Agent| handoff::run(&t.root, &t.state, None, Pick::Due(3), a, "person:test").unwrap();
+    let handed = |ran: &[handoff::Ran]| ran.iter().map(|r| r.work.clone()).collect::<Vec<_>>();
+    assert_eq!(handed(&run(&a)), ["w1"], "m2 was held while w1's agent ran: {:?}", a.0.asked.lock().unwrap());
+    let w2 = work::show(&p, "w2").unwrap();
+    assert!(w2.due && w2.status == work::Status::Open && w2.handoffs == 0, "as it was: {w2:?}");
+    // Held when the next poll chooses, too.
+    assert!(run(&a).is_empty());
+    cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m2", "person:test").unwrap();
+    assert_eq!(handed(&run(&a)), ["w2"]);
+    // The process's hold covers the works of its matters.
+    t.issue("3");
+    t.tick();
+    cpt::autonomy::hold(&t.root, &t.state, "process:company-b/fix-issue", "checking the process", "person:test").unwrap();
+    assert!(run(&a).is_empty());
+    assert!(work::show(&p, "w3").unwrap().due);
+    cpt::autonomy::unhold(&t.root, &t.state, "process:company-b/fix-issue", "person:test").unwrap();
+    assert_eq!(handed(&run(&a)), ["w3"]);
+}
+
 /// A person's edge may be a `move` rule's for a program: only to the states its `what`
 /// names, and in the rule's name.
 #[test]
