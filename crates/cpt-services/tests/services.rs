@@ -74,3 +74,67 @@ fn sync_reissues_changed_decisions_and_never_adopts_an_unbound_legacy_id() {
     assert_eq!(open("A"), ["q5"]);
     assert_eq!(open("B"), ["q3"]);
 }
+
+#[test]
+fn decision_questions_preserve_subjects_choices_and_visibility() {
+    use cpt_services::queue::{AgendaAction, Decision::*, ReplyScope::*};
+    let message = format!("{}\nlast line", "あ".repeat(640));
+    let questions = [
+        Work { id: "w1", goal: "Review".into() },
+        Send { id: "s1", channel: "mail", to: "c", thread: Some("thread"), text: &message, carries: true },
+        Act {
+            id: "a1",
+            effect: "reversible".into(),
+            action: "conn:post".into(),
+            matter: Some("m1"),
+            flags: vec!["pii".into()],
+            args: "{}".into(),
+            carries: true,
+        },
+        Filter { sha256: "1234567890abcdef", stage: "intake", findings: vec![("card", "scan", "check")] },
+        Promote { note: "note", why: "why", by: "by", version_known: false },
+        Proposal { id: "p1", decision: "ext", title: "grant".into() },
+        Agenda { id: "ev", action: AgendaAction::Change, source: "cal", title: "Meet", start: "10", end: Some("11") },
+        Dispatch { item: "b/i", proposed: "c", triage: Some("reason"), destinations: vec!["c", "d"] },
+    ];
+    let mut store = Store::<String>::default();
+    store.sync("tree", questions.into_iter().map(|q| q.waiting("b".to_owned(), "v1".into())).collect(), &HashMap::new(), 1);
+    let expected = [
+        ("accept", "work:b:w1", "accept rework reject", Ordinary),
+        ("send", "send:b:s1", "send withdraw", Hidden),
+        ("act", "act:b:a1", "deliver withdraw", Hidden),
+        ("filter", "filter:b:1234567890abcdef", "pass keep", PersonOnly),
+        ("promote", "promote:b:note", "keep", Ordinary),
+        ("ext", "proposal:p1", "apply reject", PersonOnly),
+        ("agenda", "agenda:b:ev", "accept decline", Ordinary),
+        ("dispatch", "dispatch:b/i", "c d keep", Ordinary),
+    ];
+    let qs = &store.questions;
+    assert_eq!(qs.len(), expected.len());
+    for (q, (decision, subject, options, scope)) in qs.iter().zip(expected) {
+        assert_eq!(q.decision, decision);
+        assert_eq!(q.subject, subject);
+        assert_eq!(q.options.join(" "), options);
+        assert_eq!(q.reply_scope(), scope);
+        assert_eq!(q.target_sha256.as_deref(), Some("v1"));
+    }
+    assert_eq!(qs[1].title, format!("send s1 on mail to c (thread thread):\n{message}"));
+    assert!(!qs[1].channel_text(true).contains("last line"));
+    assert_eq!(qs[2].title, "write a1 (reversible) as conn:post for matter m1 — a filter flagged: pii:\n{}");
+    assert_eq!(qs[6].title, "change on b's agenda (from cal): Meet — 10 – 11");
+}
+
+#[test]
+fn a_redelivery_replaces_the_question_even_when_its_preview_is_unchanged() {
+    use cpt_services::queue::Decision;
+    let mut store = Store::<String>::default();
+    for version in ["v1", "v1", "v2"] {
+        let pending = Decision::Work { id: "w", goal: "Review".into() }.waiting("b".to_owned(), version.into());
+        store.sync("tree", vec![pending], &HashMap::new(), 1);
+    }
+    assert_eq!(store.questions.len(), 2);
+    assert_eq!(store.questions[0].state, State::Closed);
+    assert_eq!(store.questions[1].state, State::Open);
+    assert_eq!(store.questions[1].id, "q2");
+    assert_eq!(store.questions[1].target_sha256.as_deref(), Some("v2"));
+}

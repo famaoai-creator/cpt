@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use cpt_services::queue::ReplyScope;
 pub use cpt_services::queue::{Answer, Kind, Posted, State, KEEP_DAYS};
+use cpt_services::queue::{Decision, ReplyScope};
 pub type Question = cpt_services::queue::Question<CompartmentId>;
 type Store = cpt_services::queue::Store<CompartmentId>;
 type Waiting = cpt_services::queue::Waiting<CompartmentId>;
@@ -83,15 +83,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let mut out = Vec::new();
     for c in crate::intake::compartments(root)? {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
-            out.push((
-                c.id.clone(),
-                "accept".into(),
-                format!("work:{}:{}", c.id, w.id),
-                format!("work {}: {}", w.id, clip(&w.goal, 160)),
-                vec!["accept".into(), "rework".into(), "reject".into()],
-                false,
-                work_version(w)?,
-            ));
+            out.push(Decision::Work { id: &w.id, goal: clip(&w.goal, 160) }.waiting(c.id.clone(), work_version(w)?));
         }
     }
     for (e, _) in channel::pending(root, state)? {
@@ -100,15 +92,8 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         }
         // The whole text: the person approves what goes out, not a part of it.
         let carries = channel::refusal(root, &e).map(|r| r.is_some()).unwrap_or(true);
-        out.push((
-            e.compartment.clone(),
-            "send".into(),
-            format!("send:{}:{}", e.compartment, e.id),
-            format!("send {} on {} to {}{}:\n{}", e.id, e.channel, e.to, e.thread.as_deref().map(|t| format!(" (thread {t})")).unwrap_or_default(), e.text),
-            vec!["send".into(), "withdraw".into()],
-            carries,
-            digest(&e)?,
-        ));
+        let question = Decision::Send { id: &e.id, channel: &e.channel, to: &e.to, thread: e.thread.as_deref(), text: &e.text, carries };
+        out.push(question.waiting(e.compartment.clone(), digest(&e)?));
     }
     // Writes that wait on the person (or a rule): deliver or withdraw. One a filter holds
     // is asked about as the filter's question first.
@@ -122,23 +107,16 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let carries = e.derived_from.iter().any(|x| x.owner != e.compartment);
         let flags = crate::filter::strongest(&now).1;
         let args = serde_json::to_string(&e.args).unwrap_or_default();
-        out.push((
-            e.compartment.clone(),
-            "act".into(),
-            format!("act:{}:{}", e.compartment, e.id),
-            format!(
-                "write {} ({}) as {}{}{}:\n{}",
-                e.id,
-                serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
-                e.action(),
-                e.matter.as_deref().map(|m| format!(" for matter {m}")).unwrap_or_default(),
-                if flags.is_empty() { String::new() } else { format!(" — a filter flagged: {}", flags.join(", ")) },
-                clip(&args, 600)
-            ),
-            vec!["deliver".into(), "withdraw".into()],
+        let question = Decision::Act {
+            id: &e.id,
+            effect: serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+            action: e.action(),
+            matter: e.matter.as_deref(),
+            flags,
+            args: clip(&args, 600),
             carries,
-            crate::act::pin(&e)?,
-        ));
+        };
+        out.push(question.waiting(e.compartment.clone(), crate::act::pin(&e)?));
     }
     for (e, _) in channel::pending(root, state)? {
         if let Some(_why) = e.held(state) {
@@ -155,72 +133,32 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     for c in crate::intake::compartments(root)? {
         let shas: Vec<String> = held_shas.iter().filter(|(x, _)| x == &c.id).map(|(_, s)| s.clone()).collect();
         for o in crate::filter::held(&tree, state, &c.id, &["intake"], &shas) {
-            let found: Vec<String> =
-                o.findings.iter().filter(|f| f.verdict >= crate::filter::Verdict::Hold).map(|f| format!("{} ({}): {}", f.kind, f.filter, f.note)).collect();
-            out.push((
-                c.id.clone(),
-                "filter".into(),
-                format!("filter:{}:{}", c.id, o.sha256),
-                format!(
-                    "a filter holds content at {} ({}): {}. pass lets it through; keep leaves it held. cpt filter list --compartment {} shows it",
-                    o.stage,
-                    &o.sha256[..12],
-                    found.join("; "),
-                    c.id
-                ),
-                vec!["pass".into(), "keep".into()],
-                false,
-                digest(&o)?,
-            ));
+            let findings = o
+                .findings
+                .iter()
+                .filter(|f| f.verdict >= crate::filter::Verdict::Hold)
+                .map(|f| (f.kind.as_str(), f.filter.as_str(), f.note.as_str()))
+                .collect();
+            out.push(Decision::Filter { sha256: &o.sha256, stage: &o.stage, findings }.waiting(c.id.clone(), digest(&o)?));
         }
     }
     for k in crate::knowledge::proposals(state)?.into_iter().filter(|k| k.tree == tree) {
         let version = crate::knowledge::version(root, &k).ok();
-        out.push((
-            k.compartment.clone(),
-            "promote".into(),
-            format!("promote:{}:{}", k.compartment, k.note),
-            format!("make {}/knowledge/{} common (every compartment reads it): {} — proposed by {}", k.compartment, k.note, k.why, k.by),
-            if version.is_some() { vec!["promote".into(), "keep".into()] } else { vec!["keep".into()] },
-            false,
-            digest(&(&k, version))?,
-        ));
+        let question = Decision::Promote { note: &k.note, why: &k.why, by: &k.by, version_known: version.is_some() };
+        out.push(question.waiting(k.compartment.clone(), digest(&(&k, version))?));
     }
     // Changes to a label or to the policy that an agent or a program proposed.
     let config = cpt_client::env::config_dir().unwrap_or_default();
     for p in crate::proposal::waiting(state)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
-        out.push((
-            c,
-            p.what_word().into(),
-            format!("proposal:{}", p.id),
-            crate::proposal::title(root, &config, &p),
-            vec!["apply".into(), "reject".into()],
-            false,
-            digest(&p)?,
-        ));
+        let question = Decision::Proposal { id: &p.id, decision: p.what_word(), title: crate::proposal::title(root, &config, &p) };
+        out.push(question.waiting(c, digest(&p)?));
     }
     let compartments: Vec<CompartmentId> = crate::intake::compartments(root)?.into_iter().map(|c| c.id).collect();
     for p in crate::agenda_in::waiting(state, &compartments)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
-        let what = match p.action {
-            crate::agenda_in::Action::Add => "add to",
-            crate::agenda_in::Action::Change => "change on",
-            crate::agenda_in::Action::Cancel => "cancel on",
-        };
-        let when = match &p.end {
-            Some(e) => format!("{} – {e}", p.start),
-            None => p.start.clone(),
-        };
-        out.push((
-            c.clone(),
-            "agenda".into(),
-            format!("agenda:{c}:{}", p.id),
-            format!("{what} {c}'s agenda (from {}): {} — {when}", p.source, p.title),
-            vec!["accept".into(), "decline".into()],
-            false,
-            digest(&p)?,
-        ));
+        let question = Decision::Agenda { id: &p.id, action: p.action, source: &p.source, title: &p.title, start: &p.start, end: p.end.as_deref() };
+        out.push(question.waiting(c, digest(&p)?));
     }
     for p in crate::classify::proposals(root, state)? {
         if p["state"] != "proposed" {
@@ -228,21 +166,13 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         }
         let item = p["item"].as_str().unwrap_or_default().to_owned();
         let Some(c) = item.split('/').next().and_then(|c| CompartmentId::new(c).ok()) else { continue };
-        let mut options: Vec<String> = p["may_go_to"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-        options.push("keep".into());
-        out.push((
-            c,
-            "dispatch".into(),
-            format!("dispatch:{item}"),
-            format!(
-                "item {item}: proposed for {}{}",
-                p["proposed"].as_str().unwrap_or("?"),
-                p["triage"].as_str().map(|t| format!(" — {t}")).unwrap_or_default()
-            ),
-            options,
-            false,
-            digest(&p)?,
-        ));
+        let question = Decision::Dispatch {
+            item: &item,
+            proposed: p["proposed"].as_str().unwrap_or("?"),
+            triage: p["triage"].as_str(),
+            destinations: p["may_go_to"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
+        };
+        out.push(question.waiting(c, digest(&p)?));
     }
     Ok(out)
 }

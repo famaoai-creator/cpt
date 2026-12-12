@@ -2,13 +2,12 @@
 //! seam's approved device driver (`crate::seam::audio`).
 use crate::seam::audio::Input;
 use crate::{audit, platform, store, work};
+use cpt_adapter::driver::media::wav::{Stereo, BYTES_PER_SECOND};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const RATE: usize = 16000;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -377,46 +376,6 @@ fn select<'a>(inputs: &'a [Input], selector: &Selector) -> Result<&'a Input, Str
         return Err("configured audio input is ambiguous; specify its UID".into());
     }
     Ok(input)
-}
-
-fn stereo_wav(pcm: &[u8]) -> Result<Vec<u8>, String> {
-    pcm_wav(pcm, 2)
-}
-
-/// Each track of stereo PCM (left microphone, right loopback) as its own mono WAV.
-fn split_wavs(pcm: &[u8]) -> Result<[Vec<u8>; 2], String> {
-    if pcm.is_empty() || !pcm.len().is_multiple_of(4) {
-        return Err("audio backend returned incomplete stereo PCM".into());
-    }
-    let (mut mic, mut loopback) = (Vec::with_capacity(pcm.len() / 2), Vec::with_capacity(pcm.len() / 2));
-    for frame in pcm.as_chunks::<4>().0 {
-        mic.extend(&frame[..2]);
-        loopback.extend(&frame[2..]);
-    }
-    Ok([pcm_wav(&mic, 1)?, pcm_wav(&loopback, 1)?])
-}
-
-fn pcm_wav(pcm: &[u8], channels: u16) -> Result<Vec<u8>, String> {
-    let align = 2 * channels;
-    if pcm.is_empty() || !pcm.len().is_multiple_of(usize::from(align)) {
-        return Err("audio backend returned incomplete PCM".into());
-    }
-    let size = u32::try_from(pcm.len()).map_err(|e| e.to_string())?;
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend(b"RIFF");
-    wav.extend((36 + size).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    wav.extend(16u32.to_le_bytes());
-    wav.extend(1u16.to_le_bytes());
-    wav.extend(channels.to_le_bytes());
-    wav.extend((RATE as u32).to_le_bytes());
-    wav.extend((RATE as u32 * u32::from(align)).to_le_bytes());
-    wav.extend(align.to_le_bytes());
-    wav.extend(16u16.to_le_bytes());
-    wav.extend(b"data");
-    wav.extend(size.to_le_bytes());
-    wav.extend(pcm);
-    Ok(wav)
 }
 
 fn valid_destination(host: &str) -> bool {
@@ -1255,7 +1214,7 @@ pub fn run(
                 return Err("capture request fell outside the approved recording slot".into());
             }
             let requested_ms = requested.as_millis();
-            let expected_bytes = seconds as usize * RATE * 4;
+            let expected_bytes = seconds as usize * BYTES_PER_SECOND;
             let pcm = if probe {
                 devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, authorize, || Ok(false))?
             } else {
@@ -1289,23 +1248,21 @@ pub fn run(
             };
             // Closed early by a stop: what it recorded until then, in whole frames.
             let closed = !probe && pcm.len() < expected_bytes && stopped(state, place, event)?;
-            let pcm = if closed { &pcm[..pcm.len() / 4 * 4] } else { &pcm[..] };
             if !probe && !closed && pcm.len() != expected_bytes {
                 return Err("audio capture ended before the planned PCM length".into());
             }
-            if closed && pcm.is_empty() {
+            let pcm = Stereo::new(&pcm, closed)?;
+            if closed && pcm.frames() == 0 {
                 return Ok((Vec::new(), json!({"frames":0,"closed_early":true})));
             }
             let files: Files = if settings.tracks == Tracks::Split && !probe {
-                let [mic_wav, loopback_wav] = split_wavs(pcm)?;
+                let [mic_wav, loopback_wav] = pcm.split_wavs()?;
                 vec![(Some("mic"), mic_wav), (Some("loopback"), loopback_wav)]
             } else {
-                vec![(None, stereo_wav(pcm)?)]
+                vec![(None, pcm.wav()?)]
             };
-            let (mic_peak, loopback_peak) = pcm.as_chunks::<4>().0.iter().fold((0, 0), |(mic, loopback), frame| {
-                (mic.max(i16::from_le_bytes([frame[0], frame[1]]).unsigned_abs()), loopback.max(i16::from_le_bytes([frame[2], frame[3]]).unsigned_abs()))
-            });
-            let mut details = json!({"frames":pcm.len()/4,"capture_requested_unix_ms":requested_ms,
+            let (mic_peak, loopback_peak) = pcm.peaks();
+            let mut details = json!({"frames":pcm.frames(),"capture_requested_unix_ms":requested_ms,
             "inputs":{"microphone":mic.label,"loopback":loopback.label},
             "peak_pcm":{"microphone":mic_peak,"loopback":loopback_peak}});
             details["channels"] = if settings.tracks == Tracks::Split && !probe {
@@ -1910,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn calendar_bounds_and_wav_tracks() {
+    fn calendar_bounds() {
         let grant = Grant {
             window: None,
             stream_tail_seconds: None,
@@ -1926,19 +1883,5 @@ mod tests {
         assert!(limit(&grant, 30, 99).is_err());
         assert_eq!(limit(&grant, 30, 140).unwrap(), (130, 155));
         assert!(limit(&grant, 30, 155).is_err());
-        let wav = stereo_wav(&[1, 0, 2, 0]).unwrap();
-        assert_eq!(&wav[22..24], &[2, 0]);
-        assert_eq!(&wav[44..], &[1, 0, 2, 0]);
-    }
-
-    #[test]
-    fn split_tracks_are_one_mono_wav_each() {
-        let [mic, loopback] = split_wavs(&[1, 0, 2, 0, 3, 0, 4, 0]).unwrap();
-        for (wav, samples) in [(&mic, [1, 0, 3, 0]), (&loopback, [2, 0, 4, 0])] {
-            assert_eq!(&wav[22..24], &[1, 0], "mono");
-            assert_eq!(u32::from_le_bytes(wav[28..32].try_into().unwrap()), 32000, "bytes per second");
-            assert_eq!(&wav[44..], &samples);
-        }
-        assert!(split_wavs(&[1, 0, 2]).is_err());
     }
 }

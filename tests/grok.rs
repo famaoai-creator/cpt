@@ -52,6 +52,15 @@ fn a_launch_keeps_grok_to_the_compartment() {
         assert_eq!(cmd, want, "{e}");
     }
     assert_eq!(managed["hooks"]["PreToolUse"][0]["matcher"].as_str(), Some("*"));
+    assert_eq!(managed["hooks"]["PreToolUse"][0]["hooks"][0]["failClosed"].as_bool(), Some(true), "a hook that cannot start denies the call");
+    assert_eq!(config["auto_mode"]["enabled"].as_bool(), Some(false));
+    assert_eq!(config["default_auto_mode"].as_bool(), Some(false));
+    assert_eq!(config["disable_web_search"].as_bool(), Some(true), "web is off in these rules");
+    assert_eq!(config["features"]["web_fetch"].as_bool(), Some(false));
+    assert_eq!(config["cursor_worker"]["auto_start"].as_bool(), Some(false), "a personal My Machines worker stays off");
+    assert_eq!(config["cursor_worker"]["any_repo"].as_bool(), Some(false), "an Enterprise any-repo door stays off");
+    assert_eq!(config["worker"]["auto_start"].as_bool(), Some(false));
+    assert_eq!(config["worker"]["any_repo"].as_bool(), Some(false));
     let env: std::collections::BTreeMap<_, _> = l.env.iter().cloned().collect();
     assert_eq!(env["HOME"], "/s/agents/b.grok");
     assert_eq!(env["GROK_HOME"], "/s/agents/b.grok/.grok");
@@ -93,6 +102,8 @@ fn each_tool_reaches_what_it_names() {
     assert_eq!(c("use_tool", json!({ "tool_name": "cpt__read" })), Reach::Inside);
     assert_eq!(c("use_tool", json!({})), Reach::McpServer(None));
     assert!(matches!(c("spawn_subagent", json!({})), Reach::Refuse(_)));
+    assert!(matches!(c("send_subagent_message", json!({})), Reach::Refuse(_)));
+    assert!(matches!(c("image_gen", json!({})), Reach::Refuse(_)));
     assert!(matches!(c("send_feedback", json!({})), Reach::Refuse(_)));
     assert_eq!(c("todo_write", json!({})), Reach::Inside);
     assert_eq!(c("something_new", json!({})), Reach::Unknown, "a tool cpt does not know is refused by the hook");
@@ -119,4 +130,28 @@ fn what_a_session_used_comes_per_turn_and_model() {
     assert_eq!((u[0].input, u[0].cache_read, u[0].cache_write, u[0].output), (17664 - 8832 - 100, 8832, 100, 485));
     assert_eq!((u[0].conversation.as_deref(), u[0].model.as_deref(), u[0].id.as_deref()), (Some("s1"), Some("grok-4.7-build"), Some("s1:1:grok-4.7-build")));
     assert_eq!(u[0].time, Some(1796464800));
+}
+
+#[test]
+fn the_grok_cli_is_accepted_and_cursor_agents_build_is_not() {
+    let grok = "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]";
+    assert!(Grok.program_version(grok).is_ok(), "the unified build is Grok");
+    assert!(Grok.program_version("grok 1.0.106").is_ok());
+    let why = Grok.program_version("2026.12.10-878bda3").unwrap_err();
+    assert!(why.contains("cpt run --llm cursor"), "{why}");
+    let d = Grok.describe();
+    for f in ["--rules", "--system-prompt", "--system-prompt-file", "--tools", "--restore-code", "--memory-flush"] {
+        assert!(d.refusals.flags.iter().any(|x| x == f), "{f}");
+    }
+    for s in ["worker", "clone", "generate-rule", "rule", "memory", "team"] {
+        assert!(d.refusals.subcommands.iter().any(|x| x == s), "{s}");
+    }
+    let mut r = rules();
+    r.web = true;
+    let l = Grok.launch(&r).unwrap();
+    let config: toml::Table = toml::from_str(&l.files[0].1).unwrap();
+    assert_eq!(config["disable_web_search"].as_bool(), Some(false));
+    assert_eq!(config["features"]["web_fetch"].as_bool(), Some(true));
+    let deny: Vec<&str> = config["permission"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(!deny.contains(&"WebFetch") && !deny.contains(&"WebSearch"), "{deny:?}");
 }
