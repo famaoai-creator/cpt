@@ -362,6 +362,9 @@ fn digest(f: &std::collections::BTreeMap<String, String>) -> String {
 /// How the operator's files stand against what the person accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Standing {
+    /// Identity of this check, including edits that leave the same paths changed.
+    #[serde(skip)]
+    pub fingerprint: String,
     pub accepted: bool,
     pub added: Vec<String>,
     pub changed: Vec<String>,
@@ -374,12 +377,13 @@ pub struct Standing {
 /// Compare; the first time, take them as they are. A change is logged once.
 pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Standing, String> {
     let mut now = fingerprint(config);
+    let fingerprint = digest(&now);
     let path = state.join(ACCEPTED);
     let Ok(bytes) = std::fs::read(&path) else {
         // A solver controls proof verdicts and must be explicitly accepted by the operator.
         let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
         record(root, state, &now, "first use")?;
-        return Ok(Standing { accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
+        return Ok(Standing { fingerprint, accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
     };
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let was: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -388,7 +392,7 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
     let changed: Vec<String> = now.iter().filter(|(k, h)| was.get(*k).is_some_and(|w| w != *h)).map(|(k, _)| k.clone()).collect();
     let accepted = added.is_empty() && removed.is_empty() && changed.is_empty();
     if !accepted {
-        let d = digest(&now);
+        let d = &fingerprint;
         let noticed = state.join(NOTICED);
         if std::fs::read_to_string(&noticed).ok().as_deref() != Some(d.as_str()) {
             if let Some(root) = root.filter(|r| r.join(crate::audit::AUDIT_DIR).is_dir()) {
@@ -399,10 +403,10 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
                 )?;
             }
             crate::platform::create_private_dir(&state.join("ext")).map_err(|e| format!("{}: {e}", state.join("ext").display()))?;
-            std::fs::write(&noticed, &d).map_err(|e| format!("{}: {e}", noticed.display()))?;
+            std::fs::write(&noticed, d).map_err(|e| format!("{}: {e}", noticed.display()))?;
         }
     }
-    Ok(Standing { accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
+    Ok(Standing { fingerprint, accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
 }
 
 /// The operator's files one by one: each that is there, and the single files that are not
