@@ -41,11 +41,21 @@ pub fn started_argv(os: &str, pid: u32) -> Vec<String> {
 }
 
 /// Argv printing the parents of `pid`, nearest first, one per line (macOS: one call per
-/// step, so this asks for the parent only; Windows: the whole chain in one call).
+/// step, so this asks for the parent only; Windows: the chain followed by an explicit zero on completion).
 pub fn parents_argv(os: &str, pid: u32) -> Vec<String> {
     match os {
         "win32" => powershell(&format!(
-            "$p={pid}; for($i=0;$i -lt 64;$i++){{ $q=(Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -ErrorAction SilentlyContinue).ParentProcessId; if(-not $q){{break}}; $q; $p=$q }}"
+            r#"$p={pid}
+try {{
+    for ($i=0; $i -le 64; $i++) {{
+        $row=Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction Stop
+        if ($null -eq $row.ParentProcessId) {{ exit 1 }}
+        $p=$row.ParentProcessId
+        $p
+        if ($p -eq 0) {{ exit 0 }}
+    }}
+}} catch {{ exit 1 }}
+exit 1"#
         )),
         _ => vec!["/bin/ps".into(), "-o".into(), "ppid=".into(), "-p".into(), pid.to_string()],
     }

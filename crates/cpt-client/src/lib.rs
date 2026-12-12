@@ -592,7 +592,9 @@ impl Cpt {
     /// `cpt caller` (cpt.caller/1): whether this process runs inside an agent session, as
     /// cpt decides it for its own commands: a launch's variables, or a running launch's
     /// agent among this process's parents (in the managed tree of [`Cpt::in_dir`]'s folder,
-    /// else of this process's).
+    /// else of this process's). When neither can be told — the tree's launches cannot be
+    /// read, the parents cannot all be read — `session` stays true and `unclear` says why:
+    /// what cannot be told apart from a session is treated as one.
     pub fn caller(&self) -> Result<Value, Error> {
         Ok(self.call(&["caller"], "cpt.caller/1")?.value)
     }
@@ -606,6 +608,12 @@ impl Cpt {
         }
         let c = self.caller()?;
         if c["session"] != false {
+            if let Some(why) = c["unclear"].as_str() {
+                return Err(err(
+                    "people_only",
+                    format!("{what} is the operator's: cpt cannot tell whether this process runs inside an agent session ({why}), so it is treated as one"),
+                ));
+            }
             let by = c["by"].as_str().unwrap_or("cpt");
             return Err(err("people_only", format!("{what} is the operator's: cpt finds this process inside an agent session ({by})")));
         }

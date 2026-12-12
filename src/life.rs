@@ -498,7 +498,13 @@ pub fn process_started(pid: u32) -> Option<String> {
 /// time cannot be read now (the program that tells failed) counts as running: a live
 /// session never looks finished, which would let `cpt close` remove what it uses.
 pub fn running(r: &Run) -> bool {
-    alive(r.pid) && same_process(r.pid_started.as_deref(), || process_started(r.pid))
+    alive(r.pid) && matches_launch_pid(r)
+}
+
+/// Exclude only proven PID reuse. An unreadable start time does not rule
+/// out a launch when the caller is checking its own parent chain.
+pub fn matches_launch_pid(r: &Run) -> bool {
+    same_process(r.pid_started.as_deref(), || process_started(r.pid))
 }
 
 /// Whether a live pid is still the launch's process: its start time now is the one recorded.
