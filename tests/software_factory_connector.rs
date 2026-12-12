@@ -362,7 +362,8 @@ fn the_kits_develop_process_passes_the_check() {
 }
 
 /// A full run's failure says which tests failed and why, though cargo's own lines come after
-/// them; it is kept for the implementer until a full run passes. The tests get no token.
+/// them; it is kept for the implementer until a full run passes. The tests get no token, and
+/// none of cpt's variables (a session's bridge, which starts the connector, has them).
 #[test]
 fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token() {
     let t = tempfile::tempdir().unwrap();
@@ -377,7 +378,7 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     tree::program(
         &bin.join("cargo"),
         &format!(
-            "#!/bin/sh\necho \"token=$GH_TOKEN$GITHUB_TOKEN.\"\ncat {s}\ni=0\nwhile [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done\n\
+            "#!/bin/sh\necho \"token=$GH_TOKEN$GITHUB_TOKEN.\"\nenv | grep '^CPT_' && echo 'error: cpt variables'\ncat {s}\ni=0\nwhile [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done\n\
              grep -q -e FAILED -e '^error' {s} && exit 101\nexit 0\n",
             s = says.display()
         ),
@@ -390,9 +391,12 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
         ("DEV_MCP_FAILURES", s(&failures)),
         ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
         ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
-        ("DEV_MCP_CHECKS", r#"[{"name": "lint", "argv": ["sh", "-c", "echo token=$GH_TOKEN. broken; exit 1"]}]"#.to_owned()),
+        ("DEV_MCP_CHECKS", r#"[{"name": "lint", "argv": ["sh", "-c", "echo token=$GH_TOKEN. cpt=$(env | grep -c ^CPT_). broken; exit 1"]}]"#.to_owned()),
         ("GH_TOKEN", "t0ken-one".to_owned()),
         ("GITHUB_TOKEN", "t0ken-two".to_owned()),
+        ("CPT_RUN", "run-1".to_owned()),
+        ("CPT_SESSION", "company-b".to_owned()),
+        ("CPT_CONFIG_DIR", s(&base.join("operators"))),
     ];
     let kept = failures.join("m1.md");
     let run = |text: &str, args: Value| {
@@ -411,6 +415,9 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     assert!(kept.exists());
     assert_eq!(run("test good ... ok\n", json!({"matter": "m1"}))["status"], "success");
     assert!(!kept.exists());
+    run("error: x\n", json!({"matter": "m1"}));
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("error: x") && !text.contains("cpt variables"), "{text}");
     // It did not build: the compiler's error. Nothing known in the output: its end.
     run("error[E0308]: mismatched types\n --> src/lib.rs:3:5\n\nerror: could not compile `x`\n", json!({"matter": "m1"}));
     let text = fs::read_to_string(&kept).unwrap();
@@ -420,7 +427,7 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     let v = call(&env, &path, "checks", json!({"matter": "m1"}));
     assert_eq!(v["status"], "failure", "{v}");
     let text = fs::read_to_string(&kept).unwrap();
-    assert!(text.contains("checks: lint") && text.contains("token=. broken"), "{text}");
+    assert!(text.contains("checks: lint") && text.contains("token=. cpt=0. broken"), "{text}");
     // Long output is cut, and says so.
     run(&format!("error: {}\n", "x".repeat(50_000)), json!({"matter": "m1"}));
     let text = fs::read_to_string(&kept).unwrap();

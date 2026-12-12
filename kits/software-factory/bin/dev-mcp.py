@@ -33,7 +33,8 @@ DEV_MCP_FAILURES/<matter>.md for the implementer (who has no shell to ask cpt); 
 that passes removes it. A tool that raises answers an error that says what went wrong
 (status error; the GitHub token never in it), and the connector goes on with the next call.
 
-Builds, tests and checks run the checkout's code, so they do not get the GitHub token.
+Builds, tests and checks run the checkout's code, so they get neither the GitHub token nor
+cpt's own variables (CPT_*).
 
 What it uses of the machine, so that matters at once do not fill it (debug builds do):
   disk    builds are lean (CARGO_PROFILE_DEV_DEBUG=line-tables-only, CARGO_INCREMENTAL=0;
@@ -110,8 +111,8 @@ TOOLS = [{
         "type": "object",
         "properties": {
             "dir": {"type": "string"},
-            "test": {"type": "string"},
-            "filter": {"type": "string"},
+            "test": {"type": "string", "description": "one test target's name, as in tests/<name>.rs: `matter`, not `--test matter`"},
+            "filter": {"type": "string", "description": "only the tests whose name holds this text"},
             "matter": {"type": "string"}
         },
     }
@@ -276,8 +277,10 @@ def room(at, keep, build=True):
         pruned += prune(keep, lambda: free_disk(at) >= min_free)
 
 def build_env(real):
-    # The checkout's code runs in this environment (tests, build scripts): no token in it.
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    # The checkout's code runs in this environment (tests, build scripts): no token in it,
+    # and nothing of cpt's own (CPT_*: the session that asked, the operator's config and
+    # state), so a run means the same whoever asks for it and reads no settings of this cpt.
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN") and not k.startswith("CPT_")}
     env["CARGO_TARGET_DIR"] = target_of(real)
     if os.environ.get("DEV_MCP_LEAN", "1") != "0":
         env.setdefault("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
