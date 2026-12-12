@@ -211,7 +211,7 @@ forbid (principal, action, resource) when { context.minute < 480 || context.minu
 - **注釈：** `@id`、`@mode("shadow"|"live")`（既定は shadow）、`@sample("0.1")`、`@daily("5")`、`@keys("checker,second")`、`@keep_days("30")`、`@reason`。知らない注釈（`@modee` など）は読み込みで断ります。
 - **TOML と同じ必須項目：** release には `@keys`、prune には `@keep_days`。`@keys` は share、handover、release、send、act、answer、knowledge、dispatch だけです。
 - **forbid は人の除外：** 同じファイルの forbid は、パックと同じようにすべての規則にかかります。
-- **パックが先に効く：** TOML パックの forbid と `keys_min` は、規則の判断を減らします。残りがなければ規則は落ちます。抜き取り率・上限・時間帯も畳み込みます。
+- **パックが先に効く：** TOML パックの forbid は禁じられた判断を規則から外します。TOML・Cedar とも、最初に一致した規則の鍵が `keys_min` に足りないときはそこで人に回します。後続の規則には進みません。抜き取り率・上限・時間帯も畳み込みます。
 - **規則とcpt の値を結び付ける：** cpt は畳み込み後の id・mode・鍵の数・抜き取り率を、permit の `when` に書き足して評価します。context と規則が食い違うことはありません。
 
 ```cedar

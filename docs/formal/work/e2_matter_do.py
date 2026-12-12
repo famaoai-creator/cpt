@@ -184,6 +184,64 @@ def stale_model(old=False):
     return init, actions, invariant
 
 
+
+
+def tamper_model(by_envelope=False, keyless=False):
+    """E2c the duplicate check does not depend on the envelope. One stay, one irreversible
+    do. The write is asked once; the compartment's sessions may rewrite or delete its
+    envelope in out/ at any time; ticks keep coming.
+    `by_envelope`: a mutation, do_acts matches by the envelope's fields (before the fix).
+    Fixed: a keyed fate matches by its key, whatever becomes of the envelope. A keyless one
+    (a write from before the keys) is matched by its pinned envelope while the envelope is
+    verifiably what was asked; one whose envelope cannot be verified is unaccountable: the
+    matter is held for a person once (told), and the write is never asked again either way.
+    state: (asked, env, held, told)  env: none -> intact -> rewritten/deleted
+    """
+    init = (0, "none", False, False)
+
+    def actions(s):
+        asked, env, held, told = s
+        out = []
+        if asked == 0:
+            # on_enter asks the do: fate (keyed unless keyless) + envelope intact.
+            out.append(("tick asks the do", (1, "intact", False, told)))
+        else:
+            if env == "intact":
+                out.append(("a session rewrites the envelope", (asked, "rewritten", held, told)))
+                out.append(("a session deletes the envelope", (asked, "deleted", held, told)))
+            elif env == "rewritten":
+                out.append(("a session deletes the envelope", (asked, "deleted", held, told)))
+            if held:
+                out.append(("the person lifts the hold", (asked, env, False, True)))
+            else:
+                # A tick: what it finds decides whether it asks again.
+                if by_envelope:
+                    found = env == "intact"
+                elif keyless:
+                    found = True  # matched by the pinned envelope, or unaccountable: either way it stands in the way
+                else:
+                    found = True  # the fate's key matches whatever became of the envelope
+                unaccountable = keyless and env in ("rewritten", "deleted") and not told
+                if unaccountable:
+                    out.append(("tick: the write cannot be told apart, the matter is held", (asked, env, True, told)))
+                elif not found:
+                    out.append(("tick asks the do again", (asked + 1, env, held, told)))
+                else:
+                    out.append(("tick: already asked, nothing", (asked, env, held, told)))
+        return out
+
+    def invariant(s):
+        asked, env, held, told = s
+        if asked > 1:
+            return "R0: the stay's do was asked again"
+        if not keyless and env in ("rewritten", "deleted") and held:
+            return "a keyed write's matter is held for what became of an envelope: the key accounts for it"
+        return None
+
+    return init, actions, invariant
+
+
+
 if __name__ == "__main__":
     ok = True
     print("E2a a state's do: asked again only after an error the person saw")
@@ -194,4 +252,8 @@ if __name__ == "__main__":
     print("E2b a do asked in an earlier stay")
     ok &= not report("before the fix (expect: the first stay's do is made in the second)", check(*stale_model(old=True)))
     ok &= report("as fixed: S1", check(*stale_model()))
+    print("E2c the duplicate check does not depend on the envelope")
+    ok &= not report("mutation: matched by the envelope (expect: deleted or rewritten, it is asked again)", check(*tamper_model(by_envelope=True)))
+    ok &= report("as fixed, keyed: R0, and no hold for what became of an envelope", check(*tamper_model()))
+    ok &= report("as fixed, keyless (before the keys): R0", check(*tamper_model(keyless=True)))
     sys.exit(0 if ok else 1)
