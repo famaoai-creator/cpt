@@ -16,7 +16,7 @@
 
 use crate::channel;
 use crate::label::CompartmentId;
-use crate::work::{self, Criterion, Status as WorkStatus, Verdict};
+use crate::work::{self, Status as WorkStatus, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -555,7 +555,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             let (_, c, wid) = (parts.next(), q.compartment.clone(), parts.next().ok_or("bad subject")?);
             let place = work::place(Some(&c), &crate::intake::compartments(root)?.into_iter().find(|x| x.id == c).ok_or("not active")?.dir)?;
             let w = work::show(&place, wid)?;
-            let open = w.criteria.iter().enumerate().any(|(i, x)| !matches!(x, Criterion::Artifact(_)) && !w.evidence.get(&i).is_some_and(|e| e.ok));
+            let open = w.pending_review().next().is_some();
             if word == "accept" && open {
                 return Err(format!("work {wid} has a check to run or a question to answer: review it at the terminal (cpt work review {wid})").into());
             }

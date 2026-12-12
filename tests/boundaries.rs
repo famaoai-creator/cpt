@@ -678,3 +678,13 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
         assert!(!table.contains_key(key), "keep enforcement inputs in the host: {key}");
     }
 }
+
+#[test]
+fn work_replay_depends_only_on_client_and_data_libraries() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-work/Cargo.toml");
+    let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
+    for (name, spec) in manifest["dependencies"].as_table().unwrap() {
+        let package = spec.get("package").and_then(|s| s.as_str()).unwrap_or(name);
+        assert!(matches!(package, "cpt-client" | "serde" | "serde_json" | "toml"), "unexpected cpt-work dependency {package}");
+    }
+}

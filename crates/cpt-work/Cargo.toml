@@ -1,0 +1,12 @@
+[package]
+name = "cpt-work"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "CPT work and matter replay, review criteria and process validation"
+
+[dependencies]
+cpt-client = { path = "../cpt-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "0.8"

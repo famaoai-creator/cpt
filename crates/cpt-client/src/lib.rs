@@ -75,6 +75,28 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 /// them by these, never by cpt's internals or a copy of the string.
 pub mod name;
 
+/// `30s`, `15m`, `2h`, `1d` in seconds.
+pub fn duration(s: &str) -> Result<i64, String> {
+    let s = s.trim();
+    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: i64 = n.parse().map_err(|_| format!("{s:?}: a number and s, m, h or d (15m)"))?;
+    if n > 10_000_000 {
+        return Err(format!("{s:?}: too long"));
+    }
+    let mult = match unit {
+        "s" => 1,
+        "m" | "" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err(format!("{s:?}: a number and s, m, h or d (15m)")),
+    };
+    let secs = n * mult;
+    if secs > 366 * 86400 {
+        return Err(format!("{s:?}: at most a year"));
+    }
+    Ok(secs)
+}
+
 /// `text` cut to its first `max` characters, with `…` when something was cut.
 pub fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {

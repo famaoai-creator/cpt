@@ -244,27 +244,7 @@ fn one() -> u32 {
 /// How often a source is read when `every` is not given.
 pub const DEFAULT_EVERY: i64 = 15 * 60;
 
-/// `30s`, `15m`, `2h`, `1d` in seconds.
-pub fn duration(s: &str) -> Result<i64, String> {
-    let s = s.trim();
-    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
-    let n: i64 = n.parse().map_err(|_| format!("{s:?}: a number and s, m, h or d (15m)"))?;
-    if n > 10_000_000 {
-        return Err(format!("{s:?}: too long"));
-    }
-    let mult = match unit {
-        "s" => 1,
-        "m" | "" => 60,
-        "h" => 3600,
-        "d" => 86400,
-        _ => return Err(format!("{s:?}: a number and s, m, h or d (15m)")),
-    };
-    let secs = n * mult;
-    if secs > 366 * 86400 {
-        return Err(format!("{s:?}: at most a year"));
-    }
-    Ok(secs)
-}
+pub use cpt_client::duration;
 
 /// Seconds as a person reads them, in the words [`duration`] takes: the largest unit and
 /// the one below it when it is not zero (`45s`, `5m`, `3h`, `29h38m`, `3d4h`); what is
