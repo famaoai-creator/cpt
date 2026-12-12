@@ -198,7 +198,7 @@ impl Server {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let r = match read_request(&mut s) {
                     Ok(req) if req.method == "GET" && req.path == "/api/events" => match allowed(&req, &key, port) {
-                        Ok(()) => return events(&mut s, &live),
+                        Ok(()) => return events(&mut s, &live, EVENTS_QUIET),
                         Err(e) => err(403, e),
                     },
                     Ok(req) => handle(&console, &key, port, &req),
@@ -214,22 +214,28 @@ impl Server {
 /// The longest a page's event stream stays open: it connects again (and is checked again).
 const EVENTS_FOR: Duration = Duration::from_secs(30 * 60);
 
+/// How long a page's event stream says nothing before a comment is written to it.
+const EVENTS_QUIET: Duration = Duration::from_secs(20);
+
 /// `GET /api/events`: server-sent events, one `changed` per batch of changes (where they
-/// were: crate::live), and a comment every 20 s so a dead page is noticed (the write fails).
+/// were: crate::live), and a comment after `quiet` (20 s) without one, so a dead page is
+/// noticed (the write fails).
 /// Says nothing of what changed: the page reads its panels through the API as on a refresh.
-fn events(s: &mut TcpStream, live: &crate::live::Live) {
+fn events(s: &mut impl Write, live: &crate::live::Live, quiet: Duration) {
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {CSP}\r\nConnection: close\r\n\r\n"
     );
+    // Taken before `hello` goes out: a change that comes as it is written is after `seen`,
+    // so it is told (taken later, it would be part of `seen` and never told).
+    let mut seen = live.seq();
     let hello = json!({ "following": live.following() });
     if s.write_all(format!("{head}event: hello\ndata: {hello}\n\n").as_bytes()).is_err() {
         return;
     }
     let _ = s.flush();
     let until = std::time::Instant::now() + EVENTS_FOR;
-    let mut seen = live.seq();
     while std::time::Instant::now() < until {
-        let out = match live.wait(seen, Duration::from_secs(20)) {
+        let out = match live.wait(seen, quiet) {
             Some(first) => {
                 // Changes come in bursts (a turn writes several lines): one message for them.
                 std::thread::sleep(Duration::from_millis(250));
@@ -674,5 +680,47 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         }
         ("GET" | "POST" | "PUT" | "DELETE", _) => err(404, format!("no {} {}", req.method, req.path)),
         _ => err(405, "method"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::Live;
+
+    /// A page's end of the stream: a change is noted the moment `hello` is written to it
+    /// (the worst order, every time), and it is gone after two more messages.
+    struct Page {
+        live: Arc<Live>,
+        got: Vec<String>,
+    }
+
+    impl Write for Page {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.got.len() >= 2 {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            let text = String::from_utf8_lossy(b).into_owned();
+            if text.contains("event: hello\n") {
+                self.live.note(&json!({ "tool": "cpt work", "compartment": "acme" }));
+            }
+            self.got.push(text);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_change_that_comes_as_hello_goes_out_is_told() {
+        let live = Arc::new(Live::default());
+        // One before the page connects: not told (the page reads its panels after it).
+        live.note(&json!({ "tool": "cpt work", "compartment": "before" }));
+        let mut page = Page { live: live.clone(), got: Vec::new() };
+        events(&mut page, &live, Duration::from_millis(50));
+        assert!(page.got[0].ends_with("event: hello\ndata: {\"following\":false}\n\n"), "{:?}", page.got);
+        let second = page.got.get(1).map(String::as_str).unwrap_or_default();
+        assert!(second.starts_with("event: changed\n") && second.contains("\"compartments\":[\"acme\"]"), "{:?}", page.got);
     }
 }
