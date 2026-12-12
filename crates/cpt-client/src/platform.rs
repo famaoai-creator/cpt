@@ -38,9 +38,7 @@ pub(crate) fn system_program(src: &std::path::Path) -> Option<PathBuf> {
     let root = std::fs::metadata("/").ok()?.dev();
     for entry in path.ancestors() {
         let meta = entry.symlink_metadata().ok()?;
-        if meta.uid() != 0 || meta.dev() != root || meta.is_symlink()
-            || !statvfs(entry).ok()?.f_flag.contains(StatVfsMountFlags::RDONLY)
-        {
+        if meta.uid() != 0 || meta.dev() != root || meta.is_symlink() || !statvfs(entry).ok()?.f_flag.contains(StatVfsMountFlags::RDONLY) {
             return None;
         }
     }

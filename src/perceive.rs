@@ -1609,12 +1609,16 @@ fn run_engine(
     };
     // The sandbox launches by path. Keep the verified file alive through output_within
     // and grant the sandbox access to that exact path.
-    let pinned = engine.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref())
+    let pinned = engine
+        .generation_registration
+        .as_ref()
+        .and_then(|record| record.command_sha256.as_deref())
         .map(|pin| {
             cpt_client::pinned::pinned_command(&program.to_string_lossy(), pin)
                 .map(|(_, guard)| guard)
                 .map_err(|e| format!("generation extension '{}': executable SHA-256 changed or unavailable: {e}", engine.name))
-        }).transpose()?;
+        })
+        .transpose()?;
     let program = pinned.as_ref().map_or(program, |guard| guard.program.clone());
     extra.push(program.clone());
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
