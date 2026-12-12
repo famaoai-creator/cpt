@@ -45,6 +45,35 @@
     },
     "next": {
       "type": "string"
+    },
+    "authorized": {
+      "type": "boolean"
+    },
+    "destination": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expires": {},
+    "registration_sha256": {
+      "type": "string"
+    },
+    "invocation": {
+      "type": "string",
+      "description": "Public id of one bounded continuous-I/O invocation. It is not a secret and grants nothing by itself."
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "live",
+        "replay"
+      ]
+    },
+    "ended_unix": {},
+    "file": {
+      "type": "string",
+      "description": "Compartment-relative replay file an invocation is bound to, when operation is replay."
     }
   }
 }

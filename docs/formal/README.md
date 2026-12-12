@@ -12,6 +12,7 @@ cd docs/formal
 python3 m1_transcript_lock.py      # 標準ライブラリだけで動きます
 python3 m2_record_decisions.py
 python3 m5_adhoc_recording.py
+python3 m6_capture_io.py
 uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 ```
 
@@ -44,6 +45,7 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 | M3 | `src/capture.rs` の `running()`、`src/seam/audio.rs` の取り込みの繰り返し | 録音中に `decision:record` や規則への hold、Cedar の forbid が入ったら、1,110 ms 以内に `goes_on` がそれを見る | どの呼び出し間隔でも成り立つことを証明しました。直す前は、区間の終わり（最大300秒）まで誰も見ません |
 | M5 | `src/capture.rs` の `start_adhoc`・`run`・`stop`、`src/cli/decide.rs` の `adhoc_start` | 人のその場の録音と、規則のその場の録音と、カレンダーの会議の開始が同時に起きても、次の I1〜I5 が成り立つ | 245,772 状態すべてで成り立ちます。開始の確かめと開始の行を1つのロックで囲まない場合、カレンダーの会議の開始だけがそのロックを取らない場合は、2つの録音が同時に録る反例が出ます。区間が自分の時間だけを確かめる場合は、停止や人の許可の取り下げの後に録る反例が出ます |
 | M4 | `src/autonomy.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
+| M6 | `src/capture_io.rs`、`src/capture.rs` の continuous I/O invocation | 終了または期限切れの invocation を次の validation point が通さない | 87 状態すべてで成り立ちます。開くときだけ確かめる版、期限を確かめない版では反例が出ます |
 
 M2 の I1〜I6 は次のとおりです。
 
@@ -84,6 +86,7 @@ M5 の I1〜I5 は次のとおりです。
 - **M2**：autonomy のロックの中での `record` を、1つの不可分な手として扱っています。人の hold も同じロックの中で書かれます。
 - **M5**：時刻を離散の刻みで扱い、区間は時刻が進むか `done` で閉じるものとしています。人の許可の取り下げは、録音中の区間では `media.toml` のハッシュの変化として毎秒見ます（M3 と同じ確かめ）。カレンダーの会議の区間の条件は M2 と M3 が扱うので、ここでは停止だけを見ます。
 - **M4**：予定ごとに live の決定が1つであること（M2 の I1）を前提にしています。
+- **M6**：`end-io` の書き込みと invocation の読み込みは、それぞれ1つの短いレコードの原子的な置き換えとして扱います。モデルの送信単位は、実装が100ミリ秒ごとに権限を読み直す validation point を抽象したものです。検出の遅れの上限は M3 が扱います。
 - **M1**：flock の意味（inode ごと、プロセスが終わると放す）を前提にしています。Windows では、開いているファイルは名前から消えないので、名前の確認はしていません。
 
 ## すべてを確かめる

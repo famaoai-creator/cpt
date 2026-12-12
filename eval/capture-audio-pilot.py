@@ -259,7 +259,10 @@ else:
             denied = subprocess.run([cpt, "capture-audio", "check-stream", "pilot", "--to", host],
                                     cwd=compartment, env=env, capture_output=True, timeout=5)
             assert denied.returncode != 0 and b"exact host" in denied.stderr
-        permit = call("check-stream", "pilot", "--to", "audio.example")
+        permit = call("begin-stream", "pilot", "--to", "audio.example")
+        assert permit["invocation"]
+        checked = call("check-stream", "pilot", "--to", "audio.example", "--invocation", permit["invocation"])
+        assert checked["invocation"] == permit["invocation"]
         bound_commands = [
             ["stream", "pilot", "--to", "audio.example"],
             ["stream-mono", "pilot", "loopback", "--to", "audio.example"],
@@ -278,6 +281,21 @@ else:
                 )
                 assert rejected.returncode != 0 and not rejected.stdout
                 assert b"authorization changed before the device opened" in rejected.stderr
+        ended = call("end-io", permit["invocation"])
+        assert ended["status"] == "ended"
+        for command in bound_commands:
+            rejected = subprocess.run(
+                [cpt, "capture-audio", *command, "--authorization",
+                 str(permit["slot"]), str(permit["expires"]), permit["registration_sha256"], permit["invocation"]],
+                cwd=compartment, env=env, input=b"", capture_output=True, timeout=3,
+            )
+            assert rejected.returncode != 0 and not rejected.stdout
+            assert b"capture invocation ended or expired" in rejected.stderr, rejected.stderr
+        denied = subprocess.run(
+            [cpt, "capture-audio", "check-stream", "pilot", "--to", "audio.example", "--invocation", permit["invocation"]],
+            cwd=compartment, env=env, capture_output=True, timeout=3,
+        )
+        assert denied.returncode != 0 and b"capture invocation ended or expired" in denied.stderr
         with subprocess.Popen([cpt, "capture-audio", "stream", "pilot", "--to", "audio.example"],
                               cwd=compartment, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
             assert len(active.stdout.read(1280)) == 1280
