@@ -287,3 +287,63 @@ fn a_session_starts_another_to_talk_with() {
     assert_eq!(log.iter().filter(|e| e["event"] == "sent" && e["run"] == peer_run).count(), 2, "both replies");
     assert!(cpt::audit::verify(&t.root).is_ok());
 }
+
+/// The count of sessions a session may start is not the server's memory alone: a server
+/// started again still counts what the audit recorded, or a restart would reset the
+/// label's `peers` limit.
+#[test]
+fn a_restarted_server_still_counts_the_sessions_started_before_it() {
+    use std::io::{BufRead, BufReader};
+    let t = T::new();
+    fs::write(t.root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\"]\n[talk]\npeers = 1\n").unwrap();
+    let b = cpt::label::CompartmentId::new("company-b").unwrap();
+    cpt::life::start_with(&t.root, &b, "run-1-1", "claude", std::process::id(), Default::default()).unwrap();
+
+    let spawn = || {
+        let mut mcp = tree::cpt()
+            .arg("mcp")
+            .current_dir(t.root.join("company-b"))
+            .env("CPT_SESSION", "company-b")
+            .env("CPT_RUN", "run-1-1")
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_CLAUDE", &t.agent)
+            .env("FAKE_CPT", env!("CARGO_BIN_EXE_cpt"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = mcp.stdin.take().unwrap();
+        let output = BufReader::new(mcp.stdout.take().unwrap());
+        (mcp, input, output)
+    };
+    let call = |input: &mut std::process::ChildStdin,
+                output: &mut BufReader<std::process::ChildStdout>,
+                n: u32,
+                name: &str,
+                args: serde_json::Value|
+     -> (bool, String) {
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        writeln!(input, "{msg}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&line).unwrap();
+        (r["result"]["isError"] == false, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    };
+
+    let (mut mcp1, mut input1, mut output1) = spawn();
+    let (ok, out) = call(&mut input1, &mut output1, 1, "talk_start", serde_json::json!({ "name": "pen", "llm": "claude", "text": "hi" }));
+    assert!(ok, "{out}");
+    // The peer's answer implies its launch is recorded in the audit.
+    let (ok, inbox) = call(&mut input1, &mut output1, 2, "talk_inbox", serde_json::json!({ "wait_seconds": 30 }));
+    assert!(ok && inbox.contains("from 'pen'"), "{inbox}");
+    drop(input1);
+    assert!(mcp1.wait().unwrap().success());
+
+    // A new server process: its memory knows nothing, the audit does.
+    let (mut mcp2, mut input2, mut output2) = spawn();
+    let (ok, e) = call(&mut input2, &mut output2, 1, "talk_start", serde_json::json!({ "name": "pen2", "llm": "claude", "text": "hi" }));
+    assert!(!ok && e.contains("start 1 session"), "a restart does not reset the label's limit: {e}");
+    drop(input2);
+    assert!(mcp2.wait().unwrap().success());
+}
