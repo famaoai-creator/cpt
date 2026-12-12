@@ -83,10 +83,28 @@
       "type": "string"
     },
     "rounds": {
-      "type": "integer"
+      "type": "integer",
+      "description": "the recipe's rounds and those given since (more_rounds)"
     },
     "handoffs": {
-      "type": "integer"
+      "type": "integer",
+      "description": "the rounds used: a handoff that ended in an error with nothing delivered is not one"
+    },
+    "failed_handoffs": {
+      "type": "integer",
+      "description": "handoffs in a row that ended in an error with nothing delivered"
+    },
+    "more_rounds": {
+      "type": "integer",
+      "description": "rounds given beyond the recipe's (cpt work rounds)"
+    },
+    "limited_turns": {
+      "type": "integer",
+      "description": "turns in a row that the agent's usage limit refused"
+    },
+    "limited_until": {
+      "type": "string",
+      "description": "until when the last such refusal keeps the compartment's works from their agents"
     },
     "conversation": {
       "type": "string"

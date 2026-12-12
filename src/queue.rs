@@ -633,24 +633,20 @@ pub fn inform_holds(root: &Path, state: &Path, now: i64) -> Result<Vec<String>, 
     for h in crate::autonomy::holds(state)? {
         let Some(c) = h.scope.strip_prefix("compartment:").and_then(|c| compartments.iter().find(|x| x.id.as_str() == c)) else { continue };
         let subject = format!("hold:{}:{}", h.scope, h.at);
-        let tree = crate::store::tree_identity(root)?;
-        if load(state)?.questions.iter().any(|q| q.in_tree(&tree) && q.subject == subject) {
-            continue;
-        }
-        let id = put(
-            root,
-            state,
-            &c.id,
-            Kind::Inform,
-            &format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope),
-            &[],
-            &subject,
-            false,
-            now,
-        )?;
-        out.push(id);
+        let title = format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope);
+        out.extend(inform_once(root, state, &c.id, &subject, &title, now)?);
     }
     Ok(out)
+}
+
+/// Tell the person of `subject`, once: an `inform` in the compartment's queue, unless one
+/// about that subject was put before. Its id when it was put now.
+pub fn inform_once(root: &Path, state: &Path, c: &CompartmentId, subject: &str, title: &str, now: i64) -> Result<Option<String>, String> {
+    let tree = crate::store::tree_identity(root)?;
+    if load(state)?.questions.iter().any(|q| q.in_tree(&tree) && q.subject == subject) {
+        return Ok(None);
+    }
+    Ok(Some(put(root, state, c, Kind::Inform, title, &[], subject, false, now)?))
 }
 
 /// Conditions shared by queue previews, MCP and actual dispatch. Cache only

@@ -103,13 +103,7 @@ fn accepted_work_with_skill(t: &T, run: &str, goal: &str) {
     fs::create_dir_all(out.parent().unwrap()).unwrap();
     fs::write(&out, "done").unwrap();
     let id = work::open(&place, goal, vec![work::Criterion::Artifact(out)], "person:test").unwrap();
-    work::handoff(
-        &place,
-        &id,
-        &work::Handed { role: "worker".into(), llm: "claude".into(), conversation: None, run: Some(run.into()), error: None, answer: String::new() },
-        "cpt",
-    )
-    .unwrap();
+    work::handoff(&place, &id, &work::Handed { role: "worker".into(), llm: "claude".into(), run: Some(run.into()), ..Default::default() }, "cpt").unwrap();
     work::evidence(&place, &id, 0, "", "person:test").unwrap();
     work::deliver(&place, &id, "", "person:test").unwrap();
     work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap();

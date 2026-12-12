@@ -41,6 +41,21 @@ pub struct Evidence {
     pub detail: String,
 }
 
+/// Handoffs in a row that ended in an error with nothing delivered, before the work is no
+/// longer handed on by itself: they use no round, so this bounds an agent that always fails.
+pub const FAILED_HANDOFFS: u32 = 3;
+/// The rounds a work may be given beyond its recipe's, in all.
+pub const MORE_ROUNDS: u32 = 6;
+/// The turns of a work (its agent's and its reviewer's) a usage limit may refuse in a row
+/// before it waits for a person: they use no round and count as no failure.
+pub const LIMITED_TURNS: u32 = 12;
+/// Reviews of one delivery that failed, before the review is left to the person.
+pub const FAILED_REVIEWS: u32 = 3;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Work<C> {
     pub id: String,
@@ -63,8 +78,28 @@ pub struct Work<C> {
     /// The recipe (`name@version`) that opened it, and whose agent does it.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub from: Option<FromRecipe>,
-    /// Times it was handed to an agent, and the conversation to continue.
+    /// The rounds it used: times it was handed to an agent, not counting a handoff that
+    /// ended in an error with nothing delivered. And the conversation to continue.
     pub handoffs: u32,
+    /// Handoffs in a row that ended in an error with nothing delivered ([`FAILED_HANDOFFS`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failed_handoffs: u32,
+    /// The rounds given beyond the recipe's (`rounds` counts them in), [`MORE_ROUNDS`] at most.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_rounds: u32,
+    /// Turns in a row a usage limit refused ([`LIMITED_TURNS`]), and until when the last refusal
+    /// keeps the compartment's works from their agents (cleared by a turn that was not refused).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub limited_turns: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited_until: Option<String>,
+    /// Reviews of the delivery under review that failed ([`FAILED_REVIEWS`]).
+    #[serde(skip)]
+    pub failed_reviews: u32,
+    /// The last handoff ended in an error while the work was open: it used no round, unless
+    /// what was written is delivered after all.
+    #[serde(skip)]
+    unsettled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
     /// The role the conversation was with: another role starts a new one.
@@ -172,12 +207,22 @@ impl<C> Work<C> {
         match self.status {
             Status::Open if self.matter_ended.is_some() => Standing::Open,
             Status::Open if self.due => Standing::Due,
-            Status::Open if self.handoffs > 0 => Standing::Stuck,
+            // Handed on at all, not `handoffs`: turns that failed or were refused use no round.
+            Status::Open if !self.handed_at.is_empty() => Standing::Stuck,
             Status::Open => Standing::Open,
             Status::Delivered => Standing::Delivered,
             Status::Accepted => Standing::Accepted,
             Status::Rejected => Standing::Rejected,
         }
+    }
+
+    fn no_round_left(&self) -> bool {
+        self.from.as_ref().is_some_and(|f| self.handoffs >= f.rounds)
+    }
+
+    /// Sent back with no round left: nothing takes it further by itself.
+    pub fn rounds_spent(&self) -> bool {
+        self.standing() == Standing::Stuck && self.reworks > 0 && self.no_round_left()
     }
 
     pub fn next_action(&self) -> String
@@ -188,6 +233,10 @@ impl<C> Work<C> {
         match self.standing() {
             Standing::Delivered => format!("cpt work review {id} (in {c}'s folder)"),
             Standing::Due => format!("cpt work run --compartment {c} {id}"),
+            // Sent back or not: cpt work run refuses a work with no round left.
+            Standing::Stuck if self.no_round_left() => {
+                format!("cpt work rounds {id} --more <n> --reason <text> (in {c}'s folder): then it is handed on again; or finish it by hand")
+            }
             Standing::Stuck => format!("cpt work show {id}: then cpt work run --compartment {c} {id} (--role to change who)"),
             Standing::Open | Standing::Accepted | Standing::Rejected => String::new(),
         }
@@ -240,6 +289,12 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         notes: Vec::new(),
                         from,
                         handoffs: 0,
+                        failed_handoffs: 0,
+                        more_rounds: 0,
+                        limited_turns: 0,
+                        limited_until: None,
+                        failed_reviews: 0,
+                        unsettled: false,
                         conversation: None,
                         last_role: None,
                         reworks: 0,
@@ -261,6 +316,10 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                 if let Some(n) = l["note"].as_str().filter(|n| !n.is_empty()) {
                     w.notes.push(format!("{ev} by {by}: {n}"));
                 }
+                // Whether an agent may still be started for it by itself: a recipe's work
+                // with a round left.
+                let goes = |w: &Work<C>| w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
+                let limited = l["limited_until"].as_str().map(str::to_owned);
                 match ev {
                     "basis" => {
                         for d in l["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -278,10 +337,33 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         w.status = Status::Delivered;
                         w.delivery_hash = l["hash"].as_str().map(str::to_owned);
                         w.advice = None;
+                        w.failed_reviews = 0;
+                        // The turn ended in an error after it wrote the files: a round after all.
+                        if std::mem::take(&mut w.unsettled) {
+                            w.handoffs += 1;
+                            (w.failed_handoffs, w.limited_turns) = (0, 0);
+                        }
                     }
                     "advice" => {
                         w.advice = Some(json!({ "by": by, "role": l["role"], "verdict": l["verdict"], "run": l["run"], "error": l["error"],
-                                                "file": l["advice"]["file"], "sha256": l["advice"]["sha256"], "chars": l["advice"]["chars"] }))
+                                                "file": l["advice"]["file"], "sha256": l["advice"]["sha256"], "chars": l["advice"]["chars"] }));
+                        // A review that failed is asked again a few times; one a usage limit
+                        // refused waits for the limit instead.
+                        if limited.is_some() {
+                            w.limited_turns += 1;
+                        } else if l["error"].is_string() {
+                            w.failed_reviews += 1;
+                        }
+                        w.limited_until = limited;
+                    }
+                    "rounds" => {
+                        let more = u32::try_from(l["more"].as_u64().unwrap_or(0)).unwrap_or(0).min(MORE_ROUNDS - w.more_rounds);
+                        if let Some(f) = w.from.as_mut() {
+                            f.rounds += more;
+                            w.more_rounds += more;
+                            (w.failed_handoffs, w.limited_turns) = (0, 0);
+                        }
+                        w.due = w.status == Status::Open && goes(w);
                     }
                     "plan" if l["steps"].is_array() => w.plan = Some(json!({ "round": l["round"], "steps": l["steps"], "role": l["role"] })),
                     "step" | "direct" | "plan" => {
@@ -289,13 +371,28 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                                              "mode": l["mode"], "error": l["error"], "run": l["run"], "time": l["time"] }));
                     }
                     "handoff" => {
-                        w.handoffs += 1;
                         w.handed_at.push(l["time"].as_str().unwrap_or_default().to_owned());
-                        // A handoff that ended in error delivered nothing, so the work is due
-                        // for a bounded retry (rounds and the recipe's daily limit still apply).
+                        // A handoff that ended in error with nothing delivered uses no round:
+                        // the work is due again, a bounded number of times in a row (the
+                        // recipe's daily limit still applies). One a usage limit refused is no
+                        // failure either: the work waits for the limit (`limited_until`).
                         // A completed turn that simply wrote nothing stays stuck for a person.
-                        w.due =
-                            l["error"].is_string() && w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
+                        w.unsettled = l["error"].is_string() && w.status == Status::Open;
+                        if !w.unsettled {
+                            w.handoffs += 1;
+                            (w.failed_handoffs, w.limited_turns) = (0, 0);
+                            w.due = false;
+                        } else {
+                            if limited.is_some() {
+                                w.limited_turns += 1;
+                            } else {
+                                w.failed_handoffs += 1;
+                            }
+                            // Both bounds, whichever kind this one was: a refusal after the
+                            // last failure allowed does not start the work again.
+                            w.due = goes(w) && w.failed_handoffs < FAILED_HANDOFFS && w.limited_turns < LIMITED_TURNS;
+                        }
+                        w.limited_until = limited;
                         if let Some(c) = l["conversation"].as_str() {
                             w.conversation = Some(c.to_owned());
                         }
@@ -305,6 +402,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     "retract" => {
                         // A withdrawn acceptance invalidates the previous review.
                         w.advice = None;
+                        w.failed_reviews = 0;
                         w.status = Status::Delivered;
                         w.delivery_hash = l["hash"].as_str().map(str::to_owned);
                         w.out.clear();
@@ -319,7 +417,8 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                             Verdict::Rework => {
                                 w.reworks += 1;
                                 w.rework_note = l["note"].as_str().map(str::to_owned);
-                                w.due = w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
+                                (w.failed_handoffs, w.limited_turns) = (0, 0);
+                                w.due = goes(w);
                                 // Answers and check results belong to the review that gave
                                 // them: the next delivery is reviewed afresh.
                                 let criteria = &w.criteria;
@@ -361,6 +460,12 @@ mod tests {
         assert_eq!(stuck.standing(), Standing::Stuck);
         assert!(stuck.standing().matches("open") && !stuck.standing().matches("due"));
         assert!(stuck.next_action().starts_with("cpt work show w1"));
+        // The last round wrote nothing and nobody sent it back: only more rounds take it further.
+        rows.push(event("handoff", json!({})));
+        let spent = read(&rows);
+        assert!(!spent.rounds_spent(), "not sent back");
+        assert!(spent.next_action().starts_with("cpt work rounds w1 --more"));
+        rows.pop();
         stuck.matter_ended = Some("ended".into());
         assert_eq!(stuck.standing(), Standing::Open);
         assert!(stuck.next_action().is_empty());
@@ -375,6 +480,20 @@ mod tests {
             assert_eq!(done.standing(), standing);
             assert!(done.next_action().is_empty());
             rows.pop();
+        }
+    }
+
+    #[test]
+    fn a_work_whose_turns_all_failed_or_were_refused_is_stuck_once_it_is_no_longer_due() {
+        let failed = json!({"error":"no answer"});
+        let refused = json!({"error":"limit","limited_until":"2026-12-12T16:00:00Z"});
+        for (row, most) in [(failed, FAILED_HANDOFFS), (refused, LIMITED_TURNS)] {
+            let mut rows = vec![event("open", json!({"seq":1,"hash":"h","criteria":[],"recipe":"r@1","run_as":"writer","rounds":2}))];
+            for n in 1..=most {
+                rows.push(event("handoff", row.clone()));
+                let w = fold(&"b", rows.clone()).unwrap().remove("w1").unwrap();
+                assert_eq!((w.handoffs, w.standing()), (0, if n < most { Standing::Due } else { Standing::Stuck }), "turn {n}: {row}");
+            }
         }
     }
 

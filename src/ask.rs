@@ -810,11 +810,11 @@ impl Launcher {
     pub fn ask_tracked(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext_ref: &str) -> (crate::work::Handed, bool) {
         let mut started = false;
         let mut h = crate::work::Handed { role: role.to_owned(), ..Default::default() };
-        let mut go = || -> Result<Asked, String> {
+        let mut go = || -> Result<(Asked, Option<cpt_adapter::UsageLimit>), String> {
             let config = self.config.as_deref().ok_or("cpt's config folder is not set (HOME)")?;
             let (name, adapter) = agent_for(dir, config, None, Some(role))?;
             let exe = exe()?;
-            ask_streaming(
+            let asked = ask_streaming(
                 &Request {
                     cpt_exe: &exe,
                     cwd: dir,
@@ -834,10 +834,14 @@ impl Launcher {
                 },
                 None,
                 &mut |event| started |= matches!(event, AskEvent::TurnStarted { .. }),
-            )
+            )?;
+            // The agent's adapter says whether a failure is its plan's usage limit.
+            let limit = asked.turns.iter().find_map(|t| t.error.as_deref()).and_then(|e| adapter.usage_limit(e));
+            Ok((asked, limit))
         };
         match go() {
-            Ok(a) => {
+            Ok((a, limit)) => {
+                h.limit = limit;
                 h.error = a.turns.iter().find_map(|t| t.error.clone()).or_else(|| a.turns.is_empty().then(|| "the agent took no turn".to_owned()));
                 h.answer = a.turns.iter().map(|t| t.answer.as_str()).collect::<Vec<_>>().join("\n");
                 (h.llm, h.conversation, h.run) = (a.llm, a.conversation, a.run);

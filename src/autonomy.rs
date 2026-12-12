@@ -130,11 +130,19 @@ pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
 /// when its `what` names it, so a rule written before never widens on its own.
 /// For `act`: saying of a write whose outcome is unknown that it was made, or that it was
 /// not ([`crate::act::settle`]); a rule that makes writes does not also say how they ended.
-pub const OPT_IN: &[(&str, &str)] =
-    &[("label", "widen"), ("restore", "replace"), ("send", "reconcile"), ("act", crate::act::MADE), ("act", crate::act::NOT_MADE)];
+/// For `rework`: giving a work whose rounds ran out more of them ([`crate::work::more_rounds`]);
+/// a rule that sends work back does not also lift the bound on how often.
+pub const OPT_IN: &[(&str, &str)] = &[
+    ("label", "widen"),
+    ("restore", "replace"),
+    ("send", "reconcile"),
+    ("act", crate::act::MADE),
+    ("act", crate::act::NOT_MADE),
+    ("rework", crate::work::ROUNDS),
+];
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
-pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act"];
+pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework"];
 
 /// Whether a rule's `what` entry `w` names `a`'s operation: the same, or, ending in `*`,
 /// what starts so (`matter:company-b/*`); an operation of [`OPT_IN`] only by its name.

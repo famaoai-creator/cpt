@@ -210,6 +210,13 @@ pub struct Handed {
     /// The `cpt run` launch (its record has what it read and wrote).
     pub run: Option<String>,
     pub error: Option<String>,
+    /// The agent's plan refused the turn for its usage limit: until when no work of the
+    /// compartment is handed to an agent by itself (worked out by the handoff from `limit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited_until: Option<String>,
+    /// What the agent's adapter read of such a refusal.
+    #[serde(skip)]
+    pub limit: Option<cpt_adapter::UsageLimit>,
     /// What the agent answered (kept for advice; not in the handoff's record).
     #[serde(skip)]
     pub answer: String,
@@ -262,6 +269,55 @@ const ADVICE_KEPT: usize = 20_000;
 /// How much of that the answer to the second ask may take (it was asked for one line).
 const AGAIN_KEPT: usize = 2_000;
 
+/// The operation of the `rework` decision that gives a work more rounds: a rule takes it
+/// only when its `what` names it.
+pub const ROUNDS: &str = "rounds";
+/// The longest reason for more rounds (characters).
+const REASON_MAX: usize = 500;
+
+/// Why `w` cannot be given `more` rounds for `reason`, if it cannot: only a recipe's work
+/// that used its rounds up and still waits, [`cpt_work::work::MORE_ROUNDS`] at most in all.
+pub fn more_rounds_refused(w: &Work, more: u32, reason: &str) -> Option<String> {
+    use cpt_work::work::MORE_ROUNDS;
+    let id = &w.id;
+    let Some(f) = &w.from else {
+        return Some(format!("{id} was opened by no recipe, so it has no rounds: cpt work run --role <role> {id} hands it on to an agent"));
+    };
+    if !matches!(w.status, Status::Open | Status::Delivered) {
+        return Some(format!("{id} is {}; only work that is open or delivered is given rounds", format!("{:?}", w.status).to_lowercase()));
+    }
+    if let Some(why) = &w.matter_ended {
+        return Some(format!("{id} waits for nobody ({why}): cpt work run {id} hands it on if you still want it"));
+    }
+    if w.handoffs < f.rounds {
+        return Some(format!("{id} used {} of its {} rounds: it needs no more yet (cpt work run {id} hands it on)", w.handoffs, f.rounds));
+    }
+    let left = MORE_ROUNDS - w.more_rounds.min(MORE_ROUNDS);
+    if left == 0 {
+        return Some(format!("{id} was given {MORE_ROUNDS} rounds beyond its recipe's, the most a work gets: finish it by hand, or reject it"));
+    }
+    if more == 0 || more > left {
+        return Some(format!("--more is 1 to {left} for {id} (a work gets at most {MORE_ROUNDS} rounds beyond its recipe's; it was given {})", w.more_rounds));
+    }
+    if !crate::name::line_ok(reason, REASON_MAX) {
+        return Some(format!("give a reason: one line, at most {REASON_MAX} characters"));
+    }
+    None
+}
+
+/// Give a work whose rounds ran out `more` of them: a person's decision, or a rule's
+/// (`rework` with `what = ["rounds"]`), recorded with its reason. The work is due again
+/// when it is open; a delivered one has the rounds for its next rework.
+pub fn more_rounds(p: &Place, id: &str, more: u32, reason: &str, by: &str) -> Result<Work, crate::CptError> {
+    // Under the work's lock: two grants at once do not pass the most together.
+    let _acceptance = lock_acceptance(p, id)?;
+    if let Some(why) = more_rounds_refused(&get(p, id)?, more, reason) {
+        return Err(crate::CptError::refused(why));
+    }
+    append(&p.root, &p.compartment, id, "rounds", by, json!({ "more": more, "note": reason }))?;
+    get(p, id)
+}
+
 /// Record a reviewing agent's advice on a delivered work: shown to the person who reviews
 /// it, as a note. `verdict` is "ok" or "concerns" (what the advice starts with), or null.
 ///
@@ -295,7 +351,7 @@ fn record_advice(p: &Place, state: &Path, id: &str, h: &Handed, verdict: Option<
     let tail: String = tail.unwrap_or_default().chars().take(ADVICE_KEPT / 2).collect();
     let mut text: String = h.answer.trim().chars().take(ADVICE_KEPT - tail.chars().count()).collect();
     text.push_str(&tail);
-    let none = if again.is_some() { "no verdict, asked twice: the review is the person's" } else { "no verdict" };
+    let none = if again.is_some_and(|a| a.error.is_none()) { "no verdict, asked twice: the review is the person's" } else { "no verdict" };
     let dir = advice_dir(state, &p.compartment);
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let n = std::fs::read_dir(&dir).map(|r| r.count()).unwrap_or(0) + 1;

@@ -284,6 +284,11 @@ pub fn run(
                 }
                 Err(e) => {
                     work::event(place, &w.id, "plan", by, json!({ "role": orchestrator, "run": h.run, "round": round, "error": e }))?;
+                    // A usage limit says nothing of the plan: the round waits for it as it
+                    // was last saved (this planning again is not counted).
+                    if h.limit.is_some() {
+                        return Ok(Orchestrated { handed: last, mode: "plan" });
+                    }
                     failed = Some(format!("Your plan could not be used: {e}"));
                     save(state, &c.id, &w.id, &book)?;
                     continue;
@@ -316,6 +321,10 @@ pub fn run(
             if outcome == "done" {
                 book.done.push((s.id.clone(), after.into_iter().map(Option::unwrap_or_default).collect()));
                 save(state, &c.id, &w.id, &book)?;
+            } else if h.limit.is_some() {
+                // The member's plan refused the turn: planning again would not help. The
+                // steps done are kept, and this one runs when the limit ends.
+                return Ok(Orchestrated { handed: Handed { error: h.error, limit: h.limit, ..last }, mode: "plan" });
             } else {
                 let missing: Vec<String> = files.iter().zip(&after).filter(|(_, h)| h.is_none()).map(|(f, _)| rel(&c.dir, f)).collect();
                 step_failed = Some(format!(
