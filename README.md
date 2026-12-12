@@ -2011,6 +2011,9 @@ software-factory キット（issue から PR まで：案件ごとのチェッ�
   - 道具 `cargo_test`（引数 `test`）は `test`（引数 `target`）になりました。前の名前は、工程 develop の版 1 を固定しているラベルのために、同じ動きで答え続けます。工程の版 2 は `dev:test` を頼みます（状態の名前は同じなので、進行中の案件は、人が版 2 を固定した後、今の状態から続きます）。
   - キットが入れる skill は `implementer` になりました。`rust-implementer` は cpt のもので、キットの外（`docs/self-improvement/skills/`）にあります。ラベルの `[role.implementer]` の `skills` に前の名前だけを書いていると `implementer` が届かないので、足します。
 
+- **software-factory キットの版 3（PR の CI を追う）：** レビューを待つ間、PR のいちばん新しいコミットの検査も見ます。落ちた検査（ログの終わりを付けて）と、ベースとの衝突（新しいベースを案件の木にマージして）は、同じブランチと PR のまま実装役に戻します。回数は `implement` の上限（5回）に入り、使い切ると cpt が案件を止めて人に知らせます。変更のせいでない失敗は、`act` の判断（人か規則）を通して、失敗したジョブを1つのコミットに1回だけ流し直せます。必須の検査が無い、読めない、検査が1つも無いときは「通った」とは言わず、それぞれ別の語で示します。自分のアカウントで開いた PR に変更を求めるための、決まった形のコメントも選べます。書き方と勧める設定は[キットの README](kits/software-factory/README.md#following-the-pull-requests-ci)にあります。
+  - **既存の環境に効く変更：** 入れてある版 2 は、入れ直すまでそのまま動きます。版 3 の工程を固定するときは、接続 `dev` の `effects` と規則に `ci_notes`・`onto_base`（と、`effects` に `rerun_failed`）を足します（[手順](kits/software-factory/README.md#moving-from-version-2-of-the-kit)）。足さないと、道具の宣言が無いと言って cpt が案件を止めます。
+
 software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。
 
 ```toml

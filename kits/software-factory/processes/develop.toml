@@ -1,13 +1,14 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 2
+version = 3
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
 
-# Version 2: the tests are asked for as dev:test (version 1 named one build tool's). The
-# states and edges are version 1's, by the same names, so a matter under way goes on from
-# the state it is in once the person pins this version.
+# Version 2: the tests are asked for as dev:test (version 1 named one build tool's).
+# Version 3: while it waits for the review, the pull request's CI is followed too (read_ci,
+# onto_base, rerun, wait_person). The states of the versions before keep their names, so a
+# matter under way goes on from the state it is in once the person pins this version.
 #
 # The process knows no project: what the tests and the checks are is the operator's project
 # definition (the connector's DEV_MCP_PROJECT).
@@ -107,10 +108,27 @@ binds = { pr = "pr", repo = "repo" }
 # review: the person reviews the pull request. The source gh-review follows it. Waiting on
 # a person takes no slot (the tree stays; its idle build output may be pruned). Asked for
 # changes: their notes are fetched and the implementer goes again on the same branch.
+# The same for CI: failed checks and a conflict with the base go to the implementer, each
+# round counted in implement's max_visits. Its other words (passed, none, incomplete,
+# unknown) move nothing: they are there to read (cpt matter show). The source says nothing
+# of CI once the person spoke, so their word is followed first.
 [state.review]
 
 [fact."pr.review"]
 from = "source:gh-review"
+
+[fact."pr.checks"]
+from = "source:gh-review"
+
+[[edge]]
+from = "review"
+to = "read_ci"
+cause = { fact = "pr.checks", is = { state = "failed" } }
+
+[[edge]]
+from = "review"
+to = "onto_base"
+cause = { fact = "pr.checks", is = { state = "conflict" } }
 
 [[edge]]
 from = "review"
@@ -138,6 +156,112 @@ from = "read_review"
 to = "implement"
 cause = { act = "dev:review_notes", is = { status = "success" } }
 note = "the reviewer asked for changes on the pull request: read work/reviews/ (the file named after the id in your tree's path) and change the code in your tree; the next publish adds to the same pull request"
+
+# read_ci: the failed jobs and the end of their logs, written to work/reviews/<matter>.ci.md.
+# The commit they are of and whether the base fails in the same jobs are kept, for whoever
+# decides on a re-run. Nothing fails any more (run again meanwhile): back to the review.
+# When implement's max_visits is used up, cpt holds the matter here and says so; a person
+# may then move it to wait_person, where the pull request is followed to its end.
+[state.read_ci]
+actions = [{ tool = "dev:ci_notes", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}" } }]
+do = "dev:ci_notes"
+max_visits = 10
+timeout = "1h"
+
+[[edge]]
+from = "read_ci"
+to = "implement"
+cause = { act = "dev:ci_notes", is = { status = "success" } }
+binds = { ci_head = "head", base_failed = "base_failed" }
+note = "CI failed on the pull request: read the .ci.md file in work/reviews/ named after the id in your tree's path, and fix what your change broke. If it did not cause it, change nothing and say why in your report under the heading: Not caused by this change"
+
+[[edge]]
+from = "read_ci"
+to = "review"
+cause = { act = "dev:ci_notes", is = { status = "none" } }
+
+[[edge]]
+from = "read_ci"
+to = "wait_person"
+cause = { person = true }
+
+# onto_base: the pull request conflicts with its base (others were merged meanwhile), so
+# GitHub runs no checks on it. The newest base is merged into the tree; the conflict is the
+# implementer's, and the next publish commits the merge on the same branch.
+[state.onto_base]
+actions = [{ tool = "dev:onto_base", args = { matter = "{matter.id}" } }]
+do = "dev:onto_base"
+max_visits = 10
+timeout = "1h"
+
+[[edge]]
+from = "onto_base"
+to = "implement"
+cause = { act = "dev:onto_base", is = { status = "success" } }
+note = "the pull request conflicted with its base, which is now merged into your tree: read the .ci.md file in work/reviews/ named after the id in your tree's path, and settle the files it lists (no conflict marker may stay), keeping both changes"
+
+[[edge]]
+from = "onto_base"
+to = "wait_person"
+cause = { person = true }
+
+# rerun: the implementer changed nothing and its report says why the failure is not its
+# change's. One re-run of the commit's failed jobs: a write outside the machine, so it goes
+# through cpt's act decision like publish, with what the base does in the same jobs among
+# its arguments. The connector refuses a second one for the same commit.
+[[edge]]
+from = "publish"
+to = "rerun"
+cause = { act = "dev:publish", is = { status = "rerun" } }
+
+[state.rerun]
+actions = [{ tool = "dev:rerun_failed", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}", head = "{matter.ci_head}", base_failed = "{matter.base_failed}" } }]
+do = "dev:rerun_failed"
+
+[[edge]]
+from = "rerun"
+to = "review"
+cause = { act = "dev:rerun_failed", is = { status = "success" } }
+
+[[edge]]
+from = "rerun"
+to = "wait_person"
+cause = { act = "dev:rerun_failed", is = { status = "failure" } }
+
+[[edge]]
+from = "rerun"
+to = "wait_person"
+cause = { person = true }
+
+# wait_person: CI still fails, the implementer says it is not the change's, and the one
+# re-run is used (or cannot be made). No more rounds: a person decides. What they do on the
+# pull request is followed; checks that pass after all, or the person, send it back to review.
+[state.wait_person]
+
+[[edge]]
+from = "wait_person"
+to = "review"
+cause = { fact = "pr.checks", is = { state = "passed" } }
+
+[[edge]]
+from = "wait_person"
+to = "review"
+cause = { person = true }
+
+[[edge]]
+from = "wait_person"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "wait_person"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "wait_person"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
 
 # tidy: the PR is merged (or closed): the tree and its build output go.
 [state.tidy]

@@ -1,14 +1,17 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 2
-description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
+version = 3
+description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
 processes = ["processes/develop.toml"]
 skills = ["skills/implementer"]
 programs = ["bin/dev-mcp.py", "bin/factory-status.py"]
 
-# The pull request's review, followed while the matter waits on it (the fact pr.review:
-# merged, closed, changes_requested, approved). Reads api.github.com only, through cpt's
-# door, with the compartment's github secret.
+# The pull request, followed while the matter waits on it: its review (the fact pr.review:
+# merged, closed, changes_requested, approved) and its CI (pr.checks: failed, passed,
+# conflict, none, incomplete, unknown). Reads api.github.com only, through cpt's door, with
+# the compartment's github secret.
+# Where the factory opens pull requests with your own account, let your comments ask for
+# changes: in sources.toml add "--ask-by", "<your login>" to the command (see the README).
 [source.gh-review]
 command = ["bin/gh-review.py"]
 hosts = ["api.github.com"]
@@ -64,7 +67,7 @@ kind = "llm"
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "onto_base" = "reversible", "rerun_failed" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
 env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures" }
 # DEV_MCP_PROJECT = "/abs/path/<project>.json" (needed; yours to add): the project definition
 # (cpt.dev-project/1): the test command, the checks, the build's environment and output
@@ -83,13 +86,14 @@ env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{com
 # DEV_MCP_BASE / DEV_MCP_REMOTE (optional): the PR's base branch (main) and the remote (origin).
 # publish pushes and opens the PR with git and gh: give gh a token of the compartment's
 # secrets, GH_TOKEN = "{secret:github}" (cpt secret set <compartment> github).
+# DEV_MCP_ASK_BY = "<your login>": with the source's --ask-by, the same accounts.
 """
 autonomy = """
 # The verification test run is local, reversible, and bounded by the connector.
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "test", "checks", "project", "review_notes"]
+tools = ["workspace", "test", "checks", "project", "review_notes", "ci_notes", "onto_base"]
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
@@ -109,4 +113,6 @@ mode = "live"
 # compartment = "<compartment>"
 # tools = ["publish"]
 # mode = "live"
+# The same for running a commit's failed CI jobs again (tools = ["rerun_failed"]), which the
+# connector does at most once per commit.
 """
