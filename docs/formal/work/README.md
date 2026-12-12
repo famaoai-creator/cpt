@@ -20,6 +20,7 @@ python3 e8_matter_decision.py
 python3 e10_matter_ended_work.py
 python3 e11_queue_sync.py
 python3 e12_hold_during_poll.py
+python3 e13_matter_wait.py
 ```
 
 どれも、期待どおりなら終了コード0です。期待どおりとは、直す前のコード（と変異）で反例が見つかり、今のコードで性質が成り立つことです。
@@ -40,6 +41,7 @@ python3 e12_hold_during_poll.py
 | E10 | `src/matter.rs` の `abandon`・`person_move`、`crates/cpt-work/src/matter.rs` の `ended_why`、`src/work.rs` の `load`、`src/handoff.rs` の `run_with`（`Pick::Due`）・`hand_one` | 終わった案件（abandon、または作業を待たない辺で終わりの状態に入った案件）の作業は、poll がひとりでにエージェントへ渡さない（A1）。エージェントが動いている間に案件が終わったとき、その提出に規則は判定しない（A2）。案件を終えることは、作業の行・証拠・ファイルを変えない（A3） | 誤りを見つけたので直しました（下記7）。直した後はすべての状態で成り立ちます。直す前は、abandon の後に poll が作業を渡す反例（2手）が出ます。ターンの後に案件の終わりを見ない変異では、終わった案件の作業を規則が判定する反例（4手）が出ます |
 | E11 | `src/queue.rs` の `sync` と `crates/cpt-services/src/queue.rs` の `Store::sync` | 待機中の判断を件名から引く方式が、先頭から探す方式と同じ結果を返す。同じ入力で再同期しても変化しない | 2,040 通りで一致。情報の持ち出し条件が変わっても ID を再利用する、重複時に末尾を優先する、対話を閉じる、期限に達したものを残す、同じ問いを二重に作るという5つの変異でそれぞれ反例が出ます |
 | E12 | `src/handoff.rs` の `run_with`（`Pick::Due`）・`hand_one`・`hold_scopes`、`src/autonomy.rs` の `hold`・`held` | poll が選んだ作業のターンは、hold がかかっている間は始まらない（H1）。hold で始まらなかった作業は、そのまま `open`・`due` で、`rounds` を使わない（H2） | 誤りを見つけたので直しました（下記9）。直した後はすべての状態で成り立ちます。直す前は、poll が作業を選んだ後にかけた hold の中で、選ばれた作業のターンが始まる反例（3手）が出ます。hold で止めた作業に受け渡しの行を残す変異では、起動していない作業が `rounds` を使う反例（H2、3手）が出ます |
+| E13 | `crates/cpt-work/src/matter.rs` の `WriteIndex::waiting` | 区画と案件ごとにまとめた書き込みから、従来の全件走査と同じ決定待ち一覧と待ち理由を得る | 書き込み0〜2件の7,448通りで一致。区画または案件を区別しない、前回の滞在や終了済み案件の結果不明を拾う、結果不明より保留を優先する、という5つの変異すべてで反例を確認しました。表示文や実行権限は対象外です。 |
 | E6 | `src/matter.rs` の `unheld_after`、`src/act.rs` の `finish`（Z3） | `unheld_after` が真なら、hold の解除は答えが来た後 | どの時刻でも成り立つことを証明しました。直す前は、頼んだのと同じ秒の解除で真になる反例が出ます |
 
 ロックの中の区間（fates のロック、案件のロック、作業のロック、取り込みのロック）は、モデルでは1つの不可分な手として扱っています。ロックの外の読み書き（ファイルの読み、ログへの追記、ファイルの保存）は、それぞれ別の手です。

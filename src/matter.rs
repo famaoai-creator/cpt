@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use cpt_work::matter::{ended_why, fold, ActRec, FactRec, Matter, Status, ACCESS};
+pub use cpt_work::matter::{ended_why, fold, ActRec, FactRec, Matter, Status, Wait, WriteIndex, ACCESS};
 /// The operator's source programs: `<config>/sources.toml`.
 pub const SOURCES_FILE: &str = "sources.toml";
 const MOVES_PER_TICK: usize = 16;

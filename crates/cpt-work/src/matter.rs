@@ -67,6 +67,73 @@ pub struct Matter {
     pub used: BTreeSet<String>,
 }
 
+/// Group host-selected writes once for a whole list, preserving their input order.
+/// Only identifiers are needed here, never envelopes, credentials or arguments.
+#[derive(Default)]
+pub struct WriteIndex<'a> {
+    by_matter: BTreeMap<(&'a str, &'a str), Writes<'a>>,
+}
+
+#[derive(Default)]
+struct Writes<'a> {
+    pending: Vec<String>,
+    unsettled: Vec<Unsettled<'a>>,
+}
+
+struct Unsettled<'a> {
+    id: &'a str,
+    state: Option<&'a str>,
+    entry: Option<u64>,
+}
+
+/// The highest-priority reason, independent of how the CLI describes it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wait<'a> {
+    Settle(Vec<String>),
+    Held(&'a str),
+    Decision,
+    Work(&'a str),
+    Cause,
+    None,
+}
+
+impl<'a> WriteIndex<'a> {
+    pub fn pending(&mut self, c: &'a str, matter: &'a str, id: &str) {
+        self.by_matter.entry((c, matter)).or_default().pending.push(format!("{c}/{id}"));
+    }
+
+    pub fn unsettled(&mut self, c: &'a str, matter: &'a str, id: &'a str, state: Option<&'a str>, entry: Option<u64>) {
+        self.by_matter.entry((c, matter)).or_default().unsettled.push(Unsettled { id, state, entry });
+    }
+
+    pub fn waiting<'b>(&'b self, m: &'b Matter, held: Option<&'b str>) -> (&'b [String], Wait<'b>) {
+        let writes = self.by_matter.get(&(m.compartment.as_str(), m.id.as_str()));
+        let pending = writes.map_or(&[][..], |w| w.pending.as_slice());
+        if m.status == Status::Active {
+            // Older envelopes may lack a state or entry. A known mismatch rules one out.
+            let unknown: Vec<_> = writes
+                .into_iter()
+                .flat_map(|w| &w.unsettled)
+                .filter(|a| a.state.is_none_or(|s| s == m.state) && a.entry.is_none_or(|n| n == m.entered_seq))
+                .map(|a| format!("{}/{}", m.compartment, a.id))
+                .collect();
+            if !unknown.is_empty() {
+                return (pending, Wait::Settle(unknown));
+            }
+        }
+        let reason = if let Some(scope) = held {
+            Wait::Held(scope)
+        } else if !pending.is_empty() {
+            Wait::Decision
+        } else if m.status == Status::Active {
+            m.work.as_deref().map_or(Wait::Cause, Wait::Work)
+        } else {
+            Wait::None
+        };
+        (pending, reason)
+    }
+}
+
 pub fn event_sequence(l: &Value) -> u64 {
     l["seq"].as_u64().unwrap_or(0)
 }
@@ -182,6 +249,34 @@ pub fn ended_why(matters: &BTreeMap<String, Matter>, opened_by: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_uses_the_current_entry_and_never_another_compartments_writes() {
+        let start = json!({"allowed":true,"access":"matter","compartment":"b","event":"open","matter":"m1","state":"check","seq":5});
+        let mut m = fold(&[start]).remove("m1").unwrap();
+        let mut writes = WriteIndex::default();
+        writes.pending("a", "m1", "other");
+        writes.unsettled("a", "m1", "other", None, None);
+        writes.unsettled("b", "m2", "elsewhere", None, None);
+        writes.unsettled("b", "m1", "old", Some("check"), Some(1));
+        writes.unsettled("b", "m1", "wrong", Some("review"), None);
+        assert_eq!(writes.waiting(&m, None), (&[][..], Wait::Cause));
+        m.work = Some("w1".into());
+        assert_eq!(writes.waiting(&m, None).1, Wait::Work("w1"));
+        writes.pending("b", "m1", "a2");
+        writes.pending("b", "m1", "a1");
+        assert_eq!(writes.waiting(&m, None).1, Wait::Decision);
+        assert_eq!(writes.waiting(&m, Some("all")).1, Wait::Held("all"));
+        writes.unsettled("b", "m1", "new", Some("check"), Some(5));
+        writes.unsettled("b", "m1", "legacy", None, None);
+        let (pending, reason) = writes.waiting(&m, Some("all"));
+        assert_eq!(pending, ["b/a2", "b/a1"]);
+        assert_eq!(reason, Wait::Settle(vec!["b/new".into(), "b/legacy".into()]));
+        m.status = Status::Abandoned;
+        assert_eq!(writes.waiting(&m, None).1, Wait::Decision);
+        assert_eq!(WriteIndex::default().waiting(&m, None).1, Wait::None);
+    }
+
     #[test]
     fn only_an_allowed_end_retires_the_work() {
         let start = json!({"allowed":true,"access":"matter","event":"open","matter":"m1","state":"review"});

@@ -15,6 +15,7 @@
 |---|---|---|
 | どの区画に属するか | `cpt which <path>` | [所属と読み書き](reference/access.md#rules) |
 | 何が回答を待っているか | `cpt queue` | [質問への回答](reference/queue.md#ask) |
+| どの作業に対応が必要か | `cpt work list --status open` | [再試行と確認待ち](reference/work.md#run-work) |
 | 案件がどこで止まったか | `cpt matter list` | [工程と遷移](reference/process.md#matter) |
 | 書き込みが完了したか | `cpt act list` | [結果不明の扱い](reference/process.md#act) |
 | 規則が何を決めたか | `cpt autonomy digest` | [判断の委任](reference/autonomy.md) |

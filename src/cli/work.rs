@@ -209,9 +209,9 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
             _ => return Err(usage_of(&["work", "list"])),
         }
     }
-    const STANDS: [&str; 6] = ["open", "due", "stuck", "delivered", "accepted", "rejected"];
-    if let Some(s) = status.filter(|s| !STANDS.contains(s)) {
-        return Err(format!("--status is one of {}; not {s:?}", STANDS.join(", ")).into());
+    let stands = cpt::work::Standing::ALL.map(cpt::work::Standing::word);
+    if let Some(s) = status.filter(|s| !stands.contains(s)) {
+        return Err(format!("--status is one of {}; not {s:?}", stands.join(", ")).into());
     }
     let root = root_of(dir, cwd)?;
     if compartment.is_none() && dir.is_none() {
@@ -226,30 +226,17 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
             continue;
         }
         for w in cpt::work::load(&root, &c)?.values() {
-            let st = format!("{:?}", w.status).to_lowercase();
-            let rounds = w.from.as_ref().map(|f| f.rounds);
-            // Open, handed, not due: it waits for a person (cpt work run <id>, or close it).
-            // A work whose matter ended is neither: it waits for nobody, and `why` says so.
-            let stands = match st.as_str() {
-                "open" if w.due => "due",
-                "open" if w.handoffs > 0 && w.matter_ended.is_none() => "stuck",
-                s => s,
-            };
-            if status.is_some_and(|s| s != stands && !(s == "open" && st == "open")) {
+            let standing = w.standing();
+            if status.is_some_and(|s| !standing.matches(s)) {
                 continue;
             }
             items.push(json!({
-                "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": st, "stands": stands, "goal": w.goal,
-                "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": rounds,
+                "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
+                "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
                 "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
                 "why": w.matter_ended,
                 "waits": waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again })),
-                "next": match stands {
-                    "delivered" => format!("cpt work review {} (in {c}'s folder)", w.id),
-                    "due" => format!("cpt work run --compartment {c} {}", w.id),
-                    "stuck" => format!("cpt work show {}: then cpt work run --compartment {c} {} (--role to change who)", w.id, w.id),
-                    _ => String::new(),
-                },
+                "next": w.next_action(),
             }));
         }
     }
