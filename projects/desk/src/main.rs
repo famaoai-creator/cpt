@@ -2766,10 +2766,11 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("cpt-desk-awake-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let (adapter, asked) = (dir.join("machine"), dir.join("asked"));
-            std::fs::write(&adapter, format!("#!/bin/sh\necho \"$@\" > {}\nexec sleep 30\n", asked.display())).unwrap();
+            std::fs::write(&adapter, "#!/bin/sh\nasked=$1\nshift\nprintf '%s\\n' \"$@\" > \"$asked\"\nexec sleep 30\n").unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let mut a = Awake::start(&adapter).unwrap();
+            let settings = with("stay_awake", json!([adapter, asked, "argument with spaces"])).unwrap();
+            let mut a = Awake::start(settings.stay_awake.as_deref().unwrap()).unwrap();
             assert!(a.0.try_wait().unwrap().is_none(), "running");
             for _ in 0..100 {
                 if asked.exists() {
@@ -2777,7 +2778,7 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), format!("awake --pid {}", std::process::id()));
+            assert_eq!(std::fs::read_to_string(&asked).unwrap().trim(), format!("argument with spaces\nawake\n--pid\n{}", std::process::id()));
             let pid = a.0.id();
             drop(a);
             let gone = std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| !s.success()).unwrap_or(true);
