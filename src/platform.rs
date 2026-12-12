@@ -298,6 +298,28 @@ impl Ancestry {
     }
 }
 
+/// Windows must positively report the end of the chain. Keep any complete
+/// prefix even on failure, since a launch in it is sufficient evidence.
+fn windows_ancestry(stdout: &[u8], success: bool, max: usize) -> Ancestry {
+    let mut out = Vec::new();
+    let text = String::from_utf8_lossy(stdout);
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Ok(pid) = line.trim().parse::<u32>() else { break };
+        if pid == 0 {
+            if success && lines.next().is_none() {
+                return Ancestry::Whole(out);
+            }
+            break;
+        }
+        if out.len() == max {
+            break;
+        }
+        out.push(pid);
+    }
+    Ancestry::Cut(out)
+}
+
 /// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0), and
 /// whether the walk reached the chain's end: a look-up that fails or is refused (a
 /// sandbox denying `ps`, a `/proc` entry that cannot be read) cuts the chain short, and
@@ -307,14 +329,7 @@ pub fn ancestry(pid: u32, max: usize) -> Ancestry {
     match Os::host() {
         Os::Win32 => {
             let Some(o) = quiet(&parents_argv(Os::Win32, pid)) else { return Ancestry::Cut(out) };
-            if !o.status.success() {
-                return Ancestry::Cut(out);
-            }
-            out.extend(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).take_while(|p| *p > 1));
-            if out.len() > max {
-                out.truncate(max);
-                return Ancestry::Cut(out);
-            }
+            return windows_ancestry(&o.stdout, o.status.success(), max);
         }
         os => {
             let mut p = pid;
@@ -987,6 +1002,22 @@ mod tests {
         assert!(m.apple && !Facts::of(Os::Linux).apple);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_missing_process_is_not_the_end_of_a_chain() {
+        assert!(matches!(ancestry(u32::MAX, 64), Ancestry::Cut(c) if c.is_empty()));
+    }
+
+    #[test]
+    fn windows_requires_a_successful_explicit_end_and_keeps_the_valid_prefix() {
+        assert!(matches!(windows_ancestry(b"7\r\n2\r\n0\r\n", true, 2), Ancestry::Whole(c) if c == [7, 2]));
+        assert!(matches!(windows_ancestry(b"", true, 64), Ancestry::Cut(c) if c.is_empty()));
+        for (output, success) in [("7", true), ("7\nbad\n0", true), ("7\n0\n3", true), ("7\n0", false), ("7", false)] {
+            assert!(matches!(windows_ancestry(output.as_bytes(), success, 64), Ancestry::Cut(c) if c == [7]));
+        }
+        assert!(matches!(windows_ancestry(b"7\n2\n0", true, 1), Ancestry::Cut(c) if c == [7]));
+    }
+
     #[test]
     fn each_os_stops_and_asks_about_processes_its_own_way() {
         assert_eq!(stop_argv(Os::Darwin, 42, Stop::Ask), ["/bin/kill", "-TERM", "42"]);
@@ -1007,8 +1038,11 @@ mod tests {
         assert!(alive(me));
         assert_eq!(started(me), started(me));
         assert!(!parents(me, 64).is_empty());
-        // The chain of this process reads whole on a machine that answers look-ups.
-        assert!(matches!(ancestry(me, 64), Ancestry::Whole(ref c) if !c.is_empty()));
+        // Windows can retain the PID of an exited parent. Missing CIM rows
+        // cannot certify a complete chain.
+        if Os::host() != Os::Win32 {
+            assert!(matches!(ancestry(me, 64), Ancestry::Whole(ref c) if !c.is_empty()));
+        }
         // A walk of depth zero is cut short by definition: the chain may continue.
         assert!(matches!(ancestry(me, 0), Ancestry::Cut(ref c) if c.is_empty()));
         assert!(!alive(0));

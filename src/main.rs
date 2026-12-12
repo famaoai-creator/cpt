@@ -610,7 +610,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         // programs built on cpt (cpt_client::Cpt::require_operator), so none has to guess
         // from variables a session can remove.
         ["caller"] => {
-            let evidence = if env_session.is_some() { SessionEvidence::Inside("variables") } else { session_evidence() };
+            let evidence = session_evidence();
             let (session, by, unclear) = match evidence {
                 SessionEvidence::Inside(by) => (true, Some(by), None),
                 SessionEvidence::Outside => (false, None, None),
@@ -618,7 +618,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 // every person-only command: `session` stays true and `unclear` says why.
                 SessionEvidence::Indeterminate(why) => (true, None, Some(why)),
             };
-            print_json("cpt.caller/1", &json!({ "session": session, "by": by, "unclear": unclear, "person": person(env_session.as_deref()) }));
+            print_json("cpt.caller/1", &json!({ "session": session, "by": by, "unclear": unclear, "person": !session && operator_present() }));
             Ok(ExitCode::SUCCESS)
         }
         ["which", path] => {
@@ -1114,10 +1114,11 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
 }
 
 fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
-    if person(env_session) {
+    let evidence = if env_session.is_some() { SessionEvidence::Inside("variables") } else { session_evidence() };
+    if matches!(evidence, SessionEvidence::Outside) && operator_present() {
         return Ok(());
     }
-    if let SessionEvidence::Indeterminate(why) = session_evidence() {
+    if let SessionEvidence::Indeterminate(why) = evidence {
         let why = match why {
             "launches" => "the tree's launches cannot be read",
             _ => "the parent processes cannot all be read",
@@ -1164,8 +1165,12 @@ fn hook_deadline() -> std::time::Duration {
 }
 
 fn person(env_session: Option<&str>) -> bool {
+    env_session.is_none() && !under_a_session() && operator_present()
+}
+
+fn operator_present() -> bool {
     use std::io::IsTerminal;
-    env_session.is_none() && !under_a_session() && (std::io::stdin().is_terminal() || by_console())
+    std::io::stdin().is_terminal() || by_console()
 }
 
 /// Whether the person's console runs this cpt, with the grant the person gave it at a
@@ -1222,7 +1227,7 @@ enum SessionEvidence {
 }
 
 /// The evidence, from the pieces the system can give: whether a session's variables are
-/// set, the running launches' pids of the current folder's tree (`None`: the folder is
+/// set, the candidate launches' pids of the current folder's tree (`None`: the folder is
 /// in no managed tree, so there is nothing to match the parents against), and the parent
 /// chain — asked for only when there is something to match it against.
 fn evidence_of(vars: bool, scan: Option<Result<Vec<u32>, ()>>, chain: impl FnOnce() -> cpt::platform::Ancestry) -> SessionEvidence {
@@ -1248,12 +1253,16 @@ fn evidence_of(vars: bool, scan: Option<Result<Vec<u32>, ()>>, chain: impl FnOnc
 /// The evidence for this process: its variables, the tree of its current folder, and
 /// its parent processes.
 fn session_evidence() -> SessionEvidence {
-    let vars = ["CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some());
-    let scan = std::env::current_dir()
-        .ok()
-        .and_then(|d| find_root(&d))
-        .map(|root| cpt::life::unfinished_runs(&root).map(|runs| runs.into_iter().filter(cpt::life::running).map(|r| r.pid).collect()).map_err(|_| ()));
-    evidence_of(vars, scan, || cpt::platform::ancestry(std::process::id(), 64))
+    let vars = ["CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some());
+    let scan = || -> Result<Option<Vec<u32>>, ()> {
+        let cwd = std::env::current_dir().map_err(|_| ())?;
+        let Some(root) = cpt::locate::checked_root(&cwd).map_err(|_| ())? else { return Ok(None) };
+        // A separate alive() probe conflates "not running" with "cannot
+        // inspect". Match unfinished launches against the actual ancestry.
+        let runs = cpt::life::unfinished_runs(&root).map_err(|_| ())?;
+        Ok(Some(runs.into_iter().filter(cpt::life::matches_launch_pid).map(|r| r.pid).collect()))
+    };
+    evidence_of(vars, if vars { None } else { scan().transpose() }, || cpt::platform::ancestry(std::process::id(), 64))
 }
 
 fn ask(prompt: &str) -> Result<String, CptError> {
