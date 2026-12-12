@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.dev-project/1",
+  "x-owner": "kits/software-factory",
+  "title": "A project definition of the software-factory kit: what the dev connector runs for one project. The operator's file (DEV_MCP_PROJECT), outside the checkout and the kit's folder.",
+  "type": "object",
+  "required": ["schema", "name", "test"],
+  "additionalProperties": false,
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },
+    "argv": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 4000 } },
+    "added": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 4000 } },
+    "path": { "type": "string", "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" },
+    "env": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,99}$", "not": { "pattern": "^(GH_TOKEN$|GITHUB_TOKEN$|CPT_)" } },
+      "additionalProperties": { "type": "string", "maxLength": 4000 }
+    }
+  },
+  "properties": {
+    "schema": { "const": "cpt.dev-project/1" },
+    "name": { "$ref": "#/$defs/name" },
+    "test": {
+      "type": "object",
+      "required": ["argv"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "$ref": "#/$defs/argv", "description": "The full test run: a command and its arguments, never a shell line." },
+        "target": { "$ref": "#/$defs/added", "description": "Arguments added for one target; {target} stands once, where the name is put." },
+        "filter": { "$ref": "#/$defs/added", "description": "Arguments added for a filter; {filter} stands once, where the text is put." }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "required": ["name", "argv"],
+        "additionalProperties": false,
+        "properties": { "name": { "$ref": "#/$defs/name" }, "argv": { "$ref": "#/$defs/argv" } }
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "output": { "$ref": "#/$defs/path", "description": "The build's output folder in the checkout (default .sf-target): pruned when idle, never published." },
+        "env": { "$ref": "#/$defs/env", "description": "Variables of every build, test and check. {output}: the output folder; {jobs}: the cores to use." },
+        "lean_env": { "$ref": "#/$defs/env", "description": "The same, set unless DEV_MCP_LEAN=0." }
+      }
+    },
+    "failures": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "names": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression (multi-line) whose first group is a failed test's name." },
+        "blocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "description": "Regular expressions (multi-line, dot matches a line's end), tried in order: the matches of the first that matches are shown. None: the end of the output."
+        }
+      }
+    },
+    "skills": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/name" } },
+    "documents": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/path" } }
+  }
+}

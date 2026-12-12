@@ -924,7 +924,7 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
         t.config.join("connections.toml"),
         format!(
             "[dev]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [{:?}, {:?}]\n\
-             effects = {{ cargo_test = \"reversible\", checks = \"reversible\", workspace = \"reversible\", publish = \"reversible\" }}\n",
+             effects = {{ test = \"reversible\", cargo_test = \"reversible\", checks = \"reversible\", project = \"reversible\", workspace = \"reversible\", publish = \"reversible\" }}\n",
             t.base.join("fake.py"),
             t.base.join("seen.jsonl")
         ),
@@ -948,17 +948,22 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     assert!(places.contains("b/work/changes/m1.md"), "{places}");
     t.launch("r1", Some(&w));
     let before = t.seen().len();
-    for (tool, args) in [("cargo_test", json!({ "matter": "m1", "test": "kit", "filter": "one" })), ("checks", json!({ "matter": "m1" }))] {
+    for (tool, args) in
+        [("test", json!({ "matter": "m1", "target": "kit", "filter": "one" })), ("checks", json!({ "matter": "m1" })), ("project", json!({ "matter": "m1" }))]
+    {
         let a = t.call_of("dev", "r1", tool, args);
         assert_eq!(a["result"]["structuredContent"]["status"], "success", "{tool}: {a}");
     }
-    assert_eq!(t.seen().len(), before + 2);
-    // Another matter's tree, the shared base (no matter), the pull request: not its to ask.
-    for (tool, args) in [("cargo_test", json!({ "matter": "m2" })), ("cargo_test", json!({})), ("publish", json!({ "matter": "m1" }))] {
+    assert_eq!(t.seen().len(), before + 3);
+    // Another matter's tree, the shared base (no matter), the pull request, and the tool's
+    // former name (this version of the process does not list it): not its to ask.
+    for (tool, args) in
+        [("test", json!({ "matter": "m2" })), ("test", json!({})), ("publish", json!({ "matter": "m1" })), ("cargo_test", json!({ "matter": "m1" }))]
+    {
         let a = t.call_of("dev", "r1", tool, args);
         assert!(a["error"]["message"].as_str().is_some_and(|w| w.contains("refuses this write")), "{tool}: {a}");
     }
-    assert_eq!(t.seen().len(), before + 2, "the connector saw none of them");
+    assert_eq!(t.seen().len(), before + 3, "the connector saw none of them");
     let m = tick();
     assert_eq!(m["state"], "implement", "only the accepted work moves it: {m}");
 }
@@ -1236,7 +1241,11 @@ fn the_dev_connector_answers_an_error_when_a_tool_raises_and_goes_on() {
 #[test]
 fn the_dev_connectors_publish_reads_the_matters_own_note_only_and_goes_on_without_one() {
     let t = T::new();
-    let (trees, notes) = (t.base.join("trees"), t.base.join("notes"));
+    // The compartment's folder holds the trees and the notes; the project definition is the
+    // operator's, outside it (the connector refuses one inside).
+    let home = t.base.join("home");
+    let (trees, notes, project) = (home.join("trees"), home.join("notes"), t.base.join("project.json"));
+    fs::write(&project, json!({ "schema": "cpt.dev-project/1", "name": "one", "test": { "argv": ["true"] } }).to_string()).unwrap();
     let tree = trees.join("m1");
     fs::create_dir_all(&tree).unwrap();
     fs::create_dir_all(&notes).unwrap();
@@ -1245,7 +1254,12 @@ fn the_dev_connectors_publish_reads_the_matters_own_note_only_and_goes_on_withou
     fs::write(tree.join("change.txt"), "a change").unwrap();
     // Another matter's note is a link that leads nowhere; this matter has none.
     std::os::unix::fs::symlink(t.base.join("gone.md"), notes.join("m9.md")).unwrap();
-    let env = [("DEV_MCP_ALLOWED_ROOT", t.base.as_path()), ("DEV_MCP_TREES", trees.as_path()), ("DEV_MCP_NOTES", notes.as_path())];
+    let env = [
+        ("DEV_MCP_ALLOWED_ROOT", home.as_path()),
+        ("DEV_MCP_TREES", trees.as_path()),
+        ("DEV_MCP_NOTES", notes.as_path()),
+        ("DEV_MCP_PROJECT", project.as_path()),
+    ];
     let publish = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "publish", "arguments": { "matter": "m1" } } });
     let subject = || String::from_utf8_lossy(&git(&["log", "-1", "--format=%s"]).stdout).trim().to_owned();
     // It gets as far as the push (there is no remote): the note was no reason to fail.
