@@ -275,6 +275,10 @@ Outside sessions (sessions cannot grant themselves authority):
   cpt work review <id> --verdict accept|rework|reject [--note T] [--answer <i>=yes|no ...]
                                            the same without questions (the person's console): checks are
                                            not run here, questions are answered by --answer  [person]
+  cpt work rounds <id> --more <n> --reason <text>
+                                           give a recipe's work that used its rounds up some more (6
+                                           at most beyond the recipe's): it is handed on again. A
+                                           person, or a rework rule whose what names rounds
   cpt work run [--compartment <c>] [--limit <n>]
                                            hand the works that wait for their agents (a recipe's run;
                                            sent back for rework) to them, oldest first, at most the

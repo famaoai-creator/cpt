@@ -336,6 +336,33 @@ fn a_failed_step_is_planned_again_and_done_steps_stay_done() {
 }
 
 #[test]
+fn a_step_a_usage_limit_refuses_uses_no_round_and_is_not_planned_again() {
+    let t = team_tree();
+    /// The plan of the writer's agent is used up; the planner's and the researcher's are not.
+    struct Limited(Team);
+    impl Agent for Limited {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.0.ask(dir, role, resume, task, ext);
+            h.limit = h.error.is_some().then(cpt_adapter::UsageLimit::default);
+            h
+        }
+    }
+    let a = Limited(Team::new(&t.state, 1));
+    let ran = run(&t, &a);
+    assert_eq!((ran[0].outcome, ran[0].round), ("error", 0), "{ran:?}");
+    assert!(ran[0].handed.limited_until.is_some());
+    assert_eq!(a.0.roles(), ["planner", "researcher", "writer"], "nobody plans again or directs");
+    let w = &t.works("company-b")[0];
+    assert_eq!((w.due, w.handoffs, w.failed_handoffs, w.limited_turns), (true, 0, 0, 1));
+    assert!(run(&t, &a).is_empty(), "it waits for the limit");
+    // A person names it: the same plan goes on from the step that was refused.
+    let c = CompartmentId::new("company-b").unwrap();
+    let ran = handoff::run(&t.root, &t.state, Some(&c), Pick::These(&["w1".into()], None), &a, "person:test").unwrap();
+    assert_eq!((ran[0].outcome, ran[0].round), ("delivered", 1), "{ran:?}");
+    assert_eq!(a.0.roles(), ["planner", "researcher", "writer", "writer"]);
+}
+
+#[test]
 fn a_plan_outside_the_team_is_refused_and_asked_again() {
     let t = team_tree();
     let a = Team::new(&t.state, 0);

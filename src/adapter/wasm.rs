@@ -165,6 +165,9 @@ impl Adapter for WasmAdapter {
     fn explain_failure(&self, error: &str) -> Option<String> {
         self.call(&Request::ExplainFailure { error: error.to_owned() }).ok().flatten()
     }
+    fn usage_limit(&self, error: &str) -> Option<cpt_adapter::UsageLimit> {
+        self.call(&Request::UsageLimit { error: error.to_owned() }).ok().flatten()
+    }
     fn spilled_result(&self, text: &str) -> Option<String> {
         self.call(&Request::SpilledResult { text: text.to_owned() }).ok().flatten()
     }

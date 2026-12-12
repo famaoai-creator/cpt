@@ -181,6 +181,39 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             }
             return Ok(ExitCode::SUCCESS);
         }
+        ["rounds", id, args @ ..] => {
+            let (mut more, mut reason) = (None, None);
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                let v = it.next().ok_or(format!("{a} needs a value"))?;
+                match *a {
+                    "--more" => more = Some(v.parse::<u32>().map_err(|_| "--more is a number of rounds")?),
+                    "--reason" => reason = Some(*v),
+                    _ => return Err(usage_of(&["work", "rounds"])),
+                }
+            }
+            let (Some(more), Some(reason)) = (more, reason) else { return Err(usage_of(&["work", "rounds"])) };
+            // What cannot be given is said before anybody decides: a rule's decision (and its
+            // daily count) is not used on it.
+            let w = work::show(&p, id)?;
+            if let Some(why) = work::more_rounds_refused(&w, more, reason) {
+                return Err(CptError::refused(why));
+            }
+            let subject = format!("{}:{id}", p.compartment);
+            // A rule gives rounds only to work its reviewer still has concerns about.
+            let wants = w.rework_note.is_some() || w.advice.as_ref().is_some_and(|a| a["verdict"] == "concerns");
+            let a = cpt::autonomy::Ask {
+                decision: "rework",
+                compartment: p.compartment.as_str(),
+                recipe: w.from.as_ref().and_then(|f| f.recipe.split('@').next()),
+                subject: &subject,
+                what: work::ROUNDS,
+                advice: wants.then_some("concerns"),
+                ..Default::default()
+            };
+            let (by, _) = person_or_rule("cpt work rounds", &a, env_session, &p.root, None)?;
+            print_json("cpt.work/1", &serde_json::to_value(work::more_rounds(&p, id, more, reason, &by)?).map_err(|e| e.to_string())?);
+        }
         ["review", id] => return review(&p, id, env_session),
         ["review", id, flags @ ..] => return review_given(&p, id, flags, env_session),
         ["retract", id, "--reason", reason @ ..] if !reason.is_empty() => {
@@ -225,17 +258,30 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
         if compartment.as_ref().is_some_and(|o| o != &c) {
             continue;
         }
-        for w in cpt::work::load(&root, &c)?.values() {
+        let works = cpt::work::load(&root, &c)?;
+        // A usage limit of the compartment's agent: until then nothing is handed on by itself.
+        let limited = cpt::handoff::limited_until(&works, cpt::clock::now_unix());
+        for w in works.values() {
             let standing = w.standing();
             if status.is_some_and(|s| !standing.matches(s)) {
                 continue;
+            }
+            // What keeps a turn that would start by itself from starting now.
+            let review_failed = standing == cpt::work::Standing::Delivered && w.advice.as_ref().is_some_and(|a| a["error"].is_string());
+            let mut waits =
+                waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again }));
+            if let Some(until) = limited.as_ref().filter(|_| standing == cpt::work::Standing::Due || review_failed) {
+                waits.get_or_insert_with(|| json!({}))["limited_until"] = json!(until);
             }
             items.push(json!({
                 "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
                 "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
                 "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
                 "why": w.matter_ended,
-                "waits": waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again })),
+                // What the reviewer still wants of a work whose rounds ran out, so the person can
+                // give it rounds or finish it.
+                "wants": w.rework_note.as_deref().filter(|_| w.rounds_spent()).map(|n| cpt_client::clip(n, 600)),
+                "waits": waits,
                 "next": w.next_action(),
             }));
         }
@@ -276,7 +322,7 @@ pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let state = state_dir().ok_or("HOME is not set")?;
     let pick = if ids.is_empty() { cpt::handoff::Pick::Due(limit) } else { cpt::handoff::Pick::These(&ids, role) };
     let ran = cpt::handoff::run(&root, &state, compartment.as_ref(), pick, &ask_agent(), &caller())?;
-    let failed = ran.iter().filter(|r| r.outcome != "delivered").count();
+    let failed = ran.iter().filter(|r| !["delivered", "reviewed"].contains(&r.outcome)).count();
     print_json("cpt.work-run/1", &json!(ran));
     Ok(if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
@@ -351,7 +397,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
             f.recipe,
             w.handoffs,
             f.rounds,
-            if left == 0 { " — no round is left: rework will not hand it on again (cpt work run --role, or a person does it)" } else { "" }
+            if left == 0 { " — no round is left: rework will not hand it on again (cpt work rounds gives it more, or a person does it)" } else { "" }
         );
     }
     if let Some(r) = &w.rework_note {

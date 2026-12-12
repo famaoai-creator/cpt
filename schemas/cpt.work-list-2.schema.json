@@ -77,7 +77,14 @@
               "object",
               "null"
             ],
-            "description": "for due work its recipe's daily limit keeps back: daily (the limit), used (the recipe's handoffs today), again (when the count starts again, UTC)"
+            "description": "for due work its recipe's daily limit keeps back: daily (the limit), used (the recipe's handoffs today), again (when the count starts again, UTC). For work (due, or delivered with a review that failed) that the agent's usage limit keeps back: limited_until (when the handoffs go on, UTC)"
+          },
+          "wants": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "for stuck work that was sent back with no round left: the reviewer's last note (its start), which cpt work rounds or a person takes further"
           },
           "next": {
             "type": "string"

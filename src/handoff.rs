@@ -40,7 +40,8 @@ pub struct Ran {
     pub round: u32,
     #[serde(flatten)]
     pub handed: Handed,
-    /// delivered (waits for review), no_evidence (an artifact is missing), or error.
+    /// delivered (waits for review), no_evidence (an artifact is missing), unchanged, error,
+    /// or reviewed (no handoff: the reviewer was asked again about a delivery).
     pub outcome: &'static str,
     /// Where the work is now: delivered (waits for review) or still open.
     pub status: Status,
@@ -212,6 +213,75 @@ pub fn waiting_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pol
     Ok(out)
 }
 
+/// What a run does for one work.
+enum Job {
+    /// Hand it to the agent of this role.
+    Hand(String, String),
+    /// Ask its recipe's reviewer again about the delivery whose review failed.
+    Review(String),
+}
+
+/// How long a usage limit keeps the works from their agents when the refusal names no
+/// time, or one that cannot be the limit's end (more than [`LIMIT_MOST`] ahead).
+const LIMIT_WHILE: i64 = 3600;
+/// The longest a named time is waited for: the time of day is read in the policy's `tz`,
+/// which may not be the agent's, and a wait must end by itself.
+const LIMIT_MOST: i64 = 6 * 3600;
+
+/// When the handoffs go on after a usage limit refused a turn at `now` (unix seconds): the
+/// next time the clock of the policy's `tz` shows the time the refusal names, or a while.
+fn limit_ends(policy: &crate::autonomy::Policy, limit: &cpt_adapter::UsageLimit, now: i64) -> i64 {
+    let ahead = limit.resets.map(|(h, m)| (i64::from(h) * 3600 + i64::from(m) * 60 - policy.local(now)).rem_euclid(86_400));
+    now + ahead.filter(|a| *a <= LIMIT_MOST).map_or(LIMIT_WHILE, |a| a.max(60))
+}
+
+/// Until when (the log's time) a usage limit keeps this compartment's works from their
+/// agents, if one does at `now`: the latest end a refused turn of any of them named. A
+/// person who names a work hands it on all the same.
+pub fn limited_until(works: &BTreeMap<String, Work>, now: i64) -> Option<String> {
+    let ends = works.values().filter_map(|w| w.limited_until.as_deref()).filter(|t| crate::clock::parse(t).is_some_and(|at| at > now));
+    ends.max_by_key(|t| crate::clock::parse(t)).map(str::to_owned)
+}
+
+/// A delivery whose review failed, that the reviewer is asked about again.
+fn review_failed(w: &Work) -> bool {
+    use cpt_work::work::{FAILED_REVIEWS, LIMITED_TURNS};
+    w.status == Status::Delivered
+        && w.matter_ended.is_none()
+        && w.from.as_ref().is_some_and(|f| f.review.is_some())
+        && w.advice.as_ref().is_some_and(|a| a["error"].is_string())
+        && w.failed_reviews < FAILED_REVIEWS
+        && w.limited_turns < LIMITED_TURNS
+}
+
+/// What takes a work whose rounds ran out further.
+fn more_rounds_hint(id: &str) -> String {
+    format!("cpt work rounds {id} --more <n> --reason <text> gives it more (a person, or a rework rule with what = [\"rounds\"]); or finish it by hand")
+}
+
+/// Sent back with no round left: nothing takes the work further by itself, so the person is
+/// told, once for these rounds. `cpt work list` says it too: a queue that cannot be written
+/// stops nothing.
+fn tell_rounds_spent(w: &Work, place: &Place, state: &Path) {
+    let Some(f) = w.from.as_ref().filter(|_| w.rounds_spent()) else { return };
+    let (c, id) = (&place.compartment, &w.id);
+    let title = format!("work {id} used its {} rounds and its reviewer still has concerns (cpt work list shows them): {}", f.rounds, more_rounds_hint(id));
+    let _ = crate::queue::inform_once(&place.root, state, c, &format!("rounds:{c}:{id}:{}", w.handoffs), &title, crate::clock::now_unix());
+}
+
+/// A turn the agent's plan refused for its usage limit: say in the handoff's record until
+/// when no agent of the compartment is started by itself, and tell the person once.
+fn note_limit(h: &mut Handed, place: &Place, state: &Path, policy: &crate::autonomy::Policy) {
+    let (Some(limit), Some(error)) = (h.limit.take(), h.error.clone()) else { return };
+    let now = crate::clock::now_unix();
+    let until = crate::clock::rfc3339(limit_ends(policy, &limit, now));
+    let c = &place.compartment;
+    let title = format!("{c}: its agent's usage limit is reached ({}): no work is handed on by itself until {until}", cpt_client::clip(&error, 200));
+    // The record and `cpt work list` say it too: a queue that cannot be written stops nothing.
+    let _ = crate::queue::inform_once(&place.root, state, c, &format!("limit:{c}:{until}"), &title, now);
+    h.limited_until = Some(until);
+}
+
 /// [`run`] under the policy given.
 pub fn run_with(
     root: &Path,
@@ -239,13 +309,25 @@ pub fn run_with(
         };
         let works = work::load(root, &c.id)?;
         let num = |id: &str| id.trim_start_matches('w').parse::<u64>().unwrap_or(u64::MAX);
-        let chosen: Vec<(String, String)> = match &pick {
+        let chosen: Vec<Job> = match &pick {
+            // The agent's plan refused a turn for its usage limit: no agent of the compartment
+            // is started by itself until then ([`limited_until`] is what `cpt work list` shows).
+            Pick::Due(_) if limited_until(&works, crate::clock::now_unix()).is_some() => Vec::new(),
             Pick::Due(n) => {
                 // Per recipe, how many were handed on today: `daily` bounds it when written.
                 let mut today_by = handed_today(&works, policy, crate::clock::now_unix());
                 let mut due: Vec<&Work> = works.values().filter(|w| w.due && w.status == Status::Open).collect();
                 due.sort_by_key(|w| num(&w.id));
-                let mut v = Vec::new();
+                // First the deliveries whose review failed (no answer, a usage limit): the
+                // reviewer is asked again, a bounded number of times. Without it such a work
+                // waits for a person though nothing is wrong with it.
+                let mut v: Vec<Job> = Vec::new();
+                for w in works.values().filter(|w| review_failed(w)) {
+                    let name = w.from.as_ref().and_then(|f| f.recipe.split('@').next()).unwrap_or_default();
+                    if v.len() < *n && crate::autonomy::held(state, &hold_scopes(root, &c.id, w, name)?)?.is_none() {
+                        v.push(Job::Review(w.id.clone()));
+                    }
+                }
                 for w in due {
                     let Some(f) = &w.from else { continue };
                     let Some(role) = f.run.clone().or_else(|| f.orchestrate.clone()) else { continue };
@@ -262,12 +344,12 @@ pub fn run_with(
                         continue;
                     }
                     *used += 1;
-                    v.push((w.id.clone(), role));
+                    v.push(Job::Hand(w.id.clone(), role));
                 }
                 v
             }
             Pick::These(ids, role) => {
-                let mut v: Vec<(String, String)> = Vec::new();
+                let mut v: Vec<Job> = Vec::new();
                 for id in ids.iter() {
                     // `company-b:w3`, as intake prints it, or `w3`.
                     let id = match id.split_once(':') {
@@ -275,7 +357,7 @@ pub fn run_with(
                         Some((cc, _)) => return Err(format!("{id} is a work of '{cc}', not of '{}'", c.id).into()),
                         None => id.as_str(),
                     };
-                    if v.iter().any(|(x, _)| x == id) {
+                    if v.iter().any(|j| matches!(j, Job::Hand(x, _) if x == id)) {
                         continue;
                     }
                     let w = works.get(id).ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", c.id)))?;
@@ -284,21 +366,31 @@ pub fn run_with(
                         return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()).into());
                     }
                     if let Some(f) = w.from.as_ref().filter(|f| w.handoffs >= f.rounds) {
-                        return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds = {})", w.handoffs, f.rounds).into());
+                        return Err(format!("{id} used its {} rounds (rounds = {}): {}", w.handoffs, f.rounds, more_rounds_hint(id)).into());
                     }
                     let r = role
                         .map(str::to_owned)
                         .or_else(|| w.from.as_ref().and_then(|f| f.run.clone().or_else(|| f.orchestrate.clone())))
                         .ok_or_else(|| format!("{id} names no role to run as: give --role <role>"))?;
                     c.label.role(&r)?;
-                    v.push((id.to_owned(), r));
+                    v.push(Job::Hand(id.to_owned(), r));
                 }
                 v
             }
         };
         let auto = matches!(pick, Pick::Due(_));
-        for (id, role) in chosen {
-            match hand_one(&place, c, state, policy, &id, &role, agent, by, auto) {
+        for job in chosen {
+            let (id, role, ran) = match job {
+                Job::Hand(id, role) => {
+                    let ran = hand_one(&place, c, state, policy, &id, &role, agent, by, auto);
+                    (id, role, ran)
+                }
+                Job::Review(id) => {
+                    let ran = review_again(&place, c, state, policy, &id, agent, by);
+                    (id, String::new(), ran)
+                }
+            };
+            match ran {
                 Ok(Some(r)) => out.push(r),
                 // Held since it was chosen: not started, nothing recorded, still due.
                 Ok(None) => {}
@@ -403,12 +495,16 @@ fn hand_one(
             return Ok(None);
         }
     }
+    // So does a usage limit that refused the turn of a work before this one, in this run.
+    if auto && limited_until(&work::load(&place.root, &c.id)?, crate::clock::now_unix()).is_some() {
+        return Ok(None);
+    }
     if w.status != Status::Open {
         return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()));
     }
     if let Some(f) = &w.from {
         if w.handoffs >= f.rounds {
-            return Err(format!("{id} was handed on {} times, as many as its recipe allows (rounds)", w.handoffs));
+            return Err(format!("{id} used its {} rounds: {}", w.handoffs, more_rounds_hint(id)));
         }
         // What the agent would read first: an item a filter holds goes to no agent.
         if let (Some(item), Some(config)) = (f.item.as_ref().filter(|i| c.dir.join(i).is_file()), cpt_client::env::config_dir()) {
@@ -426,7 +522,8 @@ fn hand_one(
             compartment: c.id.to_string(),
             work: id.to_owned(),
             recipe: w.from.as_ref().map(|f| f.recipe.clone()),
-            round: w.handoffs + 1,
+            // No agent started: no round is used.
+            round: w.handoffs,
             handed: h,
             outcome: "error",
             status: w.status,
@@ -453,6 +550,7 @@ fn hand_one(
         None => agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task_of(&w, continuing), &ext),
     };
     h.role = role.to_owned();
+    note_limit(&mut h, place, state, policy);
     work::handoff(place, id, &h, by)?;
     // What counts is what is there, even after an error (a timeout after the files were
     // written): settle, and keep the error.
@@ -471,26 +569,17 @@ fn hand_one(
     // Delivered: the recipe's reviewer reads it, in a conversation of its own.
     let mut advice = None;
     if let (true, None, Some(rr)) = (outcome == "delivered", &ended, w.from.as_ref().and_then(|f| f.review.clone())) {
-        let token = work::verdict_token()?;
-        let mut a = match c.label.role(&rr) {
-            Ok(_) => agent.ask(&c.dir, &rr, None, &review_task_of(&work::show(place, id)?, &token), &format!("{ext}:review")),
-            Err(e) => Handed { error: Some(e), ..Default::default() },
-        };
-        // It answered, with no verdict cpt can read: the same reviewer is asked once, in
-        // the same conversation, for the verdict alone. What it says then is not guessed at.
-        let again = match (&a.error, a.conversation.as_deref()) {
-            (None, Some(conversation)) if work::verdict_of(&a.answer, &token, false).is_none() => {
-                Some(agent.ask(&c.dir, &rr, Some(conversation), &verdict_task_of(&token), &format!("{ext}:review")))
-            }
-            _ => None,
-        };
-        a.role = rr;
-        work::advise_asked(place, state, id, &a, &token, again.as_ref(), by)?;
-        advice = work::show(place, id)?.advice;
+        advice = review(place, c, state, policy, id, rr, agent, by)?.1;
     }
     let mut decided = None;
     if let Some(name) = w.from.as_ref().and_then(|f| f.recipe.split('@').next()) {
-        if let Some(scope) = crate::autonomy::handoff_outcome(&place.root, state, policy, c.id.as_str(), name, outcome == "delivered")? {
+        // A turn the usage limit refused says nothing of the recipe: it is no failure for
+        // the breaker, and the wait for the limit is what stops the handoffs.
+        let tripped = match outcome != "delivered" && h.limited_until.is_some() {
+            true => None,
+            false => crate::autonomy::handoff_outcome(&place.root, state, policy, c.id.as_str(), name, outcome == "delivered")?,
+        };
+        if let Some(scope) = tripped {
             decided = Some(json!({ "breaker": scope }));
         }
         if outcome == "delivered" {
@@ -501,6 +590,7 @@ fn hand_one(
         }
     }
     let now = work::show(place, id)?;
+    tell_rounds_spent(&now, place, state);
     Ok(Some(Ran {
         compartment: c.id.to_string(),
         work: id.to_owned(),
@@ -511,6 +601,81 @@ fn hand_one(
         status: now.status,
         advice,
         decided,
+    }))
+}
+
+/// The recipe's reviewer (role `rr`) reads the delivered work `id`, in a conversation of its
+/// own, and its advice is recorded: what it handed back, and the work's advice then.
+#[allow(clippy::too_many_arguments)]
+fn review(
+    place: &Place,
+    c: &Compartment,
+    state: &Path,
+    policy: &crate::autonomy::Policy,
+    id: &str,
+    rr: String,
+    agent: &dyn Agent,
+    by: &str,
+) -> Result<(Handed, Option<Value>), String> {
+    let token = work::verdict_token()?;
+    let ext = format!("work:{}/{id}:review", c.id);
+    let mut a = match c.label.role(&rr) {
+        Ok(_) => agent.ask(&c.dir, &rr, None, &review_task_of(&work::show(place, id)?, &token), &ext),
+        Err(e) => Handed { error: Some(e), ..Default::default() },
+    };
+    note_limit(&mut a, place, state, policy);
+    // It answered, with no verdict cpt can read: the same reviewer is asked once, in the
+    // same conversation, for the verdict alone. What it says then is not guessed at.
+    let again = match (&a.error, a.conversation.as_deref()) {
+        (None, Some(conversation)) if work::verdict_of(&a.answer, &token, false).is_none() => {
+            let mut again = agent.ask(&c.dir, &rr, Some(conversation), &verdict_task_of(&token), &ext);
+            note_limit(&mut again, place, state, policy);
+            // The advice's row is the first ask's: a failure or a limit met by the second is
+            // kept in it, or the review would not be asked again later.
+            a.error = again.error.clone();
+            a.limited_until = again.limited_until.clone();
+            Some(again)
+        }
+        _ => None,
+    };
+    a.role = rr;
+    work::advise_asked(place, state, id, &a, &token, again.as_ref(), by)?;
+    Ok((a, work::show(place, id)?.advice))
+}
+
+/// Ask the reviewer again about a delivery whose review failed, then let the policy decide
+/// as after a handoff. Read again under the lock: `None` when it no longer waits for that
+/// (a person reviewed it, its matter ended, a hold applies).
+fn review_again(
+    place: &Place,
+    c: &Compartment,
+    state: &Path,
+    policy: &crate::autonomy::Policy,
+    id: &str,
+    agent: &dyn Agent,
+    by: &str,
+) -> Result<Option<Ran>, String> {
+    let w = work::show(place, id)?;
+    let Some(f) = w.from.as_ref().filter(|_| review_failed(&w)) else { return Ok(None) };
+    let (Some(rr), name) = (f.review.clone(), f.recipe.split('@').next().unwrap_or_default()) else { return Ok(None) };
+    let limited = limited_until(&work::load(&place.root, &c.id)?, crate::clock::now_unix()).is_some();
+    if limited || crate::autonomy::held(state, &hold_scopes(&place.root, &c.id, &w, name)?)?.is_some() {
+        return Ok(None);
+    }
+    let (handed, advice) = review(place, c, state, policy, id, rr, agent, by)?;
+    let decided = delegated_verdict(place, state, policy, id, false)?;
+    let now = work::show(place, id)?;
+    tell_rounds_spent(&now, place, state);
+    Ok(Some(Ran {
+        compartment: c.id.to_string(),
+        work: id.to_owned(),
+        recipe: Some(f.recipe.clone()),
+        round: now.handoffs,
+        outcome: if handed.error.is_some() { "error" } else { "reviewed" },
+        handed,
+        status: now.status,
+        advice,
+        decided: Some(decided),
     }))
 }
 
@@ -680,6 +845,24 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_usage_limit_ends_at_the_time_it_names_in_the_policys_zone_or_after_a_while() {
+        let at = |s: &str| crate::clock::parse(s).unwrap();
+        let ends = |p: &crate::autonomy::Policy, resets, now| super::limit_ends(p, &cpt_adapter::UsageLimit { resets }, now);
+        let (utc, now) = (crate::autonomy::Policy::default(), at("2026-12-12T15:10:00Z"));
+        assert_eq!(ends(&utc, Some((16, 0)), now), at("2026-12-12T16:00:00Z"));
+        assert_eq!(ends(&utc, Some((1, 30)), at("2026-12-12T23:00:00Z")), at("2026-12-13T01:30:00Z"), "past midnight");
+        assert_eq!(ends(&utc, None, now), now + 3600, "no time named: a while");
+        // More than six hours ahead is not this limit's end (a clock of another zone): a while.
+        assert_eq!(ends(&utc, Some((14, 0)), now), now + 3600);
+        assert_eq!(ends(&utc, Some((15, 10)), now), now + 60, "the minute it names is now: not at once");
+        // The time of day is the policy's `tz`.
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("autonomy.toml"), "tz = \"+09:00\"\n").unwrap();
+        let tokyo = crate::autonomy::load(t.path()).unwrap();
+        assert_eq!(ends(&tokyo, Some((16, 0)), at("2026-12-12T06:10:00Z")), at("2026-12-12T07:00:00Z"));
+    }
+
     #[test]
     fn the_next_day_starts_at_the_zones_midnight_across_a_change_of_offset() {
         let t = tempfile::tempdir().unwrap();

@@ -435,6 +435,298 @@ fn a_work_a_person_names_is_handed_on_under_a_hold() {
 }
 
 #[test]
+fn a_handoff_that_fails_with_nothing_delivered_uses_no_round_and_stops_after_three_in_a_row() {
+    let t = tree(LABEL);
+    t.drop_doc("q.txt", "hello");
+    let mut failing = Fake::new(false);
+    failing.fail = Some("the agent did not answer in time".into());
+    for n in 1..=3 {
+        let ran = t.run(Pick::These(&["w1".into()], None), &failing);
+        assert_eq!((ran[0].outcome, ran[0].round), ("error", 0), "failure {n}");
+        assert_eq!(t.work("w1").due, n < 3, "due again after failure {n}, but not for ever");
+    }
+    // An agent that always fails stops, with both rounds of the recipe still there.
+    let w = t.work("w1");
+    assert_eq!((w.handoffs, w.failed_handoffs, w.status), (0, 3, Status::Open));
+    assert!(t.run(Pick::Due(3), &failing).is_empty());
+    // The person is pointed to it, though it used no round.
+    let o = tree::cpt().args(["work", "list", "--status", "stuck"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let w1 = &v["items"][0];
+    assert_eq!((w1["work"].clone(), w1["stands"].clone(), w1["round"].clone()), (json!("w1"), json!("stuck"), json!(0)), "{v}");
+    assert!(w1["next"].as_str().unwrap().contains("cpt work run --compartment company-b w1"), "{w1}");
+    assert_eq!(handoff::stats(&t.root, None, None).unwrap()[0]["stuck"], json!(["w1"]));
+    // A person names it: the turn that delivers is the first round, and rework has the second.
+    let mut a = Fake::new(true);
+    let ran = t.run(Pick::These(&["w1".into()], None), &a);
+    assert_eq!((ran[0].outcome, ran[0].round), ("delivered", 1));
+    work::verdict(&t.place(), "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    let w = t.work("w1");
+    assert!(w.due && w.failed_handoffs == 0);
+    // A turn that failed after it wrote the files is delivered, and is a round.
+    a.fail = Some("timed out".into());
+    let ran = t.run(Pick::These(&["w1".into()], None), &a);
+    assert_eq!((ran[0].outcome, ran[0].round, t.work("w1").failed_handoffs), ("delivered", 2, 0));
+}
+
+/// Both rounds of the recipe used, and the reviewer sent it back again.
+fn spent(t: &T, a: &Fake) {
+    t.drop_doc("q.txt", "hello");
+    t.run(Pick::Due(3), a);
+    work::verdict(&t.place(), "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    t.run(Pick::Due(3), a);
+    work::verdict(&t.place(), "w1", Verdict::Rework, "sign as the sales team", "person:test").unwrap();
+    assert!(!t.work("w1").due);
+}
+
+#[test]
+fn a_person_gives_a_work_whose_rounds_ran_out_more_with_a_reason_up_to_a_bound() {
+    let t = tree(LABEL);
+    let (a, p) = (Fake::new(true), t.place());
+    t.drop_doc("q.txt", "hello");
+    let refused = |more: u32, reason: &str| work::more_rounds(&p, "w1", more, reason, "person:test").unwrap_err().message;
+    assert!(refused(1, "why").contains("needs no more yet"), "rounds are left");
+    t.run(Pick::Due(3), &a);
+    work::verdict(&p, "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    t.run(Pick::Due(3), &a);
+    work::verdict(&p, "w1", Verdict::Rework, "sign as the sales team", "person:test").unwrap();
+    // The person sees what the reviewer still wants, and what takes the work further.
+    let o = tree::cpt().args(["work", "list"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let w1 = v["items"].as_array().unwrap().iter().find(|i| i["id"] == "company-b:w1").unwrap().clone();
+    assert_eq!((w1["stands"].clone(), w1["wants"].clone()), (json!("stuck"), json!("sign as the sales team")));
+    assert!(w1["next"].as_str().unwrap().contains("cpt work rounds w1 --more"), "{w1}");
+    // A reason, and a number within the bound.
+    assert!(refused(1, "  ").contains("reason") && refused(1, "a\nb").contains("reason"));
+    assert!(refused(0, "why").contains("1 to 6") && refused(7, "why").contains("1 to 6"));
+    assert!(!t.work("w1").due, "nothing was given");
+    let w = work::more_rounds(&p, "w1", 1, "two small points are left", "person:test").unwrap();
+    assert!(w.due && w.more_rounds == 1 && w.from.as_ref().unwrap().rounds == 3);
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["event"] == "rounds" && l["more"] == 1 && l["by"] == "person:test" && l["note"] == "two small points are left"));
+    // It is handed on again, in the same conversation, with the reviewer's last note.
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!((ran[0].outcome, ran[0].round), ("delivered", 3));
+    assert!(a.seen.lock().unwrap()[2].2.contains("sign as the sales team"));
+    // Used up again: at most six beyond the recipe's in all.
+    work::verdict(&p, "w1", Verdict::Rework, "one more", "person:test").unwrap();
+    assert!(refused(6, "why").contains("1 to 5"));
+    assert_eq!(work::more_rounds(&p, "w1", 5, "why", "person:test").unwrap().more_rounds, 6);
+    // Work no recipe opened has no rounds to give.
+    let by_hand = work::open(&p, "by hand", vec![work::Criterion::Ask("ok?".into())], "person:test").unwrap();
+    assert!(work::more_rounds(&p, &by_hand, 1, "why", "person:test").unwrap_err().message.contains("no recipe"));
+}
+
+#[test]
+fn a_program_gives_more_rounds_only_by_a_live_rule_that_names_them() {
+    let t = tree(LABEL);
+    spent(&t, &Fake::new(true));
+    let rounds = || t.cpt("company-b").args(["work", "rounds", "w1", "--more", "1", "--reason", "small points are left"]).output().unwrap();
+    let policy = |rule: &str| fs::write(t.config.join("autonomy.toml"), format!("owner = \"P\"\n[[rule]]\ndecision = \"rework\"\n{rule}")).unwrap();
+    // By default no rule gives any.
+    let o = rounds();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("rule"), "{o:?}");
+    // A session never gives its work rounds.
+    let o = t.cpt("company-b").env("CPT_SESSION", "company-b").args(["work", "rounds", "w1", "--more", "1", "--reason", "x"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("a session never does it"), "{o:?}");
+    // Not a rule that sends work back, and not one that names them in the shadow.
+    for rule in ["mode = \"live\"\n", "what = [\"rounds\"]\n"] {
+        policy(rule);
+        assert!(!rounds().status.success(), "{rule}");
+        assert!(!t.work("w1").due && t.work("w1").more_rounds == 0, "{rule}");
+    }
+    policy("what = [\"rounds\"]\nmode = \"live\"\n");
+    let o = rounds();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let w = t.work("w1");
+    assert!(w.due && w.more_rounds == 1);
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let row = log.iter().find(|l| l["event"] == "rounds").unwrap();
+    assert!(row["by"].as_str().unwrap().starts_with("policy:") && row["note"] == "small points are left", "{row}");
+}
+
+#[test]
+fn a_usage_limit_uses_no_round_and_stops_the_handoffs_until_it_ends() {
+    let t = tree(LABEL);
+    t.drop_doc("a.txt", "one");
+    t.drop_doc("b.txt", "two");
+    /// Every turn is refused: the plan's usage limit, with no time named.
+    struct Limited(Fake);
+    impl Agent for Limited {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.0.ask(dir, role, resume, task, ext);
+            h.error = Some("You've hit your 5-hour limit".into());
+            h.limit = Some(cpt_adapter::UsageLimit::default());
+            h
+        }
+    }
+    let a = Limited(Fake::new(false));
+    let now = cpt::clock::now_unix();
+    let ran = t.run(Pick::Due(3), &a);
+    // Both were chosen; the refusal of the first keeps the second from starting.
+    assert_eq!((ran.len(), ran[0].work.as_str(), ran[0].outcome, ran[0].round), (1, "w1", "error", 0));
+    let until = cpt::clock::parse(ran[0].handed.limited_until.as_deref().unwrap()).unwrap();
+    assert!((now + 3590..=now + 3610).contains(&until), "for a while: {until} from {now}");
+    // No round, no failure (the breaker counts none), and it is still due.
+    let (w1, w2) = (t.work("w1"), t.work("w2"));
+    assert_eq!((w1.due, w1.handoffs, w1.failed_handoffs, w1.limited_turns), (true, 0, 0, 1));
+    assert!(w2.due && w2.handed_at.is_empty());
+    assert!(cpt::autonomy::holds(&t.state).unwrap().is_empty());
+    // Nothing is handed on while it lasts, and the person is told why.
+    assert!(t.run(Pick::Due(3), &a).is_empty());
+    assert_eq!(a.0.seen.lock().unwrap().len(), 1, "no agent was started again");
+    let works = work::load(&t.root, &t.place().compartment).unwrap();
+    assert_eq!(handoff::limited_until(&works, now), ran[0].handed.limited_until);
+    assert_eq!(handoff::limited_until(&works, until), None, "it ends by itself");
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("usage limit") && q.title.contains("5-hour limit")));
+    let o = tree::cpt().args(["work", "list"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    for i in v["items"].as_array().unwrap() {
+        assert_eq!((i["stands"].clone(), i["waits"]["limited_until"].clone()), (json!("due"), json!(ran[0].handed.limited_until)), "{i}");
+    }
+    // A person who names a work hands it on all the same.
+    let ran = t.run(Pick::These(&["w2".into()], None), &Fake::new(true));
+    assert_eq!((ran[0].outcome, ran[0].round), ("delivered", 1));
+}
+
+#[test]
+fn a_review_that_failed_is_asked_again_a_bounded_number_of_times() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    /// The checker fails its first `fails` turns, then says OK.
+    struct Flaky {
+        writer: Fake,
+        fails: usize,
+        asked: Mutex<usize>,
+    }
+    impl Agent for Flaky {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            if role != "checker" {
+                return self.writer.ask(dir, role, resume, task, ext);
+            }
+            let mut n = self.asked.lock().unwrap();
+            *n += 1;
+            if *n > self.fails {
+                Handed { llm: "claude".into(), answer: format!("reads well\n{}", tree::verdict_line(task, "OK")), ..Default::default() }
+            } else {
+                Handed { llm: "claude".into(), error: Some("the agent did not answer in time".into()), ..Default::default() }
+            }
+        }
+    }
+    let flaky = |fails| Flaky { writer: Fake::new(true), fails, asked: Mutex::new(0) };
+    let t = tree(&label);
+    t.drop_doc("q.txt", "hello");
+    let a = flaky(1);
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!((ran[0].outcome, ran[0].status), ("delivered", Status::Delivered));
+    assert!(ran[0].advice.as_ref().unwrap()["error"].is_string());
+    // The next run asks the reviewer again; no agent writes, and no round is used.
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!((ran.len(), ran[0].outcome, ran[0].handed.role.as_str(), ran[0].round), (1, "reviewed", "checker", 1));
+    assert_eq!(ran[0].advice.as_ref().unwrap()["verdict"], "ok");
+    assert_eq!((t.work("w1").status, t.work("w1").handoffs), (Status::Delivered, 1));
+    assert!(t.run(Pick::Due(3), &a).is_empty(), "reviewed: nothing more to ask");
+    // A reviewer that always fails is asked three times in all; then the review is the person's.
+    let t = tree(&label);
+    t.drop_doc("q.txt", "hello");
+    let a = flaky(usize::MAX);
+    assert_eq!(t.run(Pick::Due(3), &a)[0].outcome, "delivered");
+    for _ in 0..2 {
+        assert_eq!(t.run(Pick::Due(3), &a)[0].outcome, "error");
+    }
+    assert!(t.run(Pick::Due(3), &a).is_empty());
+    assert_eq!((*a.asked.lock().unwrap(), t.work("w1").status), (3, Status::Delivered));
+}
+
+#[test]
+fn the_person_is_told_once_when_a_rule_sends_back_a_work_with_no_round_left() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 1\nreview = \"checker\"");
+    /// The checker has concerns; its first turn fails when `fails`.
+    struct Concerned {
+        fake: Fake,
+        fails: Mutex<bool>,
+    }
+    impl Agent for Concerned {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.fake.ask(dir, role, resume, task, ext);
+            if role == "checker" {
+                if std::mem::take(&mut *self.fails.lock().unwrap()) {
+                    h.error = Some("no answer".into());
+                } else {
+                    h.answer = format!("the date is missing\n{}", tree::verdict_line(task, "CONCERNS"));
+                }
+            }
+            h
+        }
+    }
+    // Sent back right after the handoff, or after the review that failed was asked again.
+    for fails in [false, true] {
+        let t = tree(&label);
+        fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"rework\"\nmode = \"live\"\n").unwrap();
+        let policy = cpt::autonomy::load(&t.config).unwrap();
+        let a = Concerned { fake: Fake::new(true), fails: Mutex::new(fails) };
+        let run = || handoff::run_with(&t.root, &t.state, None, Pick::Due(3), &a, "program", &policy).unwrap();
+        let told = || cpt::queue::all(&t.state).unwrap().iter().filter(|q| q.title.contains("cpt work rounds w1 --more")).count();
+        t.drop_doc("q.txt", "hello");
+        let ran = run();
+        if fails {
+            assert_eq!((ran[0].status, told()), (Status::Delivered, 0), "not reviewed yet: nothing to tell");
+            assert_eq!(run()[0].outcome, "reviewed");
+        }
+        let w = t.work("w1");
+        assert!(w.status == Status::Open && w.rounds_spent(), "fails: {fails}");
+        assert_eq!(told(), 1, "fails: {fails}");
+        assert!(run().is_empty());
+        assert_eq!(told(), 1, "once");
+    }
+}
+
+#[test]
+fn a_review_whose_second_ask_for_the_verdict_failed_is_asked_again_too() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    /// The checker forgets its verdict line; asked for it alone, it fails (or is refused by
+    /// the usage limit). The review after that is whole.
+    struct Forgets {
+        fake: Fake,
+        limited: bool,
+        asked: Mutex<usize>,
+    }
+    impl Agent for Forgets {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.fake.ask(dir, role, resume, task, ext);
+            if role == "checker" {
+                let mut n = self.asked.lock().unwrap();
+                *n += 1;
+                match *n {
+                    1 => h.answer = "reads well".into(),
+                    2 => {
+                        h.error = Some("no answer".into());
+                        h.limit = self.limited.then(cpt_adapter::UsageLimit::default);
+                    }
+                    _ => h.answer = tree::verdict_line(task, "OK"),
+                }
+            }
+            h
+        }
+    }
+    for limited in [false, true] {
+        let t = tree(&label);
+        t.drop_doc("q.txt", "hello");
+        let a = Forgets { fake: Fake::new(true), limited, asked: Mutex::new(0) };
+        let ran = t.run(Pick::Due(3), &a);
+        let advice = ran[0].advice.as_ref().unwrap();
+        assert_eq!((ran[0].outcome, advice["error"].as_str(), advice["verdict"].as_str()), ("delivered", Some("no answer"), None));
+        let w = t.work("w1");
+        assert_eq!((w.failed_reviews, w.limited_turns, w.limited_until.is_some()), (u32::from(!limited), u32::from(limited), limited));
+        let ran = t.run(Pick::Due(3), &a);
+        if limited {
+            assert!(ran.is_empty(), "it waits for the limit first");
+        } else {
+            assert_eq!((ran[0].outcome, ran[0].advice.as_ref().unwrap()["verdict"].as_str()), ("reviewed", Some("ok")));
+        }
+    }
+}
+
+#[test]
 fn works_opened_at_once_get_numbers_of_their_own() {
     let t = tree(LABEL);
     let place = t.place();

@@ -405,6 +405,16 @@ pub struct Usage {
     pub run: Option<String>,
 }
 
+/// A turn the agent's plan refused because its usage limit is reached, as the adapter read
+/// it in the agent's own words ([`Adapter::usage_limit`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// The time of day (hour 0 to 23, minute) at which it says the limit ends, when it
+    /// names one. An adapter sees no clock: cpt works out which day that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<(u8, u8)>,
+}
+
 pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn describe(&self) -> Describe;
     fn launch(&self, rules: &Rules) -> Result<Launch, String>;
@@ -443,6 +453,13 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     /// A `cpt ask` turn failed with `error` (the agent's own words): the same said so a
     /// person knows what fixes it (a missing sign-in, say), or `None` to leave it as it is.
     fn explain_failure(&self, _error: &str) -> Option<String> {
+        None
+    }
+    /// A `cpt ask` turn failed with `error` (the agent's own words): whether that is the
+    /// plan's usage limit, and when it says the limit ends. Such a turn did no work and
+    /// asking again before then does none either, so cpt waits instead of counting a
+    /// failure. `None` (the default): not a usage limit.
+    fn usage_limit(&self, _error: &str) -> Option<UsageLimit> {
         None
     }
     /// A tool's answer the agent did not pass on because it was too large, but saved to a

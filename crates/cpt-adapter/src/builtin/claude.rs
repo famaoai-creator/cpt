@@ -411,6 +411,17 @@ impl Adapter for Claude {
         })
     }
 
+    /// Claude Code says "You've hit your 5-hour limit · resets 4pm" (or "... resets 4:30pm")
+    /// when the sign-in's plan is used up: every turn ends so until the time it names.
+    fn usage_limit(&self, error: &str) -> Option<crate::UsageLimit> {
+        let e = error.to_lowercase();
+        if !((e.contains("hit your") && e.contains("limit")) || e.contains("usage limit")) {
+            return None;
+        }
+        let named = e.split("resets ").nth(1).map(|t| t.strip_prefix("at ").unwrap_or(t));
+        Some(crate::UsageLimit { resets: named.and_then(time_of_day) })
+    }
+
     /// Claude Code puts a note in place of an MCP answer over its limit: "Error: result
     /// (266,927 characters) exceeds maximum allowed tokens. Output has been saved to
     /// <path>.txt. Format: ...".
@@ -445,5 +456,44 @@ impl Adapter for Claude {
 
     fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
         super::claude_ai::guard(name, path, home, text)
+    }
+}
+
+/// The time of day `s` (lowercase) starts with, as Claude Code writes it: "4pm", "4:30pm",
+/// "16:00".
+fn time_of_day(s: &str) -> Option<(u8, u8)> {
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let n = digits(s);
+    let hour: u8 = s.get(..n)?.parse().ok()?;
+    let (minute, rest): (u8, &str) = match s[n..].strip_prefix(':') {
+        Some(r) => (r.get(..digits(r))?.parse().ok()?, &r[digits(r)..]),
+        None => (0, &s[n..]),
+    };
+    let rest = rest.trim_start();
+    let hour = match (rest.starts_with("am"), rest.starts_with("pm"), hour) {
+        (true, _, 12) => 0,
+        (true, _, 1..=11) | (_, true, 12) => hour,
+        (_, true, 1..=11) => hour + 12,
+        (false, false, 0..=23) => hour,
+        _ => return None,
+    };
+    (minute < 60).then_some((hour, minute))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_usage_limit_is_told_from_other_failures_with_the_time_it_names() {
+        let limit = |e: &str| Claude.usage_limit(e).map(|l| l.resets);
+        assert_eq!(limit("You've hit your 5-hour limit · resets 4pm"), Some(Some((16, 0))));
+        assert_eq!(limit("You've hit your weekly limit · resets at 4:30am (Asia/Tokyo)"), Some(Some((4, 30))));
+        assert_eq!(limit("You've hit your limit · resets 12am"), Some(Some((0, 0))));
+        assert_eq!(limit("Claude usage limit reached."), Some(None), "no time named");
+        assert_eq!(limit("You've hit your limit · resets 25pm"), Some(None), "a time that is none");
+        for other in ["Not logged in · Please run /login", "the agent did not answer in time", "rate limited", ""] {
+            assert_eq!(limit(other), None, "{other}");
+        }
     }
 }

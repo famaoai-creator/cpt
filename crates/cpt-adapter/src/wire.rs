@@ -53,6 +53,11 @@ pub enum Request {
     ExplainFailure {
         error: String,
     },
+    /// A module built before this request answers it as a bad request: the host reads that
+    /// as no usage limit.
+    UsageLimit {
+        error: String,
+    },
     SpilledResult {
         text: String,
     },
@@ -100,6 +105,7 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
         Ok(Request::Ask { resume }) => Ok(json!(adapter.ask(resume.as_deref()))),
         Ok(Request::Usage { source, file, records }) => adapter.usage(source, &file, &records).map(|u| json!(u)),
         Ok(Request::ExplainFailure { error }) => Ok(json!(adapter.explain_failure(&error))),
+        Ok(Request::UsageLimit { error }) => Ok(json!(adapter.usage_limit(&error))),
         Ok(Request::SpilledResult { text }) => Ok(json!(adapter.spilled_result(&text))),
         Ok(Request::TranslateHook { mut payload }) => {
             adapter.translate_hook(&mut payload);
