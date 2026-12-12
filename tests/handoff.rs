@@ -246,7 +246,7 @@ fn a_reviewing_agent_advises_the_person_and_decides_nothing() {
         fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
             let mut h = self.0.ask(dir, role, resume, task, ext);
             if role == "checker" {
-                h.answer = "**CONCERNS.** the reply forgets the date".into();
+                h.answer = format!("the reply forgets the date\n**{}**", tree::verdict_line(task, "CONCERNS"));
                 h.conversation = Some("conv-review".into());
             }
             h
@@ -258,7 +258,7 @@ fn a_reviewing_agent_advises_the_person_and_decides_nothing() {
     assert_eq!(ran[0].advice.as_ref().unwrap()["verdict"], "concerns");
     let seen = a.0.seen.lock().unwrap().clone();
     assert_eq!((seen[1].0.as_str(), seen[1].1.clone()), ("checker", None), "its own conversation");
-    assert!(seen[1].2.contains("you decide nothing") && seen[1].2.contains("Start your answer with the word OK or CONCERNS"));
+    assert!(seen[1].2.contains("you decide nothing") && seen[1].2.contains("on a line of its own") && seen[1].2.contains(": CONCERNS`"));
     // The person sees it with the work; the work stays delivered for the person.
     let w = t.work("w1");
     assert_eq!(w.status, Status::Delivered);
@@ -403,7 +403,7 @@ fn the_reviewer_of_a_run_that_had_started_still_runs_under_a_hold() {
             }
             let mut h = self.0.ask(dir, role, resume, task, ext);
             if role == "checker" {
-                h.answer = "OK. reads well".into();
+                h.answer = format!("reads well\n{}", tree::verdict_line(task, "OK"));
             }
             h
         }
