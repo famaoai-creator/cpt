@@ -6,9 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The private folder a pinned program was copied into. Dropping it removes the copy;
-/// a program already started does not need it (its bytes are the process's own — on
-/// Windows the file is locked while it runs and the removal fails, which is harmless).
+/// Keep the verified file until the child exits: an interpreter may still need
+/// to open a script after spawn, and Windows can lock a running executable.
 #[derive(Debug)]
 pub struct Pinned {
     dir: Option<PathBuf>,
@@ -64,9 +63,9 @@ fn command(path: &Path, original: &str) -> Command {
 
 /// The pinned program as a command that runs its own bytes: `prog` is copied to a private
 /// folder, the copy is hashed against `sha256`, and the command runs that copy — what the
-/// pin was checked on and nothing else. What cannot be written or replaced at all (the
-/// system's own programs) runs where it is instead. Keep the returned [`Pinned`] until
-/// the program has started. On unix the program is given its original path as argument
+/// pin was checked on. Selected macOS system programs on the read-only OS volume
+/// run in place. Keep the returned [`Pinned`] until the child has exited.
+/// On Unix the program is given its original path as argument
 /// zero; a script that looks for its helpers beside its own file finds them beside the
 /// copy instead — pin the helpers with it, or use absolute paths inside the program.
 pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), String> {

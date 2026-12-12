@@ -184,3 +184,33 @@ fn a_registered_generation_command_may_not_use_the_internal_namespace() {
     let error = generation_registry::check(&config, &manifest).unwrap_err();
     assert!(error.contains("reserved internal: namespace"), "{error}");
 }
+
+#[test]
+fn a_registered_native_engine_runs_the_verified_copy_inside_the_job_box() {
+    let m = machine();
+    let bin = m.config.join("native-image");
+    script(&bin, r#"printf '%s' "$0" > "$2""#);
+    let manifest = m.config.join("register.json");
+    let definition = serde_json::json!({
+        "schema": "cpt.generation-extension/1", "id": "native-image", "backend": "model-tool", "capability": "image",
+        "network": false, "transport": {
+            "kind":"command",
+            "argv":[bin, "{in}", "{out}"],
+            "sha256":audit::sha256_hex(&fs::read(&bin).unwrap()),
+        }
+    });
+    let bytes = definition.to_string();
+    fs::write(&manifest, &bytes).unwrap();
+    generation_registry::register(Some(&m.root), &m.config, &m.state, &manifest, &audit::sha256_hex(bytes.as_bytes())).unwrap();
+    fs::write(m.root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"native-image\"]\n").unwrap();
+    let run = || m.act(pick(&["native-image"], Strategy::First), "b/work/native.png");
+    assert!(run().unwrap_err().contains("pending approval"));
+    ext::accept(Some(&m.root), &m.config, &m.state, "person:test").unwrap();
+    run().unwrap();
+    let executed = PathBuf::from(fs::read_to_string(m.root.join("b/work/native.png")).unwrap());
+    assert_ne!(executed, bin);
+    assert_eq!(executed.file_name(), bin.file_name());
+    assert!(!executed.exists(), "the verified file is released when the job returns");
+    script(&bin, "exit 0");
+    assert!(run().unwrap_err().contains("SHA-256"));
+}
