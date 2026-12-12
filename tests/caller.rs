@@ -19,6 +19,7 @@ struct T {
 
 impl T {
     fn new() -> T {
+        tree::apart_here();
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
