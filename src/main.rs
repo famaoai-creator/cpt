@@ -610,8 +610,15 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         // programs built on cpt (cpt_client::Cpt::require_operator), so none has to guess
         // from variables a session can remove.
         ["caller"] => {
-            let by = if env_session.is_some() { Some("variables") } else { session_evidence() };
-            print_json("cpt.caller/1", &json!({ "session": by.is_some(), "by": by, "person": person(env_session.as_deref()) }));
+            let evidence = if env_session.is_some() { SessionEvidence::Inside("variables") } else { session_evidence() };
+            let (session, by, unclear) = match evidence {
+                SessionEvidence::Inside(by) => (true, Some(by), None),
+                SessionEvidence::Outside => (false, None, None),
+                // What cannot be told apart from a session is treated as one, here as in
+                // every person-only command: `session` stays true and `unclear` says why.
+                SessionEvidence::Indeterminate(why) => (true, None, Some(why)),
+            };
+            print_json("cpt.caller/1", &json!({ "session": session, "by": by, "unclear": unclear, "person": person(env_session.as_deref()) }));
             Ok(ExitCode::SUCCESS)
         }
         ["which", path] => {
@@ -1108,10 +1115,18 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
 
 fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     if person(env_session) {
-        Ok(())
-    } else {
-        Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run")))
+        return Ok(());
     }
+    if let SessionEvidence::Indeterminate(why) = session_evidence() {
+        let why = match why {
+            "launches" => "the tree's launches cannot be read",
+            _ => "the parent processes cannot all be read",
+        };
+        return Err(CptError::people_only(format!(
+            "cpt cannot tell whether this process runs inside a session ({why}), so it is treated as one: {what} is for a person at a terminal, outside cpt run"
+        )));
+    }
+    Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run")))
 }
 
 /// The box for agents' checks, chosen by the operator.
@@ -1162,9 +1177,12 @@ fn by_console() -> bool {
 
 /// Whether this process runs under an agent session, though its variables were removed
 /// (`env -u CPT_SESSION script -q /dev/null cpt release ...` gives a terminal too): a cpt
-/// variable is set, or a running launch's agent is among its parents.
+/// variable is set, or a running launch's agent is among its parents. When neither can
+/// be told — the tree's launches cannot be read, or the parent processes cannot all be
+/// read — the process is treated as a session's: what cannot be told apart from a
+/// session does not do a person's operations.
 fn under_a_session() -> bool {
-    session_evidence().is_some()
+    !matches!(session_evidence(), SessionEvidence::Outside)
 }
 
 /// The launch this process says it is (`CPT_RUN`), once it has shown that it is: it holds
@@ -1189,19 +1207,53 @@ fn claimed_launch(cwd: &Path, env_session: Option<&str>) -> Result<Option<cpt::l
     Ok(found)
 }
 
-/// Why this process is taken to run under an agent session, if it is: `variables` (a cpt
-/// variable of a launch is set) or `parents` (a running launch's agent, in the managed tree
-/// of the current folder, is among its parents).
-fn session_evidence() -> Option<&'static str> {
-    if ["CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some()) {
-        return Some("variables");
+/// Why this process is taken to run under an agent session, or why that cannot be told.
+enum SessionEvidence {
+    /// `variables`: a cpt variable of a launch is set. `parents`: a running launch's
+    /// agent, in the managed tree of the current folder, is among this process's parents.
+    Inside(&'static str),
+    /// The checks ran and found nothing.
+    Outside,
+    /// The checks could not finish: `launches` — the tree's launches cannot be read;
+    /// `parents` — the parent processes cannot all be read (a sandbox refusing the
+    /// look-up, a `/proc` one cannot see). Treated as a session would be: what cannot
+    /// be told apart from a session does not do a person's operations.
+    Indeterminate(&'static str),
+}
+
+/// The evidence, from the pieces the system can give: whether a session's variables are
+/// set, the running launches' pids of the current folder's tree (`None`: the folder is
+/// in no managed tree, so there is nothing to match the parents against), and the parent
+/// chain — asked for only when there is something to match it against.
+fn evidence_of(vars: bool, scan: Option<Result<Vec<u32>, ()>>, chain: impl FnOnce() -> cpt::platform::Ancestry) -> SessionEvidence {
+    if vars {
+        return SessionEvidence::Inside("variables");
     }
-    let root = std::env::current_dir().ok().and_then(|d| find_root(&d))?;
-    let running: Vec<u32> = cpt::life::unfinished_runs(&root).unwrap_or_default().into_iter().filter(cpt::life::running).map(|r| r.pid).collect();
+    let Some(scan) = scan else { return SessionEvidence::Outside };
+    let running = match scan {
+        Ok(r) => r,
+        Err(()) => return SessionEvidence::Indeterminate("launches"),
+    };
     if running.is_empty() {
-        return None;
+        return SessionEvidence::Outside;
     }
-    cpt::platform::parents(std::process::id(), 64).iter().any(|p| running.contains(p)).then_some("parents")
+    match chain() {
+        // A launch among the parents read is evidence enough, however the walk ended.
+        c if c.chain().iter().any(|p| running.contains(p)) => SessionEvidence::Inside("parents"),
+        cpt::platform::Ancestry::Cut(_) => SessionEvidence::Indeterminate("parents"),
+        _ => SessionEvidence::Outside,
+    }
+}
+
+/// The evidence for this process: its variables, the tree of its current folder, and
+/// its parent processes.
+fn session_evidence() -> SessionEvidence {
+    let vars = ["CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some());
+    let scan = std::env::current_dir()
+        .ok()
+        .and_then(|d| find_root(&d))
+        .map(|root| cpt::life::unfinished_runs(&root).map(|runs| runs.into_iter().filter(cpt::life::running).map(|r| r.pid).collect()).map_err(|_| ()));
+    evidence_of(vars, scan, || cpt::platform::ancestry(std::process::id(), 64))
 }
 
 fn ask(prompt: &str) -> Result<String, CptError> {
@@ -1282,4 +1334,50 @@ fn print_json(schema: &str, v: &serde_json::Value) {
         other => other.clone(),
     };
     println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{evidence_of, SessionEvidence};
+    use cpt::platform::Ancestry;
+
+    fn inside(ev: &SessionEvidence) -> Option<&'static str> {
+        match ev {
+            SessionEvidence::Inside(by) => Some(by),
+            _ => None,
+        }
+    }
+
+    fn unclear(ev: &SessionEvidence) -> Option<&'static str> {
+        match ev {
+            SessionEvidence::Indeterminate(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_session_evidence_fails_closed_and_never_invents() {
+        let whole = |c: Vec<u32>| Ancestry::Whole(c);
+        let cut = |c: Vec<u32>| Ancestry::Cut(c);
+        // A session's variables settle it at once, whatever the rest says.
+        assert_eq!(inside(&evidence_of(true, None, || panic!())), Some("variables"));
+        // Outside every managed tree there is nothing to match the parents against.
+        assert!(matches!(evidence_of(false, None, || panic!()), SessionEvidence::Outside));
+        // A tree whose launches cannot be read: nothing is known, so not outside.
+        assert_eq!(unclear(&evidence_of(false, Some(Err(())), || panic!())), Some("launches"));
+        // No running launches: outside, the parents are never walked.
+        assert!(matches!(evidence_of(false, Some(Ok(vec![])), || panic!()), SessionEvidence::Outside));
+        // A running launch among the parents: inside, however the variables look.
+        assert_eq!(inside(&evidence_of(false, Some(Ok(vec![7, 9])), || whole(vec![4, 7, 2]))), Some("parents"));
+        // A whole chain without a launch: outside.
+        assert!(matches!(evidence_of(false, Some(Ok(vec![7, 9])), || whole(vec![4, 3, 2])), SessionEvidence::Outside));
+        // A chain cut short may continue past what was read: not outside, though no
+        // launch is among the parents read — and not inside either, since none was seen.
+        let ev = evidence_of(false, Some(Ok(vec![7, 9])), || cut(vec![4, 3]));
+        assert_eq!(unclear(&ev), Some("parents"), "cut short, so not outside");
+        assert_eq!(inside(&ev), None, "nothing seen, so not inside");
+        // A launch in even a cut chain's read part is evidence enough: the launch
+        // really is a parent, whatever the walk missed past the cut.
+        assert_eq!(inside(&evidence_of(false, Some(Ok(vec![7])), || cut(vec![4, 7]))), Some("parents"));
+    }
 }

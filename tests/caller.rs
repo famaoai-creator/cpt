@@ -114,3 +114,18 @@ fn require_operator_refuses_a_session_with_kind_people_only() {
     assert_eq!(e.kind, "people_only", "{e:?}");
     assert!(e.message.contains("inside an agent session"), "{e:?}");
 }
+
+#[test]
+fn launches_that_cannot_be_read_are_not_a_way_out() {
+    let t = T::new();
+    // The tree's launches cannot be read (the index's place is not a file): nothing is
+    // known, and what cannot be told apart from a session is treated as one — before the
+    // fix the read error was swallowed and the caller passed as the operator.
+    fs::create_dir_all(t.root.join(".cpt/index.db")).unwrap();
+    let v = answer(&mut t.command(&["caller"]));
+    assert_eq!((v["session"].clone(), v["unclear"].clone()), (Value::Bool(true), Value::from("launches")), "{v}");
+    assert_eq!(v["person"], false, "{v}");
+    let e = t.client().require_operator("this test").unwrap_err();
+    assert_eq!(e.kind, "people_only", "{e:?}");
+    assert!(e.message.contains("cannot tell"), "{e:?}");
+}

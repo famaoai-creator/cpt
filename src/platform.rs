@@ -278,35 +278,84 @@ pub fn started(pid: u32) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0).
-pub fn parents(pid: u32, max: usize) -> Vec<u32> {
+/// The parents of `pid`, nearest first, and whether the chain was read whole. The
+/// difference matters at a boundary: a chain cut short by a refused or failed look-up
+/// may continue past what is returned, so "no launch among the parents" is not known.
+pub enum Ancestry {
+    /// Every parent up to pid 1 (or 0) was read.
+    Whole(Vec<u32>),
+    /// A look-up failed or was refused before the chain's end (or the chain runs past
+    /// `max`): what was read before that, nearest first.
+    Cut(Vec<u32>),
+}
+
+impl Ancestry {
+    /// The parents read, however far the walk got.
+    pub fn chain(&self) -> &[u32] {
+        match self {
+            Ancestry::Whole(c) | Ancestry::Cut(c) => c,
+        }
+    }
+}
+
+/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0), and
+/// whether the walk reached the chain's end: a look-up that fails or is refused (a
+/// sandbox denying `ps`, a `/proc` entry that cannot be read) cuts the chain short, and
+/// a pid whose parent is 1 or 0 ends it whole.
+pub fn ancestry(pid: u32, max: usize) -> Ancestry {
     let mut out = Vec::new();
     match Os::host() {
         Os::Win32 => {
-            if let Some(o) = quiet(&parents_argv(Os::Win32, pid)) {
-                out.extend(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).take_while(|p| *p > 1));
+            let Some(o) = quiet(&parents_argv(Os::Win32, pid)) else { return Ancestry::Cut(out) };
+            if !o.status.success() {
+                return Ancestry::Cut(out);
+            }
+            out.extend(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).take_while(|p| *p > 1));
+            if out.len() > max {
+                out.truncate(max);
+                return Ancestry::Cut(out);
             }
         }
         os => {
             let mut p = pid;
-            while out.len() < max {
+            loop {
+                if out.len() >= max {
+                    return Ancestry::Cut(out);
+                }
                 let parent = if os == Os::Linux {
                     proc_stat(p).and_then(|s| proc_stat_fields(&s)?.get(1)?.parse::<u32>().ok())
                 } else {
-                    quiet(&parents_argv(os, p)).and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+                    match quiet(&parents_argv(os, p)) {
+                        // A refused or failed look-up cuts the chain here; so does an
+                        // answer that is not a number (the look-up's output is not trusted).
+                        Some(o) if o.status.success() => match String::from_utf8_lossy(&o.stdout).trim().parse::<u32>() {
+                            Ok(q) => Some(q),
+                            Err(_) => return Ancestry::Cut(out),
+                        },
+                        _ => return Ancestry::Cut(out),
+                    }
                 };
                 match parent {
                     Some(q) if q > 1 => {
                         out.push(q);
                         p = q;
                     }
-                    _ => break,
+                    // Read to a parent of 1 or 0: the chain's end.
+                    Some(_) => break,
+                    // The process's own entry cannot be read: the walk cannot even step.
+                    None => return Ancestry::Cut(out),
                 }
             }
         }
     }
     out.truncate(max);
-    out
+    Ancestry::Whole(out)
+}
+
+/// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0),
+/// however far the walk got before a refused or failed look-up.
+pub fn parents(pid: u32, max: usize) -> Vec<u32> {
+    ancestry(pid, max).chain().to_vec()
 }
 
 /// Stop process `pid`. True if the OS took the order.
@@ -958,6 +1007,10 @@ mod tests {
         assert!(alive(me));
         assert_eq!(started(me), started(me));
         assert!(!parents(me, 64).is_empty());
+        // The chain of this process reads whole on a machine that answers look-ups.
+        assert!(matches!(ancestry(me, 64), Ancestry::Whole(ref c) if !c.is_empty()));
+        // A walk of depth zero is cut short by definition: the chain may continue.
+        assert!(matches!(ancestry(me, 0), Ancestry::Cut(ref c) if c.is_empty()));
         assert!(!alive(0));
     }
 
