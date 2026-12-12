@@ -402,6 +402,8 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     let failed = "running 2 tests\ntest good ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/x.rs:1:\nleft: 1\n\nfailures:\n    a::bad\n\ntest result: FAILED. 1 passed; 1 failed\n";
     let v = run(failed, json!({"matter": "m1"}));
     assert_eq!((v["status"].as_str(), &v["failed_tests"], v["report"].as_str()), (Some("failure"), &json!(["a::bad"]), kept.to_str()), "{v}");
+    // Every package of the workspace, as the operator's checks and CI do.
+    assert_eq!(v["command"], "cargo test --offline --workspace", "{v}");
     let text = fs::read_to_string(&kept).unwrap();
     assert!(text.contains("a::bad") && text.contains("panicked at src/x.rs:1") && !text.contains("Running tests/"), "{text}");
     // One test passing is not the suite passing; the suite passing is.

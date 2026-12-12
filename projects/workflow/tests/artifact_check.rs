@@ -64,7 +64,11 @@ fn minutes_checks_follow_the_artifact_and_leave_review_to_a_person() {
     };
     let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kits/meeting-minutes").canonicalize().unwrap();
     accepted(person(&["kit", "install", kit.to_str().unwrap()]));
-    accepted(person(&["def", "add", "example-co", kit.join("examples/minutes-format.toml").to_str().unwrap()]));
+    // This checkout may lie in a compartment of its own (a matter's tree of the software
+    // factory), whose files are not example-co's to take: from a place of no compartment.
+    let format = temp.join("minutes-format.toml");
+    fs::copy(kit.join("examples/minutes-format.toml"), &format).unwrap();
+    accepted(person(&["def", "add", "example-co", format.to_str().unwrap()]));
     let definition = temp.join("minutes-format.json");
     let definition_json = accepted(cpt_command(&["def", "show", "example-co", "cpt.minutes-format/1", "default"]));
     fs::write(&definition, &definition_json).unwrap();

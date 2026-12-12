@@ -5,7 +5,7 @@ in the operator's context; it restricts `dir` to ALLOWED_ROOT (env, default: non
 refuse everything).
 
 Tools:
-  cargo_test  `cargo test` in the checkout.
+  cargo_test  `cargo test --workspace` in the checkout: every package, not the root one alone.
   checks      the operator's checks, in order, each a command (env DEV_MCP_CHECKS: a JSON
               list of {"name", "argv"}; default: cargo clippy on all targets, warnings as
               errors). The commands are the operator's, never the checkout's or an agent's:
@@ -104,7 +104,7 @@ def checks_of():
 
 TOOLS = [{
     "name": "cargo_test",
-    "description": "Run `cargo test` (or one test target/filter) in a checkout. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional test (e.g. --test matter), optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
+    "description": "Run `cargo test --workspace` (or one test target/filter) in a checkout. Arguments: matter (its tree) or dir (absolute, under the allowed root), optional test (e.g. --test matter), optional filter. Returns status success/failure and, for a failure, the failed tests and what they said.",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -552,7 +552,7 @@ def cargo_test(args):
     # Keep Cargo off the network. A committed lockfile is also kept unchanged; a fresh
     # library checkout often has none, and `--offline` can still resolve a dependency-free
     # or already cached lockfile there, whereas `--locked` fails before compiling.
-    cmd = ["cargo", "test", "--offline"]
+    cmd = ["cargo", "test", "--offline", "--workspace"]
     if os.path.isfile(os.path.join(real, "Cargo.lock")):
         cmd.append("--locked")
     if args.get("test"):
