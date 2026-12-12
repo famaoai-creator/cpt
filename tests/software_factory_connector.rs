@@ -234,7 +234,14 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     // Publish from m1's tree: pushed, a PR opened, its number and repository answered (the
     // process binds them); the tree stays for the review; main's checkout untouched.
     fs::write(trees.join("m1/README.md"), "v2\n").unwrap();
+    // Its title is its own note's, though another matter's note is newer.
     fs::write(notes.join("m1.md"), "# From m1\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(notes.join("m2.md"), "# From m2\n").unwrap();
+    let subject = |branch: &str| {
+        let o = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "log", "-1", "--format=%s", branch]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
     let v = call(&e, &path, "publish", json!({"matter": "m1"}));
     assert_eq!(
         (v["status"].as_str(), v["pr"].as_str(), v["repo"].as_str(), v["updated"].as_bool()),
@@ -242,6 +249,7 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
         "{v}"
     );
     let branch = v["branch"].as_str().unwrap().to_owned();
+    assert_eq!(subject(&branch), "From m1");
     let files = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "ls-tree", "--name-only", &branch]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&files.stdout).trim(), "MERGED.md\nREADME.md", "no build output or lock committed");
     assert!(trees.join("m1/README.md").is_file(), "kept for the review");
@@ -282,14 +290,18 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     }
 
     // The next round: one more commit on the same branch; the PR it has shows it.
+    // Its note gone: it says so, and takes no other matter's.
     fs::write(trees.join("m1/README.md"), "v3\n").unwrap();
+    fs::remove_file(notes.join("m1.md")).unwrap();
     let v = call(&e, &path, "publish", json!({"matter": "m1"}));
     assert_eq!(
         (v["status"].as_str(), v["branch"].as_str(), v["updated"].as_bool(), v["pr"].as_str()),
         (Some("success"), Some(branch.as_str()), Some(true), Some("8")),
         "{v}"
     );
+    assert_eq!(subject(&branch), "Change from the software factory (m1)");
     let log = fs::read_to_string(ghdir.join("log")).unwrap();
+    assert!(log.contains("From m1") && !log.contains("From m2"), "{log}");
     assert_eq!(log.matches("pr create").count(), 1, "one PR: {log}");
     let shown = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "show", &format!("{branch}:README.md")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&shown.stdout), "v3\n");
