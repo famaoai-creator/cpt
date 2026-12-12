@@ -3,7 +3,8 @@
 //! **The core is small.** cpt has one place where the person answers: the terminal, and one
 //! place where questions wait: the person's queue ([`crate::queue`]). An extension's
 //! question is a question of that queue (`from = "ext:<name>"`), so it is reminded, posted
-//! on the compartment's channel and kept like every other one.
+//! on the compartment's channel and kept like every other one. Only an explicit
+//! answer rule naming this extension can delegate its queued text questions.
 //!
 //! **Four kinds.** `confirm` (yes / no), `choose` (one of its options), `text` (free
 //! words), `inform` (nothing to answer). A program that wants more (a form, a wizard) asks
@@ -146,6 +147,27 @@ pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Ques
     }
     store::scope_ok(reg, q.compartment.as_str(), root)?;
     Ok(q)
+}
+
+/// An extension must still own this open question in this tree and have an
+/// accepted registration when its answer is requested and when it is returned.
+pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+    let ext = q.from.strip_prefix("ext:")?;
+    if q.compartment.as_str() == store::OPERATOR {
+        return None;
+    }
+    let reg = store::registered(config, ext).ok()?;
+    crate::ext::registration_accepted(state, &reg, false).ok()?;
+    let now = own(root, state, &reg, &q.id).ok()?;
+    (now.state == State::Open
+        && now.subject == q.subject
+        && now.compartment == q.compartment
+        && now.title == q.title
+        && now.kind == Kind::Answer
+        && now.options.is_empty()
+        && !now.person_only
+        && !now.carries)
+        .then_some(reg.sha256)
 }
 
 fn surface(reg: &Registered) -> Result<(), crate::CptError> {
