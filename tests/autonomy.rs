@@ -147,6 +147,44 @@ fn concerns_send_it_back_with_the_reviewers_words_until_ok() {
     assert!(tasks.iter().filter(|(r, _)| r == "writer").nth(1).unwrap().1.contains("the date is missing"));
 }
 
+/// A long review reaches the writer whole: what is cut off cannot be answered. The log keeps
+/// only its start, since a review quotes the work.
+#[test]
+fn a_long_review_reaches_the_writer_whole_and_the_log_keeps_its_start() {
+    let t = tree();
+    let p = t.policy(LIVE);
+    t.drop_doc("q.txt");
+    let long: &'static str = Box::leak(format!("CONCERNS: {}\n3. THE LAST POINT", "日付がない。".repeat(1000)).into_boxed_str());
+    let a = Fake::new(&[long, "OK"]);
+    assert_eq!(t.run(&a, &p)[0].status, Status::Open);
+    let noted = t.work("w1").rework_note.unwrap();
+    assert!(noted.chars().count() < 1700 && noted.ends_with("[cut here in the log]"), "{noted}");
+    assert_eq!(t.run(&a, &p)[0].status, Status::Accepted);
+    let tasks = a.tasks.lock().unwrap();
+    let second = &tasks.iter().filter(|(r, _)| r == "writer").nth(1).unwrap().1;
+    assert!(second.contains(long) && !second.contains("[cut here"), "{second}");
+}
+
+/// When the kept review was changed, the writer is told the start the log has, not the
+/// changed text.
+#[test]
+fn a_kept_review_that_was_changed_is_not_passed_on() {
+    let t = tree();
+    let p = t.policy(LIVE);
+    t.drop_doc("q.txt");
+    let long: &'static str = Box::leak(format!("CONCERNS: {}", "x".repeat(3000)).into_boxed_str());
+    let a = Fake::new(&[long, "OK"]);
+    t.run(&a, &p);
+    let dir = t.state.join("advice/company-b");
+    for f in fs::read_dir(&dir).unwrap() {
+        fs::write(f.unwrap().path(), format!("{long} SLIPPED IN")).unwrap();
+    }
+    t.run(&a, &p);
+    let tasks = a.tasks.lock().unwrap();
+    let second = &tasks.iter().filter(|(r, _)| r == "writer").nth(1).unwrap().1;
+    assert!(!second.contains("SLIPPED IN") && second.contains("[cut here in the log]"), "{second}");
+}
+
 #[test]
 fn a_shadow_rule_records_and_the_persons_verdict_is_compared() {
     let t = tree();

@@ -243,6 +243,34 @@ impl Ran {
     }
 }
 
+/// How the note of a rule's rework starts; the reviewer's words follow it.
+const SENT_BACK: &str = "sent back by rule ";
+/// How much of the reviewer's words goes into the log with such a note.
+const NOTE_IN_LOG: usize = 1500;
+
+/// The note a rule's rework records: the start of the reviewer's words, and that there is
+/// more when there is. The log keeps no more of an advice, which quotes the work.
+fn sent_back_note(rule: &str, advice: &str) -> String {
+    let start: String = advice.chars().take(NOTE_IN_LOG).collect();
+    let more = if start.len() < advice.len() { "\n[cut here in the log]" } else { "" };
+    format!("{SENT_BACK}{rule}: the reviewer's concerns follow.\n{start}{more}")
+}
+
+/// The work as its agent is told of it: after a rule sent it back, with all the reviewer
+/// said, from where cpt keeps it, not the start that is in the log. An agent cannot answer
+/// a concern it was not shown, and not answering costs the work a round. When the kept text
+/// is gone or changed, the start is what is left (and says that it was cut).
+fn with_whole_note(mut w: Work, state: &Path, c: &CompartmentId) -> Work {
+    let told = w.rework_note.as_deref().filter(|n| n.starts_with(SENT_BACK)).and_then(|n| n.split_once('\n'));
+    if let (Some((head, start)), Some(Ok(whole))) = (told, w.advice.as_ref().map(|a| work::advice_text(state, c, a))) {
+        // Only the advice this note was made of.
+        if whole.starts_with(start.trim_end_matches("\n[cut here in the log]")) {
+            w.rework_note = Some(format!("{head}\n{whole}"));
+        }
+    }
+    w
+}
+
 /// The hashes of a work's artifacts now (None: not there).
 fn artifact_hashes(w: &Work) -> Vec<Option<String>> {
     w.criteria
@@ -266,7 +294,7 @@ fn hand_one(
     agent: &dyn Agent,
     by: &str,
 ) -> Result<Ran, String> {
-    let w = work::show(place, id)?;
+    let w = with_whole_note(work::show(place, id)?, state, &c.id);
     if w.status != Status::Open {
         return Err(format!("{id} is {}; only open work is handed on", format!("{:?}", w.status).to_lowercase()));
     }
@@ -399,8 +427,7 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
     if let Outcome::Live { by, rule, .. } = &o {
         if rework {
             let text = w.advice.as_ref().map(|a| work::advice_text(state, &place.compartment, a).unwrap_or_default()).unwrap_or_default();
-            let note = format!("sent back by rule {rule}: the reviewer's concerns follow.\n{}", text.chars().take(1500).collect::<String>());
-            work::verdict(place, id, Verdict::Rework, &note, by)?;
+            work::verdict(place, id, Verdict::Rework, &sent_back_note(rule, &text), by)?;
         } else {
             work::verdict(place, id, Verdict::Accept, &format!("accepted by rule {rule}"), by)?;
         }
