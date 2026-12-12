@@ -717,4 +717,5 @@ fn a_watch_outside_a_terminal_stops_polling_when_the_operators_files_change_unti
     let third: Value = serde_json::from_str(&line(15)).unwrap();
     assert!(third.get("sources").is_some(), "{third}");
     let _ = child.kill();
+    let _ = child.wait();
 }
