@@ -1,4 +1,4 @@
-"""A9: a loop the OS never starts (src/loops.rs `stalled`, the "never started by the OS"
+"""A9: a loop the OS never starts (crates/cpt-services/src/loops.rs `Record::stall`, the "never started by the OS"
 case; on macOS launchd opens the job's log itself and cannot reach an external disk: a job
 whose log is under /Volumes ends with exit 78 before cpt runs. cpt now keeps such a log
 under ~/Library/Logs/cpt; a job installed before that stays unstarted until installed again).

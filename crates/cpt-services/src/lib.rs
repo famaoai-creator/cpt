@@ -5,4 +5,5 @@ pub mod act;
 pub mod agenda;
 pub mod dialog;
 pub mod intake;
+pub mod loops;
 pub mod queue;

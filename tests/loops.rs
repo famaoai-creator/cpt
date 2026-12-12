@@ -321,3 +321,46 @@ esac
     assert!(!file.exists());
     assert_eq!(show()["registration"], "absent");
 }
+
+#[test]
+fn a_different_exit_code_during_the_same_stall_does_not_break_the_watch() {
+    let t = T::new();
+    t.define("exit 3", "");
+    for _ in 0..2 {
+        assert_eq!(t.cpt(&["loop", "run", "x"]).1["run"]["exit"], 3);
+    }
+    let original = cpt::queue::all(&t.state).unwrap();
+    assert_eq!(original.len(), 1);
+    t.define("exit 4", "");
+    let (_, run, err) = t.cpt(&["loop", "run", "x"]);
+    assert_eq!(run["run"]["exit"], 4, "{err}");
+    let (ok, watch, err) = t.cpt(&["loop", "watch"]);
+    assert!(ok && watch["informed"].as_array().unwrap().is_empty(), "{err} {watch}");
+    let current = cpt::queue::all(&t.state).unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].id, original[0].id);
+    assert_eq!(current[0].title, original[0].title);
+    assert_eq!(cpt::loops::record(&t.state, "x").error.as_deref(), Some("exit 4"));
+}
+
+#[test]
+fn concurrent_observers_only_report_the_notice_they_created() {
+    let t = T::new();
+    t.define("exit 0", "");
+    cpt::loops::mark_installed(&t.state, "x", Some(1)).unwrap();
+    let ready = std::sync::Barrier::new(4);
+    let reports = std::thread::scope(|scope| {
+        let observers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    ready.wait();
+                    cpt::loops::inform_stalled(&t.state, &t.config, 1000).unwrap()
+                })
+            })
+            .collect();
+        observers.into_iter().flat_map(|task| task.join().unwrap()).collect::<Vec<_>>()
+    });
+    let queue = cpt::queue::all(&t.state).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(reports, [queue[0].id.clone()]);
+}
