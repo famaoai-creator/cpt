@@ -134,6 +134,10 @@ Python仮想環境や重みがシンボリックリンクを持つ場合は、�
 `allow` に `mflux-local` を追加し、
 `cpt generate image prompt.txt -o image.png --engine mflux-local` で実行します。
 
+### Windows で画像を生成する
+
+[Windows 画像生成ワーカー](../../adapters/generation/windows/README.md) は Windows App SDK と端末の NPU を使い、テキストから PNG を生成したり、画像の画風を変えたりします。パッケージを登録したうえで、運用者がワーカーを直接実行します。
+
 ### 生成拡張の登録（`cpt ext generation`）
 
 ComfyUI、モデル提供の生成ツール、HTTP API のアダプタは、共通の
@@ -221,6 +225,7 @@ cpt tools remove mlx_whisper    # 人が端末で：管理フォルダから消�
   - **対応する OS**：今は macOS の囲い（sandbox-exec）だけです。Linux（bwrap）と container では、囲いの中のループバックがこの機械のものではないため、理由を出して断ります。
 - **環境変数**：cpt の環境は渡しません（資格情報、`DYLD_*`、`CPT_*` は渡らない）。渡すのは、ロケール、タイムゾーン、PATH だけです。`HOME`、`TMPDIR`、`XDG_*`（Mac では `CFFIXED_USER_HOME` も。Foundation は HOME ではなく利用者データベースからホームを引くため）は作業フォルダの中に向けます。ツールがキャッシュやモデルを書いても、仕事と一緒に消えます。あるコンパートメントの仕事が残したものを、別のコンパートメントの仕事が読むことはありません。ドライバがこれらの変数を設定することはできません。
 - **Apple Vision の OCR**：cpt に同梱する Swift コードです（ソースとコンパイルの命令は `crates/cpt-perception` の `engines::helper`。中核は `{helper:<名前>}` を一般にコンパイルして動かすだけです）。初回に一度だけ `swiftc` でコンパイルして cpt の状態フォルダ（`helpers/`、ソースのハッシュ付き）に置き、囲いの中ではその実行ファイルだけを動かします。毎回 `swift` で解釈させると、ホームのモジュールキャッシュが要るためです。速くもなりました（約 0.15 秒）。
+- **Windows の OCR** は [Windows メディアワーカー](../../adapters/windows-media/README.md) の `ocr` コマンドで直接実行できます。インストール済みの Windows OCR の言語資産を使います。
 - **記録**：監査ログの `engine` の行に、`box`（`native`。cpt の中で処理するものは `in cpt`）と `network`、`hosts` が入ります。
 - **囲いの種類**：ツールはこのマシン用のプログラムなので、OS 自身の囲い（Mac は sandbox-exec、Linux は bwrap）を使います。`box.toml` で container を選んでも、エンジンには使いません（中が Linux なので、Mac のプログラムは動かないため）。囲いはプロセスごとに一度だけ試験し、通らなければエンジンは動きません。Windows と、bwrap の無い Linux では、組み込みのテキスト処理以外のエンジンは動きません。
 - **この Mac で確かめたこと**：textutil、pdftotext、Apple Vision、whisper.cpp（ホームにあるモデルを読み取り専用で開けて）、`say` が、どれも囲いの中で動きました。試験では、ツールに次のことをさせて、どれもできないことを確かめています：他のコンパートメントのファイルを読む、自分のコンパートメントのフォルダに書く、ホームや状態フォルダの一覧を見る、ネットワークにつなぐ、cpt の環境変数を見る、前の仕事のキャッシュを見る。
