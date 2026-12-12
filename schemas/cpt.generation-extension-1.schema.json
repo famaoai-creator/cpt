@@ -22,7 +22,7 @@
           "required": ["kind", "argv", "sha256"],
           "properties": {
             "kind": {"const": "command"},
-            "argv": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+            "argv": {"type": "array", "minItems": 2, "items": {"type": "string", "not": {"pattern": "^internal:"}}},
             "sha256": {"$ref": "#/$defs/sha256"}
           }
         },

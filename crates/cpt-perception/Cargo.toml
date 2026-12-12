@@ -1,0 +1,11 @@
+[package]
+name = "cpt-perception"
+version = "0.1.0"
+edition = "2021"
+description = "The bundled perception extension's engine declarations, registry, and built-in drivers"
+license = "MIT"
+
+[dependencies]
+cpt-adapter = { path = "../cpt-adapter" }
+cpt-client = { path = "../cpt-client" }
+serde = { version = "1", features = ["derive"] }

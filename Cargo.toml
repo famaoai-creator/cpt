@@ -6,13 +6,14 @@ description = "Minimal compartment model: per-folder labels decide who may read 
 license = "MIT"
 
 [workspace]
-members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
+members = [".", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
 
 [dependencies]
 cpt-adapter = { path = "crates/cpt-adapter" }
 # The rules for names (cpt_client::name): one implementation for cpt and the programs built on it.
 cpt-client = { path = "crates/cpt-client" }
 cpt-document = { path = "crates/cpt-document" }
+cpt-perception = { path = "crates/cpt-perception" }
 wasmi = { version = "0.40", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

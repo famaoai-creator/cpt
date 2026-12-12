@@ -295,6 +295,42 @@ fn core_code() -> Vec<(String, usize, String)> {
     out
 }
 
+/// The engine declarations and the registry order of the bundled perception engines are
+/// the extension's (`crates/cpt-perception`), not the core's. The core admits, audits,
+/// sandboxes and runs what the registry returns; it does not spell the bundled `internal:*`
+/// entry points itself.
+#[test]
+fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let extension = fs::read_to_string(root.join("crates/cpt-perception/src/lib.rs")).unwrap();
+    for needed in ["pub fn builtin", "pub fn internal_entry", "uses_internal_command", "engines::table()", "builtin_driver::NAMES"] {
+        assert!(extension.contains(needed), "crates/cpt-perception no longer owns {needed}");
+    }
+    let src = root.join("src");
+    let mut files = Vec::new();
+    sources(&src, &mut files);
+    let mut found = Vec::new();
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        for (i, line) in text.lines().enumerate() {
+            for name in ["internal:document", "internal:text", "internal:ooxml"] {
+                if line.contains(name) {
+                    found.push(format!("src/{}:{}: {name}", f.strip_prefix(&src).unwrap().display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "the core spells a bundled perception entry point; the name belongs to cpt-perception:\n{}", found.join("\n"));
+    let perceive = fs::read_to_string(root.join("src/perceive.rs")).unwrap();
+    assert!(perceive.contains("cpt_perception::builtin("), "the core does not use the extension's registry");
+    assert!(!perceive.contains("builtin_driver::NAMES"), "the core rebuilt the engine registry");
+    let adapter_driver = fs::read_to_string(root.join("crates/cpt-adapter/src/driver.rs")).unwrap();
+    assert!(
+        !adapter_driver.contains("pub mod engines") && !adapter_driver.contains("pub mod builtin"),
+        "the adapter ABI crate still owns perception implementations"
+    );
+}
+
 /// What the core once branched on and now leaves to the extension points (adapters, drivers,
 /// the channel program): the core's code names none of these tools again. Where a name must
 /// stay, it is listed below with its reason.
@@ -362,7 +398,7 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         // The tool-runtime records cpt ships are the distribution's (driver::runtimes).
         ("tool-runtimes/ffmpeg", "a bundled tool-runtime record"),
         ("tool-runtimes/whisper_cpp", "a bundled tool-runtime record"),
-        // The built-in tool engines are driver::engines'.
+        // The built-in tool engines are the perception extension's.
         ("\"textutil\"", "an engine's tool"),
         ("\"tesseract\"", "an engine's tool"),
         ("\"pdftotext\"", "an engine's tool"),

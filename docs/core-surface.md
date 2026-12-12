@@ -79,7 +79,7 @@ python3 eval/core-churn.py --last 60       # 直近60コミット
 python3 eval/core-churn.py --max-core-lines 0   # 中核の外を変えたコミットが中核も変えていれば終了コード 1
 ```
 
-- コミットごとに、中核（`src/` と、cpt 自身が使う `crates/`）と中核の外（`projects/`・`kits/`・`adapters/`）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
+- コミットごとに、中核（`src/`、`crates/cpt-client`、`cpt-adapter` の ABI）と中核の外（`projects/`・`kits/`・`adapters/`・`drivers/`・`crates/cpt-document`・`crates/cpt-perception`・`cpt-adapter` の同梱実装）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
 - CI は pull request ごとに結果を表示します（強制はしません）。
 - 目標：中核の外の機能が、中核の変更 0 行で入ること。入らなかったときは、足りなかった一般機能を pull request に書き、この表面に加えます。
-- 2026-12-10 の時点：直近60コミットでは、中核の外を変えた32件のうち15件（47%）が中核も変えていました（`crates/` を中核に数えて）。
+- 2026-12-10 の時点：直近60コミットでは、中核の外を変えた32件のうち15件（47%）が中核も変えていました（当時は `crates/` 全体を中核に数えていました）。

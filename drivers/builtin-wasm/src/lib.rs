@@ -1,6 +1,6 @@
 //! A built-in engine driver, compiled to WebAssembly unchanged.
 #[cfg(feature = "whisper")]
-cpt_adapter::export_driver!(cpt_adapter::driver::builtin::WhisperCpp);
+cpt_adapter::export_driver!(cpt_perception::builtin_driver::WhisperCpp);
 
 // The meeting media profiles: one module per system (the host loads only its own system's).
 #[cfg(feature = "meeting-audio")]

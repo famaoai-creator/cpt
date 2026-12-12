@@ -1,12 +1,12 @@
 //! The perception engines that ship with cpt and run tools of this machine (`cpt read`,
 //! `listen`, `speak`): which tool, with which arguments, for which files, on which
-//! systems. cpt's own readers (documents, text) and the built-in drivers' engines are not
-//! here: cpt adds those itself. No I/O: cpt finds the programs, runs them in a box and
-//! reads what they print.
+//! systems. cpt's own readers (documents, text) and the built-in drivers' engines are
+//! registered in `lib.rs` around this table. No I/O: cpt finds the programs, runs them in
+//! a box and reads what they print.
 //!
 //! A command's words may hold `{in}` (the input), `{out}` (the file to write), `{tmp}` (a
-//! scratch file) and `{helper:<name>}`: a program of cpt's own, compiled once from the
-//! source [`helper`] gives.
+//! scratch file) and `{helper:<name>}`: a helper of this bundled extension, compiled once
+//! from the source [`helper`] gives.
 
 /// One built-in engine that runs a tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,8 +82,9 @@ pub fn table() -> Vec<Entry> {
     vec![Entry::Tool(pdftotext), Entry::Tool(textutil), Entry::Tool(vision), Entry::Tool(tesseract), Entry::Drivers, Entry::Tool(say), Entry::Tool(espeak)]
 }
 
-/// A program of cpt's own that an engine runs (`{helper:<name>}`): its source, and the
-/// command that compiles it (`{src}` the source file, `{bin}` the program to write).
+/// A helper program of the bundled perception extension that an engine runs
+/// (`{helper:<name>}`): its source, and the command that compiles it (`{src}` the source
+/// file, `{bin}` the program to write).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Helper {
     pub name: String,

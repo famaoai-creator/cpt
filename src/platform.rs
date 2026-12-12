@@ -28,10 +28,10 @@ impl Os {
     }
 
     pub fn parse(s: &str) -> Os {
-        match s {
-            "darwin" | "macos" => Os::Darwin,
+        match cpt_adapter::driver::os_name(s) {
+            "darwin" => Os::Darwin,
             "linux" => Os::Linux,
-            "win32" | "windows" => Os::Win32,
+            "win32" => Os::Win32,
             _ => Os::Unknown,
         }
     }
@@ -914,6 +914,16 @@ mod tests {
         assert!(open_in_place(&base.join("a/notes/n.md")).is_err());
         std::os::unix::fs::symlink(base.join("b/notes/n.md"), base.join("a/kept/m.md")).unwrap();
         assert!(open_in_place(&base.join("a/kept/m.md")).is_err(), "nor the file itself as a link");
+    }
+
+    #[test]
+    fn operating_system_aliases_parse_to_their_records() {
+        assert_eq!(Os::parse("macos"), Os::Darwin);
+        assert_eq!(Os::parse("darwin"), Os::Darwin);
+        assert_eq!(Os::parse("windows"), Os::Win32);
+        assert_eq!(Os::parse("win32"), Os::Win32);
+        assert_eq!(Os::parse("linux"), Os::Linux);
+        assert_eq!(Os::parse("other"), Os::Unknown);
     }
 
     #[test]

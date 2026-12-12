@@ -689,8 +689,8 @@ cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで�
 
 - 中身は既存のツールです：`pdftotext`、`textutil`（Word・RTF・HTML）、Apple Vision（OCR、日本語可）、`say`、whisper.cpp（`whisper-cli` と `CPT_WHISPER_MODEL`）。PowerPoint と Excel は cpt 自身が読みます。
 - 音声の準備：`brew install whisper-cpp ffmpeg` のあと、モデルを置いて `CPT_WHISPER_MODEL` で指します（日本語なら `ggml-large-v3-turbo-q5_0.bin`、約 550MB。10秒の音声で約11秒、初回はモデルの読み込みを含む）。
-- `cpt run` は `CPT_STATE_DIR`・`CPT_CONFIG_DIR` と、組み込みのドライバーが読む環境変数（`CPT_WHISPER_MODEL` など）を MCP サーバーへ明示的に渡します。Claude Code は MCP サーバーを最小限の環境変数で起動するためです。どの変数を読むかはドライバー（`crates/cpt-adapter` の `Driver::env_options`）が決め、中核は特定のツールの変数名を持ちません。組み込みの whisper.cpp のエンジンも、ドライバーが自分について言うこと（動詞、拡張子、使うツール）から作ります。
-- ツールを動かす組み込みのエンジンの表（`pdftotext`・`textutil`・Apple Vision・`tesseract`・`say`・`espeak-ng` のプログラムと引数、拡張子、動く OS）も、中核ではなく `cpt-adapter` の `driver::engines` にあります。`cpt read --ocr` が使う OCR のエンジンと、cpt の文書の読み取りが失敗したときに代わりに使うエンジンは、表の `roles`（`ocr`、`fallback`）で決まります。中核は名前で選びません。
+- `cpt run` は `CPT_STATE_DIR`・`CPT_CONFIG_DIR` と、組み込みのドライバーが読む環境変数（`CPT_WHISPER_MODEL` など）を MCP サーバーへ明示的に渡します。Claude Code は MCP サーバーを最小限の環境変数で起動するためです。どの変数を読むかは各ドライバーが `Driver::env_options`（ABI は `crates/cpt-adapter`）で決め、組み込みの実装は `crates/cpt-perception` にあります。中核は特定のツールの変数名を持ちません。組み込みの whisper.cpp のエンジンも、ドライバーが自分について言うこと（動詞、拡張子、使うツール、動く OS）から作ります。
+- 組み込みエンジンの宣言と登録順、ツールごとのプログラムと引数、拡張子、動く OS の表、組み込みの知覚ドライバー（whisper.cpp）は、中核ではなく bundled perception extension（`crates/cpt-perception`）にあります。`cpt read --ocr` が使う OCR のエンジンと、cpt の文書の読み取りが失敗したときに代わりに使うエンジンは、表の `roles`（`ocr`、`fallback`）で決まります。中核は名前で選びません。
 - 組み込みのエンジンはすべて**この Mac の中で動く**ので、許可は要りません。`connections.toml` で追加したエンジンは外へ送るかもしれないので**接続先**として扱い、データのラベルの `allow` にその名前があるときだけ使います。**由来も含めて**判定するので、A社が許していないエンジンには、A社の情報を書き写した B社の文書も送りません。
 - 読み取りはフックと同じ規則で判定し、監査ログに残ります。契約による読み取りは開示台帳に入り、そのセッションが後で書くものに由来の印が付きます。
 - `cpt speak` は音声ファイルへの合成だけです。スピーカーで実際に鳴らす行為は別の権限で、貸し出されたスピーカーに対する MCP の `device_speak` です。
@@ -706,7 +706,9 @@ tools = ["my_ocr"]                     # 使うツール（下の「ツールの
 platforms = ["darwin", "linux"]        # 動く OS（省略：どこでも）
 ```
 
-コマンドには `{in}`、`{out}`、`{tmp}`、`{python}` を使えます。管理環境にある実行ファイルを名前で選ぶには、ツールの JSON レコードに `"managed_executables": {"read": "bin/my-ocr"}` を書き、エンジンの `tools` にその ID を加えて、コマンドの引数を `"{tool:my_ocr:read}"` にします。指定したファイルは、そのツール自身の管理環境の内側にある必要があります。実行前にパスと SHA-256 を監査ログへ記録し、`cpt tools pin` は宣言した実行ファイルのハッシュも固定します。`{python}` は従来どおり、宣言したツールの最初の Python 仮想環境を使います。
+コマンドには `{in}`、`{out}`、`{tmp}`、`{python}` を使えます。管理環境にある実行ファイルを名前で選ぶには、ツールの JSON レコードに `"managed_executables": {"read": "bin/my-ocr"}` を書き、エンジンの `tools` にその ID を加えて、コマンドの引数を `"{tool:my_ocr:read}"` にします。指定したファイルは、そのツール自身の管理環境の内側にある必要があります。実行前にパスと SHA-256 を監査ログへ記録し、`cpt tools pin` は宣言した実行ファイルのハッシュも固定します。`{python}` は従来どおり、宣言したツールの最初の Python 仮想環境を使います。`platforms` は `darwin`、`linux`、`win32`（`macos`・`windows` は別名として可）だけです。綴りが違う値は、どの OS でも動かないエンジンを黙って残さないよう、設定エラーにします。
+
+`internal:*` は cpt に同梱した実装の入口で、運用者の `connections.toml` からは使えません。この版より前に `command = ["internal:text"]` などを書いていたエンジンはエラーになります。cpt が読める text・Markdown・Office・PDF ならその自作エンジンを消してください（組み込みの document/text エンジンが読みます）。独自の処理が要るときは、外部コマンドか pinned driver に書き直します。
 
 コマンドの先頭に名前だけを書いた場合は、`tools` の順に同名の宣言を探します。ドライバーのステップは指定したツールの宣言を優先します。名前が宣言済みでファイルを解決できなければ実行を断ります。
 
@@ -812,6 +814,9 @@ ComfyUI、モデル提供の生成ツール、HTTP API のアダプタは、共�
 }
 ```
 
+command では、`argv` のどの要素にも `internal:*` を使えません。`internal:*` は
+cpt に同梱した実装の入口で、登録された拡張からの契約ではありません。
+
 `backend` は `comfyui`、`model-tool`、`http-api` のいずれかです。
 `capability` は `image`、`video`、`music` のいずれかです。同じアダプタで複数の
 生成を提供する場合は、機能ごとに異なる ID で登録します。WASM を使うときは
@@ -869,7 +874,7 @@ cpt tools remove mlx_whisper    # 人が端末で：管理フォルダから消�
   - **使える場所**：管理されたツリーの中のファイルにだけ使えます（記録の置き場所が要るため）。
   - **対応する OS**：今は macOS の囲い（sandbox-exec）だけです。Linux（bwrap）と container では、囲いの中のループバックがこの機械のものではないため、理由を出して断ります。
 - **環境変数**：cpt の環境は渡しません（資格情報、`DYLD_*`、`CPT_*` は渡らない）。渡すのは、ロケール、タイムゾーン、PATH だけです。`HOME`、`TMPDIR`、`XDG_*`（Mac では `CFFIXED_USER_HOME` も。Foundation は HOME ではなく利用者データベースからホームを引くため）は作業フォルダの中に向けます。ツールがキャッシュやモデルを書いても、仕事と一緒に消えます。あるコンパートメントの仕事が残したものを、別のコンパートメントの仕事が読むことはありません。ドライバがこれらの変数を設定することはできません。
-- **Apple Vision の OCR**：cpt 自身の Swift コードです（ソースとコンパイルの命令は `cpt-adapter` の `driver::engines::helper`。中核は `{helper:<名前>}` を一般にコンパイルして動かすだけです）。初回に一度だけ `swiftc` でコンパイルして cpt の状態フォルダ（`helpers/`、ソースのハッシュ付き）に置き、囲いの中ではその実行ファイルだけを動かします。毎回 `swift` で解釈させると、ホームのモジュールキャッシュが要るためです。速くもなりました（約 0.15 秒）。
+- **Apple Vision の OCR**：cpt に同梱する Swift コードです（ソースとコンパイルの命令は `crates/cpt-perception` の `engines::helper`。中核は `{helper:<名前>}` を一般にコンパイルして動かすだけです）。初回に一度だけ `swiftc` でコンパイルして cpt の状態フォルダ（`helpers/`、ソースのハッシュ付き）に置き、囲いの中ではその実行ファイルだけを動かします。毎回 `swift` で解釈させると、ホームのモジュールキャッシュが要るためです。速くもなりました（約 0.15 秒）。
 - **記録**：監査ログの `engine` の行に、`box`（`native`。cpt の中で処理するものは `in cpt`）と `network`、`hosts` が入ります。
 - **囲いの種類**：ツールはこのマシン用のプログラムなので、OS 自身の囲い（Mac は sandbox-exec、Linux は bwrap）を使います。`box.toml` で container を選んでも、エンジンには使いません（中が Linux なので、Mac のプログラムは動かないため）。囲いはプロセスごとに一度だけ試験し、通らなければエンジンは動きません。Windows と、bwrap の無い Linux では、組み込みのテキスト処理以外のエンジンは動きません。
 - **この Mac で確かめたこと**：textutil、pdftotext、Apple Vision、whisper.cpp（ホームにあるモデルを読み取り専用で開けて）、`say` が、どれも囲いの中で動きました。試験では、ツールに次のことをさせて、どれもできないことを確かめています：他のコンパートメントのファイルを読む、自分のコンパートメントのフォルダに書く、ホームや状態フォルダの一覧を見る、ネットワークにつなぐ、cpt の環境変数を見る、前の仕事のキャッシュを見る。

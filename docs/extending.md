@@ -92,12 +92,13 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
   - 引数と環境変数に出てくるパスは、入力、出力、作業フォルダ、ツールの管理フォルダ、`options` の値のどれかの中だけ。`..` は不可。`PATH`・`LD_*`・`DYLD_*`・`CPT_*`・`PYTHONPATH`、それに囲いが作業フォルダに向ける変数（`HOME`、`TMPDIR`、`XDG_*` など）は設定できません。
   - 結果のファイルは作業フォルダの中だけ。作業フォルダは終わったら消します。
 - **記録**：監査ログの `event = "engine"` の行に、ドライバ（WebAssembly ならハッシュ付き）と、各手のツール・プログラム・その sha256 が入ります。動かす前に書きます。
+- **運用者のエンジンは `internal:*` を呼べません**。`internal:*` は bundled perception extension（`crates/cpt-perception`）が宣言する実装の入口で、外部からの契約ではありません。以前 `command = ["internal:text"]` と書いていた設定は、組み込みエンジンに任せるなら消すか、独自処理が要るなら外部コマンドか pinned driver に直してください。
 - **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、ABI 版が同じ、呼ぶたびに新しいインスタンス（64MB、2 億 fuel）。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
 - **組み込みの whisper.cpp もドライバです**（シェルを使わず ffmpeg と whisper-cli を順に起動するので、Windows でも同じに動きます）。WebAssembly にしたものと同じ答えを返すことを試験で突き合わせています。この Mac で、`say` で作った日本語の音声を組み込みのドライバで書き起こせることも確かめました。
 
 ## OS の違い（`src/platform.rs`）
 
-ホスト OS の共通情報と実行制御は `src/platform.rs` にあります。ツールごとのコマンド組み立ては `crates/cpt-adapter/src/driver/` のドライバーが担当します。
+ホスト OS の共通情報と実行制御は `src/platform.rs` にあります。OS・デバイス・囲い・スケジューラーのコマンド組み立ては `crates/cpt-adapter/src/driver/` のドライバーが、知覚エンジンが使うツールごとの呼び方は `crates/cpt-perception` が担当します。
 
 | 何 | macOS | Linux | Windows |
 |---|---|---|---|

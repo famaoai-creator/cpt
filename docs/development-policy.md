@@ -36,6 +36,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | エージェント固有の MCP 設定の扱い | アダプターの `Describe::mcp`（宣言の無いアダプターは起動しない） |
 | どの設定が呼び先の URL か | アダプターの `Describe::endpoint_setting` |
 | 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes::BUNDLED`（形式は中核のまま） |
+| 知覚エンジンの宣言と組み込みの登録順 | `crates/cpt-perception`（ツールごとの呼び方の表、OCR helper、組み込みの知覚ドライバーを含む） |
 
 これらのツール名が中核に現れないことは、`tests/boundaries.rs` の `the_core_names_no_tool_it_left_to_an_extension_point` が確かめます（例外はありません）。新しくツール固有の処理が要るときも、中核に書かず、まず一般的な入口を足します。
 

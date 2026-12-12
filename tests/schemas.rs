@@ -237,6 +237,32 @@ fn document_read_payloads_validate_against_the_extension_schema() {
 }
 
 #[test]
+fn the_generation_extension_schema_keeps_internal_outside_command_transports() {
+    let schema_path = root().join("schemas/cpt.generation-extension-1.schema.json");
+    let schema: Value = serde_json::from_str(&fs::read_to_string(&schema_path).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let manifest = serde_json::json!({
+        "schema": "cpt.generation-extension/1",
+        "id": "local-image",
+        "backend": "model-tool",
+        "capability": "image",
+        "network": false,
+        "transport": {
+            "kind": "command",
+            "argv": ["/bin/echo", "{in}", "{out}"],
+            "sha256": "0".repeat(64)
+        }
+    });
+    schema::validate(&schema_path, &manifest);
+
+    let mut internal = manifest.clone();
+    internal["transport"]["argv"] = serde_json::json!(["/bin/echo", "{in}", "{out}", "internal:text"]);
+    assert!(validator.validate(&internal).is_err(), "operator transports cannot reserve cpt's implementation namespace");
+    internal["transport"]["argv"] = serde_json::json!(["/bin/echo", "{in}", "{out}", "xinternal:text"]);
+    schema::validate(&schema_path, &internal);
+}
+
+#[test]
 fn the_act_schema_describes_explicit_payload_omission() {
     let omitted = serde_json::json!({
         "schema": "cpt.act/1",

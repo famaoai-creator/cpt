@@ -14,6 +14,7 @@ python3 c2_accept_bytes.py
 python3 c3_label_narrow.py
 python3 c4_flow.py
 python3 c5_filter_closed.py
+python3 c7_host_executable_selection.py
 python3 c9_cross_filter.py
 python3 c10_python_client_timeout.py
 python3 c11_discovery.py
@@ -32,7 +33,7 @@ uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使いま�
 | C4 | `src/access.rs` の `decide`、`src/origin.rs`、`src/hook.rs` と `src/diff.rs`（書き込みの印）、`src/knowledge.rs` の `promote`、`src/channel.rs` の `refusal` | X の情報が場所 L（セッション、ファイル、common、外へのチャネル）にあるのは、監査ログにそれを許す判断（合意による読み取り、common への昇格）があるときだけ | 誤りを2つ見つけて直しました。直した後は 320 状態すべてで成り立ちます。ガードを1つずつ外した4つの変種では反例が出ます。シェルの書き込みと、フックの確認と読み取りの間は限界として残ります |
 | C5 | `src/filter.rs` の `builtin` と `weigh`、`src/secrets.rs` | 出ていく段階（act、send、promote、fact）で、コンパートメントの秘密の値を含む内容は通さない。値が読めないときは保留（hold）にする（fail closed） | 誤りを見つけて直しました。直した後は 181 通りすべてで成り立ちます |
 | C6 | `src/intake.rs` の `put`（`cpt intake put`） | プログラムが取り込み元に置いた項目は、丸ごと1つのプログラムの文で、置いた後に置き換わらない。成功と言われるのは1つのプログラムだけ。取り込みが半分書きの項目を読まない。成功と言った項目には put の監査行がある | 129 状態すべてで成り立ちます。名前に直接書くと取り込みが半分を読み（2手）、`rename` で置くと先に置いた項目が置き換わる（5手）反例が出ます。監査行が書けず項目を消す前に取り込みが読んだときは、取り込み自身の行（`landed`）に残ります |
-| C7 | `src/runtime.rs` の `managed_executable`、`src/perceive.rs` のエンジン、`cpt autonomy verify --prove` | 宣言したツール自身の管理環境にある実行ファイルを使用する。追加のソルバーは、運用者が受け入れた設定のプロトコルと絶対パスでセッション外から起動する | 管理環境の16通りとソルバーの32通りで成立します。各ガードを外すと反例が出ます。運用者の設定と管理環境がセッションから変更できないことを前提にしています |
+| C7 | `src/runtime.rs` の `managed_executable`、`src/perceive.rs` と `crates/cpt-perception` のエンジン宣言、`cpt autonomy verify --prove` | 宣言したツール自身の管理環境にある実行ファイルを使用する。運用者のエンジンは bundled implementation の `internal:*` に届かない。追加のソルバーは、運用者が受け入れた設定のプロトコルと絶対パスでセッション外から起動する | エンジン入口の7通り、管理環境の16通り、ソルバーの32通りで成立します。各ガードを外すと反例が出ます。運用者の設定と管理環境がセッションから変更できないことを前提にしています |
 | C8 | `src/expiry.rs` の `phase`、`src/clock.rs` の `today`、`src/access.rs` の `decide`、`src/run.rs` の `plan`、`src/hook.rs` の `role_of`（ラベルの `until`・`grace`） | 期限切れのコンパートメントは、時計を戻しても開かない。猶予にあったものも開かない。`end` は猶予の後にしか動かない。日が進むほど、できることは減るだけ（期限前 > 猶予 > 期限切れ） | どの日付・どの時計・どのログでも、Z3 で証明しました。断った判断がその日付でログに残ることを前提にします（フックはすべての拒否を記録します）。`today` を時計だけで決める版では、時計を戻すと開く反例が出ます |
 | C9 | `src/intake.rs` の `pull`・`stops_at`・`land_with`、`src/classify.rs` の `send`・`kept_back`・`release_held`・`decide` | ほかのコンパートメント R へ振り分ける項目が R の `inbox/` に置かれるのは、置く者が取り込みのロックを持っている間に R のフィルタが「通す」と言ったときだけ。項目は来た場所か R のどちらかに必ずある | 1414 状態すべてで成り立ちます。置いてからフィルタに通す前のコードでは、hold の項目が R に置かれる反例（2手）が出ます。`send` がロックを取る前の答えを信じる変種では、運用者がフィルタを締めた後に古い答えで置く反例（12手）が出ます |
 | C10 | `crates/cpt-client/python/cpt_client.py` の `_run` | timeout 付きの呼び出しは、cpt が残っていても、子孫プロセスが答えのパイプを保持していても、期限までに戻る。stdout は呼び出し側の上限までだけ読み、超えたら書き手を止める | プロセスとパイプの12通りで成立します。timeout、期限での kill、EOF を待たない reader、stdout の上限を外した変種では反例が出ます |

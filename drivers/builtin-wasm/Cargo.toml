@@ -11,13 +11,14 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-whisper = []
+whisper = ["dep:cpt-perception"]
 meeting-audio = []
 meeting-audio-linux = []
 meeting-audio-windows = []
 
 [dependencies]
 cpt-adapter = { path = "../../crates/cpt-adapter" }
+cpt-perception = { path = "../../crates/cpt-perception", optional = true }
 
 [profile.release]
 opt-level = "s"

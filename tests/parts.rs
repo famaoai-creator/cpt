@@ -61,15 +61,19 @@ impl Tree {
 
 // ---- connections ---------------------------------------------------------------------
 
-const CONNECTIONS: &str = "\
-[b-api]\nkind = \"llm\"\nenv = { AWS_PROFILE = \"b\" }\nmodel = \"m\"\n\
-[gmail]\nkind = \"connector\"\ncommand = \"gm\"\nenv = { CRED = \"{secrets}/g.json\" }\n\
+fn connections() -> String {
+    let cat = if cfg!(windows) { r#""cmd.exe", "/c", "type", "{in}""# } else { r#""cat", "{in}""# };
+    format!(
+        "[b-api]\nkind = \"llm\"\nenv = {{ AWS_PROFILE = \"b\" }}\nmodel = \"m\"\n\
+[gmail]\nkind = \"connector\"\ncommand = \"gm\"\nenv = {{ CRED = \"{{secrets}}/g.json\" }}\n\
 [slack]\nkind = \"connector\"\ncommand = \"sl\"\n\
-[cloud-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = [\"internal:text\"]\n";
+[cloud-md]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = [{cat}]\n"
+    )
+}
 
 #[test]
 fn connections_are_defined_once_and_checked() {
-    let c = connect::Connections::parse(CONNECTIONS).unwrap();
+    let c = connect::Connections::parse(&connections()).unwrap();
     assert!(matches!(c.kind("b-api"), Some(connect::Kind::Llm { .. })));
     assert!(matches!(c.kind("gmail"), Some(connect::Kind::Connector(_))));
     assert_eq!(c.engines().len(), 1);
@@ -97,6 +101,13 @@ fn connections_are_defined_once_and_checked() {
     assert!(bad("[cpt]\nkind = \"connector\"\ncommand = \"x\"\n").message.contains("built-in"));
     assert!(bad("[mail]\nkind = \"connector\"\nargs = []\n").message.contains("command or a url"));
     assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = []\ncommand = []\nsends = \"any\"\n").message.contains("sends"));
+    for command in ["[\"internal:text\"]", "[\"cat\", \"internal:text\"]", "[\"cat\", \"internal:future\"]"] {
+        let err = bad(&format!("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = {command}\n"));
+        assert!(err.message.contains("reserved internal: namespace"), "{err}");
+    }
+    assert!(bad("[x]\nkind = \"engine\"\nverb = \"read\"\nexts = [\"md\"]\ncommand = [\"cat\", \"{in}\"]\nplatforms = [\"plan9\"]\n")
+        .message
+        .contains("unknown platform"));
     assert!(bad("[x]\nkind = \"magic\"\n").message.contains("magic"));
 }
 
@@ -104,7 +115,7 @@ fn connections_are_defined_once_and_checked() {
 fn run_passes_route_network_run_id_and_the_mcp_server() {
     let t = Tree::new();
     let dir = tempfile::tempdir().unwrap();
-    let c = connect::Connections::parse(CONNECTIONS).unwrap();
+    let c = connect::Connections::parse(&connections()).unwrap();
     // ~/.claude is a symlink, as it often is.
     fs::create_dir_all(t.state.join("real-claude")).unwrap();
     std::os::unix::fs::symlink(t.state.join("real-claude"), t.state.join(".claude")).unwrap();
@@ -175,7 +186,7 @@ fn fake(name: &str, builtin: bool) -> Engine {
         name: name.into(),
         verb: Verb::Read,
         exts: vec!["png".into()],
-        command: vec!["internal:text".into()],
+        command: vec!["cat".into(), "{in}".into()],
         needs: vec![],
         tools: vec![],
         platforms: vec![],
@@ -209,7 +220,7 @@ fn an_added_engine_needs_the_datas_permission() {
 fn the_permission_includes_where_the_data_came_from() {
     let t = Tree::new();
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("connections.toml"), CONNECTIONS).unwrap();
+    fs::write(dir.path().join("connections.toml"), connections()).unwrap();
     let env = perceive::Env { config_dir: Some(dir.path()), state_dir: &t.state };
     let b = Tree::b();
     let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
@@ -831,12 +842,12 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     assert!(!covers("claude-ai:", "claude-ai:X") && !covers("gmail", "claude-ai:gmail"));
 }
 
-/// The built-in engines that run tools are the adapter crate's table, in its order, with
+/// The built-in engines that run tools are the perception extension's table, in its order, with
 /// what else cpt may use them for (`ocr`, `fallback`); the source of cpt's own helper
-/// programs, and how they are compiled, are the adapter crate's too.
+/// programs, and how they are compiled, are the perception extension's too.
 #[test]
-fn the_built_in_tool_engines_are_the_adapter_crates_table() {
-    use cpt::adapter::driver::engines::{self, Entry};
+fn the_built_in_tool_engines_are_the_perception_extensions_table() {
+    use cpt_perception::engines::{self, Entry};
     let all = perceive::builtin();
     let names: Vec<&str> = all.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(&names[..3], ["document", "text", "ooxml"], "cpt's own readers first");
@@ -844,7 +855,7 @@ fn the_built_in_tool_engines_are_the_adapter_crates_table() {
     for entry in engines::table() {
         match entry {
             Entry::Tool(t) => table.push(t.name),
-            Entry::Drivers => table.extend(cpt_adapter::driver::builtin::NAMES.iter().map(|n| (*n).to_owned())),
+            Entry::Drivers => table.extend(cpt_perception::builtin_driver::NAMES.iter().map(|n| (*n).to_owned())),
         }
     }
     assert_eq!(names[3..].to_vec(), table.iter().map(String::as_str).collect::<Vec<_>>());

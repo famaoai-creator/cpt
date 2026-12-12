@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """How much the core changed to bring outside work in: the measure of "the core stays put".
 
-For each commit in a range, the lines it changed in the core (`src/`, and `crates/`: the
-client, the adapter seam and document reading, which cpt itself is built with) and outside
-it (`projects/`, `kits/`, `adapters/`), and which of the commits that changed
+For each commit in a range, the lines it changed in the core (`src/`, the client and the
+adapter seam) and outside it (`projects/`, `kits/`, `adapters/`, and the bundled adapter,
+document, perception and driver implementations), and which of the commits that changed
 something outside also had to change the core. A feature that lands with 0 core lines is
 one the core's integration features already carried; one that needed core lines names the
 general integration feature that was missing (see docs/core-surface.md).
@@ -21,8 +21,23 @@ import json
 import subprocess
 import sys
 
-OUTSIDE = ("projects/", "kits/", "adapters/")
-CORE = ("src/", "crates/")
+OUTSIDE = (
+    "projects/",
+    "kits/",
+    "adapters/",
+    "drivers/",
+    "crates/cpt-document/",
+    "crates/cpt-perception/",
+    "crates/cpt-adapter/src/builtin/",
+    "crates/cpt-adapter/src/driver/",
+    "crates/cpt-adapter/src/ask_event.rs",
+    "crates/cpt-adapter/src/detect.rs",
+    "crates/cpt-adapter/src/llm_api.rs",
+    "crates/cpt-adapter/src/mcp_configs.rs",
+    "crates/cpt-adapter/tool-runtimes/",
+)
+# The adapter crate's public contract is core; its bundled implementations above are not.
+CORE = ("src/", "crates/cpt-client/", "crates/cpt-adapter/src/lib.rs", "crates/cpt-adapter/src/wire.rs", "crates/cpt-adapter/src/driver.rs", "crates/cpt-adapter/src/hosted.rs")
 
 
 def area(path):
