@@ -331,14 +331,18 @@ fn fixture(name: &str) -> String {
 }
 
 /// A kit example by name; a TOML definition is given as `cpt def show`'s JSON, as cpt
-/// itself hands it over (the kit's programs take definitions only that way).
+/// itself hands it over (the kit's programs take definitions only that way). Each call
+/// writes a file of its own: the tests of this file run at once, and one that wrote
+/// another's file again left it empty for a moment while a program read it.
 fn example(name: &str) -> String {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let path = kit_dir().join("examples").join(name);
     if path.extension().is_none_or(|x| x != "toml") {
         return path.to_str().unwrap().to_owned();
     }
     let content = toml::from_str::<toml::Table>(&fs::read_to_string(&path).unwrap()).unwrap();
-    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}.json", std::process::id()));
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{call}-{name}.json", std::process::id()));
     fs::write(&out, json!({"schema": "cpt.def-show/1", "content": content}).to_string()).unwrap();
     out.to_str().unwrap().to_owned()
 }
