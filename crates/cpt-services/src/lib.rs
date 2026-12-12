@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub mod act;
 pub mod agenda;
+pub mod capture;
 pub mod dialog;
 pub mod intake;
 pub mod queue;
