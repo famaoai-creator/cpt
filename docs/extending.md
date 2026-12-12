@@ -8,7 +8,7 @@ cpt の上にプログラムを作る人、エージェントやツールを足�
 
 | 部品 | Kyberion での名前 | cpt |
 |---|---|---|
-| 知覚 | read / listen / watch / speak、actuator | `cpt read` / `listen` / `watch` / `speak`（手元の既存ツールを呼ぶ。追加エンジンはラベルが許したものだけ） |
+| 知覚 | read / listen / watch / speak、actuator | `cpt read` / `listen` / `watch` / `speak`（手元の既存ツールを呼ぶ。追加エンジンはラベルが許したものだけ）。ただし現在の `watch` は動画の音声を読む限定的な別名で、Kyberion の映像 timeline 理解と同じではない。`speak` は音声ファイルへの合成で、スピーカー再生は `device_speak`。`see` はない |
 | 推論バックエンド | 25種類の reasoning backend | `allow` の最初の LLM 名 → `connections.toml` の定義。未定義なら起動しない |
 | ミッション | Mission / WorkItem / evidence / acceptance | `cpt work`：目的・受理条件・証跡・人の判定 |
 | 隔離 | tenant / tier / secure-io | ラベル・契約・フック・サンドボックス・由来 |

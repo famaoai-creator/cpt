@@ -180,7 +180,7 @@ fn tools() -> Value {
         tool("listen", "Transcript of an audio or video file, by an engine the data's label allows.", json!({ "path": path }), &["path"]),
         tool(
             "speak",
-            "Read a text file aloud into an audio file in your compartment.",
+            "Synthesize a text file into an audio file in your compartment. This does not play sound; speaker playback is device_speak when the speaker is lent.",
             json!({ "path": path, "out": { "type": "string", "description": "the audio file to write, inside your compartment's work/ (e.g. work/notes.aiff)" } }),
             &["path", "out"]
         ),
@@ -358,7 +358,7 @@ impl Server {
     /// What the server tells the agent at the start: its tools, and the instructions of
     /// the session's role, if it has some.
     fn instructions(&self) -> String {
-        let mut text = "Perception (read, listen, speak) and work items for this compartment. \
+        let mut text = "Perception (read, listen, speech synthesis) and work items for this compartment. \
                         Open a work item with acceptance criteria before substantial work, \
                         record evidence, then deliver it for the person's review.\n\n\
                         Write only under your compartment's work/ folder: inbox/ (originals), out/ (accepted \

@@ -1,8 +1,8 @@
 //! Every `cpt.<name>/<N>` document that crosses the core's boundary has a JSON Schema, and
 //! every schema file says who owns it. The core's own (written or read by cpt) are in
 //! `schemas/` with `"x-owner": "core"`; those only programs outside the core use are in their
-//! owner's `projects/<p>/schemas/`, `kits/<k>/schemas/` or `adapters/<a>/schemas/` with
-//! `"x-owner": "projects/<p>"` (the folder it is in).
+//! owner's `projects/<p>/schemas/`, `kits/<k>/schemas/`, `adapters/<a>/schemas/` or
+//! `crates/<c>/schemas/` with `"x-owner": "projects/<p>"` (the folder it is in).
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -80,7 +80,7 @@ fn id_of(file: &str) -> Option<(String, Option<&str>)> {
 /// Each schema folder and the owner its files must name.
 fn schema_dirs() -> Vec<(PathBuf, String)> {
     let mut dirs = vec![(root().join("schemas"), "core".to_owned())];
-    for top in ["projects", "kits", "adapters"] {
+    for top in ["projects", "kits", "adapters", "crates"] {
         let mut subs: Vec<_> = fs::read_dir(root().join(top)).unwrap().flatten().map(|e| e.path()).collect();
         subs.sort();
         for p in subs {
@@ -189,6 +189,47 @@ fn the_core_owns_what_it_writes_or_reads() {
         .filter_map(|s| have.get(s).filter(|o| *o != "core").map(|o| format!("{s}: owned by {o}")))
         .collect();
     assert!(wrong.is_empty(), "boundary schemas outside schemas/:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn crate_extension_schema_directories_are_registered() {
+    let dirs = schema_dirs();
+    let document = root().join("crates/cpt-document/schemas");
+    assert!(
+        dirs.iter().any(|(dir, owner)| *dir == document && owner == "crates/cpt-document"),
+        "crates/cpt-document/schemas is a registered extension schema directory: {dirs:?}"
+    );
+    assert_eq!(schemas().get("cpt.document-read/1").map(String::as_str), Some("crates/cpt-document"));
+}
+
+#[test]
+fn document_read_payloads_validate_against_the_extension_schema() {
+    let schema: Value = serde_json::from_str(&fs::read_to_string(root().join("crates/cpt-document/schemas/cpt.document-read-1.schema.json")).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    let mut document = cpt_document::DocumentRead::new("pdf");
+    document.title = Some("title".into());
+    document.sections.push(cpt_document::DocumentSection { kind: "page".into(), index: 0, title: None, hidden: false, has_notes: false });
+    document.tables.push(cpt_document::DocumentTable { name: "table 1".into(), markdown: "| a |\n| - |".into() });
+    document.images.push(cpt_document::DocumentImage {
+        location: "page 1".into(),
+        source: "embedded".into(),
+        alt_text: None,
+        format: Some("png".into()),
+        decorative: false,
+    });
+    document.ocr.push(cpt_document::DocumentOcr { location: "page 1".into(), source: "rendered page".into(), text: "recognized".into() });
+    document.warnings.push("warning".into());
+    document.truncated = true;
+    let payload = serde_json::to_value(&document).unwrap();
+    if let Err(error) = validator.validate(&payload) {
+        panic!("a full cpt-document payload does not satisfy cpt.document-read/1: {error}");
+    }
+
+    let missing_format = serde_json::json!({ "schema": "cpt.document-read/1" });
+    assert!(validator.validate(&missing_format).is_err(), "format is required");
+    let wrong_schema = serde_json::json!({ "schema": "cpt.other/1", "format": "pdf" });
+    assert!(validator.validate(&wrong_schema).is_err(), "the payload schema names itself");
 }
 
 #[test]

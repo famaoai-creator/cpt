@@ -44,6 +44,7 @@ tempfile = "3"
 wat = "1"
 # Pictures for the screenshot tests (the version cpt-document already builds).
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
+jsonschema = { version = "=0.61.2", default-features = false }
 
 [profile.release]
 opt-level = 3

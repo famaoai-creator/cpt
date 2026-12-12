@@ -20,7 +20,34 @@
           "engine": { "type": "string" },
           "builtin": { "type": "boolean" },
           "text": { "type": "string" },
+          "document": {
+            "type": "object",
+            "required": ["schema"],
+            "properties": { "schema": { "type": "string" } },
+            "description": "Compatibility copy of a document extension payload. The extension's schema owns its content."
+          },
+          "payload": {
+            "type": "object",
+            "required": ["schema"],
+            "properties": { "schema": { "type": "string" } },
+            "description": "Extension-owned structured result. The core treats the content beyond schema as opaque; payloads over 1 MiB serialized UTF-8 are omitted for compatibility."
+          },
           "out": { "type": "string" },
+          "extracted_images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "location", "source", "format", "sha256", "bytes"],
+              "properties": {
+                "path": { "type": "string" },
+                "location": { "type": "string" },
+                "source": { "type": "string" },
+                "format": { "type": "string" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "bytes": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
           "tools": { "type": "array" }
         }
       }

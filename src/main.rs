@@ -324,7 +324,8 @@ The audit log:
 
 Documents and media (engines the data's label allows; checked and logged):
   cpt read|listen|watch <file>             text of a document, image, recording or video, as cpt.act/1 JSON
-                                           (results[].text; read: --images <dir> extracts embedded images; --ocr reads image text)
+                                           (results[].text; read: --images <dir> extracts embedded images; --ocr reads image text;
+                                           watch is currently the limited audio-track alias for a video)
   cpt document digest <file>               what a document holds (format, sections, counts)
   cpt document patch <in> -o <out>         replace text (--replace a=b) in pptx/docx,
                                            set cells (--set-cell 1:A1=v) in xlsx [--force]
@@ -341,7 +342,7 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt document render <in.md|design.json> --to pptx|docx|xlsx|pdf -o <out> [--force] [--font ttf]
   cpt document diff <before> <after>      compare two documents as cpt reads them
   cpt document check <file>               preflight: empty/dense slides, missing title, uneven tables
-  cpt speak <file> -o <audio>              read a text file aloud into an audio file
+  cpt speak <file> -o <audio>              synthesize a text file into an audio file (speaker playback is device_speak)
   cpt generate image|video|music <prompt file> -o <file>
                                            make an image, a video or music from a prompt (engines the
                                            operator adds in connections.toml, verb = image|video|music)

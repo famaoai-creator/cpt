@@ -497,6 +497,10 @@ pub struct Perceived {
     /// Structured document metadata when the document engine read the input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<cpt_document::DocumentRead>,
+    /// The extension-owned structured form of the result. For a document this is the
+    /// same value as the compatibility `document` field, unless it exceeds the payload cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out: Option<PathBuf>,
     /// Embedded images extracted by `cpt read --images`.
@@ -505,6 +509,29 @@ pub struct Perceived {
     /// The tool runtimes that ran: which program, its hash.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Used>,
+}
+
+/// Largest serialized extension payload in one `cpt.act/1` result. A larger document
+/// keeps the compatibility `document` field but does not duplicate it into `payload`.
+const MAX_ACT_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+/// The document metadata as the extension-owned payload. The cap is measured after
+/// serializing the value as UTF-8 JSON; exactly the cap still goes out.
+fn document_payload(document: &cpt_document::DocumentRead) -> Option<serde_json::Value> {
+    let bytes = serde_json::to_vec(document).ok()?;
+    if bytes.len() > MAX_ACT_PAYLOAD_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+impl Perceived {
+    /// Set the document's compatibility field and its payload together: the read,
+    /// URL-read and OCR paths cannot drift apart.
+    fn set_document(&mut self, document: cpt_document::DocumentRead) {
+        self.payload = document_payload(&document);
+        self.document = Some(document);
+    }
 }
 
 /// One embedded image written by `cpt read --images`.
@@ -653,7 +680,20 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
                 "redirects": fetched.redirects.len() }),
         )?;
     }
-    let ext = crate::webread::extension_for(&fetched)
+    read_fetched(url, &fetched, sha256, compartment, env)
+}
+
+/// Read already fetched bytes as a document. Split from `read_url` so the network
+/// perimeter stays in `webread` while every URL document goes through the same result
+/// construction as a local read.
+fn read_fetched(
+    url: &str,
+    fetched: &crate::webread::Fetched,
+    sha256: String,
+    compartment: Option<crate::CompartmentId>,
+    env: &Env,
+) -> Result<Acted, crate::CptError> {
+    let ext = crate::webread::extension_for(fetched)
         .ok_or_else(|| format!("{}: cannot tell what document this is (content type {:?})", fetched.final_url, fetched.content_type))?;
     let scratch = Scratch(new_scratch(env)?);
     let file = scratch.0.join(format!("url-document.{ext}"));
@@ -661,21 +701,24 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
     let read = cpt_document::read_path(&file).map_err(|e| format!("{}: {e}", fetched.final_url))?;
     let mut document = read.document;
     document.warnings.push(format!("read from {} ({} bytes, sha256 {})", fetched.final_url, fetched.bytes.len(), &sha256[..16]));
+    let mut result = Perceived {
+        engine: "document".into(),
+        builtin: true,
+        text: read.markdown,
+        document: None,
+        payload: None,
+        out: None,
+        extracted_images: Vec::new(),
+        tools: Vec::new(),
+    };
+    result.set_document(document);
     Ok(Acted {
         verb: Verb::Read,
         strategy: Strategy::First,
         input: PathBuf::from(url),
         compartment,
         derived_from: Origin::default(),
-        results: vec![Perceived {
-            engine: "document".into(),
-            builtin: true,
-            text: read.markdown,
-            document: Some(document),
-            out: None,
-            extracted_images: Vec::new(),
-            tools: Vec::new(),
-        }],
+        results: vec![result],
         failed: Vec::new(),
         excluded: Vec::new(),
     })
@@ -722,7 +765,7 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
     let read = cpt_document::read_path_with_options(input, Some(&mut callback))?;
     if let Some(first) = acted.results.first_mut() {
         first.text = read.markdown;
-        first.document = Some(read.document);
+        first.set_document(read.document);
     }
     Ok(())
 }
@@ -974,15 +1017,20 @@ fn run_one(
         Some(o) => format!("wrote {}", o.display()),
         None => output.text,
     };
-    Ok(Perceived {
+    let mut perceived = Perceived {
         engine: engine.name.clone(),
         builtin: engine.builtin,
         text,
-        document: output.document,
+        document: None,
+        payload: None,
         out: out.map(Path::to_path_buf),
         extracted_images: Vec::new(),
         tools: used,
-    })
+    };
+    if let Some(document) = output.document {
+        perceived.set_document(document);
+    }
+    Ok(perceived)
 }
 
 /// A driver, built in or a module of the operator's.
@@ -1543,4 +1591,69 @@ fn unescape(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document_with_warning_chars(chars: usize) -> cpt_document::DocumentRead {
+        let mut document = cpt_document::DocumentRead::new("text");
+        document.warnings.push("x".repeat(chars));
+        document
+    }
+
+    #[test]
+    fn document_payload_cap_is_inclusive_and_measured_after_serialization() {
+        let empty = document_with_warning_chars(0);
+        let base = serde_json::to_vec(&empty).unwrap().len();
+        let exact = document_with_warning_chars(MAX_ACT_PAYLOAD_BYTES - base);
+        assert_eq!(serde_json::to_vec(&exact).unwrap().len(), MAX_ACT_PAYLOAD_BYTES);
+
+        let mut result = Perceived {
+            engine: "document".into(),
+            builtin: true,
+            text: String::new(),
+            document: None,
+            payload: None,
+            out: None,
+            extracted_images: Vec::new(),
+            tools: Vec::new(),
+        };
+        result.set_document(exact.clone());
+        assert_eq!(result.document.as_ref(), Some(&exact));
+        assert_eq!(result.payload.as_ref().and_then(|p| serde_json::to_vec(p).ok()).map(|v| v.len()), Some(MAX_ACT_PAYLOAD_BYTES));
+
+        let over = document_with_warning_chars(MAX_ACT_PAYLOAD_BYTES - base + 1);
+        assert_eq!(serde_json::to_vec(&over).unwrap().len(), MAX_ACT_PAYLOAD_BYTES + 1);
+        result.set_document(over.clone());
+        assert_eq!(result.document.as_ref(), Some(&over), "compatibility output still succeeds");
+        assert!(result.payload.is_none(), "the oversized payload is omitted rather than failing the read");
+    }
+    #[test]
+    fn url_read_constructs_matching_document_and_payload() {
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf")).unwrap();
+        let fetched = crate::webread::Fetched {
+            url: "https://documents.example/report.pdf".into(),
+            final_url: "https://documents.example/report.pdf".into(),
+            status: 200,
+            content_type: "application/pdf".into(),
+            redirects: Vec::new(),
+            bytes,
+        };
+        let state = tempfile::tempdir().unwrap();
+        let env = Env { config_dir: None, state_dir: state.path() };
+        let acted = read_fetched("https://documents.example/report.pdf", &fetched, crate::audit::sha256_hex(&fetched.bytes), None, &env).unwrap();
+        let first = acted.results.first().unwrap();
+        let document = first.document.as_ref().expect("URL reads return document metadata");
+        let payload = first.payload.as_ref().expect("URL reads return the document payload");
+        assert_eq!(*payload, serde_json::to_value(document).unwrap());
+        assert!(document.warnings.iter().any(|w| w.contains("read from https://documents.example/report.pdf")));
+
+        let schema: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/schemas/cpt.document-read-1.schema.json")).unwrap(),
+        )
+        .unwrap();
+        jsonschema::validator_for(&schema).unwrap().validate(payload).unwrap();
+    }
 }
