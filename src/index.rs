@@ -49,6 +49,9 @@ pub struct LaunchEntry {
     pub start: Value,
     /// A `cpt stop` reason.
     pub stopped: Option<String>,
+    /// SessionEnd arrived before the last writer exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_end: Option<String>,
     /// `end` or `aborted`, with its reason.
     pub finished: Option<(String, Option<String>)>,
     /// When it ended or was found aborted.
@@ -396,7 +399,7 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
     let conv = l["claude_session"].as_str();
     let event = l["event"].as_str();
     let sent = event == Some("sent") && l["tool"] == "cpt talk";
-    let matters = conv.is_some() || matches!((access, event), ("session", Some("stop" | "end" | "aborted")) | ("usage", _)) || sent;
+    let matters = conv.is_some() || matches!((access, event), ("session", Some("stop" | "ending" | "end" | "aborted")) | ("usage", _)) || sent;
     if !matters {
         return Ok(());
     }
@@ -406,6 +409,10 @@ fn fold(c: &Connection, l: &Value) -> Result<(), String> {
         changed |= e.conversations.insert(conv.to_owned());
     }
     match (access, event) {
+        ("session", Some("ending")) if e.finished.is_none() => {
+            e.pending_end = Some(l["reason"].as_str().unwrap_or("session ended").to_owned());
+            changed = true;
+        }
         ("session", Some("stop")) => {
             e.stopped = Some(l["reason"].as_str().unwrap_or("stopped").to_owned());
             changed = true;
@@ -718,6 +725,27 @@ impl Index {
     /// What session `key` (a launch, or an agent's conversation id) took in.
     pub fn session(&self, key: &str) -> Result<Origin, String> {
         self.with(|c| session_in(c, key))
+    }
+
+    /// Read launch status and intake together. Only unfinished launches in
+    /// this compartment can delay disclosure.
+    pub(crate) fn unsettled_reader(&self, owner: &CompartmentId) -> Result<Option<String>, String> {
+        self.with(|c| {
+            let mut stmt = c
+                .prepare_cached(
+                    "SELECT l.run, s.origin FROM launches l JOIN sessions s ON s.key = l.run
+                 WHERE l.finished = 0 AND l.compartment = ?1 ORDER BY l.ord",
+                )
+                .map_err(sql)?;
+            let mut rows = stmt.query([owner.as_str()]).map_err(sql)?;
+            while let Some(row) = rows.next().map_err(sql)? {
+                let tags: Origin = serde_json::from_str(&row.get::<_, String>(1).map_err(sql)?).map_err(|e| e.to_string())?;
+                if tags.iter().any(|s| &s.owner != owner) {
+                    return Ok(Some(row.get(0).map_err(sql)?));
+                }
+            }
+            Ok(None)
+        })
     }
 
     /// Every file at or below `path` (as text: a prefix) that has an entry: its tags, and

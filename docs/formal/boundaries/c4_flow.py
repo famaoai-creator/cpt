@@ -42,13 +42,13 @@ A, B, C, COMMON, OUT = "A", "B", "C", "common", "out"
 F = frozenset
 
 
-def model(shell=False, no_third_party=False, promote_unchecked=False, send_unchecked=False,
+def model(shell=False, hold=False, no_third_party=False, promote_unchecked=False, send_unchecked=False,
           release_sticky=False, tags_before_read=False, release_by_disk=False, hook_split=False):
     # n: (content, tags, released_content), k: content of common/k or None
     # sB: (knows, logged, pending) pending: None | ("tag", tags) | ("land", content)
     # promote pc: "idle" | ("read", content) | "checked"
     init = dict(n=(F({B}), F(), None), k=None, sB=(F({B}), F(), None), sC=F({C}),
-                out=F(), D=F(), pr="idle", released=False, cpass=False)
+                ended=False, out=F(), D=F(), pr="idle", released=False, cpass=False)
 
     def freeze(d):
         return tuple(sorted(d.items()))
@@ -78,10 +78,17 @@ def model(shell=False, no_third_party=False, promote_unchecked=False, send_unche
         knows, logged, pending = s["sB"]
         content, tags, rel = s["n"]
         # sB reads A's doc under ab (the doc carries no third compartment's tag).
-        if A not in knows:
+        # A held launch can keep writing after an intermediate settle. End
+        # represents the last writer exiting and successful final settlement.
+        held = hold and logged and not s["ended"]
+        if held and pending is None:
+            go("last writer exited, settlement complete", ended=True)
+        if A not in knows and not s["ended"]:
             go("sB: reads A/to-b/doc under agreement ab (logged)", sB=(knows | {A}, logged | {A}, pending), D=s["D"] | {(A, B)})
         # sB writes n.
-        if pending is None:
+        if s["ended"]:
+            pass
+        elif pending is None:
             for what, new in (("all it knows", knows | {B}), ("only B's own", F({B}))):
                 if shell:
                     go("sB: shell writes %s to work/n (bytes land)" % what, n=(new, tags, rel), sB=(knows, logged, ("tag", logged)))
@@ -101,7 +108,7 @@ def model(shell=False, no_third_party=False, promote_unchecked=False, send_unche
         # Promote n to common.
         pr = s["pr"]
         foreign = {x for x in tags_now(s["n"]) if x != B}
-        if pr == "idle" and s["k"] is None:
+        if pr == "idle" and s["k"] is None and not held:
             if tags_before_read:
                 if promote_unchecked or not foreign:
                     go("promote: n carries no other compartment's tag", pr="checked")
@@ -119,7 +126,7 @@ def model(shell=False, no_third_party=False, promote_unchecked=False, send_unche
         # sC reads common/k (promote wrote it without tags) and n under bc.
         if s["k"] is not None and not s["k"] <= s["sC"]:
             go("sC: reads common/k", sC=s["sC"] | s["k"])
-        allowed = no_third_party or not {x for x in tags_now(s["n"]) if x != C}
+        allowed = not held and (no_third_party or not {x for x in tags_now(s["n"]) if x != C})
         if not hook_split:
             if not content <= s["sC"] and allowed:
                 go("sC: reads B/work/n under agreement bc (logged)", sC=s["sC"] | content, D=s["D"] | {(B, C)})
@@ -155,6 +162,7 @@ if __name__ == "__main__":
     ok &= not report("promote without its tag check (expect a counterexample)", check(*model(promote_unchecked=True)))
     ok &= not report("channel without its refusal (expect a counterexample)", check(*model(send_unchecked=True)))
     ok &= not report("a release that outlives a change of content (expect a counterexample)", check(*model(release_sticky=True)))
-    ok &= not report("shell writes, tagged after the command (expect a counterexample: not fixed, see README)", check(*model(shell=True)))
+    ok &= report("shell writes: hold disclosure until end and settlement", check(*model(shell=True, hold=True)))
+    ok &= not report("shell writes without the hold (expect a counterexample)", check(*model(shell=True)))
     ok &= not report("the hook's check and the Read tool's read as two steps (expect a counterexample: not fixed, see README)", check(*model(hook_split=True)))
     sys.exit(0 if ok else 1)

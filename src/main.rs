@@ -990,7 +990,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             // The sender's filters first, whoever decides: what they refuse or hold is not
             // shown to another compartment, and a rule (and its keys) is not asked about it.
             let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
-            let bytes = cpt::work::read_artifact(&r.path).map_err(|e| format!("cannot read {}: {e}", r.path.display()))?;
+            let bytes = cpt::origin::read_for_share(root, &from, &r.path)?;
             let rel = r.path.strip_prefix(root).unwrap_or(&r.path).display().to_string();
             let found = cpt::filter::check(root, &config, &state, &from, "send", &bytes, json!({ "share": to, "file": rel }))?;
             if let Some(why) = cpt::filter::stops(&found) {

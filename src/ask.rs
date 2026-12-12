@@ -684,10 +684,14 @@ impl Session {
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
         if let Some(l) = launch.as_ref().filter(|l| l.status == crate::life::RunStatus::Running) {
-            if let Some(state) = &self.state_dir {
-                crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
+            if !crate::life::defer_end(&self.root, l, "cpt ask finished")? {
+                if let Some(state) = &self.state_dir {
+                    crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
+                } else if crate::origin::foreign(&self.root, &l.compartment, &l.run)? {
+                    return Err(format!("cannot settle session {} without its state directory", l.run));
+                }
+                crate::life::end(&self.root, &l.run, "cpt ask finished")?;
             }
-            crate::life::end(&self.root, &l.run, "cpt ask finished")?;
         }
         let run = launch.map(|x| x.run);
         let facts = match &run {
