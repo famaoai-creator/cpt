@@ -14,14 +14,13 @@ use crate::agenda::{self, Item, Spec, Window};
 use crate::audit::{self, sha256_hex};
 use crate::clock;
 use crate::label::CompartmentId;
+use cpt_adapter::driver::calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The proposals one compartment keeps, at most (the oldest decided ones go first).
 const KEEP: usize = 2000;
-/// Events read from one item or file, at most.
-const MAX_EVENTS: usize = 500;
 /// The largest file read.
 const MAX_BYTES: u64 = 4 << 20;
 /// Audit access of proposals (not folded into the agenda itself).
@@ -70,14 +69,6 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
         X::One(s) => vec![s],
         X::Many(v) => v,
     })
-}
-
-fn or<'a>(v: &'a [String], default: &'a [&'a str]) -> Vec<&'a str> {
-    if v.is_empty() {
-        default.to_vec()
-    } else {
-        v.iter().map(String::as_str).collect()
-    }
 }
 
 impl Map {
@@ -140,7 +131,7 @@ fn time_of(t: &str, zone: Option<&str>) -> Result<String, String> {
     }
     // A time with no zone: the label's, if it gives one.
     let b = t.as_bytes();
-    let local = b.len() >= 16 && clock::is_date(&t[..10]) && b[10] == b'T' && t[11..].bytes().all(|c| c.is_ascii_digit() || c == b':');
+    let local = b.len() >= 16 && t.get(..10).is_some_and(clock::is_date) && b[10] == b'T' && t[11..].bytes().all(|c| c.is_ascii_digit() || c == b':');
     match (local, zone) {
         (true, Some(z)) if clock::parse(&format!("{t}{z}")).is_some() => Ok(format!("{t}{z}")),
         (true, _) => Err(format!("{t:?} has no zone: give the source's agenda a zone (\"+09:00\")")),
@@ -155,106 +146,28 @@ fn last_day(start: &str, end: &str) -> Option<String> {
     (last.as_str() > start).then_some(last)
 }
 
-fn event(key: &str, title: &str, start: &str, end: Option<&str>, cancelled: bool, zone: Option<&str>) -> Result<Event, String> {
-    let start = time_of(start, zone)?;
-    let end = match end.map(str::trim).filter(|e| !e.is_empty()) {
+fn normalize(raw: calendar::RawEvent, zone: Option<&str>) -> Result<Event, String> {
+    let start = time_of(&raw.start, zone)?;
+    let end = match raw.end.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         Some(e) if clock::is_date(e) && clock::is_date(&start) => last_day(&start, e),
         Some(e) => Some(time_of(e, zone)?),
         None => None,
     };
-    Ok(Event { key: key.to_owned(), title: title_of(title), start, end, cancelled })
+    Ok(Event { key: raw.key, title: title_of(&raw.title), start, end, cancelled: raw.cancelled })
 }
 
 /// The event of one JSON item.
 pub fn from_json(key: &str, item: &Value, m: &Map) -> Result<Event, String> {
-    let first = |ps: Vec<&str>| ps.into_iter().find_map(|p| item.pointer(p).and_then(Value::as_str).filter(|s| !s.trim().is_empty()));
-    let title = first(or(&m.title, &["/summary", "/title", "/subject"])).unwrap_or_default();
-    let start = first(or(&m.start, &["/start/dateTime", "/start/date", "/start"])).ok_or("no start")?;
-    let end = first(or(&m.end, &["/end/dateTime", "/end/date", "/end"]));
-    let (field, words) = match &m.cancelled {
-        Some(c) => (c.field.as_str(), c.is.clone()),
-        None => ("/status", vec!["cancelled".to_owned()]),
-    };
-    let cancelled = item.pointer(field).and_then(Value::as_str).is_some_and(|s| words.iter().any(|w| w.eq_ignore_ascii_case(s.trim())));
-    event(key, title, start, end, cancelled, m.zone.as_deref())
+    let cancellation = m.cancelled.as_ref().map(|c| (c.field.as_str(), c.is.as_slice()));
+    normalize(calendar::from_json(key, item, &m.title, &m.start, &m.end, cancellation)?, m.zone.as_deref())
 }
 
-/// The events of an iCalendar file (`VEVENT`s; a recurring event's rule is not expanded:
-/// its first time, and each moved occurrence, are events of their own).
+/// Normalize every event before proposing any changes.
 pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
-    // Lines folded with a leading space or tab are one.
-    let mut lines: Vec<String> = Vec::new();
-    for l in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
-        match (l.strip_prefix(' ').or_else(|| l.strip_prefix('\t')), lines.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ => lines.push(l.to_owned()),
-        }
-    }
-    let unescape = |v: &str| v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
-    let mut out = Vec::new();
-    let mut cur: Option<Vec<(String, Vec<String>, String)>> = None;
-    for l in lines {
-        if l.eq_ignore_ascii_case("BEGIN:VEVENT") {
-            cur = Some(Vec::new());
-            continue;
-        }
-        if l.eq_ignore_ascii_case("END:VEVENT") {
-            let Some(props) = cur.take() else { continue };
-            let get = |n: &str| props.iter().find(|(k, _, _)| k == n);
-            let Some((_, _, uid)) = get("UID") else {
-                continue;
-            };
-            let key = match get("RECURRENCE-ID") {
-                Some((_, _, r)) => format!("{uid}@{r}"),
-                None => uid.clone(),
-            };
-            let time = |n: &str| -> Result<Option<String>, String> {
-                let Some((_, params, v)) = get(n) else {
-                    return Ok(None);
-                };
-                let v = v.trim();
-                let b = v.as_bytes();
-                let date = |s: &str| format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..8]);
-                if b.len() == 8 && b.iter().all(u8::is_ascii_digit) {
-                    return Ok(Some(date(v)));
-                }
-                if b.len() >= 15 && b[8] == b'T' && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
-                    let t = format!("{}T{}:{}:{}", date(v), &v[9..11], &v[11..13], &v[13..15]);
-                    if v.ends_with('Z') {
-                        return Ok(Some(format!("{t}Z")));
-                    }
-                    let tz = params.iter().find_map(|p| p.strip_prefix("TZID="));
-                    return match m.zone.as_deref() {
-                        Some(z) => Ok(Some(format!("{t}{z}"))),
-                        None => Err(format!("{n} {v} is in {}: give the source's agenda a zone (\"+09:00\")", tz.unwrap_or("local time"))),
-                    };
-                }
-                Err(format!("{n} {v:?} is not an iCalendar date or time"))
-            };
-            let start = time("DTSTART")?.ok_or_else(|| format!("event {key}: no DTSTART"))?;
-            let end = time("DTEND")?;
-            let title = get("SUMMARY").map(|(_, _, v)| unescape(v)).unwrap_or_default();
-            let cancelled = get("STATUS").is_some_and(|(_, _, v)| v.trim().eq_ignore_ascii_case("CANCELLED"));
-            out.push(event(&key, &title, &start, end.as_deref(), cancelled, None)?);
-            if out.len() > MAX_EVENTS {
-                return Err(format!("more than {MAX_EVENTS} events in one file"));
-            }
-            continue;
-        }
-        if let Some(props) = cur.as_mut() {
-            // NAME;PARAM=..;PARAM=..:VALUE (a value may hold ':').
-            let Some((head, value)) = l.split_once(':') else {
-                continue;
-            };
-            let mut parts = head.split(';');
-            let name = parts.next().unwrap_or_default().to_ascii_uppercase();
-            props.push((name, parts.map(str::to_owned).collect(), value.to_owned()));
-        }
-    }
-    Ok(out)
+    calendar::from_ics(text, m.zone.as_deref())?.into_iter().map(|raw| normalize(raw, None)).collect()
 }
 
-pub use cpt_services::queue::AgendaAction as Action;
+pub use cpt_services::agenda::AgendaAction as Action;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -333,9 +246,22 @@ pub fn reference(source: &str, key: &str) -> String {
     format!("intake:{source}/{}", crate::intake::sid(key))
 }
 
-/// What the calendar says, to compare with an entry.
-fn same(e: &Event, kind: &str, i: &Item) -> bool {
-    i.kind == kind && i.title == e.title && i.start == e.start && i.end.as_deref() == e.end.as_deref()
+fn calendar_bytes<'a>(dir: &Path, rel: &str, bytes: Option<&'a [u8]>) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+    use std::borrow::Cow;
+    use std::io::Read;
+    let data = match bytes {
+        Some(b) => Cow::Borrowed(b),
+        None => {
+            let path = dir.join(rel);
+            let mut buf = Vec::new();
+            std::fs::File::open(&path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut buf)).map_err(|e| format!("{}: {e}", path.display()))?;
+            Cow::Owned(buf)
+        }
+    };
+    if data.len() as u64 > MAX_BYTES {
+        return Err("too large to read as a calendar".into());
+    }
+    Ok(data)
 }
 
 /// Read what landed at `rel` in compartment `c` (its bytes, when given) and propose what its
@@ -353,22 +279,11 @@ pub fn propose(
     m: &Map,
     now: i64,
 ) -> Result<usize, String> {
-    let owned;
-    let bytes = match bytes {
-        Some(b) => b,
-        None => {
-            let p = dir.join(rel);
-            if std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?.len() > MAX_BYTES {
-                return Err("too large to read as a calendar".into());
-            }
-            owned = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            &owned
-        }
-    };
+    let bytes = calendar_bytes(dir, rel, bytes)?;
     let events = if rel.to_ascii_lowercase().ends_with(".ics") {
-        from_ics(&String::from_utf8_lossy(bytes), m)?
+        from_ics(&String::from_utf8_lossy(&bytes), m)?
     } else {
-        let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("not JSON: {e}"))?;
         vec![from_json(id, &v, m)?]
     };
     // The agenda and the proposals are read under the lock: an accept in between (its
@@ -381,17 +296,8 @@ pub fn propose(
     for e in events {
         let r = reference(source, &e.key);
         let kind = m.kind().to_owned();
-        // The entry this event made: one that is not cancelled, else the latest.
-        let mine: Vec<&Item> = entries.iter().filter(|i| i.refs.contains(&r)).collect();
-        let entry = mine.iter().find(|i| i.state != "cancelled").or(mine.last()).copied();
-        let action = match entry {
-            Some(i) if i.state != "cancelled" => match (e.cancelled, same(&e, &kind, i)) {
-                (true, _) => Some(Action::Cancel),
-                (false, true) => None,
-                (false, false) => Some(Action::Change),
-            },
-            _ => (!e.cancelled).then_some(Action::Add),
-        };
+        let incoming = cpt_services::agenda::Incoming { kind: &kind, title: &e.title, start: &e.start, end: e.end.as_deref(), cancelled: e.cancelled };
+        let (entry, action) = incoming.compare(&entries, &r);
         let sha = sha256_hex(json!([action, entry.map(|i| &i.id), kind, e.title, e.start, e.end]).to_string().as_bytes());
         // What waited on this event is out of date now (or the same as this).
         if all.iter().any(|p| p.tree == tree && p.r#ref == r && p.sha256 == sha && matches!(p.state, State::Proposed | State::Declined)) {
@@ -597,6 +503,25 @@ pub fn decline(root: &Path, state: &Path, pid: &str, reason: Option<&str>, by: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_limit_applies_to_supplied_and_stored_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = vec![0; MAX_BYTES as usize];
+        for ok in [true, false] {
+            std::fs::write(dir.path().join("a"), &data).unwrap();
+            for bytes in [Some(data.as_slice()), None] {
+                assert_eq!(calendar_bytes(dir.path(), "a", bytes).is_ok(), ok);
+            }
+            data.push(0);
+        }
+    }
+
+    #[test]
+    fn malformed_calendar_time_is_rejected_without_splitting_a_character() {
+        let bad = json!({"start":"2026-12-0月T10:00"});
+        assert!(from_json("bad", &bad, &Map::default()).is_err());
+    }
 
     #[test]
     fn google_events_read_as_the_agenda_keeps_them() {

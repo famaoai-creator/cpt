@@ -770,6 +770,12 @@ fn a_held_matters_work_is_not_handed_on_until_the_hold_is_lifted() {
     assert_eq!(handed(&run(&a)), ["w1"], "m2 was held while w1's agent ran: {:?}", a.0.asked.lock().unwrap());
     let w2 = work::show(&p, "w2").unwrap();
     assert!(w2.due && w2.status == work::Status::Open && w2.handoffs == 0, "as it was: {w2:?}");
+    // Listing suggests the real command and leaves the hold and work alone.
+    let (ok, list, all) = t.cpt(&["matter", "list"], None);
+    assert!(ok, "{all}");
+    let held = list["items"].as_array().unwrap().iter().find(|m| m["matter"] == "company-b/m2").unwrap();
+    assert_eq!(held["held"], "matter:company-b/m2");
+    assert_eq!(held["waits_for"], "held (matter:company-b/m2): cpt unhold matter:company-b/m2");
     // Held when the next poll chooses, too.
     assert!(run(&a).is_empty());
     cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m2", "person:test").unwrap();

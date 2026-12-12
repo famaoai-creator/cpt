@@ -1,4 +1,4 @@
-"""E13: a matter's change brought onto the newest base, stopped at any step
+"""E16: a matter's change brought onto the newest base, stopped at any step
 (kits/software-factory/bin/dev-mcp.py `onto_newest`, asked for by verify with newest_base).
 
 Two files: `a`, which the matter changes and main may change too (then they conflict), and
@@ -119,7 +119,7 @@ def model(head_first=False, blind=False):
 
 if __name__ == "__main__":
     ok = True
-    print("E13 a matter's change brought onto the newest base")
+    print("E16 a matter's change brought onto the newest base")
     ok &= not report("HEAD moves before the files (expect N2: the old files undo main's edits)", check(*model(head_first=True)))
     ok &= not report("the marks of an earlier conflict are not looked for (expect N3)", check(*model(blind=True)))
     ok &= report("as written: N1, N2, N3", check(*model()))

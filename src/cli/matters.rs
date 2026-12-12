@@ -107,48 +107,40 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["list", rest @ ..] | rest @ [] => {
             let (_, flags) = flags_of(rest, &["compartment"], "cpt matter list")?;
             let mut out = Vec::new();
+            use cpt::matter::{Wait, WriteIndex};
             let waiting_acts = cpt::act::pending(&root, &state)?;
             let unsettled_acts = cpt::act::unsettled(&root, &state)?;
+            let mut writes = WriteIndex::default();
+            for (e, _) in &waiting_acts {
+                if let Some(id) = &e.matter {
+                    writes.pending(e.compartment.as_str(), id, &e.id);
+                }
+            }
+            for (e, _) in &unsettled_acts {
+                if let Some(id) = &e.matter {
+                    writes.unsettled(e.compartment.as_str(), id, &e.id, e.matter_state.as_deref(), e.matter_entry);
+                }
+            }
             for c in cpt::intake::compartments(&root)? {
                 if flags.get("compartment").is_some_and(|x| x != c.id.as_str()) {
                     continue;
                 }
                 for m in cpt::matter::load(&root, &c.id)?.into_values() {
                     let held = cpt::autonomy::held(&state, &cpt::matter::scopes(&c.id, &m.process, &m.id))?.map(|h| h.scope);
-                    // What it waits for: a hold, a write to be decided, its work, else a cause.
-                    let acts: Vec<String> = waiting_acts
-                        .iter()
-                        .filter(|(e, _)| e.compartment == c.id && e.matter.as_deref() == Some(m.id.as_str()))
-                        .map(|(e, _)| format!("{}/{}", c.id, e.id))
-                        .collect();
-                    // A write no answer came back from: cpt does not make it again, nor go on,
-                    // until someone who looked says whether it was made.
-                    let unknown: Vec<String> = unsettled_acts
-                        .iter()
-                        .filter(|(e, _)| m.status == cpt::matter::Status::Active && e.compartment == c.id && e.matter.as_deref() == Some(m.id.as_str()))
-                        // Of this stay in its state: an earlier stay's no longer keeps it.
-                        .filter(|(e, _)| e.matter_state.as_deref().is_none_or(|s| s == m.state) && e.matter_entry.is_none_or(|s| s == m.entered_seq))
-                        .map(|(e, _)| format!("{}/{}", c.id, e.id))
-                        .collect();
-                    let waits_for = if !unknown.is_empty() {
-                        format!(
+                    let (acts, reason) = writes.waiting(&m, held.as_deref());
+                    let waits_for = match reason {
+                        Wait::Settle(unknown) => format!(
                             "someone to say whether write {} was made, no answer to it was recorded (cpt act settle <write> {}|{} --reason <text>){}",
                             unknown.join(", "),
                             cpt::act::MADE,
                             cpt::act::NOT_MADE,
                             held.as_ref().map(|h| format!("; then held ({h}): cpt unhold {h}")).unwrap_or_default()
-                        )
-                    } else if let Some(h) = &held {
-                        format!("held ({h}): cpt autonomy release")
-                    } else if !acts.is_empty() {
-                        format!("a decision on write {} (cpt queue)", acts.join(", "))
-                    } else if let (Some(w), true) = (&m.work, m.status == cpt::matter::Status::Active) {
-                        // An abandoned matter keeps the work of its last state: it waits for nothing.
-                        format!("work {w}")
-                    } else if m.status == cpt::matter::Status::Active {
-                        "a recorded cause for one of its edges (cpt matter show)".to_owned()
-                    } else {
-                        String::new()
+                        ),
+                        Wait::Held(h) => format!("held ({h}): cpt unhold {h}"),
+                        Wait::Decision => format!("a decision on write {} (cpt queue)", acts.join(", ")),
+                        Wait::Work(w) => format!("work {w}"),
+                        Wait::Cause => "a recorded cause for one of its edges (cpt matter show)".to_owned(),
+                        Wait::None => String::new(),
                     };
                     out.push(json!({ "matter": format!("{}/{}", c.id, m.id), "process": m.process, "version": m.version, "state": m.state,
                                      "status": m.status, "since": m.entered_at, "work": m.work, "held": held, "waits_for": waits_for, "acts_waiting": acts, "vars": m.vars }));

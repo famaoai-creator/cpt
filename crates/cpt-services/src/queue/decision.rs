@@ -1,17 +1,8 @@
 //! Presentation of pending decisions. The host selects eligible records, clips previews,
 //! verifies provenance and supplies the target version. No choice grants permission.
 use super::Waiting;
-use serde::{Deserialize, Serialize};
+pub use crate::agenda::AgendaAction;
 use std::fmt::Display;
-
-/// What a proposal would do to the agenda.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AgendaAction {
-    Add,
-    Change,
-    Cancel,
-}
 
 pub enum Decision<'a> {
     Work { id: &'a str, goal: String },

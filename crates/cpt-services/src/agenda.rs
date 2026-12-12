@@ -1,5 +1,5 @@
 //! Agenda history and date windows. The host supplies scoped rows, dates and work status.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -37,6 +37,46 @@ pub struct Item {
     pub by: Option<String>,
     /// Every line that made it what it is: who said what, when.
     pub history: Vec<Value>,
+}
+
+/// What a proposal would do to the agenda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgendaAction {
+    Add,
+    Change,
+    Cancel,
+}
+
+/// Calendar values normalized by the host for comparison with scoped entries.
+pub struct Incoming<'a> {
+    pub kind: &'a str,
+    pub title: &'a str,
+    pub start: &'a str,
+    pub end: Option<&'a str>,
+    pub cancelled: bool,
+}
+
+impl Incoming<'_> {
+    /// Keep the matched entry even for a no-op. It identifies the proposal version.
+    pub fn compare<'a>(&self, entries: &'a [Item], reference: &str) -> (Option<&'a Item>, Option<AgendaAction>) {
+        let mut last = None;
+        for item in entries.iter().filter(|i| i.refs.iter().any(|r| r == reference)) {
+            if item.state == "cancelled" {
+                last = Some(item);
+                continue;
+            }
+            let action = if self.cancelled {
+                Some(AgendaAction::Cancel)
+            } else if item.kind != self.kind || item.title != self.title || item.start != self.start || item.end.as_deref() != self.end {
+                Some(AgendaAction::Change)
+            } else {
+                None
+            };
+            return (Some(item), action);
+        }
+        (last, (!self.cancelled).then_some(AgendaAction::Add))
+    }
 }
 
 /// A date without a time spans a whole day.
@@ -155,6 +195,30 @@ pub fn visible(mut out: Vec<Item>, now: i64, from: Option<i64>, to: Option<i64>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_changes_prefer_the_first_active_match_then_the_last_cancelled() {
+        let row = json!({"event":"agenda-add","entry":"a","kind":"event","title":"T","start":"2026-01-01","refs":["r"]});
+        let item = replay("c", vec![row], |_| Some(0)).remove("a").unwrap();
+        let mut entries = vec![item.clone(), item.clone(), item];
+        entries[0].state = "cancelled".into();
+        let mut e = Incoming { kind: "event", title: "T", start: "2026-01-01", end: None, cancelled: false };
+        assert_eq!(e.compare(&entries, "other").1, Some(AgendaAction::Add));
+        let (entry, action) = e.compare(&entries, "r");
+        assert!(std::ptr::eq(entry.unwrap(), &entries[1]));
+        assert_eq!(action, None);
+        e.end = Some("2026-01-02");
+        assert_eq!(e.compare(&entries, "r").1, Some(AgendaAction::Change));
+        e.cancelled = true;
+        assert_eq!(e.compare(&entries, "r").1, Some(AgendaAction::Cancel));
+        entries[1].state = "cancelled".into();
+        entries[2].state = "cancelled".into();
+        let (entry, action) = e.compare(&entries, "r");
+        assert!(std::ptr::eq(entry.unwrap(), &entries[2]));
+        assert_eq!(action, None);
+        e.cancelled = false;
+        assert_eq!(e.compare(&entries, "r").1, Some(AgendaAction::Add));
+    }
 
     #[test]
     fn reopening_restores_an_overdue_deadline_until_the_work_is_accepted() {

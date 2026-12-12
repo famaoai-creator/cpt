@@ -644,10 +644,9 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
             match w.status {
                 Status::Open => {
                     s.open += 1;
-                    s.due += u32::from(w.due);
-                    // Handed on, not delivered, not waiting for another round: a person
-                    // looks at why. (Not a work whose matter ended: nobody waits for it.)
-                    if w.handoffs > 0 && !w.due && w.matter_ended.is_none() {
+                    let standing = w.standing();
+                    s.due += u32::from(standing == work::Standing::Due);
+                    if standing == work::Standing::Stuck {
                         s.stuck.push(w.id.clone());
                     }
                 }
