@@ -74,6 +74,7 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
 pub mod name;
+pub mod pinned;
 
 /// `30s`, `15m`, `2h`, `1d` in seconds.
 pub fn duration(s: &str) -> Result<i64, String> {

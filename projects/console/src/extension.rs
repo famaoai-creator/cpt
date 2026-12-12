@@ -51,7 +51,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -414,11 +414,9 @@ impl Extensions {
 /// within `timeout` seconds.
 fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeout: u64, input: &[u8], max: u64) -> Result<Vec<u8>, String> {
     let exe = Path::new(&command[0]);
-    let h = sha256_file(exe)?;
-    if !h.eq_ignore_ascii_case(sha256) {
-        return Err(format!("{} is not the program that was pinned (sha256 {h}): it does not run", exe.display()));
-    }
-    let mut cmd = Command::new(exe);
+    // The panel that runs is the copy the pin was checked on: replacing its program
+    // after the check, or while it is being read, changes nothing.
+    let (mut cmd, _pinned) = cpt_client::pinned::pinned_command(&command[0], sha256).map_err(|e| format!("{}: it does not run", e))?;
     cmd.args(&command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     // What a program for cpt keeps (so it may call cpt in the same configuration).
     cmd.envs(cpt_client::kept_env());

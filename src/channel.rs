@@ -398,10 +398,15 @@ impl Prog {
     fn run(&self, req: Value) -> Result<Value, String> {
         use std::io::Write;
         let (prog, args) = self.program.command.split_first().ok_or("the backend's command is empty")?;
-        if let Some(sha) = &self.program.sha256 {
-            crate::ext::pin_holds(prog, sha)?;
-        }
-        let mut c = std::process::Command::new(prog);
+        // A pinned backend runs the copy the pin was checked on: replacing its program
+        // after the check, or while it is being read, changes nothing.
+        let (mut c, _pinned) = match &self.program.sha256 {
+            Some(sha) => {
+                let (cmd, g) = cpt_client::pinned::pinned_command(prog, sha)?;
+                (cmd, Some(g))
+            }
+            None => (std::process::Command::new(prog), None),
+        };
         // What it needs and no more: not the person's environment (other tokens, keys).
         c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         crate::ext::program_env(&mut c);
