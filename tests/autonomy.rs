@@ -246,3 +246,50 @@ fn an_accepted_work_is_taken_back_with_its_tags_and_reviewed_again() {
     assert_eq!(t.work("w1").status, Status::Delivered);
     assert!(work::retract(&t.place(), "w1", "again", "person:me").is_err());
 }
+
+#[test]
+fn only_explicit_rules_reconsider_a_current_review() {
+    for (answer, decision, status) in [("OK", "accept", Status::Accepted), ("CONCERNS", "rework", Status::Open)] {
+        let t = tree();
+        t.drop_doc("q.txt");
+        t.run(&Fake::new(&[answer]), &Policy::default());
+        let auto = || t.cpt("company-b").args(["work", "review", "w1", "--auto"]).output().unwrap();
+        t.policy(LIVE);
+        let result = auto();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(t.work("w1").status, Status::Delivered);
+        let rule = format!("owner='P'\n[[rule]]\ndecision='{decision}'\nreview_delivered=true\nrecipe='reply'\n");
+        t.policy(&rule);
+        assert!(auto().status.success());
+        assert_eq!(t.work("w1").status, Status::Delivered);
+        t.policy(&format!("{rule}mode='live'\n"));
+        assert!(!t.cpt("company-b").env("CPT_SESSION", "company-b").args(["work", "review", "w1", "--auto"]).output().unwrap().status.success());
+        let scope = format!("decision:{decision}");
+        autonomy::hold(&t.root, &t.state, &scope, "check", "person:me").unwrap();
+        assert!(auto().status.success());
+        assert_eq!(t.work("w1").status, Status::Delivered);
+        autonomy::unhold(&t.root, &t.state, &scope, "person:me").unwrap();
+        let result = auto();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(t.work("w1").status, status, "{result:?}");
+        assert!(!auto().status.success());
+        if status == Status::Accepted {
+            work::retract(&t.place(), "w1", "withdrawn", "person:me").unwrap();
+            assert!(!auto().status.success());
+            assert_eq!(t.work("w1").status, Status::Delivered);
+        }
+    }
+}
+
+#[test]
+fn an_old_review_cannot_decide_changed_bytes() {
+    let t = tree();
+    t.drop_doc("q.txt");
+    t.run(&Fake::new(&["OK"]), &Policy::default());
+    let p = t.policy("owner='P'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nmode='live'\n");
+    let w = t.work("w1");
+    let work::Criterion::Artifact(path) = &w.criteria[0] else { panic!("expected an artifact") };
+    fs::write(path, "different").unwrap();
+    assert!(handoff::review_delivered(&t.place(), &t.state, &p, "w1").unwrap_err().contains("changed"));
+    assert_eq!(t.work("w1").status, Status::Delivered);
+}

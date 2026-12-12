@@ -337,6 +337,10 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
 #[test]
 fn the_core_names_no_tool_it_left_to_an_extension_point() {
     let refused: &[(&str, &str)] = &[
+        ("ppt/slides/slide", "Office archive parsing belongs to cpt-document"),
+        ("xl/sharedStrings.xml", "Office archive parsing belongs to cpt-document"),
+        ("Backend::Comfyui", "generation backend names belong to cpt-perception"),
+        ("pptx_remove_slides(", "slide selection belongs to cpt-document"),
         ("\"z3\"", "solver launch belongs to a proof solver driver"),
         ("\"cvc5\"", "solver launch belongs to a proof solver driver"),
         ("\"/usr/bin/sandbox-exec\"", "sandbox invocation belongs to the confinement driver"),
@@ -664,4 +668,13 @@ fn the_core_speaks_no_business_and_names_no_agent_in_its_functions() {
         "the core speaks of a business or names an agent in a function (move it to projects/ or an adapter, or list it with its reason):\n{}",
         found.join("\n")
     );
+}
+
+#[test]
+fn pure_policy_builds_without_the_runtime_or_extensions() {
+    let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-core/Cargo.toml")).unwrap();
+    let table: toml::Table = toml::from_str(&manifest).unwrap();
+    for key in ["dependencies", "build-dependencies", "target"] {
+        assert!(!table.contains_key(key), "keep enforcement inputs in the host: {key}");
+    }
 }

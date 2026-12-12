@@ -108,10 +108,7 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
             let inputs = [Path::new(&input)];
             let request = cpt::document::OpRequest { op: "pptx-filter", inputs: &[inputs[0]], output: &output, force };
             let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
-                let count = slide_count(bytes[0])?;
-                let slides = cpt_document::ops::parse_page_spec(spec, count)?;
-                let one_based: Vec<usize> = slides.iter().map(|p| p + 1).collect();
-                let (out_bytes, report) = cpt_document::ops::pptx_remove_slides(bytes[0], &one_based)?;
+                let (out_bytes, report) = cpt_document::ops::pptx_filter(bytes[0], spec)?;
                 Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
             })?;
             print_json("", &cpt::document::receipt(receipt));
@@ -342,11 +339,6 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
         _ => return Err(usage_of(&["document"])),
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The slide count of a pptx package's bytes, for validating a --slides spec.
-pub(crate) fn slide_count(bytes: &[u8]) -> Result<usize, CptError> {
-    Ok(cpt_document::ops::pptx_slide_count(bytes)?)
 }
 
 /// `cpt read|listen|watch|speak <file>` and `cpt generate image|video|music <prompt>`, with

@@ -1057,11 +1057,17 @@ fn connection(
         (None, Some((r, role))) => role.allows(name, false).then_some(()).ok_or_else(|| format!("the role '{r}' does not use '{name}'")),
         (None, None) => Ok(()),
     };
+    let permitted = by_role.and_then(|()| {
+        if let (true, Some(root), Some(key)) = (in_label, tree(env, cwd), env.run.or(claude_session)) {
+            crate::policy::check_session_destinations(&root, key, &[name])?;
+        }
+        Ok(())
+    });
     // A connector's tool that may change something outside is not the session's to call:
     // what it would do goes out as an envelope, when the person or a rule decides.
-    let writes = (in_label && by_role.is_ok() && name != crate::connect::WEB).then(|| changes_outside(tool, name, env)).flatten();
-    let by_gate = if in_label && by_role.is_ok() && writes.is_none() { gate() } else { None };
-    let allowed = in_label && by_role.is_ok() && writes.is_none() && by_gate.is_none();
+    let writes = (in_label && permitted.is_ok() && name != crate::connect::WEB).then(|| changes_outside(tool, name, env)).flatten();
+    let by_gate = if in_label && permitted.is_ok() && writes.is_none() { gate() } else { None };
+    let allowed = in_label && permitted.is_ok() && writes.is_none() && by_gate.is_none();
     let reason = if let Some(w) = writes {
         Some(w)
     } else if !in_label {
@@ -1070,7 +1076,7 @@ fn connection(
              it needs '{name}' in the label's allow"
         ))
     } else {
-        by_role.err().or(by_gate)
+        permitted.err().or(by_gate)
     };
     if let Some(root) = tree(env, cwd) {
         let event = json!({

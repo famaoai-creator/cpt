@@ -761,6 +761,7 @@ dependencies = [
  "cedar-policy-symcc",
  "cpt-adapter",
  "cpt-client",
+ "cpt-core",
  "cpt-document",
  "cpt-perception",
  "getrandom 0.2.17",
@@ -870,6 +871,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "cpt-core"
+version = "0.1.0"
 
 [[package]]
 name = "cpt-desk"
