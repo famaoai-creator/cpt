@@ -404,6 +404,15 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn translate_hook(&self, _payload: &mut Value) {}
     /// The hook's answer: `None` lets the call go on, `Some(reason)` refuses it.
     fn render(&self, deny: Option<&str>) -> HookOut;
+    /// The hook's answer to a call that cpt's settings alone decide and have allowed (a
+    /// connector of the agent's own sign-in, which no bridge of cpt's stands before): the
+    /// call goes on without the agent's own question. Said for that one call, never as a
+    /// standing rule, so a hook that fails or is late lets nothing through. `None` (the
+    /// default): the agent has no such answer; cpt then gives [`Adapter::render`] with
+    /// `None`, and the agent's own permission flow goes on.
+    fn render_allow(&self, _reason: &str) -> Option<HookOut> {
+        None
+    }
     /// Puts the hook's answer to `event` (as [`Adapter::translate_hook`] named it) in the
     /// agent's terms. cpt answers the events that are not a tool call (`SessionStart`,
     /// `SessionEnd`, `Stop`) in Claude Code's: `{"continue": false, "stopReason"}` stops the
@@ -512,9 +521,28 @@ pub fn claude_deny(reason: &str) -> String {
     .to_string()
 }
 
+/// The JSON a Claude-style hook prints to let one call go on without the agent's own
+/// question (see [`Adapter::render_allow`]).
+pub fn claude_allow(reason: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": reason,
+        }
+    })
+    .to_string()
+}
+
 /// `mcp__<server>__<tool>`: the server.
 pub fn mcp_server_of(tool: &str) -> Option<&str> {
     tool.strip_prefix("mcp__").map(|t| t.split("__").next().unwrap_or_default())
+}
+
+/// `mcp__<server>__<tool>`: the tool's own name, all that follows the server. A name may hold
+/// `__` itself: `send__get_x` is that tool, not `get_x`.
+pub fn mcp_tool_of(tool: &str) -> Option<&str> {
+    tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")).map(|(_, own)| own)
 }
 
 pub use builtin::codex::patch_files;

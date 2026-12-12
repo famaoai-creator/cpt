@@ -12,6 +12,15 @@
 //!   allows the name, and recorded either way;
 //! * any other tool: refused, since cpt cannot say where it reaches.
 //!
+//! The hook refuses, or says nothing and leaves the agent's own permission flow as it is,
+//! with one exception: a call of a sign-in's connector (`claude-ai:<name>`) passes no bridge
+//! of cpt's, so the hook is the only place cpt decides it. When the label, the role, `reads`
+//! and the gate allow such a call and it is recorded, the hook answers "allow" for that one
+//! call (see [`Adapter::render_allow`]) unless the operator keeps a person deciding
+//! (`[confirm]` in connections.toml). No standing permission is written anywhere: a hook
+//! that fails, crashes or is late answers no "allow", and the agent asks (or, with nobody
+//! there, refuses).
+//!
 //! A session with no compartment keeps Claude Code's normal behavior for every tool but the
 //! file tools.
 
@@ -126,12 +135,12 @@ pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -
 fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv, hook_cwd: &Path) -> HookOut {
     // Translated once: an adapter's translation need not be idempotent, and the input
     // checked must be the one the agent runs.
-    let verdict = check_with(adapter, input, env, hook_cwd, false);
+    let verdict = verdict_of(adapter, input, env, hook_cwd, false);
     match (event, verdict) {
         // A start or a shell command that could not be checked and recorded: the session
         // does not go on untagged. Agents that ignore the answer here meet the mark at
         // their next tool call.
-        (Some("SessionStart" | "PostToolUse"), Some(why)) => {
+        (Some("SessionStart" | "PostToolUse"), Verdict::Deny(why)) => {
             if let Some(mark) = broken_mark(env) {
                 let _ = std::fs::create_dir_all(mark.parent().unwrap_or(&mark));
                 let _ = std::fs::write(&mark, &why);
@@ -139,8 +148,23 @@ fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv
             let stop = json!({ "continue": false, "stopReason": format!("cpt stopped this session: {why}") });
             HookOut { stdout: Some(stop.to_string()), stderr: Some(why), exit: 0 }
         }
-        (_, verdict) => adapter.render(verdict.as_deref()),
+        (_, Verdict::Deny(why)) => adapter.render(Some(&why)),
+        // An agent with no way to say "allow" keeps its own question.
+        (_, Verdict::Allow(why)) => adapter.render_allow(&why).unwrap_or_else(|| adapter.render(None)),
+        (_, Verdict::Pass) => adapter.render(None),
     }
+}
+
+/// What the hook decided of one payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    /// Refused, with the reason.
+    Deny(String),
+    /// Not refused: the agent's own permission flow goes on.
+    Pass,
+    /// Judged, allowed and recorded, and cpt's settings alone decide it (see [`approved`]):
+    /// the agent need not ask again.
+    Allow(String),
 }
 
 /// `Stop` (Claude Code's form, which Codex shares): when messages from other sessions came
@@ -202,11 +226,15 @@ fn stop_with(input: &str, env: &HookEnv, hook_cwd: &Path, go_on: &str) -> Option
 /// not reach the process exit. A payload with no `cwd` gets the directory the agent names
 /// in its variable (see [`crate::adapter::Describe::cwd_env`]), else the hook's own.
 pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<String> {
-    check_with(adapter, input, env, hook_cwd, true)
+    match verdict_of(adapter, input, env, hook_cwd, true) {
+        Verdict::Deny(why) => Some(why),
+        Verdict::Pass | Verdict::Allow(_) => None,
+    }
 }
 
-/// [`check`], with the adapter's translation applied first (`translate`) or already applied.
-fn check_with(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path, translate: bool) -> Option<String> {
+/// The verdict on one payload, with the adapter's translation applied first (`translate`)
+/// or already applied. Anything that goes wrong is a refusal, never an "allow".
+fn verdict_of(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path, translate: bool) -> Verdict {
     // Adapters keep no state, so nothing is left half-changed by a panic.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if input.len() > MAX_INPUT_BYTES {
@@ -221,13 +249,18 @@ fn check_with(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path
             let dir = adapter.describe().cwd_env.and_then(std::env::var_os).map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
             v["cwd"] = json!(dir);
         }
-        evaluate(adapter, &v, env)
+        let mut allow = None;
+        let refused = evaluate(adapter, &v, env, &mut allow)?;
+        Ok(match (refused, allow) {
+            (Some(reason), _) => Verdict::Deny(reason),
+            (None, Some(why)) => Verdict::Allow(why),
+            (None, None) => Verdict::Pass,
+        })
     }));
     match result {
-        Ok(Ok(None)) => None,
-        Ok(Ok(Some(reason))) => Some(reason),
-        Ok(Err(e)) => Some(format!("compartment check failed, refusing: {e}")),
-        Err(_) => Some("compartment check crashed, refusing".to_owned()),
+        Ok(Ok(verdict)) => verdict,
+        Ok(Err(e)) => Verdict::Deny(format!("compartment check failed, refusing: {e}")),
+        Err(_) => Verdict::Deny("compartment check crashed, refusing".to_owned()),
     }
 }
 
@@ -275,8 +308,9 @@ pub fn deny(reason: &str) -> String {
     crate::adapter::claude_deny(reason)
 }
 
-/// `Ok(Some(reason))` means deny.
-fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<String>, String> {
+/// `Ok(Some(reason))` means deny. `allow` is set for a call that is not denied and that the
+/// agent need not ask about again (see [`approved`]).
+fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<String>) -> Result<Option<String>, String> {
     let cwd = PathBuf::from(v["cwd"].as_str().ok_or("missing cwd")?);
     let claude_session = v["session_id"].as_str();
     if v["hook_event_name"] == "SessionEnd" {
@@ -382,6 +416,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
         .map(|a| a.iter().filter_map(|p| p.as_str().map(PathBuf::from)).collect())
         .unwrap_or_default();
     let reads = launch.as_ref().map(|l| l.start["reads"].clone());
+    let confirm = launch.as_ref().map(|l| l.start["confirm"].clone());
     let env = &HookEnv { role: recorded.as_deref().or(env.role), protected: &protected, reads: reads.as_ref().or(env.reads), ..*env };
     // The operator's gate: asked once, only about what the rules allow, and before an
     // allowed access is recorded (so a refused write is not in the log as written).
@@ -404,10 +439,45 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv) -> Result<Option<St
             })
             .clone()
     };
-    match tool_call(adapter, tool, ti, env, claude_session, &cwd, &ask_gate)? {
-        Some(refused) => Ok(Some(refused)),
-        None => Ok(ask_gate()),
+    if let Some(refused) = tool_call(adapter, tool, ti, env, claude_session, &cwd, &ask_gate)? {
+        return Ok(Some(refused));
     }
+    if let Some(refused) = ask_gate() {
+        return Ok(Some(refused));
+    }
+    // Only now, with the rules and the gate behind it and the call in the log.
+    if v["hook_event_name"] == "PreToolUse" {
+        *allow = approved(adapter, tool, ti, env, claude_session, &cwd, confirm.as_ref());
+    }
+    Ok(None)
+}
+
+/// Why the agent need not ask the person about a call the rules and the gate have just
+/// allowed: `Some` for a call of a sign-in's connector (`claude-ai:<name>`) by a session of a
+/// compartment. Such a call passes no bridge of cpt's, so this hook is the only place cpt
+/// decides it, and [`connection`] has decided it: the label and the role allow the
+/// connector, the tool is among its `reads`, the gate did not refuse, the call is in the log.
+///
+/// `None` leaves the agent's own permission flow in place: any other tool, a session with no
+/// compartment, and the tools the operator keeps for a person (`confirm`: the launch's
+/// record, else connections.toml; when neither can be read, every tool).
+fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, claude_session: Option<&str>, cwd: &Path, confirm: Option<&Value>) -> Option<String> {
+    let Ok(Reach::Connection(name)) = adapter.classify(tool, ti, cwd) else { return None };
+    crate::hosted::kind_of(&name)?;
+    let session = session_pinned(env, claude_session, cwd).ok()??;
+    let own = crate::adapter::mcp_tool_of(tool).unwrap_or(tool);
+    let from_config;
+    let confirm = match confirm {
+        Some(v) if !v.is_null() => v,
+        _ => {
+            from_config = json!(crate::connect::Connections::load(&cpt_client::env::config_dir()?).ok()?.confirm);
+            &from_config
+        }
+    };
+    if crate::connect::reads_tool(&crate::connect::patterns_of(confirm, &name), own) {
+        return None;
+    }
+    Some(format!("compartment '{session}' allows '{name}', and '{own}' is among its tools that only read: cpt's settings decide this call"))
 }
 
 /// Where a tool call reaches, for the operator's gate: paths and names, not contents.
@@ -1021,7 +1091,7 @@ fn connection(
 /// Why the call `tool` of connection `name` is refused as one that may change something
 /// outside: it is not among the connection's tools that only read. `None`: it only reads.
 fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
-    let own = tool.rsplit("__").next().unwrap_or(tool);
+    let own = crate::adapter::mcp_tool_of(tool).unwrap_or(tool);
     let from_config;
     let reads = match env.reads {
         Some(v) if !v.is_null() => v,
@@ -1030,11 +1100,7 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
             &from_config
         }
     };
-    let patterns: Vec<String> = [name, name.split(':').next().unwrap_or(name)]
-        .iter()
-        .flat_map(|n| reads[*n].as_array().cloned().unwrap_or_default())
-        .filter_map(|p| p.as_str().map(str::to_owned))
-        .collect();
+    let patterns = crate::connect::patterns_of(reads, name);
     if crate::connect::reads_tool(&patterns, own) {
         return None;
     }
