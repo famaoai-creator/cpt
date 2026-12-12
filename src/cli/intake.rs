@@ -438,8 +438,11 @@ pub(crate) fn os_schedule(
     let uid = rustix::process::getuid().as_raw();
     #[cfg(not(unix))]
     let uid = 0;
-    let (log, every) = (job.log, job.every);
-    let j = cpt::platform::Job { key: job.key, program: job.program, args: job.args, env: &env, every, log, workdir: job.workdir };
+    let every = job.every;
+    let j = cpt::platform::Job { key: job.key, program: job.program, args: job.args, env: &env, every, log: job.log, workdir: job.workdir };
+    // Where the OS job writes: not always job.log (launchd cannot reach an external disk).
+    let log = cpt::platform::schedule_log(cpt::platform::Os::host(), &j, &home);
+    let log = log.as_path();
     let sched = cpt::platform::schedule(cpt::platform::Os::host(), &j, &home, uid, job.script_dir)?;
     let inspect = || -> Result<bool, String> {
         let argv = sched.probe.argv();
