@@ -72,6 +72,13 @@
               "null"
             ]
           },
+          "waits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "for due work its recipe's daily limit keeps back: daily (the limit), used (the recipe's handoffs today), again (when the count starts again, UTC)"
+          },
           "next": {
             "type": "string"
           }

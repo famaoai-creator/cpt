@@ -266,7 +266,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     let state = state_dir().ok_or("HOME is not set")?;
     let now = cpt::clock::now_unix();
     // A poll, then the works that wait for their agents (recipes with run), unless --no-run.
-    type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>);
+    type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>, Vec<cpt::handoff::Waiting>);
     let poll_once = |force: bool| -> Result<Round, String> {
         let out = {
             let Some(_lock) = cpt::intake::lock(&state)? else {
@@ -310,7 +310,10 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 Err(e) => vec![cpt::handoff::Ran::failed(e.message)],
             }
         };
-        Ok((out, classified, ran))
+        // What a recipe's daily limit keeps for the next day: said, so that nothing handed
+        // has its reason. (A policy that cannot be read is the handoff's error above.)
+        let waiting = if no_run { Vec::new() } else { cpt::handoff::waiting(&root, &state, compartment.as_ref()).unwrap_or_default() };
+        Ok((out, classified, ran, waiting))
     };
     let autonomy_round = |no_run: bool| -> serde_json::Value {
         if no_run {
@@ -321,9 +324,12 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     match words.as_slice() {
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
         ["poll"] => {
-            let (out, classified, ran) = poll_once(now_flag)?;
+            let (out, classified, ran, waiting) = poll_once(now_flag)?;
             let failed = out.iter().filter(|o| !o.ok).count() + ran.iter().filter(|r| r.outcome == "error").count();
-            print_json("cpt.intake-poll/1", &json!({ "sources": out, "classified": classified, "handed": ran, "autonomy": autonomy_round(no_run) }));
+            print_json(
+                "cpt.intake-poll/1",
+                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) }),
+            );
             if failed > 0 {
                 eprintln!("cpt: {failed} source(s) or handoff(s) failed: cpt intake status and cpt work stats show why");
                 return Ok(ExitCode::from(1));
@@ -334,7 +340,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             eprintln!("cpt: watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display());
             loop {
                 let line = match poll_once(false) {
-                    Ok((out, classified, ran)) => {
+                    Ok((out, classified, ran, waiting)) => {
                         for c in &classified {
                             eprintln!(
                                 "cpt: {}/{} item {}: {}{}",
@@ -358,7 +364,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                                 o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
                             );
                         }
-                        json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "autonomy": autonomy_round(no_run) })
+                        json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) })
                     }
                     Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
                 };
