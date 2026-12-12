@@ -328,9 +328,13 @@ fn hand_one(
         }
         other => other,
     };
+    // Its matter ended (while the agent ran, or before a person named the work): the turn
+    // is not cut off and what it wrote stays, delivered as any. But nobody waits for it,
+    // so no reviewing agent is started and no rule gives a verdict: the review is a person's.
+    let ended = work::show(place, id)?.matter_ended;
     // Delivered: the recipe's reviewer reads it, in a conversation of its own.
     let mut advice = None;
-    if let (true, Some(rr)) = (outcome == "delivered", w.from.as_ref().and_then(|f| f.review.clone())) {
+    if let (true, None, Some(rr)) = (outcome == "delivered", &ended, w.from.as_ref().and_then(|f| f.review.clone())) {
         let mut a = match c.label.role(&rr) {
             Ok(_) => agent.ask(&c.dir, &rr, None, &review_task_of(&work::show(place, id)?), &format!("{ext}:review")),
             Err(e) => Handed { error: Some(e), ..Default::default() },
@@ -345,7 +349,10 @@ fn hand_one(
             decided = Some(json!({ "breaker": scope }));
         }
         if outcome == "delivered" {
-            decided = Some(delegated_verdict(place, state, policy, id, name)?);
+            decided = Some(match &ended {
+                Some(why) => json!({ "as": "person", "why": why }),
+                None => delegated_verdict(place, state, policy, id, name)?,
+            });
         }
     }
     let now = work::show(place, id)?;
@@ -479,8 +486,8 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
                     s.open += 1;
                     s.due += u32::from(w.due);
                     // Handed on, not delivered, not waiting for another round: a person
-                    // looks at why.
-                    if w.handoffs > 0 && !w.due {
+                    // looks at why. (Not a work whose matter ended: nobody waits for it.)
+                    if w.handoffs > 0 && !w.due && w.matter_ended.is_none() {
                         s.stuck.push(w.id.clone());
                     }
                 }
