@@ -190,6 +190,14 @@ impl Adapter for WasmAdapter {
     fn hosted_allow(&self, wanted: &str) -> Option<String> {
         self.call(&Request::HostedAllow { wanted: wanted.to_owned() }).ok().flatten()
     }
+    fn program_version(&self, line: &str) -> Result<(), String> {
+        // A module built before this request cannot say; the built-in adapters can.
+        match self.call::<()>(&Request::ProgramVersion { line: line.to_owned() }) {
+            Ok(()) => Ok(()),
+            Err(e) if e.contains("bad request") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
     fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
         // A module that cannot answer does not let the program start.
         self.call::<Option<String>>(&Request::HostedGuard { name: name.into(), path: path.into(), home: home.into(), text: text.into() })

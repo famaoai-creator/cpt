@@ -148,12 +148,13 @@ cpt run --llm grok -- -p "見積書を作って"    # 一回きり
 
 | 仕組み | Grok Build での形 |
 |---|---|
-| フック | `config.toml` の `hooks`：すべてのツールの前、開始時、終了時、止まる前。止めるときは exit code 2 を返す。`managed_config.toml` は Grok のコンソールが同期で書き換える（サインインすると消える）ため使わず、その取得も止める。ツールの前のフックは、cpt が動かないときも `exit 2` で断る |
+| フック | `config.toml` の `hooks`：すべてのツールの前、開始時、終了時、止まる前。止めるときは exit code 2 を返す。`managed_config.toml` は Grok のコンソールが同期で書き換える（サインインすると消える）ため使わず、その取得も止める。ツールの前のフックは、cpt が動かないときも `exit 2` で断り、起動できなければ `failClosed` で断る（Grok 2.0、2026-12-13 に確認） |
 | フォルダの信頼 | 止める（`GROK_FOLDER_TRUST=0`）。信頼されていないフォルダでは、ユーザ設定のフックも黙って飛ばされるため |
 | シェル | **使わせない**。Grok のサンドボックスはフックや MCP サーバも含めた grok 全体にかかり、cpt の監査ログや契約で開いたフォルダまで閉じてしまう。しかも macOS では、シェルのネットワークを閉じられない |
 | ファイル操作 | `read_file`・`write`・`search_replace`・`grep`・`list_dir` を、1回ずつフックで判断する。拒否ルール（`permission.deny`）にも同じ範囲を書く |
-| 取り込み | Claude Code・Cursor・Codex の設定、記憶、サブエージェント、テレメトリ、キャンペーン、自動更新は止める |
-| プロジェクト設定 | `.grok/config.toml`、`.grok/hooks`、`.mcp.json` などがあると起動を断る。セッション中にそこへ書くことも禁じる |
+| 取り込み | Claude Code・Cursor・Codex の設定、記憶、サブエージェント、テレメトリ、キャンペーン、自動更新、システムプロンプトの差し替えは止める |
+| ワーカー | この機械を Cursor のクラウドエージェントに貸す入り口は、どちらも閉じて `worker` を断る。個人の My Machines（プランを問わない、`auto_start`）と、エンタープライズの任意リポジトリ（`any_repo`）と、プール（`worker --pool`） |
+| プロジェクト設定 | `.grok/config.toml`、`.grok/hooks`、`.mcp.json`、`.cursor/hooks.json`、`.claude/settings.json` などがあると起動を断る。セッション中にそこへ書くことも禁じる |
 
 `cpt ask` からは、Grok の ACP サーバ（`grok agent stdio`）と話します。
 
@@ -175,9 +176,12 @@ cpt run --llm cursor -- -p "見積書を作って"   # 一回きり
 | シェル | **使わせない**。Cursor のサンドボックスは cpt の監査ログや契約で開いたフォルダを閉じきれないため。シェルの代わりに、cpt の MCP サーバ（`cpt`）の `shell` を使えます |
 | ファイル操作 | `Read`・`Write`・`StrReplace`・`Delete`・`Grep`・`Glob` を、1回ずつフックで判断する |
 | 承認 | 尋ねない（`--force`、`--trust`、`--approve-mcps`）。判断はすべてフックが行う |
+| ワーカー | `worker` は断る。`--pool` の無いものは個人の My Machines（Enterprise プランは不要）、`--pool` はチームの Self-Hosted Pool（Enterprise プランとサービスアカウントの鍵）。`controller` はその下なので、同じ拒否で止まる |
 | プロジェクト設定 | `.cursor/hooks.json`、`.cursor/cli-config.json`、`.cursor/mcp.json`、`.claude/settings.json`、`.claude/settings.local.json`（Cursor は Claude Code のフックも読むため）などがあると起動を断る |
 
 `cpt ask` からは、Cursor の ACP サーバ（`cursor-agent acp`）と話します。
+
+`cursor-agent --version` が `grok …` または `[unified]` のときは、そのプログラムは Grok CLI です（切り替えたインストールか、統一ビルド）。Cursor Agent のフックでは押さえられないので、cpt は起動を断り、`cpt run --llm grok` を案内します。Cursor Agent に戻すには `cursor-agent update --channel cursor` で、そのプログラムを `CPT_CURSOR` に指定します（2026-12-13、cursor-agent 2026.12.10 と grok 2.0.15 で確認）。
 
 まだ入っていないもの：会話の使用量の集計（Cursor Agent はローカルに構造化されたトークン使用量を残さないため）、サブエージェント（止めています）。モデルの推論の度合い（`--effort`）は、Cursor はモデルの名前で選ぶため受け付けません（`--model` を使います）。
 

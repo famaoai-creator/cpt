@@ -110,6 +110,20 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Some(bad) = refused_arg(refusals, &extra, from_ask) {
                 return Err(format!("{}'s '{bad}' is not run as a compartment: {}", plan.agent_display, refusals.why).into());
             }
+            let program = std::env::var(&described.program_var).unwrap_or_else(|_| {
+                if described.program == "cpt" {
+                    exe.to_string_lossy().into_owned()
+                } else {
+                    described.program.clone()
+                }
+            });
+            // The adapter says whether this binary is the agent it knows how to hold.
+            if !print_only && !described.probe.is_empty() {
+                let args: Vec<&str> = described.probe.iter().map(String::as_str).collect();
+                if let Some(line) = cpt::detect::program_line(Path::new(&program), &args) {
+                    plan.adapter.program_version(&line)?;
+                }
+            }
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
                 let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
@@ -286,13 +300,6 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 eprintln!("cpt:   {n}");
             }
             // `cpt`: cpt's own agent, this very binary.
-            let program = std::env::var(&described.program_var).unwrap_or_else(|_| {
-                if described.program == "cpt" {
-                    exe.to_string_lossy().into_owned()
-                } else {
-                    described.program.clone()
-                }
-            });
             let mut cmd = std::process::Command::new(&program);
             cmd.args(&plan.args).args(&extra);
             // The agent gets the contract's environment, not the shell's: no other LLM

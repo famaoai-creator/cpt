@@ -485,6 +485,13 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn detect(&self) -> Vec<detect::Sign> {
         Vec::new()
     }
+    /// The program's own version line (`probe`, usually `--version`). `Err` when that
+    /// program is not the one this adapter holds to the compartment's rules (a binary that
+    /// changed its name, or a channel that speaks another agent's settings). The default
+    /// accepts any line.
+    fn program_version(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 // ---- helpers for adapters ------------------------------------------------------------------
