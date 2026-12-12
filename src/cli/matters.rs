@@ -571,7 +571,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
                 let _ = cpt::channel::say(root, config, c, name, place, Some(id), text, qid);
             }
         };
-        if !policy.answers_via(&via, &q.decision) {
+        if !cpt::queue::answers_here(root, state, config, policy, &q, name) {
             let why = format!("the person's policy does not take answers to '{}' on {via}", q.decision);
             reply(&format!("cpt: not taken here — {why}. Answer at the terminal: cpt queue answer {qid} <word>"));
             audit::append(
@@ -581,11 +581,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             )?;
             return Err(why);
         }
-        let text = m.text.trim();
-        let (word, note) = match q.kind {
-            cpt::queue::Kind::Answer => ("", text),
-            _ => text.split_once(char::is_whitespace).map(|(w, n)| (w, n.trim())).unwrap_or((text, "")),
-        };
+        let (word, note) = q.split_reply(&m.text);
         let by = format!("person:{}@{via}", m.user);
         match cpt::queue::answer(root, state, config, qid, word, note, &by, &via, now) {
             Ok(v) => {
@@ -642,8 +638,8 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         Ok(q) => informed.extend(q),
         Err(e) => errors.push(format!("loops: {e}")),
     }
-    let posted = cpt::queue::post(root, state, config)?;
-    let reminded = cpt::queue::remind(root, state, config, policy.remind, now)?;
+    let posted = cpt::queue::post(root, state, config, policy)?;
+    let reminded = cpt::queue::remind(root, state, config, policy, now)?;
     let expired = cpt::keep::apply(root, state, now)?;
     Ok(json!({ "read": read, "sent": sent, "posted": posted, "reminded": reminded, "informed": informed, "expired": expired, "errors": errors }))
 }

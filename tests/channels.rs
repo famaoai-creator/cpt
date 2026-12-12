@@ -260,6 +260,7 @@ fn questions_go_to_the_compartments_own_channel_and_a_reply_answers_only_where_t
     assert!(!t.posted().iter().any(|m| m["channel"] == "D-C"), "compartment C's channel never hears compartment B's questions");
     let ts = q["ts"].as_str().unwrap().to_owned();
 
+    assert!(q["text"].as_str().unwrap().contains("Answer at the terminal"));
     // The person's reply, but the policy takes answers only at the terminal.
     t.slack.lock().unwrap().replies.insert(ts.clone(), vec![json!({ "ts": "3000000001.000100", "user": "U1", "text": "send", "thread_ts": ts })]);
     let v = t.tick();
@@ -390,6 +391,8 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
     t.tick();
     let posted = t.posted();
     let q = posted.iter().find(|m| m["text"].as_str().unwrap().contains("Which client")).unwrap();
+    assert!(q["text"].as_str().unwrap().contains("Reply in this thread"));
+    assert!(posted.iter().any(|m| m["text"].as_str().is_some_and(|s| s.contains("— accept") && s.contains("Answer at the terminal"))));
     let ts = q["ts"].as_str().unwrap().to_owned();
     t.slack
         .lock()
@@ -538,7 +541,7 @@ fn a_question_that_waits_long_is_said_again_in_its_thread_and_a_held_compartment
     fs::write(&p, store.to_string()).unwrap();
     let v = t.tick();
     assert_eq!(v["flows"]["reminded"].as_array().unwrap().len(), 1, "{v}");
-    assert!(t.posted().iter().any(|m| m["thread_ts"] == ts.as_str() && m["text"].as_str().unwrap().contains("still waits (5 h)")));
+    assert!(t.posted().iter().any(|m| m["thread_ts"] == ts.as_str() && m["text"].as_str().unwrap().contains("still waits (5 h). Answer at the terminal")));
     let v = t.tick();
     assert!(v["flows"]["reminded"].as_array().unwrap().is_empty(), "once a day: {v}");
 
@@ -1009,4 +1012,75 @@ fn a_place_whose_first_read_names_neither_a_message_nor_a_cursor_stays_a_first_r
     assert_eq!(v["flows"]["read"]["landed"].as_array().unwrap().len(), 1, "{v}");
     let reads: Vec<Value> = fs::read_to_string(t.config.join("bin/reads.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(reads.iter().rfind(|r| r["from"] == "R").unwrap()["since"], "a2");
+}
+
+#[test]
+fn channel_choices_need_the_named_extension_and_the_person_in_the_same_tree() {
+    let t = T::new(OPS);
+    let other = T::new(OPS);
+    t.w(&t.config.join("ext/notes.toml"), "[cpt]\nscopes=['company-b']\n");
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let ask = |root: &Path, prompt: &str, personal: bool| {
+        let req = serde_json::from_value(json!({
+            "schema":"cpt.dialog/1","op":"ask","ext":"notes","scope":"company-b","kind":"choose",
+            "options":["draft","publish"],"prompt":prompt,"person_only":personal
+        }))
+        .unwrap();
+        cpt::dialog::put(root, &t.state, &reg, &req, cpt::clock::now_unix()).unwrap().id
+    };
+    let policy = "[[via]]\nchannel='company-b/ops'\ndecisions=['answer']\n";
+    t.policy(&format!("{policy}dialog_choices=['*']\n"));
+    assert!(cpt::autonomy::load(&t.config).is_err());
+    t.policy("[[via]]\nchannel='company-b/ops'\ndecisions=['send']\ndialog_choices=['notes']\n");
+    assert!(cpt::autonomy::load(&t.config).is_err());
+    t.policy(policy);
+    let first = ask(&t.root, "First choice", false);
+    let foreign = ask(&other.root, "Other tree", false);
+    t.tick();
+    let get = |id: &str| cpt::queue::get(&t.state, id).unwrap();
+    assert!(get(&foreign).posted.is_empty());
+    let message = |prompt: &str| t.posted().into_iter().find(|m| m["text"].as_str().unwrap().contains(prompt)).unwrap();
+    let reply = |m: Value, user: &str, text: &str| {
+        let ts = m["ts"].as_str().unwrap();
+        t.slack.lock().unwrap().replies.insert(ts.to_owned(), vec![json!({"ts":"3000000040.000100","user":user,"text":text,"thread_ts":ts})]);
+    };
+    let first_msg = message("First choice");
+    assert!(first_msg["text"].as_str().unwrap().contains("Answer at the terminal"));
+    reply(first_msg, "U1", "publish");
+    t.tick();
+    assert!(get(&first).answer.is_none());
+    t.policy(&format!("{policy}dialog_choices=['notes']\n"));
+    let confirm = serde_json::from_value(json!({
+        "schema":"cpt.dialog/1","op":"ask","ext":"notes","scope":"company-b",
+        "kind":"confirm","prompt":"Confirm draft?"
+    }))
+    .unwrap();
+    let confirm_id = cpt::dialog::put(&t.root, &t.state, &reg, &confirm, cpt::clock::now_unix()).unwrap().id;
+    let second = ask(&t.root, "Second choice", false);
+    let personal = ask(&t.root, "Personal choice", true);
+    let stranger = ask(&t.root, "Third choice", false);
+    t.tick();
+    let second_msg = message("Second choice");
+    assert!(second_msg["text"].as_str().unwrap().contains("draft | publish"));
+    assert!(message("Personal choice")["text"].as_str().unwrap().contains("Answer at the terminal"));
+    reply(message("Confirm draft?"), "U1", "YES");
+    reply(second_msg, "U1", "DRAFT Keep this version");
+    reply(message("Personal choice"), "U1", "publish");
+    reply(message("Third choice"), "U2", "publish");
+    t.tick();
+    assert_eq!(cpt::dialog::view(&get(&confirm_id))["value"], "yes");
+    let answer = get(&second).answer.unwrap();
+    assert_eq!(answer.by, "person:U1@company-b/ops");
+    assert_eq!(answer.word, "draft");
+    assert_eq!(answer.note, "Keep this version");
+    assert!(get(&personal).answer.is_none());
+    assert!(get(&stranger).answer.is_none());
+    let allowed = |q: &cpt::queue::Question| cpt::queue::answers_here(&t.root, &t.state, &t.config, &cpt::autonomy::load(&t.config).unwrap(), q, "ops");
+    assert!(allowed(&get(&stranger)));
+    t.policy(&format!("{policy}dialog_choices=['other']\n"));
+    assert!(!allowed(&get(&stranger)));
+    t.policy(&format!("{policy}dialog_choices=['notes']\n"));
+    t.w(&reg.file, "[cpt]\nscopes=['company-b']\n# not accepted yet\n");
+    assert!(!allowed(&get(&stranger)));
 }

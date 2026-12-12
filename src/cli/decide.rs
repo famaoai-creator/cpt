@@ -355,7 +355,7 @@ pub(crate) fn turn_keys(
 /// only the person answers, is never tried. `only`: the questions of this compartment.
 pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) -> Result<Vec<serde_json::Value>, CptError> {
     use cpt::autonomy::{Considered, Mode, Outcome};
-    use cpt::queue::{Kind, State};
+    use cpt::queue::State;
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     if !root.join(ROOT_FILE).is_file() {
@@ -370,18 +370,8 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>) ->
     let open_ids: std::collections::BTreeSet<String> = all.iter().filter(|q| q.state == State::Open).map(|q| q.id.clone()).collect();
     let tried = prune_answers_tried(&state, &open_ids)?;
     let mut done = Vec::new();
-    let open: Vec<cpt::queue::Question> = all
-        .into_iter()
-        .filter(|q| {
-            q.kind == Kind::Answer
-                && q.state == State::Open
-                && !q.carries
-                && !q.person_only
-                && (q.from.starts_with("run:") || (q.from.starts_with("ext:") && q.options.is_empty()))
-        })
-        .filter(|q| only.is_none_or(|c| c == &q.compartment))
-        .filter(|q| !tried.contains(&q.id))
-        .collect();
+    let open: Vec<cpt::queue::Question> =
+        all.into_iter().filter(|q| q.answer_candidate()).filter(|q| only.is_none_or(|c| c == &q.compartment)).filter(|q| !tried.contains(&q.id)).collect();
     for q in open {
         let now = cpt::clock::now_unix();
         let source = q.from.starts_with("ext:").then(|| format!("{}/{}", q.compartment, q.from));

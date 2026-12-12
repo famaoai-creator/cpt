@@ -32,7 +32,7 @@ python3 a14_rule_unhold.py
 |---|---|---|---|
 | A1 | `src/autonomy.rs` の `consider`、`record`、`check`、`failures_in_a_row`、`hold`、`src/cli/decide.rs` の `by_rule` | 2つの tick が同じ規則で決める間に、人が hold・不一致・抜き取りの不同意をしても、H〜E が成り立つ | 誤りを2つ見つけて直しました（下記）。直した後は 534 状態（失敗のブレーカーは 15 状態）すべてで成り立ちます |
 | A2 | `src/autonomy.rs` の `load`、`fold`、`consider`、`record`、`src/cedar.rs`、`src/gate.rs` の `ask` | 統制パックと gate は締めるだけ：パックを足しても、どの規則・どの依頼でも結果が広がらない（人 < 影 < live で抜き取りあり < live）。ブレーカーの上限も上がらない。`until_max_days` はきつい方を取り、`close_requires_handover` は引き渡しの前の削除を、`close_requires_backup` はバックアップの無い削除を、`backup_requires_owner_consent` は申告で入れるバックアップを、人に戻すだけ | 1つの規則について、パック3つまでで証明しました。`until_max_days` を大きい方で畳む誤りの版では反例が出ます。誤りを1つ見つけて直しました。規則が複数のときの誤りは、直さずに報告します（下記） |
-| A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作（規則を書く・承認する、`cpt ext accept`、`cpt console grant`、`cpt audit restore`、方針と拡張の提案の適用）は、規則にもセッションにもできない。広げると決めていない書き込み（狭める規則）は、ラベルを広げない | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます。`label::set` は書き手の名前ではなく、広げると決めたか（`may_widen`：人か、`what = ["widen"]` の規則）で確かめます |
+| A3 | `src/main.rs` の `person`・`people_only`・`under_a_session`、`src/cli/decide.rs` の `person_or_rule`、`src/proposal.rs` の `decide`、`src/cli/setup.rs` と `src/label.rs` の `set` | 方針 §2 の人だけの操作（規則を書く・承認する、`cpt ext generation register`、一括の `cpt ext accept`、`cpt console grant`、`cpt audit restore`、方針と拡張の提案の適用）は、規則にもセッションにもできない。広げると決めていない書き込み（狭める規則）は、ラベルを広げない | 6つの呼び手と16通りの環境のすべてで成り立ちます。ラベルの競合を見つけて直しました。直した後は 9 状態すべてで成り立ちます。`label::set` は書き手の名前ではなく、広げると決めたか（`may_widen`：人か、`what = ["widen"]` の規則）で確かめます |
 | A4 | `src/queue.rs` の `answer`、`src/proposal.rs` の `decide`・`policy_with`・`audited_ext_sha` | 提案は1回だけ、提案されたとおりに、見ていない変更の上には書かない | 誤りを見つけて直しました。直した後は 27 状態（質問の取り合いが無くても 32 状態）すべてで成り立ちます。拡張の許可は、監査ログのハッシュと違う文面を書かないことが 12 状態で成り立ちます |
 | A5 | `src/autonomy.rs` の `builtin_rules`・`load`・`matches`・`consider`、`src/cli/decide.rs` の `knowledge_by` | cpt の組み込みの規則（`default-knowledge-used`）は、プログラムからの `cpt knowledge used` だけを決める。人が `knowledge` の規則を書いたとき（別のコンパートメント向けでも）、パックが禁じたとき、hold の間は決めない。パックの影モードはこの規則にも効く | 人の方針4通り×パック3通り×hold×種類×呼び手の 96 通りすべてで成り立ちます。`only` を外した版（レシピの採用まで通る）、人の規則があっても足す版、パックの禁止を見ない版では反例が出ます |
 | A6 | `src/loops.rs` の `run`・`launch`・`update`・`inform_stalled`・`watch`、`src/cli/loops.rs` | OS が繰り返し動かすループ：同じループのプログラムは1つずつ、hold の後に始まるのはロックを持っていた1つだけ、timeout を超えて動かない、止まったことは1回の停止につき1度だけ知らせる、記録の更新は失われない | 最初の版は hold をロックの前に確かめていました。そのため、確かめを通った2つの実行が、hold の後に順に両方始まりました。モデルで見つけて直しました。直した後は、監視を含めて 2630 状態すべてで成り立ちます。ロックなし、timeout なし、知らせの件名の確かめなし、記録をロックなしで書く版では、反例が出ます。ループの監視（`cpt loop watch`）を足し、監視と実行が同時に知らせても1度だけ、監視が見た停止は必ず知らせることも確かめます。監視のない版（止まった後に実行が来なければ誰も知らせない）では反例が出ます |
@@ -53,7 +53,7 @@ A1 の性質は次のとおりです。
 - D：1日の live の行は `daily` 以下（録音以外の判断）
 - E：作用（受理、振り分け、回答など）は Live の結果の後にだけ起きる
 
-A3 の人だけの操作は、`cpt unhold`、`cpt autonomy check`（抜き取りの確認）、`cpt ext accept`、`cpt secret set`、ラベルを広げる `cpt label set`、方針の規則・拡張の許可・広げるラベルの提案の apply です。`NEVER`（`policy`、`unhold`、`ratify`、`secret-set`、`admin`、`ext`）が `DELEGABLE` にも `ASKED` にも無いことは、`src/autonomy.rs` から定数を読んで確かめています。
+A3 は `autonomy init`、`autonomy check`、一括の `ext accept`、`ext generation register`、`console grant`、`audit restore` と権限に関わる提案の適用を検査します。`console grant` は端末が必要です。`NEVER`（`policy`、`ratify`、`admin`、`ext`）が `DELEGABLE` と `ASKED` のどちらにも含まれないことを `src/autonomy.rs` から確かめます。保留解除、秘密の設定、ラベルの拡大は条件付きで委任できます。
 
 ## 見つかったもの
 
@@ -118,3 +118,9 @@ A3 の人だけの操作は、`cpt unhold`、`cpt autonomy check`（抜き取り
 `python3 docs/formal/autonomy/a15_dialog_answer.py` で、質問を鍵に見せる時点と回答を返す時点を分けて検査します。規則、質問の種類、管理ツリー、本人指定、他区画の情報、受け入れ済みの登録の変化、実行の由来、live の有無を組み合わせた 2,592 通りのうち、回答が渡るのは 1 通りです。10 個の検査を一つずつ外すと、それぞれ反例が出ます。
 
 同じ質問が開いたままで、鍵は読み取り専用で ANSWER を返すと仮定します。実際の回答の正しさ、検査の合間に登録を元に戻す操作、最終検査と書き込みの間の競合は扱いません。
+
+### A16 チャンネルでの本人の選択と表示範囲
+
+`python3 docs/formal/autonomy/a16_dialog_channel.py` で、管理ツリー、質問の状態、本人指定、他区画の情報、登録、チャンネルの許可、拡張名、返信者、選択肢の 512 通りを検査します。全件で表示と回答の条件が成立しました。旧処理のように本文だけを隠す、催促で本人指定を見落とす、選択を自由記述として読む場合を含む6つの変異で、それぞれ反例が出ます。
+
+表示用拡張には既に対象区画の許可があり、チャンネルから届いた本人 ID は正しいと仮定します。各時点の判定を扱い、チャンネル事業者による本人認証や検査と書き込みの間の設定変更は扱いません。

@@ -1380,7 +1380,7 @@ fn poll_one(
     let failed = |r: &mut Read, what: &str, e: String| r.errors.push(format!("{c}/{name} {what}: {e}"));
     // Answers: replies in the threads of cpt's questions posted here.
     if ch.questions.is_some() {
-        for (qid, place, posted, since) in crate::queue::posted_open(state, c, name)? {
+        for (qid, place, posted, since) in crate::queue::posted_open(root, state, c, name)? {
             let msgs = match b.read(&place, Some(&posted), since.as_deref()) {
                 Ok(p) => p.messages,
                 Err(e) => {
