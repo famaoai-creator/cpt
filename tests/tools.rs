@@ -1,4 +1,6 @@
 //! Managed tool runtimes: Kyberion's records, read per platform, pinned, and recorded when used.
+#[path = "support/runtime_record.rs"]
+mod runtime_record;
 #[path = "support/tool.rs"]
 mod tool_fixture;
 
@@ -10,29 +12,6 @@ use cpt::runtime::Registry;
 use cpt::*;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// A record in Kyberion's format whose probe is `program`.
-fn record(id: &str, ecosystem: &str, program: &str, args: &[&str], platforms: &[&str]) -> String {
-    serde_json::json!({
-        "version": "1.0.0",
-        "default_tool_id": id,
-        "tools": [{
-            "tool_id": id, "display_name": format!("{id} tool"), "ecosystem": ecosystem, "status": "active",
-            "platforms": platforms, "supported_modes": ["trial", "approved_install", "installed", "pinned"],
-            "trial_backend": { "kind": "system", "command": program, "args": args },
-            "install_backend": if ecosystem == "python" {
-                serde_json::json!({ "kind": "uv", "command": "uv", "args": ["pip", "install", id] })
-            } else {
-                serde_json::json!({ "kind": "brew", "command": "brew", "args": ["install", id] })
-            },
-            "install_backend_platform_overrides": if ecosystem == "python" { serde_json::json!({}) } else {
-                serde_json::json!({ "win32": { "kind": "winget", "command": "winget", "args": ["install", id] } })
-            },
-            "managed_env_subpath": format!("tool-runtimes/{id}")
-        }]
-    })
-    .to_string()
-}
 
 struct Machine {
     _tmp: tempfile::TempDir,
@@ -62,7 +41,7 @@ fn a_tool_on_the_machine_is_a_trial_and_a_pinned_one_that_changes_is_not_used() 
     let m = Machine::new();
     let prog = m.base.join("bin").join(Facts::host().exe("faketool"));
     tool_fixture::install(&prog, "faketool 1.0");
-    m.add("faketool", &record("faketool", "system", prog.to_str().unwrap(), &["--version"], &["any"]));
+    m.add("faketool", &runtime_record::record("faketool", "system", prog.to_str().unwrap(), &["--version"], &["any"]));
     let reg = m.registry();
     let r = reg.get("faketool").unwrap();
     assert_eq!(reg.status(r).stage, "trial");
@@ -89,7 +68,7 @@ fn a_tool_on_the_machine_is_a_trial_and_a_pinned_one_that_changes_is_not_used() 
 #[test]
 fn a_python_tool_runs_only_in_its_managed_environment_and_its_packages_are_pinned() {
     let m = Machine::new();
-    m.add("pytool", &record("pytool", "python", "python3", &["-c", "import pytool"], &["any"]));
+    m.add("pytool", &runtime_record::record("pytool", "python", "python3", &["-c", "import pytool"], &["any"]));
     let reg = m.registry();
     let r = reg.get("pytool").unwrap();
     // The system python is not taken for it.
@@ -117,8 +96,8 @@ fn a_python_tool_runs_only_in_its_managed_environment_and_its_packages_are_pinne
 #[test]
 fn each_platform_gets_its_own_installer_and_layout() {
     let m = Machine::new();
-    m.add("faketool", &record("faketool", "system", "faketool", &["--version"], &["darwin", "win32"]));
-    m.add("pyfake", &record("pyfake", "python", "python3", &["-c", "import x"], &["any"]));
+    m.add("faketool", &runtime_record::record("faketool", "system", "faketool", &["--version"], &["darwin", "win32"]));
+    m.add("pyfake", &runtime_record::record("pyfake", "python", "python3", &["-c", "import x"], &["any"]));
     for (os, arch, installer) in [(Os::Darwin, "arm64", "brew"), (Os::Win32, "x64", "winget")] {
         let reg = Registry::load_for(Some(&m.config), &m.state, Facts::of(os), arch).unwrap();
         let plan = reg.plan(reg.get("faketool").unwrap()).unwrap();
@@ -136,12 +115,12 @@ fn each_platform_gets_its_own_installer_and_layout() {
 #[test]
 fn records_that_could_escape_or_skip_the_hash_are_refused() {
     let m = Machine::new();
-    let mut bad: serde_json::Value = serde_json::from_str(&record("x", "system", "x", &[], &["any"])).unwrap();
+    let mut bad: serde_json::Value = serde_json::from_str(&runtime_record::record("x", "system", "x", &[], &["any"])).unwrap();
     bad["tools"][0]["managed_env_subpath"] = "../../.ssh".into();
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
     assert!(e.contains("without '..'"), "{e}");
-    let mut bad: serde_json::Value = serde_json::from_str(&record("x", "system", "x", &[], &["any"])).unwrap();
+    let mut bad: serde_json::Value = serde_json::from_str(&runtime_record::record("x", "system", "x", &[], &["any"])).unwrap();
     bad["tools"][0]["managed_binary"] = serde_json::json!({ "version": "1", "relative_path": "bin/x",
         "artifacts": { "darwin-arm64": { "url": "https://example.invalid/x", "sha256": "0".repeat(64) } } });
     m.add("x", &bad.to_string());
@@ -151,7 +130,7 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
     assert!(e.contains("over https"), "{e}");
-    let mut bad: serde_json::Value = serde_json::from_str(&record("x", "system", "x", &[], &["any"])).unwrap();
+    let mut bad: serde_json::Value = serde_json::from_str(&runtime_record::record("x", "system", "x", &[], &["any"])).unwrap();
     for path in ["../elsewhere", "bin/../elsewhere", "bin\\..\\elsewhere", "/absolute", "C:/absolute"] {
         bad["tools"][0]["managed_executables"] = serde_json::json!({"run": path});
         m.add("x", &bad.to_string());
@@ -164,7 +143,7 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
 #[cfg(unix)]
 fn engines_resolve_only_declared_managed_executables_and_preserve_python() {
     let m = Machine::new();
-    let mut rec: serde_json::Value = serde_json::from_str(&record("upper", "python", "python3", &["--version"], &["any"])).unwrap();
+    let mut rec: serde_json::Value = serde_json::from_str(&runtime_record::record("upper", "python", "python3", &["--version"], &["any"])).unwrap();
     rec["tools"][0]["managed_executables"] = serde_json::json!({"read": "helpers/upper-tool"});
     m.add("upper", &rec.to_string());
     let reg = m.registry();
@@ -217,7 +196,7 @@ fn engines_resolve_only_declared_managed_executables_and_preserve_python() {
 fn a_missing_declared_executable_never_falls_back_to_path() {
     let m = Machine::new();
     assert!(Facts::host().find("sh").is_some());
-    let mut rec: serde_json::Value = serde_json::from_str(&record("tools", "system", "sh", &[], &["any"])).unwrap();
+    let mut rec: serde_json::Value = serde_json::from_str(&runtime_record::record("tools", "system", "sh", &[], &["any"])).unwrap();
     rec["tools"][0]["managed_executables"] = serde_json::json!({"sh": "helpers/missing"});
     m.add("tools", &rec.to_string());
     let reg = m.registry();
@@ -232,7 +211,7 @@ fn a_missing_declared_executable_never_falls_back_to_path() {
 fn an_engine_runs_its_tool_from_the_managed_folder_and_the_log_says_which_program() {
     let m = Machine::new();
     // A tool installed into the managed folder, not on PATH.
-    m.add("upper", &record("upper", "system", "upper-tool", &["--version"], &["any"]));
+    m.add("upper", &runtime_record::record("upper", "system", "upper-tool", &["--version"], &["any"]));
     let reg = m.registry();
     let prog = reg.env_dir(reg.get("upper").unwrap()).join("bin/upper-tool");
     tool_fixture::install(&prog, "upper 1");
@@ -297,7 +276,7 @@ fn a_package_must_be_notarized_and_signed_by_whom_its_record_names() {
         .contains("not notarized"));
     assert!(cpt::platform::package_signed_by("Status: no signature", "(UPBK2H6LZM)").is_err());
     // A pkg record without a signer is refused.
-    let mut rec: serde_json::Value = serde_json::from_str(&record("p", "system", "p", &[], &["darwin"])).unwrap();
+    let mut rec: serde_json::Value = serde_json::from_str(&runtime_record::record("p", "system", "p", &[], &["darwin"])).unwrap();
     rec["tools"][0]["managed_binary"] = serde_json::json!({ "version": "1", "relative_path": "p.pkg", "archive": "pkg",
         "artifacts": { "darwin-arm64": { "url": "https://example.invalid/p.pkg", "sha256": "a".repeat(64) } } });
     let e = m_add_and_load(&rec.to_string()).err().unwrap();

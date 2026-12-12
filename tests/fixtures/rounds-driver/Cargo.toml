@@ -1,0 +1,24 @@
+# A test driver that exercises the multi-round ABI end to end. Build like the other
+# fixtures:
+# cargo build --release --target wasm32-unknown-unknown --manifest-path tests/fixtures/rounds-driver/Cargo.toml
+[package]
+name = "rounds-driver"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cpt-adapter = { path = "../../../crates/cpt-adapter" }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+
+# Not part of cpt's workspace: it builds for another target.
+[workspace]

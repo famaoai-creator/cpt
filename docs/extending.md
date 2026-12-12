@@ -80,20 +80,24 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
 kind = "engine"
 verb = "listen"
 exts = ["m4a", "wav", "mp4"]
-tools = ["ffmpeg", "whisper_cpp"]          # ドライバが呼んでよいツール（運用者が決める）
+tools = ["ffmpeg", "whisper_cpp"]          # 必須ツール（1つでも無ければ実行しない）
+optional_tools = ["ffprobe"]               # 任意ツール。使えるものだけが driver に見える
 driver = "drivers/whisper.wasm"            # cpt の設定フォルダからの相対パス（組み込みは "builtin:whisper.cpp"）
 driver_sha256 = "<64桁の16進>"
 options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0.bin" }
 ```
 
-- **ドライバの役目**：`describe`（名前、動詞、拡張子、呼ぶツール）、`plan`（1件の仕事に対して、どのツールのどのプログラムを、どんな引数で、どの順に動かすか。結果は標準出力か作業フォルダのファイル）、`read`（結果を本文にする）。入出力はしません。仕事には、入力、出力、この仕事だけの作業フォルダ、機械の情報（OS、CPU、パスの区切り）、ツールの管理フォルダと python、運用者の `options` が渡ります。
-- **cpt が確かめること**（動かす前に、1手ずつ）：
-  - 呼ぶのは、エンジンが `tools` で宣言したツールのプログラムだけ。プログラムの名前だけを受け取り、場所は cpt が探します。そのツールの管理フォルダにあるもの、または PATH 上の「そのツール自身のプログラム」だけです（`sh` のように PATH にあるだけのものは呼べません）。
+- **ドライバの役目**：`describe`（名前、動詞、拡張子、必須・任意のツール）、`next(job, round_results)`（これまでの round の結果を見て、次に動かすプログラムの計画を1つ返すか、`None` で終える）、`read_result(job, round_results)`（本文と、必要なら構造化結果を返す）。`plan` / `read` は1 round の driver と機器 driver の部品として残り、既定では1 round の `next` / `read_result` に写像されます。入出力はしません。仕事には、入力、出力、この仕事だけの作業フォルダ、機械の情報（OS、CPU、パスの区切り）、利用できるツールの管理フォルダと python、運用者の `options` が渡ります。
+- **ツールの宣言**：エンジンの `tools` / `optional_tools` と driver の `tools` / `optional_tools` は、合わせた集合が同じである必要があります。driver が必須とするものをエンジンが任意にしたり、どちらかだけに書いたりした設定は実行前に断ります。driver が任意とするものを、エンジン側で必須に強めることはできます。host は、実際に使えるものだけを `job.tools` に入れます。driver は `job.tools` を見て計画を変えます。入っていないツールを計画しても、cpt はその round を実行しません。`optional = true` の手は、起動失敗・非0終了・タイムアウトをその round の警告に変えます。round の結果ファイルが無いときは、その round で optional の手が失敗していた場合だけ欠落も警告にし、そうでなければ仕事を失敗させます。ツール・プログラム・パス・環境変数の契約違反は optional でも拒否します。
+- **cpt が確かめること**（各 round を動かす前に、1手ずつ）：
+  - 呼ぶのは、エンジンが `tools` / `optional_tools` で宣言し、host が提示したツールのプログラムだけ。プログラムの名前だけを受け取り、場所は cpt が探します。そのツールの管理フォルダにあるもの、または PATH 上の「そのツール自身のプログラム」だけです（`sh` のように PATH にあるだけのものは呼べません）。
   - 引数と環境変数に出てくるパスは、入力、出力、作業フォルダ、ツールの管理フォルダ、`options` の値のどれかの中だけ。`..` は不可。`PATH`・`LD_*`・`DYLD_*`・`CPT_*`・`PYTHONPATH`、それに囲いが作業フォルダに向ける変数（`HOME`、`TMPDIR`、`XDG_*` など）は設定できません。
-  - 結果のファイルは作業フォルダの中だけ。作業フォルダは終わったら消します。
-- **記録**：監査ログの `event = "engine"` の行に、ドライバ（WebAssembly ならハッシュ付き）と、各手のツール・プログラム・その sha256 が入ります。動かす前に書きます。
+  - 結果のファイルは作業フォルダの中だけ。round を始める前に同じ結果ファイルを消し、その round が書いたものだけを読みます。結果と最終出力は通常ファイルだけとし、リンクは scratch の外へたどりません。作業フォルダは終わったら消します。
+  - 1仕事は 8 round まで、1 round は 8 手まで、1仕事の合計は 32 手まで。round の結果は 64 MiB、合計は 128 MiB まで。各手は 30 分、round は 60 分、仕事は 120 分で止まります。
+  - `read_result` の `payload` は、拡張が所有する構造化結果です。cpt は JSON object であること、空でない `schema` 文字列を持つこと、シリアライズ後 1 MiB 以内であることだけを確かめ、`schema` の中身は解釈しません。形や上限に合わない payload は、その仕事を失敗させます。
+- **記録**：監査ログの `event = "engine"` の行に、ドライバ（WebAssembly ならハッシュ付き）と最初の round の各手が入ります。2回目以降は、round ごとに `event = "engine-round"` の行へ round 番号と各手を、動かす前に書きます。
 - **運用者のエンジンは `internal:*` を呼べません**。`internal:*` は bundled perception extension（`crates/cpt-perception`）が宣言する実装の入口で、外部からの契約ではありません。以前 `command = ["internal:text"]` と書いていた設定は、組み込みエンジンに任せるなら消すか、独自処理が要るなら外部コマンドか pinned driver に直してください。
-- **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、ABI 版が同じ、呼ぶたびに新しいインスタンス（64MB、2 億 fuel）。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
+- **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、呼ぶたびに新しいインスタンス（64MB、2 億 fuel）。driver の ABI は **version 2** です。複数 round と payload に対応する前の version 1 の module は、読み込み時に `speaks ABI 1; cpt speaks 2` と断ります。旧 ABI への実行時 fallback はありません。1 round の driver は、現在の `cpt-adapter` でそのままビルドし直せば、既定の写像が `next` / `read_result` に応答します。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
 - **組み込みの whisper.cpp もドライバです**（シェルを使わず ffmpeg と whisper-cli を順に起動するので、Windows でも同じに動きます）。WebAssembly にしたものと同じ答えを返すことを試験で突き合わせています。この Mac で、`say` で作った日本語の音声を組み込みのドライバで書き起こせることも確かめました。
 
 ## OS の違い（`src/platform.rs`）
@@ -146,10 +150,10 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
 | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
 | compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
-| translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI 1 | sha256 必須、import なし。組み込みと突き合わせ |
+| translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
 
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
-  - WebAssembly：ABI 1、import なし、sha256 で固定。
+  - WebAssembly：adapter は ABI 1、driver は ABI 2。import なし、sha256 で固定。
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。

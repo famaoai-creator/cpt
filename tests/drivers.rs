@@ -1,4 +1,6 @@
 //! Engine drivers: built in or WebAssembly, they say how to call tools; cpt checks and runs.
+#[path = "support/runtime_record.rs"]
+mod runtime_record;
 use cpt::adapter::wasm::WasmDriver;
 use cpt::perceive::{self, Engine, Verb};
 use cpt::runtime::Registry;
@@ -11,6 +13,10 @@ use std::path::{Path, PathBuf};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/whisper-driver.wasm")
+}
+
+fn rounds_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rounds-driver.wasm")
 }
 
 fn sha(p: &Path) -> String {
@@ -60,6 +66,15 @@ fn only_the_pinned_driver_bytes_load() {
     assert!(e.contains("sha256"), "{e}");
 }
 
+#[test]
+fn a_driver_of_the_old_abi_is_refused_when_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("driver-v1.wasm");
+    fs::write(&old, wat::parse_str(r#"(module (func (export "cpt_abi_version") (result i32) i32.const 1))"#).unwrap()).unwrap();
+    let e = WasmDriver::load(&old, &sha(&old)).err().unwrap();
+    assert!(e.contains("speaks ABI 1; cpt speaks 2"), "{e}");
+}
+
 struct Machine {
     _tmp: tempfile::TempDir,
     base: PathBuf,
@@ -90,14 +105,59 @@ impl Machine {
         Registry::load(Some(&self.config), &self.state).unwrap()
     }
     fn listen(&self) -> Result<perceive::Perceived, String> {
+        self.perceive(Verb::Listen, "b/call.m4a")
+    }
+    fn perceive(&self, verb: Verb, file: &str) -> Result<perceive::Perceived, String> {
         let b = CompartmentId::new("company-b").unwrap();
         let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
         let env = perceive::Env { config_dir: Some(&self.config), state_dir: &self.state };
-        perceive::perceive(Verb::Listen, &self.root.join("b/call.m4a"), None, &self.root.join("b"), &who, &env)
+        perceive::perceive(verb, &self.root.join(file), None, &self.root.join("b"), &who, &env)
     }
 }
 
 const TOOLS: &str = "tools = [\"ffmpeg\", \"whisper_cpp\"]\n";
+
+/// Register ffprobe as an operator tool record and put a fake binary in its managed folder.
+fn add_ffprobe(m: &Machine, body: &str) {
+    fs::create_dir_all(m.config.join("tool-runtimes")).unwrap();
+    fs::write(m.config.join("tool-runtimes/ffprobe.json"), runtime_record::record("ffprobe", "system", "ffprobe", &["-version"], &["any"])).unwrap();
+    let reg = m.registry();
+    script(&reg.env_dir(reg.get("ffprobe").unwrap()).join("bin/ffprobe"), body);
+}
+
+/// A tree running the multi-round test driver. `tesseract` says whether that optional
+/// tool is present; ffmpeg and ffprobe are the video tools the driver can rely on.
+fn rounds_machine(tesseract: Option<&str>, ffmpeg: &str) -> Machine {
+    rounds_machine_mode(tesseract, ffmpeg, None)
+}
+
+fn rounds_machine_mode(tesseract: Option<&str>, ffmpeg: &str, mode: Option<&str>) -> Machine {
+    let m = Machine::new("");
+    let reg = m.registry();
+    script(&reg.env_dir(reg.get("ffmpeg").unwrap()).join("bin/ffmpeg"), ffmpeg);
+    add_ffprobe(&m, "for a; do out=$a; done; printf round-two > \"$out\"");
+    if let Some(body) = tesseract {
+        script(&reg.env_dir(reg.get("tesseract").unwrap()).join("bin/tesseract"), body);
+    }
+    fs::create_dir_all(m.config.join("drivers")).unwrap();
+    fs::copy(rounds_fixture(), m.config.join("drivers/rounds.wasm")).unwrap();
+    fs::write(
+        m.config.join("connections.toml"),
+        format!(
+            "[local-rounds]\nkind = \"engine\"\nverb = \"listen\"\nexts = [\"mp4\"]\ntools = [\"ffmpeg\"]\noptional_tools = [\"ffprobe\", \"tesseract\"]\ndriver = \"drivers/rounds.wasm\"\ndriver_sha256 = \"{}\"\n{}",
+            sha(&rounds_fixture()),
+            mode.map(|mode| format!("options = {{ mode = \"{mode}\" }}\n")).unwrap_or_default()
+        ),
+    )
+    .unwrap();
+    fs::write(m.root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"local-rounds\"]\n").unwrap();
+    fs::write(m.root.join("b/video.mp4"), "frames").unwrap();
+    m
+}
+
+fn rounds_payload(perceived: &perceive::Perceived) -> &serde_json::Value {
+    perceived.payload.as_ref().expect("the driver returns its structured payload")
+}
 
 #[test]
 fn a_webassembly_driver_runs_the_tools_and_the_log_names_every_program() {
@@ -144,14 +204,129 @@ fn the_built_in_driver_runs_without_a_shell() {
     assert_eq!(m.listen().unwrap().text, "heard:\nQUIET WORDS");
 }
 
+#[test]
+fn a_multi_round_driver_gets_round_results_and_returns_a_payload() {
+    let m = rounds_machine(Some("echo no-ocr >&2\nexit 7"), "for a; do out=$a; done; printf round-one > \"$out\"");
+    let p = m.perceive(Verb::Listen, "b/video.mp4").unwrap();
+    assert_eq!(p.text, "rounds=round-one,round-two;warnings=1");
+    let payload = rounds_payload(&p);
+    assert_eq!(payload["schema"], "cpt.test-rounds/1");
+    assert_eq!(payload["rounds"], serde_json::json!(["round-one", "round-two"]));
+    let warning = payload["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("tesseract") && warning.contains("no-ocr"), "{warning}");
+    assert_eq!(payload["tools"], serde_json::json!(["ffmpeg", "ffprobe", "tesseract"]), "the host presented every ready declared tool");
+    let tools: Vec<&str> = p.tools.iter().map(|tool| tool.tool_id.as_str()).collect();
+    assert_eq!(tools, ["ffmpeg", "ffprobe", "tesseract"]);
+
+    let log = audit::read(&m.root, None, None).unwrap();
+    let first = log.iter().find(|line| line["event"] == "engine").unwrap();
+    assert_eq!(first["steps"].as_array().unwrap().len(), 2, "the first round is declared before anything runs");
+    let round_two = log.iter().find(|line| line["event"] == "engine-round").expect("later rounds are declared");
+    assert_eq!(round_two["round"], 2);
+    let steps = round_two["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["tool"], "ffprobe");
+    assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0, "the scratch folder is gone");
+}
+
+#[test]
+fn a_video_style_driver_succeeds_with_only_ffmpeg_and_ffprobe() {
+    // tesseract is not ready, so the host does not present it; the driver plans without it.
+    let m = rounds_machine(None, "for a; do out=$a; done; printf round-one > \"$out\"");
+    let p = m.perceive(Verb::Listen, "b/video.mp4").unwrap();
+    assert_eq!(p.text, "rounds=round-one,round-two;warnings=0");
+    assert_eq!(rounds_payload(&p)["warnings"], serde_json::json!([]));
+    assert_eq!(rounds_payload(&p)["tools"], serde_json::json!(["ffmpeg", "ffprobe"]), "the absent optional tool was not presented");
+    let tools: Vec<&str> = p.tools.iter().map(|tool| tool.tool_id.as_str()).collect();
+    assert_eq!(tools, ["ffmpeg", "ffprobe"]);
+}
+
+#[test]
+fn a_required_step_failure_fails_a_driver_job() {
+    let m = rounds_machine(None, "echo ffmpeg-broken >&2\nexit 3");
+    let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+    assert!(e.contains("ffmpeg") && e.contains("ffmpeg-broken"), "{e}");
+    assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0, "the scratch folder is gone after failure");
+}
+
+#[test]
+fn a_round_result_link_is_not_followed_outside_scratch() {
+    let m = rounds_machine(None, "for a; do out=$a; done; ln -s /etc/passwd \"$out\"");
+    let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+    assert!(e.contains("not a regular result file"), "{e}");
+    assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0);
+}
+
+#[test]
+fn an_optional_missing_result_is_a_warning_but_a_required_one_fails() {
+    let m = rounds_machine_mode(Some("echo no-ocr >&2\nexit 7"), "printf round", Some("optional-missing"));
+    let p = m.perceive(Verb::Listen, "b/video.mp4").unwrap();
+    let payload = rounds_payload(&p);
+    assert_eq!(payload["rounds"], serde_json::json!([""]));
+    let warnings = payload["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].as_str().unwrap().contains("tesseract"));
+    assert!(warnings[1].as_str().unwrap().contains("was not written"), "{warnings:?}");
+
+    let m = rounds_machine_mode(None, "exit 0", Some("required-missing"));
+    let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+    assert!(e.contains("round1.txt"), "{e}");
+}
+
+#[test]
+fn exactly_eight_rounds_are_inside_the_bound() {
+    let m = rounds_machine_mode(None, "printf round", Some("eight-rounds"));
+    let p = m.perceive(Verb::Listen, "b/video.mp4").unwrap();
+    assert_eq!(rounds_payload(&p)["rounds"].as_array().unwrap().len(), 8);
+    let log = audit::read(&m.root, None, None).unwrap();
+    assert_eq!(log.iter().filter(|line| line["event"] == "engine-round").count(), 7, "rounds after the first have their own rows");
+}
+
+#[test]
+fn driver_rounds_and_steps_have_job_wide_bounds() {
+    for (mode, want) in [("many-rounds", "more than 8 rounds"), ("many-steps", "at most 32 steps")] {
+        let m = rounds_machine_mode(None, "printf round", Some(mode));
+        let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+        assert!(e.contains(want), "{mode}: {e}");
+        assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_driver_payload_outside_its_envelope_is_refused() {
+    for (mode, want) in [("bad-payload", "JSON object"), ("huge-payload", "over the")] {
+        let m = rounds_machine_mode(None, "for a; do out=$a; done; printf round-one > \"$out\"", Some(mode));
+        let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+        assert!(e.contains(want), "{mode}: {e}");
+    }
+}
+
 /// A driver that plans whatever it is given.
-struct Planned(Plan);
+struct Planned {
+    plan: Plan,
+    tools: Vec<String>,
+    optional_tools: Vec<String>,
+}
+
+impl Planned {
+    fn simple(plan: Plan) -> Self {
+        Self { plan, tools: vec!["ffmpeg".into()], optional_tools: Vec::new() }
+    }
+}
+
 impl Driver for Planned {
     fn describe(&self) -> cpt_adapter::driver::DriverDescribe {
-        cpt_adapter::driver::DriverDescribe { name: "x".into(), verbs: vec!["listen".into()], exts: vec![], tools: vec!["ffmpeg".into()], platforms: vec![] }
+        cpt_adapter::driver::DriverDescribe {
+            name: "x".into(),
+            verbs: vec!["listen".into()],
+            exts: vec![],
+            tools: self.tools.clone(),
+            optional_tools: self.optional_tools.clone(),
+            platforms: vec![],
+        }
     }
     fn plan(&self, _: &Job) -> Result<Plan, String> {
-        Ok(self.0.clone())
+        Ok(self.plan.clone())
     }
 }
 
@@ -160,36 +335,114 @@ fn cpt_checks_every_step_a_driver_plans() {
     let m = Machine::new("");
     let reg = m.registry();
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
-    let engine: Engine = toml::from_str(&format!("name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\n{TOOLS}driver = \"builtin:whisper.cpp\"\n")).unwrap();
+    let engine: Engine = toml::from_str("name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\ntools = [\"ffmpeg\"]\ndriver = \"builtin:whisper.cpp\"\n").unwrap();
     let input = m.root.join("b/call.m4a");
     let step = |tool: &str, program: &str, args: &[&str]| Step {
         tool: tool.into(),
         program: program.into(),
         args: args.iter().map(|s| (*s).into()).collect(),
         env: BTreeMap::new(),
+        optional: false,
     };
     let try_plan = |steps: Vec<Step>, result: &str| {
-        perceive::prepare_with(Box::new(Planned(Plan { steps, result: result.into() })), "x".into(), &engine, &input, None, &env, &reg).err()
+        perceive::prepare_with(Box::new(Planned::simple(Plan { steps, result: result.into() })), "x".into(), &engine, &input, None, &env, &reg).err()
     };
     let cases: Vec<(Vec<Step>, &str, &str)> = vec![
         (vec![step("ffmpeg", "/bin/sh", &["-c", "id"])], "stdout", "cpt finds it"),
         (vec![step("ffmpeg", "sh", &["-c", "id"])], "stdout", "no program of tool 'ffmpeg'"),
-        (vec![step("tesseract", "tesseract", &[])], "stdout", "does not declare"),
+        (vec![step("tesseract", "tesseract", &[])], "stdout", "host did not present"),
         (vec![step("ffmpeg", "ffmpeg", &["-i", "/Users/someone/.ssh/id_ed25519"])], "stdout", "outside the input"),
         (vec![step("ffmpeg", "ffmpeg", &["-o=/etc/passwd"])], "stdout", "outside the input"),
         (vec![step("ffmpeg", "ffmpeg", &["../../a/secret.md"])], "stdout", "'..'"),
         (vec![step("ffmpeg", "ffmpeg", &[])], "/etc/passwd", "the result must be"),
-        (vec![], "stdout", "planned nothing"),
+        (vec![], "stdout", "planned an empty round"),
     ];
     for (steps, result, want) in cases {
         let e = try_plan(steps.clone(), result).unwrap_or_else(|| panic!("{steps:?} was let through"));
         assert!(e.message.contains(want), "{steps:?}: {e}");
     }
+    let many = (0..9).map(|_| step("ffmpeg", "ffmpeg", &[])).collect();
+    assert!(try_plan(many, "stdout").unwrap().message.contains("at most 8 steps"));
     let mut s = step("ffmpeg", "ffmpeg", &[]);
     s.env.insert("DYLD_INSERT_LIBRARIES".into(), "x".into());
     assert!(try_plan(vec![s], "stdout").unwrap().message.contains("may not set"));
+    // `optional` degrades only process failures; it never degrades a contract violation.
+    let mut s = step("ffmpeg", "ffmpeg", &["../../a/secret.md"]);
+    s.optional = true;
+    assert!(try_plan(vec![s], "stdout").unwrap().message.contains("'..'"));
     // The input and the scratch folder are fine.
     assert!(try_plan(vec![step("ffmpeg", "ffmpeg", &["-i", input.to_str().unwrap()])], "stdout").is_none());
+
+    struct EscapingResult;
+    impl Driver for EscapingResult {
+        fn describe(&self) -> cpt_adapter::driver::DriverDescribe {
+            cpt_adapter::driver::DriverDescribe {
+                name: "escape".into(),
+                verbs: vec!["listen".into()],
+                exts: vec![],
+                tools: vec!["ffmpeg".into()],
+                optional_tools: vec![],
+                platforms: vec![],
+            }
+        }
+        fn plan(&self, job: &Job) -> Result<Plan, String> {
+            Ok(Plan {
+                steps: vec![Step { tool: "ffmpeg".into(), program: "ffmpeg".into(), args: vec![], env: BTreeMap::new(), optional: false }],
+                result: format!("{}{}..{}escape", job.scratch, job.host.sep, job.host.sep),
+            })
+        }
+    }
+    let e = perceive::prepare_with(Box::new(EscapingResult), "x".into(), &engine, &input, None, &env, &reg).err().expect("a result cannot climb out");
+    assert!(e.message.contains("result must be"), "{e}");
+}
+
+#[test]
+fn a_step_for_an_unavailable_optional_tool_is_refused() {
+    let m = Machine::new("");
+    fs::create_dir_all(m.config.join("tool-runtimes")).unwrap();
+    fs::write(m.config.join("tool-runtimes/ghost_tool.json"), runtime_record::record("ghost_tool", "system", "cpt-test-ghost-tool", &["--version"], &["any"]))
+        .unwrap();
+    let reg = m.registry();
+    let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
+    let engine: Engine = toml::from_str(
+        "name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\ntools = [\"ffmpeg\"]\noptional_tools = [\"ghost_tool\"]\ndriver = \"builtin:whisper.cpp\"\n",
+    )
+    .unwrap();
+    let input = m.root.join("b/call.m4a");
+    let step = Step { tool: "ghost_tool".into(), program: "cpt-test-ghost-tool".into(), args: vec![], env: BTreeMap::new(), optional: true };
+    let driver = Planned { plan: Plan { steps: vec![step], result: "stdout".into() }, tools: vec!["ffmpeg".into()], optional_tools: vec!["ghost_tool".into()] };
+    let e = perceive::prepare_with(Box::new(driver), "x".into(), &engine, &input, None, &env, &reg).err().expect("an absent optional tool is not planned");
+    assert!(e.message.contains("host did not present"), "{e}");
+}
+
+#[test]
+fn an_engine_may_not_expose_a_tool_its_driver_does_not_declare() {
+    let m = Machine::new("");
+    let reg = m.registry();
+    let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
+    let engine: Engine =
+        toml::from_str("name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\ntools = [\"ffmpeg\", \"whisper_cpp\"]\ndriver = \"builtin:whisper.cpp\"\n").unwrap();
+    let input = m.root.join("b/call.m4a");
+    let driver = Planned { plan: Plan { steps: vec![], result: "stdout".into() }, tools: vec!["ffmpeg".into()], optional_tools: vec![] };
+    let e = perceive::prepare_with(Box::new(driver), "x".into(), &engine, &input, None, &env, &reg).err().unwrap();
+    assert!(e.message.contains("whisper_cpp") && e.message.contains("does not use"), "{e}");
+}
+
+#[test]
+fn scratch_is_owned_before_a_required_tool_lookup_can_fail() {
+    let m = Machine::new("");
+    fs::create_dir_all(m.config.join("tool-runtimes")).unwrap();
+    fs::write(m.config.join("tool-runtimes/ghost_tool.json"), runtime_record::record("ghost_tool", "system", "cpt-test-ghost-tool", &["--version"], &["any"]))
+        .unwrap();
+    let reg = m.registry();
+    let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
+    let engine: Engine =
+        toml::from_str("name = \"x\"\nverb = \"listen\"\nexts = [\"m4a\"]\ntools = [\"ghost_tool\"]\ndriver = \"builtin:whisper.cpp\"\n").unwrap();
+    let input = m.root.join("b/call.m4a");
+    let driver = Planned { plan: Plan { steps: vec![], result: "stdout".into() }, tools: vec!["ghost_tool".into()], optional_tools: vec![] };
+    let e = perceive::prepare_with(Box::new(driver), "x".into(), &engine, &input, None, &env, &reg).err().expect("the missing tool fails preparation");
+    assert!(e.message.contains("ghost_tool"), "{e}");
+    assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0, "the half-prepared job left no scratch folder");
 }
 
 #[test]
@@ -202,6 +455,15 @@ fn a_driver_engine_is_defined_with_a_pin() {
     assert!(parse(base).unwrap_err().message.contains("a command or a driver"));
     assert!(parse(&format!("{base}command = [\"x\"]\ndriver = \"builtin:whisper.cpp\"\n")).unwrap_err().message.contains("not both"));
     assert!(parse(&format!("{base}driver = \"builtin:whisper.cpp\"\n")).is_ok());
+    assert!(parse(&format!("{base}command = [\"x\"]\noptional_tools = [\"ffmpeg\"]\n")).unwrap_err().message.contains("optional_tools needs a driver"));
+    assert!(parse(&format!("{base}driver = \"builtin:whisper.cpp\"\ntools = [\"ffmpeg\"]\noptional_tools = [\"ffmpeg\"]\n"))
+        .unwrap_err()
+        .message
+        .contains("either required or optional"));
+    assert!(parse(&format!("{base}driver = \"builtin:whisper.cpp\"\noptional_tools = [\"ffmpeg\", \"ffmpeg\"]\n"))
+        .unwrap_err()
+        .message
+        .contains("tools are named once"));
 }
 
 #[test]

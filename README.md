@@ -706,6 +706,10 @@ tools = ["my_ocr"]                     # 使うツール（下の「ツールの
 platforms = ["darwin", "linux"]        # 動く OS（省略：どこでも）
 ```
 
+`tools` は必須のツールです。1つでも使えなければ、そのエンジンは選ばれません。driver を使うエンジンでは `optional_tools = ["ffprobe"]` のように任意のツールも宣言できます。任意ツールは、host が利用できると判断したものだけが driver の `job.tools` に入ります。入っていないツールを driver が計画した場合は実行しません。固定コマンドはツールの有無に合わせて計画を変えられないため、`optional_tools` は driver のあるエンジンだけに書けます。同じツールを必須と任意の両方に書くこと、重複して書くことはできません。driver が使わないツールをエンジンに書いた場合も、設定ミスとして実行前に断ります。
+
+WebAssembly driver の ABI は version 2 です。複数 round と構造化結果に対応する前の version 1 の module は読み込み時に断ります。旧 ABI への fallback はありません。1 round の driver は現在の `cpt-adapter` でビルドし直すと、既定の写像でそのまま動きます。
+
 コマンドには `{in}`、`{out}`、`{tmp}`、`{python}` を使えます。管理環境にある実行ファイルを名前で選ぶには、ツールの JSON レコードに `"managed_executables": {"read": "bin/my-ocr"}` を書き、エンジンの `tools` にその ID を加えて、コマンドの引数を `"{tool:my_ocr:read}"` にします。指定したファイルは、そのツール自身の管理環境の内側にある必要があります。実行前にパスと SHA-256 を監査ログへ記録し、`cpt tools pin` は宣言した実行ファイルのハッシュも固定します。`{python}` は従来どおり、宣言したツールの最初の Python 仮想環境を使います。`platforms` は `darwin`、`linux`、`win32`（`macos`・`windows` は別名として可）だけです。綴りが違う値は、どの OS でも動かないエンジンを黙って残さないよう、設定エラーにします。
 
 `internal:*` は cpt に同梱した実装の入口で、運用者の `connections.toml` からは使えません。この版より前に `command = ["internal:text"]` などを書いていたエンジンはエラーになります。cpt が読める text・Markdown・Office・PDF ならその自作エンジンを消してください（組み込みの document/text エンジンが読みます）。独自の処理が要るときは、外部コマンドか pinned driver に書き直します。
@@ -821,7 +825,9 @@ cpt に同梱した実装の入口で、登録された拡張からの契約で�
 `capability` は `image`、`video`、`music` のいずれかです。同じアダプタで複数の
 生成を提供する場合は、機能ごとに異なる ID で登録します。WASM を使うときは
 `transport` を `kind: "wasm"` とし、設定ディレクトリ内の相対 `path`、
-`sha256`、許可する `tools` を指定します。
+`sha256`、必須の `tools` を指定します。driver が任意で使うツールは
+`optional_tools` に書き、使えるものだけが実行時に driver へ提示されます。
+`tools` と `optional_tools` の合わせた集合は driver の宣言と一致させます。
 
 ```sh
 cpt ext generation check manifest.json
@@ -857,7 +863,7 @@ cpt tools remove mlx_whisper    # 人が端末で：管理フォルダから消�
 - **段階**：PATH にあるだけなら `trial`。`cpt tools install` で cpt の管理フォルダ（`<state>/runtime/tool-runtimes/<id>`。セッションからは書けない）に入れると `installed`。`cpt tools pin` でハッシュを記録すると `pinned` になり、その後にプログラムやパッケージが変わったら `changed` として**使いません**。変更を受け入れるときは人がもう一度 pin します。
 - **Python のツールは自分の管理環境でだけ動きます**。システムの python は使いません（パッケージが無いか、版が違うかもしれないため）。環境は `uv venv`（`CPT_MANAGED_PYTHON_VERSION`、既定 3.11）で作り、uv のキャッシュも管理フォルダの下に置きます。
 - **入れる・固定する・消すのは人だけ**です（コンパートメントのデータを読むプログラムが変わるため）。`managed_binary` は https で取り、記述の sha256 と一致しなければ入れません。アーカイブは、中のパスがフォルダの外を指していないか確かめてから展開します。記録は `<state>/runtime/journal.jsonl` に残り、ツリーの中で実行したときはそのツリーの監査ログにも残ります。
-- **エンジンが使うたびに、どのプログラムが動いたかを記録します**。監査ログの `event = "engine"` の行に、ツールの段階とパス、実際に起動したプログラムとその sha256 が入ります。動かす前に記録します。
+- **エンジンが使うたびに、どのプログラムが動いたかを記録します**。監査ログの `event = "engine"` の行に、ツールの段階とパス、最初の round のプログラムとその sha256 が入ります。複数 round の driver では、2回目以降の round も `event = "engine-round"` の行に round 番号とプログラムを、動かす前に記録します。
 - 組み込みのエンジンも OS で分かれます。macOS は textutil・Apple Vision・say、どの OS でも pdftotext（poppler）・tesseract・espeak-ng・whisper.cpp です。
 
 ### エンジンの囲い：ツールには、その仕事だけを見せる

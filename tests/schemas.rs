@@ -260,6 +260,26 @@ fn the_generation_extension_schema_keeps_internal_outside_command_transports() {
     assert!(validator.validate(&internal).is_err(), "operator transports cannot reserve cpt's implementation namespace");
     internal["transport"]["argv"] = serde_json::json!(["/bin/echo", "{in}", "{out}", "xinternal:text"]);
     schema::validate(&schema_path, &internal);
+
+    let mut wasm = serde_json::json!({
+        "schema": "cpt.generation-extension/1",
+        "id": "wasm-image",
+        "backend": "comfyui",
+        "capability": "image",
+        "network": true,
+        "transport": {
+            "kind": "wasm",
+            "path": "fixture.wasm",
+            "tools": [],
+            "optional_tools": ["generator"],
+            "sha256": "0".repeat(64)
+        }
+    });
+    schema::validate(&schema_path, &wasm);
+    wasm["transport"]["optional_tools"] = serde_json::json!([]);
+    assert!(validator.validate(&wasm).is_err(), "a WASM driver declares at least one required or optional tool");
+    wasm["transport"]["optional_tools"] = serde_json::json!(["generator", "generator"]);
+    assert!(validator.validate(&wasm).is_err(), "tool names do not repeat");
 }
 
 #[test]

@@ -29,14 +29,19 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "path", "sha256", "tools"],
+          "required": ["kind", "path", "sha256"],
           "properties": {
             "kind": {"const": "wasm"},
             "path": {"type": "string", "minLength": 1},
             "sha256": {"$ref": "#/$defs/sha256"},
-            "tools": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}},
+            "tools": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}, "uniqueItems": true},
+            "optional_tools": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}, "uniqueItems": true},
             "options": {"type": "object", "additionalProperties": {"type": "string"}}
-          }
+          },
+          "anyOf": [
+            {"required": ["tools"], "properties": {"tools": {"minItems": 1}}},
+            {"required": ["optional_tools"], "properties": {"optional_tools": {"minItems": 1}}}
+          ]
         }
       ]
     }
