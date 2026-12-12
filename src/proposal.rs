@@ -45,6 +45,7 @@ pub enum State {
     Proposed,
     Applied,
     Rejected,
+    Superseded,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,7 +154,7 @@ fn shown_in_full(lines: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Add a proposal; the same one waiting already is that one (`false`: not new).
+/// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
 fn add(
     root: &Path,
@@ -166,16 +167,21 @@ fn add(
     why: &str,
     by: &str,
     now: i64,
-) -> Result<(Proposal, bool), String> {
+) -> Result<Proposal, String> {
     if why.trim().is_empty() {
         return Err("say why: the person reads it before deciding".into());
     }
     let tree = crate::store::tree_identity(root)?;
     locked(state, |s| {
-        if let Some(p) = s.items.iter().find(|p| {
+        if let Some(p) = s.items.iter_mut().find(|p| {
             p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text
         }) {
-            return Ok((p.clone(), false));
+            if p.base_sha256 == base && audited(root, p)? {
+                return Ok(p.clone());
+            }
+            // Never certify the old mutable record after the fact. The caller has
+            // supplied and validated a fresh request, which needs its own decision.
+            p.state = State::Superseded;
         }
         if what == What::Ext {
             let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == What::Ext && p.compartment == compartment).count();
@@ -198,9 +204,12 @@ fn add(
             decided_by: None,
             ext: ext.map(str::to_owned),
         };
+        if root.join(crate::ROOT_FILE).is_file() {
+            crate::audit::append(root, &proposal_event(root, &p)?)?;
+        }
         s.next += 1;
         s.items.push(p.clone());
-        Ok((p, true))
+        Ok(p)
     })
 }
 
@@ -217,17 +226,7 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
     }
     shown_in_full(changes(&before, text).len())?;
     let base = sha(&before);
-    let (p, new) = add(root, state, What::Label, id, None, text, base.clone(), why, by, now)?;
-    audit_proposed(
-        root,
-        &p,
-        new,
-        "label",
-        &file.strip_prefix(root).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| file.display().to_string()),
-        &base,
-        by,
-    )?;
-    Ok(p)
+    add(root, state, What::Label, id, None, text, base, why, by, now)
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
@@ -283,9 +282,7 @@ pub fn propose_policy(
     shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
     let base = sha(&before);
-    let (p, new) = add(root, state, What::Policy, shown_under.as_str(), None, rules, base.clone(), why, by, now)?;
-    audit_proposed(root, &p, new, "policy", crate::autonomy::POLICY_FILE, &base, by)?;
-    Ok(p)
+    add(root, state, What::Policy, shown_under.as_str(), None, rules, base, why, by, now)
 }
 
 /// The largest extension grant that may be proposed (bytes).
@@ -387,39 +384,44 @@ pub fn propose_ext(
     }
     shown_in_full(changes(before.as_deref().unwrap_or_default(), text).len())?;
     let base = before.as_deref().map(sha).unwrap_or_default();
-    let (p, new) = add(root, state, What::Ext, c.as_str(), Some(name), text, base.clone(), why, by, now)?;
-    if new {
-        crate::audit::append(
-            root,
-            &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "ext-proposed", "proposal": p.id, "compartment": c,
-            "extension": name, "file": ext_relative(name), "sha256": sha(text), "before_sha256": base, "by": by }),
-        )?;
-    }
-    Ok(p)
+    add(root, state, What::Ext, c.as_str(), Some(name), text, base, why, by, now).map_err(Into::into)
 }
 
-/// The sha256 audited when proposal `id` was made (fail closed: none, none).
-fn audited_sha(root: &Path, id: &str) -> Result<String, String> {
-    crate::audit::read(root, None, None)?
-        .into_iter()
-        .rev()
-        .find(|e| (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == id)
-        .and_then(|e| e["sha256"].as_str().map(str::to_owned))
-        .ok_or_else(|| format!("{id} is not in the audit log as proposed: not applied; ask for it again"))
+fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
+    let mut event = json!({"proposal":p.id, "compartment":p.compartment, "allowed":true,
+        "sha256":sha(&p.text), "before_sha256":p.base_sha256, "by":p.by});
+    if p.what == What::Ext {
+        let name = p.ext.as_deref().ok_or("missing extension name")?;
+        event["tool"] = "cpt ext".into();
+        event["access"] = "ext".into();
+        event["event"] = "ext-proposed".into();
+        event["extension"] = name.into();
+        event["file"] = ext_relative(name).into();
+    } else {
+        event["tool"] = "cpt proposal".into();
+        event["access"] = "proposal".into();
+        event["event"] = "proposed".into();
+        event["what"] = p.what_word().into();
+        event["file"] = if p.what == What::Label {
+            let file = label_file(root, &p.compartment)?;
+            file.strip_prefix(root).unwrap_or(&file).to_string_lossy().into_owned().into()
+        } else {
+            crate::autonomy::POLICY_FILE.into()
+        };
+    }
+    Ok(event)
 }
 
-/// Audit the sha256 of a proposal's text when it is made: what is applied is checked
-/// against this, so a writer of <state>/proposals.json cannot change what the person read.
-#[allow(clippy::too_many_arguments)]
-fn audit_proposed(root: &Path, p: &Proposal, new: bool, what: &str, file: &str, base: &str, by: &str) -> Result<(), String> {
-    if new && root.join(crate::ROOT_FILE).is_file() {
-        crate::audit::append(
-            root,
-            &json!({ "tool": "cpt proposal", "access": "proposal", "allowed": true, "event": "proposed", "proposal": p.id, "what": what,
-            "compartment": p.compartment, "file": file, "sha256": sha(&p.text), "before_sha256": base, "by": by }),
-        )?;
+/// The caller selects the proposal by canonical tree identity. Only that tree's
+/// audit may establish the target, version and content of the pending decision.
+fn audited(root: &Path, p: &Proposal) -> Result<bool, String> {
+    if (p.what == What::Ext) != p.ext.is_some() {
+        return Ok(false);
     }
-    Ok(())
+    let expected = proposal_event(root, p)?;
+    let actual =
+        crate::audit::read(root, None, None)?.into_iter().rev().find(|e| (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == p.id);
+    Ok(actual.is_some_and(|e| expected.as_object().unwrap().iter().all(|(key, value)| e.get(key) == Some(value))))
 }
 
 /// The proposals that wait on the person.
@@ -559,6 +561,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         if p.state != State::Proposed {
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }
+        if word == "apply" && !audited(root, &p)? {
+            return Err(format!("{id} changed since it was proposed or has no matching audit record: not applied; submit a fresh proposal"));
+        }
         // An answer on a channel is `person:<user>@<channel>`: whoever can write there. A rule of
         // the policy, or a label that widens, is applied only at the terminal or the console.
         if word == "apply" && by.contains('@') {
@@ -586,16 +591,10 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
-                    if audited_sha(root, id)? != sha(&p.text) {
-                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
-                    }
                     let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?;
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {
-                    if audited_sha(root, id)? != sha(&p.text) {
-                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
-                    }
                     let (before, after) = policy_with(config, &p.text)?;
                     if sha(&before) != p.base_sha256 {
                         return Err(format!("the policy changed since {id} was written: ask for it again"));
@@ -613,11 +612,8 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 }
                 What::Ext => {
                     let name = p.ext.as_deref().ok_or_else(|| format!("{id} names no extension"))?;
-                    // Checked again as when proposed, then against the sha256 audited then.
+                    // Check the current registration constraints again.
                     ext_for(config, name, &p.text, &p.compartment)?;
-                    if audited_sha(root, id)? != sha(&p.text) {
-                        return Err(format!("{id} changed since it was proposed (its sha256 is not the one audited): not applied; ask for it again"));
-                    }
                     let before = ext_now(config, name, &p.compartment)?;
                     if before.as_deref().map(sha).unwrap_or_default() != p.base_sha256 {
                         return Err(format!("{} changed since {id} was written: ask for it again", ext_relative(name)));

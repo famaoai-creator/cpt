@@ -96,8 +96,8 @@
 
 ## 直ったもの
 
-- **`retry` が、`ready` を書く前の起動を退役させた**（2026-12-13）：`run` は起動の前に試行の参照の借用（`RecorderLease`）を store に取り、結果の記録が終わるまで背景で更新し続けます。プロセスが死ねば借用は期限で切れ、`retry` は借用のある試行を退役させません（「記録する側がまだ生きているかもしれない」と断ります）。退役したときは、起動が結果の記録前に終わっていたことをメッセージに残し、起動の記録は `retired_attempts` に残ります。テスト：`an_attempt_whose_recorder_may_still_write_is_not_retired`、`a_recorder_lease_is_held_until_released_and_expires_by_itself`。モデル：F1（リースのない版で7手の反例、リースのある版で全6,820状態）。
-- **ラベルと方針の提案に、監査されたハッシュの照合がなかった**（2026-12-12）：提案時に文面の sha256 を監査ログに残し（`proposed`）、適用時に照合します。書き換えられた提案は断られます。テスト：`a_label_or_policy_proposal_changed_since_it_was_proposed_is_not_applied`。モデル：A4 のモデル2（確かめのない版で反例）。この変更より前に作られた提案は監査の行が無いので適用できません（もう一度提案します）。
+- **`retry` が、`ready` を書く前の起動を退役させた**（2026-12-13）：`run` は起動の前に試行の参照の借用（`RecorderLease`）を store に取り、結果の記録が終わるまで背景で更新し続けます。プロセスが死ねば借用は期限で切れ、`retry` は借用のある試行を退役させません（「記録する側がまだ生きているかもしれない」と断ります）。退役したときは、起動が結果の記録前に終わっていたことをメッセージに残し、起動の記録は `retired_attempts` に残ります。テスト：`an_attempt_whose_recorder_may_still_write_is_not_retired`、`a_recorder_lease_is_held_until_released_and_expires_by_itself`。モデル：F1（リースのない版で7手の反例、リースのある版で全6,820状態）。 リース取得は予約確定前に行います。取得失敗後の再実行は計画の有無の両方で検査しました。
+- **ラベルと方針の提案に、監査されたハッシュの照合がなかった**（2026-12-12）：提案時に文面の sha256 を監査ログに残し（`proposed`）、適用時に照合します。書き換えられた提案は断られます。テスト：`a_label_or_policy_proposal_changed_since_it_was_proposed_is_not_applied`。モデル：A4 のモデル2（確かめのない版で反例）。この変更より前に作られた提案は監査の行が無いので適用できません（もう一度提案します）。 対象と版も監査記録に照合します。再提出時に未監査の旧提案を失効させ、新規 ID で判断を求めます。
 
 ### 2026-12-12 の再確認で移動
 
