@@ -281,6 +281,38 @@ fn the_speaker_is_lent_by_the_person_and_taken_by_the_compartment_one_at_a_time(
     assert!(may_use(&t.root, &id("company-a"), Some("quiet"), "speaker").unwrap_err().message.contains("role"));
 }
 
+/// A program that another thread is starting has a copy of the lock's open file until it
+/// execs, and the OS keeps a file lock as long as any copy is open: the speaker is free
+/// when its holder lets go, not when that copy closes.
+#[cfg(unix)]
+#[test]
+fn a_program_being_started_does_not_keep_the_speaker_held() {
+    use cpt::device::{holder, lock};
+    use std::io::{Read, Write};
+    use std::os::unix::process::CommandExt;
+    let t = tree(&[("self", MIC), ("company-b", MIC_IN)]);
+    let held = lock(&t.state, "speaker", &CompartmentId::new("company-b").unwrap()).unwrap();
+    let (mut forked, mut says_forked) = std::io::pipe().unwrap();
+    let (mut may_exec, mut go) = std::io::pipe().unwrap();
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", ":"]);
+    // SAFETY: between fork and exec the child only writes one byte and reads one byte.
+    unsafe {
+        cmd.pre_exec(move || {
+            says_forked.write_all(b"1")?;
+            may_exec.read_exact(&mut [0u8])
+        });
+    }
+    let starting = std::thread::spawn(move || cmd.status());
+    // The child is forked (it has its copy of the lock's file) and has not exec'd.
+    forked.read_exact(&mut [0u8]).unwrap();
+    drop(held);
+    let after = holder(&t.state, "speaker");
+    go.write_all(b"1").unwrap();
+    assert!(starting.join().unwrap().unwrap().success());
+    assert_eq!(after, None);
+}
+
 #[test]
 fn each_os_records_and_speaks_its_own_way() {
     use cpt::platform::{record_argv, speak_argv};

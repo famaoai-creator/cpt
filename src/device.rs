@@ -40,7 +40,19 @@ pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str
     }
 }
 
-pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<fs::File, String> {
+/// A device held by one user, let go when this is dropped. The lock is taken off, not only
+/// its file closed: a program this process is starting on another thread has a copy of the
+/// open file until it execs, and the OS keeps a lock as long as any copy is open.
+#[derive(Debug)]
+pub struct Held(fs::File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Held, String> {
     if !crate::seam::name_ok(device) {
         return Err("invalid device name".into());
     }
@@ -60,7 +72,7 @@ pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<fs::File, 
             let _ = f.set_len(0);
             let _ = f.rewind();
             let _ = write!(f, "{me}");
-            Ok(f)
+            Ok(Held(f))
         }
         Err(fs::TryLockError::WouldBlock) => {
             let who = fs::read_to_string(&p).unwrap_or_default();
@@ -78,7 +90,11 @@ pub fn holder(state: &Path, device: &str) -> Option<String> {
     let p = state.join("device").join(format!("{device}.lock"));
     let f = fs::OpenOptions::new().read(true).write(true).open(&p).ok()?;
     match f.try_lock() {
-        Ok(()) => None,
+        // Taken only to ask: taken off again, not left to the closing of the file (see `Held`).
+        Ok(()) => {
+            let _ = f.unlock();
+            None
+        }
         Err(_) => fs::read_to_string(&p).ok().filter(|s| !s.is_empty()),
     }
 }
