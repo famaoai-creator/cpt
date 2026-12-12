@@ -568,6 +568,32 @@ models = ["claude-sonnet-5-5", "claude-haiku-5-5"]  # この契約で使って�
 effort = "medium"                                  # 既定のエフォート
 ```
 
+役割に応じてモデルを選ぶ場合は、ラベルと接続設定を分けて記述できます。
+
+```toml
+# .label.toml （allow に factory-llm を含める）
+[role.implementer]
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
+subagents = false
+shell = false
+# min_context = 32000  # 必要なときだけ指定
+```
+
+```toml
+# connections.toml
+[factory-llm]
+kind = "llm"
+agent = "claude"
+tiers = { fast = "claude-haiku-5-5", balanced = "claude-sonnet-5-5", deep = "claude-opus-5-5" }
+```
+
+- `model_tier` は `fast`、`balanced`、`deep` のいずれかです。同じ役割の `model` と併記できません。接続の `tiers` に対応がなければ、そのエージェントのモデル一覧から、既定モデル、`models` の順、`models.toml` の名前順、adapter の掲載順に探します。該当するモデルがなければ起動を中止します。
+- `--model` は役割の選択を上書きします。接続の `models` 制限と役割の `min_context`（必要な入力窓のトークン数）は常に適用します。下限を指定した場合、窓が不明なモデルも拒否します。
+- `reasoning` は希望値（`low`、`medium`、`high`）です。CLI、役割、接続で明示する `effort` を優先します。役割では `reasoning` と `effort` のどちらかを指定します。希望値を渡せない場合は省略し、明示値に対応できない場合はエラーになります。API 接続には明示値だけを送ります。
+- `cpt agents` で委譲を止められるか、使用量を取得できるかを確認できます。`subagents = false` を保証できない adapter はその役割で起動できません。役割ごとの計画は `cpt run --print --role implementer` で確認できます。
+
 指定は adapter がエージェントごとの書き方に直します。
 
 | エージェント | モデル | エフォート |

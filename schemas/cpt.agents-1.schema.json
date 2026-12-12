@@ -21,6 +21,9 @@
           "name": { "type": "string" },
           "display": { "type": "string" },
           "sign_in": { "type": "boolean" },
+          "can_disable_subagents": { "type": "boolean" },
+          "explicit_effort_only": { "type": "boolean" },
+          "reports_usage": { "type": "boolean" },
           "efforts": { "type": "array", "items": { "type": "string" } },
           "models": {
             "type": "array",

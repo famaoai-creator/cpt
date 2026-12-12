@@ -123,6 +123,17 @@ pub const ROLE_ENV: &str = "CPT_ROLE";
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
+    /// Launch defaults, subject to the selected connection's model list and adapter.
+    pub model: Option<String>,
+    /// An exact tier requirement, resolved for the selected connection.
+    pub model_tier: Option<String>,
+    /// Preferred effort where the agent accepts hints. An explicit effort is strict.
+    pub reasoning: Option<String>,
+    /// Minimum known input window, in tokens.
+    pub min_context: Option<u64>,
+    pub effort: Option<String>,
+    /// Ask adapters with native delegation controls to omit subagents.
+    pub subagents: Option<bool>,
     #[serde(default)]
     pub llms: Option<Vec<String>>,
     #[serde(default)]
@@ -264,6 +275,19 @@ impl Label {
             if !crate::name::ok(name) {
                 return bad("its name: lowercase letters, digits, '-' and '_', a letter or digit first, at most 63".into());
             }
+            if let Some(tier) = &r.model_tier {
+                if r.model.is_some() || !cpt_adapter::TIERS.contains(&tier.as_str()) {
+                    return bad(format!("choose model or model_tier (one of {})", cpt_adapter::TIERS.join(", ")));
+                }
+            }
+            if let Some(hint) = &r.reasoning {
+                if r.effort.is_some() || !matches!(hint.as_str(), "low" | "medium" | "high") {
+                    return bad("choose effort or reasoning (low, medium or high)".into());
+                }
+            }
+            if r.min_context == Some(0) {
+                return bad("min_context must be positive".into());
+            }
             for n in r.llms.iter().chain(&r.connections).flatten() {
                 if !l.allow.iter().any(|a| covers(a, n)) {
                     return bad(format!("'{n}' is not in allow; a role narrows the label, never widens it"));
@@ -354,7 +378,8 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
             Ok(l) => serde_json::json!({
                 "allow": l.allow, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
                 "roles": l.role.iter().map(|(n, r)| serde_json::json!({ "name": n, "llms": r.llms, "connections": r.connections, "write": r.write,
-                    "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
+                    "model":r.model, "model_tier":r.model_tier, "min_context":r.min_context, "reasoning":r.reasoning,
+                    "effort":r.effort, "subagents":r.subagents, "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
                 "talk": l.talk.is_some(), "intake": l.intake.keys().collect::<Vec<_>>(), "recipe": l.recipe.keys().collect::<Vec<_>>(),
                 "channel": l.channel.keys().collect::<Vec<_>>(), "keep": l.keep.is_some(),
                 "until": l.until, "grace": l.grace, "warn": l.warn, "end": l.end,
@@ -472,6 +497,12 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                     && within(&r.devices, &o.devices)
                     && within(&r.skills, &o.skills)
                     && (!r.shell() || o.shell())
+                    && r.model_tier == o.model_tier
+                    && r.reasoning == o.reasoning
+                    && r.min_context == o.min_context
+                    && r.model == o.model
+                    && r.effort == o.effort
+                    && (o.subagents != Some(false) || r.subagents == Some(false))
                     && r.instructions == o.instructions
             }
             // A new role only reads, with the label's LLMs: no more than any session of it.
@@ -480,6 +511,11 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                     && r.write.as_ref().is_some_and(|w| w.is_empty())
                     && r.shell == Some(false)
                     && r.devices.as_ref().is_some_and(|d| d.is_empty())
+                    && r.model_tier.is_none()
+                    && r.reasoning.is_none()
+                    && r.min_context.is_none()
+                    && r.model.is_none()
+                    && r.effort.is_none()
                     && r.instructions.is_none()
             }
         };

@@ -40,6 +40,8 @@ fn home(r: &Rules) -> String {
 impl Adapter for Cursor {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "cursor".into(),
             display: "Cursor Agent".into(),
             home_suffix: ".cursor".into(),

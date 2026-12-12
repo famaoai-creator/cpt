@@ -320,6 +320,8 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     let at = |d: i64| cpt::clock::rfc3339(now + d);
     write(&home.join("projects/-w-b/s1.jsonl"), &[claude_line("s1", "m1", &at(1), 1000, 1000, 0, 0, 0, "standard")]);
     let mut more = serde_json::Map::new();
+    more.insert("role".into(), json!("reviewer"));
+    more.insert("ref".into(), json!("work:company-b/w7:review"));
     more.insert("agent_home".into(), json!(home));
     cpt::life::start_with(&t.root, &b, "r1", "claude", 1, more).unwrap();
     cpt::life::end(&t.root, "r1", "other").unwrap();
@@ -327,6 +329,23 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     std::thread::sleep(std::time::Duration::from_millis(10));
     let settled = cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap();
     assert_eq!(settled, ["r1"]);
+    let budget = t.config.join(cpt::budget::BUDGETS_FILE);
+    fs::write(&budget, "[company-b]\nwork_tokens = 2000\n").unwrap();
+    assert!(cpt::budget::check_work(&t.root, &t.config, "company-b", Some("work:company-b/w8"), &adapter::by_name("claude").unwrap().describe()).is_ok());
+    let no_usage = adapter::by_name("cursor").unwrap().describe();
+    let denied = cpt::budget::check_work(&t.root, &t.config, "company-b", Some("work:company-b/w8"), &no_usage).unwrap_err();
+    assert!(denied.message.contains("cannot report usage"));
+    let out = tree::cpt()
+        .args(["run", "--ref", "work:company-b/w7"])
+        .current_dir(t.root.join("b"))
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_CLAUDE", "/usr/bin/true")
+        .output()
+        .unwrap();
+    let (ok, err) = (out.status.success(), String::from_utf8_lossy(&out.stderr));
+    assert!(!ok && err.contains("work_tokens=2000"), "{err}");
+    fs::remove_file(&budget).unwrap();
     assert!(cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap().is_empty(), "once");
     assert!(cpt::audit::verify(&t.root).is_ok());
     let rows = cpt::usage::report(&t.root, Prices::load(&t.config).unwrap().as_ref(), &["compartment", "model"], None, None).unwrap();
@@ -334,7 +353,8 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     assert_eq!((rows[0].key["compartment"].as_str(), rows[0].key["model"].as_str(), rows[0].launches), ("company-b", "claude-opus-5-5", 1));
     assert!(close(rows[0].cost.unwrap(), (1000.0 * 0.004 + 1000.0 * 0.02) / 1000.0));
     // And from the command line, which a session may not run.
-    let (ok, out, err) = t.cpt(&["cost", "--by", "llm"]);
+    let (ok, out, err) = t.cpt(&["cost", "--by", "llm,role,work"]);
+    assert!(out.contains("company-b/w7") && out.contains("reviewer"), "{out} {err}");
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.024), "{v}");
@@ -451,4 +471,93 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     assert!(cpt::budget::load(&t.config).is_ok());
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = -1\n").unwrap();
     assert!(cpt::budget::load(&t.config).is_err());
+}
+
+#[test]
+fn role_defaults_respect_the_contract_and_explicit_launch_choices() {
+    let t = T::new("\"b-sonnet\"", CONTRACTS);
+    let set = |model: &str| {
+        fs::write(
+            t.root.join("b/.label.toml"),
+            format!(
+                r#"compartment="company-b"
+allow=["b-sonnet"]
+[role.check]
+model="{model}"
+effort="low"
+shell=false
+subagents=false
+"#
+            ),
+        )
+        .unwrap()
+    };
+    set("claude-haiku-5-5");
+    let p = t.plan(&["--role", "check"]);
+    assert_eq!(p["model"], "claude-haiku-5-5");
+    assert_eq!(p["effort"], "low");
+    let deny = p["settings"]["permissions"]["deny"].as_array().unwrap();
+    for name in ["Agent", "Bash"] {
+        assert!(deny.iter().any(|v| v == name));
+    }
+    let p = t.plan(&["--role", "check", "--model", "claude-sonnet-5-5", "--effort", "high"]);
+    assert_eq!(p["model"], "claude-sonnet-5-5");
+    assert_eq!(p["effort"], "high");
+    set("unknown");
+    let (ok, _, err) = t.cpt(&["run", "--print", "--role", "check"]);
+    assert!(!ok && err.contains("not one this LLM may use"), "{err}");
+}
+
+#[test]
+fn a_factory_role_is_portable_across_the_builtin_agents() {
+    let kit: toml::Table = toml::from_str(include_str!("../kits/software-factory/kit.toml")).unwrap();
+    let label = kit["request"]["label"].as_str().unwrap().replace("filled-by-cpt-kit-status", &"0".repeat(64));
+    for name in adapter::builtin_names() {
+        let settings = if *name == "api" { "settings={protocol='openai',url='http://localhost:9999/v1'}" } else { "" };
+        let mapping = if *name == "claude" { String::new() } else { format!("tiers={{balanced='{name}-test'}}") };
+        let t = T::new("", &format!("[factory-llm]\nkind='llm'\nagent='{name}'\n{mapping}\n{settings}\n[dev]\nkind='connector'\ncommand='true'\n"));
+        fs::write(t.root.join("b/.label.toml"), format!("compartment='company-b'\n{label}")).unwrap();
+        for role in ["implementer", "implementer-check"] {
+            let p = t.plan(&["--role", role]);
+            assert_eq!(p["llm"], "factory-llm");
+            if *name == "claude" {
+                assert!(p["model"].as_str().unwrap().contains("sonnet"));
+            } else {
+                assert_eq!(p["model"], format!("{name}-test"));
+            }
+            if matches!(*name, "api" | "devin" | "cursor") {
+                assert!(p["effort"].is_null(), "{name}");
+            } else {
+                assert_eq!(p["effort"], "medium", "{name}");
+            }
+            if *name == "codex" {
+                let f = p["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("config.toml")).unwrap();
+                let conf: toml::Table = toml::from_str(f["text"].as_str().unwrap()).unwrap();
+                for feature in ["multi_agent", "multi_agent_v2", "shell_tool"] {
+                    assert_eq!(conf["features"][feature].as_bool(), Some(false));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window() {
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\nmodels=['tiny','usable']\n");
+    fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='fast'\nmin_context=8000\n").unwrap();
+    fs::write(t.config.join("models.toml"),"[model.tiny]\nagent='codex'\ntier='fast'\ncontext=1024\n[model.usable]\nagent='codex'\ntier='fast'\ncontext=8192\n[model.extra]\nagent='codex'\ntier='fast'\ncontext=10000\n").unwrap();
+    assert_eq!(t.plan(&["--role", "worker"])["model"], "usable");
+    let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker", "--model", "tiny"]);
+    assert!(!ok && err.contains("8000"), "{err}");
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\n");
+    fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='balanced'\n").unwrap();
+    fs::write(t.config.join("models.toml"), "[model.only]\nagent='devin'\ntier='balanced'\n[model.'test-*']\nagent='codex'\ntier='balanced'\n").unwrap();
+    let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker"]);
+    assert!(!ok && err.contains("tiers.balanced"), "{err}");
+    for extra in ["tiers={fast='x'}\nmodels=['y']", "tiers={typo='x'}"] {
+        assert!(cpt::connect::Connections::parse(&format!("[demo]\nkind='llm'\n{extra}")).is_err());
+    }
+    for role in ["model_tier='cheap'", "min_context=0", "model='m'\nmodel_tier='fast'", "reasoning='low'\neffort='high'"] {
+        assert!(cpt::label::Label::parse(&format!("compartment='demo'\n[role.worker]\n{role}")).is_err());
+    }
 }

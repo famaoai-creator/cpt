@@ -119,3 +119,50 @@ fn a_session_inspects_the_form_of_its_own_files() {
     assert_eq!(cpt::mcp::inspect_bytes(b"")["lines"], 0);
     assert_eq!(cpt::mcp::inspect_bytes(b"a\nb\n")["lines"], 2);
 }
+
+#[test]
+fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("tree");
+    let cwd = root.join("own");
+    w(&root.join(cpt::ROOT_FILE), "");
+    for name in ["own", "other", "own/nested"] {
+        w(&root.join(name).join(".label.toml"), &format!("compartment = \"{}\"\n", name.replace('/', "-")));
+        w(&root.join(name).join("file.rs"), "first\nfn foo() {}\n");
+    }
+    w(&cwd.join(".hidden"), "fn foo()");
+    w(&cwd.join("target/build.rs"), "fn foo()");
+    w(&cwd.join("binary"), "fn foo()\0");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("other/file.rs"), cwd.join("alias")).unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(cpt::CompartmentId::new("own").unwrap()),
+        run: Some("run-1".into()),
+        cwd: cwd.clone(),
+        config_dir: None,
+        state_dir: tmp.path().join("state"),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let call = |path: &str, query: &str| {
+        server
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"search","arguments":{"path":path,"query":query}}}))
+            .unwrap()
+    };
+    let result = |v: Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result(call(".", "foo()"))["matches"], json!([{"path":"file.rs","line":2,"text":"fn foo() {}"}]));
+    for path in ["../other", "..", ".hidden", "nested", "alias"] {
+        assert_eq!(call(path, "foo")["result"]["isError"], true, "{path}");
+    }
+    assert_eq!(call(".", " ")["result"]["isError"], true);
+    w(&cwd.join("many"), &"a.b\n".repeat(80));
+    let r = result(call("many", "a.b"));
+    assert_eq!(r["matches"].as_array().unwrap().len(), 40);
+    assert_eq!(r["truncated"], true);
+    let log = cpt::audit::read(&root, None, None).unwrap();
+    assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == false));
+    assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == true && v["run"] == "run-1"));
+}

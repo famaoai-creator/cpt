@@ -409,3 +409,28 @@ fn a_compaction_is_counted_and_the_context_shows_it() {
     assert_eq!(ctx["items"][0]["ratio"], 0.23);
     assert_eq!(ctx["over"][0], run);
 }
+
+#[test]
+fn a_local_endpoint_gets_the_role_model_without_unsupported_reasoning_fields() {
+    let (port, seen) = serve(openai);
+    let t = T::new(&format!(
+        "[b-api]\nkind='llm'\nagent='api'\ntiers={{ balanced='local-1' }}\nsettings={{ protocol='openai', url='http://localhost:{port}/v1' }}\n"
+    ));
+    fs::write(
+        t.root.join("company-b/.label.toml"),
+        "compartment='company-b'\nallow=['b-api']\n[role.worker]\nmodel_tier='balanced'\nreasoning='medium'\nshell=false\nsubagents=false\nwrite=['work']\n",
+    )
+    .unwrap();
+    let (ok, out, err) = t.cpt(&["ask", "--role", "worker", "--ref", "work:company-b/w1", "write a note"]);
+    assert!(ok, "{err} {out}");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/work/note.md")).unwrap(), "hello");
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (_, body) in requests.iter() {
+        assert_eq!(body["model"], "local-1");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+    let (ok, cost, err) = t.cpt(&["cost", "--by", "work,role,model"]);
+    assert!(ok, "{err}");
+    assert_eq!(cost["rows"][0]["key"], json!({"work":"company-b/w1","role":"worker","model":"local-1"}));
+}

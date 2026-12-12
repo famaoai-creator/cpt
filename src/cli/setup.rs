@@ -203,7 +203,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
                 let Some(k) = c.kind(&name) else { continue };
                 let v = match k {
                     cpt::connect::Kind::Llm { agent, choice, contract, .. } => {
-                        json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "effort": choice.effort, "retention": contract.retention.map(|r| r.to_string()), "routing": contract.routing })
+                        json!({ "kind": "llm", "agent": format!("{agent:?}").to_lowercase(), "model": choice.model, "models": choice.models, "tiers":choice.tiers, "effort": choice.effort, "retention": contract.retention.map(|r| r.to_string()), "routing": contract.routing })
                     }
                     cpt::connect::Kind::Connector(_) => json!({ "kind": "connector" }),
                     cpt::connect::Kind::Engine(_) => json!({ "kind": "engine" }),
@@ -439,8 +439,8 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 }
             }
             let keys: Vec<&str> = by.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
-            if let Some(k) = keys.iter().find(|k| !["compartment", "llm", "model", "effort", "run", "day", "month"].contains(k)) {
-                return Err(format!("cannot sum by '{k}': use compartment, llm, model, effort, run, day or month").into());
+            if let Some(k) = keys.iter().find(|k| !["compartment", "llm", "model", "effort", "role", "work", "run", "day", "month"].contains(k)) {
+                return Err(format!("cannot sum by '{k}': use compartment, llm, model, effort, role, work, run, day or month").into());
             }
             let start = dir.map_or_else(|| cwd.clone(), |d| cwd.join(d));
             let root = cpt::find_root(&start).ok_or_else(|| not_managed(&start))?;

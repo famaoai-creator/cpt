@@ -4,7 +4,7 @@ version = 2
 description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
 processes = ["processes/develop.toml"]
 skills = ["skills/implementer"]
-programs = ["bin/dev-mcp.py"]
+programs = ["bin/dev-mcp.py", "bin/factory-status.py"]
 
 # The pull request's review, followed while the matter waits on it (the fact pr.review:
 # merged, closed, changes_requested, approved). Reads api.github.com only, through cpt's
@@ -17,7 +17,7 @@ every = "10m"
 
 [request]
 label = """
-allow = ["claude", "dev"]
+allow = ["factory-llm", "dev"]
 
 [intake.issues]
 kind = "drop"
@@ -32,11 +32,19 @@ rounds = 3
 # Its skills: the kit's `implementer` and the ones the project definition names. To give it
 # only those, add skills = ["implementer", "<the project's>"] here (absent: all it can get).
 [role.implementer]
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
+subagents = false
 write = ["trees", "work"]
 shell = false
 connections = ["dev"]
 
 [role.implementer-check]
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
+subagents = false
 write = []
 shell = false
 connections = []
@@ -46,6 +54,12 @@ file = "develop.toml"
 sha256 = "filled-by-cpt-kit-status"
 """
 connections = """
+[factory-llm]
+kind = "llm"
+# Select an installed agent and its model for the balanced tier here.
+# agent = "<adapter name>"
+# tiers = { balanced = "<model id>" }
+
 [dev]
 kind = "connector"
 command = "python3"

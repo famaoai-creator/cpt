@@ -168,9 +168,14 @@ fn the_role_instructions_come_with_cpt_and_carry_their_origin() {
         talks: Default::default(),
         terminals: Default::default(),
     };
+    let search =
+        server.handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"path":"roles","query":"prices"}}})).unwrap();
+    assert!(search.to_string().contains("prices"), "{search}");
+    let sources = origin::of_session(&t.root, "run-r").unwrap();
+    assert!(sources.iter().any(|s| s.agreement == "nda-ab"));
     let init = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
     let text = init["result"]["instructions"].as_str().unwrap();
-    assert!(text.contains("role 'reviewer'") && text.contains("Check against A's prices."), "{text}");
+    assert!(text.contains("cpt search") && text.contains("role 'reviewer'") && text.contains("Check against A's prices."), "{text}");
 
     // A session started as the role has A's information in its context from the start.
     assert_eq!(t.call(Some("reviewer"), "s2", "SessionStart", "", json!({})), None);

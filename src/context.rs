@@ -120,7 +120,8 @@ pub fn agents(config: Option<&Path>) -> Result<serde_json::Value, String> {
                     models.push(serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier, "source": "builtin" }));
                 }
             }
-            serde_json::json!({ "name": d.name, "display": d.display, "sign_in": d.sign_in, "efforts": d.efforts, "models": models })
+            serde_json::json!({ "name": d.name, "display": d.display, "sign_in": d.sign_in, "efforts": d.efforts, "models": models,
+                "can_disable_subagents":d.can_disable_subagents, "explicit_effort_only":d.explicit_effort_only, "reports_usage":!d.usage.is_empty() })
         })
         .collect();
     Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "tiers": cpt_adapter::TIERS, "items": items }))
@@ -152,6 +153,48 @@ impl Limits {
             return Err(format!("model {k:?}: no agent {:?} (one of {})", v.agent.as_deref().unwrap_or_default(), crate::adapter::builtin_names().join(", ")));
         }
         Ok(Limits { set: f.model })
+    }
+
+    /// A role's tier uses only this agent's catalogue. A connection mapping pins an id.
+    pub(crate) fn for_tier(&self, d: &cpt_adapter::Describe, choice: &crate::connect::Choice, tier: &str, minimum: Option<u64>) -> Result<String, String> {
+        if let Some(id) = choice.tiers.get(tier) {
+            return Ok(id.clone());
+        }
+        let listed = self.set.iter().filter(|(_, e)| e.agent.as_deref() == Some(d.name.as_str()));
+        let candidates = choice.model.iter().chain(&choice.models).chain(listed.map(|(k, _)| k)).chain(d.model_limits.iter().map(|m| &m.model));
+        for id in candidates {
+            if id.contains('*') || (!choice.models.is_empty() && !choice.models.contains(id)) {
+                continue;
+            }
+            let actual = match self.set.get(id).filter(|e| e.agent.as_deref() == Some(d.name.as_str())) {
+                Some(e) => e.tier.as_deref(),
+                None => d.model_limits.iter().find(|m| m.model == *id).and_then(|m| m.tier.as_deref()),
+            };
+            if actual == Some(tier) && minimum.is_none_or(|n| self.window_for(d, id).is_some_and(|w| w >= n)) {
+                return Ok(id.clone());
+            }
+        }
+        Err(format!(
+            "no allowed {tier} model for {} satisfies this role. Set tiers.{tier} in connections.toml or list a suitable model for this agent in models.toml",
+            d.name
+        ))
+    }
+
+    /// A minimum is checked against the chosen id, never another agent's built-in limits.
+    pub(crate) fn window_for(&self, d: &cpt_adapter::Describe, id: &str) -> Option<u64> {
+        let entries = self.set.iter().filter(|(_, e)| e.agent.as_ref().is_none_or(|a| a == &d.name));
+        entries
+            .filter_map(|(k, e)| {
+                let context = e.context?;
+                if k == id {
+                    Some((usize::MAX, context))
+                } else {
+                    k.strip_suffix('*').filter(|p| id.starts_with(p)).map(|p| (p.len(), context))
+                }
+            })
+            .max()
+            .map(|(_, context)| context)
+            .or_else(|| d.model_limits.iter().find(|m| m.model == id).map(|m| m.context))
     }
 
     /// The window of `model`: the person's entry (exact, then the longest `*` prefix), then
