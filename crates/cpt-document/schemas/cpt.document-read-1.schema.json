@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.document-read/1",
+  "title": "cpt document read payload",
+  "description": "Structured metadata produced by the cpt-document extension when a document is read. The canonical Markdown stays in cpt.act/1 results[].text.",
+  "x-owner": "crates/cpt-document",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "format"],
+  "properties": {
+    "schema": { "const": "cpt.document-read/1" },
+    "format": { "type": "string" },
+    "title": { "type": "string" },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind", "index"],
+        "properties": {
+          "kind": { "type": "string" },
+          "index": { "type": "integer", "minimum": 1, "description": "1-based page, slide, sheet or document position" },
+          "title": { "type": "string" },
+          "hidden": { "type": "boolean" },
+          "has_notes": { "type": "boolean" }
+        }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name", "markdown"],
+        "properties": {
+          "name": { "type": "string" },
+          "markdown": { "type": "string" }
+        }
+      }
+    },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["location", "source"],
+        "properties": {
+          "location": { "type": "string" },
+          "source": { "type": "string" },
+          "alt_text": { "type": "string" },
+          "format": { "type": "string" },
+          "decorative": { "type": "boolean" }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "ocr": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["location", "source", "text"],
+        "properties": {
+          "location": { "type": "string" },
+          "source": { "type": "string" },
+          "text": { "type": "string" }
+        }
+      }
+    },
+    "truncated": { "type": "boolean" }
+  }
+}

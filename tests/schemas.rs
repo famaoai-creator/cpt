@@ -1,12 +1,16 @@
 //! Every `cpt.<name>/<N>` document that crosses the core's boundary has a JSON Schema, and
 //! every schema file says who owns it. The core's own (written or read by cpt) are in
 //! `schemas/` with `"x-owner": "core"`; those only programs outside the core use are in their
-//! owner's `projects/<p>/schemas/`, `kits/<k>/schemas/` or `adapters/<a>/schemas/` with
-//! `"x-owner": "projects/<p>"` (the folder it is in).
+//! owner's `projects/<p>/schemas/`, `kits/<k>/schemas/`, `adapters/<a>/schemas/` or
+//! `crates/<c>/schemas/` with `"x-owner"` naming that folder (for example `projects/<p>` or
+//! `crates/cpt-document`).
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[path = "support/schema.rs"]
+mod schema;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -80,7 +84,7 @@ fn id_of(file: &str) -> Option<(String, Option<&str>)> {
 /// Each schema folder and the owner its files must name.
 fn schema_dirs() -> Vec<(PathBuf, String)> {
     let mut dirs = vec![(root().join("schemas"), "core".to_owned())];
-    for top in ["projects", "kits", "adapters"] {
+    for top in ["projects", "kits", "adapters", "crates"] {
         let mut subs: Vec<_> = fs::read_dir(root().join(top)).unwrap().flatten().map(|e| e.path()).collect();
         subs.sort();
         for p in subs {
@@ -157,7 +161,7 @@ fn schema_files_are_well_formed_and_owned() {
 fn every_schema_used_outside_the_core_has_a_file() {
     let have = schemas();
     let mut outside = BTreeSet::new();
-    for rel in ["projects", "kits", "adapters", "crates/cpt-client"] {
+    for rel in ["projects", "kits", "adapters", "crates/cpt-client", "crates/cpt-document"] {
         outside.extend(used_in(rel));
     }
     let core = used_in("src");
@@ -179,7 +183,7 @@ fn the_core_owns_what_it_writes_or_reads() {
     let have = schemas();
     let core = used_in("src");
     let mut outside = BTreeSet::new();
-    for rel in ["projects", "kits", "adapters", "crates/cpt-client"] {
+    for rel in ["projects", "kits", "adapters", "crates/cpt-client", "crates/cpt-document"] {
         outside.extend(used_in(rel));
     }
     let definitions = ["cpt.glossary/1", "cpt.minutes-format/1"];
@@ -189,6 +193,78 @@ fn the_core_owns_what_it_writes_or_reads() {
         .filter_map(|s| have.get(s).filter(|o| *o != "core").map(|o| format!("{s}: owned by {o}")))
         .collect();
     assert!(wrong.is_empty(), "boundary schemas outside schemas/:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn crate_extension_schema_directories_are_registered() {
+    let dirs = schema_dirs();
+    let document = root().join("crates/cpt-document/schemas");
+    assert!(
+        dirs.iter().any(|(dir, owner)| *dir == document && owner == "crates/cpt-document"),
+        "crates/cpt-document/schemas is a registered extension schema directory: {dirs:?}"
+    );
+    assert_eq!(schemas().get("cpt.document-read/1").map(String::as_str), Some("crates/cpt-document"));
+}
+
+#[test]
+fn document_read_payloads_validate_against_the_extension_schema() {
+    let schema: Value = serde_json::from_str(&fs::read_to_string(root().join("crates/cpt-document/schemas/cpt.document-read-1.schema.json")).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+
+    let mut document = cpt_document::DocumentRead::new("pdf");
+    document.title = Some("title".into());
+    document.sections.push(cpt_document::DocumentSection { kind: "page".into(), index: 1, title: None, hidden: false, has_notes: false });
+    document.tables.push(cpt_document::DocumentTable { name: "table 1".into(), markdown: "| a |\n| - |".into() });
+    document.images.push(cpt_document::DocumentImage {
+        location: "page 1".into(),
+        source: "embedded".into(),
+        alt_text: None,
+        format: Some("png".into()),
+        decorative: false,
+    });
+    document.ocr.push(cpt_document::DocumentOcr { location: "page 1".into(), source: "rendered page".into(), text: "recognized".into() });
+    document.warnings.push("warning".into());
+    document.truncated = true;
+    let payload = serde_json::to_value(&document).unwrap();
+    schema::validate(&root().join("crates/cpt-document/schemas/cpt.document-read-1.schema.json"), &payload);
+
+    let missing_format = serde_json::json!({ "schema": "cpt.document-read/1" });
+    assert!(validator.validate(&missing_format).is_err(), "format is required");
+    let wrong_schema = serde_json::json!({ "schema": "cpt.other/1", "format": "pdf" });
+    assert!(validator.validate(&wrong_schema).is_err(), "the payload schema names itself");
+    let zero_based_section = serde_json::json!({ "schema": "cpt.document-read/1", "format": "pdf", "sections": [{ "kind": "page", "index": 0 }] });
+    assert!(validator.validate(&zero_based_section).is_err(), "section positions are 1-based");
+}
+
+#[test]
+fn the_act_schema_describes_explicit_payload_omission() {
+    let omitted = serde_json::json!({
+        "schema": "cpt.act/1",
+        "verb": "read",
+        "strategy": "first",
+        "input": "large.pdf",
+        "compartment": null,
+        "derived_from": [],
+        "results": [{
+            "engine": "document",
+            "builtin": true,
+            "text": "",
+            "document": { "schema": "cpt.document-read/1", "format": "pdf" },
+            "payload_omitted": {
+                "schema": "cpt.document-read/1",
+                "reason": "payload exceeds the compact serialized UTF-8 size limit",
+                "bytes": 1048577,
+                "limit": 1048576
+            }
+        }]
+    });
+    schema::validate(&root().join("schemas/cpt.act-1.schema.json"), &omitted);
+
+    let mut missing_size = omitted.clone();
+    missing_size["results"][0]["payload_omitted"].as_object_mut().unwrap().remove("bytes");
+    let schema: Value = serde_json::from_str(&fs::read_to_string(root().join("schemas/cpt.act-1.schema.json")).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.validate(&missing_size).is_err(), "an omission says how large the payload was");
 }
 
 #[test]

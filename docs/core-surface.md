@@ -8,7 +8,7 @@
 
 | 種類 | どこにあるか | 守られ方 |
 |---|---|---|
-| コマンドと JSON 出力 | 下の「安定したコマンド」。出力は `cpt.<名前>/<版>`、スキーマは `schemas/` | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
+| コマンドと JSON 出力 | 下の「安定したコマンド」。中核の envelope のスキーマは `schemas/`。`results[].payload` のような拡張所有の payload スキーマは、その拡張の `schemas/`（例：`crates/cpt-document/schemas/`） | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
 | クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
 | セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ |
@@ -49,7 +49,7 @@ document       --to
 hold           --reason
 intake         --name --text
 kit            --compartment
-read           --json --local
+read           --into --json --local
 run            --print --role --llm
 send           --text --thread
 sessions       --ref
@@ -68,6 +68,8 @@ work           --artifact --ask --compartment --goal --json --ref --since-line
 - **足すのは自由です。** 出力の項目、コマンドの任意の引数、MCP ツールの任意の引数は、同じ版のまま足せます。読む側は知らない項目を無視します（スキーマは `additionalProperties: true`）。
 - **壊すときは版を上げます。** 項目を消す、意味を変える、必須にするときは `cpt.<名前>/<版+1>` にし、古い版を少なくとも1つのリリースのあいだ並べて出します（例：`cpt.work-list/2` と `/1`）。
 - **一覧から消すのは、使う側がなくなってからです。** `tests/boundaries.rs` が、まだ使われているコマンドを消すと失敗します。
+
+`cpt.act/1` は中核所有の envelope です。`results[].payload` の中身は拡張が所有し、中核は `payload.schema` を確認するだけで解釈しません。payload がコンパクトな JSON で 1 MiB を超えて省略されるときは、省略したこととサイズを envelope の `results[].payload_omitted` に出します。
 
 ## 測る
 

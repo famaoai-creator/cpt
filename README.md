@@ -677,12 +677,15 @@ cpt ask --llm codex "…"                                                  # Cod
 
 ```sh
 cpt read memo.pdf            # PDF・Word・PowerPoint・Excel・HTML・テキスト。画像は OCR
-cpt listen meeting.m4a       # 音声の書き起こし（watch は動画の音声）
+cpt listen meeting.m4a       # 音声の書き起こし（現在の watch は動画の音声を読む限定的な別名）
 cpt speak notes.md -o notes.aiff
 cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで使えるか
 ```
 
 - 答えはいつも `cpt.act/1` の JSON です。読んだ文字は `results[].text` に入ります（`generate` は作ったファイル）。以前の `--json` も受け付けますが、付けなくても同じです。
+  - 文書の構造は、互換のための `results[].document` と拡張所有の `results[].payload` に同じ最終結果として入ります。`cpt.document-read/1` の schema は `crates/cpt-document` が持ち、中核は `payload.schema` より先を解釈しません。
+  - コンパクトな JSON へシリアライズしたとき 1 MiB を超える payload は、従来どおり `document` を返して `payload` を省略し、省略したこと・バイト数・上限を `results[].payload_omitted` に示します。
+  - `--images` で書き出した埋め込み画像は `results[].extracted_images` にパス・場所・形式・sha256・バイト数が入ります。
 
 - 中身は既存のツールです：`pdftotext`、`textutil`（Word・RTF・HTML）、Apple Vision（OCR、日本語可）、`say`、whisper.cpp（`whisper-cli` と `CPT_WHISPER_MODEL`）。PowerPoint と Excel は cpt 自身が読みます。
 - 音声の準備：`brew install whisper-cpp ffmpeg` のあと、モデルを置いて `CPT_WHISPER_MODEL` で指します（日本語なら `ggml-large-v3-turbo-q5_0.bin`、約 550MB。10秒の音声で約11秒、初回はモデルの読み込みを含む）。
@@ -690,6 +693,7 @@ cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで�
 - ツールを動かす組み込みのエンジンの表（`pdftotext`・`textutil`・Apple Vision・`tesseract`・`say`・`espeak-ng` のプログラムと引数、拡張子、動く OS）も、中核ではなく `cpt-adapter` の `driver::engines` にあります。`cpt read --ocr` が使う OCR のエンジンと、cpt の文書の読み取りが失敗したときに代わりに使うエンジンは、表の `roles`（`ocr`、`fallback`）で決まります。中核は名前で選びません。
 - 組み込みのエンジンはすべて**この Mac の中で動く**ので、許可は要りません。`connections.toml` で追加したエンジンは外へ送るかもしれないので**接続先**として扱い、データのラベルの `allow` にその名前があるときだけ使います。**由来も含めて**判定するので、A社が許していないエンジンには、A社の情報を書き写した B社の文書も送りません。
 - 読み取りはフックと同じ規則で判定し、監査ログに残ります。契約による読み取りは開示台帳に入り、そのセッションが後で書くものに由来の印が付きます。
+- `cpt speak` は音声ファイルへの合成だけです。スピーカーで実際に鳴らす行為は別の権限で、貸し出されたスピーカーに対する MCP の `device_speak` です。
 - エンジンは `connections.toml` に `kind = "engine"` で追加できます（追加したものが組み込みより優先）。
 
 ```toml
