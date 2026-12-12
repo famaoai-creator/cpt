@@ -67,4 +67,4 @@ cpt check --as company-b write "$file"
 | 文書を読む、会議を録音する | [文書・音声・画像](docs/reference/media.md) · [予定と機器](docs/reference/agenda.md) |
 | 契約終了時にデータを引き渡す | [期限と引き渡し](docs/reference/lifecycle.md) |
 | 実例を探す | [利用レシピ（英語）](docs/recipes.md) |
-| 開発・連携する | [開発方針](docs/development-policy.md) · [拡張方法](docs/extending.md) · [スキーマ](schemas/) · [形式検証](docs/formal/README.md) |
+| 開発・連携する | [開発方針](docs/development-policy.md) · [共通サービスの分担](docs/core-model.md#共通サービスを切り出す順序) · [拡張方法](docs/extending.md) · [スキーマ](schemas/) · [形式検証](docs/formal/README.md) |

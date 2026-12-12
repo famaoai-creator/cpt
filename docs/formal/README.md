@@ -13,6 +13,7 @@ python3 m1_transcript_lock.py      # 標準ライブラリだけで動きます
 python3 m2_record_decisions.py
 python3 m5_adhoc_recording.py
 python3 m6_capture_io.py
+python3 m7_screen_history.py
 uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 ```
 
@@ -48,6 +49,7 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 | M5 | `src/capture.rs` の `start_adhoc`・`run`・`stop`、`src/cli/decide.rs` の `adhoc_start` | 人のその場の録音と、規則のその場の録音と、カレンダーの会議の開始が同時に起きても、次の I1〜I5 が成り立つ | 245,772 状態すべてで成り立ちます。開始の確かめと開始の行を1つのロックで囲まない場合、カレンダーの会議の開始だけがそのロックを取らない場合は、2つの録音が同時に録る反例が出ます。区間が自分の時間だけを確かめる場合は、停止や人の許可の取り下げの後に録る反例が出ます |
 | M4 | `src/autonomy.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
 | M6 | `src/capture_io.rs`、`src/capture.rs` の continuous I/O invocation | 終了または期限切れの invocation を次の validation point が通さない | 87 状態すべてで成り立ちます。開くときだけ確かめる版、期限を確かめない版では反例が出ます |
+| M7 | `crates/cpt-services/src/capture.rs` の `ScreenHistory` | 画面の保存・スキップを監査順に読み、対象枠の処理済み判定、直近の保存画像、破損時の拒否が従来の一覧方式と一致する | 最大3行の履歴と対象枠の組み合わせ16,842通りで一致。スキップ画像を比較元にする版と、対象枠で読み取りを打ち切る版には反例が出ます |
 
 M2 の I1〜I6 は次のとおりです。
 
