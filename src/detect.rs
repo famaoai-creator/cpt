@@ -48,6 +48,11 @@ pub struct Found {
     pub allow_name: Option<String>,
 }
 
+/// The program's first version line, for an adapter to accept or refuse before a launch.
+pub fn program_line(bin: &Path, args: &[&str]) -> Option<String> {
+    version(bin, args, Duration::from_secs(5))
+}
+
 /// Run `bin args` with a deadline; its first output line on success.
 fn version(bin: &Path, args: &[&str], limit: Duration) -> Option<String> {
     let mut child = Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;

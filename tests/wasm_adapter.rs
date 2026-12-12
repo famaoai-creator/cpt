@@ -235,6 +235,12 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
             b.hosted_guard(".claude.json", "/h/.claude.json", "/h", claude_json),
             "{name}: guard"
         );
+        // The host prefixes a module's error with its path, so compare the decision.
+        // A module built before ProgramVersion answers "bad request", which the host accepts;
+        // agents that accept every line still match. Grok and Cursor do not.
+        for line in ["grok 2.0.15 (abc, public 1.0.106) [unified]", "2026.12.10-878bda3"] {
+            assert_eq!(w.program_version(line).is_ok(), b.program_version(line).is_ok(), "{name}: version {line}");
+        }
     }
 }
 

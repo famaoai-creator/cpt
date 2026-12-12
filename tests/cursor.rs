@@ -163,6 +163,15 @@ fn an_unsigned_compartment_is_told_how_to_sign_in() {
     assert!(Cursor.explain_failure("something else").is_none());
 }
 
+#[test]
+fn a_cursor_agent_that_is_the_grok_cli_is_refused_and_cursors_own_build_is_not() {
+    assert!(Cursor.program_version("2026.12.10-878bda3").is_ok());
+    let why = Cursor.program_version("grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]").unwrap_err();
+    assert!(why.contains("cpt run --llm grok") && why.contains("update --channel cursor"), "{why}");
+    let d = Cursor.describe();
+    assert!(d.refusals.subcommands.iter().any(|s| s == "worker"), "personal and Enterprise workers are the worker command");
+}
+
 /// The payloads cursor-agent sends (as captured from its hooks), checked by cpt's hook in a
 /// real tree: a file tool is judged by its path, the shell is refused, and an MCP server
 /// is judged by its name, which `beforeMCPExecution` carries.
