@@ -102,6 +102,11 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            sessions; the answer passes cpt's intake filters (--ext: the program's name)
   cpt act deliver <c>/<id>                 make a waiting write now  [person, or a live rule]
   cpt act withdraw <c>/<id>                drop a waiting write (anyone outside sessions)
+  cpt act settle <c>/<id> made|not-made --reason <text> [--values <json>]
+                                           a write no answer came back from (outcome unknown): say, once you
+                                           looked, that it was not made (a state's do asks again) or that it
+                                           was (its matter goes on; --values: what the answer would have
+                                           carried)  [person, or a live act rule with what = [\"made\"|\"not-made\"]]
   cpt fact record <c>/<id> --name <fact> --value <json>
                                            a fact declared from = person (at a terminal) or any
 

@@ -18,8 +18,13 @@
 //! A write asked for in a matter's work (see [`crate::matter`]) must be one the matter's
 //! current state lists in `actions`; when it is done, the matter is told (`act` causes).
 //! Every step is in the audit log (`access = "act"`): asked, executing (before the call:
-//! at most once), done, withdrawn. Arguments are kept in the envelope (the compartment's
+//! at most once), done, withdrawn, settled. Arguments are kept in the envelope (the compartment's
 //! own `out/`), their hash in the log.
+//!
+//! A call that no answer came back from (the connector or its bridge ended, or took too
+//! long) has the outcome `unknown`: the write may have happened, so cpt never makes it
+//! again by itself. Someone who looked says whether it was made ([`settle`]: the person, or
+//! a rule that names it); until then the matter's list says that it waits for this.
 
 use crate::audit;
 use crate::label::CompartmentId;
@@ -123,6 +128,58 @@ pub struct Fate {
     /// where sessions do not write: what is delivered is what was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// What someone who looked said of a write whose outcome is unknown ([`settle`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<Settled>,
+}
+
+/// Whether a write whose outcome is unknown was made, as the person (or a rule the person
+/// delegated it to) said after looking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    pub made: bool,
+    pub by: String,
+    pub at: i64,
+}
+
+/// The words of [`Settled`], as `cpt act settle` and a rule's `what` name them.
+pub const MADE: &str = "made";
+pub const NOT_MADE: &str = "not-made";
+
+impl Fate {
+    /// A finished write of which nobody knows whether it happened, and nobody has said.
+    pub fn unsettled(&self) -> bool {
+        self.status == Status::Done && self.outcome.as_deref() == Some("unknown") && self.settled.is_none()
+    }
+}
+
+/// How long cpt waits for one answer of a connector (see [`call`]).
+const ANSWER_WAIT: u64 = 600;
+/// A call cpt makes itself is over by then, whatever happened: the two answers it waits
+/// for (initialize, the call), and room. One still `executing` after that was left so.
+const LEFT_AFTER: i64 = 2 * ANSWER_WAIT as i64 + 300;
+
+/// Whether a write was left as being made: its fate says `executing`, but what was making
+/// it is gone (cpt was stopped in the middle, a session's bridge was killed), so no answer
+/// will be recorded. A write a session's bridge makes (inline, in a launch) is left once
+/// that launch has ended; one cpt makes itself, once the longest such a call can take has
+/// passed. Nobody knows whether it was made: it waits for [`settle`] like an unknown outcome.
+pub fn left(root: &Path, e: &Envelope, f: &Fate, now: i64) -> bool {
+    if f.status != Status::Executing || f.settled.is_some() {
+        return false;
+    }
+    let old = f.at.is_some_and(|at| now - at > LEFT_AFTER);
+    match e.run.as_deref().filter(|_| f.inline) {
+        // A launch the log does not know (its lines were pruned) is as good as ended.
+        Some(run) => old && crate::life::launch(root, run).ok().flatten().is_none_or(|l| l.ended),
+        None => old,
+    }
+}
+
+/// Whether `f` waits for someone to say if the write was made: its outcome is unknown, or
+/// it was left as being made ([`left`]).
+pub fn waits_for_word(root: &Path, e: &Envelope, f: &Fate, now: i64) -> bool {
+    f.unsettled() || left(root, e, f, now)
 }
 
 /// The fingerprint of an envelope as it was asked. The envelope's file is in the
@@ -425,6 +482,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         shadowed: false,
                         why: None,
                         sha256: sha256.clone(),
+                        settled: None,
                     },
                 );
                 Ok(())
@@ -448,6 +506,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         shadowed: false,
                         why: Some(why.clone()),
                         sha256: sha256.clone(),
+                        settled: None,
                     },
                 );
                 Ok(())
@@ -521,20 +580,36 @@ pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &R
     let outcome = outcome_of(answer);
     let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
     let seen = pin(&e)?;
-    let same = with_fates(state, c, |f| {
+    let (same, said) = with_fates(state, c, |f| {
         let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
-        fate.status = Status::Done;
-        fate.outcome = Some(outcome.into());
-        fate.at = Some(now.max(crate::clock::now_unix()));
-        Ok(fate.sha256.as_ref().is_none_or(|s| s == &seen))
+        // Said already of a write left as being made ([`settle`]): what was said stands, and
+        // what was done on it (asked again, the matter told) is not done over by an answer
+        // that came after all.
+        let said = fate.settled.clone();
+        if said.is_none() {
+            fate.status = Status::Done;
+            fate.outcome = Some(outcome.into());
+            fate.at = Some(now.max(crate::clock::now_unix()));
+        }
+        Ok((fate.sha256.as_ref().is_none_or(|s| s == &seen), said))
     })?;
     log(
         root,
         &e,
         "done",
         json!({ "outcome": outcome, "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
-                                   "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same }),
+                "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)), "envelope_changed": !same,
+                "after_settled": said.is_some() }),
     )?;
+    if let Some(s) = said {
+        // The person looks: the answer and what was said may not agree.
+        let word = if s.made { MADE } else { NOT_MADE };
+        if let Some(m) = &e.matter {
+            let why = format!("write {c}/{id} answered ({outcome}) after it was said to be {word}: look at both before it goes on");
+            crate::autonomy::hold(root, state, &format!("matter:{c}/{m}"), &why, "act")?;
+        }
+        return Err(format!("action {id}: its answer ({outcome}) came after it was said to be {word} by {}; no matter is told", s.by).into());
+    }
     // An envelope changed since it was asked names no matter cpt trusts: none is told.
     if !same {
         return Err(format!("action {id}: its envelope in out/act changed while it was made; no matter is told its answer").into());
@@ -561,8 +636,29 @@ pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, Strin
     Ok(out)
 }
 
+/// The writes of the tree of which nobody knows, and nobody has said, whether they were
+/// made ([`settle`]): finished with an unknown outcome, or left as being made ([`left`]).
+pub fn unsettled(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
+    let now = crate::clock::now_unix();
+    let mut out = Vec::new();
+    for (c, _) in crate::run::compartments(root)? {
+        for (id, f) in fates(state, &c)? {
+            if f.settled.is_some() || !matches!(f.status, Status::Done | Status::Executing) {
+                continue;
+            }
+            if let Ok(e) = load(root, &c, &id) {
+                if waits_for_word(root, &e, &f, now) {
+                    out.push((e, f));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// All actions of a compartment, newest first.
 pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
+    let now = crate::clock::now_unix();
     let mut v: Vec<Value> = fates(state, c)?
         .into_iter()
         .map(|(id, f)| {
@@ -578,6 +674,13 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
                 } else {
                     format!("cpt act deliver {c}/{id}, or cpt act withdraw {c}/{id}")
                 });
+            }
+            if f.unsettled() {
+                row["waits"] = json!("no answer came, so whether it was made is not known: someone who looked says so");
+                row["next"] = json!(format!("cpt act settle {c}/{id} {MADE}|{NOT_MADE}"));
+            } else if e.as_ref().is_some_and(|e| left(root, e, &f, now)) {
+                row["waits"] = json!("it was left as being made (what made it is gone), so whether it was made is not known: someone who looked says so");
+                row["next"] = json!(format!("cpt act settle {c}/{id} {MADE}|{NOT_MADE}"));
             }
             row
         })
@@ -748,6 +851,76 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
     Ok(log(root, &e, "withdrawn", json!({ "by": by }))?)
 }
 
+/// Say whether a write whose outcome is unknown was made, once someone has looked (the
+/// person, or a rule the person delegated it to: the caller decides which). cpt never
+/// repeats such a write by itself; this is the way on.
+///
+/// * not made: a state's `do` asks for it again (a new action, through the same decision).
+/// * made: the matter it was asked in is told, as if the answer had come, with `values`
+///   (the plain values the answer would have carried, for the edges that look at them).
+///
+/// Said once, under the fates' lock, of a finished write only: so always after its call
+/// ended. An envelope changed since it was asked names no matter cpt trusts, as in [`finish`].
+#[allow(clippy::too_many_arguments)]
+pub fn settle(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    made: bool,
+    values: &Value,
+    reason: &str,
+    by: &str,
+    now: i64,
+) -> Result<(), crate::CptError> {
+    if reason.trim().is_empty() {
+        return Err("give a reason: what was looked at, and what it showed".into());
+    }
+    let e = load(root, c, id)?;
+    let seen = pin(&e)?;
+    let values = match (made, values) {
+        (true, v) if !v.is_null() => crate::matter::check_value(v)?,
+        (false, v) if !v.is_null() => return Err("a write that was not made has no values".into()),
+        _ => serde_json::Map::new(),
+    };
+    let was_left = with_fates(state, c, |f| {
+        let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
+        if let Some(s) = &fate.settled {
+            return Err(crate::CptError::refused(format!("action {id} was said to be {} already, by {}", if s.made { MADE } else { NOT_MADE }, s.by)));
+        }
+        let was_left = left(root, &e, fate, crate::clock::now_unix());
+        if !fate.unsettled() && !was_left {
+            return Err(crate::CptError::refused(format!(
+                "action {id} is not a write whose outcome is unknown, nor one left as being made ({}{})",
+                format!("{:?}", fate.status).to_lowercase(),
+                fate.outcome.as_deref().map(|o| format!(", {o}")).unwrap_or_default()
+            )));
+        }
+        if fate.sha256.as_ref().is_some_and(|s| s != &seen) {
+            return Err(format!("action {id}: its envelope in out/act changed since it was asked; nothing is said of it").into());
+        }
+        let at = now.max(crate::clock::now_unix());
+        if was_left {
+            // No answer will be recorded any more: it ends here, its outcome unknown.
+            fate.status = Status::Done;
+            fate.outcome = Some("unknown".into());
+            fate.at = Some(at);
+        }
+        fate.settled = Some(Settled { made, by: by.into(), at });
+        Ok(was_left)
+    })?;
+    log(
+        root,
+        &e,
+        "settled",
+        json!({ "made": made, "by": by, "values": values, "left_executing": was_left, "reason": reason.chars().take(500).collect::<String>() }),
+    )?;
+    if let (true, Some(m)) = (made, &e.matter) {
+        crate::matter::record_act(root, c, m, id, &e.action(), "ok", &Value::Object(values), e.matter_state.as_deref())?;
+    }
+    Ok(())
+}
+
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
 /// compartment's secrets in its own memory), speaking MCP over its stdio.
 pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
@@ -807,10 +980,16 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
         }
     });
     let wait = |id: i64, rx: &std::sync::mpsc::Receiver<Value>| -> Result<Value, String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let v = rx.recv_timeout(left).map_err(|_| "the connector did not answer".to_owned())?;
+            // The bridge ends when its connector does: its closed output is known at once,
+            // not after the time an answer may take. Either way no answer came, and the
+            // write may have happened (the outcome is unknown).
+            let v = rx.recv_timeout(left).map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => "the connector did not answer".to_owned(),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => "the connector (or its bridge) ended before it answered".to_owned(),
+            })?;
             if v["id"] == id {
                 return Ok(v);
             }

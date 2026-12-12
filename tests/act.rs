@@ -123,6 +123,13 @@ impl T {
 
     /// The same of the connection `name`, with the same stand-in program.
     fn call_of(&self, name: &str, run: &str, tool: &str, args: Value) -> Value {
+        let (answer, all) = self.try_call(name, "fake.py", run, tool, args);
+        answer.unwrap_or_else(|| panic!("no answer: {all}"))
+    }
+
+    /// The bridge of `name` run by stand-in `program`, given one tools/call: its answer if
+    /// one came, and everything the bridge wrote.
+    fn try_call(&self, name: &str, program: &str, run: &str, tool: &str, args: Value) -> (Option<Value>, String) {
         let mut c = tree::cpt();
         c.args(["__mcp-bridge", "company-b"]);
         self.env(&mut c);
@@ -131,7 +138,7 @@ impl T {
             .env("CPT_RUN", run)
             .env("CPT_ROOT", &self.root)
             .env("CPT_MCP_COMMAND", "python3")
-            .env("CPT_MCP_ARGS", json!([self.base.join("fake.py"), self.base.join("seen.jsonl")]).to_string())
+            .env("CPT_MCP_ARGS", json!([self.base.join(program), self.base.join("seen.jsonl")]).to_string())
             .env("CPT_MCP_ENV", "{}")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -142,17 +149,16 @@ impl T {
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
             json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": args } }),
         ] {
-            writeln!(stdin, "{m}").unwrap();
+            // A bridge that ended already (its connector did) takes no more: not the test's failure.
+            let _ = writeln!(stdin, "{m}");
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
         drop(stdin);
         let o = child.wait_with_output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout);
-        out.lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .find(|v| v["id"] == 9)
-            .unwrap_or_else(|| panic!("no answer: {out} {}", String::from_utf8_lossy(&o.stderr)))
+        let answer = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == 9);
+        (answer, format!("{out} {}", String::from_utf8_lossy(&o.stderr)))
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
@@ -955,4 +961,307 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     assert_eq!(t.seen().len(), before + 2, "the connector saw none of them");
     let m = tick();
     assert_eq!(m["state"], "implement", "only the accepted work moves it: {m}");
+}
+
+// ---- a connector that ends before it answers ------------------------------------------------
+
+const LIVE: &str = "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n";
+
+impl T {
+    /// The connection `fake`, run by the stand-in `program` beside fake.py.
+    fn connector(&self, program: &str) {
+        fs::write(
+            self.config.join("connections.toml"),
+            format!(
+                "[fake]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"{}\", \"{}\"]\nreads = [\"search\"]\n\
+                 effects = {{ \"create_*\" = \"reversible\", \"merge\" = \"irreversible\" }}\n",
+                self.base.join(program).display(),
+                self.base.join("seen.jsonl").display()
+            ),
+        )
+        .unwrap();
+    }
+
+    /// `crash.py`: the stand-in connector, which ends at a tools/call once it has seen it.
+    fn crashing(&self) {
+        fs::write(self.base.join("crash.py"), FAKE.replace("        seen.flush()\n", "        seen.flush()\n        sys.exit(1)\n")).unwrap();
+        self.connector("crash.py");
+    }
+
+    fn waits_for(&self) -> String {
+        let (ok, v, all) = self.cpt(&["matter", "list"]);
+        assert!(ok, "{all}");
+        v["items"][0]["waits_for"].as_str().unwrap_or_default().to_owned()
+    }
+}
+
+#[test]
+fn a_connector_that_ends_before_it_answers_is_known_at_once_and_the_outcome_stays_unknown() {
+    let t = T::new();
+    t.crashing();
+    t.policy(LIVE);
+    let started = std::time::Instant::now();
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"x\"}"]);
+    assert!(!ok && v["done"] == true && v["outcome"] == "unknown", "{all}");
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("ended before it answered")), "{all}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(120), "known after {:?}: not at once", started.elapsed());
+    assert_eq!(t.seen().len(), 1, "the call reached the connector: it may have been made");
+    let acts = t.acts();
+    assert_eq!((acts[0]["status"].as_str(), acts[0]["outcome"].as_str()), (Some("done"), Some("unknown")), "{acts:?}");
+    assert!(acts[0]["next"].as_str().is_some_and(|n| n.contains("cpt act settle")), "{acts:?}");
+    // cpt does not make it again by itself.
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().len(), 1);
+    // A session's inline write the same: its bridge ends with the connector, no answer is
+    // made up, and the write is not left as being made.
+    t.launch("r1", None);
+    let (answer, all) = t.try_call("fake", "crash.py", "r1", "create_issue", json!({ "title": "y" }));
+    assert!(answer.is_none(), "{all}");
+    assert_eq!(t.seen().len(), 2);
+    let acts = t.acts();
+    assert!(acts.iter().all(|a| a["status"] == "done" && a["outcome"] == "unknown"), "{acts:?}");
+}
+
+#[test]
+fn a_states_do_of_unknown_outcome_is_asked_again_only_once_someone_says_it_was_not_made() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy(LIVE);
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    // From now on the connector ends when it is called: the merge's answer never comes.
+    t.crashing();
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 1);
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    assert_eq!((merge["status"].as_str(), merge["outcome"].as_str()), (Some("done"), Some("unknown")), "{merge}");
+    let id = merge["act"].as_str().unwrap().to_owned();
+    // Not asked again by itself; the matter is held, and its list says what it waits for.
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 1);
+    assert!(cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"));
+    let waits = t.waits_for();
+    assert!(waits.contains(&id) && waits.contains("cpt act settle"), "{waits}");
+    // Lifting the hold alone changes nothing: nobody has said whether it was made.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    t.connector("fake.py");
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 1);
+    // Who may say so: the person, or a rule that names this very word. A rule that makes
+    // writes does not, nor one that names the other word.
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
+    assert!(!ok && all.contains("no rule delegates it"), "{all}");
+    t.policy(&format!("{LIVE}{LIVE}what = [\"made\"]\n"));
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
+    assert!(!ok && all.contains("no rule delegates it"), "{all}");
+    t.policy(&format!("{LIVE}{LIVE}what = [\"not-made\"]\n"));
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "not-made"]);
+    assert!(!ok && all.contains("--reason"), "{all}");
+    let (ok, v, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
+    assert!(ok && v["made"] == false && v["by"].as_str().is_some_and(|b| b.starts_with("policy:")), "{all}");
+    assert_eq!(merges(), 1, "saying so makes nothing");
+    // Said once.
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "made", "--reason", "after all"]);
+    assert!(!ok && all.contains("nothing was said yet"), "{all}");
+    assert!(!t.waits_for().contains("cpt act settle"));
+    // Now the state's do is asked again, through the same decision, and its answer ends the matter.
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 2);
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!((m["state"].as_str(), m["status"].as_str()), (Some("done"), Some("done")), "{m}");
+    let events: Vec<String> = t.log().iter().filter(|l| l["act"] == id.rsplit('/').next().unwrap()).map(|l| l["event"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(events, ["executing", "done", "settled"]);
+}
+
+#[test]
+fn a_write_of_unknown_outcome_said_to_be_made_moves_its_matter_and_is_not_asked_again() {
+    let t = T::new();
+    t.opened();
+    t.crashing();
+    t.policy(LIVE);
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"x\"}", "--matter", "m1"]);
+    assert!(!ok && v["outcome"] == "unknown", "{all}");
+    let id = v["act"].as_str().unwrap().to_owned();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["state"], "draft", "an unknown outcome moves nothing: {m}");
+    assert!(t.waits_for().contains(&id), "{}", t.waits_for());
+    t.policy(&format!("{LIVE}{LIVE}what = [\"made\"]\n"));
+    // What the answer would have carried is plain and small; a write not made has none.
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "made", "--reason", "issue 7 is there", "--values", "{\"number\":[7]}"]);
+    assert!(!ok && all.contains("--values"), "{all}");
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "x", "--values", "{\"number\":7}"]);
+    assert!(!ok && all.contains("--values"), "{all}");
+    let (ok, v, all) = t.cpt(&["act", "settle", &id, "made", "--reason", "issue 7 is there", "--values", "{\"number\":7}"]);
+    assert!(ok && v["made"] == true && v["next"] == "cpt matter tick", "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!((m["state"].as_str(), m["vars"]["issue"].as_str()), (Some("done"), Some("7")), "{m}");
+    assert_eq!(t.seen().len(), 1, "it is not made again");
+    // Only a write whose outcome is unknown is spoken of; a session never says so.
+    t.connector("fake.py");
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue"]);
+    assert!(ok && v["outcome"] == "ok", "{all}");
+    let (ok, _, all) = t.cpt(&["act", "settle", v["act"].as_str().unwrap(), "made", "--reason", "x"]);
+    assert!(!ok && all.contains("not a finished write whose outcome is unknown"), "{all}");
+    let mut c = tree::cpt();
+    c.args(["act", "settle", &id, "made", "--reason", "x"]).current_dir(&t.root).stdin(Stdio::null());
+    t.env(&mut c);
+    assert!(!c.env("CPT_SESSION", "company-b").output().unwrap().status.success());
+}
+
+#[test]
+fn a_write_left_as_being_made_waits_for_the_same_word_once_its_call_cannot_still_run() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    // Reversible writes by rule; the state's merge waits for a decision.
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    t.cpt(&["matter", "tick"]);
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    assert_eq!(merge["status"], "pending", "{merge}");
+    let id = merge["act"].as_str().unwrap().to_owned();
+    let short = id.rsplit('/').next().unwrap().to_owned();
+    // cpt was stopped while it made the call: the fate says executing, and no answer will
+    // ever be recorded (as the file is left then).
+    let file = t.state.join("act/company-b.json");
+    let leave = |seconds_ago: i64| {
+        let mut all: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        all[&short]["status"] = json!("executing");
+        all[&short]["at"] = json!(cpt::clock::now_unix() - seconds_ago);
+        fs::write(&file, all.to_string()).unwrap();
+    };
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    t.policy(&format!("{LIVE}{LIVE}what = [\"not-made\"]\n"));
+    // A moment ago: the call may still be under way, so nothing is said of it.
+    leave(5);
+    let (ok, _, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
+    assert!(!ok && all.contains("nothing was said yet"), "{all}");
+    assert!(!t.waits_for().contains("cpt act settle"), "{}", t.waits_for());
+    // Longer ago than any call of cpt's lasts: it was left. The lists say what it waits for,
+    // and cpt does not ask again by itself.
+    leave(3000);
+    let waits = t.waits_for();
+    assert!(waits.contains(&id) && waits.contains("cpt act settle"), "{waits}");
+    let left = t.acts().into_iter().find(|a| a["act"] == id.as_str()).unwrap();
+    assert!(left["next"].as_str().is_some_and(|n| n.contains("cpt act settle")), "{left}");
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(merges(), 0);
+    let (ok, v, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
+    assert!(ok && v["made"] == false, "{all}");
+    let left = t.acts().into_iter().find(|a| a["act"] == id.as_str()).unwrap();
+    assert_eq!((left["status"].as_str(), left["outcome"].as_str()), (Some("done"), Some("unknown")), "{left}");
+    // Now the state's do is asked again and its answer ends the matter.
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 1);
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["state"], "done", "{m}");
+    // An answer that comes after all changes nothing of what was said, tells no matter, and
+    // is recorded as late.
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let late = cpt::act::finish(&t.root, &t.state, &c, &short, &Ok(json!({ "result": {} })), cpt::clock::now_unix());
+    assert!(late.unwrap_err().message.contains("after it was said to be not-made"));
+    let left = t.acts().into_iter().find(|a| a["act"] == id.as_str()).unwrap();
+    assert_eq!(left["outcome"], "unknown", "{left}");
+    assert!(t.log().iter().any(|l| l["act"] == short.as_str() && l["event"] == "done" && l["after_settled"] == true));
+}
+
+/// The dev connector of the software-factory kit, given `lines` on its stdin: its answers.
+fn dev_mcp(env: &[(&str, &std::path::Path)], lines: &[Value]) -> Vec<Value> {
+    let mut c = Command::new("python3");
+    c.arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin/dev-mcp.py"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()))
+        .env("GH_TOKEN", "ghp_not-a-real-token")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for l in lines {
+        let _ = writeln!(stdin, "{l}");
+    }
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "the connector ended badly: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+#[test]
+fn the_dev_connector_answers_an_error_when_a_tool_raises_and_goes_on() {
+    let t = T::new();
+    let call = |id: u32, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    // Arguments no tool expects (a list): the tool raises. The next call is still answered.
+    let out = dev_mcp(
+        &[("DEV_MCP_ALLOWED_ROOT", t.base.as_path())],
+        &[
+            call(1, "publish", json!(["ghp_not-a-real-token"])),
+            call(2, "cargo_test", json!({ "dir": "/nowhere" })),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+            // What raises outside a tool does not end it either: a name that is no text,
+            // parameters that are no object.
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": ["publish"], "arguments": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": "publish" }),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list" }),
+        ],
+    );
+    assert_eq!(out.len(), 6, "{out:?}");
+    assert_eq!((out[3]["error"]["message"].as_str(), out[4]["error"]["message"].as_str()), (Some("unknown tool"), Some("unknown tool")), "{out:?}");
+    assert!(out[5]["result"]["tools"].is_array(), "{}", out[5]);
+    let first = &out[0]["result"];
+    assert_eq!((first["isError"].as_bool(), first["structuredContent"]["status"].as_str()), (Some(true), Some("error")), "{first}");
+    let said = first["structuredContent"]["summary"].as_str().unwrap();
+    assert!(said.contains("publish raised") && said.contains("AttributeError"), "{said}");
+    assert!(!out[0].to_string().contains("ghp_not-a-real-token"), "the token is in no answer: {}", out[0]);
+    assert!(out[1]["result"]["structuredContent"]["summary"].as_str().is_some_and(|s| s.contains("outside the allowed root")), "{}", out[1]);
+    assert!(out[2]["result"]["tools"].is_array(), "{}", out[2]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_dev_connectors_publish_reads_the_matters_own_note_only_and_goes_on_without_one() {
+    let t = T::new();
+    let (trees, notes) = (t.base.join("trees"), t.base.join("notes"));
+    let tree = trees.join("m1");
+    fs::create_dir_all(&tree).unwrap();
+    fs::create_dir_all(&notes).unwrap();
+    let git = |args: &[&str]| Command::new("git").args(args).current_dir(&tree).output().unwrap();
+    assert!(git(&["init", "-q"]).status.success(), "git is needed for this test");
+    fs::write(tree.join("change.txt"), "a change").unwrap();
+    // Another matter's note is a link that leads nowhere; this matter has none.
+    std::os::unix::fs::symlink(t.base.join("gone.md"), notes.join("m9.md")).unwrap();
+    let env = [("DEV_MCP_ALLOWED_ROOT", t.base.as_path()), ("DEV_MCP_TREES", trees.as_path()), ("DEV_MCP_NOTES", notes.as_path())];
+    let publish = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "publish", "arguments": { "matter": "m1" } } });
+    let subject = || String::from_utf8_lossy(&git(&["log", "-1", "--format=%s"]).stdout).trim().to_owned();
+    // It gets as far as the push (there is no remote): the note was no reason to fail.
+    let out = dev_mcp(&env, std::slice::from_ref(&publish));
+    assert_eq!(out[0]["result"]["structuredContent"]["failed"], "push", "{}", out[0]);
+    assert_eq!(subject(), "Change from the software factory (m1)");
+    // Its own note, once there, is the one read; and its own note that cannot be read is none.
+    fs::write(notes.join("m1.md"), "# Fix the crash\n\nbody\n").unwrap();
+    fs::write(tree.join("change.txt"), "another").unwrap();
+    let out = dev_mcp(&env, std::slice::from_ref(&publish));
+    assert_eq!(out[0]["result"]["structuredContent"]["failed"], "push", "{}", out[0]);
+    assert_eq!(subject(), "Fix the crash");
+    fs::remove_file(notes.join("m1.md")).unwrap();
+    std::os::unix::fs::symlink(t.base.join("gone.md"), notes.join("m1.md")).unwrap();
+    fs::write(tree.join("change.txt"), "a third").unwrap();
+    let out = dev_mcp(&env, std::slice::from_ref(&publish));
+    assert_eq!(out[0]["result"]["structuredContent"]["failed"], "push", "{}", out[0]);
+    assert_eq!(subject(), "Change from the software factory (m1)");
 }

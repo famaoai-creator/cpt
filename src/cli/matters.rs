@@ -108,6 +108,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let (_, flags) = flags_of(rest, &["compartment"], "cpt matter list")?;
             let mut out = Vec::new();
             let waiting_acts = cpt::act::pending(&root, &state)?;
+            let unsettled_acts = cpt::act::unsettled(&root, &state)?;
             for c in cpt::intake::compartments(&root)? {
                 if flags.get("compartment").is_some_and(|x| x != c.id.as_str()) {
                     continue;
@@ -120,7 +121,24 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
                         .filter(|(e, _)| e.compartment == c.id && e.matter.as_deref() == Some(m.id.as_str()))
                         .map(|(e, _)| format!("{}/{}", c.id, e.id))
                         .collect();
-                    let waits_for = if let Some(h) = &held {
+                    // A write no answer came back from: cpt does not make it again, nor go on,
+                    // until someone who looked says whether it was made.
+                    let unknown: Vec<String> = unsettled_acts
+                        .iter()
+                        .filter(|(e, _)| m.status == cpt::matter::Status::Active && e.compartment == c.id && e.matter.as_deref() == Some(m.id.as_str()))
+                        // Of this stay in its state: an earlier stay's no longer keeps it.
+                        .filter(|(e, _)| e.matter_state.as_deref().is_none_or(|s| s == m.state) && e.matter_entry.is_none_or(|s| s == m.entered_seq))
+                        .map(|(e, _)| format!("{}/{}", c.id, e.id))
+                        .collect();
+                    let waits_for = if !unknown.is_empty() {
+                        format!(
+                            "someone to say whether write {} was made, no answer to it was recorded (cpt act settle <write> {}|{} --reason <text>){}",
+                            unknown.join(", "),
+                            cpt::act::MADE,
+                            cpt::act::NOT_MADE,
+                            held.as_ref().map(|h| format!("; then held ({h}): cpt unhold {h}")).unwrap_or_default()
+                        )
+                    } else if let Some(h) = &held {
                         format!("held ({h}): cpt autonomy release")
                     } else if !acts.is_empty() {
                         format!("a decision on write {} (cpt queue)", acts.join(", "))
@@ -339,7 +357,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
     }
 }
 
-/// `cpt act list | show | request | read | deliver | withdraw`.
+/// `cpt act list | show | request | read | deliver | withdraw | settle`.
 pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt act", env_session)?;
     let root = root_of(None, cwd)?;
@@ -442,6 +460,61 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let ok = v["outcome"] == "ok";
             print_json("cpt.act-read/1", &v);
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        ["settle", r, word, rest @ ..] => {
+            let (_, flags) = flags_of(rest, &["values", "reason"], "cpt act settle")?;
+            let made = match *word {
+                w if w == cpt::act::MADE => true,
+                w if w == cpt::act::NOT_MADE => false,
+                _ => return Err(usage_of(&["act", "settle"])),
+            };
+            let reason = flags.get("reason").filter(|x| !x.trim().is_empty()).ok_or("--reason <what you looked at, and what it showed>")?;
+            let (c, id) = split(r)?;
+            let e = cpt::act::load(&root, &c, &id)?;
+            if !cpt::act::fates(&state, &c)?.get(&id).is_some_and(|f| cpt::act::waits_for_word(&root, &e, f, cpt::clock::now_unix())) {
+                return Err(CptError::refused(format!(
+                    "{r} is not a finished write whose outcome is unknown (nor one left as being made) and of which nothing was said yet (cpt act show {r})"
+                )));
+            }
+            let values: serde_json::Value = match flags.get("values") {
+                Some(v) => serde_json::from_str(v).map_err(|e| format!("--values: {e}"))?,
+                None => serde_json::Value::Null,
+            };
+            // Before anyone decides: values are a made write's, small and plain.
+            match (made, values.is_null()) {
+                (_, true) => {}
+                (true, false) => drop(cpt::matter::check_value(&values).map_err(|e| format!("--values: {e}"))?),
+                (false, false) => return Err("--values is for a write that was made".into()),
+            }
+            // The matter as it is now, for the decision: said after the fact, so not only
+            // while its state still lists the write.
+            let matter = e.matter.as_deref().and_then(|m| cpt::matter::load(&root, &c).ok()?.remove(m));
+            let mctx = matter.as_ref().map(|m| cpt::act::MatterCtx {
+                id: m.id.clone(),
+                process: m.process.clone(),
+                state: m.state.clone(),
+                visited: m.visits.keys().cloned().collect(),
+                vars: m.vars.clone(),
+                entered_seq: m.entered_seq,
+            });
+            // The person, or a rule whose `what` names this very word (never one that only
+            // makes writes).
+            let subject = format!("{c}:{id}");
+            let mut a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
+            a.what = *word;
+            let (by, _) = person_or_rule("cpt act settle", &a, env_session, &root, None)?;
+            cpt::act::settle(&root, &state, &c, &id, made, &values, reason, &by, cpt::clock::now_unix())?;
+            let held = match &matter {
+                Some(m) => cpt::autonomy::held(&state, &cpt::matter::scopes(&c, &m.process, &m.id))?.map(|h| h.scope),
+                None => None,
+            };
+            let next = match (&matter, &held) {
+                (Some(_), Some(h)) => format!("cpt unhold {h}, then cpt matter tick"),
+                (Some(_), None) => "cpt matter tick".to_owned(),
+                (None, _) => String::new(),
+            };
+            print_json("cpt.act-settle/1", &json!({ "act": r, "made": made, "by": by, "matter": e.matter, "held": held, "next": next }));
+            Ok(ExitCode::SUCCESS)
         }
         ["withdraw", r] => {
             let (c, id) = split(r)?;

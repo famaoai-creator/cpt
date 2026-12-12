@@ -879,13 +879,16 @@ fn unheld_after(root: &Path, c: &Compartment, m: &Matter, at: Option<i64>) -> Re
 
 fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
     // A done reversible write whose connector answered with an error may be asked again
-    // after the matter's hold is lifted. An unknown answer is never repeated: whether the
-    // write happened is not known.
+    // after the matter's hold is lifted. An unknown answer is never repeated by itself:
+    // whether the write happened is not known, until someone who looked says it was not
+    // made (`crate::act::settle`); said to be made, it is not asked again either.
     for (e, f) in do_acts(root, state, c, m, tool)? {
         let retriable = f.status == crate::act::Status::Done
-            && f.outcome.as_deref() == Some("error")
-            && e.effect == crate::act::Effect::Reversible
-            && unheld_after(root, c, m, f.at)?;
+            && match f.outcome.as_deref() {
+                Some("error") => e.effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?,
+                Some("unknown") => f.settled.as_ref().is_some_and(|s| !s.made),
+                _ => false,
+            };
         if !retriable {
             return Ok(true);
         }
@@ -895,7 +898,12 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
 
 fn do_errored(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
     for (_, f) in do_acts(root, state, c, m, tool)? {
-        if f.status == crate::act::Status::Done && matches!(f.outcome.as_deref(), Some("error" | "unknown")) && !unheld_after(root, c, m, f.at)? {
+        // An unknown outcome someone has spoken of (made or not) is no longer one to hold for.
+        if f.status == crate::act::Status::Done
+            && matches!(f.outcome.as_deref(), Some("error" | "unknown"))
+            && f.settled.is_none()
+            && !unheld_after(root, c, m, f.at)?
+        {
             return Ok(true);
         }
     }

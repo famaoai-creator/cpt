@@ -6,20 +6,32 @@ E2a  retries. Two ticks of one matter, each under the matter lock (src/matter.rs
 tick is one locked section, but the call it makes inline is long, and the person's hold and
 unhold (src/autonomy.rs hold/unhold, not under the matter lock) and the clock run meanwhile.
 A tick, holding the lock:
-  check    held? -> stop. do_errored: a Done error|unknown fate with no unhold after its `at`
-           -> hold the matter, stop. do_already_asked: a fate that is not (Done, error,
-           reversible, unhold after its `at`) -> stop. Else request (a live rule: inline):
-           envelope + fate Executing, at = now.
-  call     the connector answers ok / error / nothing (unknown), or the process dies
-           (the fate stays Executing; the lock is let go).
+  check    held? -> stop. do_errored: a Done error|unknown fate nobody has spoken of, with no
+           unhold after its `at` -> hold the matter, stop. do_already_asked: a fate that is
+           neither (Done, error, reversible, unhold after its `at`) nor (Done, unknown, said
+           not made) -> stop. Else request (a live rule: inline): envelope + fate Executing,
+           at = now.
+  call     the connector answers ok / error / nothing (unknown: it did not answer in time, or
+           it or its bridge ended, which cpt now knows at once), or the process dies (the
+           fate stays Executing; the lock is let go).
   finish   fate Done(outcome), at = (old) the time it was asked / (fixed) the time the answer
            came; the lock is let go.
+Someone who looked (the person, or a rule that names the word) says of a Done fate whose
+outcome is unknown that it was made or that it was not (src/act.rs settle: under the fates
+lock, once, never of a fate whose call is under way). Of a fate left Executing by a process
+that died they may say the same (src/act.rs left): it is then Done(unknown) with the word.
+It runs beside the ticks.
 unheld_after compares the unhold row's time (seconds) with `at`: old `>=`, fixed `>`.
 The clock counts whole seconds and never goes back.
 Invariants:
   R1 a second request for the stay only when every earlier one ended Done(error) and the
-     person lifted a hold after that answer came (in the order things happened)
-  R2 never a request after one whose outcome is unknown, or that never finished
+     person lifted a hold after that answer came, or ended Done(unknown) and was said not
+     to be made after it ended (in the order things happened)
+  R2 never a request after one whose outcome is unknown and of which that was not said, or
+     that never finished (and of which nothing was said after its process died)
+  R3 never a request after one that was said to be made
+`early=True`: a mutation, the word may be said while the call is under way.
+`made_again=True`: a mutation, do_already_asked lets a write said to be made be asked again.
 
 E2b  a stale request. No live rule: the do waits (Pending). The matter goes A -> B -> A (a
 re-entry is a new request: do_acts matches `matter_entry`), so A's second stay asks again.
@@ -38,14 +50,33 @@ MAX_REQ = 3
 MAX_UNHOLD = 2
 
 
-def retry_model(old=False):
-    # reqs: tuple of (status, outcome, at, unheld_after_answer)
+def retry_model(old=False, early=False, made_again=False):
+    # reqs: tuple of (status, outcome, at, unheld_after_answer, said)
+    #   said: "" nothing; "made" / "not" said of a finished write (act::settle, under the
+    #   fates lock: only a Done fate whose outcome is unknown, once); "early" said not made
+    #   while the call was still under way (only in the mutation `early`).
     # state: (sec, held, unholds(tuple of secs), reqs, lock_owner, pcs, bad)
     init = (0, False, (), (), "", ("idle", "idle"), "")
     TICKS = ("T1", "T2")
 
     def unheld_after(unholds, at):
         return any((u >= at) if old else (u > at) for u in unholds)
+
+    def again(r, unholds):
+        """do_already_asked's `retriable`: this request does not stand in the way of another."""
+        st, oc, at, _, said = r
+        if st != "done":
+            return False
+        if oc == "error":
+            return unheld_after(unholds, at)
+        if oc == "unknown":
+            return said in ("not", "early") or (made_again and said == "made")
+        return False
+
+    def rightly(r):
+        """The same, in the order things happened: what R1-R3 allow."""
+        st, oc, _, ua, said = r
+        return st == "done" and ((oc == "error" and ua) or (oc == "unknown" and said == "not"))
 
     def actions(s):
         sec, held, unholds, reqs, owner, pcs, bad = s
@@ -58,8 +89,27 @@ def retry_model(old=False):
             out.append((f"person holds the matter (s{sec})", (sec, True, unholds, reqs, owner, pcs, bad)))
         elif len(unholds) < MAX_UNHOLD:
             # Every request already answered now has an unhold after its answer.
-            reqs2 = tuple((st, oc, at, ua or st == "done") for st, oc, at, ua in reqs)
+            reqs2 = tuple((st, oc, at, ua or st == "done", said) for st, oc, at, ua, said in reqs)
             out.append((f"person lifts the hold (s{sec})", (sec, False, unholds + (sec,), reqs2, owner, pcs, bad)))
+        # Someone who looked says whether a write of unknown outcome was made (cpt act settle:
+        # the person or a rule; not under the matter lock, under the fates lock). Once.
+        for i, (st, oc, at, ua, said) in enumerate(reqs):
+            if said:
+                continue
+            if st == "done" and oc == "unknown":
+                for word in ("not", "made"):
+                    r2 = reqs[:i] + ((st, oc, at, ua, word),) + reqs[i + 1:]
+                    out.append((f"someone says request {i + 1} was {'not made' if word == 'not' else 'made'}", (sec, held, unholds, r2, owner, pcs, bad)))
+            elif st == "executing" and owner == "":
+                # Left as being made: the process that made the call died, no answer will be
+                # recorded (act::left: older than any call lasts, its session ended). The
+                # word finishes it as unknown, now, and is kept with it.
+                for word in ("not", "made"):
+                    r2 = reqs[:i] + (("done", "unknown", sec, False, word),) + reqs[i + 1:]
+                    out.append((f"someone says request {i + 1}, left as being made, was {'not made' if word == 'not' else 'made'}", (sec, held, unholds, r2, owner, pcs, bad)))
+            elif early and st == "executing":
+                r2 = reqs[:i] + ((st, oc, at, ua, "early"),) + reqs[i + 1:]
+                out.append((f"someone says request {i + 1} was not made, while it is being made", (sec, held, unholds, r2, owner, pcs, bad)))
         for k, t in enumerate(TICKS):
             pc = pcs[k]
 
@@ -71,23 +121,25 @@ def retry_model(old=False):
                 if held:
                     go("idle", label="held: nothing")
                     continue
-                errored = any(st == "done" and oc in ("error", "unknown") and not unheld_after(unholds, at) for st, oc, at, _ in reqs)
+                errored = any(st == "done" and oc in ("error", "unknown") and not said and not unheld_after(unholds, at) for st, oc, at, _, said in reqs)
                 if errored:
                     go("idle", held=True, label="do_errored: hold the matter")
                     continue
-                asked = any(not (st == "done" and oc == "error" and unheld_after(unholds, at)) for st, oc, at, _ in reqs)
+                asked = any(not again(r, unholds) for r in reqs)
                 if asked or len(reqs) >= MAX_REQ:
                     go("idle", label="do_already_asked: nothing")
                     continue
                 why = ""
-                if any(not (st == "done" and oc == "error" and ua) for st, oc, at, ua in reqs):
-                    why = "R1/R2: asked again without an unhold after the earlier answer (or after an unknown one)"
-                go("call", reqs=reqs + (("executing", "", sec, False),), owner=t, bad=why, label=f"request (inline), fate executing at s{sec}")
+                if any(r[4] == "made" for r in reqs):
+                    why = "R3: asked again after a write that was said to be made"
+                elif any(not rightly(r) for r in reqs):
+                    why = "R1/R2: asked again without an unhold after the earlier answer, or after an unknown one nobody said (after it ended) was not made"
+                go("call", reqs=reqs + (("executing", "", sec, False, ""),), owner=t, bad=why, label=f"request (inline), fate executing at s{sec}")
             elif pc == "call":
                 i = len(reqs) - 1
                 for oc in ("ok", "error", "unknown"):
                     at = reqs[i][2] if old else sec
-                    r2 = reqs[:i] + (("done", oc, at, False),)
+                    r2 = reqs[:i] + (("done", oc, at, False, reqs[i][4]),)
                     go("idle", reqs=r2, owner="", label=f"answer {oc}; finish: done, at s{at}")
                 go("idle", owner="", label="dies during the call (fate stays executing)")
         return out
@@ -136,7 +188,9 @@ if __name__ == "__main__":
     ok = True
     print("E2a a state's do: asked again only after an error the person saw")
     ok &= not report("before the fix (expect: an unhold during the call lets the error be asked again)", check(*retry_model(old=True)))
-    ok &= report("as fixed: R1, R2", check(*retry_model()))
+    ok &= not report("mutation: said not made while the call is under way (expect: asked again on a word nobody could have checked)", check(*retry_model(early=True)))
+    ok &= not report("mutation: a write said to be made may be asked again (expect: asked after one that was made)", check(*retry_model(made_again=True)))
+    ok &= report("as fixed: R1, R2, R3", check(*retry_model()))
     print("E2b a do asked in an earlier stay")
     ok &= not report("before the fix (expect: the first stay's do is made in the second)", check(*stale_model(old=True)))
     ok &= report("as fixed: S1", check(*stale_model()))
