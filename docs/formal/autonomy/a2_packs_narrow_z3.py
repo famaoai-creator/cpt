@@ -130,9 +130,11 @@ def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
     return s.check()
 
 
-def first_match(refuse_in_place=False):
+def first_match(refuse_in_place=False, compare=False):
     """Two rules of one keyed decision (share), both matching; one pack's keys_min, absent
-    or present. consider takes the first rule left."""
+    or present. consider takes the first rule left. Modes only: the implementation compares
+    the outcomes after the whole pipeline (windows, Cedar, the keys' record), of which the
+    written modes here are the widest."""
     k1, k2, n = Int("k1"), Int("k2"), Int("keys_min")
     live1, live2, pack = Bool("live1"), Bool("live2"), Bool("pack")
     s = Solver()
@@ -141,9 +143,15 @@ def first_match(refuse_in_place=False):
     def rank(with_pack):
         drop1 = And(BoolVal(with_pack), pack, k1 < n)
         drop2 = And(BoolVal(with_pack), pack, k2 < n)
+        r1 = If(live1, 3, 1)
+        if compare:
+            # The short rule never decides; what would decide instead goes on only when it
+            # is no wider than what the short rule would have answered, else the person's.
+            r2 = If(Not(drop2), If(live2, 3, 1), 0)
+            return If(Not(drop1), r1, If(r2 <= r1, r2, 0))
         if refuse_in_place:
-            return If(drop1, 0, If(live1, 3, 1))
-        return If(Not(drop1), If(live1, 3, 1), If(Not(drop2), If(live2, 3, 1), 0))
+            return If(drop1, 0, r1)
+        return If(Not(drop1), r1, If(Not(drop2), If(live2, 3, 1), 0))
 
     s.add(rank(True) > rank(False))
     r = s.check()
@@ -189,6 +197,9 @@ if __name__ == "__main__":
     ok &= r == sat
     r, _, _ = first_match(refuse_in_place=True)
     print(f"  {'OK  ' if r == unsat else 'FAIL'} several rules, a dropped rule refusing in its place: never wider ({'proved' if r == unsat else 'counterexample'})")
+    ok &= r == unsat
+    r, _, _ = first_match(compare=True)
+    print(f"  {'OK  ' if r == unsat else 'FAIL'} several rules, a short rule measured against what takes its place (narrower goes on, wider is the person's): never wider ({'proved' if r == unsat else 'counterexample'})")
     ok &= r == unsat
     r1, r2 = gate(), gate(True)
     print(f"  {'OK  ' if r1 == unsat and r2 == unsat else 'FAIL'} the gate: allowed => the core allowed; more policies never allow more ({'proved' if r1 == unsat and r2 == unsat else 'counterexample'})")

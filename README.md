@@ -1423,7 +1423,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `sample_min`：抜き取る割合の下限
   - `daily_max`、`hours`：1 日の件数と時間帯
   - `[breaker]`：ブレーカーの上限（方針の値と既定値（失敗3回、不同意1回）より緩い値は効きません）
-  - `keys_min`：鍵の最低数
+  - `keys_min`：鍵の最低数。足りない規則は決めず、代わりの規則が広げる方向なら人に回ります
   - `keep_days_min`：ログを残す最低日数
   - `until_max_days`、`grace_max_days`：規則が作るコンパートメントの期限と猶予の上限（期限の無いものは規則では作れなくなります）
   - `close_requires_handover = true`：引き渡しの済んでいないコンパートメントのデータを、規則が消すこと（`cpt close --delete-data`）を断ります。データを残す close は規則のままです。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.handed_over };` と同じです
@@ -1546,7 +1546,7 @@ forbid (principal, action, resource) when { context.minute < 480 || context.minu
 - **注釈：** `@id`、`@mode("shadow"|"live")`（既定は shadow）、`@sample("0.1")`、`@daily("5")`、`@keys("checker,second")`、`@keep_days("30")`、`@reason`。知らない注釈（`@modee` など）は読み込みで断ります。
 - **TOML と同じ必須項目：** release には `@keys`、prune には `@keep_days`。`@keys` は share、handover、release、send、act、answer、knowledge、dispatch だけです。
 - **forbid は人の除外：** 同じファイルの forbid は、パックと同じようにすべての規則にかかります。
-- **パックが先に効く：** TOML パックの forbid と `keys_min` は、規則の判断を減らします。残りがなければ規則は落ちます。抜き取り率・上限・時間帯も畳み込みます。
+- **パックが先に効く：** TOML パックの forbid は規則の判断を減らし、残りがなければ規則は落ちます。`keys_min` で鍵の足りない規則はその判断を決めませんが、方針には残り、代わりに決まるものが狭まるか等しいときだけ進みます（広がれば人に回ります）。抜き取り率・上限・時間帯も畳み込みます。
 - **規則とcpt の値を結び付ける：** cpt は畳み込み後の id・mode・鍵の数・抜き取り率を、permit の `when` に書き足して評価します。context と規則が食い違うことはありません。
 
 ```cedar

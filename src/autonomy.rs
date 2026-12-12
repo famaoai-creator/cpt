@@ -489,6 +489,11 @@ pub struct Effective {
     pub shadowed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_agreed_min: Option<u32>,
+    /// The decisions a pack's `keys_min` leaves this rule too few keys for, and why: it
+    /// never decides them, and no wider rule decides in its place (see `consider`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
+    pub keys_short: BTreeMap<String, String>,
     /// close: a pack that says `close_requires_handover` (its name): the rule deletes no
     /// data before the compartment is handed over.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -837,9 +842,10 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             dropped.push(say(format!("pack '{name}' forbids delegating {}", r.decision)));
             continue;
         }
+        // A rule short of keys is not dropped: it never decides, but it keeps a wider
+        // rule behind it from deciding in its place (consider measures them).
         if let Some((name, n)) = packs.iter().find_map(|(name, p)| p.keys_min.get(&r.decision).filter(|n| (r.keys.len() as u32) < **n).map(|n| (name, n))) {
             dropped.push(say(format!("pack '{name}' needs {n} key(s) for {}; the rule names {}", r.decision, r.keys.len())));
-            continue;
         }
         let decisions = vec![r.decision.clone()];
         rules.push(fold(&packs, id, r, decisions, POLICY_FILE.into(), None));
@@ -924,9 +930,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             // What the TOML packs take away, per decision.
             let mut decisions = spec.actions.clone();
             decisions.retain(|d| !packs.values().any(|p| p.forbid.contains(d)));
-            decisions.retain(|d| !packs.values().any(|p| p.keys_min.get(d).is_some_and(|n| (rule.keys.len() as u32) < *n)));
             if decisions.is_empty() {
-                dropped.push(say("the packs forbid every decision it names (or need more keys)".into()));
+                dropped.push(say("the packs forbid every decision it names".into()));
                 continue;
             }
             let written_in = format!("{CEDAR_FILE} ({})", spec.name);
@@ -1105,6 +1110,14 @@ fn fold(
             agreed_min = Some(agreed_min.map_or(n, |m| m.max(n)));
         }
     }
+    let mut keys_short = BTreeMap::new();
+    for (name, p) in packs {
+        for d in &decisions {
+            if let Some(n) = p.keys_min.get(d).filter(|n| (rule.keys.len() as u32) < **n) {
+                keys_short.entry(d.clone()).or_insert_with(|| format!("pack '{name}' needs {n} key(s) for {d}; the rule names {}", rule.keys.len()));
+            }
+        }
+    }
     Effective {
         id,
         rule,
@@ -1113,6 +1126,7 @@ fn fold(
         bound,
         windows,
         shadowed_by,
+        keys_short,
         shadow_agreed_min: agreed_min,
         requires_handover,
         requires_backup,
@@ -1614,7 +1628,27 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
     // source. A general session answer rule cannot grant access to an extension.
     let explicit_source = a.bystanders || (a.decision == "answer" && a.source.is_some());
     let names_source = |e: &Effective| !explicit_source || (a.source.is_some() && e.bound.is_none() && e.rule.source.as_deref() == a.source);
-    let Some(e) = p.rules.iter().find(|e| takes(e) && names_source(e)) else {
+    // The first rule that takes the ask decides. A rule a pack's keys_min leaves short
+    // of keys for it never decides — but neither does a wider rule take its place: what
+    // would decide instead is measured against what the short rule would have answered
+    // (person < shadow < live and sampled < live), and only a narrower or equal answer
+    // goes on by itself. A wider one is the person's (adding a pack only ever narrows).
+    let mut short_first: Option<&Effective> = None;
+    let mut chosen: Option<&Effective> = None;
+    for e in p.rules.iter() {
+        if !(takes(e) && names_source(e)) {
+            continue;
+        }
+        if e.keys_short.contains_key(a.decision) {
+            if short_first.is_none() {
+                short_first = Some(e);
+            }
+            continue;
+        }
+        chosen = Some(e);
+        break;
+    }
+    if chosen.is_none() && short_first.is_none() {
         if a.bystanders && p.rules.iter().any(takes) {
             return Ok(Considered::Person(
                 "a microphone or a camera hears and sees other people too: only a capture rule that names it (source = \"<compartment>/<source>\") starts it"
@@ -1622,111 +1656,132 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
             ));
         }
         return Ok(Considered::Person("no rule delegates it".into()));
-    };
-    if let (Some(pack), "close", true, false) = (&e.requires_handover, a.decision, a.delete_data, a.handed_over) {
-        return Ok(Considered::Person(format!(
-            "pack '{pack}' says close_requires_handover: no rule deletes '{}''s data before it is handed over (cpt handover pack)",
-            a.compartment
-        )));
     }
-    if let (Some(pack), "close", true, false) = (&e.requires_backup, a.decision, a.delete_data, a.backed_up) {
-        return Ok(Considered::Person(format!(
-            "pack '{pack}' says close_requires_backup: no rule deletes '{}''s data unless its last backup holds it as it is (cpt backup pack)",
-            a.compartment
-        )));
-    }
-    if let (Some(pack), "backup", false) = (&e.requires_owner_consent, a.decision, a.owner_consent) {
-        return Ok(Considered::Person(format!(
+    let outcome_of = |e: &Effective| -> Result<Considered, String> {
+        if let (Some(pack), "close", true, false) = (&e.requires_handover, a.decision, a.delete_data, a.handed_over) {
+            return Ok(Considered::Person(format!(
+                "pack '{pack}' says close_requires_handover: no rule deletes '{}''s data before it is handed over (cpt handover pack)",
+                a.compartment
+            )));
+        }
+        if let (Some(pack), "close", true, false) = (&e.requires_backup, a.decision, a.delete_data, a.backed_up) {
+            return Ok(Considered::Person(format!(
+                "pack '{pack}' says close_requires_backup: no rule deletes '{}''s data unless its last backup holds it as it is (cpt backup pack)",
+                a.compartment
+            )));
+        }
+        if let (Some(pack), "backup", false) = (&e.requires_owner_consent, a.decision, a.owner_consent) {
+            return Ok(Considered::Person(format!(
             "pack '{pack}' says backup_requires_owner_consent: a rule backs up another compartment's information only on its owner's consent (backup = true in the agreement), not on a claim"
         )));
-    }
-    // A pack may forbid one operation of a decision (`forbid = ["label:widen"]`).
-    if let Some(name) = p.packs.iter().find_map(|(n, pk)| pk.forbid.iter().any(|f| f.split_once(':') == Some((a.decision, a.what))).then_some(n)) {
-        return Ok(Considered::Person(format!("pack '{name}' forbids delegating {} {}", a.decision, a.what)));
-    }
-    let mut scopes = scopes_of(a);
-    scopes.push(format!("rule:{}", e.id));
-    // unhold: the hold being lifted does not hold its own lifting (`unhold_refused` keeps
-    // the ones that must: every hold, the lifting's, the rule's own).
-    if a.decision == "unhold" {
-        scopes.retain(|s| s != a.subject);
-    }
-    if let Some(h) = held(state, &scopes)? {
-        return Ok(Considered::Person(format!("held ({}): {}", h.scope, h.reason)));
-    }
-    if a.decision == "unhold" {
-        if let Some(why) = unhold_refused(p, e, a.subject) {
-            return Ok(Considered::Person(why));
         }
-    }
-    if let Some(w) = e.windows.iter().find(|w| !in_window(w, minute)) {
-        return Ok(Considered::Person(format!("outside the hours {w}")));
-    }
-    // record: only a scheduled event, only around its start, never once it is over.
-    if a.decision == "record" && a.adhoc_minutes.is_none() {
-        let Some((start, end)) = a.scheduled else {
-            return Ok(Considered::Person("a record rule starts only what the calendar scheduled".into()));
-        };
-        let (lead, grace, overrun) = e.rule.record_window();
-        if now < start - lead || now > start + grace {
-            return Ok(Considered::Person(format!("outside the start window ({} min before to {} min after the scheduled start)", lead / 60, grace / 60)));
+        // A pack may forbid one operation of a decision (`forbid = ["label:widen"]`).
+        if let Some(name) = p.packs.iter().find_map(|(n, pk)| pk.forbid.iter().any(|f| f.split_once(':') == Some((a.decision, a.what))).then_some(n)) {
+            return Ok(Considered::Person(format!("pack '{name}' forbids delegating {} {}", a.decision, a.what)));
         }
-        if now >= end + overrun {
-            return Ok(Considered::Person("the event is over (its scheduled end and the rule's overrun passed)".into()));
+        let mut scopes = scopes_of(a);
+        scopes.push(format!("rule:{}", e.id));
+        // unhold: the hold being lifted does not hold its own lifting (`unhold_refused` keeps
+        // the ones that must: every hold, the lifting's, the rule's own).
+        if a.decision == "unhold" {
+            scopes.retain(|s| s != a.subject);
         }
-        if let Some(why) = not_after_rule_accept(e, a) {
-            return Ok(Considered::Person(why));
+        if let Some(h) = held(state, &scopes)? {
+            return Ok(Considered::Person(format!("held ({}): {}", h.scope, h.reason)));
         }
-    }
-    let live_today = live_today_of(&e.id);
-    if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
-        return Ok(Considered::Person(format!("{cap} decided today already (daily)")));
-    }
-    let agreed = agreed_in_a_row(&l, &e.id);
-    let mut mode = e.rule.mode;
-    let mut why = String::from("the rule runs in the shadow");
-    // The Cedar packs: each may forbid it, or keep it in the shadow (@then("shadow")).
-    if !p.cedar.is_empty() {
-        let ctx = ctx_of(e);
-        for (name, f) in &p.cedar {
-            match f.check(("Cpt::Actor", actor), a.decision, ("Cpt::Compartment", resource), ctx.clone()) {
-                Err(err) => return Ok(Considered::Person(format!("pack '{name}': {err}"))),
-                Ok(Some(x)) if x.shadow_only => {
-                    if mode == Mode::Live {
-                        (mode, why) = (Mode::Shadow, format!("pack '{name}' ({}): {}", x.by.join(", "), x.reason));
+        if a.decision == "unhold" {
+            if let Some(why) = unhold_refused(p, e, a.subject) {
+                return Ok(Considered::Person(why));
+            }
+        }
+        if let Some(w) = e.windows.iter().find(|w| !in_window(w, minute)) {
+            return Ok(Considered::Person(format!("outside the hours {w}")));
+        }
+        // record: only a scheduled event, only around its start, never once it is over.
+        if a.decision == "record" && a.adhoc_minutes.is_none() {
+            let Some((start, end)) = a.scheduled else {
+                return Ok(Considered::Person("a record rule starts only what the calendar scheduled".into()));
+            };
+            let (lead, grace, overrun) = e.rule.record_window();
+            if now < start - lead || now > start + grace {
+                return Ok(Considered::Person(format!("outside the start window ({} min before to {} min after the scheduled start)", lead / 60, grace / 60)));
+            }
+            if now >= end + overrun {
+                return Ok(Considered::Person("the event is over (its scheduled end and the rule's overrun passed)".into()));
+            }
+            if let Some(why) = not_after_rule_accept(e, a) {
+                return Ok(Considered::Person(why));
+            }
+        }
+        let live_today = live_today_of(&e.id);
+        if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
+            return Ok(Considered::Person(format!("{cap} decided today already (daily)")));
+        }
+        let agreed = agreed_in_a_row(&l, &e.id);
+        let mut mode = e.rule.mode;
+        let mut why = String::from("the rule runs in the shadow");
+        // The Cedar packs: each may forbid it, or keep it in the shadow (@then("shadow")).
+        if !p.cedar.is_empty() {
+            let ctx = ctx_of(e);
+            for (name, f) in &p.cedar {
+                match f.check(("Cpt::Actor", actor), a.decision, ("Cpt::Compartment", resource), ctx.clone()) {
+                    Err(err) => return Ok(Considered::Person(format!("pack '{name}': {err}"))),
+                    Ok(Some(x)) if x.shadow_only => {
+                        if mode == Mode::Live {
+                            (mode, why) = (Mode::Shadow, format!("pack '{name}' ({}): {}", x.by.join(", "), x.reason));
+                        }
                     }
+                    Ok(Some(x)) => return Ok(Considered::Person(format!("pack '{name}' forbids it ({}): {}", x.by.join(", "), x.reason))),
+                    Ok(None) => {}
                 }
-                Ok(Some(x)) => return Ok(Considered::Person(format!("pack '{name}' forbids it ({}): {}", x.by.join(", "), x.reason))),
-                Ok(None) => {}
             }
         }
-    }
-    if mode == Mode::Live {
-        if let Some(why_short) = e.rule.key_record.and_then(|r| r.short(state, &e.rule.keys, a.compartment, a.decision)) {
-            (mode, why) = (Mode::Shadow, format!("its keys have no record yet: {why_short}"));
-        }
-    }
-    if mode == Mode::Live {
-        if let Some(s) = &e.shadowed_by {
-            (mode, why) = (Mode::Shadow, s.clone());
-        } else if let Some(min) = e.shadow_agreed_min {
-            let got = agreed;
-            if got < min {
-                (mode, why) = (Mode::Shadow, format!("{got} of {min} agreed shadow decisions in a row before it goes live"));
+        if mode == Mode::Live {
+            if let Some(why_short) = e.rule.key_record.and_then(|r| r.short(state, &e.rule.keys, a.compartment, a.decision)) {
+                (mode, why) = (Mode::Shadow, format!("its keys have no record yet: {why_short}"));
             }
         }
+        if mode == Mode::Live {
+            if let Some(s) = &e.shadowed_by {
+                (mode, why) = (Mode::Shadow, s.clone());
+            } else if let Some(min) = e.shadow_agreed_min {
+                let got = agreed;
+                if got < min {
+                    (mode, why) = (Mode::Shadow, format!("{got} of {min} agreed shadow decisions in a row before it goes live"));
+                }
+            }
+        }
+        Ok(Considered::Rule(Ready {
+            rule: e.id.clone(),
+            mode,
+            why,
+            keys: e.rule.keys.clone(),
+            record_keys: e.rule.key_record.is_some(),
+            sample: e.rule.sample,
+            daily: e.rule.daily,
+            scopes,
+            agreed_min: e.shadow_agreed_min,
+        }))
+    };
+    let rank = |c: &Considered| match c {
+        Considered::Person(_) => 0u8,
+        Considered::Rule(r) if r.mode == Mode::Shadow => 1,
+        Considered::Rule(r) if r.sample > 0.0 => 2,
+        Considered::Rule(_) => 3,
+    };
+    match (short_first, chosen) {
+        (None, Some(e)) => outcome_of(e),
+        (Some(d), None) => Ok(Considered::Person(d.keys_short[a.decision].clone())),
+        (Some(d), Some(e)) => {
+            let (would, instead) = (outcome_of(d)?, outcome_of(e)?);
+            if rank(&instead) <= rank(&would) {
+                Ok(instead)
+            } else {
+                Ok(Considered::Person(format!("{}: it does not decide, and rule {} doing so instead would be wider", d.keys_short[a.decision], e.id)))
+            }
+        }
+        (None, None) => unreachable!("no matching rule at all is answered above"),
     }
-    Ok(Considered::Rule(Ready {
-        rule: e.id.clone(),
-        mode,
-        why,
-        keys: e.rule.keys.clone(),
-        record_keys: e.rule.key_record.is_some(),
-        sample: e.rule.sample,
-        daily: e.rule.daily,
-        scopes,
-        agreed_min: e.shadow_agreed_min,
-    }))
 }
 
 /// record: why rule `e` does not start an event whose calendar entry a rule accepted (it
@@ -2732,6 +2787,47 @@ mod tests {
         for bad in ["ext:desk", "ext:Desk/company-b", "ext:desk/Nope", "ext:desk/company-b/", "ext:desk/company-b/a/b"] {
             assert!(check_scope(bad).is_err(), "{bad}");
         }
+    }
+
+    fn share_ask<'a>() -> Ask<'a> {
+        Ask { decision: "share", compartment: "company-b", subject: "company-b:w1", what: "share", ..Default::default() }
+    }
+
+    #[test]
+    fn a_rule_short_of_keys_never_passes_the_decision_to_a_wider_rule() {
+        let d = tmp("keysmin");
+        let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+        fs::create_dir_all(root.join(".cpt")).unwrap();
+        write(&cfg, "controls/k.toml", "keys_min = { share = 2 }\n");
+        let now = 1_765_000_000;
+        // A shadow rule short of keys, a live one behind it: the share is the person's,
+        // not the live rule's (before the fix the live rule decided).
+        write(
+            &cfg,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"shadow\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"live\"\n",
+        );
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Person { .. }), "{o:?}");
+        // A live rule short of keys, a shadow one behind it: narrowing goes on by itself.
+        write(
+            &cfg,
+            POLICY_FILE,
+            "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"live\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"shadow\"\n",
+        );
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Shadow { .. }), "{o:?}");
+        // Keys enough from the start: unchanged.
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"b\"]\nmode = \"live\"\n");
+        let p = load(&cfg).unwrap();
+        assert!(matches!(decide(&root, &state, &p, &share_ask(), now).unwrap(), Outcome::Live { .. }));
+        // No rule behind it: the person, told why (the rule names too few keys).
+        write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"shadow\"\n");
+        let p = load(&cfg).unwrap();
+        let o = decide(&root, &state, &p, &share_ask(), now).unwrap();
+        assert!(matches!(&o, Outcome::Person { why } if why.contains("key")), "{o:?}");
     }
 
     #[test]
