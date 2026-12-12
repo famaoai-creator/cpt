@@ -1,4 +1,4 @@
-"""E13: the software factory follows its pull request's CI (kits/software-factory:
+"""E15: the software factory follows its pull request's CI (kits/software-factory:
 processes/develop.toml from `publish` on, `rerun_failed` and `publish` in bin/dev-mcp.py).
 
 State: where the matter is, how often it entered `implement`, what GitHub says of the pull
@@ -10,8 +10,10 @@ Steps:
               this one conflict, at any time.
   cpt:        the edges of develop.toml; the source says nothing while checks are pending.
   implement:  the implementer changes the code, or changes nothing and says the failure is
-              not its change's. verify and check are taken as passing (their own loops go
-              through implement as well).
+              not its change's. Its way to the pull request is one step: verify and check are
+              taken as passing there (their own loops go through implement as well).
+  verify:     a pull request in conflict: the change is brought onto the newest base, which
+              either merges (a new commit is published) or conflicts (the implementer's).
   person:     declines or allows the re-run, moves a matter on, merges.
 
 Invariants:
@@ -68,7 +70,7 @@ def model(counted=True, once=True, known=True, person=True):
             if ci == "failed":
                 go("source: failed", "read_ci")
             if ci == "conflict":
-                go("source: conflict", "onto_base")
+                go("source: conflict", "verify")
             enter("the reviewer asks for changes", False)
             go("the person merges", "done")
         elif at == "read_ci":
@@ -78,8 +80,9 @@ def model(counted=True, once=True, known=True, person=True):
                 go("ci_notes: nothing fails any more", "review")
             if person:
                 go("the person takes over", "wait_person")
-        elif at == "onto_base":
-            enter("the base merged into the tree", True, told=False)
+        elif at == "verify":
+            go("merges with the newest base, published", "review", ci="pending", reruns=0, told=False)
+            enter("conflicts with the newest base", True, told=False)
             if person:
                 go("the person takes over", "wait_person")
         elif at == "rerun":
@@ -90,7 +93,8 @@ def model(counted=True, once=True, known=True, person=True):
             else:
                 go("refused", "wait_person" if person else "rerun")
             if person:
-                go("the person declines", "wait_person")
+                go("the person declines, and moves it", "wait_person")
+            go("the person merges", "done")
         elif at == "wait_person":
             if ci == "passed":
                 go("source: passed", "review")
@@ -111,14 +115,18 @@ def model(counted=True, once=True, known=True, person=True):
     return init, actions, invariant
 
 
+# What a matter cannot count on to go on: others' merges, and git settling a conflict.
+LUCK = ("another pull request is merged: conflict", "merges with the newest base, published")
+
+
 def stuck(init, actions):
-    """The reachable states from which `done` cannot be reached any more."""
+    """The reachable states from which `done` cannot be reached any more, without luck."""
     after, todo = {}, [init]
     while todo:
         s = todo.pop()
         if s not in after:
-            after[s] = [t for _, t in actions(s)]
-            todo += after[s]
+            after[s] = [t for label, t in actions(s) if label not in LUCK]
+            todo += [t for _, t in actions(s)]
     ends = {s for s in after if s[0] == "done"}
     while True:
         more = {s for s in after if s not in ends and any(t in ends for t in after[s])}
@@ -129,7 +137,7 @@ def stuck(init, actions):
 
 if __name__ == "__main__":
     ok = True
-    print("E13 the factory follows CI: bounded rounds, one re-run per commit")
+    print("E15 the factory follows CI: bounded rounds, one re-run per commit")
     ok &= not report("rounds caused by CI not counted (expect a counterexample)", check(*model(counted=False)))
     ok &= not report("re-run without looking at the attempts (expect a counterexample)", check(*model(once=False)))
     ok &= not report("\"not caused\" taken without CI's word (expect a counterexample)", check(*model(known=False)))

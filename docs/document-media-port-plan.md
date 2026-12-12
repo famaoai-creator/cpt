@@ -1,6 +1,6 @@
 # 文書の読み取りと操作
 
-cpt は PDF・PowerPoint・Word・Excel・HTML・テキストやデータの形式を、自分で読み、調べ、直し、作ります。Kyberion の `read` と文書系の media 機能にあたるものです。使い方は README の「[知覚と生成](../README.md#知覚と生成read--listen--watch--speak--generate)」と「[文書を調べる・直す](../README.md#文書を調べる直すcpt-document)」にあります。この文書は、その仕組みと理由を書きます。
+cpt は PDF・PowerPoint・Word・Excel・HTML・テキストやデータの形式を、自分で読み、調べ、直し、作ります。Kyberion の `read` と文書系の media 機能にあたるものです。使い方は運用リファレンスの「[知覚と生成](reference/media.md#read)」と「[文書を調べる・直す](reference/media.md#document)」にあります。この文書は、その仕組みと理由を書きます。
 
 ## 原則
 

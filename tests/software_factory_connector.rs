@@ -686,10 +686,10 @@ fn a_failure_the_change_did_not_cause_runs_again_once_for_its_commit_with_the_re
 }
 
 /// Pull request 80: another was merged while this one was verified, and both changed
-/// neighbouring rows of a table. The base comes into the tree, the conflict goes to the
-/// implementer, and the same branch takes the merge, never with a marker left.
+/// neighbouring rows of a table. verify brings the newest base in, the conflict goes to the
+/// implementer, and the same branch takes the merge, never with a mark left.
 #[test]
-fn a_conflict_with_the_base_is_settled_in_the_tree_and_published_on_the_same_branch() {
+fn a_pull_request_that_conflicts_with_its_base_is_settled_by_verify_and_published_on_the_same_branch() {
     let o = Opened::new("t.md", "| a | 1 |\n| b | 1 |\n", "| a | 2 |\n| b | 1 |\n");
     let other = o.base.join("other");
     git(&o.base, &["clone", "-q", "-b", "main", o.base.join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
@@ -699,27 +699,24 @@ fn a_conflict_with_the_base_is_settled_in_the_tree_and_published_on_the_same_bra
     git(&other, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "another"]);
     git(&other, &["push", "-q", "origin", "HEAD:main"]);
     let first = o.git(&["rev-parse", "HEAD"]);
+    let verify = || o.call("test", json!({"newest_base": true}));
 
-    // Asked twice (a tick that stopped half way): the same merge, not another.
+    // Asked twice (the implementer left the marks): not tested, the same files again.
     for _ in 0..2 {
-        let v = o.call("onto_base", json!({}));
-        assert_eq!((v["status"].as_str(), v["conflicts"].as_u64()), (Some("success"), Some(1)), "{v}");
+        let v = verify();
+        assert_eq!((v["status"].as_str(), v["failed"].as_str(), &v["conflicts"]), (Some("failure"), Some("conflict"), &json!(["t.md"])), "{v}");
     }
-    assert!(o.ci_file().contains("\"t.md\"") && o.tree.join("new.md").is_file(), "{}", o.ci_file());
-    assert!(fs::read_to_string(o.tree.join("t.md")).unwrap().contains("<<<<<<< "));
-
-    let v = o.call("publish", json!({}));
-    assert!(v["status"] == "failure" && v["failed"] == "conflict" && v["summary"].as_str().unwrap().contains("t.md"), "{v}");
-    assert!(fs::read_to_string(o.base.join("c/work/failures/m1.md")).unwrap().contains("conflict markers"));
-    assert_eq!(o.git(&["rev-parse", "HEAD"]), first);
-
+    assert!(o.tree.join("new.md").is_file());
     fs::write(o.tree.join("t.md"), "| a | 2 |\n| b | 2 |\n").unwrap();
+    assert_eq!(verify()["status"], "success");
     let v = o.call("publish", json!({}));
     assert_eq!((v["status"].as_str(), v["branch"].as_str(), v["updated"].as_bool()), (Some("success"), Some(&*o.branch), Some(true)), "{v}");
     // The branch goes on from what was pushed, and holds the base: nothing was rewritten.
-    let parents = o.git(&["log", "-1", "--format=%P", &format!("origin/{}", o.branch)]);
-    assert_eq!(parents, format!("{first} {}", o.git(&["rev-parse", "origin/main"])));
-    assert_eq!(o.git(&["show", &format!("origin/{}:t.md", o.branch)]), "| a | 2 |\n| b | 2 |");
+    let pushed = format!("origin/{}", o.branch);
+    for within in [first.as_str(), "FETCH_HEAD"] {
+        o.git(&["merge-base", "--is-ancestor", within, &pushed]);
+    }
+    assert_eq!(o.git(&["show", &format!("{pushed}:t.md")]), "| a | 2 |\n| b | 2 |");
 }
 
 /// Where the operator asks by a comment, the notes hold it, and their line comments on it.
@@ -741,11 +738,12 @@ fn the_review_notes_hold_what_a_named_account_asked_for_in_a_comment() {
     assert!(text.contains("Please say v3.") && text.contains("v3 here") && !text.contains("v4"), "{text}");
 }
 
-/// Where the process goes on each word of CI's, and where it waits: a failure and a conflict
-/// come to implement, whose visits are counted; a re-run that cannot be made comes to a
-/// person; the other words move nothing.
+/// Where the process goes on each word of CI's, and where it waits: a failure comes to
+/// implement, whose visits are counted, a conflict to verify; a re-run that cannot be made
+/// comes to a person, and one nobody allowed still follows the pull request; the other words
+/// move nothing.
 #[test]
-fn the_process_sends_failed_ci_and_a_conflict_to_the_implementer_and_waits_on_the_rest() {
+fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_waits_on_the_rest() {
     let p = cpt::process::Process::parse(&fs::read_to_string(kit().join("processes/develop.toml")).unwrap()).unwrap();
     let goes = |from: &str, cause: &str, word: &str| -> Option<String> {
         let is = |e: &cpt::process::Edge| e.cause.is.get("state").or(e.cause.is.get("status")).and_then(|v| v.as_str()) == Some(word);
@@ -756,11 +754,14 @@ fn the_process_sends_failed_ci_and_a_conflict_to_the_implementer_and_waits_on_th
         ("review", "pr.checks", "failed", "read_ci"),
         ("read_ci", "dev:ci_notes", "success", "implement"),
         ("read_ci", "dev:ci_notes", "none", "review"),
-        ("review", "pr.checks", "conflict", "onto_base"),
-        ("onto_base", "dev:onto_base", "success", "implement"),
+        ("review", "pr.checks", "conflict", "verify"),
+        ("verify", "dev:test", "failure", "implement"),
         ("publish", "dev:publish", "rerun", "rerun"),
         ("rerun", "dev:rerun_failed", "success", "review"),
         ("rerun", "dev:rerun_failed", "failure", "wait_person"),
+        ("rerun", "pr.review", "merged", "tidy"),
+        ("rerun", "pr.review", "closed", "tidy_closed"),
+        ("rerun", "pr.review", "changes_requested", "read_review"),
         ("wait_person", "pr.checks", "passed", "review"),
         ("wait_person", "pr.review", "merged", "tidy"),
     ] {
@@ -1012,6 +1013,205 @@ fn a_project_in_another_language_goes_from_its_tree_to_a_pull_request_with_the_s
     assert_eq!(String::from_utf8_lossy(&files.stdout).trim(), "CONTRIBUTING.md\ncart.py\ntests/test_cart.py");
     let shown = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "show", &format!("{branch}:cart.py")]).output().unwrap();
     assert!(String::from_utf8_lossy(&shown.stdout).contains("sum(list(prices))"));
+}
+
+/// What git says in `dir`.
+fn said(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// A matter m1 whose tree was made before main moved: a real remote, and another checkout
+/// from which main moves. The project's test passes only where main's news is.
+struct Moving {
+    _t: tempfile::TempDir,
+    base: std::path::PathBuf,
+    m1: std::path::PathBuf,
+    env: Vec<(&'static str, String)>,
+    path: String,
+}
+
+const LINES: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+
+impl Moving {
+    fn new() -> Self {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (repo, bin, notes) = (base.join("c/repo"), base.join("bin"), base.join("c/work/changes"));
+        for d in [&repo, &bin, &notes] {
+            fs::create_dir_all(d).unwrap();
+        }
+        git(&base, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        tree::write(&repo, "shared.txt", LINES);
+        tree::write(&repo, "gone.txt", "old\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        git(&repo, &["remote", "add", "origin", base.join("remote.git").to_str().unwrap()]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        git(&base, &["clone", "-q", "remote.git", "other"]);
+        tree::program(&bin.join("gh"), &format!("#!/bin/sh\necho \"$*\" >> {}\necho https://github.com/o/r/pull/8\n", base.join("gh.log").display()));
+        let s = |p: &Path| p.to_str().unwrap().to_owned();
+        let env = vec![
+            ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+            ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+            ("DEV_MCP_TREES", s(&base.join("c/trees"))),
+            ("DEV_MCP_NOTES", s(&notes)),
+            ("DEV_MCP_FAILURES", s(&base.join("c/work/failures"))),
+            ("DEV_MCP_PROJECT", definition(&base, "p", json!({"test": {"argv": ["grep", "-q", "news", "news.txt"]}}))),
+            ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+            ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+        ];
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let m = Moving { _t: t, m1: base.join("c/trees/m1"), base, env, path };
+        assert_eq!(m.call("workspace", json!({"matter": "m1"}))["status"], "success");
+        m
+    }
+
+    fn call(&self, tool: &str, args: Value) -> Value {
+        call(&self.env, &self.path, tool, args)
+    }
+
+    /// The full run as the process's verify asks for it.
+    fn verify(&self) -> Value {
+        self.call("test", json!({"matter": "m1", "newest_base": true}))
+    }
+
+    /// Main moves on the remote: `text` in `file` (none: the file goes). Its commit.
+    fn main_moves(&self, changes: &[(&str, Option<&str>)]) -> String {
+        let other = self.base.join("other");
+        for (file, text) in changes {
+            match text {
+                Some(text) => tree::write(&other, file, text),
+                None => fs::remove_file(other.join(file)).unwrap(),
+            }
+        }
+        git(&other, &["add", "-A"]);
+        git(&other, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "main moved"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+        said(&other, &["rev-parse", "HEAD"])
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.m1.join(file)).unwrap()
+    }
+
+    fn report(&self) -> std::path::PathBuf {
+        self.base.join("c/work/failures/m1.md")
+    }
+}
+
+#[test]
+fn the_full_run_tests_the_change_on_the_newest_main() {
+    let m = Moving::new();
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine"));
+    tree::write(&m.m1, "new.txt", "new\n");
+    let main = m.main_moves(&[("shared.txt", Some(&LINES.replace("seven", "theirs"))), ("news.txt", Some("news\n"))]);
+    // The implementer's own run is of its tree as it is.
+    let v = m.call("test", json!({"matter": "m1"}));
+    assert!(v["status"] == "failure" && v["base"].is_null() && !m.m1.join("news.txt").exists(), "{v}");
+    // cpt's is of the change on the newest main, and says which main it was.
+    let v = m.verify();
+    assert_eq!((v["status"].as_str(), v["base"].as_str()), (Some("success"), Some(main.as_str())), "{v}");
+    assert_eq!(m.read("shared.txt"), LINES.replace("one", "mine").replace("seven", "theirs"));
+    assert_eq!(m.read("new.txt"), "new\n");
+    // The change, and only it, is what differs from that main; it is still to be committed.
+    assert_eq!(said(&m.m1, &["rev-parse", "HEAD"]), main);
+    assert_eq!(said(&m.m1, &["status", "--porcelain", "--", ".", ":(exclude).sf-target.lock"]), "M shared.txt\n?? new.txt");
+    // Main has not moved since: nothing to bring over.
+    assert_eq!(m.verify()["status"], "success");
+    assert_eq!(said(&m.m1, &["rev-parse", "HEAD"]), main);
+    // It is a matter's tree that is brought over, never the shared checkout.
+    assert_eq!(m.call("test", json!({"newest_base": true}))["status"], "error");
+}
+
+#[test]
+fn a_conflict_with_the_newest_main_goes_back_with_both_sides_and_loses_nothing() {
+    let m = Moving::new();
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine"));
+    tree::write(&m.m1, "gone.txt", "kept by me\n");
+    tree::write(&m.m1, "new.txt", "new\n");
+    let main = m.main_moves(&[("shared.txt", Some(&LINES.replace("one", "theirs"))), ("gone.txt", None), ("news.txt", Some("news\n"))]);
+    let v = m.verify();
+    assert_eq!((v["status"].as_str(), v["failed"].as_str(), v["report"].as_str()), (Some("failure"), Some("conflict"), m.report().to_str()), "{v}");
+    assert_eq!(v["conflicts"], json!(["gone.txt", "shared.txt"]), "{v}");
+    assert!(v["command"].is_null(), "nothing was tested: {v}");
+    let text = fs::read_to_string(m.report()).unwrap();
+    assert!(text.contains(": mine\n") && text.contains(": theirs\n") && text.contains("modify/delete"), "{text}");
+    // The tree holds both sides too, and what did not conflict; the change as it was is kept.
+    let shared = m.read("shared.txt");
+    assert!(shared.contains("mine\n=======\ntheirs\n") && shared.ends_with("two\nthree\nfour\nfive\nsix\nseven\n"), "{shared}");
+    assert_eq!((m.read("gone.txt").as_str(), m.read("new.txt").as_str(), m.read("news.txt").as_str()), ("kept by me\n", "new\n", "news\n"));
+    assert_eq!(said(&m.m1, &["show", "refs/worktree/cpt-sf/change:shared.txt"]), LINES.replace("one", "mine").trim());
+    // Marks left in the tree are not tested, though the project's tests would pass.
+    let v = m.verify();
+    assert_eq!((v["status"].as_str(), &v["conflicts"]), (Some("failure"), &json!(["shared.txt"])), "{v}");
+    assert!(fs::read_to_string(m.report()).unwrap().contains(": theirs\n"));
+    // Resolved: tested, with both in it, and the report goes.
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine and theirs"));
+    let v = m.verify();
+    assert_eq!((v["status"].as_str(), v["base"].as_str()), (Some("success"), Some(main.as_str())), "{v}");
+    assert!(!m.report().exists());
+    assert_eq!(m.read("shared.txt"), LINES.replace("one", "mine and theirs"));
+}
+
+#[test]
+fn a_main_out_of_reach_is_an_error_and_the_tree_is_as_it_was() {
+    let m = Moving::new();
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine"));
+    // The tests would pass: they are not run on a main nobody could ask for.
+    tree::write(&m.m1, "news.txt", "news\n");
+    let before = said(&m.m1, &["rev-parse", "HEAD"]);
+    let (there, away) = (m.base.join("remote.git"), m.base.join("away.git"));
+    fs::rename(&there, &away).unwrap();
+    let v = m.verify();
+    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("could not be fetched"), "{v}");
+    assert_eq!(said(&m.m1, &["rev-parse", "HEAD"]), before);
+    assert_eq!(m.read("shared.txt"), LINES.replace("one", "mine"));
+    assert!(!m.report().exists(), "nothing for the implementer to fix");
+    fs::rename(&away, &there).unwrap();
+    assert_eq!(m.verify()["status"], "success", "asked again once it is there");
+}
+
+#[test]
+fn a_branch_under_review_gets_main_by_a_merge_and_is_never_force_pushed() {
+    let m = Moving::new();
+    let remote = m.base.join("remote.git");
+    let publish = || m.call("publish", json!({"matter": "m1"}));
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine"));
+    let v = publish();
+    assert_eq!(v["status"], "success", "{v}");
+    let branch = v["branch"].as_str().unwrap().to_owned();
+    assert!(fs::read_to_string(m.base.join("gh.log")).unwrap().contains("never force-pushed"), "the pull request says it");
+    let reviewed = said(&remote, &["rev-parse", &branch]);
+
+    // Main now conflicts with what was pushed; the round adds a file.
+    let main = m.main_moves(&[("shared.txt", Some(&LINES.replace("one", "theirs"))), ("news.txt", Some("news\n"))]);
+    tree::write(&m.m1, "new.txt", "asked for\n");
+    let v = m.verify();
+    assert_eq!((v["status"].as_str(), &v["conflicts"]), (Some("failure"), &json!(["shared.txt"])), "{v}");
+    tree::write(&m.m1, "shared.txt", &LINES.replace("one", "mine and theirs"));
+    assert_eq!(m.verify()["status"], "success");
+    let v = publish();
+    assert_eq!((v["status"].as_str(), v["branch"].as_str(), v["updated"].as_bool()), (Some("success"), Some(branch.as_str()), Some(true)), "{v}");
+    // What was reviewed and main are both in the branch; the round's commit is on the merge.
+    for within in [&reviewed, &main] {
+        git(&remote, &["merge-base", "--is-ancestor", within, &branch]);
+    }
+    assert_eq!(said(&remote, &["rev-parse", &format!("{branch}^^1"), &format!("{branch}^^2")]), format!("{reviewed}\n{main}"));
+    assert_eq!(said(&remote, &["show", &format!("{branch}:shared.txt")]), LINES.replace("one", "mine and theirs").trim());
+    assert_eq!(said(&remote, &["show", &format!("{branch}:new.txt")]), "asked for");
+    // No conflict marks in the history: the merge holds main's version of the file.
+    assert_eq!(said(&remote, &["show", &format!("{branch}^:shared.txt")]), LINES.replace("one", "theirs").trim());
+
+    // Main moves again and the round has nothing else to change: the merge alone is pushed, once.
+    let main = m.main_moves(&[("more.txt", Some("more\n"))]);
+    assert_eq!(m.verify()["status"], "success");
+    assert_eq!(publish()["status"], "success");
+    assert_eq!(said(&remote, &["rev-parse", &format!("{branch}^2")]), main);
+    let v = publish();
+    assert!(v["status"] == "failure" && v["summary"].as_str().unwrap().contains("nothing to publish"), "{v}");
 }
 
 /// What publish leaves out is exactly the build's output folder, what is in it, and its lock,

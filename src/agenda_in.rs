@@ -254,14 +254,7 @@ pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
     Ok(out)
 }
 
-/// What a proposal would do to the agenda.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Add,
-    Change,
-    Cancel,
-}
+pub use cpt_services::queue::AgendaAction as Action;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

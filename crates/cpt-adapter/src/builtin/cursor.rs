@@ -11,6 +11,11 @@
 //! Its hooks answer in JSON on stdout, each event in its own fields (see `translate_answer`):
 //! `{"permission": "deny"}` refuses a tool call. A hook that cannot run is a failure Cursor
 //! stops on (`failClosed`).
+//!
+//! `worker` is refused whole. Without `--pool` it is a personal My Machines worker (any
+//! plan). With `--pool` it joins an Enterprise self-hosted pool, and `worker controller`
+//! claims or warms that pool. A `cursor-agent` whose `--version` line is Grok's (`grok …`
+//! or `[unified]`) is the switched CLI: cpt does not start it as Cursor Agent.
 
 use crate::{mcp_server_of, path_in, strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules};
 use serde_json::{json, Value};
@@ -97,7 +102,8 @@ impl Adapter for Cursor {
                     ".claude/settings.local.json",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (other folders, approval modes, sandbox \
-                      settings, workspace trust, or project settings beside cpt's); choose a model with cpt run --model"
+                      settings, workspace trust, a personal My Machines worker or an Enterprise pool, or project settings beside \
+                      cpt's); choose a model with cpt run --model"
                     .into(),
             },
             cwd_env: None,
@@ -256,6 +262,20 @@ impl Adapter for Cursor {
     /// Its ACP server (`cursor-agent acp`); cpt ask resumes with `session/load`.
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
         Some((strings(&["acp"]), AskProtocol::Acp))
+    }
+
+    /// Cursor's own CLI prints a build id (`2026.12.10-…`). The unified build, and a
+    /// `cursor-agent` that was switched onto the Grok CLI, prints `grok …`.
+    fn program_version(&self, line: &str) -> Result<(), String> {
+        let grok = line.starts_with("grok ") || line.contains("[unified]");
+        if grok {
+            Err("this cursor-agent is the Grok CLI (a switched install, or the unified build). Its hooks and settings are \
+                 Grok's, so cpt's Cursor Agent rules would not hold: run it with `cpt run --llm grok`. To use Cursor Agent, \
+                 switch back with `cursor-agent update --channel cursor` and set CPT_CURSOR to that program"
+                .into())
+        } else {
+            Ok(())
+        }
     }
 
     fn explain_failure(&self, error: &str) -> Option<String> {

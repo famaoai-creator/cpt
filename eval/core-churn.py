@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """How much the core changed to bring outside work in: the measure of "the core stays put".
 
-For each commit in a range, the lines it changed in the core (`src/`, the client and the
-adapter seam) and outside it (`projects/`, `kits/`, `adapters/`, and the bundled adapter,
+For each commit in a range, the lines it changed in the core (`src/`, cpt-core, the client and the
+adapter seam) and outside it (shared services, `projects/`, `kits/`, `adapters/`, and the bundled adapter,
 document, perception and driver implementations), and which of the commits that changed
 something outside also had to change the core. A feature that lands with 0 core lines is
 one the core's integration features already carried; one that needed core lines names the
@@ -21,7 +21,9 @@ import json
 import subprocess
 import sys
 
+SERVICES = ("crates/cpt-work/", "crates/cpt-services/")
 OUTSIDE = (
+    *SERVICES,
     "projects/",
     "kits/",
     "adapters/",
@@ -37,7 +39,7 @@ OUTSIDE = (
     "crates/cpt-adapter/tool-runtimes/",
 )
 # The adapter crate's public contract is core; its bundled implementations above are not.
-CORE = ("src/", "crates/cpt-client/", "crates/cpt-adapter/src/lib.rs", "crates/cpt-adapter/src/wire.rs", "crates/cpt-adapter/src/driver.rs", "crates/cpt-adapter/src/hosted.rs")
+CORE = ("src/", "crates/cpt-core/", "crates/cpt-client/", "crates/cpt-adapter/src/lib.rs", "crates/cpt-adapter/src/wire.rs", "crates/cpt-adapter/src/driver.rs", "crates/cpt-adapter/src/hosted.rs")
 
 
 def area(path):
@@ -50,7 +52,7 @@ def area(path):
 
 def commits(rev_args):
     out = subprocess.run(
-        ["git", "log", "--no-merges", "--numstat", "--format=@@%h%x09%ad%x09%s", "--date=short", *rev_args],
+        ["git", "log", "--no-merges", "--no-renames", "--numstat", "--format=@@%h%x09%ad%x09%s", "--date=short", *rev_args],
         check=True,
         capture_output=True,
         text=True,
@@ -59,13 +61,15 @@ def commits(rev_args):
     for line in out.splitlines():
         if line.startswith("@@"):
             sha, date, subject = line[2:].split("\t", 2)
-            cur = {"commit": sha, "date": date, "subject": subject, "core": 0, "outside": 0, "other": 0, "core_files": []}
+            cur = {"commit": sha, "date": date, "subject": subject, "core": 0, "outside": 0, "services": 0, "other": 0, "core_files": []}
             rows.append(cur)
         elif line.strip() and cur is not None:
             added, deleted, path = line.split("\t", 2)
             n = (int(added) if added.isdigit() else 0) + (int(deleted) if deleted.isdigit() else 0)
             a = area(path)
             cur[a] += n
+            if path.startswith(SERVICES):
+                cur["services"] += n  # subset of outside
             if a == "core" and path not in cur["core_files"]:
                 cur["core_files"].append(path)
     return rows
@@ -92,16 +96,17 @@ def main():
         "outside_commits": len(outside),
         "outside_commits_with_core": len(with_core),
         "core_lines_for_outside": sum(r["core"] for r in with_core),
+        "service_lines": sum(r["services"] for r in rows),
         "core_lines": sum(r["core"] for r in rows),
     }
     over = [r for r in with_core if a.max_core_lines is not None and r["core"] > a.max_core_lines]
     if a.json:
         print(json.dumps({"schema": "cpt.core-churn/1", "summary": summary, "items": rows, "over": [r["commit"] for r in over]}, ensure_ascii=False, indent=2))
     else:
-        print(f"{'commit':9} {'date':10} {'core':>6} {'outside':>8}  subject")
+        print(f"{'commit':9} {'date':10} {'core':>6} {'outside':>8} {'services':>8}  subject")
         for r in rows:
             mark = "*" if r["outside"] and r["core"] else " "
-            print(f"{r['commit']:9} {r['date']:10} {r['core']:6} {r['outside']:8} {mark} {r['subject'][:70]}")
+            print(f"{r['commit']:9} {r['date']:10} {r['core']:6} {r['outside']:8} {r['services']:8} {mark} {r['subject'][:70]}")
         share = f"{len(with_core) / len(outside):.0%}" if outside else "-"
         print(
             f"\n{rev}: {len(rows)} commits; {len(outside)} changed something outside the core, "

@@ -83,6 +83,10 @@ pub enum Request {
         event: String,
         out: crate::HookOut,
     },
+    /// A module built before this answers it as a bad request: the host accepts the program.
+    ProgramVersion {
+        line: String,
+    },
 }
 
 /// Answer one request: the guest side of the protocol.
@@ -110,6 +114,7 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
             adapter.translate_answer(&event, &mut out);
             Ok(json!(out))
         }
+        Ok(Request::ProgramVersion { line }) => adapter.program_version(&line).map(|()| Value::Null),
     };
     let v = match answer {
         Ok(v) => json!({ "ok": v }),

@@ -1,14 +1,16 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 3
+version = 4
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
 
 # Version 2: the tests are asked for as dev:test (version 1 named one build tool's).
-# Version 3: while it waits for the review, the pull request's CI is followed too (read_ci,
-# onto_base, rerun, wait_person). The states of the versions before keep their names, so a
-# matter under way goes on from the state it is in once the person pins this version.
+# Version 3: verify tests the change on the newest base (newest_base).
+# Version 4: while it waits for the review, the pull request's CI is followed too (read_ci,
+# rerun, wait_person); one that conflicts with its base goes through verify again.
+# The states of the versions before keep their names, so a matter under way goes on from the
+# state it is in once the person pins this version.
 #
 # The process knows no project: what the tests and the checks are is the operator's project
 # definition (the connector's DEV_MCP_PROJECT).
@@ -55,12 +57,27 @@ cause = { work = "accepted" }
 # verify: cpt itself asks for one full test run of the checkout. The connector answers
 # structuredContent { status = "success" | "failure" }; the act gate decides, and the
 # result becomes the cause. No LLM involved.
+# Every round passes here, and so does a pull request that conflicts with its base, with no
+# visit to implement when git settles it: max_visits bounds those too.
+# newest_base: the connector first brings the change onto the remote's newest base, and tests
+# that. It is no state of its own: what was brought over and what was tested must be the same
+# tree, and a conflict goes where a failed test goes (implement, a visit, work/failures/). Once
+# those visits are used up cpt holds the matter here; a person may move one whose pull request
+# is open to wait_person, where it is followed to its end. The
+# remote out of reach is an error: cpt holds the matter for the person, and asks again once
+# they lift the hold.
 [state.verify]
-actions = [{ tool = "dev:test", args = { matter = "{matter.id}" } }]
+actions = [{ tool = "dev:test", args = { matter = "{matter.id}", newest_base = true } }]
 do = "dev:test"
 exclusive = "tree"
 slots = 3
+max_visits = 20
 timeout = "30m"
+
+[[edge]]
+from = "verify"
+to = "wait_person"
+cause = { person = true }
 
 [[edge]]
 from = "verify"
@@ -108,8 +125,10 @@ binds = { pr = "pr", repo = "repo" }
 # review: the person reviews the pull request. The source gh-review follows it. Waiting on
 # a person takes no slot (the tree stays; its idle build output may be pruned). Asked for
 # changes: their notes are fetched and the implementer goes again on the same branch.
-# The same for CI: failed checks and a conflict with the base go to the implementer, each
-# round counted in implement's max_visits. Its other words (passed, none, incomplete,
+# The same for CI: failed checks go to the implementer, a round counted in implement's
+# max_visits. A pull request that conflicts with its base (others were merged meanwhile; GitHub
+# runs no checks on it) goes to verify, which brings the change onto the newest base: only
+# what conflicts there is the implementer's. CI's other words (passed, none, incomplete,
 # unknown) move nothing: they are there to read (cpt matter show). The source says nothing
 # of CI once the person spoke, so their word is followed first.
 [state.review]
@@ -127,7 +146,7 @@ cause = { fact = "pr.checks", is = { state = "failed" } }
 
 [[edge]]
 from = "review"
-to = "onto_base"
+to = "verify"
 cause = { fact = "pr.checks", is = { state = "conflict" } }
 
 [[edge]]
@@ -185,30 +204,12 @@ from = "read_ci"
 to = "wait_person"
 cause = { person = true }
 
-# onto_base: the pull request conflicts with its base (others were merged meanwhile), so
-# GitHub runs no checks on it. The newest base is merged into the tree; the conflict is the
-# implementer's, and the next publish commits the merge on the same branch.
-[state.onto_base]
-actions = [{ tool = "dev:onto_base", args = { matter = "{matter.id}" } }]
-do = "dev:onto_base"
-max_visits = 10
-timeout = "1h"
-
-[[edge]]
-from = "onto_base"
-to = "implement"
-cause = { act = "dev:onto_base", is = { status = "success" } }
-note = "the pull request conflicted with its base, which is now merged into your tree: read the .ci.md file in work/reviews/ named after the id in your tree's path, and settle the files it lists (no conflict marker may stay), keeping both changes"
-
-[[edge]]
-from = "onto_base"
-to = "wait_person"
-cause = { person = true }
-
 # rerun: the implementer changed nothing and its report says why the failure is not its
 # change's. One re-run of the commit's failed jobs: a write outside the machine, so it goes
 # through cpt's act decision like publish, with what the base does in the same jobs among
-# its arguments. The connector refuses a second one for the same commit.
+# its arguments. The connector refuses a second one for the same commit, and one for a pull
+# request that is no longer open. While it waits for whoever decides (or was declined), what
+# the person does on the pull request is followed here as in wait_person.
 [[edge]]
 from = "publish"
 to = "rerun"
@@ -232,6 +233,21 @@ cause = { act = "dev:rerun_failed", is = { status = "failure" } }
 from = "rerun"
 to = "wait_person"
 cause = { person = true }
+
+[[edge]]
+from = "rerun"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "rerun"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "rerun"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
 
 # wait_person: CI still fails, the implementer says it is not the change's, and the one
 # re-run is used (or cannot be made). No more rounds: a person decides. What they do on the
@@ -294,7 +310,7 @@ note = "the pull request could not be opened: read why in work/failures/ (the fi
 from = "verify"
 to = "implement"
 cause = { act = "dev:test", is = { status = "failure" } }
-note = "the full test run failed: read the failure in work/failures/ (the file named after the id in your tree's path); fix it if your change caused it, else say so in your report"
+note = "the full test run failed, or your change conflicts with the newest base: read which in work/failures/ (the file named after the id in your tree's path); resolve a conflict in your tree (both sides are there); fix a failure if your change caused it, else say so in your report"
 
 [[edge]]
 from = "*"

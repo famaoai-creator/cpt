@@ -97,6 +97,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Check core and shared service accounting
+        run: python3 eval/test_core_churn.py
+
       - name: Core lines changed for outside work
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

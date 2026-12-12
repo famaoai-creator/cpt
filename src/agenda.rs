@@ -9,7 +9,7 @@
 //! person).
 
 use crate::{audit, clock, label::CompartmentId};
-use serde::Serialize;
+pub use cpt_services::agenda::Item;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,42 +21,6 @@ pub const KINDS: &[&str] = &["due", "event", "reminder"];
 const MAX_TITLE: usize = 200;
 const MAX_NOTE: usize = 2000;
 const MAX_REFS: usize = 10;
-
-/// One thing on the agenda, as it stands.
-#[derive(Debug, Clone, Serialize)]
-pub struct Item {
-    pub id: String,
-    pub compartment: String,
-    /// due | event | reminder, or `expires` (an agreement's or a compartment's end).
-    pub kind: String,
-    pub title: String,
-    /// As given: `YYYY-MM-DD` (the whole day) or a time with its zone.
-    pub start: String,
-    pub start_unix: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end_unix: Option<i64>,
-    pub all_day: bool,
-    /// What it is about: `work:<id>`, `case:<case>`, `agreement:<id>`, or a word of the
-    /// person's.
-    pub refs: Vec<String>,
-    /// open | done | cancelled
-    pub state: String,
-    /// A due date passed with the thing not done.
-    pub overdue: bool,
-    /// Where it comes from: `person` (cpt agenda add) or what cpt read it from.
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// The state of the work it refers to (open, delivered, accepted, rejected).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub work: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
-    /// Every line that made it what it is: who said what, when.
-    pub history: Vec<Value>,
-}
 
 /// What a person gives: everything for `add`, only what changes for `change`.
 #[derive(Debug, Default, Clone)]
@@ -83,17 +47,7 @@ fn clean(what: &str, s: &str, max: usize) -> Result<String, String> {
 /// Unix seconds of a time as given, and whether it is a whole day.
 fn when(what: &str, s: &str) -> Result<(i64, bool), String> {
     let t = clock::parse(s).ok_or_else(|| format!("{what} {s:?}: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone (Z or +09:00)"))?;
-    Ok((t, s.trim().len() == 10))
-}
-
-/// When it ends: its end (a date: the end of that day), or the end of its day, or its start.
-fn ends(i: &Item) -> i64 {
-    match (i.end_unix, i.end.as_deref()) {
-        (Some(e), Some(t)) if t.trim().len() == 10 => e + 86_400,
-        (Some(e), _) => e,
-        _ if i.all_day => i.start_unix + 86_400,
-        _ => i.start_unix,
-    }
+    Ok((t, cpt_services::agenda::all_day(s)))
 }
 
 fn random_hex(n: usize) -> Result<String, String> {
@@ -265,84 +219,7 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> 
         None => crate::run::compartments(root)?.into_iter().map(|(c, _)| c).collect(),
     };
     for c in &wanted {
-        let mut items: BTreeMap<String, Item> = BTreeMap::new();
-        for l in index.agenda(c.as_str())? {
-            let id = l["entry"].as_str().unwrap_or_default().to_owned();
-            let line = json!({ "event": l["event"], "at": l["time"], "by": l["by"], "reason": l["reason"] });
-            match l["event"].as_str() {
-                Some("agenda-add") => {
-                    let start = l["start"].as_str().unwrap_or_default().to_owned();
-                    let Ok((start_unix, all_day)) = when("start", &start) else {
-                        continue;
-                    };
-                    let end = l["end"].as_str().map(str::to_owned);
-                    items.insert(
-                        id.clone(),
-                        Item {
-                            id,
-                            compartment: c.as_str().to_owned(),
-                            kind: l["kind"].as_str().unwrap_or("due").to_owned(),
-                            title: l["title"].as_str().unwrap_or_default().to_owned(),
-                            start,
-                            start_unix,
-                            all_day,
-                            end_unix: end.as_deref().and_then(clock::parse),
-                            end,
-                            refs: l["refs"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect(),
-                            state: "open".into(),
-                            overdue: false,
-                            source: "person".into(),
-                            note: l["note"].as_str().map(str::to_owned),
-                            work: None,
-                            by: l["by"].as_str().map(str::to_owned),
-                            history: vec![line],
-                        },
-                    );
-                }
-                Some(e) => {
-                    let Some(i) = items.get_mut(&id) else {
-                        continue;
-                    };
-                    match e {
-                        "agenda-change" => {
-                            if let Some(k) = l["kind"].as_str() {
-                                i.kind = k.to_owned();
-                            }
-                            if let Some(t) = l["title"].as_str() {
-                                i.title = t.to_owned();
-                            }
-                            if let Some(s) = l["start"].as_str() {
-                                if let Ok((u, d)) = when("start", s) {
-                                    i.start = s.to_owned();
-                                    i.start_unix = u;
-                                    i.all_day = d;
-                                }
-                            }
-                            if l["end_cleared"] == true {
-                                i.end = None;
-                                i.end_unix = None;
-                            }
-                            if let Some(e) = l["end"].as_str() {
-                                i.end = Some(e.to_owned());
-                                i.end_unix = clock::parse(e);
-                            }
-                            if let Some(r) = l["refs"].as_array() {
-                                i.refs = r.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
-                            }
-                            if let Some(n) = l["note"].as_str() {
-                                i.note = Some(n.to_owned()).filter(|n| !n.is_empty());
-                            }
-                        }
-                        "agenda-done" => i.state = "done".into(),
-                        "agenda-cancel" => i.state = "cancelled".into(),
-                        "agenda-reopen" => i.state = "open".into(),
-                        _ => continue,
-                    }
-                    i.history.push(line);
-                }
-                None => {}
-            }
-        }
+        let mut items = cpt_services::agenda::replay(c.as_str(), index.agenda(c.as_str())?, clock::parse);
         let works = if items.values().any(|i| i.refs.iter().any(|r| r.starts_with("work:"))) { crate::work::load(root, c)? } else { BTreeMap::new() };
         for i in items.values_mut() {
             i.work = i
@@ -415,16 +292,7 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> 
             history: vec![],
         });
     }
-    for i in &mut out {
-        // A due date of a work is met when the work is accepted (or will not be done).
-        let met = matches!(i.work.as_deref(), Some("accepted" | "rejected"));
-        i.overdue = i.kind == "due" && i.state == "open" && !met && ends(i) <= now;
-    }
-    out.retain(|i| {
-        (w.closed || i.state == "open" || i.source != "person") && (i.overdue || (w.from.is_none_or(|f| ends(i) >= f) && w.to.is_none_or(|t| i.start_unix < t)))
-    });
-    out.sort_by(|a, b| (a.start_unix, &a.compartment, &a.id).cmp(&(b.start_unix, &b.compartment, &b.id)));
-    Ok(out)
+    Ok(cpt_services::agenda::visible(out, now, w.from, w.to, w.closed))
 }
 
 #[cfg(test)]
@@ -454,7 +322,7 @@ mod tests {
             by: None,
             history: vec![],
         };
-        assert_eq!(ends(&i), t + 86_400);
+        assert_eq!(cpt_services::agenda::ends(&i), t + 86_400);
         assert!(when("x", "2026-12-24T09:00").is_err(), "a time without its zone means nothing");
         assert_eq!(when("x", "2026-12-24T09:00+09:00").unwrap(), (t, false));
     }

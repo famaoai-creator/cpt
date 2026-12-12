@@ -18,7 +18,8 @@ process develop (one matter)
   implement  the implementer (no shell; writes trees/<matter>/ and work/ only; reviewed by a checker)
              runs the tests and checks of its own tree through the dev connector
              (an answer asked for here never stands in for verify or check)
-  verify     cpt asks for the project's full tests (dev:test; a rule lets it go)
+  verify     cpt asks for the project's full tests (dev:test; a rule lets it go), run on the
+             change brought onto the remote's newest base branch
   check      cpt asks for the operator's checks (dev:checks)
   publish    cpt asks for the pull request (dev:publish; the person, or a rule they wrote)
   review     the person reviews the pull request; the source gh-review looks every 10 minutes
@@ -26,7 +27,8 @@ process develop (one matter)
     │                     (the next publish adds a commit to the same branch and pull request)
     ├ CI failed         → read_ci: the failed jobs and their logs' end go to
     │                     work/reviews/<matter>.ci.md → implement
-    ├ conflict          → onto_base: the newest base is merged into the tree → implement
+    ├ conflict          → verify: the change is brought onto the newest base and tested again;
+    │                     what conflicts there → implement
     ├ merged            → tidy: the tree is removed → done
     └ closed            → tidy_closed: the tree is removed → dropped
   rerun      the implementer says the failure is not its change's: the failed jobs run again,
@@ -44,6 +46,21 @@ process develop (one matter)
 
 - When a run cpt asked for fails, the connector writes what failed to `work/failures/<matter>.md`
   (`DEV_MCP_FAILURES`); the implementer reads it in the next round. It goes when a run passes.
+- **The change follows the base branch.** `verify` asks for the full run with `newest_base`: the
+  connector fetches the remote's newest base, merges it with the matter's change, and tests the
+  result (needs git 2.38 or later).
+  - Clean: the run goes on, and its answer's `base` says which commit it was tested on.
+  - Conflict: nothing is tested and the matter goes back to the implementer, like a failed test
+    (a visit to implement). `work/failures/<matter>.md` names the files and shows both sides;
+    the files in the tree hold them too, between git's conflict marks. While a mark is left,
+    the next full run fails. The change as it was stays in the tree's git at
+    `refs/worktree/cpt-sf/change`.
+  - The remote cannot be reached: an error. Nothing is tested, the tree is as it was, and cpt
+    holds the matter. Lift the hold and it asks again.
+  - A pull request is open: its branch gets a merge commit of the base, pushed with the round's
+    commit by the next publish. Never a force push: the commits reviewed stay. This happens
+    when a round passes verify, or when the pull request conflicts with its base (below). One
+    that only falls behind, without a conflict, is left alone.
 - Builds, tests and checks run the checkout's code: they get neither `GH_TOKEN`/`GITHUB_TOKEN`
   nor cpt's own variables (`CPT_*`). Only the pull request tools use the token.
 - The tests themselves are in the checkout and the implementer can change them. A change that
@@ -59,7 +76,7 @@ pull request's newest commit (check runs and commit statuses):
 | --- | --- | --- |
 | (nothing) | a check is pending, or GitHub has not worked out whether the pull request merges | the next look, 10 minutes later |
 | `failed` | every check ended and at least one failed, was cancelled or timed out | `read_ci`, then the implementer, on the same branch and pull request |
-| `conflict` | it conflicts with its base (GitHub runs no checks then) | `onto_base`, then the implementer, the same way |
+| `conflict` | it conflicts with its base (GitHub runs no checks then) | `verify`: the newest base is brought in and the tests run; what really conflicts goes to the implementer |
 | `passed` | every check passed, every one the base requires among them | it waits for your review |
 | `incomplete` | none failed, but a required check did not run, or one waits for a person's approval | it waits for you |
 | `none` | there are no checks at all | it waits for your review |
@@ -72,17 +89,20 @@ changes, only that is followed.
   failed job, the end of its log (at most 6000 characters, 8 jobs), and whether the newest
   finished run of the base failed in the same job. It is material, not orders. The token
   stays in the connector and is taken out of what is written.
-- **A conflict**: the newest base is *merged* into the matter's tree, so nothing pushed is
-  rewritten. The implementer settles the files; the next publish commits the merge and refuses
-  a file that still has conflict markers.
-- **Bounded**: each such round is a visit to `implement` (at most 5, with all the others). Then
+- **A conflict**: the matter goes through `verify` again, which brings the newest base into the
+  branch by a merge commit (above, "The change follows the base branch"). Where git can settle
+  it, the merge is tested and pushed with no round of the implementer (`verify` is entered at
+  most 20 times by one matter).
+- **Bounded**: each round of the implementer is a visit to `implement` (at most 5, with all the others). Then
   cpt holds the matter and says so in the hold's reason. To follow the pull request to its end
   by hand: `cpt matter move <compartment>/<id> --to wait_person --reason …`, then lift the hold.
 - **A failure the change did not cause**: the implementer changes nothing and says why in its
   report, under `## Not caused by this change`. The matter then asks for `dev:rerun_failed`
   through cpt's act decision: you in `cpt queue`, or a rule you wrote. Its argument
   `base_failed` says whether the base's newest run failed in the same jobs (`all`, `some`,
-  `none`, `unknown`). It is made at most once per commit (GitHub's own count of attempts, so a
+  `none`, `unknown`); the implementer's reason is in `work/changes/<matter>.md`: read it before
+  you decide. If you decline, the matter stays in `rerun`, where your merge, close or request for
+  changes is still followed. A re-run is made at most once per commit (GitHub's own count of attempts, so a
   re-run of yours counts). Failing again after that, the matter waits in `wait_person`: merge,
   close or ask for changes as usual, or move it back to `review`.
 
@@ -196,7 +216,8 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 
 ## Moving from version 2 of the kit
 
-Version 3 follows the pull request's CI. An installed version 2 runs as it did until you move,
+Version 3 of the kit (version 4 of the process `develop`) tests a change on the remote's newest
+base and follows the pull request's CI. It needs git 2.38 or later. An installed version 2 runs as it did until you move,
 and the new programs answer a label that still pins `develop` version 2 as before.
 
 1. `cpt kit install` overwrites nothing that differs: move aside
@@ -204,11 +225,11 @@ and the new programs answer a label that still pins `develop` version 2 as befor
    `<config>/processes/develop.toml` and `common/knowledge/skills/implementer/`, and take
    `[source.gh-review]` out of `sources.toml` (note an `--ask-by` you added). Then
    `cpt kit install kits/software-factory` and `cpt ext accept`.
-2. Connection `dev`: add `"ci_notes"`, `"onto_base"` and `"rerun_failed"` to `effects`, each
-   `"reversible"`.
-3. Rules: add `"ci_notes"` and `"onto_base"` to the rule of `workspace`, `test`, …; without it
-   each waits in `cpt queue`. `rerun_failed` waits for you unless you write a rule for it.
-4. Label: pin the new `[process.develop] sha256` (`cpt kit status` shows it). Matters under way
+2. Connection `dev`: add `"ci_notes"` and `"rerun_failed"` to `effects`, each `"reversible"`.
+3. Rules: add `"ci_notes"` to the rule of `workspace`, `test`, …; without it it waits in
+   `cpt queue`. `rerun_failed` waits for you unless you write a rule for it.
+4. Label, after the programs are in place (an older connector ignores `newest_base` and tests
+   the tree as it is): pin the new `[process.develop] sha256` (`cpt kit status` shows it). Matters under way
    go on from the state they are in. One waiting in `review` is followed at once: a pull
    request that fails now starts a round.
 

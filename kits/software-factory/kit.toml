@@ -67,7 +67,7 @@ kind = "llm"
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "onto_base" = "reversible", "rerun_failed" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "rerun_failed" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
 env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures" }
 # DEV_MCP_PROJECT = "/abs/path/<project>.json" (needed; yours to add): the project definition
 # (cpt.dev-project/1): the test command, the checks, the build's environment and output
@@ -93,7 +93,7 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "test", "checks", "project", "review_notes", "ci_notes", "onto_base"]
+tools = ["workspace", "test", "checks", "project", "review_notes", "ci_notes"]
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
