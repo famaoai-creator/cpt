@@ -47,6 +47,21 @@ fn sha256_file(p: &Path) -> Result<String, String> {
     Ok(crate::sha256_hex(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?))
 }
 
+fn command(path: &Path, original: &str) -> Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new(path);
+        cmd.arg0(original);
+        cmd
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = original;
+        Command::new(path)
+    }
+}
+
 /// The pinned program as a command that runs its own bytes: `prog` is copied to a private
 /// folder, the copy is hashed against `sha256`, and the command runs that copy — what the
 /// pin was checked on and nothing else. What cannot be written or replaced at all (the
@@ -63,10 +78,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
         if !h.eq_ignore_ascii_case(sha256) {
             return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
         }
-        let mut c = Command::new(&src);
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::arg0(&mut c, prog);
-        return Ok((c, Pinned { dir: None, program: src }));
+        return Ok((command(&src, prog), Pinned { dir: None, program: src }));
     }
     let dir = crate::platform::fresh_private_dir("cpt-pinned").map_err(|e| format!("no private folder for the pinned program: {e}"))?;
     let copy = dir.join(src.file_name().unwrap_or_else(|| std::ffi::OsStr::new("program")));
@@ -82,10 +94,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
     if !h.eq_ignore_ascii_case(sha256) {
         return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
     }
-    let mut c = Command::new(&copy);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::arg0(&mut c, prog);
-    Ok((c, pinned))
+    Ok((command(&copy, prog), pinned))
 }
 
 #[cfg(all(test, unix))]
