@@ -1,4 +1,5 @@
-"""A6: loops the OS runs (src/loops.rs: `run`, `launch`, `update`, `inform_stalled`;
+"""A6: loops the OS runs (crates/cpt-services/src/loops.rs: Record, Stall;
+src/loops.rs: `run`, `launch`, `update`, `inform_stalled`;
 src/cli/loops.rs: `cpt loop run`, `cpt loop schedule install`).
 
 The OS starts `cpt loop run x` every `every`; starts may overlap (a slow run, a timer that
@@ -163,8 +164,40 @@ def model(run_lock=True, timeout=True, inform_dedupe=True, record_lock=True, hol
     return init, actions, invariant
 
 
+def notices(split_check=False, compare_title=False):
+    """A run and the watch observe the same subject at different exit codes.
+    Both must complete. Exactly the observer inserting the notice reports it.
+    """
+    from itertools import permutations
+
+    # Each observer looks at the queue before acquiring the lock, then puts
+    # under the lock. Only the faulty variant relies on the earlier lookup.
+    for order in permutations(("look3", "put3", "look4", "put4")):
+        if any(order.index("look" + code) > order.index("put" + code) for code in "34"):
+            continue
+        absent = {}
+        title = None
+        reports = []
+        for action in order:
+            code = action[-1]
+            if action.startswith("look"):
+                absent[code] = title is None
+                continue
+            created = title is None
+            if created:
+                title = code
+            elif compare_title and title != code:
+                return False  # dialog reference conflict interrupts the watch
+            if (absent[code] if split_check else created):
+                reports.append(code)
+        if reports != [title]:
+            return False
+    return True
+
+
 if __name__ == "__main__":
-    ok = True
+    ok = notices() and not notices(split_check=True) and not notices(compare_title=True)
+    print("A6 loop notice: changed error and concurrent reporting", ok)
     print("A6 loops: one at a time, a hold stops new runs, bounded runs, a stall told once, no lost record")
     ok &= not report("hold checked before the lock (expect a counterexample)", check(*model(hold_under_lock=False)))
     ok &= not report("no run lock (expect a counterexample)", check(*model(run_lock=False)))

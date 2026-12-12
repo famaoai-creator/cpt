@@ -114,3 +114,59 @@ fn require_operator_refuses_a_session_with_kind_people_only() {
     assert_eq!(e.kind, "people_only", "{e:?}");
     assert!(e.message.contains("inside an agent session"), "{e:?}");
 }
+
+#[test]
+fn launches_that_cannot_be_read_are_not_a_way_out() {
+    let t = T::new();
+    // The tree's launches cannot be read (the index's place is not a file): nothing is
+    // known, and what cannot be told apart from a session is treated as one — before the
+    // fix the read error was swallowed and the caller passed as the operator.
+    fs::create_dir_all(t.root.join(".cpt/index.db")).unwrap();
+    assert_launches_unclear(&t);
+}
+
+fn assert_launches_unclear(t: &T) {
+    let v = answer(&mut t.command(&["caller"]));
+    assert_eq!(v["session"], true, "{v}");
+    assert_eq!(v["by"], Value::Null, "{v}");
+    assert_eq!(v["unclear"], "launches", "{v}");
+    assert_eq!(v["person"], false, "{v}");
+    let e = t.client().require_operator("this test").unwrap_err();
+    assert_eq!(e.kind, "people_only", "{e:?}");
+    assert!(e.message.contains("cannot tell"), "{e:?}");
+}
+
+#[test]
+fn an_invalid_audit_directory_is_not_a_new_tree() {
+    let t = T::new();
+    fs::write(t.root.join(".cpt"), "").unwrap();
+    assert_launches_unclear(&t);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_audit_directory_is_not_a_new_tree() {
+    let t = T::new();
+    std::os::unix::fs::symlink(t.root.join("missing"), t.root.join(".cpt")).unwrap();
+    assert_launches_unclear(&t);
+}
+
+#[test]
+fn invalid_root_markers_do_not_hide_an_outer_tree_or_prove_absence() {
+    let t = T::new();
+    fs::create_dir(t.root.join("b").join(cpt::ROOT_FILE)).unwrap();
+    assert_eq!(answer(&mut t.command(&["caller"]))["session"], false);
+    fs::remove_file(t.root.join(cpt::ROOT_FILE)).unwrap();
+    assert_launches_unclear(&t);
+}
+
+#[test]
+fn session_variables_take_precedence_over_an_unreadable_index() {
+    let t = T::new();
+    fs::write(t.root.join(".cpt"), "").unwrap();
+    let v = answer(t.command(&["caller"]).env("CPT_ROLE", "test"));
+    assert_eq!(v["session"], true);
+    assert_eq!(v["person"], false);
+    assert_eq!(v["by"], "variables");
+    assert_eq!(v["unclear"], Value::Null);
+}

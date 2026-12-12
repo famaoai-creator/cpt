@@ -253,50 +253,74 @@ pub(crate) fn put_referenced(
     reuse: bool,
 ) -> Result<String, crate::CptError> {
     let tree = root.map(crate::store::tree_identity).transpose()?;
+    locked(state, |s| put_locked(s, tree, c, kind, title, options, from, carries, person_only, now, subject, reuse))
+}
+
+/// A loop notice describes the first observation of this stall. Subsequent
+/// observations may have a different exit code. Keep the original notice and
+/// report its id only to the caller that actually enqueued it (model A6).
+pub(crate) fn inform_loop(state: &Path, c: &CompartmentId, subject: &str, title: &str, now: i64) -> Result<Option<String>, crate::CptError> {
+    locked(state, |s| {
+        if s.questions.iter().any(|q| q.tree.is_none() && q.kind == Kind::Inform && q.from == "cpt loop" && q.compartment == *c && q.subject == subject) {
+            return Ok(None);
+        }
+        put_locked(s, None, c, Kind::Inform, title, &[], "cpt loop", false, false, now, Some(subject), false).map(Some)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn put_locked(
+    s: &mut Store,
+    tree: Option<String>,
+    c: &CompartmentId,
+    kind: Kind,
+    title: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    person_only: bool,
+    now: i64,
+    subject: Option<&str>,
+    reuse: bool,
+) -> Result<String, crate::CptError> {
     if kind == Kind::Decide {
         return Err("decisions come from where they wait, not from put".into());
     }
     if title.trim().is_empty() || title.chars().count() > 2000 {
         return Err("a question is 1 to 2000 characters".into());
     }
-    locked(state, |s| {
-        if let Some(existing) = subject.filter(|_| reuse).and_then(|subject| {
-            s.questions.iter().find(|q| tree.as_ref().is_none_or(|id| q.in_tree(id)) && q.subject == subject && q.from == from && q.compartment == *c)
-        }) {
-            if existing.kind != kind
-                || existing.title != title
-                || existing.options != options
-                || existing.carries != carries
-                || existing.person_only != person_only
-            {
-                return Err("dialog reference already belongs to a different request".into());
-            }
-            return Ok(existing.id.clone());
+    if let Some(existing) = subject.filter(|_| reuse).and_then(|subject| {
+        s.questions.iter().find(|q| tree.as_ref().is_none_or(|id| q.in_tree(id)) && q.subject == subject && q.from == from && q.compartment == *c)
+    }) {
+        if existing.kind != kind || existing.title != title || existing.options != options || existing.carries != carries || existing.person_only != person_only
+        {
+            return Err("dialog reference already belongs to a different request".into());
         }
-        let id = s.next_id();
-        let decision = if kind == Kind::Answer { "answer" } else { "inform" };
-        s.questions.push(Question {
-            tree,
-            target_sha256: None,
-            answer_attempt: None,
-            id: id.clone(),
-            compartment: c.clone(),
-            kind,
-            decision: decision.into(),
-            subject: subject.unwrap_or(from).into(),
-            title: title.into(),
-            options: options.to_vec(),
-            created: now,
-            from: from.into(),
-            state: State::Open,
-            answer: None,
-            posted: Vec::new(),
-            carries,
-            reminded: None,
-            person_only,
-        });
-        Ok(id)
-    })
+        return Ok(existing.id.clone());
+    }
+    let id = s.next_id();
+    let decision = if kind == Kind::Answer { "answer" } else { "inform" };
+    s.questions.push(Question {
+        tree,
+        target_sha256: None,
+        answer_attempt: None,
+        id: id.clone(),
+        compartment: c.clone(),
+        kind,
+        decision: decision.into(),
+        subject: subject.unwrap_or(from).into(),
+        title: title.into(),
+        options: options.to_vec(),
+        created: now,
+        from: from.into(),
+        state: State::Open,
+        answer: None,
+        posted: Vec::new(),
+        carries,
+        reminded: None,
+        person_only,
+    });
+    Ok(id)
 }
 
 pub fn get(state: &Path, id: &str) -> Result<Question, crate::CptError> {

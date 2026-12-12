@@ -287,3 +287,101 @@ fn a_session_starts_another_to_talk_with() {
     assert_eq!(log.iter().filter(|e| e["event"] == "sent" && e["run"] == peer_run).count(), 2, "both replies");
     assert!(cpt::audit::verify(&t.root).is_ok());
 }
+
+fn talk_tree(limit: u32) -> T {
+    let t = T::new();
+    fs::write(t.root.join("company-b/.label.toml"), format!("compartment = \"company-b\"\nallow = [\"claude\"]\n[talk]\npeers = {limit}\n")).unwrap();
+    let b = cpt::label::CompartmentId::new("company-b").unwrap();
+    cpt::life::start_with(&t.root, &b, "run-1-1", "claude", std::process::id(), Default::default()).unwrap();
+    t
+}
+
+fn with_server(t: &T, test: impl FnOnce(&mut dyn FnMut(&str, serde_json::Value) -> (bool, String))) {
+    use std::io::{BufRead, BufReader};
+    let mut mcp = tree::cpt()
+        .arg("mcp")
+        .current_dir(t.root.join("company-b"))
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_RUN", "run-1-1")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_CLAUDE", &t.agent)
+        .env("FAKE_CPT", env!("CARGO_BIN_EXE_cpt"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    let mut output = BufReader::new(mcp.stdout.take().unwrap());
+    let mut n = 0;
+    test(&mut |name, args| {
+        n += 1;
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        writeln!(input, "{msg}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&line).unwrap();
+        (r["result"]["isError"] == false, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    });
+    drop(input);
+    assert!(mcp.wait().unwrap().success());
+}
+
+fn peer(name: &str) -> serde_json::Value {
+    serde_json::json!({ "name": name, "llm": "claude", "text": "hi" })
+}
+
+fn remaining((ok, text): (bool, String)) -> u64 {
+    assert!(ok, "{text}");
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["may_start"].as_u64().unwrap()
+}
+
+#[test]
+fn a_restarted_server_still_counts_the_sessions_started_before_it() {
+    let t = talk_tree(1);
+    with_server(&t, |call| {
+        let (ok, out) = call("talk_start", peer("pen"));
+        assert!(ok, "{out}");
+        let (ok, inbox) = call("talk_inbox", serde_json::json!({ "wait_seconds": 30 }));
+        assert!(ok && inbox.contains("from 'pen'"), "{inbox}");
+    });
+    with_server(&t, |call| {
+        assert_eq!(remaining(call("talk_sessions", serde_json::json!({}))), 0);
+        let (ok, e) = call("talk_start", peer("pen2"));
+        assert!(!ok && e.contains("start 1 session"), "{e}");
+    });
+}
+
+#[test]
+fn ending_a_peer_immediately_does_not_free_its_slot() {
+    let t = talk_tree(1);
+    with_server(&t, |call| {
+        let (ok, out) = call("talk_start", peer("pen"));
+        assert!(ok, "{out}");
+        let (ok, out) = call("talk_end", serde_json::json!({"name":"pen"}));
+        assert!(ok, "{out}");
+        let left = remaining(call("talk_sessions", serde_json::json!({})));
+        let (ok, e) = call("talk_start", peer("pen2"));
+        assert!(!ok && e.contains("start 1 session"), "{e}");
+        assert_eq!(left, 0);
+    });
+}
+
+#[test]
+fn recording_a_launch_does_not_take_a_second_slot() {
+    let t = talk_tree(2);
+    with_server(&t, |call| {
+        let (ok, out) = call("talk_start", peer("pen"));
+        assert!(ok, "{out}");
+        // Ask as soon as the audit sees the launch, without waiting for the worker to report its id.
+        let start = std::time::Instant::now();
+        while cpt::index::load(&t.root).unwrap().launches().unwrap().len() < 2 {
+            assert!(start.elapsed().as_secs() < 30, "no peer launch");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(remaining(call("talk_sessions", serde_json::json!({}))), 1);
+        let (ok, out) = call("talk_start", peer("pen2"));
+        assert!(ok, "{out}");
+        assert_eq!(remaining(call("talk_sessions", serde_json::json!({}))), 0);
+    });
+}

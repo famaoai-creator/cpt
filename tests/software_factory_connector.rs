@@ -549,7 +549,11 @@ impl Opened {
             &format!(
                 "#!/bin/sh\nd={}\nif [ \"$1\" = pr ]; then echo https://github.com/o/r/pull/8; exit 0; fi\n\
                  if [ \"$2\" = -X ]; then echo \"$3 $4\" >> $d/writes; exit 0; fi\n\
-                 f=$d/$(printf %s \"$2\" | tr '/?&=' '____')\n[ -f \"$f\" ] || {{ echo \"HTTP 404: $2 $GH_TOKEN\" >&2; exit 1; }}\ncat \"$f\"\n",
+                 f=$d/$(printf %s \"$2\" | tr '/?&=' '____')\n[ -f \"$f\" ] || {{ echo \"HTTP 404: $2 $GH_TOKEN\" >&2; exit 1; }}\n\
+                 # As gh 2.107 does: a colored answer only when asked for.\n\
+                 if [ \"$3\" != --allow-escape-sequences ] && grep -q \"$(printf '\\033')\" \"$f\"; then\n\
+                 echo 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway' >&2; exit 1; fi\n\
+                 cat \"$f\"\n",
                 base.join("gh").display()
             ),
         );

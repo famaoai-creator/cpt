@@ -3,6 +3,7 @@
 use crate::seam::audio::Input;
 use crate::{audit, platform, store, work};
 use cpt_adapter::driver::media::wav::{Stereo, BYTES_PER_SECOND};
+use cpt_services::capture::{Evidence, ScreenHistory};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
@@ -1410,8 +1411,8 @@ fn screen(
     let Some(_lock) = platform::try_lock_file(&lock_dir.join("screen.lock"))? else {
         return Ok(json!({"event":event,"status":"busy","slot":slot}));
     };
-    let (taken, last) = screen_history(place, grant)?;
-    if taken.contains(&slot) {
+    let history = ScreenHistory::replay(&capture_log(place, Some(&grant.event))?, grant.start_unix..grant.end_unix, slot)?;
+    if history.already_taken {
         return Ok(json!({"event":event,"status":"already-taken","slot":slot}));
     }
     let directory = output_directory(place, &settings.output)?;
@@ -1440,16 +1441,13 @@ fn screen(
     let mut row = json!({"tool":"cpt capture-audio","event_id":event,"compartment":place.compartment,"slot":slot,
         "sha256":hash,"fingerprint":format!("{fingerprint:016x}"),"captured_unix":now,"app":app,
         "title_sha256":shot.window.as_ref().map(|w| audit::sha256_hex(w.title.as_bytes())),"rule":rule,"registration_sha256":registration});
-    if let Some((kept_slot, previous)) = last {
-        let distance = (previous ^ fingerprint).count_ones();
-        if distance <= shots.dedupe_distance {
-            row["access"] = json!("capture");
-            row["event"] = json!("capture-screen-skipped");
-            row["distance"] = json!(distance);
-            row["same_as_slot"] = json!(kept_slot);
-            audit::append(&place.root, &row)?;
-            return Ok(json!({"event":event,"status":"unchanged","slot":slot,"same_as_slot":kept_slot,"distance":distance}));
-        }
+    if let Some((kept_slot, distance)) = history.duplicate(fingerprint, shots.dedupe_distance) {
+        row["access"] = json!("capture");
+        row["event"] = json!("capture-screen-skipped");
+        row["distance"] = json!(distance);
+        row["same_as_slot"] = json!(kept_slot);
+        audit::append(&place.root, &row)?;
+        return Ok(json!({"event":event,"status":"unchanged","slot":slot,"same_as_slot":kept_slot,"distance":distance}));
     }
     platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
     row["access"] = json!("write");
@@ -1497,28 +1495,6 @@ fn expire(place: &work::Place, settings: &Settings, now: i64) -> Result<Value, S
         removed.push(json!({"event_id":row["event_id"],"slot":slot,"path":path}));
     }
     Ok(json!({"status":"expired","keep_days":days,"before_unix":before,"removed":removed}))
-}
-
-/// Slots already decided, and the (slot, fingerprint) of the last picture kept.
-type ScreenHistory = (Vec<i64>, Option<(i64, u64)>);
-
-/// The screenshot slots of this grant's span already decided (kept or skipped), and the
-/// slot and fingerprint of the last picture kept.
-fn screen_history(place: &work::Place, grant: &Grant) -> Result<ScreenHistory, String> {
-    let (mut taken, mut last) = (Vec::new(), None);
-    for row in capture_log(place, Some(&grant.event))? {
-        let kept = row["event"] == "capture-screen-recorded";
-        if !kept && row["event"] != "capture-screen-skipped" {
-            continue;
-        }
-        let Some(slot) = row["slot"].as_i64().filter(|s| (grant.start_unix..grant.end_unix).contains(s)) else { continue };
-        taken.push(slot);
-        if kept {
-            let fingerprint = row["fingerprint"].as_str().and_then(|f| u64::from_str_radix(f, 16).ok()).ok_or("a kept screenshot has no fingerprint")?;
-            last = Some((slot, fingerprint));
-        }
-    }
-    Ok((taken, last))
 }
 
 /// The recording folder (`output`, under work/, no link, in this compartment).
@@ -1681,22 +1657,15 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
     if directory.canonicalize().map_err(|e| format!("{}: {e}", directory.display()))? != directory {
         return Err(crate::CptError::refused("the recording directory may not traverse a link"));
     }
-    let segment = i64::from(settings.segment_seconds);
-    let mut artifacts = std::collections::BTreeMap::new();
-    let mut screens_skipped = 0u64;
-    // When the person (or anyone outside a session) said the event was over (`done`).
-    let mut finished: Option<i64> = None;
+    let seconds = std::num::NonZeroU32::new(settings.segment_seconds).ok_or("capture segment cannot be zero")?;
+    let segment = i64::from(seconds.get());
+    let mut evidence = Evidence::default();
     for row in capture_log(place, Some(&grant.event))? {
         if row["event_id"] != grant.event || row["compartment"] != place.compartment.as_str() {
             continue;
         }
+        evidence.observe(&row, grant.start_unix..grant.end_unix, window_slot.is_some());
         let track = match (row["event"].as_str(), row["track"].as_str()) {
-            (Some("capture-audio-done"), _) => {
-                if let Some(at) = row["finished_unix"].as_i64().filter(|at| (grant.start_unix..grant.end_unix).contains(at)) {
-                    finished = Some(at);
-                }
-                continue;
-            }
             (Some("capture-audio-recorded"), Some("mic")) => "mic",
             (Some("capture-audio-recorded"), Some("loopback")) => "loopback",
             (Some("capture-audio-recorded"), Some(_)) => return Err("a recording names an unknown track".into()),
@@ -1708,12 +1677,6 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             Some("capture-window-recorded") => ("window", "-window.png".into()),
             Some("capture-camera-recorded") => ("camera", "-camera.jpg".into()),
             Some("capture-screen-recorded") => ("screen", "-screen.png".into()),
-            Some("capture-screen-skipped") => {
-                if window_slot.is_none() && row["slot"].as_i64().is_some_and(|s| (grant.start_unix..grant.end_unix).contains(&s)) {
-                    screens_skipped += 1;
-                }
-                continue;
-            }
             _ => continue,
         };
         let slot = row["slot"].as_i64().ok_or("capture artifact has no slot")?;
@@ -1764,21 +1727,15 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         if kind == "screen" {
             artifact["captured_unix"] = row["captured_unix"].clone();
         }
-        artifacts.insert((slot, kind, track), artifact);
+        evidence.add(slot, kind, track, artifact);
     }
-    // A slot is recorded when its stereo file, or both its track files, are verified. Slots
-    // after the event was marked done are not missing.
-    let verified_at = |slot: i64, track: &'static str| artifacts.get(&(slot, "audio", track)).is_some_and(|item| item["status"] == "verified");
-    let missing_audio_slots = (grant.start_unix..finished.map_or(grant.end_unix, |at| at.min(grant.end_unix)))
-        .step_by(segment as usize)
-        .filter(|slot| !verified_at(*slot, "") && !(verified_at(*slot, "mic") && verified_at(*slot, "loopback")))
-        .collect::<Vec<_>>();
-    let screens_kept = artifacts.keys().filter(|(_, kind, _)| *kind == "screen").count();
+    let missing_audio_slots = evidence.missing_audio_slots(grant.start_unix..grant.end_unix, seconds);
+    let finished = evidence.finished();
     let now = crate::clock::now_unix();
-    Ok(json!({"event":grant.event,"screens":{"kept":screens_kept,"skipped":screens_skipped},"compartment":place.compartment,"work_folder":settings.output,
+    Ok(json!({"event":grant.event,"screens":evidence.screens(),"compartment":place.compartment,"work_folder":settings.output,
         "start_unix":grant.start_unix,"end_unix":grant.end_unix,"finished_unix":finished,
         "ended":now >= grant.end_unix || finished.is_some(),"folder":directory,"missing_audio_slots":missing_audio_slots,
-        "artifacts":artifacts.into_values().collect::<Vec<_>>() }))
+        "artifacts":evidence.into_artifacts() }))
 }
 
 #[cfg(test)]

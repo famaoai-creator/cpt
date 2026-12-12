@@ -58,13 +58,15 @@ cpt check --as company-b write "$file"
 - [隔離の限界](docs/reference/agents.md#limits)はエージェントや OS によって異なります。外向き通信をプロキシ経由にする `cpt::boxed` は [macOS のサンドボックスでのみ利用できます](docs/egress-enforcement.md#limits)。Linux・VM の箱ではこの構成を拒否します。
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。
 
+人向けの操作が拒否されたときは `cpt caller` の `unclear` を確認します。`launches` なら管理ルートの印と監査ディレクトリの種類・読み取り権限を、`parents` なら OS が親プロセスを照会できるかを確認してください。`.cpt` が通常ファイルやリンク切れになっている場合は、元の監査ディレクトリを復旧してください。判定できない間はセッションとして扱います。
+
 ## 目的別に読む
 
 | やりたいこと | 参照先 |
 |---|---|
-| 日々の確認やトラブル対応 | [運用リファレンスと機能別の仕様一覧](docs/operations.md) |
+| 日々の確認やトラブル対応 | [運用リファレンスと機能別の仕様一覧](docs/operations.md) · [定期実行の監視](docs/reference/work.md#loop) |
 | 作業を渡して結果を確認する | [Work と Intake](docs/reference/work.md) · [Queue](docs/reference/queue.md) · [案件と工程](docs/reference/process.md) |
 | 文書を読む、会議を録音する | [文書・音声・画像](docs/reference/media.md) · [予定と機器](docs/reference/agenda.md) |
 | 契約終了時にデータを引き渡す | [期限と引き渡し](docs/reference/lifecycle.md) |
 | 実例を探す | [利用レシピ（英語）](docs/recipes.md) |
-| 開発・連携する | [開発方針](docs/development-policy.md) · [拡張方法](docs/extending.md) · [スキーマ](schemas/) · [形式検証](docs/formal/README.md) |
+| 開発・連携する | [開発方針](docs/development-policy.md) · [共通サービスの分担](docs/core-model.md#共通サービスを切り出す順序) · [拡張方法](docs/extending.md) · [スキーマ](schemas/) · [形式検証](docs/formal/README.md) |

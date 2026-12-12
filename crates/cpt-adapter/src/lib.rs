@@ -630,16 +630,19 @@ pub fn tokens(v: &Value) -> u64 {
 /// order the value was built in (a dependency can turn on serde_json's preserve_order; the
 /// built-in adapters and their WebAssembly builds must write the same bytes).
 pub fn pretty(v: &serde_json::Value) -> String {
-    fn sorted(v: &serde_json::Value) -> serde_json::Value {
-        match v {
-            serde_json::Value::Object(m) => {
-                let mut keys: Vec<&String> = m.keys().collect();
-                keys.sort();
-                serde_json::Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&m[k]))).collect())
-            }
-            serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
-            x => x.clone(),
-        }
-    }
     serde_json::to_string_pretty(&sorted(v)).unwrap_or_default()
+}
+
+/// `v` with every object's keys in sorted order, as [`pretty`] writes them: what is hashed
+/// must not depend on the order a caller gave them in.
+pub fn sorted(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            serde_json::Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&m[k]))).collect())
+        }
+        serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
+        x => x.clone(),
+    }
 }

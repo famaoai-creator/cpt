@@ -25,7 +25,7 @@ head -c $((n * 16000 * per)) /dev/zero
 "#;
 
 /// The stand-in keep-awake program: notes its pid and arguments, and waits to be ended.
-const AWAKE: &str = "#!/bin/sh\necho \"$$ $*\" > \"$(dirname \"$0\")/awake\"\nexec sleep 60\n";
+const AWAKE: &str = include_str!("support/keep-awake.sh");
 
 struct T {
     _tmp: tempfile::TempDir,
@@ -46,12 +46,10 @@ impl T {
         t.w(&t.root.join(cpt::ROOT_FILE), "");
         t.w(&t.root.join("company-a/.label.toml"), "compartment = \"company-a\"\nallow = []\n");
         fs::create_dir_all(t.root.join("company-a/work/meetings")).unwrap();
-        for (name, text) in [("ffmpeg", ffmpeg::script(FFMPEG)), ("awake", AWAKE.to_owned())] {
+        for (name, text) in [("ffmpeg", ffmpeg::script(FFMPEG)), ("awake-program", AWAKE.to_owned())] {
             t.w(&t.bin.join(name), &text);
             Command::new("chmod").arg("+x").arg(t.bin.join(name)).status().unwrap();
         }
-        // The stand-in notes itself as `awake`; its program is `awake-program`.
-        fs::rename(t.bin.join("awake"), t.bin.join("awake-program")).unwrap();
         t.grant(segment, seconds, extra);
         t
     }
