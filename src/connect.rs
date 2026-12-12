@@ -176,6 +176,37 @@ pub struct Connections {
     /// a session's call of one passes cpt's decision on writes (see [`crate::act`]). A tool
     /// in neither `reads` nor `effects` is refused.
     pub effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>>,
+    /// The tools of a sign-in's connectors a person keeps deciding (`[confirm]`, patterns as
+    /// in `reads`: `"claude-ai:Gmail" = ["get_*"]`, `"claude-ai" = ["*"]`). Such a connector
+    /// passes no bridge of cpt's, so the hook alone decides its calls; for a tool named here
+    /// the hook, having judged the call, leaves the agent's own question in place instead of
+    /// answering for the person (see [`crate::hook`]). It only narrows: a call the rules
+    /// refuse stays refused.
+    pub confirm: BTreeMap<String, Vec<String>>,
+}
+
+/// A table of tool patterns per connection at the top of connections.toml (`reads`,
+/// `confirm`), taken out of `table`.
+fn tool_patterns(table: &mut toml::Table, key: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut out = BTreeMap::new();
+    if let Some(r) = table.remove(key) {
+        let toml::Value::Table(r) = r else { return Err(format!("{key} is a table of tool patterns per connection")) };
+        for (k, v) in r {
+            let list: Vec<String> = v.try_into().map_err(|_| format!("{key}.{k}: a list of tool names or patterns"))?;
+            out.insert(k, list);
+        }
+    }
+    Ok(out)
+}
+
+/// The patterns `table` (a launch's `reads` or `confirm`, as JSON) holds for the connection
+/// `name`: its own, and those of its kind (`claude-ai` for `claude-ai:Gmail`).
+pub fn patterns_of(table: &Value, name: &str) -> Vec<String> {
+    [name, name.split(':').next().unwrap_or(name)]
+        .iter()
+        .flat_map(|n| table[*n].as_array().cloned().unwrap_or_default())
+        .filter_map(|p| p.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Whether the tool `tool` (its own name) is among `patterns`.
@@ -316,16 +347,16 @@ impl Connections {
     pub fn parse(text: &str) -> Result<Self, crate::CptError> {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut defs = BTreeMap::new();
-        let mut reads: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
         let mut personal = std::collections::BTreeSet::new();
         let mut table = table;
-        if let Some(r) = table.remove("reads") {
-            let toml::Value::Table(r) = r else { return Err("reads is a table of tool patterns per connection".into()) };
-            for (k, v) in r {
-                let list: Vec<String> = v.try_into().map_err(|_| format!("reads.{k}: a list of tool names or patterns"))?;
-                reads.insert(k, list);
-            }
+        let mut reads = tool_patterns(&mut table, "reads")?;
+        // Only where the hook answers for the person: a connector cpt starts has its bridge.
+        let what = "confirm lists, per sign-in connector (claude-ai, claude-ai:<name>), the tools a person keeps deciding; \
+                    a connection is no longer named 'confirm' (rename it)";
+        let confirm = tool_patterns(&mut table, "confirm").map_err(|e| format!("{e}: {what}"))?;
+        if let Some(k) = confirm.keys().find(|k| hosted_kind(k).is_none()) {
+            return Err(format!("confirm.{k}: {what}").into());
         }
         for (name, v) in table {
             if !crate::name::ok(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
@@ -416,7 +447,7 @@ impl Connections {
             };
             defs.insert(name, k);
         }
-        Ok(Self { defs, personal, reads, effects })
+        Ok(Self { defs, personal, reads, effects, confirm })
     }
 
     /// What `name` is, or `None` if nobody defines it.

@@ -332,7 +332,8 @@ impl Adapter for Claude {
         // cpt's bridge (reads, effects, the rules). Claude Code's own question on top would
         // refuse every call of a session with nobody to answer it. Only the connectors cpt
         // starts for this launch, in the arguments: the compartment's sessions, whatever their
-        // role, share the settings file.
+        // role, share the settings file. The claude.ai connectors pass no bridge, so they get
+        // no standing entry: the hook says "allow" for each call it judged (`render_allow`).
         let connectors: Vec<String> = r.servers.keys().filter(|n| *n != "cpt").map(|n| format!("mcp__{n}")).collect();
         if !connectors.is_empty() {
             args.push(format!("--allowedTools={}", connectors.join(",")));
@@ -369,6 +370,13 @@ impl Adapter for Claude {
     fn render(&self, deny: Option<&str>) -> HookOut {
         // Exit 0 either way: the decision travels in the JSON.
         HookOut { stdout: deny.map(claude_deny), stderr: None, exit: 0 }
+    }
+
+    /// `permissionDecision: "allow"` for this one call: Claude Code then does not ask. With
+    /// no answer (the hook failed, or was late) its own permission flow is what is left, and
+    /// that refuses where nobody is there to answer.
+    fn render_allow(&self, reason: &str) -> Option<HookOut> {
+        Some(HookOut { stdout: Some(crate::claude_allow(reason)), stderr: None, exit: 0 })
     }
 
     fn ask(&self, resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
