@@ -6,4 +6,5 @@ pub mod agenda;
 pub mod capture;
 pub mod dialog;
 pub mod intake;
+pub mod loops;
 pub mod queue;
