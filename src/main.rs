@@ -234,7 +234,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            the last call, the model's window (<config>/models.toml,
                                            then cpt's table), the share, compactions; runs not ended
                                            unless named (a session: its own run only)
-  cpt cost [--since <date>] [--until <date>] [--by compartment,llm,model,effort,run,day,month] [<dir>]
+  cpt cost [--since <date>] [--until <date>] [--by compartment,llm,model,effort,role,work,run,day,month] [<dir>]
                                            tokens used, their list price, and the budgets (outside sessions)
   cpt agreement holdings <id>              what carries an agreement's information (outside sessions)
   cpt work open --goal <text> [--artifact <path>]... [--check <cmd>]... [--ask <question>]...

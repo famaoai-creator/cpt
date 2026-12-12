@@ -110,7 +110,8 @@ Rules the connector holds:
 2. Write the project definition, for example `<config>/software-factory/<project>.json`.
 3. `cpt kit install kits/software-factory`, then `cpt ext accept`.
 4. `cpt kit status software-factory --compartment <c>` shows what to adopt: the label's
-   tables, the connection `dev` and the rules. In the connection's `env`, add
+   tables, the connections `factory-llm` and `dev`, and the rules. Configure the agent
+   and model as described below. In the `dev` connection's `env`, add
    `DEV_MCP_PROJECT = "<the definition's absolute path>"` and
    `GH_TOKEN = "{secret:github}"` (`cpt secret set <c> github`).
 5. The project's own skills (the definition's `skills`): put each in
@@ -171,3 +172,92 @@ Step by step, for an installation that runs version 1:
    project's skills (or remove the key). These widen the label: a person's change.
 7. Check: `cpt kit status software-factory --compartment <c>` exits 0, and the next matter's
    `prepare` answers success.
+
+## Selecting the agent and model
+
+Both roles use the `factory-llm` connection. Change this one entry in
+`connections.toml` to switch agents without editing the process or skills.
+Keep the existing `dev` entry. For example, with a local OpenAI-compatible endpoint
+replace the URL and model id with those served on your machine.
+
+```toml
+[factory-llm]
+kind = "llm"
+agent = "api"
+tiers = { balanced = "local-1" }
+settings = { protocol = "openai", url = "http://localhost:8080/v1" }
+```
+
+For a signed-in CLI, omit the endpoint settings, set `agent` to the adapter name
+shown by `cpt agents` and map `balanced` to a model available to that account.
+For example, `agent = "codex"` uses the model id from your Codex connection.
+The adapter catalogue supplies the tier when available. Without an explicit agent
+CPT uses its default adapter. Older installations should replace the old LLM in
+`allow` and both roles' `llms` with the connection name, preserving any other grants.
+Replace the former role `model` and `effort` keys with the kit's `model_tier` and
+`reasoning`. Check both plans from the compartment before starting the loop.
+
+```sh
+cpt run --print --role implementer
+cpt run --print --role implementer-check
+```
+
+The kit requests `model_tier = "balanced"`, `reasoning = "medium"` and
+`subagents = false`. Explicit tier mappings must respect the connection's allowed
+`models`. If a mapping is absent, CPT looks for a matching allowed id in order of
+connection default, allowed list, agent entries in `models.toml`, then adapter catalogue.
+An unknown tier or missing match stops launch. An explicit `--model` overrides the
+tier selection and still respects the allowed list and any role `min_context`.
+The plan checks local configuration. Account access and actual tool use require
+a running provider.
+
+A reasoning hint is optional. A connection effort takes priority. Agents without
+an effort setting and API endpoints that require explicit opt-in receive no hint.
+A role `effort` or `--effort` is strict. Adapters must declare they can keep native
+delegation off. An older module without this declaration cannot run these roles.
+Check `reports_usage` before setting `work_tokens`. An adapter without usage records
+cannot start a budgeted work.
+
+## Keeping agent context small
+
+Use the CPT MCP tool `search` with a narrow path such as `trees/m7/src` and a literal
+query such as `hand_off`. Read the relevant line ranges. Results are limited to 40
+snippets (16 KiB of match data), 4,096 directory entries and about 24 MiB scanned per call. Hidden entries,
+links encountered during traversal, dependency and build folders, binary data, files
+larger than 1 MiB and other compartments are skipped. Check `truncated` and `skipped`.
+The audit records the read and carries the scope's origins into the session.
+Successful matter checks include a bounded Git status and tracked diff statistics
+against HEAD in `review_scope`. Include changed symbols and test results in the change
+note. A reviewer should independently check the relevant code.
+
+From the managed tree, the operator can get a compact status without an agent call.
+Use the installed kit's absolute folder for KIT.
+
+```sh
+(cpt work list && cpt cost --by work,role,model) | python3 "$KIT/bin/factory-status.py"
+```
+
+Exit 0 means no flagged work, 1 means attention is needed and 2 means invalid or
+missing input. The report covers the tree, shows up to ten waiting reviews, stuck
+works or open/due works with errors or waits, and the five largest recorded totals.
+It omits goals, raw errors and transcripts. Use `cpt work show` on an individual item
+for details. The cost command settles ended launches in the audit log.
+
+For an optional launch limit in the operator's `budgets.toml`, for example:
+
+```toml
+[my-compartment]
+work_tokens = 1500000
+```
+
+This example counts input, cache creation (both durations) and output across all
+recorded launches with the same `work:<compartment>/wN` reference, including review
+and rework. Cache hits are excluded. A new launch for that work is refused at the
+limit or when a prior launch has unavailable usage. An ongoing launch can overshoot.
+This limit is independent of the monthly price budget and provider quotas. It does
+not predict a subscription reset. Leave it unset until you have measured typical work.
+
+For an existing installation, update CPT before adding these label keys. Compare the
+requested role settings, connector and implementer skill with local edits. Kit install
+preserves existing labels and refuses to replace a different skill. Follow the usual
+label and extension review process for the updated files.

@@ -547,6 +547,20 @@ def not_started(what, argv, out):
     definition, or the machine), not the implementer's: an error, not a failure."""
     return {"status": "error", "summary": clipped(f"{what}: cannot start {argv[0]!r} ({out}): the project definition names a command this machine does not have", 500)}, True
 
+def review_scope(real, output, env):
+    """Compact navigation hints for the change note. Never decide a check from these."""
+    paths = ["--", ".", f":(exclude){output}", f":(exclude){output}.lock"]
+    git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false"]
+    try:
+        status, names = run(git + ["status", "--porcelain", "--untracked-files=all", *paths], real, timeout=10, env=env)
+        if status:
+            return {"available": False}
+        code, stat = run(git + ["diff", "--no-ext-diff", "--no-textconv", "--numstat", "HEAD", *paths], real, timeout=10, env=env)
+        return {"available": True, "paths": clipped(names, 1600),
+                "tracked_numstat": clipped(stat, 1200) if not code else None}
+    except UnicodeError:
+        return {"available": False}
+
 def checks(args):
     real, bad = checkout(args)
     if bad:
@@ -571,7 +585,10 @@ def checks(args):
                 kept = keep_failure(args, f"checks: {c['name']}", out[-REPORT:])
                 return {"status": "failure", "failed": c["name"], "checks": ran, "summary": tail[-240:], "output_tail": tail, "report": kept}, True
     keep_failure(args, "checks", None)
-    return {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks"}, False
+    result = {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks"}
+    if args.get("matter"):
+        result["review_scope"] = review_scope(real, output, env)
+    return result, False
 
 def note(matter):
     """The change note: (title, body). A matter's is its own, never another's (matters run at

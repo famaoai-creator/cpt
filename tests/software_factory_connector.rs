@@ -218,7 +218,14 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
 
     // Builds in m1 then m2: lean, capped jobs; over a zero budget m1's idle output goes,
     // m2's own stays.
+    fs::write(trees.join("m1/README.md"), "changed\n").unwrap();
+    fs::write(trees.join("m1/new.txt"), "new\n").unwrap();
     let v = call(&e, &path, "checks", json!({"matter": "m1"}));
+    let scope = &v["review_scope"];
+    assert!(scope["tracked_numstat"].as_str().unwrap().contains("README.md"), "{v}");
+    assert!(scope["paths"].as_str().unwrap().contains("new.txt") && !scope.to_string().contains(".sf-target"), "{v}");
+    fs::remove_file(trees.join("m1/new.txt")).unwrap();
+    fs::write(trees.join("m1/README.md"), "v1\n").unwrap();
     assert_eq!(v["status"], "success", "{v}");
     assert!(trees.join("m1/.sf-target/blob").is_file());
     assert_eq!(fs::read_to_string(trees.join("m1/.sf-target/given")).unwrap().trim(), "jobs=2 lean=yes");
@@ -816,4 +823,30 @@ fn the_kit_names_no_language_and_cpts_own_definition_is_apart_from_it() {
     // cpt's own: one definition file like any project's, outside the kit's folder.
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/self-improvement");
     assert!(!own.starts_with(kit()) && own.join("cpt.json").is_file() && own.join("skills/rust-implementer/SKILL.md").is_file());
+}
+
+#[test]
+fn the_local_status_flags_failed_work_and_counts_only_fresh_tokens() {
+    let read = |input: &str| {
+        let mut child = Command::new("python3")
+            .arg(kit().join("bin/factory-status.py"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let work = json!({"schema":"cpt.work-list/2","items":[{"compartment":"demo","work":"w3","stands":"due","last_error":"private details"}]});
+    let row =
+        json!({"key":{"work":"demo/w3","role":"check","model":"small"},"tokens":{"input":2,"cache_read":1000,"cache_write":3,"cache_write_1h":4,"output":5}});
+    let cost = json!({"schema":"cpt.cost/1","rows":[row,row]});
+    let out = read(&format!("{work}\n{cost}"));
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["attention"][0]["recorded_tokens"], 28);
+    assert!(!v.to_string().contains("private details"));
+    assert_eq!(read(&work.to_string()).status.code(), Some(2));
+    assert!(read(&format!("{}\n{cost}", json!({"schema":"cpt.work-list/2","items":[]}))).status.success());
 }

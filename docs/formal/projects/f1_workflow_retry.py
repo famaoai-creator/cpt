@@ -5,7 +5,7 @@ The tables are in cpt's store (`cpt store`): a step is one store request (a quer
 `tx` of statements kept only if every expectation holds) or one cpt call.
 
 Steps:
-  run    ("run" arm of main):  reserve: `start_attempt`, one store `tx`: an insert of the
+  run    ("run" arm of main):  acquire the lease, then reserve in one store `tx`: an insert of the
            attempt (a fresh reference, phase 'launching') that must change one row (ON
            CONFLICT DO NOTHING: refused when the revision has an attempt).
          launch: `cpt ask --ref <ref>`: the launch's start line in the audit log (status
@@ -140,6 +140,47 @@ def model(ref_check=True, empty_check=True, running_is_over=False, guard_in_tx=T
     return init, actions, invariant
 
 
+def recovery_model(reserve_first=False):
+    """One transient fault, then a healthy store, no competitors and a retry.
+    The concurrency model above collapses lease acquisition and reservation on success.
+    Here the plan, if any, must survive until acquisition and reservation both succeed.
+    """
+    init = ("choose", None, None, False)
+
+    def actions(s):
+        pc, original, phase, held = s
+        if pc == "choose":
+            return [(start, ("first", start, start, False)) for start in ("absent", "planned")]
+        if pc == "first":
+            current = "launching" if reserve_first else phase
+            return [("lease read fails", ("retry", original, current, False)),
+                    ("lease CAS fails", ("retry", original, current, False)),
+                    ("CAS committed, reply lost", ("expire", original, current, True)),
+                    ("lease acquired", ("reserve", original, current, True))]
+        if pc == "expire":
+            return [("lease expires", ("retry", original, phase, False))]
+        if pc == "reserve":
+            return [("transaction refused, release lease", ("retry", original, phase, False))]
+        if pc == "retry" and not held and phase in ("absent", "planned"):
+            return [("healthy retry takes lease", ("commit", original, phase, True))]
+        if pc == "commit" and held:
+            return [("reserve with original plan", ("done", original, "launching", True))]
+        return []
+
+    def invariant(s):
+        pc, original, phase, held = s
+        if pc == "done":
+            if phase != "launching" or not held:
+                return "reservation without recorder"
+        elif not actions(s):
+            return "retry blocked after recovery"
+        elif pc == "retry" and phase != original:
+            return "lost the original plan"
+        return None
+
+    return init, actions, invariant
+
+
 if __name__ == "__main__":
     ok = True
     print("F1 cpt-workflow retry: no second launch while one may still run")
@@ -156,4 +197,6 @@ if __name__ == "__main__":
     ok &= report("with the fix: retire only the attempt whose launches were seen, guarded in its tx", check(*model(lease=False, race=False)))
     ok &= not report("without the recorder lease: retired between the launch's end and its recording (expect a counterexample)", check(*model(lease=False, race=True)))
     ok &= report("with the recorder lease: no retirement while the recorder may still write", check(*model(lease=True, race=True)))
+    ok &= not report("reserve before lease acquisition strands a revision (expect a counterexample)", check(*recovery_model(True)))
+    ok &= report("after one transient failure a healthy retry reserves the same revision", check(*recovery_model()))
     sys.exit(0 if ok else 1)

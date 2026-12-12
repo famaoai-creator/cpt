@@ -52,6 +52,8 @@ const INSIDE: &[&str] = &[
 impl Adapter for Codex {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "codex".into(),
             display: "Codex".into(),
             home_suffix: ".codex".into(),
@@ -335,7 +337,7 @@ fn config(hook: &str, r: &Rules, readable: &[String]) -> Result<String, String> 
         }
         mcp.insert(name.clone(), d);
     }
-    let ours = json!({
+    let mut ours = json!({
         "default_permissions": "cpt",
         "web_search": if r.web { "live" } else { "disabled" },
         "features": { "hooks": true, "network_proxy": true, "apps": r.chatgpt, "memories": false },
@@ -348,6 +350,13 @@ fn config(hook: &str, r: &Rules, readable: &[String]) -> Result<String, String> 
         } },
         "mcp_servers": mcp,
     });
+    if r.no_subagents {
+        ours["features"]["multi_agent"] = json!(false);
+        ours["features"]["multi_agent_v2"] = json!(false);
+    }
+    if r.no_shell {
+        ours["features"]["shell_tool"] = json!(false);
+    }
     if let toml::Value::Table(o) = toml_of(&ours)? {
         t.extend(o);
     }

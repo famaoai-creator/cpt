@@ -1,0 +1,143 @@
+//! Bounded literal search for sessions without a shell. Only the calling compartment,
+//! never a grant, common knowledge from a different compartment, or an unmanaged path.
+use super::Server;
+use crate::{access, audit, locate, origin, platform};
+use serde_json::json;
+use std::io::Read;
+use std::path::Path;
+
+const FILE_BYTES: u64 = 1 << 20;
+const SCAN_BYTES: usize = 24 << 20;
+const ENTRIES: usize = 4096;
+const HITS: usize = 40;
+
+impl Server {
+    pub(super) fn search(&self, path: &str, query: &str) -> Result<String, String> {
+        if query.trim().is_empty() || query.len() > 256 || query.contains(['\r', '\n']) {
+            return Err("give one nonblank literal of at most 256 bytes".into());
+        }
+        let me = self.session.as_ref().expect("checked");
+        let run = self.run.as_deref().ok_or("search requires a recorded launch")?;
+        let root = self.root()?;
+        let (top, decision) = access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &self.cwd)?;
+        let own = |p: &locate::Resolved| p.location.root() == Some(root.as_path()) && p.location.compartment() == Some(me);
+        let allowed = decision.allowed
+            && own(&top)
+            && top.path.exists()
+            && matches!(&top.location, locate::Location::Compartment { label_dir, .. }
+            if top.path.strip_prefix(label_dir).is_ok_and(|rel| rel.iter().all(|part| !part.to_string_lossy().starts_with('.'))));
+        // Like a shell read, conservatively carry the scope's origins even for a negative result.
+        let mut tags = decision.origin;
+        tags.retain(|s| &s.owner != me);
+        let record = |tags: &origin::Origin| {
+            audit::append(
+                &root,
+                &json!({
+                    "tool":"cpt search", "access":"read", "path":top.path, "session":me, "compartment":me,
+                    "run":run, "allowed":allowed, "derived_from":tags,
+                    "reason": if allowed {"literal search within own compartment"} else {"search requires an own visible path"}
+                }),
+            )
+        };
+        if !allowed {
+            record(&origin::Origin::new())?;
+            return Err("search requires a visible path in your own compartment".into());
+        }
+        let mut pending = vec![top.path.clone()];
+        let mut hits = Vec::new();
+        let mut result_bytes = 0;
+        let mut remaining = ENTRIES;
+        let mut bytes = 0;
+        let mut skipped = 0;
+        let mut truncated = false;
+        while let Some(p) = pending.pop() {
+            // Reject changed paths, links and nested compartments, even for a directory.
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                skipped += 1;
+                continue;
+            };
+            if meta.is_symlink() || !locate::locate(&p, &self.cwd).is_ok_and(|v| v.path == p && own(&v)) {
+                skipped += 1;
+                continue;
+            }
+            if meta.is_dir() {
+                let Ok(entries) = std::fs::read_dir(&p) else {
+                    skipped += 1;
+                    continue;
+                };
+                let start = pending.len();
+                for item in entries {
+                    if remaining == 0 {
+                        truncated = true;
+                        break;
+                    }
+                    remaining -= 1;
+                    let Ok(entry) = item else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if !name.starts_with('.') && !matches!(&*name, "target" | "node_modules" | "__pycache__") {
+                        pending.push(entry.path());
+                    }
+                }
+                pending[start..].sort_unstable_by(|a, b| b.cmp(a));
+                continue;
+            }
+            if !meta.is_file() || meta.len() > FILE_BYTES {
+                skipped += 1;
+                continue;
+            }
+            if bytes >= SCAN_BYTES || meta.len() > (SCAN_BYTES - bytes) as u64 {
+                truncated = true;
+                break;
+            }
+            let Ok(file) = platform::open_in_place(&p) else {
+                skipped += 1;
+                continue;
+            };
+            let mut buf = Vec::new();
+            if !file.metadata().is_ok_and(|m| m.is_file()) || file.take(FILE_BYTES + 1).read_to_end(&mut buf).is_err() {
+                skipped += 1;
+                continue;
+            }
+            bytes += buf.len();
+            if buf.len() as u64 > FILE_BYTES || buf.contains(&0) {
+                skipped += 1;
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&buf) else {
+                skipped += 1;
+                continue;
+            };
+            let before = hits.len();
+            for (i, line) in text.lines().enumerate() {
+                let Some(pos) = line.find(query) else { continue };
+                let start = line[..pos].char_indices().rev().nth(79).map_or(0, |(i, _)| i);
+                let snippet: String = line[start..].chars().take(360).collect();
+                let rel =
+                    if p == top.path { p.file_name().unwrap_or_default().to_string_lossy() } else { p.strip_prefix(&top.path).unwrap_or(&p).to_string_lossy() };
+                let hit = json!({"path":rel,"line":i+1,"text":snippet});
+                result_bytes += hit.to_string().len();
+                if result_bytes > 16 * 1024 {
+                    truncated = true;
+                    break;
+                }
+                hits.push(hit);
+                if hits.len() >= HITS {
+                    truncated = true;
+                    break;
+                }
+            }
+            if hits.len() != before {
+                tags.extend(origin::of_content(&root, &p, &audit::sha256_hex(&buf))?);
+            }
+            if hits.len() >= HITS || result_bytes > 16 * 1024 {
+                break;
+            }
+        }
+        record(&tags)?;
+        Ok(json!({"matches":hits,"truncated":truncated,"skipped":skipped}).to_string())
+    }
+}

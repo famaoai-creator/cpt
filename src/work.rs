@@ -215,16 +215,87 @@ pub struct Handed {
     pub answer: String,
 }
 
+/// A token for one review's verdict line: 4 random bytes, in hex. It is made after the
+/// files under review were written, so none of them can hold the line that gives a verdict.
+pub fn verdict_token() -> Result<String, String> {
+    let mut b = [0u8; 4];
+    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The verdict a reviewer's answer gives: "ok", "concerns", or none. Never guessed.
+///
+/// What is asked for is a line of its own, `VERDICT <token>: OK` or `VERDICT <token>:
+/// CONCERNS`, anywhere in the answer (markdown around it is passed over). Lines that say
+/// both give none. Without such a line there is none, whatever the first word is; only an
+/// answer that was asked for `alone` is also read by its first word, and only when the
+/// other word is nowhere in it.
+pub fn verdict_of(answer: &str, token: &str, alone: bool) -> Option<&'static str> {
+    let mut said = None;
+    let head = format!("verdict {}:", token.to_lowercase());
+    for line in answer.lines().filter(|_| !token.is_empty()) {
+        let line = line.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        let word = match line.strip_prefix(&head).map(str::trim) {
+            Some("ok") => "ok",
+            Some("concerns") => "concerns",
+            _ => continue,
+        };
+        if said.is_some_and(|s| s != word) {
+            return None;
+        }
+        said = Some(word);
+    }
+    if said.is_some() || !alone {
+        return said;
+    }
+    let first = match crate::autonomy::word_of(answer) {
+        "none" => return None,
+        w => w,
+    };
+    let other = if first == "ok" { "concerns" } else { "ok" };
+    let both = answer.split(|c: char| !c.is_alphabetic()).any(|w| w.eq_ignore_ascii_case(other));
+    (!both).then_some(first)
+}
+
+/// How much of an advice is kept, in characters.
+const ADVICE_KEPT: usize = 20_000;
+/// How much of that the answer to the second ask may take (it was asked for one line).
+const AGAIN_KEPT: usize = 2_000;
+
 /// Record a reviewing agent's advice on a delivered work: shown to the person who reviews
 /// it, as a note. `verdict` is "ok" or "concerns" (what the advice starts with), or null.
 ///
 /// The advice's text quotes the work: it is kept in cpt's state folder, readable by the
 /// person only (`<state>/advice/<compartment>/<work>-<n>.txt`); the log keeps its hash.
 pub fn advise(p: &Place, state: &Path, id: &str, h: &Handed, by: &str) -> Result<(), String> {
-    // Its first word, past markdown (`**OK.**`, `# CONCERNS`).
-    let first = h.answer.trim_start_matches(|c: char| !c.is_alphabetic()).split(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_lowercase();
-    let verdict = ["ok", "concerns"].contains(&first.as_str()).then_some(first);
-    let text: String = h.answer.trim().chars().take(20_000).collect();
+    let verdict = Some(crate::autonomy::word_of(&h.answer)).filter(|w| *w != "none");
+    record_advice(p, state, id, h, verdict, None, by)
+}
+
+/// Record the advice of a review asked with a verdict line of `token` (see [`verdict_of`]):
+/// what a handoff's reviewer answered. `again`: what the same reviewer answered when asked
+/// once more for the verdict alone, because its answer gave none. Then that answer gives
+/// the verdict, or there is none and the note says so to the person. Both answers are kept
+/// as the advice's text, and the row names the second launch (`verdict_run`).
+pub fn advise_asked(p: &Place, state: &Path, id: &str, h: &Handed, token: &str, again: Option<&Handed>, by: &str) -> Result<(), String> {
+    let verdict = match again {
+        Some(a) => verdict_of(&a.answer, token, true).filter(|_| a.error.is_none()),
+        None => verdict_of(&h.answer, token, false),
+    };
+    record_advice(p, state, id, h, verdict, again, by)
+}
+
+fn record_advice(p: &Place, state: &Path, id: &str, h: &Handed, verdict: Option<&'static str>, again: Option<&Handed>, by: &str) -> Result<(), String> {
+    // The second answer is kept whole (to its own bound): a long first one is cut for it.
+    let tail = again.map(|a| {
+        let failed = a.error.as_ref().map(|e| format!(", which failed: {e}")).unwrap_or_default();
+        let said: String = a.answer.trim().chars().take(AGAIN_KEPT).collect();
+        format!("\n\n[cpt asked again for the verdict alone{failed}]\n{said}")
+    });
+    let tail: String = tail.unwrap_or_default().chars().take(ADVICE_KEPT / 2).collect();
+    let mut text: String = h.answer.trim().chars().take(ADVICE_KEPT - tail.chars().count()).collect();
+    text.push_str(&tail);
+    let none = if again.is_some() { "no verdict, asked twice: the review is the person's" } else { "no verdict" };
     let dir = advice_dir(state, &p.compartment);
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let n = std::fs::read_dir(&dir).map(|r| r.count()).unwrap_or(0) + 1;
@@ -241,15 +312,21 @@ pub fn advise(p: &Place, state: &Path, id: &str, h: &Handed, by: &str) -> Result
     let mut row = serde_json::to_value(h).map_err(|e| e.to_string())?;
     row["verdict"] = json!(verdict);
     row["advice"] = json!({ "file": file, "sha256": audit::sha256_hex(text.as_bytes()), "chars": text.chars().count() });
-    row["note"] = json!(format!("advice from role {} ({}): cpt work review shows it", h.role, verdict.as_deref().unwrap_or("no verdict")));
+    row["note"] = json!(format!("advice from role {} ({}): cpt work review shows it", h.role, verdict.unwrap_or(none)));
+    // The launch whose answer the verdict was read from, when it is not the review's own.
+    if let Some(a) = again {
+        row["verdict_run"] = json!(a.run);
+    }
     append(&p.root, &p.compartment, id, "advice", by, row)?;
     // The advice as a judgment on the work's acceptance, settled by the person's verdict.
-    let word = match (&h.error, verdict.as_deref()) {
+    let word = match (&h.error, verdict) {
         (None, Some(v)) => v,
         _ => "none",
     };
-    let mut j = crate::judgment::of_word(&h.role, word, &text, h.run.clone(), h.error.clone());
-    j.engine = crate::judgment::engine_of_run(&p.root, h.run.as_deref());
+    let run = again.and_then(|a| a.run.clone()).or_else(|| h.run.clone());
+    let error = again.and_then(|a| a.error.clone()).or_else(|| h.error.clone());
+    let mut j = crate::judgment::of_word(&h.role, word, &text, run.clone(), error);
+    j.engine = crate::judgment::engine_of_run(&p.root, run.as_deref());
     crate::judgment::record(&p.root, &p.compartment, "accept", &format!("{}:{id}", p.compartment), None, &j)
 }
 

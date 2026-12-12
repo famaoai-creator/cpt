@@ -638,7 +638,9 @@ fn plan(
 /// and opening), or a new attempt. `expected`: the approved attempt it must be. `built_from`:
 /// the prerequisites' artifacts the task was built from (kept with the attempt), and how many
 /// prerequisites the Work had.
-fn start_attempt(
+#[allow(clippy::too_many_arguments)]
+fn start_attempt<S: LeaseStore>(
+    store: &S,
     db: &dyn Db,
     scope: &str,
     work: &Work,
@@ -646,7 +648,7 @@ fn start_attempt(
     hash: &str,
     expected: Option<&str>,
     (inputs, prerequisites): (&[Input], usize),
-) -> Result<String> {
+) -> Result<(String, RecorderLease<S>)> {
     let state = attempt(db, scope, work)?;
     if let Some(expected) = expected {
         if state.as_ref().map(|state| state.reference.as_str()) != Some(expected) {
@@ -675,9 +677,12 @@ fn start_attempt(
     if !inputs.is_empty() {
         statements.push(st("INSERT INTO attempt_inputs VALUES (?1,?2)", vec![json!(reference), json!(serde_json::to_string(inputs)?)]).changed(1));
     }
+    // A failed lease acquisition must leave the plan and its inputs untouched.
+    // If the transaction loses a race, dropping the guard releases only our version.
+    let recorder = RecorderLease::take(store, &reference)?;
     let t = db.tx(&statements)?;
     match (t.committed, failed_at(&t)) {
-        (true, _) => Ok(reference),
+        (true, _) => Ok((reference, recorder)),
         (false, Some(0)) => Err("prerequisites changed meanwhile; plan the Work again".into()),
         _ if planned => Err("revision already has an attempt or the approved launch plan has changed".into()),
         _ => Err("revision already has an attempt; use status, submit, or stop".into()),
@@ -686,21 +691,16 @@ fn start_attempt(
 
 /// What a recorder lease is kept in: cpt's store in production, a test's memory.
 trait LeaseStore: Clone + Send + 'static {
-    /// The lease's value (`{"until": ...}`), or `None` when the key does not exist.
-    fn lease_get(&self, key: &str) -> Result<Option<Value>>;
-    /// Write the lease (in production: one compare-and-set per write; the attempt's
-    /// reservation itself keeps two recorders of one reference from racing here).
-    fn lease_put(&self, key: &str, value: &Value) -> Result<()>;
+    fn lease_get(&self, key: &str) -> Result<cpt_client::Kv>;
+    fn lease_cas(&self, key: &str, value: &Value, version: i64) -> Result<i64>;
 }
 
 impl LeaseStore for cpt_client::Store {
-    fn lease_get(&self, key: &str) -> Result<Option<Value>> {
-        Ok(self.get(key)?.value)
+    fn lease_get(&self, key: &str) -> Result<cpt_client::Kv> {
+        Ok(self.get(key)?)
     }
-    fn lease_put(&self, key: &str, value: &Value) -> Result<()> {
-        let held = self.get(key)?;
-        self.cas(key, value, held.version)?.ok_or("the recorder lease changed meanwhile")?;
-        Ok(())
+    fn lease_cas(&self, key: &str, value: &Value, version: i64) -> Result<i64> {
+        self.cas(key, value, version)?.ok_or_else(|| "the recorder lease changed meanwhile".into())
     }
 }
 
@@ -712,7 +712,7 @@ impl LeaseStore for cpt_client::Store {
 struct RecorderLease<S: LeaseStore> {
     store: S,
     key: String,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    version: std::sync::Arc<std::sync::Mutex<Option<i64>>>,
 }
 
 impl<S: LeaseStore> RecorderLease<S> {
@@ -728,42 +728,40 @@ impl<S: LeaseStore> RecorderLease<S> {
 
     fn take(store: &S, reference: &str) -> Result<Self> {
         let key = Self::key(reference);
-        if Self::held(store, reference) {
+        let current = store.lease_get(&key)?;
+        if Self::live(&current) {
             return Err(format!("a recorder of {reference} is still live: it may still record the launch's result").into());
         }
-        store.lease_put(&key, &Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS))?;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (renewing, key2, stop2) = (store.clone(), key.clone(), stop.clone());
+        let revision = store.lease_cas(&key, &Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS), current.version)?;
+        let version = std::sync::Arc::new(std::sync::Mutex::new(Some(revision)));
+        let (renewing, key2, shared) = (store.clone(), key.clone(), version.clone());
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(Self::SECONDS / 2));
-            if stop2.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            if renewing.lease_put(&key2, &Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS)).is_err() {
-                break;
-            }
+            let Ok(mut guard) = shared.lock() else { break };
+            let Some(last) = *guard else { break };
+            let next = Self::lease(cpt_client::now_unix() as u64 + Self::SECONDS);
+            let Ok(updated) = renewing.lease_cas(&key2, &next, last) else { break };
+            *guard = Some(updated);
         });
-        Ok(RecorderLease { store: store.clone(), key, stop })
+        Ok(RecorderLease { store: store.clone(), key, version })
     }
 
-    /// Whether a recorder of `reference` may still be live (fail closed: unreadable counts as live).
+    fn live(entry: &cpt_client::Kv) -> bool {
+        entry.value.as_ref().is_some_and(|v| v["until"].as_u64().is_none_or(|until| until > cpt_client::now_unix() as u64))
+    }
+
     fn held(store: &S, reference: &str) -> bool {
-        let now = cpt_client::now_unix() as u64;
-        match store.lease_get(&Self::key(reference)) {
-            Ok(Some(v)) => v["until"].as_u64().is_some_and(|u| u > now),
-            Ok(None) => false,
-            Err(_) => true,
-        }
+        store.lease_get(&Self::key(reference)).map(|entry| Self::live(&entry)).unwrap_or(true)
     }
 }
 
 impl<S: LeaseStore> Drop for RecorderLease<S> {
-    /// Give the lease back. The renewal thread is not joined (it may sleep for half a
-    /// lease): one renewal already past the flag may write after this release, which retry
-    /// then reads as live for at most SECONDS: annoying, never unsafe.
     fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.store.lease_put(&self.key, &Self::lease(0));
+        if let Ok(mut guard) = self.version.lock() {
+            if let Some(last) = guard.take() {
+                let _ = self.store.lease_cas(&self.key, &Self::lease(0), last);
+            }
+        }
     }
 }
 
@@ -985,10 +983,8 @@ fn main() -> Result<()> {
                 plan(db, scope, &work, role, &hash, project, (prerequisites, knowledge.as_ref()))?;
             } else {
                 let before = before.ok_or("missing initial artifact fingerprints")?;
-                let reference = start_attempt(db, scope, &work, role, &hash, pinned.map(|(expected, _, _)| expected), (&inputs, prerequisites))?;
-                // Held until the recording ends (or this process dies, when it expires by
-                // itself): retry does not retire the attempt meanwhile.
-                let _recorder = RecorderLease::take(&store, &reference)?;
+                let (reference, _recorder) =
+                    start_attempt(&store, db, scope, &work, role, &hash, pinned.map(|(expected, _, _)| expected), (&inputs, prerequisites))?;
                 let start = Instant::now();
                 match cpt.launch(&work, &task, role, &reference, pinned.map(|(_, gate, llm)| (gate, llm)), knowledge.as_ref()) {
                     Ok(run) => {
@@ -1161,7 +1157,7 @@ mod tests {
         plan(&db, "/scope", &work, "writer", "pinned", Some("project"), (0, Some(&note))).unwrap();
         let first = attempt(&db, "/scope", &work).unwrap().unwrap().reference;
         assert_eq!(planned_knowledge(&db, &first).unwrap(), Some(note));
-        assert!(start_attempt(&db, "/scope", &work, "writer", "without-note", Some(&first), (&[], 0)).is_err());
+        assert!(start_attempt(&Memory::default(), &db, "/scope", &work, "writer", "without-note", Some(&first), (&[], 0)).is_err());
         assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().phase, "planned");
         plan(&db, "/scope", &work, "writer", "without-note", Some("project"), (0, None)).unwrap();
         let second = attempt(&db, "/scope", &work).unwrap().unwrap().reference;
@@ -1181,7 +1177,7 @@ mod tests {
         });
         assert_eq!(replies.iter().flatten().count(), 1);
         assert!(prepare(&db, "/scope", &work).is_err());
-        assert!(start_attempt(&db, "/scope", &work, "writer", "h", None, (&[], 0)).is_err());
+        assert!(start_attempt(&Memory::default(), &db, "/scope", &work, "writer", "h", None, (&[], 0)).is_err());
         assert_eq!(attempt(&db, "/scope", &work).unwrap().unwrap().phase, "launching");
         assert!(prepare(&db, "/another-scope", &work).is_ok());
         assert!(prepare(&db, "/scope", &Work { reworks: 1, ..work }).is_ok());
@@ -1215,15 +1211,49 @@ mod tests {
 
     /// A lease memory for the recorder lease's tests.
     #[derive(Clone, Default)]
-    struct Memory(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Value>>>);
+    struct Memory(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (i64, Value)>>>);
 
     impl LeaseStore for Memory {
-        fn lease_get(&self, key: &str) -> Result<Option<Value>> {
-            Ok(self.0.lock().unwrap().get(key).cloned())
+        fn lease_get(&self, key: &str) -> Result<cpt_client::Kv> {
+            let (version, value) = self.0.lock().unwrap().get(key).cloned().map(|(v, x)| (v, Some(x))).unwrap_or_default();
+            Ok(cpt_client::Kv { version, value })
         }
-        fn lease_put(&self, key: &str, value: &Value) -> Result<()> {
-            self.0.lock().unwrap().insert(key.into(), value.clone());
-            Ok(())
+        fn lease_cas(&self, key: &str, value: &Value, version: i64) -> Result<i64> {
+            let mut map = self.0.lock().unwrap();
+            if map.get(key).map_or(0, |x| x.0) != version {
+                return Err("version conflict".into());
+            }
+            map.insert(key.into(), (version + 1, value.clone()));
+            Ok(version + 1)
+        }
+    }
+
+    #[test]
+    fn lease_failure_preserves_both_planned_and_unplanned_retries() {
+        #[derive(Clone)]
+        struct Broken;
+        impl LeaseStore for Broken {
+            fn lease_get(&self, _: &str) -> Result<cpt_client::Kv> {
+                Ok(cpt_client::Kv { value: None, version: 0 })
+            }
+            fn lease_cas(&self, _: &str, _: &Value, _: i64) -> Result<i64> {
+                Err("store unavailable".into())
+            }
+        }
+        for planned in [false, true] {
+            let db = local();
+            let w = work("w1", "team", vec![]);
+            if planned {
+                plan(&db, "/scope", &w, "writer", "hash", None, (0, None)).unwrap();
+            }
+            let before = attempt(&db, "/scope", &w).unwrap().map(|a| a.reference);
+            let expected = before.as_deref();
+            assert!(start_attempt(&Broken, &db, "/scope", &w, "writer", "hash", expected, (&[], 0)).is_err());
+            assert_eq!(attempt(&db, "/scope", &w).unwrap().map(|a| (a.reference, a.phase)), before.clone().map(|r| (r, "planned".to_owned())));
+            let memory = Memory::default();
+            let (reference, _lease) = start_attempt(&memory, &db, "/scope", &w, "writer", "hash", expected, (&[], 0)).unwrap();
+            assert!(RecorderLease::held(&memory, &reference));
+            assert_eq!(attempt(&db, "/scope", &w).unwrap().unwrap().phase, "launching");
         }
     }
 
@@ -1239,10 +1269,25 @@ mod tests {
         drop(lease);
         assert!(!RecorderLease::held(&memory, "workflow:r1"));
         // A lease whose process died is over by itself after SECONDS.
-        memory.lease_put(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 - 1)).unwrap();
+        memory.lease_cas(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 - 1), 0).unwrap();
         assert!(!RecorderLease::held(&memory, "workflow:r2"));
-        memory.lease_put(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 + 60)).unwrap();
+        memory.lease_cas(&RecorderLease::<Memory>::key("workflow:r2"), &RecorderLease::<Memory>::lease(cpt_client::now_unix() as u64 + 60), 1).unwrap();
         assert!(RecorderLease::held(&memory, "workflow:r2"));
+    }
+
+    #[test]
+    fn a_late_release_does_not_clear_a_successor_lease() {
+        let memory = Memory::default();
+        let reference = "workflow:r1";
+        let first = RecorderLease::take(&memory, reference).unwrap();
+        let key = RecorderLease::<Memory>::key(reference);
+        let version = memory.lease_get(&key).unwrap().version;
+        memory.lease_cas(&key, &RecorderLease::<Memory>::lease(0), version).unwrap();
+        let second = RecorderLease::take(&memory, reference).unwrap();
+        drop(first);
+        assert!(RecorderLease::held(&memory, reference));
+        drop(second);
+        assert!(!RecorderLease::held(&memory, reference));
     }
 
     #[test]
@@ -1296,8 +1341,8 @@ mod tests {
         plan(&db, "/a", &c, "writer", "second", None, (0, None)).unwrap();
         assert_ne!(attempt(&db, "/a", &c).unwrap().unwrap().reference, old);
         assert_eq!(db.value(&format!("SELECT count(*) FROM plans WHERE reference='{old}'")), json!(0));
-        assert!(start_attempt(&db, "/a", &c, "writer", "first", None, (&[], 0)).is_err());
-        assert!(start_attempt(&db, "/a", &c, "writer", "second", None, (&[], 0)).is_ok());
+        assert!(start_attempt(&Memory::default(), &db, "/a", &c, "writer", "first", None, (&[], 0)).is_err());
+        assert!(start_attempt(&Memory::default(), &db, "/a", &c, "writer", "second", None, (&[], 0)).is_ok());
         assert!(plan(&db, "/a", &c, "writer", "third", None, (0, None)).is_err());
     }
 
@@ -1311,7 +1356,7 @@ mod tests {
         let err = plan(&db, "/a", &a, "writer", "h", None, (0, None)).err().unwrap().to_string();
         assert!(err.contains("prerequisites changed"), "{err}");
         assert!(attempt(&db, "/a", &a).unwrap().is_none());
-        assert!(start_attempt(&db, "/a", &a, "writer", "h", None, (&[], 0)).is_err());
+        assert!(start_attempt(&Memory::default(), &db, "/a", &a, "writer", "h", None, (&[], 0)).is_err());
         assert!(attempt(&db, "/a", &a).unwrap().is_none());
         plan(&db, "/a", &a, "writer", "h", None, (1, None)).unwrap();
     }
@@ -1325,9 +1370,9 @@ mod tests {
         assert!(reference.starts_with("workflow:project:"));
         assert!(plan(&db, "/a", &w, "writer", "h", Some("p2"), (0, None)).is_err());
         assert!(plan(&db, "/a", &w, "writer", "h", None, (0, None)).is_err());
-        assert!(start_attempt(&db, "/a", &w, "writer", "h", Some("workflow:project:other"), (&[], 0)).is_err());
+        assert!(start_attempt(&Memory::default(), &db, "/a", &w, "writer", "h", Some("workflow:project:other"), (&[], 0)).is_err());
         let input = Input { work: "w0".into(), criterion: 0, acceptance_seq: 3, path: "work/r".into(), sha256: "b".repeat(64) };
-        assert_eq!(start_attempt(&db, "/a", &w, "writer", "h", Some(&reference), (std::slice::from_ref(&input), 0)).unwrap(), reference);
+        assert_eq!(start_attempt(&Memory::default(), &db, "/a", &w, "writer", "h", Some(&reference), (std::slice::from_ref(&input), 0)).unwrap().0, reference);
         assert_eq!(recorded_inputs(&db, &reference).unwrap(), vec![input]);
     }
 }

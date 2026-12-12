@@ -1000,7 +1000,7 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     fs::write(
         t.config.join("connections.toml"),
         format!(
-            "[dev]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [{:?}, {:?}]\n\
+            "[factory-llm]\nkind = \"llm\"\nagent = \"codex\"\ntiers = {{ balanced = \"test-model\" }}\n[dev]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [{:?}, {:?}]\n\
              effects = {{ test = \"reversible\", cargo_test = \"reversible\", checks = \"reversible\", project = \"reversible\", workspace = \"reversible\", publish = \"reversible\" }}\n",
             t.base.join("fake.py"),
             t.base.join("seen.jsonl")

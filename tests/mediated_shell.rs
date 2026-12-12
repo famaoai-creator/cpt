@@ -294,3 +294,15 @@ fn every_tool_description_reads_as_one_sentence_run() {
         assert!(!d.contains("  "), "{}: a run of spaces: {d}", tool["name"]);
     }
 }
+
+#[test]
+fn a_shell_free_role_gets_search_without_a_shell_or_terminals() {
+    let t = tree("agy");
+    t.label("b", "company-b", "allow = [\"agy\"]\n[role.check]\nshell=false\n");
+    let mut s = server(&t);
+    s.role = Some("check".into());
+    let tools = list(&s);
+    assert!(tools.iter().any(|n| n == "search"));
+    assert!(!tools.iter().any(|n| n == "shell" || n.starts_with("terminal_")));
+    assert!(call(&s, "shell", json!({"command":"echo hi"})).0);
+}

@@ -1,5 +1,5 @@
 """A4: a proposal is applied once, as proposed, and over nothing it did not see
-(src/queue.rs answer, src/proposal.rs decide/policy_with/audited_ext_sha).
+(src/queue.rs answer, src/proposal.rs decide/policy_with/audited).
 
 Model 1, policy proposals (the same holds for labels and extension grants: their check is a
 sha256 of the file read before it is replaced). Two proposals p1, p2 add a rule each to the
@@ -17,10 +17,8 @@ question at once (the terminal and the console), C answers p2's.
   Mutation: no claim in the queue (two answers of one question both decide).
 
 Model 2, a proposal changed after it was proposed: a writer of <state>/proposals.json
-may change p's text at any time. decide checks the text it read against the sha256 the audit
-log has for the proposal, and writes that same text. Extension grants were checked so from
-the start; label and policy proposals are since 2026-12-12 (the "proposed" audit event).
-  Invariant: T  the text written is the text audited when it was proposed.
+may change text or metadata. Each field is represented by its original or changed value.
+  Invariant: T  the applied proposal matches the decision in the selected tree's audit.
   Mutations: the text written is read again after the check (check and write on two reads);
              no check at all (label and policy before the fix).
 """
@@ -76,7 +74,7 @@ def policy_model(fixed=True, claim=True):
                 if ver != 0:
                     go("done", label="base: the policy changed since, refused")
                 else:
-                    go("write", sv=(policy, ver), label="base: read B, sha256 holds")
+                    go("write", sv=(policy, ver), label="base: read B, check passes")
             elif pc == "write":
                 before, _ = seen[k]
                 go("mark", policy=before | {RULE[p]}, ver=ver + 1, writes=writes + (p,), audited=audited + (p,), label="write: rename over autonomy.toml, audited")
@@ -98,29 +96,28 @@ def policy_model(fixed=True, claim=True):
     return init, actions, invariant
 
 
-def ext_model(reread=False, check=True):
-    # state: (store_text, audited_text, pc, read_text, written)
-    # The same shape covers label and policy proposals since 2026-12-12: their decide checks
-    # the text against the sha256 audited when proposed, in the same locked read.
-    init = ("T", "T", "read", None, None)
+def proposal_model(reread=False, check=True, text_only=False):
+    # A changed field names a single independent mutation of the audited record.
+    init = ("original", "original", "read", None, None)
 
     def actions(s):
         store, audited, pc, read, written = s
         out = []
-        if store == "T":
-            out.append(("W: changes p's text in proposals.json", ("T'", audited, pc, read, written)))
-        if store == "T'":
-            out.append(("W: puts p's text back", ("T", audited, pc, read, written)))
+        if store == audited:
+            for field in ("text", "kind", "compartment", "file", "extension", "base", "proposer"):
+                out.append((f"W: changes {field}", (field, audited, pc, read, written)))
+        else:
+            out.append(("W: restores original", (audited, audited, pc, read, written)))
         if pc == "read":
             out.append(("decide: read p (locked)", (store, audited, "check", store, written)))
         elif pc == "check":
-            if check and read != audited:
-                out.append(("decide: sha256 is not the audited one, refused", (store, audited, "done", read, written)))
+            if check and read != audited and (not text_only or read == "text"):
+                out.append(("decide: audit mismatch, refused", (store, audited, "done", read, written)))
             else:
-                out.append(("decide: sha256 holds" if check else "decide: no check", (store, audited, "write", read, written)))
+                out.append(("decide: check passes" if check else "decide: no check", (store, audited, "write", read, written)))
         elif pc == "write":
             text = store if reread else read
-            out.append(("decide: write the grant, accept it", (store, audited, "done", read, text)))
+            out.append(("decide: apply the proposal", (store, audited, "done", read, text)))
         return out
 
     def invariant(s):
@@ -139,8 +136,8 @@ if __name__ == "__main__":
     ok &= not report("mutation: no claim in the queue (expect O)", check(*policy_model(fixed=False, claim=False)))
     ok &= report("as fixed: O, N", check(*policy_model(fixed=True)))
     ok &= report("as fixed, even without the queue's claim: O, N", check(*policy_model(fixed=True, claim=False)))
-    ok &= report("extension grant as merged: T", check(*ext_model()))
-    ok &= not report("mutation: the text read again after the check (expect T)", check(*ext_model(reread=True)))
-    ok &= report("label and policy proposals as fixed: T", check(*ext_model()))
-    ok &= not report("label and policy before the fix: no check (expect T)", check(*ext_model(check=False)))
+    ok &= report("all proposal kinds, audited target, version and content: T", check(*proposal_model()))
+    ok &= not report("mutation: the text read again after the check (expect T)", check(*proposal_model(reread=True)))
+    ok &= not report("only checking the text (expect T)", check(*proposal_model(text_only=True)))
+    ok &= not report("label and policy before the fix: no check (expect T)", check(*proposal_model(check=False)))
     sys.exit(0 if ok else 1)

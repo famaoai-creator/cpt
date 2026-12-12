@@ -246,7 +246,7 @@ fn a_reviewing_agent_advises_the_person_and_decides_nothing() {
         fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
             let mut h = self.0.ask(dir, role, resume, task, ext);
             if role == "checker" {
-                h.answer = "**CONCERNS.** the reply forgets the date".into();
+                h.answer = format!("the reply forgets the date\n**{}**", tree::verdict_line(task, "CONCERNS"));
                 h.conversation = Some("conv-review".into());
             }
             h
@@ -258,7 +258,7 @@ fn a_reviewing_agent_advises_the_person_and_decides_nothing() {
     assert_eq!(ran[0].advice.as_ref().unwrap()["verdict"], "concerns");
     let seen = a.0.seen.lock().unwrap().clone();
     assert_eq!((seen[1].0.as_str(), seen[1].1.clone()), ("checker", None), "its own conversation");
-    assert!(seen[1].2.contains("you decide nothing") && seen[1].2.contains("Start your answer with the word OK or CONCERNS"));
+    assert!(seen[1].2.contains("you decide nothing") && seen[1].2.contains("on a line of its own") && seen[1].2.contains(": CONCERNS`"));
     // The person sees it with the work; the work stays delivered for the person.
     let w = t.work("w1");
     assert_eq!(w.status, Status::Delivered);
@@ -354,6 +354,77 @@ fn a_recipe_without_daily_has_no_daily_limit() {
     }
     assert_eq!(t.run(Pick::Due(20), &Fake::new(true)).len(), 12);
     assert!(handoff::waiting_with(&t.root, &t.state, None, &cpt::autonomy::Policy::default(), cpt::clock::now_unix()).unwrap().is_empty());
+}
+
+#[test]
+fn a_hold_placed_while_the_first_agent_runs_keeps_the_second_from_starting() {
+    let t = tree(LABEL);
+    t.drop_doc("a.txt", "one");
+    t.drop_doc("b.txt", "two");
+    /// Its first turn takes long enough for somebody to hold the compartment.
+    struct Held<'a>(Fake, &'a T);
+    impl Agent for Held<'_> {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            if self.0.seen.lock().unwrap().is_empty() {
+                cpt::autonomy::hold(&self.1.root, &self.1.state, "compartment:company-b", "stop", "person:test").unwrap();
+            }
+            self.0.ask(dir, role, resume, task, ext)
+        }
+    }
+    let a = Held(Fake::new(true), &t);
+    // Both were chosen before the hold; the one that had started ends as any.
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!(ran.len(), 1, "the second never starts");
+    assert_eq!((ran[0].work.as_str(), ran[0].outcome, ran[0].status), ("w1", "delivered", Status::Delivered));
+    assert_eq!(a.0.seen.lock().unwrap().len(), 1);
+    // It stays open and due: no round, no handoff row, none of the day's runs is used.
+    let w2 = t.work("w2");
+    assert!(w2.due && w2.status == Status::Open && w2.handoffs == 0 && w2.handed_at.is_empty() && w2.last_error.is_none());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert_eq!(log.iter().filter(|l| l["event"] == "handoff").count(), 1);
+    assert!(t.run(Pick::Due(3), &a).is_empty(), "held");
+    // Lifted: the next poll hands it on.
+    cpt::autonomy::unhold(&t.root, &t.state, "compartment:company-b", "person:test").unwrap();
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!((ran.len(), ran[0].work.as_str(), ran[0].round), (1, "w2", 1));
+}
+
+#[test]
+fn the_reviewer_of_a_run_that_had_started_still_runs_under_a_hold() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    let t = tree(&label);
+    t.drop_doc("a.txt", "one");
+    t.drop_doc("b.txt", "two");
+    struct Held<'a>(Fake, &'a T);
+    impl Agent for Held<'_> {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            if self.0.seen.lock().unwrap().is_empty() {
+                cpt::autonomy::hold(&self.1.root, &self.1.state, "compartment:company-b", "stop", "person:test").unwrap();
+            }
+            let mut h = self.0.ask(dir, role, resume, task, ext);
+            if role == "checker" {
+                h.answer = format!("reads well\n{}", tree::verdict_line(task, "OK"));
+            }
+            h
+        }
+    }
+    let a = Held(Fake::new(true), &t);
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!(ran.len(), 1, "the second work never starts");
+    let roles: Vec<String> = a.0.seen.lock().unwrap().iter().map(|s| s.0.clone()).collect();
+    assert_eq!(roles, ["writer", "checker"], "w1's reviewer ran under the hold; w2's writer did not");
+    assert_eq!((ran[0].status, ran[0].advice.as_ref().unwrap()["verdict"].as_str()), (Status::Delivered, Some("ok")));
+    assert!(t.work("w2").due && t.work("w2").handoffs == 0);
+}
+
+#[test]
+fn a_work_a_person_names_is_handed_on_under_a_hold() {
+    let t = tree(LABEL);
+    t.drop_doc("a.txt", "one");
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:company-b", "stop", "person:test").unwrap();
+    assert!(t.run(Pick::Due(3), &Fake::new(true)).is_empty());
+    let ran = t.run(Pick::These(&["w1".into()], None), &Fake::new(true));
+    assert_eq!((ran.len(), ran[0].outcome), (1, "delivered"));
 }
 
 #[test]

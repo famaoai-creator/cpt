@@ -172,3 +172,43 @@ fn a_label_or_policy_proposal_changed_since_it_was_proposed_is_not_applied() {
     assert!(err.contains("changed since it was proposed"), "{err}");
     assert_eq!(fs::read_to_string(config.join("autonomy.toml")).unwrap(), "owner = \"P\"\n", "the policy is unchanged");
 }
+
+#[test]
+fn the_audited_target_and_base_are_checked_even_when_the_text_is_unchanged() {
+    let (_t, root, state, config) = tree();
+    fs::write(config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let rule = "[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"\n";
+    let p = proposal::propose_policy(&root, &config, &state, &b, rule, "classify mail", "program", 1).unwrap();
+    let path = state.join("proposals.json");
+    let original = fs::read(&path).unwrap();
+    for field in ["compartment", "base_sha256", "ext"] {
+        let mut data: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        data["items"][0][field] = "different".into();
+        fs::write(&path, data.to_string()).unwrap();
+        let err = proposal::decide(&root, &state, &config, &p.id, "apply", "person:test", &|_| true).unwrap_err();
+        assert!(err.contains("changed since it was proposed"), "{err}");
+    }
+    assert_eq!(fs::read_to_string(config.join("autonomy.toml")).unwrap(), "owner = \"P\"\n");
+}
+
+#[test]
+fn resubmitting_an_unaudited_proposal_requires_a_fresh_decision() {
+    let (_t, root, state, config) = tree();
+    let (_other, r, s, _) = tree();
+    let text = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    let mut old = proposal::propose_label(&r, &s, "company-b", text, "why", "program", 1).unwrap();
+    old.tree = cpt::store::tree_identity(&root).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("proposals.json"), serde_json::json!({"next":2,"items":[old]}).to_string()).unwrap();
+    let apply = |id: &str| proposal::decide(&root, &state, &config, id, "apply", "person:test", &|_| true);
+    assert!(apply(&old.id).is_err());
+    let fresh = proposal::propose_label(&root, &state, "company-b", text, "why", "program", 2).unwrap();
+    assert_ne!(old.id, fresh.id);
+    let pending = proposal::waiting(&state).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, fresh.id);
+    assert!(apply(&old.id).is_err());
+    assert_eq!(proposal::propose_label(&root, &state, "company-b", text, "why", "program", 3).unwrap().id, fresh.id);
+    apply(&fresh.id).unwrap();
+}

@@ -278,6 +278,8 @@ impl Contract {
 /// (empty: any the agent takes).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Choice {
+    /// Operator-selected model id per capability tier, scoped to this connection.
+    pub tiers: BTreeMap<String, String>,
     pub model: Option<String>,
     pub models: Vec<String>,
     pub effort: Option<String>,
@@ -299,6 +301,8 @@ impl Choice {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LlmDef {
+    #[serde(default)]
+    tiers: BTreeMap<String, String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -401,7 +405,13 @@ impl Connections {
                         Value::Object(m) => m,
                         _ => Map::new(),
                     };
-                    let choice = Choice { model: d.model, models: d.models, effort: d.effort };
+                    let choice = Choice { model: d.model, models: d.models, effort: d.effort, tiers: d.tiers };
+                    for (tier, model) in &choice.tiers {
+                        if !cpt_adapter::TIERS.contains(&tier.as_str()) || model.is_empty() || model.contains('*') {
+                            return Err(format!("'{name}': tiers must map {} to concrete model names", cpt_adapter::TIERS.join(", ")).into());
+                        }
+                        choice.pick(Some(model), None).map_err(|e| format!("'{name}': tier {tier}: {e}"))?;
+                    }
                     choice.pick(None, None).map_err(|e| format!("'{name}': its default {e}"))?;
                     let contract = Contract { retention: d.retention, routing: d.routing };
                     contract.check(&name, &choice)?;

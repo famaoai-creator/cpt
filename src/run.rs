@@ -320,7 +320,25 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, contract, .. } = kind.clone() else { unreachable!("filtered") };
     let adapter = crate::adapter::resolve(&kind, i.config_dir)?;
     let described = adapter.describe();
-    let (model, effort) = choice.pick(i.model, i.effort).map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+    let defaults = role.as_ref();
+    let tier = defaults.and_then(|r| r.model_tier.as_deref()).filter(|_| i.model.is_none());
+    let minimum = defaults.and_then(|r| r.min_context);
+    let limits = if tier.is_some() || minimum.is_some() { crate::context::Limits::load(Some(i.config_dir))? } else { Default::default() };
+    let resolved = tier.map(|t| limits.for_tier(&described, &choice, t, minimum)).transpose().map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+    let (model, mut effort) = choice
+        .pick(i.model.or_else(|| defaults?.model.as_deref()).or(resolved.as_deref()), i.effort.or_else(|| defaults?.effort.as_deref()))
+        .map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+    if let Some(min) = minimum {
+        if model.as_deref().and_then(|m| limits.window_for(&described, m)).is_none_or(|n| n < min) {
+            return Err(format!("the LLM '{llm_name}' needs a known context window of at least {min} tokens for this role").into());
+        }
+    }
+    if defaults.is_some_and(|r| r.subagents == Some(false)) && !described.can_disable_subagents {
+        return Err(format!("{} cannot guarantee subagents = false", described.display).into());
+    }
+    if effort.is_none() && !described.explicit_effort_only {
+        effort = defaults.and_then(|r| r.reasoning.clone()).filter(|hint| described.efforts.contains(hint));
+    }
     if let Some(e) = &effort {
         if described.efforts.is_empty() {
             return Err(format!("{} takes no effort", described.display).into());
@@ -383,6 +401,15 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         notes.push("shell:      none (grace)".into());
     }
     if let (Some(r), Some(name)) = (&role, i.role) {
+        if let (Some(t), Some(id)) = (tier, &model) {
+            notes.push(format!("model:      {t} -> {id}"));
+        }
+        if r.reasoning.is_some() && effort.is_none() {
+            notes.push(format!("reasoning:  {} uses its default (no automatic effort hint)", described.display));
+        }
+        if r.subagents == Some(false) {
+            notes.push("subagents:  off".into());
+        }
         if !r.shell() {
             notes.push(format!("shell:      none (role {name})"));
         }
@@ -594,6 +621,8 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         tool_closed_dirs,
         tool_closed_files,
         hosts,
+        no_shell: role.as_ref().is_some_and(|r| !r.shell()),
+        no_subagents: role.as_ref().is_some_and(|r| r.subagents == Some(false)),
         web: has(&Kind::Web),
         claude_ai: has(&Kind::Hosted(crate::adapter::CLAUDE_AI.into())),
         chatgpt: has(&Kind::Hosted(crate::adapter::CHATGPT.into())),

@@ -67,6 +67,11 @@ impl std::str::FromStr for Access {
 /// What a session of one compartment may do, as cpt works it out. Paths are absolute.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Rules {
+    /// Omit native shell and delegation tools where supported. Hooks still enforce access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_shell: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_subagents: bool,
     pub compartment: String,
     /// The `cpt run` launch.
     pub run: String,
@@ -198,6 +203,13 @@ pub enum AskProtocol {
 /// What an adapter is, before any launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Describe {
+    /// The adapter either never delegates natively or honours Rules::no_subagents.
+    /// Old modules do not promise this.
+    #[serde(default)]
+    pub can_disable_subagents: bool,
+    /// An endpoint rather than this agent decides whether reasoning hints are accepted.
+    #[serde(default)]
+    pub explicit_effort_only: bool,
     /// Its name: the built-in `allow` name, and `cpt hook <name>`.
     pub name: String,
     /// The agent as the person knows it.
