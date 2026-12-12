@@ -60,12 +60,13 @@ fn an_external_scheduler_can_run_an_exported_job() {
     assert_eq!(job["schema"], "cpt.schedule-job/1");
     assert_eq!(job["every_seconds"], 300);
     assert!(!t.mark().exists());
-    let result = Command::new(job["program"].as_str().unwrap())
+    // The scheduler has none of this process's cpt variables: only the job's own.
+    let mut scheduled = Command::new(job["program"].as_str().unwrap());
+    tree::without_cpt_env(&mut scheduled);
+    let result = scheduled
         .args(job["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()))
         .current_dir(job["working_directory"].as_str().unwrap())
         .envs(job["environment"].as_object().unwrap().iter().map(|(k, v)| (k, v.as_str().unwrap())))
-        .env_remove("CPT_SESSION")
-        .env_remove("CPT_RUN")
         .output()
         .unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));

@@ -63,12 +63,70 @@ impl Tree {
     }
 }
 
-/// The `cpt` under test, outside any session (the test's own `CPT_SESSION` and `CPT_RUN`,
-/// when it runs in one, are not passed on).
+/// The `cpt` under test, outside any session and away from any real cpt: none of the
+/// caller's `CPT_*` variables are passed on (a test that needs one sets it), and its config
+/// and state folders are empty ones of this test program's own unless the test names others
+/// (without them cpt would read the person's `~/.config/cpt` and state). It runs in that
+/// own folder unless the test names another: the checkout may lie in a real managed tree,
+/// whose running sessions cpt would find among the test's parents.
 pub fn cpt() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_cpt"));
-    c.env_remove("CPT_SESSION").env_remove("CPT_RUN");
+    apart(&mut c);
     c
+}
+
+/// What [`cpt`] does for the cpt it starts, for a command that starts cpt another way (a
+/// shell around it): none of this process's `CPT_*` variables, the own empty config and
+/// state folders, run in the own folder.
+pub fn apart(c: &mut Command) {
+    without_cpt_env(c);
+    let own = own_folders();
+    c.current_dir(own).env("CPT_CONFIG_DIR", own.join("config")).env("CPT_STATE_DIR", own.join("state"));
+}
+
+/// For a test program that starts cpt through `cpt_client::Cpt`, which passes this
+/// process's session variables and folders on and cannot drop one: every `CPT_*` variable
+/// is taken from this process itself, once, and the own empty config and state folders
+/// named. Call it first in each test of the file, before any variable the test sets.
+pub fn apart_here() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (k, _) in std::env::vars_os() {
+            let k = k.to_string_lossy().into_owned();
+            // `CPT_TEST_*` are the tests' own (which image, which binary), not cpt's.
+            if k.starts_with("CPT_") && !k.starts_with("CPT_TEST_") {
+                std::env::remove_var(k);
+            }
+        }
+        let own = own_folders();
+        std::env::set_var("CPT_CONFIG_DIR", own.join("config"));
+        std::env::set_var("CPT_STATE_DIR", own.join("state"));
+    });
+}
+
+/// Keep every `CPT_*` variable of this process from `c` (what the test sets on `c`
+/// afterwards is passed).
+pub fn without_cpt_env(c: &mut Command) {
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CPT_") {
+            c.env_remove(k);
+        }
+    }
+}
+
+/// A folder of this test program's own with an empty `config` and `state` in it, made once
+/// in the temporary folder, outside every managed tree (not removed at the end: statics are
+/// not dropped).
+fn own_folders() -> &'static Path {
+    static OWN: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let own = OWN.get_or_init(|| {
+        let t = tempfile::Builder::new().prefix("cpt-own-").tempdir().unwrap();
+        for d in ["config", "state"] {
+            fs::create_dir_all(t.path().join(d)).unwrap();
+        }
+        t
+    });
+    own.path()
 }
 
 /// Keep the person's own config folder (`~/.config/cpt`) out of every test of this file:
