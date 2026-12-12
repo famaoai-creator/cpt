@@ -65,7 +65,7 @@ pub struct Schedule {
 }
 
 /// What to schedule: `program args...` every `every` seconds, with `env`, its output
-/// appended to `log`.
+/// appended to `log` (see [`log_path`] for where the OS keeps it).
 #[derive(Debug, Clone)]
 pub struct Job<'a> {
     pub key: &'a str,
@@ -91,19 +91,33 @@ fn cmd_word(s: &str) -> String {
     format!("\"{}\"", s.replace('%', "%%"))
 }
 
-/// What may keep the OS (`darwin`, `linux`, `win32`) from starting a scheduled job that
-/// uses `paths` (its programs, its folders), for the person told it never started. macOS: a
-/// background job may not read an external disk (`/Volumes/...`) without Full Disk Access
-/// for its program (launchd then ends it with exit 78 before it runs).
+/// What may keep the OS (`darwin`, `linux`, `win32`) from starting a scheduled job whose
+/// log is, or was when it was installed, under one of `paths` (cpt's state folder), for the
+/// person told it never started. macOS (measured): launchd opens the job's log itself before
+/// it starts the program, and cannot reach an external disk (`/Volumes/...`): the job ends
+/// with exit 78 (spawn failed) and an empty log. The program and the working folder may be
+/// on an external disk; Full Disk Access for the program changes nothing.
 pub fn unstarted_hint(os: &str, paths: &[&Path]) -> Option<String> {
     match os {
         "darwin" => paths.iter().find(|p| p.starts_with("/Volumes")).map(|p| {
             format!(
-                "{} is on an external disk: macOS lets a background job read it only with Full Disk Access for the program (System Settings > Privacy & Security > Full Disk Access: add the cpt that runs the loops)",
+                "{} is on an external disk: a log or a state folder under /Volumes is the likely cause (launchd opens the job's log itself before it starts the program and cannot reach an external disk: exit 78, spawn failed; the program may be there). Install the schedule again: cpt then keeps the job's log under ~/Library/Logs/cpt",
                 p.display()
             )
         }),
         _ => None,
+    }
+}
+
+/// Where the OS job of `job` appends its output on `os`: `job.log`, except on macOS when
+/// that is on an external disk (`/Volumes/...`). launchd opens the log itself and cannot
+/// reach one (the job would never start), so the log is then kept under `home`:
+/// `Library/Logs/cpt/<key>.log`.
+pub fn log_path(os: &str, job: &Job, home: &Path) -> PathBuf {
+    if os == "darwin" && job.log.starts_with("/Volumes") {
+        home.join("Library/Logs/cpt").join(format!("{}.log", job.key))
+    } else {
+        job.log.to_path_buf()
     }
 }
 
@@ -131,7 +145,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
                  \x20 <key>StandardOutPath</key><string>{log}</string>\n  <key>StandardErrorPath</key><string>{log}</string>\n</dict>\n</plist>\n",
                 xml(&label),
                 xml(&job.workdir.to_string_lossy()),
-                log = xml(&job.log.to_string_lossy()),
+                log = xml(&log_path(os, job, home).to_string_lossy()),
             );
             let p = plist.to_string_lossy().into_owned();
             Ok(Schedule {
@@ -194,7 +208,51 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::RegistrationProbe;
+    use super::{log_path, schedule, unstarted_hint, Job, RegistrationProbe};
+    use std::path::Path;
+
+    #[test]
+    fn launchd_is_never_handed_a_log_on_an_external_disk() {
+        let job = Job {
+            key: "loop-desk-1234abcd",
+            program: Path::new("/Volumes/data/bin/cpt"),
+            args: &["loop".to_owned(), "run".to_owned(), "desk".to_owned()],
+            env: &[],
+            every: 300,
+            log: Path::new("/Volumes/data/state/loops/desk.log"),
+            workdir: Path::new("/Volumes/data/work"),
+        };
+        let home = Path::new("/Users/me");
+        let kept = log_path("darwin", &job, home);
+        assert_eq!(kept, Path::new("/Users/me/Library/Logs/cpt/loop-desk-1234abcd.log"));
+        // As this machine writes it (the tests run on Windows too).
+        let kept = kept.display();
+        let plist = &schedule("darwin", &job, home, 501, Path::new("/Volumes/data/state/loops")).unwrap().files[0].1;
+        let logs: Vec<&str> = plist.lines().filter(|l| l.contains("StandardOutPath") || l.contains("StandardErrorPath")).collect();
+        assert_eq!(logs.len(), 2, "{plist}");
+        for line in logs {
+            assert!(line.contains(&format!("<string>{kept}</string>")) && !line.contains("/Volumes"), "{line}");
+        }
+        // The program and the working folder may be on an external disk.
+        assert!(plist.contains("<string>/Volumes/data/bin/cpt</string>") && plist.contains("<string>/Volumes/data/work</string>"), "{plist}");
+        // An internal log stays where cpt keeps it; so does every log on the other systems.
+        let internal = Job { log: Path::new("/Users/me/state/loops/desk.log"), ..job.clone() };
+        assert_eq!(log_path("darwin", &internal, home), internal.log);
+        assert!(schedule("darwin", &internal, home, 501, Path::new("/s")).unwrap().files[0].1.contains("<string>/Users/me/state/loops/desk.log</string>"));
+        assert_eq!(log_path("linux", &job, home), job.log);
+    }
+
+    #[test]
+    fn the_unstarted_hint_says_what_was_measured() {
+        let state = Path::new("/Volumes/data/state");
+        let hint = unstarted_hint("darwin", &[Path::new("/Users/me/x"), state]).unwrap();
+        assert!(hint.starts_with("/Volumes/data/state is on an external disk"), "{hint}");
+        assert!(hint.contains("a log or a state folder under /Volumes is the likely cause") && hint.contains("exit 78"), "{hint}");
+        assert!(hint.contains("Install the schedule again") && hint.contains("~/Library/Logs/cpt"), "{hint}");
+        assert!(!hint.contains("Full Disk Access"), "{hint}");
+        assert_eq!(unstarted_hint("darwin", &[Path::new("/Users/me/state")]), None);
+        assert_eq!(unstarted_hint("linux", &[state]), None);
+    }
 
     #[test]
     fn only_a_known_absence_is_reported_as_unregistered() {

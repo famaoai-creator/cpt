@@ -982,10 +982,17 @@ mod tests {
 
 pub use cpt_adapter::driver::schedulers::{Job, Schedule};
 
-/// What may keep the OS from starting a scheduled job that uses `paths` (its programs, its
-/// folders), for the person told it never started (the scheduler's knowledge).
+/// What may keep the OS from starting a scheduled job whose log is (or was, when it was
+/// installed) under one of `paths` (cpt's state folder), for the person told it never
+/// started (the scheduler's knowledge).
 pub fn unstarted_hint(os: Os, paths: &[&Path]) -> Option<String> {
     cpt_adapter::driver::schedulers::unstarted_hint(os.name(), paths)
+}
+
+/// Where the OS job of `job` appends its output: `job.log`, except where the OS's scheduler
+/// cannot reach that (macOS, an external disk: then under `home`).
+pub fn schedule_log(os: Os, job: &Job, home: &Path) -> PathBuf {
+    cpt_adapter::driver::schedulers::log_path(os.name(), job, home)
 }
 
 /// The schedule of `job` on `os`. `home`: the user's home; `uid`: their user id (macOS);

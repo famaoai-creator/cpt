@@ -936,7 +936,11 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     let m = tick();
     let m = if m["state"] == "prepare" { tick() } else { m };
     assert_eq!(m["state"], "implement", "{m}");
-    t.launch("r1", Some(m["work"].as_str().unwrap()));
+    let w = m["work"].as_str().unwrap().to_owned();
+    // Its change note is named after the matter: publish finds it by that name.
+    let places = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert!(places.contains("b/work/changes/m1.md"), "{places}");
+    t.launch("r1", Some(&w));
     let before = t.seen().len();
     for (tool, args) in [("cargo_test", json!({ "matter": "m1", "test": "kit", "filter": "one" })), ("checks", json!({ "matter": "m1" }))] {
         let a = t.call_of("dev", "r1", tool, args);

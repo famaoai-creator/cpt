@@ -169,6 +169,12 @@ fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
     assert!(!ok && v["items"][0]["stalled"].as_str().unwrap().contains("2 times"), "{v}");
     // Once: the next look finds it told.
     assert!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().is_empty());
+    // The same stall with its log kept elsewhere (the schedule installed again): still told
+    // once, and the look is not refused (the question's words do not change under its subject).
+    cpt::loops::mark_log(&t.state, "x", Some(Path::new("/Users/me/Library/Logs/cpt/loop-x-1234abcd.log"))).unwrap();
+    assert!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().is_empty());
+    let (ok, v, err) = t.cpt(&["loop", "watch"]);
+    assert!(ok && v["informed"].as_array().unwrap().is_empty(), "{err} {v}");
     let q = cpt::queue::all(&t.state).unwrap();
     assert!(q.iter().any(|q| q.compartment.as_str() == "acme" && q.title.contains("loop x") && q.title.contains("has stopped")), "{q:?}");
 
@@ -204,6 +210,15 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     let (_, v, _) = t.cpt(&["loop", "watch"]);
     assert!(v["informed"].as_array().unwrap().is_empty(), "{v}");
     assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("loop x") && q.title.contains("has stopped")));
+    // The inform sends the person to the status, which says where the output is: the
+    // state's log, or the place the install kept (macOS keeps a job's log off an external disk).
+    let log = t.state.join("loops/x.log");
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("cpt loop status x")));
+    let (_, v, _) = t.cpt(&["loop", "status", "x"]);
+    assert_eq!(v["items"][0]["log"], &*log.to_string_lossy(), "{v}");
+    cpt::loops::mark_log(&t.state, "x", Some(Path::new("/Users/me/Library/Logs/cpt/loop-x-1234abcd.log"))).unwrap();
+    let (_, v, _) = t.cpt(&["loop", "status", "x"]);
+    assert_eq!(v["items"][0]["log"], "/Users/me/Library/Logs/cpt/loop-x-1234abcd.log", "{v}");
     // It ran: no longer late.
     let (_, v, _) = t.cpt(&["loop", "list"]);
     assert!(v["watch"]["late"].is_null() && v["watch"]["last_at"].is_i64(), "{v}");

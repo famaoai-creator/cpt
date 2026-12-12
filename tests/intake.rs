@@ -333,6 +333,13 @@ fn each_os_schedules_the_poll_its_own_way() {
     }
     assert_eq!(mac.install, vec![vec!["launchctl", "bootstrap", "gui/501", &p.to_string_lossy()]]);
     assert_eq!(mac.remove, vec![vec!["launchctl", "bootout", "gui/501/com.cpt.intake-1234abcd"]]);
+    assert!(plist.contains("<key>StandardOutPath</key><string>/s/intake/poll.log</string>"), "{plist}");
+    // launchd cannot open a log on an external disk: it is kept under the home instead.
+    let ext = Job { log: Path::new("/Volumes/x/state/intake/poll.log"), ..job.clone() };
+    let kept = cpt::platform::schedule_log(Os::Darwin, &ext, home);
+    assert_eq!(kept, home.join("Library/Logs/cpt/intake-1234abcd.log"));
+    let plist = &schedule(Os::Darwin, &ext, home, 501, Path::new("/s/intake")).unwrap().files[0].1;
+    assert!(plist.contains(&format!("<key>StandardOutPath</key><string>{}</string>", kept.display())) && !plist.contains("/Volumes"), "{plist}");
 
     let linux = schedule(Os::Linux, &job, Path::new("/home/me"), 1000, Path::new("/s/intake")).unwrap();
     let service = &linux.files.iter().find(|(p, _)| p.ends_with("cpt-intake-1234abcd.service")).unwrap().1;

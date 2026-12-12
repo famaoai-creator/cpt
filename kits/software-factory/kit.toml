@@ -24,7 +24,7 @@ kind = "drop"
 
 [recipe.fix]
 goal = "Read the issue {path}. Work in this matter's own checkout at trees/{matter}/ (repo/ is the shared base: do not change it). {why}"
-artifact = ["work/changes/{sid}.md"]
+artifact = ["work/changes/{matter}.md"]
 run = "implementer"
 review = "implementer-check"
 rounds = 3

@@ -1,6 +1,7 @@
 """A9: a loop the OS never starts (src/loops.rs `stalled`, the "never started by the OS"
-case; macOS refuses a background job an external disk without Full Disk Access, exit 78,
-before cpt runs).
+case; on macOS launchd opens the job's log itself and cannot reach an external disk: a job
+whose log is under /Volumes ends with exit 78 before cpt runs. cpt now keeps such a log
+under ~/Library/Logs/cpt; a job installed before that stays unstarted until installed again).
 
 A toy clock in turns of the loop (EVERY ticks). The person installs the loop at some time;
 the OS may start it at its turns, or never. The watch looks at any time. The look applies
