@@ -131,22 +131,31 @@ fn a_loop_runs_as_the_person_accepted_it_and_is_recorded() {
 }
 
 #[test]
-fn one_run_at_a_time_and_a_run_past_its_timeout_is_stopped() {
+fn one_run_at_a_time() {
     let t = T::new();
-    let mark = t.mark();
-    t.define(&format!("echo start >> {m}; (sleep 3; echo descendant >> {m}) & wait; echo end >> {m}", m = mark.display()), "timeout = \"1s\"\n");
-    let first = tree::cpt().args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).spawn().unwrap();
-    // Wait until the first has started its program.
-    for _ in 0..100 {
-        if lines(&mark) > 0 {
-            break;
-        }
+    // Hold the first run until the second CLI returns, regardless of CLI startup time.
+    t.define("echo start >> ran; while [ ! -f release ]; do sleep 0.1; done", "timeout = \"15s\"\n");
+    let mut first =
+        tree::cpt().args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while lines(&t.mark()) == 0 {
+        assert!(first.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline, "first run did not start");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let (ok, v, _) = t.cpt(&["loop", "run", "x"]);
-    assert!(ok && v["run"]["skipped"].as_str().unwrap().contains("still going"), "{v}");
-    let o = first.wait_with_output().unwrap();
-    assert!(!o.status.success());
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    fs::write(t.root.join("release"), "").unwrap();
+    assert!(first.wait().unwrap().success());
+    assert!(ok && v["run"]["skipped"].as_str().unwrap().contains("still going"), "{err} {v}");
+    assert_eq!(lines(&t.mark()), 1);
+}
+
+#[test]
+fn a_run_past_its_timeout_is_stopped_with_its_descendants() {
+    let t = T::new();
+    let mark = t.mark();
+    t.define("echo start >> ran; (sleep 3; echo descendant >> ran) & wait; echo end >> ran", "timeout = \"1s\"\n");
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(!ok && v["run"]["error"].as_str().unwrap().contains("timeout"), "{err} {v}");
     std::thread::sleep(std::time::Duration::from_secs(3));
     // Stopped: it never wrote its end.
     assert_eq!(fs::read_to_string(&mark).unwrap(), "start\n");
