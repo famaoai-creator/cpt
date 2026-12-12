@@ -80,9 +80,12 @@ pub fn standing(root: &Path, config_dir: &Path, compartment: &str, today: &str) 
 
 /// A launch boundary, based on recorded tokens, independent of prices and subscription quotas.
 /// Count fresh input, both cache-write durations and output once. Cache hits are reported separately.
-pub fn check_work(root: &Path, config: &Path, compartment: &str, reference: Option<&str>) -> Result<(), crate::CptError> {
+pub fn check_work(root: &Path, config: &Path, compartment: &str, reference: Option<&str>, adapter: &cpt_adapter::Describe) -> Result<(), crate::CptError> {
     let Some(key) = reference.and_then(crate::usage::work_key) else { return Ok(()) };
     let Some(limit) = load(config)?.remove(compartment).and_then(|b| b.work_tokens) else { return Ok(()) };
+    if adapter.usage.is_empty() {
+        return Err(crate::CptError::budget(format!("work {key}: {} cannot report usage for work_tokens", adapter.display)));
+    }
     let mut used = 0u64;
     for l in crate::usage::launches(root)? {
         if l.compartment != compartment || l.reference.as_deref().and_then(crate::usage::work_key) != Some(key) {

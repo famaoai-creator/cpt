@@ -63,6 +63,8 @@ fn home(r: &Rules) -> String {
 impl Adapter for Grok {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "grok".into(),
             display: "Grok Build".into(),
             home_suffix: ".grok".into(),

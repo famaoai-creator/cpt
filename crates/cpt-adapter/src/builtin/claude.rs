@@ -119,6 +119,8 @@ pub fn claude_usage(v: &Value) -> Option<Usage> {
 impl Adapter for Claude {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "claude".into(),
             display: "Claude Code".into(),
             // Claude Code's folders came first: `<state>/agents/<compartment>`.

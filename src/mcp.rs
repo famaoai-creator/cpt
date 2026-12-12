@@ -351,6 +351,11 @@ impl Server {
     /// shell they get is a command run in cpt's own box (see cpt::boxed). Agents with a
     /// shell cpt already writes the rules of keep it and see no second one.
     fn mediates_shell(&self) -> bool {
+        if let (Some(name), Some(me)) = (&self.role, &self.session) {
+            if !self.root().and_then(|root| crate::run::role_in(&root, me, name)).is_ok_and(|(_, r)| r.shell()) {
+                return false;
+            }
+        }
         let Some(l) = self.launch() else { return false };
         let llm = l.start["llm"].as_str().unwrap_or_default();
         let Some(config) = self.config_dir.as_deref() else { return false };

@@ -17,7 +17,7 @@ every = "10m"
 
 [request]
 label = """
-allow = ["claude", "dev"]
+allow = ["factory-llm", "dev"]
 
 [intake.issues]
 kind = "drop"
@@ -32,16 +32,18 @@ rounds = 3
 # Its skills: the kit's `implementer` and the ones the project definition names. To give it
 # only those, add skills = ["implementer", "<the project's>"] here (absent: all it can get).
 [role.implementer]
-model = "sonnet"
-effort = "medium"
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
 subagents = false
 write = ["trees", "work"]
 shell = false
 connections = ["dev"]
 
 [role.implementer-check]
-model = "sonnet"
-effort = "medium"
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
 subagents = false
 write = []
 shell = false
@@ -52,6 +54,12 @@ file = "develop.toml"
 sha256 = "filled-by-cpt-kit-status"
 """
 connections = """
+[factory-llm]
+kind = "llm"
+# Select an installed agent and its model for the balanced tier here.
+# agent = "<adapter name>"
+# tiers = { balanced = "<model id>" }
+
 [dev]
 kind = "connector"
 command = "python3"

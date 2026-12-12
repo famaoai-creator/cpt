@@ -331,7 +331,10 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     assert_eq!(settled, ["r1"]);
     let budget = t.config.join(cpt::budget::BUDGETS_FILE);
     fs::write(&budget, "[company-b]\nwork_tokens = 2000\n").unwrap();
-    assert!(cpt::budget::check_work(&t.root, &t.config, "company-b", Some("work:company-b/w8")).is_ok());
+    assert!(cpt::budget::check_work(&t.root, &t.config, "company-b", Some("work:company-b/w8"), &adapter::by_name("claude").unwrap().describe()).is_ok());
+    let no_usage = adapter::by_name("cursor").unwrap().describe();
+    let denied = cpt::budget::check_work(&t.root, &t.config, "company-b", Some("work:company-b/w8"), &no_usage).unwrap_err();
+    assert!(denied.message.contains("cannot report usage"));
     let out = tree::cpt()
         .args(["run", "--ref", "work:company-b/w7"])
         .current_dir(t.root.join("b"))
@@ -503,4 +506,58 @@ subagents=false
     set("unknown");
     let (ok, _, err) = t.cpt(&["run", "--print", "--role", "check"]);
     assert!(!ok && err.contains("not one this LLM may use"), "{err}");
+}
+
+#[test]
+fn a_factory_role_is_portable_across_the_builtin_agents() {
+    let kit: toml::Table = toml::from_str(include_str!("../kits/software-factory/kit.toml")).unwrap();
+    let label = kit["request"]["label"].as_str().unwrap().replace("filled-by-cpt-kit-status", &"0".repeat(64));
+    for name in adapter::builtin_names() {
+        let settings = if *name == "api" { "settings={protocol='openai',url='http://localhost:9999/v1'}" } else { "" };
+        let mapping = if *name == "claude" { String::new() } else { format!("tiers={{balanced='{name}-test'}}") };
+        let t = T::new("", &format!("[factory-llm]\nkind='llm'\nagent='{name}'\n{mapping}\n{settings}\n[dev]\nkind='connector'\ncommand='true'\n"));
+        fs::write(t.root.join("b/.label.toml"), format!("compartment='company-b'\n{label}")).unwrap();
+        for role in ["implementer", "implementer-check"] {
+            let p = t.plan(&["--role", role]);
+            assert_eq!(p["llm"], "factory-llm");
+            if *name == "claude" {
+                assert!(p["model"].as_str().unwrap().contains("sonnet"));
+            } else {
+                assert_eq!(p["model"], format!("{name}-test"));
+            }
+            if matches!(*name, "api" | "devin" | "cursor") {
+                assert!(p["effort"].is_null(), "{name}");
+            } else {
+                assert_eq!(p["effort"], "medium", "{name}");
+            }
+            if *name == "codex" {
+                let f = p["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with("config.toml")).unwrap();
+                let conf: toml::Table = toml::from_str(f["text"].as_str().unwrap()).unwrap();
+                for feature in ["multi_agent", "multi_agent_v2", "shell_tool"] {
+                    assert_eq!(conf["features"][feature].as_bool(), Some(false));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window() {
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\nmodels=['tiny','usable']\n");
+    fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='fast'\nmin_context=8000\n").unwrap();
+    fs::write(t.config.join("models.toml"),"[model.tiny]\nagent='codex'\ntier='fast'\ncontext=1024\n[model.usable]\nagent='codex'\ntier='fast'\ncontext=8192\n[model.extra]\nagent='codex'\ntier='fast'\ncontext=10000\n").unwrap();
+    assert_eq!(t.plan(&["--role", "worker"])["model"], "usable");
+    let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker", "--model", "tiny"]);
+    assert!(!ok && err.contains("8000"), "{err}");
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\n");
+    fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='balanced'\n").unwrap();
+    fs::write(t.config.join("models.toml"), "[model.only]\nagent='devin'\ntier='balanced'\n[model.'test-*']\nagent='codex'\ntier='balanced'\n").unwrap();
+    let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker"]);
+    assert!(!ok && err.contains("tiers.balanced"), "{err}");
+    for extra in ["tiers={fast='x'}\nmodels=['y']", "tiers={typo='x'}"] {
+        assert!(cpt::connect::Connections::parse(&format!("[demo]\nkind='llm'\n{extra}")).is_err());
+    }
+    for role in ["model_tier='cheap'", "min_context=0", "model='m'\nmodel_tier='fast'", "reasoning='low'\neffort='high'"] {
+        assert!(cpt::label::Label::parse(&format!("compartment='demo'\n[role.worker]\n{role}")).is_err());
+    }
 }

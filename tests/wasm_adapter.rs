@@ -195,6 +195,8 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         r.agent_home = format!("/state/agents/company-b.{name}-wasm");
         r.hook_command = format!("'/bin/cpt' hook llm {name}-wasm");
         r.model = Some("m1".into());
+        r.no_shell = true;
+        r.no_subagents = true;
         r.llm_settings.insert("protocol".into(), json!("anthropic"));
         let (a, bl) = (w.launch(&r), b.launch(&r));
         assert_eq!(json!(a.as_ref().ok()), json!(bl.as_ref().ok()), "{name}: launch");

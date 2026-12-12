@@ -51,6 +51,8 @@ use crate::llm_api::PROTOCOLS;
 impl Adapter for Api {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: true,
             name: "api".into(),
             display: "API".into(),
             home_suffix: ".api".into(),

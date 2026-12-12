@@ -110,7 +110,8 @@ Rules the connector holds:
 2. Write the project definition, for example `<config>/software-factory/<project>.json`.
 3. `cpt kit install kits/software-factory`, then `cpt ext accept`.
 4. `cpt kit status software-factory --compartment <c>` shows what to adopt: the label's
-   tables, the connection `dev` and the rules. In the connection's `env`, add
+   tables, the connections `factory-llm` and `dev`, and the rules. Configure the agent
+   and model as described below. In the `dev` connection's `env`, add
    `DEV_MCP_PROJECT = "<the definition's absolute path>"` and
    `GH_TOKEN = "{secret:github}"` (`cpt secret set <c> github`).
 5. The project's own skills (the definition's `skills`): put each in
@@ -172,15 +173,52 @@ Step by step, for an installation that runs version 1:
 7. Check: `cpt kit status software-factory --compartment <c>` exits 0, and the next matter's
    `prepare` answers success.
 
-## Keeping agent context small
+## Selecting the agent and model
 
-The label requested by this kit runs the implementer and independent checker with
-`model = "sonnet"`, `effort = "medium"` and `subagents = false`. Choose a model allowed
-by your connection for each role. An explicit launch choice takes precedence over the
-role, then the connection default applies. A connection's model list still applies.
-Claude Code receives deny rules for Agent and Task when native subagents are disabled,
-and Bash when the role has no shell. These adapter settings leave CPT's hooks in place.
-Other adapters may have different native tools.
+Both roles use the `factory-llm` connection. Change this one entry in
+`connections.toml` to switch agents without editing the process or skills.
+Keep the existing `dev` entry. For example, with a local OpenAI-compatible endpoint
+replace the URL and model id with those served on your machine.
+
+```toml
+[factory-llm]
+kind = "llm"
+agent = "api"
+tiers = { balanced = "local-1" }
+settings = { protocol = "openai", url = "http://localhost:8080/v1" }
+```
+
+For a signed-in CLI, omit the endpoint settings, set `agent` to the adapter name
+shown by `cpt agents` and map `balanced` to a model available to that account.
+For example, `agent = "codex"` uses the model id from your Codex connection.
+The adapter catalogue supplies the tier when available. Without an explicit agent
+CPT uses its default adapter. Older installations should replace the old LLM in
+`allow` and both roles' `llms` with the connection name, preserving any other grants.
+Replace the former role `model` and `effort` keys with the kit's `model_tier` and
+`reasoning`. Check both plans from the compartment before starting the loop.
+
+```sh
+cpt run --print --role implementer
+cpt run --print --role implementer-check
+```
+
+The kit requests `model_tier = "balanced"`, `reasoning = "medium"` and
+`subagents = false`. Explicit tier mappings must respect the connection's allowed
+`models`. If a mapping is absent, CPT looks for a matching allowed id in order of
+connection default, allowed list, agent entries in `models.toml`, then adapter catalogue.
+An unknown tier or missing match stops launch. An explicit `--model` overrides the
+tier selection and still respects the allowed list and any role `min_context`.
+The plan checks local configuration. Account access and actual tool use require
+a running provider.
+
+A reasoning hint is optional. A connection effort takes priority. Agents without
+an effort setting and API endpoints that require explicit opt-in receive no hint.
+A role `effort` or `--effort` is strict. Adapters must declare they can keep native
+delegation off. An older module without this declaration cannot run these roles.
+Check `reports_usage` before setting `work_tokens`. An adapter without usage records
+cannot start a budgeted work.
+
+## Keeping agent context small
 
 Use the CPT MCP tool `search` with a narrow path such as `trees/m7/src` and a literal
 query such as `hand_off`. Read the relevant line ranges. Results are limited to 40

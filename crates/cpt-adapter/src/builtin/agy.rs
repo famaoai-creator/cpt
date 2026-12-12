@@ -46,6 +46,8 @@ fn gemini(r: &Rules) -> String {
 impl Adapter for Agy {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "agy".into(),
             display: "Antigravity CLI".into(),
             home_suffix: ".agy".into(),

@@ -49,6 +49,8 @@ const PATH_KEYS: &[&str] = &["file_path", "path", "notebook_path", "absolute_pat
 impl Adapter for Devin {
     fn describe(&self) -> Describe {
         Describe {
+            can_disable_subagents: true,
+            explicit_effort_only: false,
             name: "devin".into(),
             display: "Devin".into(),
             home_suffix: ".devin".into(),

@@ -203,6 +203,13 @@ pub enum AskProtocol {
 /// What an adapter is, before any launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Describe {
+    /// The adapter either never delegates natively or honours Rules::no_subagents.
+    /// Old modules do not promise this.
+    #[serde(default)]
+    pub can_disable_subagents: bool,
+    /// An endpoint rather than this agent decides whether reasoning hints are accepted.
+    #[serde(default)]
+    pub explicit_effort_only: bool,
     /// Its name: the built-in `allow` name, and `cpt hook <name>`.
     pub name: String,
     /// The agent as the person knows it.
