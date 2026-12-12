@@ -40,7 +40,25 @@ impl Location {
 /// The outermost one: a root file further down is an ordinary file (a session could have
 /// written it, to start a tree with its own log and agreements).
 pub fn find_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors().filter(|d| d.join(ROOT_FILE).is_file()).last().map(Path::to_path_buf)
+    root_candidates(dir).filter_map(Result::ok).last()
+}
+
+/// For caller evidence, distinguish an absent marker from a lookup failure.
+/// The outermost marker wins even if a nested one cannot be inspected.
+pub fn checked_root(dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    root_candidates(dir).last().transpose()
+}
+
+fn root_candidates(dir: &Path) -> impl Iterator<Item = std::io::Result<PathBuf>> + '_ {
+    dir.ancestors().filter_map(|d| {
+        let marker = d.join(ROOT_FILE);
+        match marker.symlink_metadata() {
+            Ok(meta) if meta.is_file() || (meta.is_symlink() && marker.is_file()) => Some(Ok(d.to_path_buf())),
+            Ok(_) => Some(Err(std::io::Error::other(format!("{} is not a root file", marker.display())))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(Err(e)),
+        }
+    })
 }
 
 /// A path resolved to its real location, with its place in the model.

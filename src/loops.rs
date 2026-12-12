@@ -28,7 +28,9 @@
 
 use crate::intake::duration_words as words;
 use crate::label::CompartmentId;
-use serde::{Deserialize, Serialize};
+use cpt_services::loops::Stall;
+pub use cpt_services::loops::{Record, Watch, WATCH_EVERY, WATCH_LATE_AFTER};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,10 @@ pub struct Loop {
 }
 
 impl Loop {
+    fn stall(&self, record: &Record, now: i64) -> Option<Stall> {
+        record.stall(self.every, self.stall_after, self.timeout, now)
+    }
+
     /// The hold scopes that stop it (besides `all`).
     pub fn scopes(&self) -> Vec<String> {
         vec![format!("compartment:{}", self.compartment), format!("loop:{}", self.name)]
@@ -139,35 +145,6 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
     Ok(out)
 }
 
-/// What cpt knows of a loop's runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Record {
-    /// When its OS schedule was installed (stall is counted from here until it succeeds).
-    #[serde(default)]
-    pub installed_at: Option<i64>,
-    #[serde(default)]
-    pub started_at: Option<i64>,
-    #[serde(default)]
-    pub finished_at: Option<i64>,
-    #[serde(default)]
-    pub ok_at: Option<i64>,
-    #[serde(default)]
-    pub exit: Option<i32>,
-    /// Failed runs in a row.
-    #[serde(default)]
-    pub failures: u32,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub runs: u64,
-    /// The last run that did not start, and why (held, running).
-    #[serde(default)]
-    pub skipped: Option<String>,
-    /// Where its OS job appends its output, as installed (see [`log_of`] when not kept).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log: Option<PathBuf>,
-}
-
 fn dir(state: &Path) -> PathBuf {
     state.join("loops")
 }
@@ -217,32 +194,16 @@ pub fn log_of(state: &Path, name: &str, r: &Record) -> PathBuf {
 /// Why a loop is stalled, if it is. Its durations are in a person's words (`29h38m`); the
 /// numbers of `status` stay in seconds.
 pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
-    if r.failures >= 2 {
-        return Some(format!("failed {} times in a row (last: {})", r.failures, r.error.as_deref().unwrap_or("?")));
-    }
-    // Installed, but the OS has not started it in two of its turns (and a minute): something
-    // keeps the OS job from running (its log may be empty: the OS stopped it before cpt ran).
-    if let (None, Some(i)) = (r.started_at, r.installed_at) {
-        if now - i > 2 * l.every + 60 {
-            // The job's log is (or was, before a re-install) under the state folder: where the
-            // OS's scheduler cannot open it, the job never starts. A state folder that is not
-            // named in the environment is under the person's home.
+    Some(match l.stall(r, now)? {
+        Stall::Failures => format!("failed {} times in a row (last: {})", r.failures, r.error.as_deref().unwrap_or("?")),
+        Stall::NeverStarted(age) => {
             let state = std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).unwrap_or_default();
             let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&state]).map(|h| format!("; {h}")).unwrap_or_default();
-            return Some(format!("installed {} ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", words(now - i), l.name));
+            format!("installed {} ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", words(age), l.name)
         }
-    }
-    // A run going on (no timeout) for longer than stall_after: the person is told, the run
-    // is left alone.
-    if let (Some(s), None) = (r.started_at, r.finished_at.filter(|f| Some(*f) >= r.started_at)) {
-        if l.timeout == 0 && now - s > l.stall_after {
-            return Some(format!("one run has gone on for {} (stall_after {}; timeout none: it is not stopped)", words(now - s), words(l.stall_after)));
-        }
-    }
-    let since = r.ok_at.or(r.installed_at)?;
-    (now - since > l.stall_after).then(|| match r.ok_at {
-        Some(_) => format!("no successful run for {} (stall_after {})", words(now - since), words(l.stall_after)),
-        None => format!("no successful run in {} since it was installed", words(now - since)),
+        Stall::Running(age) => format!("one run has gone on for {} (stall_after {}; timeout none: it is not stopped)", words(age), words(l.stall_after)),
+        Stall::SinceSuccess(age) => format!("no successful run for {} (stall_after {})", words(age), words(l.stall_after)),
+        Stall::SinceInstall(age) => format!("no successful run in {} since it was installed", words(age)),
     })
 }
 
@@ -275,36 +236,16 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
         return Ok(json!({ "name": l.name, "skipped": why }));
     }
     let started = crate::clock::now_unix();
-    update(state, &l.name, |r| {
-        r.started_at = Some(started);
-        r.skipped = None;
-    })?;
+    update(state, &l.name, |r| r.start(started))?;
     let outcome = launch(l, cpt);
     let finished = crate::clock::now_unix();
-    let (exit, error) = match &outcome {
-        Ok(0) => (Some(0), None),
-        Ok(c) => (Some(*c), Some(format!("exit {c}"))),
-        Err(e) => (None, Some(e.clone())),
-    };
-    let r = update(state, &l.name, |r| {
-        r.finished_at = Some(finished);
-        r.exit = exit;
-        r.runs += 1;
-        if error.is_none() {
-            r.ok_at = Some(finished);
-            r.failures = 0;
-            r.error = None;
-        } else {
-            r.failures += 1;
-            r.error = error.clone();
-        }
-    })?;
+    let r = update(state, &l.name, |r| r.finish(finished, outcome))?;
     crate::audit::append(
         root,
         &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment,
-        "exit": exit, "error": error, "seconds": finished - started }),
+        "exit": r.exit, "error": r.error, "seconds": finished - started }),
     )?;
-    Ok(json!({ "name": l.name, "exit": exit, "error": error, "seconds": finished - started, "failures": r.failures }))
+    Ok(json!({ "name": l.name, "exit": r.exit, "error": r.error, "seconds": finished - started, "failures": r.failures }))
 }
 
 fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
@@ -338,63 +279,24 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
 /// Tell the person, once per stall, of each loop that stalled: an `inform` in its
 /// compartment's queue. Returns the questions put.
 pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for l in read(config)? {
-        let r = record(state, &l.name);
-        if stalled(&l, &r, now).is_none() {
-            continue;
-        }
-        // One stall: from the last success (or install) and the failures since. Its words
-        // depend on the record only, so a second look (another run, at once) finds the same
-        // question under the queue's lock and asks nothing new (model A6).
-        let since = r.ok_at.or(r.installed_at).unwrap_or(0);
-        let subject = format!("loop:{}:{since}:{}", l.name, r.failures.min(2));
-        let what = if r.failures >= 2 {
-            format!("failed {} times in a row (last: {})", r.failures.min(2), r.error.as_deref().unwrap_or("?"))
-        } else {
-            format!("no successful run since {}", crate::clock::rfc3339(since))
-        };
-        // The title is a function of the subject (the queue refuses another title under one
-        // subject): the log's place, which an install may change, is not in it. `cpt loop
-        // status`, which it names, shows the place (`log`).
-        let title =
-            format!("loop {} ({}) has stopped: {what}. cpt loop status {} shows its runs; its output is in the schedule's log", l.name, l.compartment, l.name);
-        let before = crate::queue::all(state)?.iter().any(|q| q.subject == subject);
-        let id = crate::queue::put_referenced(
-            None,
-            state,
-            &l.compartment,
-            crate::queue::Kind::Inform,
-            &title,
-            &[],
-            "cpt loop",
-            false,
-            false,
-            now,
-            Some(&subject),
-            true,
-        )
-        .map_err(|e| e.to_string())?;
-        if !before {
-            out.push(id);
-        }
-    }
-    Ok(out)
+    Ok(check_loops(state, &read(config)?, now)?.1)
 }
 
-/// How often the watch runs (`cpt loop watch`, its own OS job).
-pub const WATCH_EVERY: i64 = 600;
-/// The watch is late past this many of its periods (or never ran since it was installed).
-pub const WATCH_LATE_AFTER: i64 = 3 * WATCH_EVERY;
-
-/// What cpt knows of the watch: the one OS job that looks at every loop, so a stall is told
-/// even when no other cpt run comes by (a single loop, no intake schedule).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Watch {
-    #[serde(default)]
-    pub installed_at: Option<i64>,
-    #[serde(default)]
-    pub last_at: Option<i64>,
+/// Use the same observation for the watch response and the queue notice.
+fn check_loops(state: &Path, loops: &[Loop], now: i64) -> Result<(Vec<String>, Vec<String>), String> {
+    let (mut stalled, mut informed) = (Vec::new(), Vec::new());
+    for l in loops {
+        let r = record(state, &l.name);
+        if l.stall(&r, now).is_none() {
+            continue;
+        }
+        stalled.push(l.name.clone());
+        let (subject, title) = r.notice(&l.name, l.compartment.as_str(), crate::clock::rfc3339);
+        if let Some(id) = crate::queue::inform_loop(state, &l.compartment, &subject, &title, now)? {
+            informed.push(id);
+        }
+    }
+    Ok((stalled, informed))
 }
 
 fn watch_path(state: &Path) -> PathBuf {
@@ -426,8 +328,7 @@ pub fn mark_watch_installed(state: &Path, at: Option<i64>) -> Result<(), String>
 /// which are stalled now. It starts nothing and changes no loop.
 pub fn watch(state: &Path, config: &Path, now: i64) -> Result<Value, String> {
     let loops = read(config)?;
-    let informed = inform_stalled(state, config, now)?;
-    let stalled: Vec<_> = loops.iter().filter(|l| stalled(l, &record(state, &l.name), now).is_some()).map(|l| l.name.clone()).collect();
+    let (stalled, informed) = check_loops(state, &loops, now)?;
     update_watch(state, |w| w.last_at = Some(now))?;
     Ok(json!({ "at": now, "loop_count": loops.len(), "stalled": stalled, "informed": informed }))
 }
@@ -440,13 +341,13 @@ pub fn watch_late(state: &Path, loops: &[Loop], now: i64) -> Option<String> {
         return None;
     }
     let w = watch_record(state);
-    let Some(since) = w.last_at.or(w.installed_at) else {
-        return Some("a loop is scheduled but the watch is not: a stall is told only when another cpt run comes by (cpt loop watch schedule install)".into());
-    };
-    (now - since > WATCH_LATE_AFTER).then(|| {
-        let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[state]).map(|h| format!("; {h}")).unwrap_or_default();
-        format!("the watch has not run for {}s (it runs every {WATCH_EVERY}s): check its OS job (cpt loop watch schedule show){hint}", now - since)
-    })
+    let mut message = w.warning(now)?;
+    if w.last_at.or(w.installed_at).is_some() {
+        if let Some(hint) = crate::platform::unstarted_hint(crate::platform::Os::host(), &[state]) {
+            message.push_str(&format!("; {hint}"));
+        }
+    }
+    Some(message)
 }
 
 #[cfg(test)]

@@ -118,9 +118,11 @@ pub fn waits_for_word(root: &Path, e: &Envelope, f: &Fate, now: i64) -> bool {
 }
 
 /// The fingerprint of an envelope as it was asked. The envelope's file is in the
-/// compartment's `out/`, which its sessions may write; its fate is not.
+/// compartment's `out/`, which its sessions may write; its fate is not. The arguments count
+/// with their keys sorted, as the file has them: the order they were asked in is not kept.
 pub fn pin(e: &Envelope) -> Result<String, String> {
-    Ok(audit::sha256_hex(&serde_json::to_vec(e).map_err(|x| x.to_string())?))
+    let e = Envelope { args: cpt_adapter::sorted(&e.args), ..e.clone() };
+    Ok(audit::sha256_hex(&serde_json::to_vec(&e).map_err(|x| x.to_string())?))
 }
 
 fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {
@@ -158,10 +160,16 @@ pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
 }
 
 pub fn load(root: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crate::CptError> {
+    load_in(&folder(root, c)?, c, id)
+}
+
+/// [`load`], for a caller that knows the compartment's folder. Finding it walks the whole
+/// tree, so whoever reads many actions finds it once.
+pub fn load_in(dir: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crate::CptError> {
     if !id.starts_with("a-") || !id[2..].chars().all(|x| x.is_ascii_hexdigit()) {
         return Err(crate::CptError::not_found(format!("{id:?} is not an action id")));
     }
-    let p = envelope_path(&folder(root, c)?, id);
+    let p = envelope_path(dir, id);
     let b = crate::work::read_artifact(&p).map_err(|_| format!("'{c}' has no action {id}"))?;
     let e: Envelope = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))?;
     if &e.compartment != c || e.id != id {
@@ -567,10 +575,10 @@ pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &R
 /// The actions of the tree that wait, with their fates.
 pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
     let mut out = Vec::new();
-    for (c, _) in crate::run::compartments(root)? {
+    for (c, dir) in crate::run::compartments(root)? {
         for (id, f) in fates(state, &c)? {
             if f.status == Status::Pending {
-                if let Ok(e) = load(root, &c, &id) {
+                if let Ok(e) = load_in(&dir, &c, &id) {
                     out.push((e, f));
                 }
             }
@@ -584,12 +592,12 @@ pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, Strin
 pub fn unsettled(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
     let now = crate::clock::now_unix();
     let mut out = Vec::new();
-    for (c, _) in crate::run::compartments(root)? {
+    for (c, dir) in crate::run::compartments(root)? {
         for (id, f) in fates(state, &c)? {
             if f.settled.is_some() || !matches!(f.status, Status::Done | Status::Executing) {
                 continue;
             }
-            if let Ok(e) = load(root, &c, &id) {
+            if let Ok(e) = load_in(&dir, &c, &id) {
                 if waits_for_word(root, &e, &f, now) {
                     out.push((e, f));
                 }
@@ -602,10 +610,11 @@ pub fn unsettled(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, Str
 /// All actions of a compartment, newest first.
 pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
     let now = crate::clock::now_unix();
+    let dir = folder(root, c).ok();
     let mut v: Vec<Value> = fates(state, c)?
         .into_iter()
         .map(|(id, f)| {
-            let e = load(root, c, &id).ok();
+            let e = dir.as_deref().and_then(|d| load_in(d, c, &id).ok());
             let mut row = json!({ "act": format!("{c}/{id}"), "status": f.status, "outcome": f.outcome, "inline": f.inline, "by": f.by,
                     "tool": e.as_ref().map(Envelope::action), "effect": e.as_ref().map(|e| e.effect), "matter": e.as_ref().and_then(|e| e.matter.clone()),
                     "created": e.as_ref().map(|e| crate::clock::rfc3339(e.created)) });

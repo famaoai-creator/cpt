@@ -925,8 +925,17 @@ def plain(raw):
 
 def job_log(repo, job):
     """The end of a job's log, up to its last error line (what comes after is the clean-up)."""
+    ask = ["api", f"repos/{repo}/actions/jobs/{job}/logs"]
     try:
-        text = plain(gh(["api", f"repos/{repo}/actions/jobs/{job}/logs"], most=LOG_READ, tail=True))
+        try:
+            raw = gh(ask, most=LOG_READ, tail=True)
+        except ValueError as e:
+            # A newer gh does not print a colored log unless told to (an older one does not
+            # know the flag). It goes to no terminal: `plain` takes the sequences out.
+            if "--allow-escape-sequences" not in str(e):
+                raise
+            raw = gh([*ask, "--allow-escape-sequences"], most=LOG_READ, tail=True)
+        text = plain(raw)
     except (OSError, ValueError) as e:
         return without_token(f"(the log cannot be read: {e})")
     at = text.rfind("##[error]")
