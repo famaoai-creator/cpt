@@ -10,6 +10,22 @@ pub enum Status {
     Withdrawn,
 }
 
+/// Only old fates lack this field. A new write outside a matter is explicitly
+/// identified so that losing its envelope cannot block an unrelated matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MatterKey {
+    #[default]
+    Legacy,
+    Unrelated,
+    Entry {
+        matter: String,
+        state: String,
+        entry: u64,
+        tool: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fate {
     pub status: Status,
@@ -34,6 +50,9 @@ pub struct Fate {
     /// What someone who looked said of a write whose outcome is unknown (`settle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<Settled>,
+    /// Identity at request time, stored outside the session-writable envelope.
+    #[serde(default)]
+    pub matter_key: MatterKey,
 }
 
 /// Whether a write whose outcome is unknown was made, as the person (or a rule the person
