@@ -30,7 +30,8 @@ matter's tree. Its first publish opens the PR; a later one (after review) adds a
 same branch. publish answers the PR's `pr` and `repo`, for the process to follow its review.
 When a full cargo_test, checks or publish of a matter fails, what failed is written to
 DEV_MCP_FAILURES/<matter>.md for the implementer (who has no shell to ask cpt); the next one
-that passes removes it.
+that passes removes it. A tool that raises answers an error that says what went wrong
+(status error; the GitHub token never in it), and the connector goes on with the next call.
 
 Builds, tests and checks run the checkout's code, so they do not get the GitHub token.
 
@@ -381,14 +382,25 @@ def checks(args):
 def note(matter):
     """The change note: (title, body). A matter's is its own, never another's (matters run at
     once, so the newest may be any of them); without a matter, the newest."""
-    files = sorted(glob.glob(os.path.join(NOTES, "*.md")), key=os.path.getmtime) if NOTES else []
+    none = "Change from the software factory" + (f" ({matter})" if matter is not None else ""), "(no change note)"
+    if not NOTES:
+        return none
     if matter is not None:
-        files = [f for f in files if os.path.basename(f) == f"{matter}.md"]
-    if not files:
-        return "Change from the software factory" + (f" ({matter})" if matter is not None else ""), "(no change note)"
-    text = open(files[-1], encoding="utf-8", errors="replace").read()[:60000]
-    first = next((l.lstrip("# ").strip() for l in text.splitlines() if l.strip()), "")
-    return (first[:100] or "Change from the software factory"), text
+        # Its own file only: what else lies in the folder (another matter's note, a link
+        # that leads nowhere) is not looked at.
+        files = [os.path.join(NOTES, f"{matter}.md")] if isinstance(matter, str) and MATTER.match(matter) else []
+    else:
+        files = sorted(glob.glob(os.path.join(NOTES, "*.md")), key=last_used, reverse=True)
+    for path in files:
+        # A note that is missing or cannot be read is no reason to fail: the next, or none.
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(60000)
+        except OSError:
+            continue
+        first = next((l.lstrip("# ").strip() for l in text.splitlines() if l.strip()), "")
+        return (first[:100] or "Change from the software factory"), text
+    return none
 
 def publish(args):
     values, failed = publish_tree(args)
@@ -578,6 +590,63 @@ def cargo_test(args):
     summary = "failed: " + ", ".join(names[:5]) if names else text[:240]
     return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept}, True
 
+def raised(name, e):
+    """What went wrong in a tool that raised, for its error answer: the kind of error and its
+    text on one line, short, with the GitHub token (should a message ever hold it) taken out."""
+    text = " ".join(f"{type(e).__name__}: {e}".split())
+    for k in ("GH_TOKEN", "GITHUB_TOKEN"):
+        v = os.environ.get(k, "")
+        if len(v) >= 4:
+            text = text.replace(v, "***")
+    return clipped(f"{name} raised {text}", 500)
+
+def call(rid, params):
+    """Answer one tools/call. Whatever goes wrong, it is answered, and by what is known:
+    before the tool ran, an error (nothing was done); a tool that raised, an error that says
+    so; an answer that cannot be written, the tool's own status with the reason."""
+    name = params.get("name")
+    tool = {"cargo_test": cargo_test, "checks": checks, "publish": publish, "workspace": workspace, "release": release,
+            "tidy": tidy, "review_notes": review_notes}.get(name) if isinstance(name, str) else None
+    if tool is None:
+        error(rid, -32602, "unknown tool")
+        return
+    try:
+        values, failed = tool(params.get("arguments") or {})
+        if not isinstance(values, dict):
+            raise TypeError("the tool answered no values")
+    except Exception as e:  # a tool that raises answers an error; the connector goes on
+        values, failed = {"status": "error", "summary": raised(name, e)}, True
+    is_error = bool(failed) and values.get("status") == "error"
+    try:
+        text = values.get("output_tail") or values.get("summary", "")
+        answer = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {
+            "content": [{"type": "text", "text": text if isinstance(text, str) else str(text)}],
+            "structuredContent": {k: v for k, v in values.items() if k != "output_tail"},
+            "isError": is_error}})
+    except Exception as e:
+        # The tool is over: what it did stands, so its status is said, not an error made of
+        # an answer that cannot be written.
+        why = raised(f"the answer of {name}", e)
+        answer = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {
+            "content": [{"type": "text", "text": why}],
+            "structuredContent": {"status": str(values.get("status", "")), "summary": why},
+            "isError": is_error}})
+    sys.stdout.write(answer + "\n")
+    sys.stdout.flush()
+
+def handle(msg):
+    method = msg.get("method", "")
+    rid = msg.get("id")
+    if method == "initialize":
+        result(rid, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                     "serverInfo": {"name": "dev", "version": "1"}})
+    elif method == "tools/list":
+        result(rid, {"tools": TOOLS})
+    elif method == "tools/call":
+        call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
+    elif rid is not None:
+        error(rid, -32601, "method not found")
+
 def main():
     for line in sys.stdin:
         line = line.strip()
@@ -585,28 +654,23 @@ def main():
             continue
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
-        method = msg.get("method", "")
-        rid = msg.get("id")
-        if method == "initialize":
-            result(rid, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                         "serverInfo": {"name": "dev", "version": "1"}})
-        elif method == "tools/list":
-            result(rid, {"tools": TOOLS})
-        elif method == "tools/call":
-            params = msg.get("params", {})
-            tool = {"cargo_test": cargo_test, "checks": checks, "publish": publish, "workspace": workspace, "release": release, "tidy": tidy, "review_notes": review_notes}.get(params.get("name"))
-            if tool is None:
-                error(rid, -32602, "unknown tool")
-                continue
-            values, failed = tool(params.get("arguments") or {})
-            text = values.get("output_tail") or values.get("summary", "")
-            result(rid, {"content": [{"type": "text", "text": text}],
-                         "structuredContent": {k: v for k, v in values.items() if k != "output_tail"},
-                         "isError": failed and values.get("status") == "error"})
-        elif rid is not None:
-            error(rid, -32601, "method not found")
+        if not isinstance(msg, dict):
+            continue
+        try:
+            handle(msg)
+        except BrokenPipeError:
+            return  # nobody reads the answers any more
+        except Exception as e:
+            # Nothing of the connector's own handling ends it: the message is answered with
+            # an error where it can be, and the next one is read. (`call` lets nothing out
+            # once a tool has run, so this never says of a write made that it failed.)
+            try:
+                if msg.get("id") is not None:
+                    error(msg.get("id"), -32603, raised("the connector", e))
+            except Exception:
+                pass
 
 if __name__ == "__main__":
     main()

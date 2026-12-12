@@ -1404,7 +1404,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
   | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
 
-- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合は、もとの判断（`label`、`restore`、`send`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）は、もとの判断（`label`、`restore`、`send`、`act`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。
   - それぞれの役割のエージェントが、別々の会話でファイルを読みます。全員が OK で始めたときだけ通します。
@@ -1881,16 +1881,22 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt autonomy tick`、鍵があれば鍵の OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。
 - **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
 - **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
+- **答えが来なかった書き込み（`unknown`）の先**：接続先（またはそのブリッジ）が答える前に終わったときは、時間切れ（600 秒）を待たずにすぐ分かります。結果は `unknown` のままです（書き込みは行われたかもしれません）。確かめた人が `cpt act settle <c>/<id> made|not-made --reason <確かめたこと>` で言います。
+  - `not-made`（行われなかった）：状態の `do` なら、次の tick でもう一度頼みます（新しい書き込みで、同じ判断を通ります）。案件が hold されていれば、先に `cpt unhold` します。
+  - `made`（行われた）：案件に、答えが成功で返ったときと同じように伝え、頼み直しません。辺が答えの値を見る（`is`、`binds`）ときは、`--values '{"pr":"60"}'` で渡します（接続先の答えではなく、言った人の値として記録に残ります）。
+  - 言えるのは人か、`what = ["made"]`・`what = ["not-made"]` と書いた `act` の規則です（書き込みを決めるだけの規則は言えません）。言えるのは1回で、呼んでいる間の書き込みには言えません。
+  - `executing` のまま残った書き込み（呼んでいる間に cpt が止められたもの）にも同じように言えます。cpt の呼び出しが続きうる時間（25 分）を過ぎ、セッションの中からの書き込みならそのセッションが終わっているときです。言うと `unknown` で終わったものとして記録します。その後で答えが届いたときは、言われたことを変えず、案件に伝えず、案件を hold して記録に残します。
+  - 言われるまで、`cpt matter list` の `waits_for` と `cpt act list` の `waits`・`next` に、これを待っていると出ます。
 - **頼んだとおりに**：封筒はコンパートメントの `out/` にあり、そのセッションが書き換えられます。そこで、頼んだときの封筒の sha256 を cpt の状態フォルダ（セッションからは書けない）に残し、`cpt act deliver`（人でも規則でも）はそれと一致するときだけ呼びます。変わっていれば断ります（`cpt act withdraw` で取り下げ、頼み直します）。呼んでいる間に封筒が変わったときは、答えをどの案件にも伝えません。この版より前に頼んで待っているものは sha256 が無いので届けません。取り下げて頼み直してください。
 - **前の滞在の書き込みは届けない**：案件のある状態で頼んで待っている書き込みは、案件がその状態を出て入り直した後（またはほかの状態にいる間）は届けません。入り直した状態では頼み直します。
 - **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
 - **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
-- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。戻せる書き込み（`reversible`）が接続先のエラーで終わったときは、案件を hold し、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは頼み直しません。
+- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。戻せる書き込み（`reversible`）が接続先のエラーで終わったときは、案件を hold し、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは、確かめた人（または規則）が `cpt act settle … not-made` と言うまで頼み直しません（上の「答えが来なかった書き込みの先」）。
 - **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
 - **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
 - **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかは、ほかの封筒と同じく `send` の判断です。その判断の文脈には、封筒を書いた作業の案件が、送ると決めるときの状態で入ります（書いたときの状態ではありません）。承認の前には送らせないときは、統制パックに `forbid (principal, action == Cpt::Action::"send", resource) when { context has matter && !context.matter.visited.contains("approved") };` と書きます。封筒が名指す案件を読めないときは、規則は判断せず、人を待ちます（[形式モデル E9](docs/formal/work/e9_send_matter.py)）。案件の作業でない封筒には `matter` は入りません。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。`send` の判断にも、案件の作業の封筒なら同じ `matter` が入ります。`share` と `release` には入りません（どちらもセッションからは呼べず、人か、案件と結び付かないプログラムの操作だからです）。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
-- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
+- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn、settled）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
 
 ```sh
 cpt act list [--compartment <c>] | show <c>/<id>
@@ -1898,6 +1904,7 @@ cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]   # セ�
 cpt act read <c> --tool <conn:tool> [--args <json>] [--ext <名前>]   # セッションの外のプログラム：reads の道具だけ
 cpt act deliver <c>/<id>         # 人、または live な規則
 cpt act withdraw <c>/<id>        # セッションの外なら誰でも（狭める方向なので）
+cpt act settle <c>/<id> made|not-made --reason <text> [--values <json>]   # unknown の書き込みに：人、または what で名指しした live な規則
 ```
 
 ```toml

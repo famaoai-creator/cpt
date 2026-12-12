@@ -816,6 +816,19 @@ impl Policy {
         let _ = crate::audit::append(&e.root, &event);
     }
 
+    /// The connector ended with calls unanswered: the writes made inline among them are
+    /// recorded as having no answer (outcome unknown: each may have happened), now and not
+    /// left as being made for ever.
+    pub fn ended(&self) {
+        let Mode::Enforce(e) = &self.mode else { return };
+        let acts: Vec<String> = self.inline.lock().map(|mut l| l.drain(..).map(|(_, act)| act).collect()).unwrap_or_default();
+        if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
+            for act in acts {
+                let _ = crate::act::finish(&e.root, &state, &c, &act, &Err("the connector ended before it answered".into()), crate::clock::now_unix());
+            }
+        }
+    }
+
     /// Whether a `tools/call` of the name is refused, for transports that pass through
     /// without one (permissive mode). Used to decide if the bridge evaluates at all.
     pub fn enforces(&self) -> bool {
@@ -864,8 +877,10 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     // The connector's answers: forwarded as they come, outcomes of calls recorded.
     let pending: Arc<std::sync::Mutex<std::collections::HashMap<Value, String>>> = Arc::default();
+    // Set once the agent closed its side: the connector's end after that is the usual one.
+    let closing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader = {
-        let (out, pending, policy) = (out.clone(), pending.clone(), policy.clone());
+        let (out, pending, policy, closing) = (out.clone(), pending.clone(), policy.clone(), closing.clone());
         std::thread::spawn(move || {
             use std::io::BufRead;
             let reader = std::io::BufReader::new(child_out);
@@ -881,6 +896,15 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                     }
                 }
                 out.line(&line);
+            }
+            // The connector ended (or closed its output) while the agent still talks to it:
+            // no answer can come any more. The bridge ends with it, at once, so whoever
+            // waits for an answer (an agent, `cpt act`) knows now and not after a timeout.
+            // No answer is made up: what was asked may have happened.
+            if !closing.load(std::sync::atomic::Ordering::SeqCst) {
+                policy.ended();
+                eprintln!("cpt: the connector ended before the session did");
+                std::process::exit(1);
             }
         })
     };
@@ -913,9 +937,11 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
             }
         }
         if writeln!(child_in, "{line}").and_then(|_| child_in.flush()).is_err() {
+            policy.ended();
             break; // the connector is gone: what remains is its end
         }
     }
+    closing.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(child_in);
     // Let answers on their way arrive; a connector that hangs does not keep the bridge
     // (and the secrets in its memory) alive.
