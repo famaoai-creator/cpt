@@ -273,6 +273,7 @@ device = "camera"
   - 使うたびに、断ったときも、監査ログに文字数とハッシュを残します。本文は残しません。
   - 読み上げには、macOS は `say`、Linux は `espeak-ng`、Windows は SpeechSynthesizer を使います。Windows では、ファイルの場所に引用符（`'` と、PowerShell が同じに扱う `‘` `’` `‚` `‛`）があれば断ります。
 - **機器の実装の差し替え（seam）：** 機器をどう動かすかは、seam（差し込み口）に分けています。Kyberion の `screen.capture-backend` や音声の seam と同じ考え方です。
+  - Windows の [メディアワーカー](../../adapters/windows-media/README.md#マイクスピーカーカメラ) は `devices.toml` に登録できます。WASAPI でマイク・スピーカー出力を録音し、MediaCapture でカメラの静止画を撮れます。
   - **backend：** 機器ごとに、backend が複数あります。backend は、名前、動く OS、要るプログラム、人が付ける許可、優先度、そして実行する命令の組み立てを持ちます。
   - **組み込み：** macOS は `screencapture`・`osascript`・ffmpeg（avfoundation）・`say`、Linux は X11 の `import`・`xdotool`、Wayland の `grim`、ffmpeg（alsa・v4l2）・`espeak-ng`、Windows は PowerShell・ffmpeg（dshow）・SAPI です。画面とウィンドウの撮り方、マイクとカメラの録り方、読み上げ方（どのプログラムを、どの引数で動かすか）は、中核ではなく `cpt-adapter` の組み込みのドライバ（`driver::devices`）が決めます。要る環境変数（X11 は `DISPLAY`、Wayland は `WAYLAND_DISPLAY`）と優先度も、ドライバが持ちます。seam が頼むのは、画面全体かウィンドウか（ウィンドウなら位置か ID）、機器・入力・秒数、書き出すファイル、読み上げるファイルだけです。
   - **会議の録音の機器：** `cpt capture-audio` が動かす命令も、OS ごとに承認されたドライバ（`driver::media::approved`）の計画だけです。macOS は AVFoundation、Linux は PulseAudio（PipeWire の pipewire-pulse でも）と Video4Linux2、Windows は DirectShow です（下の「OS ごとの会議の録音」）。WASM のドライバを登録しても、同じツールを名乗り、同じ計画を出すものしか動きません。`media.toml` のプログラムの絶対パスは、そのドライバのツールの名前で書きます（`ffmpeg = "..."`、再生は `ffplay = "..."`）。

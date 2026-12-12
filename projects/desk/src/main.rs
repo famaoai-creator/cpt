@@ -74,7 +74,7 @@ struct Settings {
     /// Keep the machine from sleeping while a say or tick works: the machine adapter
     /// (`stay_awake = "/abs/adapters/machine/cpt-machine.py"`, contract cpt.machine/1),
     /// which knows the OS's way. None: the machine sleeps as it would.
-    stay_awake: Option<std::path::PathBuf>,
+    stay_awake: Option<Vec<String>>,
     /// The compartment's drop source the coordinator files issues in (`issues = "<source>"`):
     /// changes to the system the desk runs on, picked up by the development process that
     /// reads that source (e.g. the software-factory kit). None: the desk files none.
@@ -184,15 +184,18 @@ impl Settings {
             None => 0,
             Some(m) => m.as_i64().filter(|m| (0..=7 * 24 * 60).contains(m)).ok_or("desk settings: max_turn_minutes is 0 (no limit) to 10080")?,
         };
-        let stay_awake = match v.get("stay_awake") {
-            None => None,
-            Some(p) => Some(
-                p.as_str()
-                    .map(std::path::PathBuf::from)
-                    .filter(|p| p.is_absolute())
-                    .ok_or("desk settings: stay_awake is the absolute path of the machine adapter (adapters/machine/cpt-machine.py)")?,
-            ),
-        };
+        let stay_awake = v
+            .get("stay_awake")
+            .map(|value| {
+                let argv = match value {
+                    Value::String(path) => Some(vec![path.clone()]),
+                    Value::Array(args) => args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect(),
+                    _ => None,
+                };
+                argv.filter(|args| args.first().is_some_and(|program| std::path::Path::new(program).is_absolute()))
+                    .ok_or("desk settings: stay_awake needs an absolute executable path or an array starting with one")
+            })
+            .transpose()?;
         Ok(Settings {
             stay_awake,
             parallel: int("parallel", 2, 16)? as usize,
@@ -514,8 +517,10 @@ impl Lane<'_> {
 struct Awake(std::process::Child);
 
 impl Awake {
-    fn start(adapter: &std::path::Path) -> Option<Awake> {
-        std::process::Command::new(adapter)
+    fn start(argv: &[String]) -> Option<Awake> {
+        let (program, args) = argv.split_first()?;
+        std::process::Command::new(program)
+            .args(args)
             .args(["awake", "--pid", &std::process::id().to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -2749,6 +2754,11 @@ mod tests {
         assert!(with("parallel", json!(2)).unwrap().stay_awake.is_none());
         assert!(with("stay_awake", json!(std::env::temp_dir().join("cpt-machine.py").to_string_lossy())).unwrap().stay_awake.is_some());
         assert!(with("stay_awake", json!(true)).is_err() && with("stay_awake", json!("rel/cpt-machine.py")).is_err());
+        let executable = std::env::current_exe().unwrap();
+        let argv = vec![executable.to_string_lossy().into_owned(), "argument with spaces".into()];
+        assert_eq!(with("stay_awake", json!(argv)).unwrap().stay_awake, Some(argv));
+        assert!(with("stay_awake", json!([])).is_err());
+        assert!(with("stay_awake", json!([executable, 42])).is_err());
         #[cfg(unix)]
         {
             // Kept awake while it lives (the adapter is asked with this process's id), let go

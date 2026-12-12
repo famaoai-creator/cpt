@@ -84,6 +84,44 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo +stable test --locked -p cpt --test tools
 
+  windows-adapters:
+    name: Windows adapters
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check Windows image adapter sources only
+        shell: pwsh
+        run: |
+          $files = git ls-files -- adapters/generation/windows
+          $binaries = $files | Where-Object { $_ -notmatch '\.(cs|csproj|xml|ps1|md)$' }
+          if ($binaries) { throw "Only source and build instructions belong in the Windows image adapter: $binaries" }
+
+      - name: Test machine adapter
+        run: python -B tests/machine_adapter_windows.py -v
+
+      - name: Build and test media adapter without opening hardware
+        shell: pwsh
+        run: |
+          dotnet publish adapters/windows-media/cpt-windows-media.csproj -c Release -r win-x64 --self-contained --artifacts-path target/windows-media-build -o target/windows-media
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tests/windows_devices.py target/windows-media/cpt-windows-media.exe
+
+      # The Engineering Preview binaries are compiled and tested on the runner only.
+      - name: Build and test the Windows image adapter locally on the runner
+        shell: pwsh
+        run: |
+          dotnet publish adapters/generation/windows/cpt-windows-image.csproj -c Release -r win-x64 --self-contained --artifacts-path target/windows-image-build -o target/windows-image
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tests/windows_image.py target/windows-image/cpt-windows-image.exe
+
   core-churn:
     # How many core lines this change needed for what it changed outside the core
     # (docs/core-surface.md). Shown, not enforced.
