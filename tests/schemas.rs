@@ -283,6 +283,22 @@ fn the_generation_extension_schema_keeps_internal_outside_command_transports() {
 }
 
 #[test]
+fn the_engines_schema_includes_optional_tools() {
+    let path = root().join("schemas/cpt.engines-1.schema.json");
+    let row = serde_json::json!({
+        "schema": "cpt.engines/1",
+        "items": [{ "name": "local-video", "verb": "listen", "runs_on": "a connection", "tools": ["ffmpeg"], "optional_tools": ["ffprobe"] }]
+    });
+    schema::validate(&path, &row);
+
+    let schema: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut wrong = row.clone();
+    wrong["items"][0]["optional_tools"] = serde_json::json!("ffprobe");
+    assert!(validator.validate(&wrong).is_err(), "optional tools are a tool-id array");
+}
+
+#[test]
 fn the_act_schema_describes_explicit_payload_omission() {
     let omitted = serde_json::json!({
         "schema": "cpt.act/1",

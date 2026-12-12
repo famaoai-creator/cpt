@@ -41,6 +41,9 @@
           "tools": {
             "type": "array"
           },
+          "optional_tools": {
+            "type": "array"
+          },
           "platforms": {
             "type": "array"
           },

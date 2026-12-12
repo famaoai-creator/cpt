@@ -178,7 +178,7 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 let why_not = pending.or_else(|| cpt::perceive::usable(e, Some(&reg)).err());
                 let runs = if e.builtin { "this machine" } else { "a connection" };
                 rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs, "exts": e.exts, "tools": e.tools,
-                                  "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
+                                  "optional_tools": e.optional_tools, "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
             }
             print_json("cpt.engines/1", &json!(rows));
             Ok(ExitCode::SUCCESS)

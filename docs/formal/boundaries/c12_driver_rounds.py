@@ -96,15 +96,19 @@ def path_and_write_boundary():
     def result_file(kind, target=None):
         if kind == "parent-escape":
             return "refused-before-execution"
-        if kind == "symlink":
+        if kind == "parent-symlink":
+            return "refused-before-removal"
+        if kind in {"symlink", "hardlink"}:
             return "refused-before-read"
         if kind == "regular":
             return "read-in-scratch"
         return "missing"
 
     assert result_file("parent-escape") == "refused-before-execution"
+    assert result_file("parent-symlink") == "refused-before-removal"
     for target in ("inside", "outside"):
         assert result_file("symlink", target) == "refused-before-read"
+    assert result_file("hardlink") == "refused-before-read"
     assert result_file("regular") == "read-in-scratch"
     print(f"path boundary: all {len(cases)} read/write cases satisfy the round confinement")
     print(f"  without separate write permission: {bad_writes}")

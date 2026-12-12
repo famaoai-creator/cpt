@@ -176,7 +176,9 @@ pub trait Driver {
     fn describe(&self) -> DriverDescribe;
     /// The one round of a simple driver. Multi-round drivers override [`Driver::next`]
     /// instead; this remains the device-driver and single-round building block.
-    fn plan(&self, job: &Job) -> Result<Plan, String>;
+    fn plan(&self, _job: &Job) -> Result<Plan, String> {
+        Err("the driver plans through next".to_owned())
+    }
     /// The next round, after `rounds` rounds have run. `None` ends the job. The default
     /// is the simple driver's one [`Driver::plan`] as round 1.
     fn next(&self, job: &Job, rounds: &[RoundResult]) -> Result<Option<Plan>, String> {

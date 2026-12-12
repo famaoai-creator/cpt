@@ -221,8 +221,11 @@ fn a_multi_round_driver_gets_round_results_and_returns_a_payload() {
     let log = audit::read(&m.root, None, None).unwrap();
     let first = log.iter().find(|line| line["event"] == "engine").unwrap();
     assert_eq!(first["steps"].as_array().unwrap().len(), 2, "the first round is declared before anything runs");
+    let first_tools: Vec<&str> = first["tools"].as_array().unwrap().iter().filter_map(|tool| tool["tool_id"].as_str()).collect();
+    assert_eq!(first_tools, ["ffmpeg", "tesseract"], "ffprobe is recorded with its own later round, not before it ran");
     let round_two = log.iter().find(|line| line["event"] == "engine-round").expect("later rounds are declared");
     assert_eq!(round_two["round"], 2);
+    assert!(round_two["driver"].as_str().unwrap().starts_with("drivers/rounds.wasm sha256:"), "later rounds name the same pinned driver");
     let steps = round_two["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0]["tool"], "ffprobe");
@@ -254,6 +257,31 @@ fn a_round_result_link_is_not_followed_outside_scratch() {
     let m = rounds_machine(None, "for a; do out=$a; done; ln -s /etc/passwd \"$out\"");
     let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
     assert!(e.contains("not a regular result file"), "{e}");
+    assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_round_result_hard_link_is_not_read() {
+    let m = rounds_machine(None, "for a; do out=$a; done; printf round-one > \"$out.first\"; ln \"$out.first\" \"$out\"");
+    let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+    assert!(e.contains("hard-linked result file"), "{e}");
+}
+
+#[test]
+fn a_result_parent_link_is_not_used_to_remove_or_read_outside_scratch() {
+    let m = rounds_machine_mode(None, "exit 0", Some("parent-link"));
+    let outside = m.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("round2.txt"), "sentinel").unwrap();
+    let reg = m.registry();
+    let target = platform::sh_quote(&outside.display().to_string());
+    script(
+        &reg.env_dir(reg.get("ffmpeg").unwrap()).join("bin/ffmpeg"),
+        &format!("for a; do out=$a; done\nprintf round-one > \"$out\"\ndir=${{out%/round1.txt}}\nln -s {target} \"${{dir}}/link\""),
+    );
+    let e = m.perceive(Verb::Listen, "b/video.mp4").unwrap_err();
+    assert!(e.contains("leaves the scratch folder through a link"), "{e}");
+    assert_eq!(fs::read_to_string(outside.join("round2.txt")).unwrap(), "sentinel");
     assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0);
 }
 

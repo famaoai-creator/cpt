@@ -1,7 +1,7 @@
 //! A driver test fixture: two rounds, optional steps, and a structured payload.
 //! It does no I/O; the scripts it plans write the round files.
 
-use cpt_adapter::driver::{Driver, DriverDescribe, DriverOutput, Job, Plan, RoundResult, Step};
+use cpt_adapter::driver::{join, Driver, DriverDescribe, DriverOutput, Job, Plan, RoundResult, Step};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -27,10 +27,6 @@ impl Driver for Rounds {
         }
     }
 
-    fn plan(&self, _job: &Job) -> Result<Plan, String> {
-        Err("the rounds fixture plans through next".into())
-    }
-
     fn next(&self, job: &Job, rounds: &[RoundResult]) -> Result<Option<Plan>, String> {
         match job.options.get("mode").map(String::as_str) {
             // Keep asking for one-step rounds; the host must enforce its round bound.
@@ -48,6 +44,11 @@ impl Driver for Rounds {
                 return Ok(Some(Plan { steps: vec![step("ffmpeg", "ffmpeg", vec![], false)], result: cpt_adapter::driver::STDOUT.into() }))
             }
             Some("eight-rounds") => return Ok(None),
+            Some("parent-link") if rounds.len() == 1 => {
+                let link = join(job, &job.scratch, "link");
+                let result = join(job, &link, "round2.txt");
+                return Ok(Some(Plan { steps: vec![step("ffprobe", "ffprobe", vec![result.clone()], false)], result }));
+            }
             // Eight steps fit one round, but five such rounds cross the job bound.
             Some("many-steps") => {
                 return Ok(Some(Plan {

@@ -810,7 +810,13 @@ fn run_one(
         Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
         None => None,
     };
-    let mut used = prepared.as_ref().map(|p| p.used_tools.clone()).map(Ok).unwrap_or_else(|| registry.ready(&engine.tools))?;
+    let mut used = match &prepared {
+        Some(p) => {
+            let first_round: std::collections::BTreeSet<&str> = p.ran.iter().filter_map(|step| step["tool"].as_str()).collect();
+            p.used_tools.iter().filter(|tool| first_round.contains(tool.tool_id.as_str())).cloned().collect()
+        }
+        None => registry.ready(&engine.tools)?,
+    };
     let root = target.location.root().map(Path::to_path_buf);
     let executables = if prepared.is_some() { Vec::new() } else { command_executables(engine, registry)? };
     let program = executables.first().and_then(Clone::clone).or_else(|| if prepared.is_some() { None } else { program_of(engine, registry) });
@@ -834,12 +840,13 @@ fn run_one(
     }
     let output = match prepared {
         Some(p) => {
+            let driver_id = p.driver_id.clone();
             let audit_round = |round: usize, steps: &[serde_json::Value]| {
                 let Some(root) = target.location.root() else { return Ok(()) };
                 crate::audit::append(
                     root,
                     &serde_json::json!({ "tool": tool, "access": "engine", "event": "engine-round", "engine": engine.name, "builtin": engine.builtin,
-                        "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "driver": engine.driver,
+                        "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "driver": &driver_id,
                         "round": round, "steps": steps, "box": "native", "network": engine.network, "hosts": engine.hosts }),
                 )
                 .map(|_| ())
@@ -1148,6 +1155,35 @@ fn step_failure(step: &cpt_adapter::driver::Step, why: &str) -> String {
     format!("{} ({}) failed: {}", step.program, step.tool, why)
 }
 
+#[cfg(unix)]
+fn multiply_linked(meta: &std::fs::Metadata, _real: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink() > 1)
+}
+
+#[cfg(windows)]
+fn multiply_linked(_meta: &std::fs::Metadata, real: &Path) -> Result<bool, String> {
+    let file = std::fs::File::open(real).map_err(|e| format!("{}: {e}", real.display()))?;
+    let info = winapi_util::file::information(&file).map_err(|e| format!("{}: {e}", real.display()))?;
+    Ok(info.number_of_links() > 1)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn multiply_linked(_meta: &std::fs::Metadata, _real: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+fn checked_result_removal_path(result: &Path, scratch: &Path) -> Result<Option<PathBuf>, String> {
+    let parent = result.parent().ok_or_else(|| format!("{} has no parent", result.display()))?;
+    let name = result.file_name().ok_or_else(|| format!("{} is not a result file inside the scratch folder", result.display()))?;
+    match parent.canonicalize() {
+        Ok(real) if real.starts_with(scratch) => Ok(Some(real.join(name))),
+        Ok(_) => Err(format!("{} leaves the scratch folder through a link", result.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", parent.display())),
+    }
+}
+
 /// Run one round's programs. Optional process failures are warnings the driver can use;
 /// everything outside the checked plan still fails the job.
 fn execute_round(
@@ -1166,10 +1202,12 @@ fn execute_round(
     // A round's result is evidence of that round, not a stale file left by an earlier one.
     if planned.plan.result != cpt_adapter::driver::STDOUT {
         let result = Path::new(&planned.plan.result);
-        match std::fs::remove_file(result) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", result.display())),
+        if let Some(removal) = checked_result_removal_path(result, &p.scratch)? {
+            match std::fs::remove_file(&removal) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", removal.display())),
+            }
         }
     }
     let round_end = std::time::Instant::now() + std::time::Duration::from_secs(cpt_adapter::driver::ROUND_SECONDS_MAX);
@@ -1214,6 +1252,9 @@ fn execute_round(
                 let real = f.canonicalize().map_err(|e| format!("{}: {e}", f.display()))?;
                 if !real.starts_with(&p.scratch) {
                     return Err(format!("{} leaves the scratch folder through a link", f.display()));
+                }
+                if multiply_linked(&meta, &real)? {
+                    return Err(format!("{} is a hard-linked result file", f.display()));
                 }
                 let mut bytes = Vec::new();
                 std::fs::File::open(&real)
@@ -1390,6 +1431,9 @@ fn deliver(from: &Path, to: &Path, scratch: &Path) -> Result<(), String> {
     let real = from.canonicalize().map_err(|e| format!("{}: {e}", from.display()))?;
     if !real.starts_with(scratch) {
         return Err(format!("the engine's output {} leaves the scratch folder through a link", from.display()));
+    }
+    if multiply_linked(&meta, &real)? {
+        return Err(format!("the engine's output {} is a hard-linked file", from.display()));
     }
     std::fs::copy(&real, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -1805,6 +1849,21 @@ mod tests {
         std::os::windows::fs::symlink_file(&outside, &link).unwrap();
         let e = deliver(&link, &dir.path().join("delivered.txt"), &scratch).unwrap_err();
         assert!(e.contains("not a regular file"), "{e}");
+        assert!(!dir.path().join("delivered.txt").exists());
+    }
+
+    #[test]
+    fn delivery_refuses_a_hard_linked_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        let linked = scratch.join("out.txt");
+        std::fs::hard_link(&outside, &linked).unwrap();
+        let e = deliver(&linked, &dir.path().join("delivered.txt"), &scratch).unwrap_err();
+        assert!(e.contains("hard-linked"), "{e}");
         assert!(!dir.path().join("delivered.txt").exists());
     }
 
