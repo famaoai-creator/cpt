@@ -13,6 +13,7 @@ cpt の改善を、人の言葉から PR まで、1本のループで回すた�
 software-factory の工程 develop（案件ひとつ）
   prepare    案件ごとのチェックアウト（trees/<案件>、origin/main からの git worktree）
   implement  実装役（シェルなし。trees/<案件>/ と work/ だけ書ける。検査役のレビュー付き）
+             自分の案件のテストと検査だけ、dev コネクタで流せる（その結果は、後の verify・check の代わりにならない）
   verify     cpt が cargo test を頼む（dev:cargo_test。規則で自動）
   check      cpt が運用者の検査を頼む（dev:checks。clippy、形式モデル、境界）
   publish    cpt が PR を頼む（dev:publish。人か、人が書いた規則が決める）

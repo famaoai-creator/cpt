@@ -3,9 +3,6 @@
 //! folder that answers like Box), only for the compartment whose label allows it, after the
 //! person's yes when the ledger asks for one; landed in the compartment's drop source with
 //! their hashes. And the meeting's glossary, made into the recognizer's prompt.
-//!
-//! `cpt-box` is another package's program: build the workspace first (`cargo build
-//! --workspace`, which `cargo test --workspace` does).
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,12 +14,9 @@ fn kit_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/meeting-minutes")
 }
 
-/// The read-only Box connector, built with the workspace.
+/// The read-only Box connector; built here when the workspace has not been.
 fn cpt_box() -> PathBuf {
-    let cpt = Path::new(env!("CARGO_BIN_EXE_cpt"));
-    let mut places: Vec<PathBuf> = cpt.ancestors().skip(1).map(|d| d.join("cpt-box")).collect();
-    places.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/cpt-box"));
-    places.into_iter().find(|p| p.is_file()).expect("cpt-box is not built: run cargo build --workspace (or cargo build -p cpt-box) first")
+    tree::package_exe("cpt-box")
 }
 
 const LEDGER: &str = r#"schema = "cpt.source-ledger/1"

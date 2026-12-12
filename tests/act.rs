@@ -118,11 +118,16 @@ impl T {
 
     /// The session's bridge of `fake` for launch `run`, given one tools/call; its answer.
     fn call(&self, run: &str, tool: &str, args: Value) -> Value {
+        self.call_of("fake", run, tool, args)
+    }
+
+    /// The same of the connection `name`, with the same stand-in program.
+    fn call_of(&self, name: &str, run: &str, tool: &str, args: Value) -> Value {
         let mut c = tree::cpt();
         c.args(["__mcp-bridge", "company-b"]);
         self.env(&mut c);
         c.env("CPT_SESSION", "company-b")
-            .env("CPT_MCP_NAME", "fake")
+            .env("CPT_MCP_NAME", name)
             .env("CPT_RUN", run)
             .env("CPT_ROOT", &self.root)
             .env("CPT_MCP_COMMAND", "python3")
@@ -887,4 +892,63 @@ fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_an
     assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
     t.cpt(&["matter", "tick"]);
     assert_eq!(merges(), 2);
+}
+
+/// The software-factory kit as its `[request]` is adopted: while it implements, the session
+/// tests and checks its own matter's tree, and nothing else; what it is answered there does
+/// not stand in for cpt's own full run.
+#[test]
+fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() {
+    let t = T::new();
+    let kit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory");
+    // The kit's skill goes to the common compartment.
+    fs::create_dir_all(t.root.join("common")).unwrap();
+    fs::write(t.root.join("common/.label.toml"), "compartment = \"common\"\n").unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit.to_str().unwrap()]);
+    assert!(ok, "{all}");
+    let asked: toml::Value = toml::from_str(&fs::read_to_string(kit.join("kit.toml")).unwrap()).unwrap();
+    let request = |k: &str| asked["request"][k].as_str().unwrap().replace("<compartment>", "company-b");
+    let sha = cpt::audit::sha256_hex(&fs::read(kit.join("processes/develop.toml")).unwrap());
+    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{}", request("label").replace("filled-by-cpt-kit-status", &sha))).unwrap();
+    t.policy(&request("autonomy"));
+    // A stand-in for the dev connector: every tool says it succeeded.
+    let fake = FAKE.replace("\"isError\": False", "\"isError\": False, \"structuredContent\": {\"status\": \"success\"}");
+    fs::write(t.base.join("fake.py"), fake).unwrap();
+    fs::write(
+        t.config.join("connections.toml"),
+        format!(
+            "[dev]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [{:?}, {:?}]\n\
+             effects = {{ cargo_test = \"reversible\", checks = \"reversible\", workspace = \"reversible\", publish = \"reversible\" }}\n",
+            t.base.join("fake.py"),
+            t.base.join("seen.jsonl")
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(t.root.join("b/inbox/issues")).unwrap();
+    fs::write(t.root.join("b/inbox/issues/one.md"), "please fix it").unwrap();
+    let tick = || {
+        let (ok, _, all) = t.cpt(&["matter", "tick"]);
+        assert!(ok, "{all}");
+        let (ok, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+        assert!(ok, "{all}");
+        m
+    };
+    let m = tick();
+    let m = if m["state"] == "prepare" { tick() } else { m };
+    assert_eq!(m["state"], "implement", "{m}");
+    t.launch("r1", Some(m["work"].as_str().unwrap()));
+    let before = t.seen().len();
+    for (tool, args) in [("cargo_test", json!({ "matter": "m1", "test": "kit", "filter": "one" })), ("checks", json!({ "matter": "m1" }))] {
+        let a = t.call_of("dev", "r1", tool, args);
+        assert_eq!(a["result"]["structuredContent"]["status"], "success", "{tool}: {a}");
+    }
+    assert_eq!(t.seen().len(), before + 2);
+    // Another matter's tree, the shared base (no matter), the pull request: not its to ask.
+    for (tool, args) in [("cargo_test", json!({ "matter": "m2" })), ("cargo_test", json!({})), ("publish", json!({ "matter": "m1" }))] {
+        let a = t.call_of("dev", "r1", tool, args);
+        assert!(a["error"]["message"].as_str().is_some_and(|w| w.contains("refuses this write")), "{tool}: {a}");
+    }
+    assert_eq!(t.seen().len(), before + 2, "the connector saw none of them");
+    let m = tick();
+    assert_eq!(m["state"], "implement", "only the accepted work moves it: {m}");
 }
