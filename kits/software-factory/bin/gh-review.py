@@ -1,32 +1,80 @@
 #!/usr/bin/env python3
 """gh-review: a cpt source (cpt.fact/1). For a matter whose pull request is under review
 (its values `repo` = owner/name and `pr` = number, bound when publish opened it), answers
-the fact `pr.review` with what the person did, as one word:
+two facts.
+
+`pr.review`: what the person did, as one word:
 
   merged             the PR was merged
   closed             the PR was closed without merging
-  changes_requested  a review of the PR's newest commit asks for changes
+  changes_requested  a review of the PR's newest commit asks for changes, or a comment of
+                     the fixed form by an account the operator named (below)
   approved           a review of the newest commit approves (the person merges)
 
 Nothing yet: no fact. Only reviews of the newest commit count: after the implementer's next
 round is pushed, an older request for changes is not asked again.
 
+GitHub refuses a review asking for changes on one's own pull request. Where the factory opens
+pull requests with the operator's own account, name it with --ask-by: its comment on the pull
+request whose first line is exactly `/changes <commit>` (the newest commit, 7 digits or more)
+asks for changes, and the lines after it say which. Nobody else's comment is looked at.
+
+`pr.checks`: what CI says of the newest commit, as one word:
+
+  conflict    the PR conflicts with its base: GitHub runs no checks on it
+  failed      every check ended and at least one failed (`names`)
+  passed      every check passed, every required one among them
+  incomplete  none failed, but a required check did not run, or one waits for a person
+  none        no checks at all
+  unknown     GitHub did not say enough to call it passed (`why`)
+
+While a check is pending (or GitHub has not worked out whether the PR merges): no fact. Nor
+is there one once the person spoke (merged, closed, changes asked for): that word goes first.
+
 cpt runs it in its box: no files but the request, the network only to api.github.com through
 cpt's door, the token as CPT_SOURCE_TOKEN (the compartment's secret).
 
-  gh-review.py <request.json>
-  gh-review.py --decide <pull.json> <reviews.json>   (the decision alone, for tests)
+  gh-review.py [--ask-by <login>[,<login>...]] <request.json>
+  gh-review.py --decide <pull.json> <reviews.json>   (the review's word alone, for tests)
+  gh-review.py --recorded <answers.json> [--ask-by ...] <request.json>
+                                  (GitHub's answers from a file, {"<path>": <answer>}, for tests)
+
+The dev connector (dev-mcp.py) reads the checks and the comments by the functions here, so
+the two do not differ on what failed or what was asked.
 """
 import json
 import os
+import re
 import sys
+import urllib.parse
 import urllib.request
 
 API = "https://api.github.com"
+ANSWER_BYTES = 8 << 20
+ASK = re.compile(r"^/changes ([0-9a-f]{7,40})$")
+# How a check run may end and still count as passed, as GitHub's merge button counts it.
+PASSED = ("success", "neutral", "skipped")
 
 
-def decide(pull, reviews):
-    """The word for a pull request and its reviews, or None while nothing is decided."""
+def login(v):
+    return ((v.get("user") or {}).get("login") or "").lower()
+
+
+def asks(comments, head, askers):
+    """The comments that ask for changes on the commit `head` in the fixed form, by one of
+    `askers`: each with what it asks for (the lines after the first) as its body."""
+    out = []
+    for c in comments:
+        first, _, rest = (c.get("body") or "").strip().partition("\n")
+        m = ASK.match(first.strip())
+        if m and head.startswith(m.group(1)) and login(c) in {a.lower() for a in askers}:
+            out.append({**c, "body": rest.strip()})
+    return out
+
+
+def decide(pull, reviews, asked=()):
+    """The word for a pull request, its reviews and the comments asking for changes (`asks`),
+    or None while nothing is decided."""
     if pull.get("merged") or pull.get("merged_at"):
         return "merged"
     if pull.get("state") == "closed":
@@ -39,19 +87,155 @@ def decide(pull, reviews):
             continue
         latest[(r.get("user") or {}).get("login", "?")] = r.get("state")
     words = set(latest.values())
-    if "CHANGES_REQUESTED" in words:
+    if "CHANGES_REQUESTED" in words or asked:
         return "changes_requested"
     if "APPROVED" in words:
         return "approved"
     return None
 
 
-def get(path, token):
-    req = urllib.request.Request(API + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "cpt-gh-review"})
-    if token:
-        req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r)
+def pages(get, path, key, most):
+    """The items of a list GitHub gives by the hundred, at most `most` pages, and whether
+    these are all of them. `key`: the list's name in the answer (None: the answer itself)."""
+    out = []
+    for n in range(1, most + 1):
+        v = get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}")
+        part = v.get(key) or [] if key else v
+        out += part
+        if len(part) < 100:
+            return out, True
+    return out, False
+
+
+def state_of(run):
+    """A check run (or a job) as one word: pending, passed, failed or waits (for a person)."""
+    if run.get("status") != "completed":
+        return "pending"
+    if run.get("conclusion") == "action_required":
+        return "waits"
+    # Cancelled, timed out, stale, or a word not known here: not passed.
+    return "passed" if run.get("conclusion") in PASSED else "failed"
+
+
+def observed(get, repo, sha):
+    """The checks of a commit, check runs and commit statuses alike, and whether these are
+    all of them."""
+    runs, all_runs = pages(get, f"/repos/{repo}/commits/{sha}/check-runs", "check_runs", 5)
+    statuses, all_statuses = pages(get, f"/repos/{repo}/commits/{sha}/status", "statuses", 5)
+    checks = []
+    for r in runs:
+        output = r.get("output") or {}
+        checks.append({"name": r.get("name") or "?", "app": (r.get("app") or {}).get("id"), "state": state_of(r), "ended": r.get("conclusion"),
+                       "url": r.get("details_url") or r.get("html_url") or "", "says": f"{output.get('title') or ''}\n{output.get('summary') or ''}".strip()})
+    for s in statuses:
+        word = {"success": "passed", "pending": "pending"}.get(s.get("state"), "failed")
+        checks.append({"name": s.get("context") or "?", "app": None, "state": word, "ended": s.get("state"),
+                       "url": s.get("target_url") or "", "says": s.get("description") or ""})
+    return checks, all_runs and all_statuses
+
+
+def required(get, repo, base):
+    """The checks the base branch requires, by its protection and its rulesets: (name, the
+    app that must report it or None)."""
+    at = urllib.parse.quote(base, safe="")
+    branch = get(f"/repos/{repo}/branches/{at}")
+    if branch.get("protected") and "protection" not in branch:
+        raise ValueError("the base's protection is not shown to this token")
+    r = (branch.get("protection") or {}).get("required_status_checks") or {}
+    need = [(c.get("context"), c.get("app_id")) for c in r.get("checks") or []] or [(c, None) for c in r.get("contexts") or []]
+    rules, whole = pages(get, f"/repos/{repo}/rules/branches/{at}", None, 3)
+    if not whole:
+        raise ValueError("the base has more rules than are read")
+    for rule in rules:
+        if rule.get("type") == "required_status_checks":
+            need += [(c.get("context"), c.get("integration_id")) for c in (rule.get("parameters") or {}).get("required_status_checks") or []]
+    return [(name, None if app == -1 else app) for name, app in need]
+
+
+def line(text):
+    """Text as a fact's value holds it: one line, short."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+def judge(checks, whole, mergeable, need):
+    """The word for the checks of a commit (with what it names), or None while something is
+    pending. `need()`: the required checks, asked for only when all that ran passed."""
+    def named(state):
+        return [c["name"] for c in checks if c["state"] == state]
+    if not whole:
+        return {"state": "unknown", "why": "more checks than are read"}
+    if named("pending"):
+        return None
+    if named("failed"):
+        return {"state": "failed", "failed": len(named("failed")), "names": line(", ".join(named("failed")))}
+    if mergeable is None:
+        return None
+    if not checks:
+        return {"state": "none"}
+    missing = [n for n, app in need() if not any(c["name"] == n and c["state"] == "passed" and app in (None, c["app"]) for c in checks)]
+    short = list(dict.fromkeys(named("waits") + missing))
+    return {"state": "incomplete", "names": line(", ".join(short))} if short else {"state": "passed"}
+
+
+def checks_of(get, repo, pull):
+    """The fact `pr.checks` of an open pull request, or None."""
+    head = (pull.get("head") or {}).get("sha", "")
+    if pull.get("mergeable") is False:
+        word = {"state": "conflict"}
+    else:
+        try:
+            checks, whole = observed(get, repo, head)
+            word = judge(checks, whole, pull.get("mergeable"), lambda: required(get, repo, (pull.get("base") or {}).get("ref", "")))
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            # What cannot be read is said, and never as passed; the review's fact still goes out.
+            word = {"state": "unknown", "why": line(f"{type(e).__name__}: {e}")}
+    return {**word, "head": head[:12]} if word else None
+
+
+def github(token):
+    def get(path):
+        req = urllib.request.Request(API + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "cpt-gh-review"})
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        # cpt gives the source 120 seconds in all.
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read(ANSWER_BYTES + 1)
+        if len(raw) > ANSWER_BYTES:
+            raise ValueError(f"GitHub's answer is larger than {ANSWER_BYTES} bytes")
+        return json.loads(raw)
+    return get
+
+
+def recorded(path):
+    with open(path) as f:
+        answers = json.load(f)
+
+    def get(p):
+        if p not in answers:
+            raise OSError(f"HTTP Error 404: {p}")
+        return answers[p]
+    return get
+
+
+def answer(get, req, askers):
+    want = req.get("facts") or []
+    repo, pr = (req.get("vars") or {}).get("repo", ""), (req.get("vars") or {}).get("pr", "")
+    facts = []
+    if not {"pr.review", "pr.checks"} & set(want) or repo.count("/") != 1 or not pr.isdigit():
+        return facts
+    pull = get(f"/repos/{repo}/pulls/{pr}")
+    head = (pull.get("head") or {}).get("sha", "")
+    reviews = get(f"/repos/{repo}/pulls/{pr}/reviews?per_page=100")
+    asked = asks(pages(get, f"/repos/{repo}/issues/{pr}/comments", None, 10)[0], head, askers) if askers else []
+    word = decide(pull, reviews, asked)
+    if word and "pr.review" in want:
+        facts.append({"name": "pr.review", "value": {"state": word, "head": head[:12]}})
+    if "pr.checks" in want and word in (None, "approved"):
+        checks = checks_of(get, repo, pull)
+        if checks:
+            facts.append({"name": "pr.checks", "value": checks})
+    return facts
 
 
 def main(argv):
@@ -59,22 +243,18 @@ def main(argv):
         with open(argv[2]) as p, open(argv[3]) as r:
             print(json.dumps({"decision": decide(json.load(p), json.load(r))}))
         return 0
-    if len(argv) != 2:
+    rest, options = argv[1:], {}
+    while len(rest) > 2 and rest[0] in ("--ask-by", "--recorded"):
+        options[rest[0]] = rest[1]
+        rest = rest[2:]
+    if len(rest) != 1 or rest[0].startswith("--"):
         print(__doc__, file=sys.stderr)
         return 2
-    with open(argv[1]) as f:
+    with open(rest[0]) as f:
         req = json.load(f)
-    want = req.get("facts") or []
-    repo, pr = (req.get("vars") or {}).get("repo", ""), (req.get("vars") or {}).get("pr", "")
-    facts = []
-    if "pr.review" in want and repo.count("/") == 1 and pr.isdigit():
-        token = os.environ.get("CPT_SOURCE_TOKEN", "")
-        pull = get(f"/repos/{repo}/pulls/{pr}", token)
-        reviews = get(f"/repos/{repo}/pulls/{pr}/reviews?per_page=100", token)
-        word = decide(pull, reviews)
-        if word:
-            facts.append({"name": "pr.review", "value": {"state": word, "head": (pull.get("head") or {}).get("sha", "")[:12]}})
-    print(json.dumps({"facts": facts}))
+    get = recorded(options["--recorded"]) if "--recorded" in options else github(os.environ.get("CPT_SOURCE_TOKEN", ""))
+    askers = [a for a in options.get("--ask-by", "").split(",") if a]
+    print(json.dumps({"facts": answer(get, req, askers)}))
     return 0
 
 
