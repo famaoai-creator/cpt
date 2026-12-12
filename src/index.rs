@@ -672,7 +672,7 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
     // a failed lookup must not erase evidence of unfinished launches.
     match dir.symlink_metadata() {
         Ok(meta) if meta.is_dir() || (meta.is_symlink() && dir.is_dir()) => {}
-        Ok(_) => return Err(format!("{}: expected an audit directory; restore the original directory", dir.display())),
+        Ok(_) => return Err(format!("{}: expected the audit log directory. Restore the original directory", dir.display())),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", dir.display())),
         Err(_) => {
             // No log yet: an index of nothing, kept in memory.
