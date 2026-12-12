@@ -29,6 +29,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// The operating-system record name engine and driver platform lists use. `macos` and
+/// `windows` are accepted aliases of the records' canonical names.
+pub fn os_name(name: &str) -> &str {
+    match name {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
 /// What a driver is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DriverDescribe {

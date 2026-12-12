@@ -55,15 +55,7 @@ impl Verb {
 // Registry entries use the serialized verb only; command-line aliases such as `watch`
 // must not silently add engines the registry did not declare.
 fn exact_verb(s: &str) -> Option<Verb> {
-    match s {
-        "read" => Some(Verb::Read),
-        "listen" => Some(Verb::Listen),
-        "speak" => Some(Verb::Speak),
-        "image" => Some(Verb::Image),
-        "video" => Some(Verb::Video),
-        "music" => Some(Verb::Music),
-        _ => None,
-    }
+    [Verb::Read, Verb::Listen, Verb::Speak, Verb::Image, Verb::Video, Verb::Music].into_iter().find(|verb| verb.name() == s)
 }
 
 impl std::str::FromStr for Verb {
@@ -168,14 +160,7 @@ impl Engine {
     }
 
     pub fn runs_on(&self, os: &str) -> bool {
-        fn canonical(name: &str) -> &str {
-            match name {
-                "macos" => "darwin",
-                "windows" => "win32",
-                other => other,
-            }
-        }
-        self.platforms.is_empty() || self.platforms.iter().map(|p| canonical(p)).any(|p| p == canonical(os))
+        self.platforms.is_empty() || self.platforms.iter().map(|p| cpt_adapter::driver::os_name(p)).any(|p| p == cpt_adapter::driver::os_name(os))
     }
 
     /// A declaration's shape makes sense: a command or a driver, managed executable
