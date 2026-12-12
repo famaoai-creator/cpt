@@ -5,6 +5,7 @@
 use crate::audit::{self, sha256_hex};
 use crate::intake::compartments;
 use crate::label::CompartmentId;
+use crate::platform::Locked;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -40,46 +41,23 @@ pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str
     }
 }
 
-/// A device held by one user, let go when this is dropped. The lock is taken off, not only
-/// its file closed: a program this process is starting on another thread has a copy of the
-/// open file until it execs, and the OS keeps a lock as long as any copy is open.
-#[derive(Debug)]
-pub struct Held(fs::File);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
-pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Held, String> {
+/// Hold a device for one user, until the guard is dropped.
+pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Locked, String> {
     if !crate::seam::name_ok(device) {
         return Err("invalid device name".into());
     }
     let dir = state.join("device");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(format!("{device}.lock"));
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&p)
-        .map_err(|e| format!("cannot open the lock {}: {e}", p.display()))?;
-    match f.try_lock() {
-        Ok(()) => {
-            use std::io::{Seek, Write};
-            let _ = f.set_len(0);
-            let _ = f.rewind();
-            let _ = write!(f, "{me}");
-            Ok(Held(f))
-        }
-        Err(fs::TryLockError::WouldBlock) => {
-            let who = fs::read_to_string(&p).unwrap_or_default();
-            Err(format!("the {device} is in use ({}): try again when it is free", if who.is_empty() { "by another" } else { &who }))
-        }
-        Err(fs::TryLockError::Error(e)) => Err(format!("cannot lock the {device}: {e}")),
-    }
+    let Some(held) = crate::platform::try_lock_file(&p)? else {
+        let who = fs::read_to_string(&p).unwrap_or_default();
+        return Err(format!("the {device} is in use ({}): try again when it is free", if who.is_empty() { "by another" } else { &who }));
+    };
+    use std::io::Write;
+    let mut f = held.file();
+    let _ = f.set_len(0);
+    let _ = write!(f, "{me}");
+    Ok(held)
 }
 
 /// Who has the device now, if anyone.
@@ -89,13 +67,10 @@ pub fn holder(state: &Path, device: &str) -> Option<String> {
     }
     let p = state.join("device").join(format!("{device}.lock"));
     let f = fs::OpenOptions::new().read(true).write(true).open(&p).ok()?;
-    match f.try_lock() {
-        // Taken only to ask: taken off again, not left to the closing of the file (see `Held`).
-        Ok(()) => {
-            let _ = f.unlock();
-            None
-        }
-        Err(_) => fs::read_to_string(&p).ok().filter(|s| !s.is_empty()),
+    match Locked::take(f) {
+        // Taken only to ask: let go again at once.
+        Ok(Some(_)) => None,
+        _ => fs::read_to_string(&p).ok().filter(|s| !s.is_empty()),
     }
 }
 

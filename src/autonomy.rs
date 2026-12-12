@@ -1379,7 +1379,7 @@ pub fn held(state: &Path, scopes: &[String]) -> Result<Option<Hold>, String> {
     Ok(holds(state)?.into_iter().find(|h| h.scope == "all" || scopes.contains(&h.scope)))
 }
 
-fn lock(state: &Path) -> Result<fs::File, String> {
+fn lock(state: &Path) -> Result<crate::platform::Locked, String> {
     let d = dir(state);
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let f = crate::platform::lock_file(&d.join(".lock"))?;

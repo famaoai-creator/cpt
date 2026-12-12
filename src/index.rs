@@ -532,7 +532,7 @@ fn current(root: &Path, pos: &Pos) -> Result<bool, String> {
 }
 
 /// Hold the index for taking lines in or replacing it: one process at a time.
-fn hold(root: &Path) -> Result<fs::File, String> {
+fn hold(root: &Path) -> Result<crate::platform::Locked, String> {
     let dir = root.join(audit::AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let f = crate::platform::lock_file(&dir.join(LOCK))?;

@@ -13,7 +13,6 @@ use crate::CompartmentId;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 /// Starts an agent in a compartment folder and gives it one task.
@@ -115,7 +114,7 @@ pub fn verdict_task_of(token: &str) -> String {
     format!("cpt found no verdict in your answer. Answer with one line and nothing else: `VERDICT {token}: OK` or `VERDICT {token}: CONCERNS`.\n")
 }
 
-fn lock(state: &Path, c: &CompartmentId) -> Result<Option<fs::File>, String> {
+fn lock(state: &Path, c: &CompartmentId) -> Result<Option<crate::platform::Locked>, String> {
     let dir = state.join("work-run");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     crate::platform::try_lock_file(&dir.join(format!("{c}.lock")))

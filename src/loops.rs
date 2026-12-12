@@ -215,7 +215,7 @@ pub fn status(state: &Path, l: &Loop, now: i64) -> Value {
 }
 
 /// The run's lock: `None` when another run of the loop holds it.
-fn lock(state: &Path, name: &str) -> Result<Option<fs::File>, String> {
+fn lock(state: &Path, name: &str) -> Result<Option<crate::platform::Locked>, String> {
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     crate::platform::try_lock_file(&d.join(format!("{name}.lock")))

@@ -12,6 +12,7 @@
 
 use super::meeting::{closed_segments, recording_evidence, transcribe_intervals, vad_peak, Capture, Timeline};
 use super::{Cpt, Result, MAX_RESPONSE};
+use cpt_client::files::Locked;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -76,10 +77,9 @@ pub fn expire(folder: &Path, days: u64, now: std::time::SystemTime) -> Result<Va
         // since it was opened, and a run made a new one there that it holds.
         let _held = if name.ends_with("-transcript.lock") {
             let lock = std::fs::OpenOptions::new().write(true).open(entry.path())?;
-            match lock.try_lock() {
-                Ok(()) if names(&entry.path(), &lock)? => Some(lock),
-                Ok(()) | Err(std::fs::TryLockError::WouldBlock) => continue,
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            match Locked::take(lock)? {
+                Some(lock) if names(&entry.path(), lock.file())? => Some(lock),
+                _ => continue,
             }
         } else {
             None
@@ -267,11 +267,10 @@ pub(super) fn progress_with(settings: &Value, folder: &Path, evidence: &Value, p
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
     // The lock counts only if the name is still the file locked: transcripts-expire may have
     // removed it between the open and the lock, and another run then made and holds a new one.
-    match lock.try_lock() {
-        Ok(()) if names(&lock_path, &lock)? => {}
-        Ok(()) | Err(std::fs::TryLockError::WouldBlock) => return Ok(json!({"schema":"cpt.meeting-transcript-progress/1","event":event,"status":"busy"})),
-        Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-    }
+    let _held = match Locked::take(lock)? {
+        Some(lock) if names(&lock_path, lock.file())? => lock,
+        _ => return Ok(json!({"schema":"cpt.meeting-transcript-progress/1","event":event,"status":"busy"})),
+    };
     let state_name = format!("{prefix}.json");
     let mut state = load(folder, &state_name, event, start_unix)?;
     let mut added = 0usize;
@@ -667,8 +666,8 @@ mod expire_tests {
     fn a_lock_a_run_still_holds_is_not_removed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("m-1-transcript.lock");
-        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
-        held.try_lock().unwrap();
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).unwrap();
+        let held = super::Locked::take(file).unwrap().expect("free");
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2 * 86_400);
         let v = expire(dir.path(), 1, later).unwrap();
         assert_eq!(v["removed"].as_array().unwrap().len(), 0, "{v}");
