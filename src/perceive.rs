@@ -1810,6 +1810,7 @@ mod tests {
 
     #[test]
     fn driver_payloads_are_objects_with_a_schema_inside_the_size_limit() {
+        assert_eq!(MAX_ACT_PAYLOAD_BYTES, cpt_adapter::driver::PAYLOAD_BYTES_MAX, "a payload cpt accepts fits the response envelope");
         let engine = cpt_perception::builtin(crate::platform::Os::host().name()).into_iter().next().unwrap();
         let output = |payload: serde_json::Value| DriverOutput { text: String::new(), payload: Some(payload) };
         for (payload, want) in [

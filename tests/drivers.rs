@@ -416,6 +416,43 @@ fn a_step_for_an_unavailable_optional_tool_is_refused() {
 }
 
 #[test]
+fn an_engine_may_make_a_driver_optional_tool_required_but_not_the_reverse() {
+    let m = Machine::new("");
+    let reg = m.registry();
+    let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
+    let input = m.root.join("b/call.m4a");
+    let plan = Plan {
+        steps: vec![Step { tool: "ffmpeg".into(), program: "ffmpeg".into(), args: vec![], env: BTreeMap::new(), optional: false }],
+        result: "stdout".into(),
+    };
+
+    let required: Engine = toml::from_str(
+        r#"name = "x"
+verb = "listen"
+exts = ["m4a"]
+tools = ["ffmpeg"]
+driver = "builtin:whisper.cpp"
+"#,
+    )
+    .unwrap();
+    let driver = Planned { plan: plan.clone(), tools: vec![], optional_tools: vec!["ffmpeg".into()] };
+    perceive::prepare_with(Box::new(driver), "x".into(), &required, &input, None, &env, &reg).expect("an operator may strengthen an optional tool to required");
+
+    let weakened: Engine = toml::from_str(
+        r#"name = "x"
+verb = "listen"
+exts = ["m4a"]
+optional_tools = ["ffmpeg"]
+driver = "builtin:whisper.cpp"
+"#,
+    )
+    .unwrap();
+    let driver = Planned { plan, tools: vec!["ffmpeg".into()], optional_tools: vec![] };
+    let e = perceive::prepare_with(Box::new(driver), "x".into(), &weakened, &input, None, &env, &reg).err().expect("a required driver tool cannot be optional");
+    assert!(e.message.contains("requires tool 'ffmpeg'"), "{e}");
+}
+
+#[test]
 fn an_engine_may_not_expose_a_tool_its_driver_does_not_declare() {
     let m = Machine::new("");
     let reg = m.registry();
