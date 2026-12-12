@@ -849,9 +849,9 @@ mod tests {
     #[test]
     fn keeping_awake_lasts_while_its_guard_does() {
         let t = tempfile::tempdir().unwrap();
-        let stub = t.path().join("awake");
-        let note = t.path().join("on");
-        std::fs::write(&stub, format!("#!/bin/sh\necho \"$$ $*\" > {}\nexec sleep 30\n", note.display())).unwrap();
+        let stub = t.path().join("awake-program");
+        let note = t.path().join("awake");
+        std::fs::write(&stub, include_str!("../../tests/support/keep-awake.sh")).unwrap();
         Command::new("chmod").arg("+x").arg(&stub).status().unwrap();
         let backend = CaptureDevices {
             driver: Box::new(AvFoundation),
