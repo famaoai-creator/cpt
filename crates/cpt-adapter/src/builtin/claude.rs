@@ -256,6 +256,12 @@ impl Adapter for Claude {
         // Claude Code writes an absolute path in a rule with a leading `//`.
         let mut deny: Vec<String> = r.tool_closed_dirs.iter().map(|p| format!("Read(/{p}/**)")).collect();
         deny.extend(r.tool_closed_files.iter().map(|p| format!("Read(/{p})")));
+        if r.no_shell {
+            deny.push("Bash".into());
+        }
+        if r.no_subagents {
+            deny.extend(strings(&["Agent", "Task"]));
+        }
         if !r.web {
             deny.extend(["WebFetch".to_owned(), "WebSearch".to_owned()]);
         }

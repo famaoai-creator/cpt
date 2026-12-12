@@ -123,6 +123,11 @@ pub const ROLE_ENV: &str = "CPT_ROLE";
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
+    /// Launch defaults, subject to the selected connection's model list and adapter.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Ask adapters with native delegation controls to omit subagents.
+    pub subagents: Option<bool>,
     #[serde(default)]
     pub llms: Option<Vec<String>>,
     #[serde(default)]
@@ -354,7 +359,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
             Ok(l) => serde_json::json!({
                 "allow": l.allow, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
                 "roles": l.role.iter().map(|(n, r)| serde_json::json!({ "name": n, "llms": r.llms, "connections": r.connections, "write": r.write,
-                    "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
+                    "model":r.model, "effort":r.effort, "subagents":r.subagents, "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
                 "talk": l.talk.is_some(), "intake": l.intake.keys().collect::<Vec<_>>(), "recipe": l.recipe.keys().collect::<Vec<_>>(),
                 "channel": l.channel.keys().collect::<Vec<_>>(), "keep": l.keep.is_some(),
                 "until": l.until, "grace": l.grace, "warn": l.warn, "end": l.end,
@@ -472,6 +477,9 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                     && within(&r.devices, &o.devices)
                     && within(&r.skills, &o.skills)
                     && (!r.shell() || o.shell())
+                    && r.model == o.model
+                    && r.effort == o.effort
+                    && (o.subagents != Some(false) || r.subagents == Some(false))
                     && r.instructions == o.instructions
             }
             // A new role only reads, with the label's LLMs: no more than any session of it.
@@ -480,6 +488,8 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                     && r.write.as_ref().is_some_and(|w| w.is_empty())
                     && r.shell == Some(false)
                     && r.devices.as_ref().is_some_and(|d| d.is_empty())
+                    && r.model.is_none()
+                    && r.effort.is_none()
                     && r.instructions.is_none()
             }
         };

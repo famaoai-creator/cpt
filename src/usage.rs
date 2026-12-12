@@ -23,6 +23,8 @@ const SLACK: i64 = 5;
 /// A launch, as the audit log tells it.
 #[derive(Debug, Clone, Default)]
 pub struct Launch {
+    pub role: Option<String>,
+    pub reference: Option<String>,
     pub run: String,
     pub compartment: String,
     pub llm: String,
@@ -51,6 +53,8 @@ pub fn launches(root: &Path) -> Result<Vec<Launch>, String> {
                 run,
                 compartment: l["compartment"].as_str().unwrap_or_default().to_owned(),
                 llm: l["llm"].as_str().unwrap_or_default().to_owned(),
+                role: s("role"),
+                reference: s("ref"),
                 agent: s("agent"),
                 agent_home: s("agent_home"),
                 model: s("model"),
@@ -324,6 +328,14 @@ pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&Co
     Ok(done)
 }
 
+/// A handoff, its team steps and its independent review share one work reference.
+pub(crate) fn work_key(reference: &str) -> Option<&str> {
+    let key = reference.strip_prefix("work:")?.split(':').next()?;
+    let (compartment, id) = key.split_once('/')?;
+    let digits = id.strip_prefix('w')?;
+    (!compartment.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(key)
+}
+
 /// One row of `cpt cost`.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Row {
@@ -337,7 +349,7 @@ pub struct Row {
 }
 
 /// Sum the settled launches between `since` and `until` (dates, inclusive) by `by`
-/// (`compartment`, `llm`, `model`, `effort`, `run`, `day`, `month`). A part recorded
+/// (`compartment`, `llm`, `model`, `effort`, `role`, `work`, `run`, `day`, `month`). A part recorded
 /// without a price is priced now, with the base rate.
 pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&str>, until: Option<&str>) -> Result<Vec<Row>, String> {
     let mut rows: BTreeMap<Vec<String>, Row> = BTreeMap::new();
@@ -359,6 +371,8 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
                         "model" => model.clone(),
                         "effort" => l.effort.clone().unwrap_or_else(|| "default".into()),
                         "run" => l.run.clone(),
+                        "role" => l.role.clone().unwrap_or_else(|| "default".into()),
+                        "work" => l.reference.as_deref().and_then(work_key).unwrap_or("other").to_owned(),
                         "day" => day.clone(),
                         "month" => day[..7].to_owned(),
                         _ => String::new(),

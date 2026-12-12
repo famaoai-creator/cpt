@@ -179,6 +179,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Err(e) = cpt::usage::settle(&plan.root, &config, &state, Some(&plan.compartment)) {
                 eprintln!("cpt: what earlier sessions used is not recorded yet: {e}");
             }
+            cpt::budget::check_work(&plan.root, &config, plan.compartment.as_str(), ext_ref)?;
             // The operator's budget for the compartment, this month.
             if let Some(b) = cpt::budget::standing(&plan.root, &config, plan.compartment.as_str(), &today)? {
                 // What a model without a price cost is not known: a budget that cannot be

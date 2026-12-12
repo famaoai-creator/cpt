@@ -67,6 +67,11 @@ impl std::str::FromStr for Access {
 /// What a session of one compartment may do, as cpt works it out. Paths are absolute.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Rules {
+    /// Omit native shell and delegation tools where supported. Hooks still enforce access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_shell: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_subagents: bool,
     pub compartment: String,
     /// The `cpt run` launch.
     pub run: String,

@@ -7,6 +7,7 @@
 //! to the launch (`CPT_RUN`) so they tag what the session writes next.
 //! Verdicts are not offered here: only a person gives them, with `cpt work review`.
 
+mod search;
 use crate::hook::Who;
 use crate::label::CompartmentId;
 use crate::perceive::{self, Verb};
@@ -167,6 +168,12 @@ fn tools() -> Value {
             json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
                      "depth": { "type": "integer" } }),
             &[]
+        ),
+        tool(
+            "search",
+            "Find a literal or symbol in your own file or directory without a shell. Returns up to 40 UTF-8 snippets with relative paths and 1-based line numbers. Narrow path if truncated. Skips hidden, dependency and build directories and files over 1 MiB.",
+            json!({"path":path,"query":note}),
+            &["path","query"]
         ),
         tool(
             "inspect",
@@ -396,6 +403,9 @@ impl Server {
         }
         if let (Some(name), Some(s)) = (&self.role, &self.session) {
             text.push_str(&format!("\n\nThis session runs as the role '{name}' of compartment '{s}': cpt holds it to the role's rules."));
+            if self.root().and_then(|root| crate::run::role_in(&root, s, name)).is_ok_and(|(_, r)| !r.shell()) {
+                text.push_str("\nThis role has no shell. Locate symbols with cpt search (path and literal query), then read only the relevant lines.");
+            }
             match self.root().and_then(|root| crate::run::role_instructions(&root, s, name)) {
                 Ok(Some((_, body))) => text.push_str(&format!("\n\n# The role '{name}'\n\n{body}")),
                 Ok(None) => {}
@@ -1327,6 +1337,7 @@ impl Server {
                 }
                 Ok(text.trim_end().to_owned())
             }
+            "search" => self.search(s("path")?, s("query")?),
             "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
             "inspect" => self.inspect(s("path")?),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),

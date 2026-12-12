@@ -320,7 +320,9 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, contract, .. } = kind.clone() else { unreachable!("filtered") };
     let adapter = crate::adapter::resolve(&kind, i.config_dir)?;
     let described = adapter.describe();
-    let (model, effort) = choice.pick(i.model, i.effort).map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+    let (model, effort) = choice
+        .pick(i.model.or_else(|| role.as_ref()?.model.as_deref()), i.effort.or_else(|| role.as_ref()?.effort.as_deref()))
+        .map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
     if let Some(e) = &effort {
         if described.efforts.is_empty() {
             return Err(format!("{} takes no effort", described.display).into());
@@ -594,6 +596,8 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         tool_closed_dirs,
         tool_closed_files,
         hosts,
+        no_shell: role.as_ref().is_some_and(|r| !r.shell()),
+        no_subagents: role.as_ref().is_some_and(|r| r.subagents == Some(false)),
         web: has(&Kind::Web),
         claude_ai: has(&Kind::Hosted(crate::adapter::CLAUDE_AI.into())),
         chatgpt: has(&Kind::Hosted(crate::adapter::CHATGPT.into())),
