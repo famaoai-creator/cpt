@@ -10,6 +10,8 @@
 use super::{Driver, DriverDescribe, Job, Plan, Step, STDOUT};
 use serde::{Deserialize, Serialize};
 
+pub mod wav;
+
 pub const INVENTORY: &str = "meeting-audio-inventory";
 pub const CAPTURE: &str = "meeting-audio-capture";
 pub const CAPTURE_MONO: &str = "meeting-audio-capture-mono";

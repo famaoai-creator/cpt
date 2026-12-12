@@ -1,0 +1,317 @@
+# 案件・工程・書き込み・キット
+
+[入門](../../README.md) · [運用リファレンス](../operations.md) · [設計と保証範囲](../core-model.md)
+
+<a id="matter"></a>
+
+## 案件と工程：宣言した道を、記録された原因で進む（`cpt process`、`cpt matter`）
+
+issue を受けてから、作業、CI、マージまで進めるような、何段にもわたる仕事を扱います。
+
+- **工程（process）**：道の形の宣言です。状態、状態の間の辺、それぞれの辺が待つ原因を書きます。
+- **案件（matter）**：その道を1件ずつ進むものです。
+
+cpt は道を選びません。宣言された原因が記録されたときに、**cpt 自身が**辺を進めます。外の仕組み（エンジン、CI の様子を読むプログラム）は原因を作る側で、案件を動かすことはできません。
+
+```toml
+# <config>/processes/fix-issue.toml
+schema  = "cpt.process/1"
+name    = "fix-issue"
+version = 1
+start   = "implement"
+final   = ["done", "dropped"]
+open_on = { inbox = "issues" }       # この受信箱の1件ごとに案件を1つ開く
+
+[state.implement]
+work = "fix"                         # この状態に入るたびに、ラベルのレシピ fix の作業を開く
+max_visits = 3                       # 4回目に入ろうとしたら、案件を止めて人に回す
+
+[state.wait_ci]
+timeout = "6h"                       # これより長くいたら止める
+
+[fact."gh.checks"]
+from = "source:gh"                   # この事実を記録できるのは、源 gh だけ
+
+[fact.duplicate]
+from = "any"                         # 誰でも記録できる（主張）。案件を終わらせることにしか使えない
+
+[[edge]]
+from = "implement"
+to = "wait_ci"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "wait_ci"
+to = "done"
+cause = { fact = "gh.checks", is = { status = "success" } }
+binds = { pr = "pr" }                # 事実の値を案件に残す（{matter.pr}）
+
+[[edge]]
+from = "wait_ci"
+to = "implement"
+cause = { fact = "gh.checks", is = { status = "failure" } }
+note = "CI が落ちた。PR の check を読んで直す"   # 次の作業の目的の {why} に入る（宣言を書いた人の言葉）
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }            # 人が端末で動かす辺
+
+[[require]]
+state = "done"
+after = ["wait_ci"]                  # done へのどの道も wait_ci を通る（check で確かめる）
+```
+
+```toml
+# company-b/.label.toml（使うのはコンパートメントのラベルが決める）
+[recipe.fix]                         # on を書かないレシピは、案件からだけ作業を開く
+goal = "{path} の issue を直す。{why}"
+artifact = ["work/fix/{sid}.md"]
+run = "coder"
+
+[process.fix-issue]
+file = "fix-issue.toml"
+sha256 = "…"                         # cpt process check が出す値。ファイルが変わったら案件は進まない
+```
+
+### 原因として認めるもの
+
+原因は cpt 自身の記録だけで、1回しか使えず、案件が今の状態に入った後に記録されたものに限ります。
+
+| 原因 | 何か |
+|---|---|
+| `work` | 案件がこの状態で開いた作業が、受理（accepted）または却下（rejected）された。受理は人か、autonomy の規則が決める |
+| `fact` | 事実。誰が記録できるかは宣言の `from` が決める（下の表） |
+| `person` | 端末の人が `cpt matter move` で動かした（人のための辺だけ） |
+| `act` | 案件がこの状態で頼んだ書き込み（`"github:create_pull_request"`）が、接続先から成功で返った。`is` で答えの値を見て、`binds` で残せる（下の「書き込み」） |
+| `decision` | 決定の台帳（`cpt decisions`）の `<case>/<issue>` に、この状態に入った後で決定が記録され、今も有効である（取り下げ、差し替え、再開されたものは数えない）。issue には `{matter.<名前>}` を書ける |
+
+**他の人の承認を条件にする（`by`、`confirmed`）：** 決定の原因には、誰の決定かと、証拠があることを書き足せます。部門長の承認や顧客の決定を、記録した本人の言葉だけでなく証拠と一緒に工程の条件にするためのものです。
+
+```toml
+[[edge]]
+from = "wait_approval"
+to = "approved"
+cause = { decision = "release/I-0001", by = "member:sales/tanaka", confirmed = true }
+```
+
+- `by`：決めた人（`cpt decisions decide --by` の `<種類>:<id>`）がこれと同じ決定だけを数えます。末尾の `*` は、そこから先を問いません（`customer:acme/*`、`member:*`）。記録した人（端末の本人）ではなく、決めた人を見ます。本人が自分の決定として記録しても、この辺は動きません。
+- `confirmed = true`：`confirmed` の決定（方針 `ledger.toml` が認める種類の証拠があるもの）だけを数えます。`stated` の決定は待ち、後から `cpt decisions confirm` で証拠を付ければ次の tick で動きます。
+- `evidence_from = "mail"`（任意）：決定の証拠のうち1つ以上が、cpt 自身がその取り込み元（そのコンパートメントのラベルの `[intake.mail]`、`kind = "pull"`）から読んだ中身であるときだけ数えます。`"*"` は、どの pull の取り込み元でも構いません。証拠のファイルの sha256 を、監査ログの取り込みの記録（`poll`、規則や振り分けでの `routed`・`classified`）と突き合わせます。人がフォルダに置いたファイル、drop の取り込み元、`cpt intake put` で入れたものは数えません。書かなければ、これまでどおり証拠の出どころは問いません。
+  - 見るのは中身（ハッシュ）です。同じ中身を cpt が読んでいれば、証拠に指定したファイルが写しでも数えます。
+  - 取り込みの記録は1回の poll につき最初の 100 件までで、整理（prune）で消えた記録や、この版より前の `poll` の行（`kind` がない）は数えません。数えられないときは待つ側に倒れます。
+  - cpt が保証するのは「接続先がその中身を返した」ことまでです。送り主が本人かは、接続先（メールやチャット）の認証に依ります。
+- `by` と `confirmed` は、台帳のいまの記録で見ます。`cpt decisions correct` で決めた人や証拠を直せば、直した後の記録で判定します。差し替えられた前の決定の証拠は数えません（`evidence_from` も同じです。[形式モデル E8](../../docs/formal/work/e8_matter_decision.py)）。
+- 同じ課題を待つ辺を2本書けるのは、`by` が重ならないときだけです（`member:sales/tanaka` と `customer:acme/*` など）。重なれば `cpt process check` が断ります。
+- 承認の後でしか実行させないときは、`[[require]]` で承認の状態を必ず通らせ、書き込みと送信は Cedar で締めます：`forbid (principal, action in [Cpt::Action::"act", Cpt::Action::"send"], resource) when { context has matter && !context.matter.visited.contains("approved") };`
+- cpt が確かめるのは、決定が記録され、その証拠のファイルが記録のときのハッシュで固定されていることまでです。決めた人を cpt が認証するわけではありません。記録したのは誰か（`by`）、決めたのは誰か（`decided_by`）、証拠の sha256 と由来の印は監査ログに残るので、証拠が本物かは監査で確かめられます。
+
+| `from` | 記録するもの | 度合い |
+|---|---|---|
+| `source:<id>` | cpt が `<config>/sources.toml` の源を、箱の中で実行して得たもの。`hosts` があれば出口（egress door）を通して読む | `observed`（hosts あり）、`computed`（ネットワークなし） |
+| `person` | 端末の人（`cpt fact record`） | `person` |
+| `any` | セッションの外のプログラムか人 | `asserted`。終わりの状態へ向かう辺にしか使えない |
+
+LLM の発言、エンジン自身の主張、セッションは原因になりません。セッションからは `cpt matter` も `cpt fact` も断ります。
+
+### 検査（`cpt process check`）
+
+宣言を使う前に、形を確かめます。
+
+- **選択が残らない**：1つの状態から出る辺の原因が重ならないこと。重なると cpt が道を選ぶことになるので断ります。
+- **届く**：すべての状態が start から届き、どの状態からも終わりに届くこと。
+- **ループに上限がある**：どのループも `max_visits` のある状態を通ること。
+- **要求が守られる**：`[[require]]` のとおり、指定した状態を通らずに目的の状態へ行けないこと。
+- **主張で動かさない**：`any` の事実は終わりの状態にしか向かわないこと。
+
+### 源（`<config>/sources.toml`）
+
+```toml
+[source.gh]
+command = ["/opt/cpt/gh-checks"]     # 絶対パス
+sha256  = "…"                        # 一致する間だけ実行する
+hosts   = ["api.github.com"]         # 出口が通す先。書かなければネットワークなし
+secret  = "gh-token"                 # コンパートメントの秘密。CPT_SOURCE_TOKEN として渡す
+every   = "5m"                       # 1つの案件に聞く間隔
+events  = "ci"                       # 任意：コンパートメントの取り込み元 ci に届く出来事（webhook を受けた物が置く）を読む
+```
+
+- **届く出来事（events）**：`events` にコンパートメントの取り込み元の名前を書くと、その項目のファイルを箱の中で読めるようにして要求の `events` に並べ、新しい出来事が来たら `every` を待たずにすぐ聞きます。出来事だけから作った事実の度合いは `received` です（`hosts` があれば `observed`）。
+
+- **要求**：源には要求のファイル（`cpt.fact/1`）を引数で渡します。中身は案件、状態、値、欲しい事実の名前、項目の置き場所です。項目のファイルだけは、箱の中で読めるように開けます。
+- **答え**：源は標準出力に `{"facts":[{"name":"gh.checks","value":{"status":"success","pr":"12"}}]}` を返します。
+- **答えの検査**：頼んでいない事実、入れ子の値、長い文は断ります。値は32個まで、文は1行256文字までです。
+- **囲い**：ツリー、cpt の設定と状態、ホームは見えません。今は macOS の囲いで動きます。
+
+### 入ったときにすること、止めること
+
+- **作業を開く**：状態に `work` があれば、そのレシピの作業を開きます。レシピに `run` があれば、ふつうの作業と同じようにエージェントに渡します（`rounds`、予算、hold と、書いてあれば `daily` が効きます）。
+- **目的に入れるもの**：作業の目的には `{matter}`（案件の id）、`{why}`（辺の note）、`{matter.<名前>}`（残した値）を入れられます。入ってきたものの本文は入りません。
+- **自動で止める**：`max_visits` を超えて入ろうとしたとき、`timeout` を過ぎたとき、残す値が識別子の形でないときは、`matter:<コンパートメント>/<id>` を hold して人に回します。解除は人の `cpt unhold` です。
+- **hold の範囲**：`process:<コンパートメント>/<名前>` で工程ごと、`compartment:<コンパートメント>` でコンパートメントごと止められます。
+- **同時に1つ（または N 個）**：`exclusive = "<鍵>"` を書いた状態には、同じ鍵の状態ぜんぶを合わせて、案件が同時に1つしか入りません。`slots = N`（1〜64、同じ鍵の状態は同じ値）で N 個まで入ります。ほかは待ちます。始まりの状態が埋まっていれば、案件は開くのを待ちます（次の tick で開きます。[形式モデル E7](../../docs/formal/work/e7_matter_slots.py)）。
+- **案件の id**：どの案件も、自分の id を値 `id` として持っています（`{matter.id}`）。道具に案件ごとの場所を渡すのに使います（software-factory の案件ごとの worktree など）。`binds` で `id` は上書きできません。
+- **終わらせる**：`cpt matter abandon` は、セッションの外なら誰でもできます（狭める方向なので）。
+
+### コマンド
+
+```sh
+cpt process check <file> [--compartment <c>]   # 形の検査と sha256
+cpt process list                           # どのコンパートメントがどの宣言を使い、今それが通るか
+cpt matter list | show <c>/<id>            # 状態、道筋、事実、作業、値、hold
+cpt matter tick                            # 開く、源に聞く、辺を進める（cpt autonomy tick も毎回行う）
+cpt matter move <c>/<id> --to <state>      # 人か move の規則：人のための辺
+cpt matter abandon <c>/<id> --reason …
+cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
+```
+
+- **壊れたラベルは隠しません**：コンパートメントの `.label.toml` が parse できないとき、`cpt matter tick` はそのコンパートメントを静かに抜かさず `label_error` を出し、`cpt process list` にも同じ行を出します。動くほかのコンパートメントの案件はそのまま進めます。
+- **記録**：監査ログに `"access": "matter"` の行（open、move、work、fact、abandon）として残り、コンパートメントごとに索引で畳みます。
+- **move の行**：cpt が進めた move には、原因の参照、宣言の sha256、`by = "cpt"` が入ります。
+- **源の実行**：源を実行した記録は `"access": "matter-source"` の行に残ります。
+
+### 宣言を変える前に：再生と影
+
+```sh
+cpt process replay <file> --compartment <c>    # 候補の宣言が、記録された各 move をどこへ送ったか（何もしない）
+```
+
+- **再生**：案件の記録された道を1歩ずつたどり、記録された原因で候補のどの辺が通るかを答えます。違う先へ送る歩、どこへも送らない歩（そこで待つ）、候補にない状態にいる案件を示します。すべて同じなら終了コード0です。
+- **影**：ラベルの `[process.<名前>]` に `shadow = { file = "…", sha256 = "…" }` を書くと、tick のたびに候補を再生し、違いを1件1回だけ `"access": "process-shadow"` の行に残します。案件を動かすのは使っている宣言だけです。十分に一致したら、人が候補を `file`/`sha256` に置き換えます。
+
+<a id="act"></a>
+
+### 書き込み：判断を一か所で、すぐか後か（`cpt act`）
+
+セッションが接続先の道具を呼ぶとき、読むだけでないものは**すべて cpt の bridge の1つの判断**を通ります。
+
+```toml
+# <config>/connections.toml
+[github]
+kind = "connector"
+url = "https://api.githubcopilot.com/mcp/"
+reads = ["get_*", "list_*", "search_*"]
+effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "merge_pull_request" = "irreversible" }
+```
+
+- **宣言のない道具は断る**：`reads` にも `effects` にもない道具は、bridge が接続先に渡さずに断ります。
+- **すぐ（inline）**：本人の方針の live な規則（`decision = "act"`）が鍵なしでその場で決め、セッションに他のコンパートメントの情報が入っていなければ、bridge がそのまま接続先へ渡し、答えは同じターンでエージェントに返ります。
+- **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt autonomy tick`、鍵があれば鍵の OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。
+- **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
+- **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
+- **答えが来なかった書き込み（`unknown`）の先**：接続先（またはそのブリッジ）が答える前に終わったときは、時間切れ（600 秒）を待たずにすぐ分かります。結果は `unknown` のままです（書き込みは行われたかもしれません）。確かめた人が `cpt act settle <c>/<id> made|not-made --reason <確かめたこと>` で言います。
+  - `not-made`（行われなかった）：状態の `do` なら、次の tick でもう一度頼みます（新しい書き込みで、同じ判断を通ります）。案件が hold されていれば、先に `cpt unhold` します。
+  - `made`（行われた）：案件に、答えが成功で返ったときと同じように伝え、頼み直しません。辺が答えの値を見る（`is`、`binds`）ときは、`--values '{"pr":"60"}'` で渡します（接続先の答えではなく、言った人の値として記録に残ります）。
+  - 言えるのは人か、`what = ["made"]`・`what = ["not-made"]` と書いた `act` の規則です（書き込みを決めるだけの規則は言えません）。言えるのは1回で、呼んでいる間の書き込みには言えません。
+  - `executing` のまま残った書き込み（呼んでいる間に cpt が止められたもの）にも同じように言えます。cpt の呼び出しが続きうる時間（25 分）を過ぎ、セッションの中からの書き込みならそのセッションが終わっているときです。言うと `unknown` で終わったものとして記録します。その後で答えが届いたときは、言われたことを変えず、案件に伝えず、案件を hold して記録に残します。
+  - 言われるまで、`cpt matter list` の `waits_for` と `cpt act list` の `waits`・`next` に、これを待っていると出ます。
+- **頼んだとおりに**：封筒はコンパートメントの `out/` にあり、そのセッションが書き換えられます。そこで、頼んだときの封筒の sha256 を cpt の状態フォルダ（セッションからは書けない）に残し、`cpt act deliver`（人でも規則でも）はそれと一致するときだけ呼びます。変わっていれば断ります（`cpt act withdraw` で取り下げ、頼み直します）。呼んでいる間に封筒が変わったときは、答えをどの案件にも伝えません。この版より前に頼んで待っているものは sha256 が無いので届けません。取り下げて頼み直してください。
+- **前の滞在の書き込みは届けない**：案件のある状態で頼んで待っている書き込みは、案件がその状態を出て入り直した後（またはほかの状態にいる間）は届けません。入り直した状態では頼み直します。
+- **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
+- **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
+- **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。戻せる書き込み（`reversible`）が接続先のエラーで終わったときは、案件を hold し、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは、確かめた人（または規則）が `cpt act settle … not-made` と言うまで頼み直しません（上の「答えが来なかった書き込みの先」）。
+- **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
+- **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
+- **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかは、ほかの封筒と同じく `send` の判断です。その判断の文脈には、封筒を書いた作業の案件が、送ると決めるときの状態で入ります（書いたときの状態ではありません）。承認の前には送らせないときは、統制パックに `forbid (principal, action == Cpt::Action::"send", resource) when { context has matter && !context.matter.visited.contains("approved") };` と書きます。封筒が名指す案件を読めないときは、規則は判断せず、人を待ちます（[形式モデル E9](../../docs/formal/work/e9_send_matter.py)）。案件の作業でない封筒には `matter` は入りません。
+- **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。`send` の判断にも、案件の作業の封筒なら同じ `matter` が入ります。`share` と `release` には入りません（どちらもセッションからは呼べず、人か、案件と結び付かないプログラムの操作だからです）。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
+- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn、settled）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
+
+```sh
+cpt act list [--compartment <c>] | show <c>/<id>
+cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]   # セッションの外のプログラム
+cpt act read <c> --tool <conn:tool> [--args <json>] [--ext <名前>]   # セッションの外のプログラム：reads の道具だけ
+cpt act deliver <c>/<id>         # 人、または live な規則
+cpt act withdraw <c>/<id>        # セッションの外なら誰でも（狭める方向なので）
+cpt act settle <c>/<id> made|not-made --reason <text> [--values <json>]   # unknown の書き込みに：人、または what で名指しした live な規則
+```
+
+```toml
+# 工程の例：PR を作り、CI を待ち、マージする
+[state.open_pr]
+work = "fix"
+actions = ["github:create_pull_request"]
+
+[[edge]]
+from = "open_pr"
+to = "wait_ci"
+cause = { act = "github:create_pull_request" }
+binds = { pr = "number" }
+
+[state.merge]
+actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]
+do = "github:merge_pull_request"          # 入ったら cpt が頼む。戻せない：規則に irreversible = true が要る
+```
+
+### キット：仕事のやり方をまとめて入れる（`cpt kit`）
+
+software-factory キット（issue から PR まで：案件ごとのチェックアウト、検証・検査・PR、レビューの指摘でもう1回まわすこと）は、どのプロジェクトにも使える進め方です。言語もプロジェクトも知りません。何をテストと検査として流すか、ビルドの環境、失敗の読み方、実装役の skill と従う文書は、運用者が書くプロジェクト定義（`cpt.dev-project/1`、接続 `dev` の `DEV_MCP_PROJECT`）が決めます。書き方は [kits/software-factory/README.md](../../kits/software-factory/README.md) にあります。cpt 自身を、窓口の会話から PR まで連続で直す設定（cpt のプロジェクト定義）は [docs/self-improvement.md](../../docs/self-improvement.md) にあります。
+
+- **既存の環境に効く変更（software-factory キットの版 2）：** 入れてある版 1 は、入れ直すまでそのまま動きます。版 2 を入れると、次が通らなくなります。直し方は、エラーの文言と [キットの README の「Moving from version 1 of the kit」](../../kits/software-factory/README.md#moving-from-version-1-of-the-kit) にあります。
+  - プロジェクト定義が無い（`DEV_MCP_PROJECT` を書いていない）：木を作る・テスト・検査・PR の道具が、何を書くかを言って断ります（cpt は案件を止めて人に知らせます）。コマンドを推測して流すことはしません。
+  - `DEV_MCP_CHECKS`：検査はプロジェクト定義の `checks` に書きます。残っていると、移すように言って断ります。書いていないときに流れていた既定の検査（clippy）はなくなりました。
+  - 道具 `cargo_test`（引数 `test`）は `test`（引数 `target`）になりました。前の名前は、工程 develop の版 1 を固定しているラベルのために、同じ動きで答え続けます。工程の版 2 は `dev:test` を頼みます（状態の名前は同じなので、進行中の案件は、人が版 2 を固定した後、今の状態から続きます）。
+  - キットが入れる skill は `implementer` になりました。`rust-implementer` は cpt のもので、キットの外（`docs/self-improvement/skills/`）にあります。ラベルの `[role.implementer]` の `skills` に前の名前だけを書いていると `implementer` が届かないので、足します。
+
+software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。
+
+```toml
+schema = "cpt.kit/1"
+name = "software-factory"
+version = 1
+processes = ["processes/fix-issue.toml"]
+programs = ["bin/dev-mcp.py"]       # コネクタの助プログラムなど：kits/<名前>/bin/dev-mcp.py に入れる
+skills = ["skills/fix-issue"]        # common/knowledge/skills/fix-issue に入れる（connections.md の「skills」）
+
+[source.gh]
+command = ["bin/gh-checks"]          # キットのフォルダの中のプログラム。sha256 は cpt が入れるときに固定する
+hosts = ["api.github.com"]
+
+[request]                            # 許可にあたるもの：cpt は書かない。人が採る
+label = """
+[recipe.fix]
+goal = "{path} の issue を直す。{why}"
+artifact = ["work/fix/{sid}.md"]
+"""
+connections = """
+[github]
+effects = { "create_pull_request" = "reversible", "merge_pull_request" = "irreversible" }
+"""
+autonomy = """
+[[rule]]
+decision = "act"
+tools = ["create_*"]
+mode = "live"
+"""
+```
+
+```sh
+cpt kit check <dir>                          # 形と意味の検査、工程の sha256、プログラムの sha256
+cpt kit install <dir>                        # 工程を processes/ へ、プログラムを kits/<名前>/ へ、源を sources.toml へ（固定して）
+cpt kit status <名前> [--compartment <c>]        # 要求ごとに、人のファイルにもう書いてあるかと、採るための文
+cpt kit list
+```
+
+- **入れるもの**：狭めるもの（工程）と計算するもの（固定した源）、キット自身のプログラム（`programs`。コネクタの助プログラムなど）だけです。どれも運用者の管理下のファイルなので、人が `cpt ext accept` するまで、ひとりでに動くものは止まります。`cpt kit check` は、要求ラベルが工程の sha256 を埋めると parse できること、役割が `allow` を広げていないこと、キット内のコネクタプログラムが `programs` にあること、工程の `actions` に対応する `effects` があることも確かめます。
+- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。
+- **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
+
+#### 必要な定義を宣言する（`cpt.kit/2` の `[requires]`）
+
+キットが、コンパートメントごとの定義（[定義](agenda.md#def)、`cpt def`）のうち、どの型を使うかを宣言できます。`schema = "cpt.kit/2"` にして `[requires]` を書きます（`cpt.kit/2` は `cpt.kit/1` に `[requires]` を足しただけで、ほかは同じです。`cpt.kit/1` のキットはそのまま使え、`[requires]` を書くと断ります）。
+
+```toml
+schema = "cpt.kit/2"
+name = "meeting-minutes"
+version = 1
+
+[requires]
+"cpt.design/1" = { need = "required", why = "議事録 HTML の体裁" }
+"cpt.glossary/1" = { need = "optional" }
+```
+
+- **書けること**：型の名前（`cpt.<型>/<版>`、`cpt def` と同じ形）ごとに、`need`（`required` か `optional`）と、任意で1行の `why`（200バイトまで）。ほかのキーや形の違う型の名前は、`cpt kit check` が断ります。並べられるのは32個までです。cpt は型の名前の形だけを確かめ、型の意味は読みません。
+- **キットは定義を持ちません**：デザインや用語集はコンパートメントごとのデータなので、キットに入れず、各コンパートメントが `cpt def add` で入れます。`cpt kit install` は定義を作らず、要件をキットの控え（`kits/<名前>/kit.toml`）と一緒に残し、必要な定義を入れるよう案内するだけです。入れる時点ではどのコンパートメントで使うかが決まっていないため、必須の型が無くても入れること自体は断りません。
+- **満たしているかを見る**：`cpt kit status <名前> --compartment <c>` が、型ごとに `<c>` 自身の定義があるか（`present`、あればその名前 `names`）を示します。読むだけで、コンパートメントには何も書きません。common の定義は数えません。必須の型が欠けていれば `missing_required` に並べ、`cpt def add` の案内を出し、終了コードは1です（`--compartment` を付けないときは分からないので、満たしていない扱いです。ラベルの要求も比べられないので `all_adopted` は false で、`hint` に `--compartment` を付けるよう出します）。`cpt kit status` は運用者のコマンドなので、セッションからはほかのコンパートメントの定義を含めて何も聞けません。`cpt kit list` も各キットの要件を示します。
+- **まだしないこと**：必須の定義が欠けているコンパートメントで、そのキットの工程やプログラムを止めることはまだしません。今は status で示すだけです。
+
+- **コンパートメントをまたぐ案件**：1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（[docs/case-draft.md](../../docs/case-draft.md) の「今後」）。
