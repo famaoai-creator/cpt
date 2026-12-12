@@ -741,12 +741,17 @@ function makeFrame(spec, index) {
 
 async function loadPanel(f) {
   f.body.classList.add("loading");
+  // Reads of one panel can overlap (a first load and the read at `hello`): only the answer
+  // to the last one asked is shown, so an older answer that comes later does not replace it.
+  const asked = (f.asked = (f.asked || 0) + 1);
   const q = `layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`;
   try {
     const r = await api("GET", `/api/panel?${q}`);
     if (S.frames[f.index] !== f) return; // the layout changed meanwhile
+    if (f.asked !== asked) return;
     f.data = r.panel;
   } catch (e) {
+    if (f.asked !== asked) return;
     f.data = { title: f.title.textContent, view: { type: "error", message: e.message } };
   }
   f.body.classList.remove("loading");
@@ -814,7 +819,10 @@ async function live() {
           if (!kind || !data) continue;
           let v;
           try { v = JSON.parse(data); } catch { continue; }
-          if (kind === "hello") { S.live = !!v.following; wait = 1000; setStatus(); }
+          // The server counts changes for this page from `hello` on: what changed between
+          // the panels' last read and it (a first load, or while not connected) is in no
+          // `changed`, so the panels are read once more.
+          if (kind === "hello") { S.live = !!v.following; wait = 1000; setStatus(); reloadLive({ all: true, compartments: [] }); }
           if (kind === "changed") { if (!S.live) { S.live = true; setStatus(); } reloadLive(v); }
         }
       }
