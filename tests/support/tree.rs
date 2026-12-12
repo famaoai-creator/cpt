@@ -163,6 +163,13 @@ pub fn mcp_call(s: &cpt::mcp::Server, name: &str, args: serde_json::Value) -> (b
     (r["result"]["isError"] == false, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
 }
 
+/// The verdict line a reviewing agent is asked for in `task` (a review's task, or the ask
+/// for the verdict alone), saying `word` (`OK` or `CONCERNS`): it carries the task's token.
+pub fn verdict_line(task: &str, word: &str) -> String {
+    let token = task.split("`VERDICT ").nth(1).and_then(|t| t.split(':').next()).expect("the task asks for a verdict line");
+    format!("VERDICT {token}: {word}")
+}
+
 /// A day relative to today (UTC, `YYYY-MM-DD`): `day(-1)` is yesterday.
 pub fn day(n: i64) -> String {
     cpt::clock::date(cpt::clock::now_unix() + n * 86_400)

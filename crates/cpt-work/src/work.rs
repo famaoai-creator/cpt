@@ -83,8 +83,8 @@ pub struct Work<C> {
     pub rework_note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// The reviewing agent's advice on the last delivery: its first word (ok, concerns),
-    /// and the text. A person or a delegated rule decides.
+    /// The reviewing agent's advice on the last delivery: its verdict (ok, concerns, or
+    /// none), and the text. A person or a delegated rule decides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advice: Option<Value>,
     /// When it was handed on (the log's times).
