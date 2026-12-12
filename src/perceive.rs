@@ -3,7 +3,7 @@
 //! that matters here: **which engine may see the data**.
 //!
 //! The built-in engines are cpt's own readers and existing tools on this machine, as the
-//! adapter crate lists them ([`cpt_adapter::driver::engines`], and the built-in drivers):
+//! bundled perception extension registers them ([`cpt_perception`]):
 //! data stays here, so they need no permission. An engine the
 //! operator adds in `connections.toml` (`kind = "engine"`, see [`crate::connect`]) may send
 //! data elsewhere, so it is a connection: it is used only when the data's label, and the
@@ -22,40 +22,68 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verb {
-    Read,
-    Listen,
-    Speak,
-    /// Kyberion's generate_image, generate_video, generate_music: a prompt (a text file)
-    /// in, a file out. No engine ships with cpt; the operator adds them in
-    /// `connections.toml` (`kind = "engine"`, `verb = "image"`).
-    Image,
-    Video,
-    Music,
+pub use cpt_perception::{Engine, Registration, Verb};
+
+/// The engine declaration's own rules, plus the host names cpt's egress door enforces.
+/// Used for a bundled engine as much as for one the operator adds.
+pub fn check_engine(engine: &Engine) -> Result<(), String> {
+    engine.check_declaration()?;
+    check_hosts(engine)
 }
 
-impl Verb {
-    /// It writes a file (`-o`), rather than giving text.
-    pub fn writes(self) -> bool {
-        matches!(self, Verb::Speak | Verb::Image | Verb::Video | Verb::Music)
+/// The operator-facing boundary: an operator's engine may use the bundled engine, an
+/// external command or a pinned driver, never the bundled implementation's `internal:*`
+/// entry points.
+pub fn check_operator_engine(engine: &Engine) -> Result<(), String> {
+    engine.check_declaration()?;
+    if let Some(word) = engine.internal_command() {
+        return Err(format!(
+            "engine '{}': {word:?} is a bundled implementation entry point, not an operator command; use the bundled engine, an external command, or a pinned driver",
+            engine.name
+        ));
     }
+    check_hosts(engine)
+}
 
-    pub fn generates(self) -> bool {
-        matches!(self, Verb::Image | Verb::Video | Verb::Music)
+fn check_hosts(engine: &Engine) -> Result<(), String> {
+    for host in &engine.hosts {
+        crate::egress::check_host(host).map_err(|e| format!("engine '{}': {e}", engine.name))?;
     }
+    Ok(())
+}
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Verb::Read => "read",
-            Verb::Listen => "listen",
-            Verb::Speak => "speak",
-            Verb::Image => "image",
-            Verb::Video => "video",
-            Verb::Music => "music",
-        }
+/// The engines that ship with cpt, declared by the bundled perception extension.
+pub fn builtin() -> Vec<Engine> {
+    cpt_perception::builtin(crate::platform::Os::host().name())
+}
+
+fn command_executables(engine: &Engine, reg: &Registry) -> Result<Vec<Option<PathBuf>>, String> {
+    engine
+        .command
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            if index == 0 {
+                if let Some(record) = engine.tools.iter().filter_map(|tool| reg.records.get(tool)).find(|r| r.managed_executables.contains_key(word)) {
+                    return reg.managed_executable(record, word).map(Some);
+                }
+            }
+            command_executable(engine, word, reg)
+        })
+        .collect()
+}
+
+fn command_executable(engine: &Engine, word: &str, reg: &Registry) -> Result<Option<PathBuf>, String> {
+    if word == "{python}" {
+        return engine
+            .tools
+            .iter()
+            .filter_map(|tool| reg.records.get(tool))
+            .find_map(|record| reg.python(record))
+            .map(Some)
+            .ok_or_else(|| format!("{}: none of its tools has a Python environment", engine.name));
     }
+    engine.managed_reference(word)?.map(|(tool, name)| reg.managed_executable(reg.get(tool)?, name)).transpose()
 }
 
 /// How the engines of one action are used, when several could do it (Kyberion's seam
@@ -105,231 +133,9 @@ impl Pick {
     }
 }
 
-impl std::str::FromStr for Verb {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
-        match s {
-            "read" => Ok(Verb::Read),
-            // A video is listened to: its sound track is transcribed.
-            "listen" | "watch" => Ok(Verb::Listen),
-            "speak" => Ok(Verb::Speak),
-            "image" | "generate_image" => Ok(Verb::Image),
-            "video" | "movie" | "generate_video" | "generate_movie" => Ok(Verb::Video),
-            "music" | "generate_music" => Ok(Verb::Music),
-            _ => Err(format!("unknown verb {s:?}")),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Engine {
-    pub name: String,
-    pub verb: Verb,
-    pub exts: Vec<String>,
-    /// Program and arguments; `internal:<name>` runs code in cpt. Empty with a `driver`.
-    #[serde(default)]
-    pub command: Vec<String>,
-    /// Programs that must be on PATH (default: the command's program, unless `tools` is given).
-    #[serde(default)]
-    pub needs: Vec<String>,
-    /// Tool runtimes it runs (`cpt tools`): found in their managed folders first, then on
-    /// PATH, and recorded with each use (which program, its hash).
-    #[serde(default)]
-    pub tools: Vec<String>,
-    /// Where it runs (`darwin`, `linux`, `win32`); none: everywhere.
-    #[serde(default)]
-    pub platforms: Vec<String>,
-    /// What says how to call its tools and read their output, instead of `command`:
-    /// `builtin:<name>`, or a WebAssembly module in cpt's config folder (with
-    /// `driver_sha256`). See [`cpt_adapter::driver`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub driver: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub driver_sha256: Option<String>,
-    /// Values for the driver (a model file, a language), set by the operator.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub options: BTreeMap<String, String>,
-    /// Its programs reach the network (an engine that sends data to a service). Every
-    /// engine runs in a box; this one's box leaves the network open. Never a built-in's.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub network: bool,
-    /// The hosts its programs may reach, instead of `network`: the box stays closed but for
-    /// one door, cpt's egress proxy, which passes these hosts (and their subdomains) only
-    /// and records every passage, passed or refused, in the audit log. macOS for now.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<String>,
-    /// Ships with cpt and runs on this machine; otherwise a connection.
-    #[serde(skip)]
-    pub builtin: bool,
-    /// What else cpt may use a built-in engine for (`ocr`, `fallback`; see
-    /// [`cpt_adapter::driver::engines::BuiltinEngine::roles`]).
-    #[serde(skip)]
-    pub roles: Vec<String>,
-    #[serde(skip)]
-    pub generation_registration: Option<crate::generation_registry::Registration>,
-}
-
-fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) -> Engine {
-    Engine {
-        name: name.into(),
-        verb,
-        exts: exts.iter().map(|s| (*s).into()).collect(),
-        builtin: true,
-        generation_registration: None,
-        command: command.iter().map(|s| (*s).into()).collect(),
-        needs: needs.iter().map(|s| (*s).into()).collect(),
-        tools: Vec::new(),
-        platforms: Vec::new(),
-        driver: None,
-        driver_sha256: None,
-        options: BTreeMap::new(),
-        network: false,
-        hosts: Vec::new(),
-        roles: Vec::new(),
-    }
-}
-
-impl Engine {
-    fn tools(mut self, t: &[&str]) -> Self {
-        self.tools = t.iter().map(|s| (*s).into()).collect();
-        self
-    }
-    pub fn runs_on(&self, os: crate::platform::Os) -> bool {
-        self.platforms.is_empty() || self.platforms.iter().any(|p| crate::platform::Os::parse(p) == os)
-    }
-
-    /// An operator's definition makes sense: a command or a driver, and a driver module
-    /// that lives in the config folder and is pinned.
-    pub fn check(&self) -> Result<(), String> {
-        let name = &self.name;
-        if self.network && !self.hosts.is_empty() {
-            return Err(format!("engine '{name}': hosts narrows the network to a door; drop network = true"));
-        }
-        for h in &self.hosts {
-            crate::egress::check_host(h).map_err(|e| format!("engine '{name}': {e}"))?;
-        }
-        match (&self.driver, self.command.is_empty()) {
-            (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
-            (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
-            _ => {}
-        }
-        for word in &self.command {
-            self.managed_reference(word)?;
-        }
-        if let Some(d) = &self.driver {
-            if let Some(b) = d.strip_prefix("builtin:") {
-                if cpt_adapter::driver::builtin::by_name(b).is_none() {
-                    return Err(format!("engine '{name}': no built-in driver {d:?}"));
-                }
-            } else {
-                let p = Path::new(d);
-                if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-                    return Err(format!("engine '{name}': the driver lives in cpt's config folder (a relative path without ..)"));
-                }
-                match &self.driver_sha256 {
-                    Some(h) if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) => {}
-                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 hex digits)")),
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn managed_reference<'a>(&self, word: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
-        if !word.starts_with("{tool:") {
-            return Ok(None);
-        }
-        let (tool, name) = word
-            .strip_prefix("{tool:")
-            .and_then(|word| word.strip_suffix('}'))
-            .and_then(|body| body.split_once(':'))
-            .filter(|(tool, name)| crate::runtime::valid_id(tool) && crate::runtime::valid_id(name))
-            .ok_or_else(|| format!("engine '{}': expected {{tool:<tool-id>:<program>}}, got {word:?}", self.name))?;
-        if !self.tools.iter().any(|id| id == tool) {
-            return Err(format!("engine '{}': {word} uses undeclared tool {tool:?}", self.name));
-        }
-        Ok(Some((tool, name)))
-    }
-
-    fn command_executables(&self, reg: &Registry) -> Result<Vec<Option<PathBuf>>, String> {
-        self.command
-            .iter()
-            .enumerate()
-            .map(|(index, word)| {
-                if index == 0 {
-                    if let Some(record) = self.tools.iter().filter_map(|tool| reg.records.get(tool)).find(|r| r.managed_executables.contains_key(word)) {
-                        return reg.managed_executable(record, word).map(Some);
-                    }
-                }
-                self.command_executable(word, reg)
-            })
-            .collect()
-    }
-
-    fn command_executable(&self, word: &str, reg: &Registry) -> Result<Option<PathBuf>, String> {
-        if word == "{python}" {
-            return self
-                .tools
-                .iter()
-                .filter_map(|tool| reg.records.get(tool))
-                .find_map(|record| reg.python(record))
-                .map(Some)
-                .ok_or_else(|| format!("{}: none of its tools has a Python environment", self.name));
-        }
-        self.managed_reference(word)?.map(|(tool, name)| reg.managed_executable(reg.get(tool)?, name)).transpose()
-    }
-}
-
-/// The engines that ship with cpt. All of them run on this machine: cpt's own readers,
-/// then the adapter crate's table of tools, the built-in drivers among them.
-pub fn builtin() -> Vec<Engine> {
-    use Verb::*;
-    let own = vec![
-        e(
-            "document",
-            Read,
-            &[
-                "pptx", "docx", "xlsx", "xlsm", "doc", "xls", "ppt", "pdf", "html", "htm", "txt", "md", "markdown", "csv", "tsv", "json", "toml", "yaml",
-                "yml", "log",
-            ],
-            &["internal:document"],
-            &[],
-        ),
-        e("text", Read, &["txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log"], &["internal:text"], &[]),
-        e("ooxml", Read, &["pptx", "xlsx"], &["internal:ooxml"], &[crate::platform::zip_list_argv(crate::platform::Os::host(), Path::new(""))[0].as_str()]),
-    ];
-    let mut out = own;
-    for entry in cpt_adapter::driver::engines::table() {
-        match entry {
-            cpt_adapter::driver::engines::Entry::Drivers => out.extend(cpt_adapter::driver::builtin::NAMES.iter().filter_map(|n| of_builtin_driver(n))),
-            cpt_adapter::driver::engines::Entry::Tool(t) => {
-                let Ok(verb) = serde_json::from_value::<Verb>(serde_json::Value::String(t.verb.clone())) else { continue };
-                let exts: Vec<&str> = t.exts.iter().map(String::as_str).collect();
-                let command: Vec<&str> = t.command.iter().map(String::as_str).collect();
-                let needs: Vec<&str> = t.needs.iter().map(String::as_str).collect();
-                out.push(Engine { tools: t.tools, platforms: t.platforms, roles: t.roles, ..e(&t.name, verb, &exts, &command, &needs) });
-            }
-        }
-    }
-    out
-}
-
 /// The built-in engines that serve `role` (see [`Engine::roles`]).
 fn with_role(role: &str) -> Vec<Engine> {
     builtin().into_iter().filter(|e| e.roles.iter().any(|r| r == role)).collect()
-}
-
-/// The engine a built-in driver is (`builtin:<name>`): what it does and calls, as it says;
-/// its options, from the variables of cpt's environment it names.
-fn of_builtin_driver(name: &str) -> Option<Engine> {
-    let d = cpt_adapter::driver::builtin::by_name(name)?;
-    let about = d.describe();
-    let verb: Verb = serde_json::from_value(serde_json::Value::String(about.verbs.first()?.clone())).ok()?;
-    let exts: Vec<&str> = about.exts.iter().map(String::as_str).collect();
-    let tools: Vec<&str> = about.tools.iter().map(String::as_str).collect();
-    let options = d.env_options().into_iter().filter_map(|(o, var)| std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| (o, v))).collect();
-    Some(Engine { driver: Some(format!("builtin:{name}")), options, ..e(&about.name, verb, &exts, &[], &[]).tools(&tools) })
 }
 
 /// The operator's engines first, then the built-in ones.
@@ -350,19 +156,19 @@ fn on_path(program: &str) -> bool {
 /// programs it needs on PATH. `Err` says why not.
 pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
     let os = crate::platform::Os::host();
-    if !e.runs_on(os) {
+    if !e.runs_on(os.name()) {
         return Err(format!("runs on {}, not {}", e.platforms.join(", "), os.name()));
     }
     if !e.tools.is_empty() {
         if let Some(reg) = tools {
             reg.ready(&e.tools)?;
-            e.command_executables(reg)?;
+            command_executables(e, reg)?;
         }
     }
     let needs: Vec<&str> = if !e.needs.is_empty() {
         e.needs.iter().map(String::as_str).collect()
     } else if e.tools.is_empty() || tools.is_none() {
-        e.command.first().map(String::as_str).into_iter().filter(|p| !p.starts_with("internal:")).collect()
+        e.command.first().map(String::as_str).into_iter().filter(|p| !p.starts_with(cpt_perception::INTERNAL_PREFIX)).collect()
     } else {
         Vec::new()
     };
@@ -758,7 +564,7 @@ pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> 
         format!("--ocr needs a local OCR engine; none is available ({})", why.join("; "))
     })?;
     let root = crate::locate::find_root(input);
-    let executables = engine.command_executables(&registry)?;
+    let executables = command_executables(&engine, &registry)?;
     let input_owned = input.to_path_buf();
     let mut callback = |image: &cpt_document::OcrImage| -> Result<Option<String>, String> {
         let scratch = Scratch(new_scratch(env)?);
@@ -1006,7 +812,7 @@ fn run_one(
         None => None,
     };
     let root = target.location.root().map(Path::to_path_buf);
-    let executables = if prepared.is_some() { Vec::new() } else { engine.command_executables(registry)? };
+    let executables = if prepared.is_some() { Vec::new() } else { command_executables(engine, registry)? };
     let program = executables.first().and_then(Clone::clone).or_else(|| if prepared.is_some() { None } else { program_of(engine, registry) });
     // Which programs saw the data: recorded before they run. An engine of the operator's
     // (it may send the data elsewhere) always is.
@@ -1021,7 +827,7 @@ fn run_one(
                         "path": p, "sha256": crate::runtime::sha256_file(p).ok()
                     })).collect::<Vec<_>>(),
                     "driver": prepared.as_ref().map(|p| &p.driver_id), "steps": prepared.as_ref().map(|p| &p.ran),
-                    "box": if engine.command.first().is_some_and(|c| c.starts_with("internal:")) { "in cpt" } else { "native" },
+                    "box": if engine.command.first().and_then(|c| cpt_perception::internal_entry(c)).is_some() { "in cpt" } else { "native" },
                     "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
@@ -1055,10 +861,10 @@ fn run_one(
 fn load_driver(engine: &Engine, config_dir: Option<&Path>) -> Result<(Box<dyn Driver>, String), String> {
     let d = engine.driver.as_deref().ok_or("no driver")?;
     if let Some(name) = d.strip_prefix("builtin:") {
-        let drv = cpt_adapter::driver::builtin::by_name(name).ok_or_else(|| format!("no built-in driver {d:?}"))?;
+        let drv = cpt_perception::builtin_driver::by_name(name).ok_or_else(|| format!("no built-in driver {d:?}"))?;
         return Ok((drv, d.to_owned()));
     }
-    engine.check()?;
+    check_engine(engine)?;
     let dir = config_dir.ok_or("a driver module is read from cpt's config folder, which is not set")?;
     let sha = engine.driver_sha256.as_deref().unwrap_or_default();
     let m = crate::adapter::wasm::WasmDriver::load(&dir.join(d), sha)?;
@@ -1236,11 +1042,11 @@ fn stderr_tail(err: &[u8]) -> String {
 }
 
 /// A program of cpt's own (its source and how to compile it are the adapter crate's,
-/// [`cpt_adapter::driver::engines::helper`]), compiled once into cpt's state and run as a
+/// [`cpt_perception::engines::helper`]), compiled once into cpt's state and run as a
 /// program in the job's box: compiling needs the person's caches, running does not.
 /// Named by the source's hash, so a new cpt compiles its own.
 fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {
-    let h = cpt_adapter::driver::engines::helper(name).ok_or_else(|| format!("no helper '{name}'"))?;
+    let h = cpt_perception::engines::helper(name).ok_or_else(|| format!("no helper '{name}'"))?;
     let source = h.source.as_str();
     let dir = env.state_dir.join("helpers");
     let bin = dir.join(format!("{name}-{}", &crate::audit::sha256_hex(source.as_bytes())[..16]));
@@ -1370,7 +1176,7 @@ fn door(
 /// The program an engine runs: from its tools' managed folders first, then PATH. The
 /// programs it runs in turn are found the same way (their folders lead PATH).
 fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
-    let first = engine.command.first().filter(|c| !c.starts_with("internal:") && !c.starts_with('{'))?;
+    let first = engine.command.first().filter(|c| !c.starts_with(cpt_perception::INTERNAL_PREFIX) && !c.starts_with('{'))?;
     engine
         .tools
         .iter()
@@ -1399,9 +1205,11 @@ fn run_engine(
     root: Option<&Path>,
     executables: &[Option<PathBuf>],
 ) -> Result<EngineOutput, String> {
-    match engine.command.first().map(String::as_str) {
-        Some("internal:text") => return std::fs::read_to_string(input).map(EngineOutput::text).map_err(|e| format!("{}: {e}", input.display())),
-        Some("internal:document") => {
+    match engine.command.first().and_then(|word| cpt_perception::internal_entry(word)) {
+        Some(cpt_perception::InternalEntry::Text) => {
+            return std::fs::read_to_string(input).map(EngineOutput::text).map_err(|e| format!("{}: {e}", input.display()))
+        }
+        Some(cpt_perception::InternalEntry::Document) => {
             return match cpt_document::read_path(input) {
                 Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document) }),
                 Err(error)
@@ -1419,14 +1227,14 @@ fn run_engine(
                                 "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "hosts": fallback.hosts, "why": error.clone() }),
                         )?;
                     }
-                    let executables = fallback.command_executables(reg)?;
+                    let executables = command_executables(&fallback, reg)?;
                     run_engine(&fallback, input, out, env, reg, root, &executables)
                         .map_err(|fallback_error| format!("{error}; {} fallback failed: {fallback_error}", fallback.name))
                 }
                 Err(error) => Err(error),
             }
         }
-        Some("internal:ooxml") => return ooxml(input).map(EngineOutput::text),
+        Some(cpt_perception::InternalEntry::Ooxml) => return ooxml(input).map(EngineOutput::text),
         _ => {}
     }
     let scratch = Scratch(new_scratch(env)?);

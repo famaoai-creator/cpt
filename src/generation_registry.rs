@@ -10,11 +10,7 @@ pub const DIR: &str = "generation-extensions";
 const SCHEMA: &str = "cpt.generation-extension/1";
 const MAX_MANIFEST: u64 = 64 * 1024;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Registration {
-    pub manifest_sha256: String,
-    pub command_sha256: Option<String>,
-}
+pub use cpt_perception::Registration;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -147,7 +143,7 @@ impl Entry {
                 engine.options = options;
             }
         }
-        engine.check()?;
+        crate::perceive::check_operator_engine(&engine)?;
         Ok(Self { engine, backend: manifest.backend, bytes })
     }
 

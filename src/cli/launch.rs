@@ -64,7 +64,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             let mut pass_env: Vec<(String, String)> = ["CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
                 .iter()
                 .map(|k| k.to_string())
-                .chain(cpt_adapter::driver::builtin::env_vars())
+                .chain(cpt_perception::builtin_driver::env_vars())
                 .filter_map(|k| std::env::var(&k).ok().map(|v| (k, v)))
                 .collect();
             // The launch's key: the agent and what it starts show it to be taken for this

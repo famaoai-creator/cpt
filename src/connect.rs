@@ -409,7 +409,7 @@ impl Connections {
                 "engine" => {
                     t.insert("name".into(), toml::Value::String(name.clone()));
                     let e: Engine = t.try_into().map_err(bad)?;
-                    e.check()?;
+                    crate::perceive::check_operator_engine(&e)?;
                     Kind::Engine(e)
                 }
                 other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine").into()),

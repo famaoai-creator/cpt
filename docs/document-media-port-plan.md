@@ -18,7 +18,7 @@ cpt は PDF・PowerPoint・Word・Excel・HTML・テキストやデータの形�
 - `src/perceive.rs`：組み込みの `internal:document` engine として `cpt-document` を呼びます。判定、監査、OCR、画像の書き出し、URL の取得もここです。
 - `src/document.rs`：`cpt document` の操作を、判定・監査つきの書き込みとして実行します。
 - `src/webread.rs`：URL を安全に取ってくる部分です。
-- 外のツールを使う engine（`pdftotext`、Apple Vision、`tesseract` など）の表は、中核ではなく `cpt-adapter` の `driver::engines` にあります。OCR に使う engine と、cpt の読み取りが失敗したときの代わりの engine は、表の `roles`（`ocr`、`fallback`）で決まります。中核は engine を名前で選びません。
+- 外のツールを使う engine（`pdftotext`、Apple Vision、`tesseract` など）の表は、中核ではなく `crates/cpt-perception` の `engines` にあります。OCR に使う engine と、cpt の読み取りが失敗したときの代わりの engine は、表の `roles`（`ocr`、`fallback`）で決まります。中核は engine を名前で選びません。
 
 依存は版を固定しています。`office_oxide 0.1.17`（Office）、`pdf_oxide 0.3.78`（PDF。`default-features = false`、`legacy-crypto` と `rendering` だけ）、`scraper`（HTML）、`csv`、`image`、`zip`、`ttf-parser`、`lopdf 0.47.0`（`default-features = false`）。network client、ML、OCR の依存は入っていません。cpt 側のコードは `#![forbid(unsafe_code)]` です。
 
