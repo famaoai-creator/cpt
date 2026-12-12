@@ -50,7 +50,8 @@
 //!   never one on every hold, on lifting, or on a rule that lifts holds. A hold stops the
 //!   delegated decisions and the automatic handoffs in its scope; the person decides there.
 //! * `what` names the operations a rule takes; an operation of [`OPT_IN`] (a label widened,
-//!   a compartment replaced, a send reconciled) only a rule naming it takes, and a pack may
+//!   a compartment replaced, a send reconciled, a write of unknown outcome said to be made
+//!   or not made) only a rule naming it takes, and a pack may
 //!   forbid one (`forbid = ["label:widen"]`).
 //! * Breakers hold on their own when failures or disagreements pass their limits.
 //! * Every delegated decision is a `decided` row in the audit log, by
@@ -127,10 +128,13 @@ pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "ans
 pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
 /// Operations of a decision no rule took before they were delegable: a rule takes one only
 /// when its `what` names it, so a rule written before never widens on its own.
-pub const OPT_IN: &[(&str, &str)] = &[("label", "widen"), ("restore", "replace"), ("send", "reconcile")];
+/// For `act`: saying of a write whose outcome is unknown that it was made, or that it was
+/// not ([`crate::act::settle`]); a rule that makes writes does not also say how they ended.
+pub const OPT_IN: &[(&str, &str)] =
+    &[("label", "widen"), ("restore", "replace"), ("send", "reconcile"), ("act", crate::act::MADE), ("act", crate::act::NOT_MADE)];
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
-pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send"];
+pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act"];
 
 /// Whether a rule's `what` entry `w` names `a`'s operation: the same, or, ending in `*`,
 /// what starts so (`matter:company-b/*`); an operation of [`OPT_IN`] only by its name.
@@ -238,7 +242,7 @@ pub struct Rule {
     /// many minutes, and nothing the calendar scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adhoc_minutes: Option<u32>,
-    /// unhold, secret-set, move, decisions, console, label, restore, send: only these
+    /// unhold, secret-set, move, decisions, console, label, restore, send, act: only these
     /// operations (`Ask::what`: a scope, a secret's name, a matter's next state, a ledger
     /// event, ...). filter: the kinds of findings it lets through (required; never a
     /// secret's). An operation of [`OPT_IN`] is taken only by a rule that names it here.
