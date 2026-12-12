@@ -671,6 +671,10 @@ impl Policy {
                 _ => None,
             };
         };
+        if let Err(why) = crate::policy::check_session_destinations(&e.root, &e.run, &[&self.connection]) {
+            self.record_refusal(tool, &why);
+            return Some(why);
+        }
         if let Err(err) = self.scan(e) {
             return Some(format!("the audit log cannot be scanned, so the call is refused: {err}"));
         }

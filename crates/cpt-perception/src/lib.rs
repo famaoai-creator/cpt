@@ -15,6 +15,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Backend {
+    Comfyui,
+    ModelTool,
+    HttpApi,
+}
+
+impl Backend {
+    pub fn requires_network(&self) -> bool {
+        matches!(self, Self::HttpApi)
+    }
+}
+
 /// The command-word prefix of the bundled implementation's in-process entry points.
 pub const INTERNAL_PREFIX: &str = "internal:";
 
@@ -273,11 +287,8 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
 /// The engines that ship with cpt, in registry order: cpt's own readers, then this
 /// extension's table of tools, the built-in drivers among them. `os` is cpt's OS name
 /// (`darwin`, `linux`, `win32`) or an operator alias (`macos`, `windows`).
-pub fn builtin(os: &str) -> Vec<Engine> {
+pub fn builtin(_os: &str) -> Vec<Engine> {
     use Verb::*;
-    let os = cpt_adapter::driver::os_name(os);
-    let zip = cpt_adapter::driver::archives::zip(os).list("");
-    let zip_program = zip.first().map(String::as_str).unwrap_or_default();
     let own = vec![
         e(
             "document",
@@ -290,7 +301,7 @@ pub fn builtin(os: &str) -> Vec<Engine> {
             &[],
         ),
         e("text", Read, &["txt", "md", "csv", "tsv", "json", "toml", "yaml", "yml", "log"], &["internal:text"], &[]),
-        e("ooxml", Read, &["pptx", "xlsx"], &["internal:ooxml"], &[zip_program]),
+        e("ooxml", Read, &["pptx", "xlsx"], &["internal:ooxml"], &[]),
     ];
     let mut out = own;
     for entry in engines::table() {
@@ -361,7 +372,7 @@ mod tests {
         assert!(engine.check_declaration().unwrap_err().contains("unknown platform"), "a typo must not hide an engine everywhere");
 
         let ooxml_needs = |os| builtin(os).into_iter().find(|engine| engine.name == "ooxml").map(|engine| engine.needs);
-        assert_eq!(ooxml_needs("windows"), ooxml_needs("win32"), "the registry accepts the same OS aliases");
+        assert_eq!(ooxml_needs("windows"), Some(vec![]), "OOXML needs no external archive tool");
     }
 
     fn host_os() -> &'static str {

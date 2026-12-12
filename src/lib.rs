@@ -1,4 +1,6 @@
-//! A minimal compartment model.
+//! The CPT host. Pure policy rules live in `cpt-core`. This crate resolves identities,
+//! enforces permissions, preserves provenance and records decisions. Shared services
+//! and the bundled extensions use these guarantees (see docs/core-model.md).
 //!
 //! A folder holding `.label.toml` is one compartment (one compartment, `self`, or `common`).
 //! A folder holding `.cpt-root.toml` is a managed tree: everything below it must be in a

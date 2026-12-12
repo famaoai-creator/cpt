@@ -19,6 +19,7 @@ python3 c9_cross_filter.py
 python3 c10_python_client_timeout.py
 python3 c11_discovery.py
 python3 c12_driver_rounds.py
+python3 c13_session_review.py
 uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使います
 ```
 
@@ -77,6 +78,10 @@ uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使いま�
 **今のファイルで解除を数える（8手）**。上の順にしても、`of_path` は解除（`cpt release`）を、そのときのファイルの内容で数えます。promote が A の情報を含むバイトを読んだ後に、セッションが B だけの内容に書き換え、人がそれを確かめて解除すると、promote は読んだ（解除されていない）バイトを、解除済みとして common に写します。直し方：`origin::of_content` は、読んだバイトの sha256 に対する解除だけを数えます。promote と promote_skill はこれを使います。
 
 ガードを1つずつ外した変種では、それぞれ反例が出ます。合意の読み取りで第三者の印を見ない（4手）、promote が印を見ない（5手）、チャネルが refusal を見ない（2手）、内容が変わっても解除が続く（5手）です。
+
+### C13 セッションの接続と提出後の再判定
+
+`policy::check_session_destinations` と `handoff::review_delivered` の有限モデルです。接続先800通り、再判定768通りで成立しました。由来元またはプロバイダーを無視する変種、明示的な委任を省く変種、受理取り消し後に古い助言を使う変種では反例が出ます。由来が記録済みで、作業ごとのロックが効く前提です。実ファイルやネットワークはモデルに含めていません。
 
 ## 前提と限界
 

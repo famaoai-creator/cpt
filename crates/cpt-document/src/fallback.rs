@@ -67,17 +67,24 @@ fn entries(path: &Path) -> Result<Vec<(String, String)>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{} is not a readable zip package: {e}", path.display()))?;
     let mut out = Vec::new();
+    let mut remaining = crate::ops::MAX_OP_INPUT_BYTES;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if !entry.is_file() {
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
-        if data.len() <= 16 * 1024 * 1024 {
-            out.push((name, String::from_utf8_lossy(&data).into_owned()));
+        if !(name.starts_with("ppt/slides/slide") || name.starts_with("xl/worksheets/sheet") || name == "xl/sharedStrings.xml") || !name.ends_with(".xml") {
+            continue;
         }
+        let limit = remaining.min(16 * 1024 * 1024);
+        let mut data = Vec::new();
+        entry.take(limit as u64 + 1).read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
+        if data.len() > limit {
+            return Err(format!("{name}: OOXML text exceeds the fallback reader limit. Split the document into smaller parts"));
+        }
+        remaining -= data.len();
+        out.push((name, String::from_utf8_lossy(&data).into_owned()));
     }
     Ok(out)
 }
@@ -98,6 +105,15 @@ fn numbered<'a>(entries: &'a [(String, String)], prefix: &str) -> Vec<(usize, &'
 /// original internal reader accepted. Real malformed packages still fail in
 /// office_oxide first; this path is explicitly marked as incomplete.
 pub fn read_incomplete_ooxml(path: &Path, ext: &str) -> Result<ReadOutput, String> {
+    read_parts(path, ext, false)
+}
+
+pub(super) fn legacy_text(path: &Path) -> Result<String, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    read_parts(path, &ext, true).map(|r| r.markdown)
+}
+
+fn read_parts(path: &Path, ext: &str, contiguous: bool) -> Result<ReadOutput, String> {
     let entries = entries(path)?;
     let mut markdown = String::new();
     let mut result = DocumentRead::new(ext);
@@ -107,7 +123,8 @@ pub fn read_incomplete_ooxml(path: &Path, ext: &str) -> Result<ReadOutput, Strin
         if slides.is_empty() {
             return Err("incomplete pptx has no slide parts".into());
         }
-        for (position, xml) in slides {
+        for (index, (number, xml)) in slides.into_iter().enumerate() {
+            let position = if contiguous { index + 1 } else { number };
             markdown.push_str(&format!("## slide {position}\n"));
             for para in xml.split("</a:p>") {
                 let line: String = elements(para, "a:t").concat();
@@ -125,7 +142,8 @@ pub fn read_incomplete_ooxml(path: &Path, ext: &str) -> Result<ReadOutput, Strin
         if sheets.is_empty() {
             return Err("incomplete xlsx has no worksheet parts".into());
         }
-        for (position, xml) in sheets {
+        for (index, (number, xml)) in sheets.into_iter().enumerate() {
+            let position = if contiguous { index + 1 } else { number };
             markdown.push_str(&format!("## sheet {position}\n"));
             for row in xml.split("</row>") {
                 let mut cells = Vec::new();

@@ -1,6 +1,6 @@
 //! The work loop: a goal, the criteria that say it is done, evidence for each, and a
-//! person's verdict. Kyberion's mission lifecycle reduced to its kernel: nothing is
-//! delivered without evidence, and nothing is done until a person accepts it.
+//! verdict. Kyberion's mission lifecycle reduced to its kernel: nothing is
+//! delivered without evidence, and nothing is done until a person or delegated rule accepts it.
 //!
 //! Criteria are fixed when the work is opened:
 //! * `artifact <path>`: the file exists in the compartment; its SHA-256 is the evidence,
@@ -273,6 +273,8 @@ pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, 
                         w.last_error = l["error"].as_str().map(str::to_owned);
                     }
                     "retract" => {
+                        // A withdrawn acceptance invalidates the previous review.
+                        w.advice = None;
                         w.status = Status::Delivered;
                         w.out.clear();
                     }
@@ -670,10 +672,14 @@ pub fn accepted_artifact_proof(p: &Place, id: &str, criterion: usize) -> Result<
     accepted_artifact(p, id, criterion)
 }
 
-/// The person's verdict on delivered work. An accept copies every artifact into `out/`
+/// A person's or a rule's verdict on delivered work. An accept copies every artifact into `out/`
 /// (see [`crate::life::promote`]) and returns where they went.
 pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<Vec<PathBuf>, String> {
-    let _acceptance = lock_acceptance(p, id)?;
+    let acceptance = lock_acceptance(p, id)?;
+    verdict_locked(p, id, v, note, by, &acceptance)
+}
+
+pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &std::fs::File) -> Result<Vec<PathBuf>, String> {
     let w = get(p, id)?;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work gets a verdict", w.status).to_lowercase());

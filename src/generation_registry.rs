@@ -1,6 +1,6 @@
 //! Operator-registered generation extensions projected into the existing Engine seam.
 use crate::perceive::{Engine, Verb};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -12,13 +12,7 @@ const MAX_MANIFEST: u64 = 64 * 1024;
 
 pub use cpt_perception::Registration;
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum Backend {
-    Comfyui,
-    ModelTool,
-    HttpApi,
-}
+use cpt_perception::Backend;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
@@ -92,7 +86,7 @@ impl Entry {
         if manifest.platforms.iter().any(|os| !matches!(os.as_str(), "darwin" | "linux" | "win32")) {
             return Err("platforms accepts darwin, linux and win32".into());
         }
-        if matches!(manifest.backend, Backend::HttpApi) && !manifest.network {
+        if manifest.backend.requires_network() && !manifest.network {
             return Err("http-api requires explicit network: true".into());
         }
         let mut engine = Engine {

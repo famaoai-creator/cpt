@@ -31,6 +31,9 @@ jobs:
       - name: cargo fmt --check
         run: cargo +stable fmt --all -- --check
 
+      - name: Test pure policy in isolation
+        run: cargo +stable test --locked -p cpt-core
+
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

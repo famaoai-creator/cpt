@@ -315,3 +315,23 @@ fn a_skill_that_links_to_another_compartment_stops_the_session_start() {
     let out = hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() });
     assert!(out.is_some_and(|o| o.contains("SKILL.md")), "the start is refused");
 }
+
+#[test]
+fn connections_follow_current_owners_across_sessions_and_rewrites() {
+    let t = Tree::new();
+    t.w("b/.label.toml", "compartment='company-b'\nallow=['web']\n");
+    let web = |sid| t.call("company-b", sid, "WebSearch", "b/issues.md");
+    assert_eq!(web("s1"), None);
+    assert_eq!(t.call("company-b", "s1", "Read", "a/to-b/price.md"), None);
+    assert!(web("s1").unwrap().contains("company-a"));
+    assert_eq!(t.last()["allowed"], false);
+    assert_eq!(web("clean"), None);
+    t.write("company-b", "s1", "b/copy.md");
+    assert_eq!(t.call("company-b", "s2", "Read", "b/copy.md"), None);
+    assert!(web("s2").is_some());
+    t.w("a/.label.toml", "compartment='company-a'\nallow=['web']\n");
+    assert_eq!(web("s2"), None);
+    fs::remove_file(t.p("a/.label.toml")).unwrap();
+    assert!(web("s2").is_some());
+    assert_eq!(t.last()["allowed"], false);
+}

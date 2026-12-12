@@ -426,3 +426,14 @@ fn what_a_connector_given_hosts_may_be_told_to_open() {
         assert!(refused(bad.clone()), "{bad}");
     }
 }
+
+#[test]
+fn bridge_refuses_a_read_after_a_foreign_origin_enters_the_run() {
+    let t = tree("");
+    t.label("a", "company-a", "");
+    cpt::audit::append(&t.root, &json!({"allowed":true,"access":"read","run":"r1","agreement":"nda","compartment":"company-a"})).unwrap();
+    let (_, out) = run_bridge(&t, &[], &[INIT, CALL_SEARCH].join("\n"));
+    assert!(out.contains("company-a"), "{out}");
+    assert!(!fs::read_to_string(t.config.join("seen.jsonl")).unwrap_or_default().contains("search"));
+    assert!(audit_lines(&t).iter().any(|e| e["access"] == "bridge" && e["allowed"] == false));
+}

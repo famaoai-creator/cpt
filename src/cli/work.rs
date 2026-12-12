@@ -166,6 +166,19 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             work::deliver(&p, id, &note_of(&args)?, &by)?;
             print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
         }
+        ["review", id, "--auto"] => {
+            if env_session.is_some() || under_a_session() {
+                return Err(CptError::people_only("a session cannot decide its own work"));
+            }
+            let state = state_dir().ok_or("HOME is not set")?;
+            let policy = cpt::autonomy::load(&config_dir().ok_or("HOME is not set")?)?;
+            let decision = cpt::handoff::review_delivered(&p, &state, &policy, id)?;
+            print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?);
+            if decision["as"] != "live" {
+                eprintln!("cpt: {decision}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         ["review", id] => return review(&p, id, env_session),
         ["review", id, flags @ ..] => return review_given(&p, id, flags, env_session),
         ["retract", id, "--reason", reason @ ..] if !reason.is_empty() => {

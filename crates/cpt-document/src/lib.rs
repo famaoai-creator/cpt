@@ -119,6 +119,23 @@ fn office_ocr_pass(read: &mut ReadOutput, path: &Path, callback: OcrCallback) {
     }
 }
 
+/// The compatibility reader returns text only, with contiguous section numbers.
+pub fn read_ooxml_text(input: &Path) -> Result<String, String> {
+    fallback::legacy_text(input)
+}
+
+pub fn may_try_fallback(input: &Path, error: &str) -> bool {
+    input.extension().and_then(|x| x.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) && !error.contains("password-protected")
+}
+
+pub fn check_ocr_input(input: &Path) -> Result<(), String> {
+    let ext = input.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !supported_extension(&ext) || !matches!(ext.as_str(), "pdf" | "pptx" | "docx" | "xlsx" | "xlsm") {
+        return Err(format!("cpt read --ocr reads documents with images (pdf, pptx, docx, xlsx); .{ext} has no embedded images to recognize"));
+    }
+    Ok(())
+}
+
 /// Whether this extension has a cpt-document reader.
 pub fn supported_extension(ext: &str) -> bool {
     matches!(

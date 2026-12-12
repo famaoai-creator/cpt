@@ -32,7 +32,7 @@ Start here:
   cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
                                            knowledge/); --until: its last day, then its sessions only
-                                           read for --grace days, then nothing uses it  [person]
+                                           read for --grace days, then nothing uses it  [person or new rule]
   cpt run [--llm <name>] [--role <role>] [--model <m>] [--effort <e>] [--ref <id>]
           [--carries <owner>:<agreement>]... [--print] [-- <agent args>...]
                                            start the agent of an LLM the label allows (Claude Code,
@@ -53,8 +53,8 @@ Start here:
   cpt agenda done|reopen <id> [--reason <why>] | cancel <id> --reason <why>
   cpt agenda accept <proposal> [--title <t>] [--at <when>] [--end <when>] [--kind <k>] | decline <proposal> [--reason <why>]
                                            the person's (<when>: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone)
-  cpt label show | set <compartment>       the compartments' labels; set: the person writes one (JSON text, was
-                                           on stdin), checked, recorded  [person]
+  cpt label show | set <compartment>       the compartments' labels; set: write one (JSON text, was
+                                           on stdin), checked, recorded  [person or label rule]
   cpt label check <compartment>            read only: would the label text on stdin ({\"text\"}) hold, and what it widens
   cpt def add <compartment> <file> | change <compartment> <file> [--was <sha256>]
                                            install one typed definition (TOML: schema = \"cpt.<type>/<n>\",
@@ -80,7 +80,7 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt filter check <c> <file> [--stage intake|fact|act|send]
                                            what cpt's filters say about a content (filters.toml)
   cpt filter list [--compartment <c>]          what filters flagged, hold or refused
-  cpt filter pass <c> <sha256> --reason <text>  let held content through  [person]
+  cpt filter pass <c> <sha256> --reason <text>  let held content through  [person or filter rule]
   cpt judgment stats                       each judge's record against the person's later decisions
   cpt judgment list [--judge <role:r|judge:id>]  the judgments recorded
   cpt process replay <file> --compartment <c>  where a candidate declaration would have sent each recorded
@@ -90,7 +90,7 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt matter show <c>/<id>                 one matter: its path, facts, works and values
   cpt matter tick                          open matters, ask the sources, pass edges (also in cpt autonomy tick)
   cpt matter move <c>/<id> --to <state> [--reason <why>]
-                                           along an edge declared for a person  [person]
+                                           along an edge declared for a person  [person or move rule]
   cpt matter abandon <c>/<id> --reason <why>
                                            end a matter (anyone outside sessions: it only narrows)
   cpt act list [--compartment <c>] | show <c>/<id>
@@ -116,11 +116,11 @@ Knowledge (each compartment's knowledge/ folder; common/knowledge/ is read by ev
   cpt knowledge snapshot [--note <owner> <note>]  scoped JSON lines for an operator integration
   cpt knowledge used <work> <criterion> <owner> <note> <sha256>  attest use in an accepted artifact
   cpt knowledge recipe-observations <recipe@version> <start> [<cutoff>]
-  cpt knowledge adopt-recipe <recipe@version> <definition-sha256> <evaluation-sha256> <cutoff>  [person]
+  cpt knowledge adopt-recipe <recipe@version> <definition-sha256> <evaluation-sha256> <cutoff>  [person or knowledge rule]
   cpt knowledge measure-recipe <recipe@version>
                                            list: the notes, what they carry, the sessions' proposals;
                                            promote: make a note common (never one carrying another
-                                           compartment's information)  [person]
+                                           compartment's information)  [person or knowledge rule]
 
 Decisions (a compartment's ledger: who decided what on which issue, when and how; run inside its folder):
   cpt decisions [list [<case>]] [--as-of <time>] [--known-at <time>] [--all]
@@ -130,15 +130,15 @@ Decisions (a compartment's ledger: who decided what on which issue, when and how
                                            one issue with its whole history
   cpt decisions raise <case> --title <text> [--subject <s>] [--ref <id>]
   cpt decisions propose <case> <issue> --value <v> [--reason <text>]
-                                           sessions may raise and propose; the rest is the person's
+                                           sessions may raise and propose; the rest needs a person or a decisions rule
   cpt decisions decide <case> <issue> --value <v> --by <kind:id> [--role <r>] --at <time> [--via <v>]
           [--evidence <file>[=<kind>]]... [--options <json>] [--supersedes <E-id> --change overturn|change
-          --reason <text>]                 record a decision (a customer's too: --by customer:acme/suzuki)  [person]
-  cpt decisions confirm <case> <issue> --at <time> --evidence <file>[=<kind>]... [--by <kind:id>] [--via <v>]  [person]
-  cpt decisions reopen <case> <issue> --at <time> --reason <text>  [person]
-  cpt decisions withdraw <case> <issue> --at <time> --reason <text>  [person]
+          --reason <text>]                 record a decision (a customer's too: --by customer:acme/suzuki)  [person or decisions rule]
+  cpt decisions confirm <case> <issue> --at <time> --evidence <file>[=<kind>]... [--by <kind:id>] [--via <v>]  [person or decisions rule]
+  cpt decisions reopen <case> <issue> --at <time> --reason <text>  [person or decisions rule]
+  cpt decisions withdraw <case> <issue> --at <time> --reason <text>  [person or decisions rule]
   cpt decisions correct <case> <E-id> --reason <text> [--title <t>] [--value <v>] [--by <kind:id>] [--at <time>]
-          [--via <v>] [--evidence <file>[=<kind>]]...  a record that was wrong from the start  [person]
+          [--via <v>] [--evidence <file>[=<kind>]]...  a record that was wrong from the start  [person or decisions rule]
   cpt decisions affected                   works resting on decisions that no longer stand
   cpt decisions policy                     <config>/ledger.toml as it applies here
                                            times: 2026-11-20 or 2026-11-20T15:00+09:00
@@ -268,6 +268,7 @@ People only (at a terminal, outside cpt run; a program outside sessions too, whe
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
   cpt work review <id>                     run the checks, answer the questions, give the verdict
+  cpt work review <id> --auto              apply an opted-in rule to a reviewed recipe delivery
   cpt work review <id> --verdict accept|rework|reject [--note T] [--answer <i>=yes|no ...]
                                            the same without questions (the person's console): checks are
                                            not run here, questions are answered by --answer  [person]
@@ -384,7 +385,7 @@ Documents and media (engines the data's label allows; checked and logged):
                                            environments): where each stands on this OS, what an
                                            install would run (Kyberion's tool-runtimes records)
   cpt tools install|pin|remove <id>...     install into cpt's managed folder, record its hash (a
-                                           changed pinned tool is not used), or remove  [person]
+                                           changed pinned tool is not used), or remove  [person or tools rule]
 
 Intake (what comes into the compartments: the labels' [intake.<name>] and [recipe.<name>]):
   cpt intake [status] [<dir>]              each source: armed or what it misses, last run, stalled
@@ -402,7 +403,7 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
                                            proposals, and those still waiting for it
   cpt intake dispatch <c>/<source>/<sid> <compartment>|--keep
                                            send it to a compartment that accepts it (the one proposed or
-                                           another), or keep it where it came in  [person]
+                                           another), or keep it where it came in  [person or dispatch rule]
   cpt intake triage [me|others|info|all] [--compartment <c>]
                                            what the classifier said items ask of whom: your own
                                            actions (me, the default; also in cpt queue), the actions of
@@ -414,7 +415,7 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
                                            the OS's scheduled run of cpt intake poll (launchd, systemd
                                            user timer, Task Scheduler): what it would write and run
   cpt intake schedule install|remove [--every <dur>] [<dir>]
-                                           put it in place or take it away  [person]
+                                           put it in place or take it away  [person or schedule rule]
 
 Loops (<config>/loops.toml [loop.<name>]: a program the OS runs for a compartment, such as an
 extension's tick; held by all, compartment:<c> or loop:<name>):
@@ -440,7 +441,7 @@ borrowing compartment asks for it via devices. Backends and extra classes are de
                                            [outside sessions]
   cpt device [list]                        available input and output devices and what each needs
   cpt device status [<dir>]                the personal compartment, focus, device sources and lending
-  cpt device doctor [<device>...]          try screen and window, or the named devices, once [person]
+  cpt device doctor [<device>...]          try screen and window, or the named devices, once [person or capture rule]
   cpt device capture <source> [<dir>]      capture and land the named source in an inbox [person,
                                            or a capture rule for screen and window]
 
@@ -457,7 +458,7 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
   cpt secret set|remove <compartment> <name>
                                            store (typed, not shown) or remove a compartment's secret, for
                                            its API key (key_secret) or connectors ({secret:<name>})
-                                           [person]
+                                           [person or secret-set or secret-remove rule]
   (secret list also names the secrets the connections a compartment's label allows still need: missing)
 
 Low-level:
@@ -589,6 +590,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             | ["autonomy", "tick", ..]
             | ["channel", "poll"]
             | ["work", "run", ..]
+            | ["work", "review", _, "--auto"]
             | ["store", ..]
             | ["dialog", ..]
             | ["settings", ..]
