@@ -26,6 +26,7 @@
 //! the person's queue (the autonomy round of a scheduled intake poll, another loop's run,
 //! `cpt queue`) tells the person once per stall, in the loop's compartment's queue.
 
+use crate::intake::duration_words as words;
 use crate::label::CompartmentId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -213,7 +214,8 @@ pub fn log_of(state: &Path, name: &str, r: &Record) -> PathBuf {
     r.log.clone().unwrap_or_else(|| dir(state).join(format!("{name}.log")))
 }
 
-/// Why a loop is stalled, if it is.
+/// Why a loop is stalled, if it is. Its durations are in a person's words (`29h38m`); the
+/// numbers of `status` stay in seconds.
 pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     if r.failures >= 2 {
         return Some(format!("failed {} times in a row (last: {})", r.failures, r.error.as_deref().unwrap_or("?")));
@@ -227,20 +229,20 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
             // named in the environment is under the person's home.
             let state = std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).unwrap_or_default();
             let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&state]).map(|h| format!("; {h}")).unwrap_or_default();
-            return Some(format!("installed {}s ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", now - i, l.name));
+            return Some(format!("installed {} ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", words(now - i), l.name));
         }
     }
     // A run going on (no timeout) for longer than stall_after: the person is told, the run
     // is left alone.
     if let (Some(s), None) = (r.started_at, r.finished_at.filter(|f| Some(*f) >= r.started_at)) {
         if l.timeout == 0 && now - s > l.stall_after {
-            return Some(format!("one run has gone on for {}s (stall_after {}s; timeout none: it is not stopped)", now - s, l.stall_after));
+            return Some(format!("one run has gone on for {} (stall_after {}; timeout none: it is not stopped)", words(now - s), words(l.stall_after)));
         }
     }
     let since = r.ok_at.or(r.installed_at)?;
     (now - since > l.stall_after).then(|| match r.ok_at {
-        Some(_) => format!("no successful run for {}s (stall_after {}s)", now - since, l.stall_after),
-        None => format!("no successful run in {}s since it was installed", now - since),
+        Some(_) => format!("no successful run for {} (stall_after {})", words(now - since), words(l.stall_after)),
+        None => format!("no successful run in {} since it was installed", words(now - since)),
     })
 }
 
@@ -322,7 +324,7 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
             crate::platform::stop(child.id(), crate::platform::Stop::Tree);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("stopped after its timeout of {}s", l.timeout));
+            return Err(format!("stopped after its timeout of {}", words(l.timeout)));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -504,10 +506,45 @@ mod tests {
         (r.installed_at, r.started_at, r.finished_at) = (Some(0), Some(1), Some(2));
         assert_eq!(stalled(l, &r, 900), None);
         assert!(stalled(l, &r, 901).unwrap().contains("since it was installed"));
+        // The reason says how long as a person reads it, not in raw seconds.
+        assert_eq!(stalled(l, &r, 106_708).unwrap(), "no successful run in 29h38m since it was installed");
         r.ok_at = Some(1000);
+        assert_eq!(stalled(l, &r, 1000 + 3 * 86400 + 4 * 3600 + 5).unwrap(), "no successful run for 3d4h (stall_after 15m)");
         assert_eq!(stalled(l, &r, 1500), None);
         r.failures = 2;
         assert!(stalled(l, &r, 1500).unwrap().contains("2 times"));
+    }
+
+    #[test]
+    fn a_duration_is_said_in_the_words_it_is_written_in() {
+        use crate::intake::duration;
+        for (secs, said) in [
+            (0, "0s"),
+            (45, "45s"),
+            (59, "59s"),
+            (60, "1m"),
+            (61, "1m1s"),
+            (300, "5m"),
+            (3600, "1h"),
+            (3601, "1h"),
+            (3661, "1h1m"),
+            (10_800, "3h"),
+            (86_400, "24h"),
+            (106_708, "29h38m"),
+            (2 * 86_400, "2d"),
+            (3 * 86_400 + 4 * 3600 + 5 * 60, "3d4h"),
+            (30 * 86_400 + 59, "30d"),
+            (-5, "0s"),
+        ] {
+            assert_eq!(words(secs), said, "{secs}");
+        }
+        // Whole units come back as they were said.
+        for secs in [1, 45, 60, 300, 900, 3600, 10_800, 86_400, 2 * 86_400, 30 * 86_400] {
+            assert_eq!(duration(&words(secs)), Ok(secs), "{secs}");
+        }
+        for said in ["45s", "5m", "3h", "2d"] {
+            assert_eq!(words(duration(said).unwrap()), said);
+        }
     }
 
     #[test]
