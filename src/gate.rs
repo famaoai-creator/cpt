@@ -1,6 +1,6 @@
 //! The operator's gate: a program of the operator's (Kyberion, say) that cpt queue before a
 //! launch and before each tool call the compartment's rules allow. It may refuse; it can
-//! never allow what cpt refused, nor stand in for a person (`cpt release`, `cpt work review`).
+//! never allow what cpt refused, nor make a decision reserved for a person or delegated rule.
 //!
 //! ```toml
 //! # <config>/gate.toml

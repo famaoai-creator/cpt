@@ -272,6 +272,8 @@ fn office_files_are_read_without_extra_tools() {
     let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
     assert_eq!(p.text, "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n");
+    let legacy = perceive::act(Verb::Read, &out, None, &t.p("b"), &who, &env, &perceive::Pick::parse(Some("ooxml"), None).unwrap()).unwrap();
+    assert_eq!(legacy.results[0].text, p.text);
     let document = p.document.expect("document metadata");
     assert_eq!(document.schema, "cpt.document-read/1");
     assert_eq!(document.format, "pptx");

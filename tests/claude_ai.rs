@@ -356,3 +356,14 @@ fn the_label_must_allow_claude_too_and_a_role_narrows() {
     assert!(cpt::adapter::builtin::claude_ai::find(&list, "google").is_none());
     let _ = Path::new("");
 }
+
+#[test]
+fn hosted_call_checks_the_provider_against_the_runs_origins() {
+    let t = tree("\"codex\", \"claude\", \"claude-ai:Gmail\"");
+    fs::write(t.root.join("company-a/.label.toml"), "compartment='company-a'\nallow=['claude-ai:Gmail']\n").unwrap();
+    cpt::audit::append(&t.root, &json!({"allowed":true,"access":"read","run":"r1","agreement":"nda","compartment":"company-a"})).unwrap();
+    let r = t.mcp(None, &[call("claude_ai_call", json!({"connector":"Gmail","tool":"search_threads"}))]);
+    let (ok, out) = text(&r[0]);
+    assert!(!ok && out.contains("company-a") && out.contains("'claude'"), "{out}");
+    assert!(t.ran().is_none());
+}

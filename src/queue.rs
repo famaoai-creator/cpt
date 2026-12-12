@@ -16,89 +16,15 @@
 
 use crate::channel;
 use crate::label::CompartmentId;
-use crate::work::{self, Criterion, Status as WorkStatus, Verdict};
-use serde::{Deserialize, Serialize};
+use crate::work::{self, Status as WorkStatus, Verdict};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Decide,
-    Answer,
-    Inform,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum State {
-    Open,
-    Answered,
-    /// Decided elsewhere, or no longer waiting.
-    Closed,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Answer {
-    pub word: String,
-    #[serde(default)]
-    pub note: String,
-    pub by: String,
-    /// `terminal`, or `<compartment>/<channel>`.
-    pub via: String,
-    pub at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Posted {
-    pub channel: String,
-    pub place: String,
-    /// The posted message's id: replies in its thread are answers.
-    pub id: String,
-    /// The last reply read.
-    #[serde(default)]
-    pub read: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Question {
-    pub id: String,
-    pub compartment: CompartmentId,
-    pub kind: Kind,
-    /// For `decide`: the decision (accept, send, dispatch); `answer` and `inform` otherwise.
-    pub decision: String,
-    /// What it is about: `work:<c>:<id>`, `send:<c>:<id>`, `dispatch:<item>`, or a run.
-    pub subject: String,
-    pub title: String,
-    #[serde(default)]
-    pub options: Vec<String>,
-    pub created: i64,
-    pub from: String,
-    pub state: State,
-    #[serde(default)]
-    pub answer: Option<Answer>,
-    #[serde(default)]
-    pub posted: Vec<Posted>,
-    /// It holds (or is about) another compartment's information: it is shown, and answered,
-    /// at the terminal only; a channel gets only that it waits.
-    #[serde(default)]
-    pub carries: bool,
-    /// When it was last said again because it waits.
-    #[serde(default)]
-    pub reminded: Option<i64>,
-    /// Only the person answers it, at the terminal (an extension asked so: `cpt dialog`).
-    /// It may be shown elsewhere; an answer from elsewhere is refused.
-    #[serde(default)]
-    pub person_only: bool,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Store {
-    next: u64,
-    questions: Vec<Question>,
-}
-
+pub use cpt_services::queue::{Answer, Kind, Posted, State, KEEP_DAYS};
+pub type Question = cpt_services::queue::Question<CompartmentId>;
+type Store = cpt_services::queue::Store<CompartmentId>;
+type Waiting = cpt_services::queue::Waiting<CompartmentId>;
 fn path(state: &Path) -> PathBuf {
     state.join("queue").join("queue.json")
 }
@@ -136,20 +62,6 @@ fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, crate::CptErr
     Ok(out)
 }
 
-/// How long an answered or closed question is kept in the queue (the audit log keeps
-/// what was answered, by whom, for good).
-pub const KEEP_DAYS: i64 = 30;
-
-impl State {
-    pub fn word(self) -> &'static str {
-        match self {
-            State::Open => "open",
-            State::Answered => "answered",
-            State::Closed => "closed",
-        }
-    }
-}
-
 /// `s` on one line (runs of white space made one space), cut to `n` characters.
 fn clip(s: &str, n: usize) -> String {
     cpt_client::clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), n)
@@ -157,9 +69,6 @@ fn clip(s: &str, n: usize) -> String {
 
 /// What waits on the person now, read from where it lives.
 /// One decision that waits: (compartment, decision, subject, title, options).
-/// One decision that waits: (compartment, decision, subject, title, options, carries).
-type Waiting = (CompartmentId, String, String, String, Vec<String>, bool);
-
 fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let mut out = Vec::new();
     for c in crate::intake::compartments(root)? {
@@ -323,52 +232,10 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
 /// made elsewhere (a person at `cpt work review`, a rule) closes its question.
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
     let w = waiting(root, state)?;
-    let waits: std::collections::HashSet<String> = w.iter().map(|x| x.2.clone()).collect();
     let keep: std::collections::HashMap<CompartmentId, i64> =
         crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
-        for q in s.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Decide) {
-            if let Some(x) = w.iter().find(|x| x.2 == q.subject) {
-                q.carries = x.5;
-            }
-            if !waits.contains(&q.subject) {
-                q.state = State::Closed;
-                q.answer.get_or_insert(Answer { word: String::new(), note: "decided elsewhere".into(), by: String::new(), via: String::new(), at: now });
-            }
-        }
-        // What is done is kept a while, then left to the audit log.
-        s.questions.retain(|q| {
-            let limit = keep.get(&q.compartment).copied().unwrap_or(KEEP_DAYS * 86_400);
-            q.state == State::Open || now - q.answer.as_ref().map(|a| a.at).unwrap_or(q.created) < limit
-        });
-        let mut open: std::collections::HashSet<String> = s.questions.iter().filter(|q| q.state == State::Open).map(|q| q.subject.clone()).collect();
-        for (c, decision, subject, title, options, carries) in w {
-            if !open.insert(subject.clone()) {
-                continue;
-            }
-            let id = format!("q{}", s.next.max(1));
-            s.next = s.next.max(1) + 1;
-            // Letting held content through is the person's, at the terminal.
-            // An extension grant too: applied at the terminal, never on a channel.
-            let person_only = decision == "filter" || decision == "ext";
-            s.questions.push(Question {
-                id,
-                compartment: c,
-                kind: Kind::Decide,
-                decision,
-                subject,
-                title,
-                options,
-                created: now,
-                from: "cpt".into(),
-                state: State::Open,
-                answer: None,
-                posted: Vec::new(),
-                carries,
-                reminded: None,
-                person_only,
-            });
-        }
+        s.sync(w, &keep, now);
         Ok(s.questions.clone())
     })
 }
@@ -451,8 +318,7 @@ pub(crate) fn put_referenced(
             }
             return Ok(existing.id.clone());
         }
-        let id = format!("q{}", s.next.max(1));
-        s.next = s.next.max(1) + 1;
+        let id = s.next_id();
         let decision = if kind == Kind::Answer { "answer" } else { "inform" };
         s.questions.push(Question {
             id: id.clone(),
@@ -555,7 +421,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             let (_, c, wid) = (parts.next(), q.compartment.clone(), parts.next().ok_or("bad subject")?);
             let place = work::place(Some(&c), &crate::intake::compartments(root)?.into_iter().find(|x| x.id == c).ok_or("not active")?.dir)?;
             let w = work::show(&place, wid)?;
-            let open = w.criteria.iter().enumerate().any(|(i, x)| !matches!(x, Criterion::Artifact(_)) && !w.evidence.get(&i).is_some_and(|e| e.ok));
+            let open = w.pending_review().next().is_some();
             if word == "accept" && open {
                 return Err(format!("work {wid} has a check to run or a question to answer: review it at the terminal (cpt work review {wid})").into());
             }

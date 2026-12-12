@@ -1,6 +1,6 @@
 //! The work loop: a goal, the criteria that say it is done, evidence for each, and a
-//! person's verdict. Kyberion's mission lifecycle reduced to its kernel: nothing is
-//! delivered without evidence, and nothing is done until a person accepts it.
+//! verdict. Kyberion's mission lifecycle reduced to its kernel: nothing is
+//! delivered without evidence, and nothing is done until a person or delegated rule accepts it.
 //!
 //! Criteria are fixed when the work is opened:
 //! * `artifact <path>`: the file exists in the compartment; its SHA-256 is the evidence,
@@ -20,134 +20,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "spec", rename_all = "lowercase")]
-pub enum Criterion {
-    Artifact(PathBuf),
-    Check(String),
-    Ask(String),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    Open,
-    Delivered,
-    Accepted,
-    Rejected,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-    /// Done.
-    Accept,
-    /// Not yet: back to open.
-    Rework,
-    /// Will not be done.
-    Reject,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Evidence {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Work {
-    pub id: String,
-    pub compartment: CompartmentId,
-    pub goal: String,
-    #[serde(skip)]
-    pub(crate) opened_seq: u64,
-    pub opened_sha256: String,
-    pub criteria: Vec<Criterion>,
-    pub opened_by: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<SourceReference>,
-    pub status: Status,
-    /// Latest evidence per criterion (index into `criteria`).
-    pub evidence: BTreeMap<usize, Evidence>,
-    pub notes: Vec<String>,
-    /// The recipe (`name@version`) that opened it, and whose agent does it.
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    pub from: Option<FromRecipe>,
-    /// Times it was handed to an agent, and the conversation to continue.
-    pub handoffs: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<String>,
-    /// The role the conversation was with: another role starts a new one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_role: Option<String>,
-    pub reworks: u32,
-    /// Waits for its agent: opened by a recipe with `run`, or sent back for rework since
-    /// it was last handed on.
-    pub due: bool,
-    /// Why it waits for nobody: the matter that opened it ended (was abandoned, or reached
-    /// a final state) while it was open or delivered. Such a work is never `due`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub matter_ended: Option<String>,
-    /// The reviewer's note of the last rework: what the agent is told next.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rework_note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    /// The reviewing agent's advice on the last delivery: its first word (ok, concerns),
-    /// and the text. The person decides.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub advice: Option<Value>,
-    /// When it was handed on (the log's times).
-    #[serde(skip)]
-    pub handed_at: Vec<String>,
-    /// An orchestrator's last plan (its steps' ids, roles and files), and the steps run.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plan: Option<Value>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<Value>,
-    /// Where the last accept put the results in `out/`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub out: Vec<PathBuf>,
-    /// The decisions it rests on (`<case>/<E-id>` of the ledger): when one no longer
-    /// stands, `cpt decisions affected` names the work.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub decisions: Vec<String>,
-}
-
-/// One externally owned revision imported into CPT Work.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceReference {
-    pub reference: String,
-    pub sha256: String,
-}
-
-/// What a recipe says of the works it opens.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FromRecipe {
-    pub recipe: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipe_sha256: Option<String>,
-    /// The role of the label its agent runs as.
-    #[serde(rename = "run_as", skip_serializing_if = "Option::is_none", default)]
-    pub run: Option<String>,
-    pub rounds: u32,
-    /// The role whose agent advises the reviewer.
-    #[serde(rename = "review_by", skip_serializing_if = "Option::is_none", default)]
-    pub review: Option<String>,
-    /// The role whose agent plans the work and directs the team (instead of run).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub orchestrate: Option<String>,
-    /// The item it was opened for (`inbox/<source>/<file>`, in the compartment's folder):
-    /// what cpt's filters look at before an agent reads it.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub item: Option<String>,
-    /// The item's hash when an intake opened it: one work per recipe, item and content,
-    /// even when the intake's own note of it was not saved.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub item_sha256: Option<String>,
-}
+pub use cpt_work::work::{Criterion, Evidence, FromRecipe, SourceReference, Status, Verdict};
+pub type Work = cpt_work::work::Work<CompartmentId>;
 
 /// Who acts: a person at a terminal, or an agent (named by its run).
 pub fn actor(person: bool, run: Option<&str>) -> String {
@@ -180,128 +54,7 @@ pub fn load(root: &Path, compartment: &CompartmentId) -> Result<BTreeMap<String,
 }
 
 pub(crate) fn load_at(index: &crate::index::Index, compartment: &CompartmentId, cutoff: u64) -> Result<BTreeMap<String, Work>, String> {
-    let mut works: BTreeMap<String, Work> = BTreeMap::new();
-    for l in index.works_before(compartment.as_str(), cutoff)? {
-        if l["access"] != "work" || l["compartment"] != compartment.as_str() {
-            continue;
-        }
-        let id = l["work"].as_str().unwrap_or_default().to_owned();
-        let by = l["by"].as_str().unwrap_or_default().to_owned();
-        match l["event"].as_str() {
-            // A second open of one id (a log written before ids were taken under a lock)
-            // does not replace the first.
-            Some("open") if works.contains_key(&id) => {}
-            Some("open") => {
-                let criteria: Vec<Criterion> = serde_json::from_value(l["criteria"].clone()).map_err(|e| e.to_string())?;
-                let from: Option<FromRecipe> = l.get("recipe").and_then(|_| serde_json::from_value(l.clone()).ok());
-                let due = from.as_ref().is_some_and(|f| f.run.is_some() || f.orchestrate.is_some());
-                works.insert(
-                    id.clone(),
-                    Work {
-                        id,
-                        opened_seq: l["seq"].as_u64().ok_or("work event has no sequence")?,
-                        opened_sha256: l["hash"].as_str().ok_or("work event has no hash")?.to_owned(),
-                        compartment: compartment.clone(),
-                        goal: l["goal"].as_str().unwrap_or_default().into(),
-                        criteria,
-                        opened_by: by,
-                        source: l.get("source").map(|value| serde_json::from_value(value.clone())).transpose().map_err(|err| err.to_string())?,
-                        status: Status::Open,
-                        evidence: BTreeMap::new(),
-                        notes: Vec::new(),
-                        from,
-                        handoffs: 0,
-                        conversation: None,
-                        last_role: None,
-                        reworks: 0,
-                        due,
-                        matter_ended: None,
-                        rework_note: None,
-                        last_error: None,
-                        advice: None,
-                        handed_at: Vec::new(),
-                        plan: None,
-                        steps: Vec::new(),
-                        out: Vec::new(),
-                        decisions: Vec::new(),
-                    },
-                );
-            }
-            Some(ev) => {
-                let w = works.get_mut(&id).ok_or_else(|| format!("audit log names unknown work {id}"))?;
-                if let Some(n) = l["note"].as_str().filter(|n| !n.is_empty()) {
-                    w.notes.push(format!("{ev} by {by}: {n}"));
-                }
-                match ev {
-                    "basis" => {
-                        for d in l["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                            if !w.decisions.iter().any(|x| x == d) {
-                                w.decisions.push(d.to_owned());
-                            }
-                        }
-                    }
-                    "evidence" => {
-                        let i = l["criterion"].as_u64().unwrap_or(u64::MAX) as usize;
-                        let e: Evidence = serde_json::from_value(l["result"].clone()).map_err(|e| e.to_string())?;
-                        w.evidence.insert(i, e);
-                    }
-                    "deliver" => {
-                        w.status = Status::Delivered;
-                        w.advice = None;
-                    }
-                    "advice" => {
-                        w.advice = Some(json!({ "by": by, "role": l["role"], "verdict": l["verdict"], "run": l["run"], "error": l["error"],
-                                                "file": l["advice"]["file"], "sha256": l["advice"]["sha256"], "chars": l["advice"]["chars"] }))
-                    }
-                    "plan" if l["steps"].is_array() => w.plan = Some(json!({ "round": l["round"], "steps": l["steps"], "role": l["role"] })),
-                    "step" | "direct" | "plan" => {
-                        w.steps.push(json!({ "event": l["event"], "step": l["step"], "role": l["role"], "outcome": l["outcome"],
-                                             "mode": l["mode"], "error": l["error"], "run": l["run"], "time": l["time"] }));
-                    }
-                    "handoff" => {
-                        w.handoffs += 1;
-                        w.handed_at.push(l["time"].as_str().unwrap_or_default().to_owned());
-                        // A handoff that ended in error delivered nothing, so the work is due
-                        // for a bounded retry (rounds and the recipe's daily limit still apply).
-                        // A completed turn that simply wrote nothing stays stuck for a person.
-                        w.due =
-                            l["error"].is_string() && w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
-                        if let Some(c) = l["conversation"].as_str() {
-                            w.conversation = Some(c.to_owned());
-                        }
-                        w.last_role = l["role"].as_str().map(str::to_owned);
-                        w.last_error = l["error"].as_str().map(str::to_owned);
-                    }
-                    "retract" => {
-                        w.status = Status::Delivered;
-                        w.out.clear();
-                    }
-                    "verdict" => {
-                        if let Ok(out) = serde_json::from_value::<Vec<PathBuf>>(l["out"].clone()) {
-                            w.out = out;
-                        }
-                        w.status = match serde_json::from_value(l["verdict"].clone()).map_err(|e| e.to_string())? {
-                            Verdict::Accept => Status::Accepted,
-                            Verdict::Reject => Status::Rejected,
-                            Verdict::Rework => {
-                                w.reworks += 1;
-                                w.rework_note = l["note"].as_str().map(str::to_owned);
-                                w.due = w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
-                                // Answers and check results belong to the review that gave
-                                // them: the next delivery is reviewed afresh.
-                                let criteria = &w.criteria;
-                                w.evidence.retain(|i, _| matches!(criteria.get(*i), Some(Criterion::Artifact(_))));
-                                Status::Open
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None => {}
-        }
-    }
-    Ok(works)
+    cpt_work::work::fold(compartment, index.works_before(compartment.as_str(), cutoff)?)
 }
 
 fn append(root: &Path, compartment: &CompartmentId, work: &str, event: &str, by: &str, mut extra: Value) -> Result<(), String> {
@@ -670,21 +423,21 @@ pub fn accepted_artifact_proof(p: &Place, id: &str, criterion: usize) -> Result<
     accepted_artifact(p, id, criterion)
 }
 
-/// The person's verdict on delivered work. An accept copies every artifact into `out/`
+/// A person's or a rule's verdict on delivered work. An accept copies every artifact into `out/`
 /// (see [`crate::life::promote`]) and returns where they went.
 pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<Vec<PathBuf>, String> {
-    let _acceptance = lock_acceptance(p, id)?;
+    let acceptance = lock_acceptance(p, id)?;
+    verdict_locked(p, id, v, note, by, &acceptance)
+}
+
+pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &std::fs::File) -> Result<Vec<PathBuf>, String> {
     let w = get(p, id)?;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work gets a verdict", w.status).to_lowercase());
     }
     if v == Verdict::Accept {
         let mut gaps = artifact_gaps(&w);
-        for (i, c) in w.criteria.iter().enumerate() {
-            if !matches!(c, Criterion::Artifact(_)) && !w.evidence.get(&i).is_some_and(|e| e.ok) {
-                gaps.push(format!("criterion {i}: not passed at review"));
-            }
-        }
+        gaps.extend(w.pending_review().map(|i| format!("criterion {i}: not passed at review")));
         if !gaps.is_empty() {
             return Err(format!("cannot accept {id}: {}", gaps.join("; ")));
         }

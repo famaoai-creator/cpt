@@ -1,0 +1,6 @@
+[package]
+name = "cpt-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Pure authority and information-flow rules shared by CPT enforcement points"

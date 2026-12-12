@@ -27,7 +27,7 @@ pub fn observations(p: &Place, recipe: &str, start: u64, cutoff: Option<u64>) ->
     }
     let mut items = Vec::new();
     for work in work::load_at(&index, &p.compartment, cutoff)?.into_values() {
-        if work.opened_seq < start {
+        if work.opened_seq() < start {
             continue;
         }
         if let Some(origin) = work.from.as_ref().filter(|origin| origin.recipe == recipe) {
@@ -35,7 +35,7 @@ pub fn observations(p: &Place, recipe: &str, start: u64, cutoff: Option<u64>) ->
                 return Err("recipe observation window contains more than 10,000 Work items".into());
             }
             items.push(json!({
-                "work": work.id, "opened_seq": work.opened_seq, "status": work.status,
+                "work": work.id, "opened_seq": work.opened_seq(), "status": work.status,
                 "reworks": work.reworks, "handoffs": work.handoffs, "recipe_sha256": origin.recipe_sha256,
             }));
         }

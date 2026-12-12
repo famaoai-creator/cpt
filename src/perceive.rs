@@ -553,10 +553,7 @@ fn read_fetched(
 /// in the same box a standalone image read would use. Nothing is written outside
 /// cpt's scratch folders.
 pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> Result<(), String> {
-    let ext = input.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !cpt_document::supported_extension(&ext) || !matches!(ext.as_str(), "pdf" | "pptx" | "docx" | "xlsx" | "xlsm") {
-        return Err(format!("cpt read --ocr reads documents with images (pdf, pptx, docx, xlsx); .{ext} has no embedded images to recognize"));
-    }
+    cpt_document::check_ocr_input(input)?;
     let registry = Registry::load(env.config_dir, env.state_dir)?;
     let ocr = with_role("ocr");
     let engine = ocr.iter().find(|e| usable(e, Some(&registry)).is_ok()).cloned().ok_or_else(|| {
@@ -1562,10 +1559,7 @@ fn run_engine(
         Some(cpt_perception::InternalEntry::Document) => {
             return match cpt_document::read_path(input) {
                 Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document), payload: None }),
-                Err(error)
-                    if input.extension().and_then(|x| x.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-                        && !error.contains("password-protected") =>
-                {
+                Err(error) if cpt_document::may_try_fallback(input, &error) => {
                     let ext = input.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
                     let Some(fallback) = with_role("fallback").into_iter().find(|engine| engine.verb == Verb::Read && engine.exts.contains(&ext)) else {
                         return Err(error);
@@ -1584,7 +1578,7 @@ fn run_engine(
                 Err(error) => Err(error),
             }
         }
-        Some(cpt_perception::InternalEntry::Ooxml) => return ooxml(input).map(EngineOutput::text),
+        Some(cpt_perception::InternalEntry::Ooxml) => return cpt_document::read_ooxml_text(input).map(EngineOutput::text),
         _ => {}
     }
     let scratch = Scratch(new_scratch(env)?);
@@ -1636,137 +1630,6 @@ fn run_engine(
         deliver(from, to, &scratch.0)?;
     }
     Ok(EngineOutput::text(String::from_utf8_lossy(&o.stdout).into_owned()))
-}
-
-/// Text of a .pptx (slide by slide) or .xlsx (sheet by sheet, tab-separated).
-fn ooxml(path: &Path) -> Result<String, String> {
-    let os = crate::platform::Os::host();
-    let list = || -> Result<String, String> {
-        let argv = crate::platform::zip_list_argv(os, path);
-        let o = Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
-        if !o.status.success() {
-            return Err(format!("{} is not a readable Office file", path.display()));
-        }
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    let entry = |name: &str| -> Result<String, String> {
-        let argv = crate::platform::zip_entry_argv(os, path, name);
-        let o = Command::new(&argv[0]).args(&argv[1..]).output().map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    let numbered = |prefix: &str| -> Result<Vec<String>, String> {
-        let mut v: Vec<(u32, String)> = list()?
-            .lines()
-            .filter_map(|l| {
-                let n = l.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()?;
-                Some((n, l.to_owned()))
-            })
-            .collect();
-        v.sort();
-        Ok(v.into_iter().map(|(_, l)| l).collect())
-    };
-    let mut out = String::new();
-    let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext == "pptx" {
-        for (i, slide) in numbered("ppt/slides/slide")?.iter().enumerate() {
-            out.push_str(&format!("## slide {}\n", i + 1));
-            for para in entry(slide)?.split("</a:p>") {
-                let line: String = elements(para, "a:t").concat();
-                if !line.trim().is_empty() {
-                    out.push_str(line.trim());
-                    out.push('\n');
-                }
-            }
-        }
-    } else {
-        let shared: Vec<String> = entry("xl/sharedStrings.xml")?.split("</si>").map(|si| elements(si, "t").concat()).collect();
-        for (i, sheet) in numbered("xl/worksheets/sheet")?.iter().enumerate() {
-            out.push_str(&format!("## sheet {}\n", i + 1));
-            for row in entry(sheet)?.split("</row>") {
-                let mut cells = Vec::new();
-                for c in row.split("<c ").skip(1) {
-                    let head = &c[..c.find('>').unwrap_or(c.len())];
-                    let v = elements(c, "v").concat();
-                    let text = if head.contains("t=\"s\"") {
-                        v.parse::<usize>().ok().and_then(|n| shared.get(n).cloned()).unwrap_or_default()
-                    } else if head.contains("t=\"inlineStr\"") {
-                        elements(c, "t").concat()
-                    } else {
-                        v
-                    };
-                    cells.push(text);
-                }
-                if cells.iter().any(|c| !c.is_empty()) {
-                    out.push_str(&cells.join("\t"));
-                    out.push('\n');
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The unescaped text of every `<tag ...>text</tag>` in `xml`.
-fn elements(xml: &str, tag: &str) -> Vec<String> {
-    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(i) = rest.find(&open) {
-        let after = &rest[i + open.len()..];
-        // `<a:t>` or `<t xml:space=...>`, but not `<tc>` or `<a:tab/>`.
-        if !after.starts_with('>') && !after.starts_with(' ') {
-            rest = after;
-            continue;
-        }
-        let Some(gt) = after.find('>') else { break };
-        if after[..gt].ends_with('/') {
-            rest = &after[gt..];
-            continue;
-        }
-        let body = &after[gt + 1..];
-        let Some(end) = body.find(&close) else { break };
-        out.push(unescape(&body[..end]));
-        rest = &body[end..];
-    }
-    out
-}
-
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let Some(semi) = tail.find(';') else {
-            out.push_str(tail);
-            return out;
-        };
-        let ent = &tail[1..semi];
-        let ch = match ent {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => ent
-                .strip_prefix("#x")
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        match ch {
-            Some(c) => {
-                out.push(c);
-                rest = &tail[semi + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &tail[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 #[cfg(test)]

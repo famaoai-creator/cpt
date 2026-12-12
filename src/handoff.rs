@@ -2,8 +2,8 @@
 //!
 //! A work a recipe opened with `run = "<role>"` is handed to an agent of that role
 //! (`cpt ask --role`): it writes the artifacts, records their evidence and delivers.
-//! A person reviews it. Rework sends it back to the same conversation with the reviewer's
-//! note; `rounds` bounds how often. Accepting stays a person's.
+//! A person or a delegated rule reviews it. Rework sends it back to the same conversation with the reviewer's
+//! note; `rounds` bounds how often.
 //!
 //! The text the agent is given comes from the work (its goal, which a recipe filled with
 //! the item's place only) and the reviewer's note: never from what came in.
@@ -441,7 +441,7 @@ fn hand_one(
         if outcome == "delivered" {
             decided = Some(match &ended {
                 Some(why) => json!({ "as": "person", "why": why }),
-                None => delegated_verdict(place, state, policy, id, name)?,
+                None => delegated_verdict(place, state, policy, id, false)?,
             });
         }
     }
@@ -459,26 +459,41 @@ fn hand_one(
     })
 }
 
+/// Reconsider a reviewed delivery without running another agent or accepting caller-supplied advice.
+pub fn review_delivered(place: &Place, state: &Path, policy: &crate::autonomy::Policy, id: &str) -> Result<Value, String> {
+    let _run = lock(state, &place.compartment)?.ok_or("a handoff is in progress")?;
+    let c = compartments(&place.root)?.into_iter().find(|c| c.id == place.compartment && c.dir == place.dir).ok_or("review requires an active compartment")?;
+    crate::expiry::allows_now(&place.root, &c.label, crate::expiry::Use::Any)?;
+    delegated_verdict(place, state, policy, id, true)
+}
+
 /// The verdict on a delivered work, when the person's policy delegates it: accept when the
 /// reviewer said ok (or as the rule says), send back when it had concerns. Otherwise, and
 /// in the shadow, the person reviews as before.
-fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Policy, id: &str, recipe: &str) -> Result<Value, String> {
+fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Policy, id: &str, review_delivered: bool) -> Result<Value, String> {
     use crate::autonomy::{decide, Ask, Outcome};
+    let acceptance = work::lock_acceptance(place, id)?;
     let w = work::show(place, id)?;
+    if w.status != Status::Delivered || w.matter_ended.is_some() {
+        return Err("only delivered work in an active matter or outside a matter can be reviewed".into());
+    }
+    let recipe = w.from.as_ref().and_then(|f| f.recipe.split('@').next()).ok_or("only recipe work can be delegated")?;
     let reviewed = w.from.as_ref().is_some_and(|f| f.review.is_some());
     let word = w.advice.as_ref().map(|a| a["verdict"].as_str().unwrap_or("none").to_owned());
     let advice = if reviewed { Some(word.clone().unwrap_or_else(|| "none".into())) } else { None };
+    if review_delivered && (!matches!(advice.as_deref(), Some("ok" | "concerns")) || w.advice.as_ref().is_none_or(|a| !a["error"].is_null())) {
+        return Err("a current, successful recipe review is required".into());
+    }
+    if review_delivered {
+        let gaps = work::artifact_gaps(&w);
+        if !gaps.is_empty() {
+            return Err(format!("cannot reuse review for {id}: {}", gaps.join("; ")));
+        }
+    }
     let subject = format!("{}:{id}", place.compartment);
     let rework = advice.as_deref() == Some("concerns");
     // A check to run or a question to answer is the person's, so no rule accepts it.
-    let open: Vec<usize> = w
-        .criteria
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| !matches!(c, Criterion::Artifact(_)) && !w.evidence.get(i).is_some_and(|e| e.ok))
-        .map(|(i, _)| i)
-        .collect();
-    if !rework && !open.is_empty() {
+    if !rework && w.pending_review().next().is_some() {
         return Ok(json!({ "as": "person", "why": "a check or a question waits for the person" }));
     }
     let what = if rework { "rework" } else { "accept" };
@@ -486,6 +501,7 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
         decision: what,
         compartment: place.compartment.as_str(),
         recipe: Some(recipe),
+        review_delivered,
         source: None,
         subject: &subject,
         what,
@@ -496,9 +512,9 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
     if let Outcome::Live { by, rule, .. } = &o {
         if rework {
             let text = w.advice.as_ref().map(|a| work::advice_text(state, &place.compartment, a).unwrap_or_default()).unwrap_or_default();
-            work::verdict(place, id, Verdict::Rework, &sent_back_note(rule, &text), by)?;
+            work::verdict_locked(place, id, Verdict::Rework, &sent_back_note(rule, &text), by, &acceptance)?;
         } else {
-            work::verdict(place, id, Verdict::Accept, &format!("accepted by rule {rule}"), by)?;
+            work::verdict_locked(place, id, Verdict::Accept, &format!("accepted by rule {rule}"), by, &acceptance)?;
         }
     }
     serde_json::to_value(&o).map_err(|e| e.to_string())
@@ -559,7 +575,7 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
     let mut rows = Vec::new();
     for c in compartments(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
         let mut by: BTreeMap<String, S> = BTreeMap::new();
-        for w in work::load(root, &c.id)?.into_values().filter(|w| since.is_none_or(|l| w.opened_seq + 1 >= l)) {
+        for w in work::load(root, &c.id)?.into_values().filter(|w| since.is_none_or(|l| w.opened_seq() + 1 >= l)) {
             let key = w.from.as_ref().map(|f| f.recipe.clone()).unwrap_or_else(|| "(by hand)".into());
             let s = by.entry(key).or_default();
             s.opened += 1;

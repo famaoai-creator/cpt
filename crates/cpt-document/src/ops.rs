@@ -237,6 +237,13 @@ pub fn patchable_format(ext: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+/// Interpret the CLI slide specification in presentation order.
+pub fn pptx_filter(input: &[u8], spec: &str) -> Result<(Vec<u8>, OpReport), String> {
+    let slides = parse_page_spec(spec, pptx_slide_count(input)?)?;
+    let one_based: Vec<_> = slides.into_iter().map(|i| i + 1).collect();
+    pptx_remove_slides(input, &one_based)
+}
+
 /// Remove slides (1-based, presentation order) from a pptx — the parts, relationships
 /// and content-type overrides go with them, so a removed slide's bytes do not survive.
 pub fn pptx_remove_slides(input: &[u8], slides: &[usize]) -> Result<(Vec<u8>, OpReport), String> {

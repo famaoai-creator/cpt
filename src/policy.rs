@@ -52,33 +52,44 @@ pub fn merge_traced(inputs: &[Resolved]) -> Result<Merged, String> {
         let Location::Compartment { label, root, .. } = &input.location else { continue };
         labels.push(label.clone());
         let found = crate::origin::of_path(root, &input.path)?;
-        if found.is_empty() {
-            continue;
-        }
-        let all = crate::run::compartments(root)?;
-        for s in &found {
-            let (_, dir) =
-                all.iter().find(|(id, _)| id == &s.owner).ok_or_else(|| format!("{} came from '{}', whose folder is gone", input.path.display(), s.owner))?;
-            let text =
-                std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::label::LABEL_FILE).display()))?;
-            labels.push(Label::parse(&text)?);
-        }
+        labels.extend(owner_labels(root, &found)?);
         origin.extend(found);
     }
     Ok(fold(&labels, base.unmanaged, origin))
 }
 
-fn fold(labels: &[Label], unmanaged: usize, derived_from: Origin) -> Merged {
-    let mut allow: Option<BTreeSet<String>> = None;
-    let mut compartments = BTreeSet::new();
-    for label in labels {
-        let own: BTreeSet<String> = label.allow.iter().cloned().collect();
-        allow = Some(match allow {
-            None => own,
-            Some(a) => a.intersection(&own).cloned().collect(),
-        });
-        compartments.insert(label.compartment.clone());
+/// File policies and live connections resolve the same current owner labels.
+fn owner_labels(root: &std::path::Path, origin: &Origin) -> Result<Vec<Label>, String> {
+    if origin.is_empty() {
+        return Ok(Vec::new());
     }
+    let mut all = crate::run::discover_compartments(root, std::convert::identity)?;
+    origin
+        .iter()
+        .map(|s| &s.owner)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|owner| all.remove(owner).map(|(_, label)| label).ok_or_else(|| format!("data came from '{owner}', whose folder is gone")))
+        .collect()
+}
+
+/// A connector may carry any data previously seen by the run. Hosted calls
+/// also send their arguments through the sign-in provider.
+pub(crate) fn check_session_destinations(root: &std::path::Path, key: &str, names: &[&str]) -> Result<(), String> {
+    let origin = crate::origin::of_session(root, key)?;
+    for owner in owner_labels(root, &origin)? {
+        for name in names {
+            if !owner.allow.iter().any(|n| crate::label::covers(n, name)) {
+                return Err(format!("session carries data from '{}', which does not allow '{name}'. Use a connection allowed by every owner or start a clean session without that data",owner.compartment));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fold(labels: &[Label], unmanaged: usize, derived_from: Origin) -> Merged {
+    let allow = cpt_core::intersection(labels.iter().map(|l| l.allow.as_slice()));
+    let compartments = labels.iter().map(|l| l.compartment.clone()).collect();
     Merged { allow, compartments, unmanaged, derived_from }
 }
 

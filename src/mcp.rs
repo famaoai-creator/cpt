@@ -698,6 +698,9 @@ impl Server {
                 why = Some(format!("the role '{r}' does not use '{}'", missing.join("' or '")));
             }
         }
+        if let (None, Some(run)) = (&why, &self.run) {
+            why = crate::policy::check_session_destinations(&self.root()?, run, &[conn, llm]).err();
+        }
         Ok(why)
     }
 

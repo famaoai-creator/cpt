@@ -4,6 +4,8 @@
 
 目標は「新しい働き方を足しても中核を変えない」ことです。足りない一般機能が見つかったときだけ中核に足し、その分をこの表面に加えます。どれだけ中核を変えたかは `eval/core-churn.py` で数えます（下の「測る」）。
 
+公開範囲と[実装の責務](core-model.md)を分けます。共通サービスや同梱拡張に処理を移しても、公開した契約は維持します。
+
 ## 表面の種類
 
 | 種類 | どこにあるか | 守られ方 |
@@ -54,7 +56,7 @@ run            --print --role --llm
 send           --text --thread
 sessions       --ref
 stop           --reason
-work           --artifact --ask --compartment --goal --json --ref --since-line
+work           --auto --artifact --ask --compartment --goal --json --ref --since-line
 ```
 <!-- core-surface-flags:end -->
 
