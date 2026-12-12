@@ -16,7 +16,7 @@ use crate::label::LABEL_FILE;
 use crate::origin::{self, Origin, Source};
 use crate::policy::{merge_traced, Merged};
 use crate::runtime::{Registry, Used};
-use cpt_adapter::driver::{Driver, Host, Job, Plan, ToolView};
+use cpt_adapter::driver::{Driver, DriverOutput, Host, Job, Plan, RoundResult, ToolView};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -806,10 +806,16 @@ fn run_one(
     env: &Env,
     registry: &Registry,
 ) -> Result<Perceived, String> {
-    let used = registry.ready(&engine.tools)?;
     let prepared = match &engine.driver {
         Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
         None => None,
+    };
+    let mut used = match &prepared {
+        Some(p) => {
+            let first_round: std::collections::BTreeSet<&str> = p.ran.iter().filter_map(|step| step["tool"].as_str()).collect();
+            p.used_tools.iter().filter(|tool| first_round.contains(tool.tool_id.as_str())).cloned().collect()
+        }
+        None => registry.ready(&engine.tools)?,
     };
     let root = target.location.root().map(Path::to_path_buf);
     let executables = if prepared.is_some() { Vec::new() } else { command_executables(engine, registry)? };
@@ -833,7 +839,22 @@ fn run_one(
         }
     }
     let output = match prepared {
-        Some(p) => EngineOutput::text(execute(p, registry, engine, root.as_deref(), env)?),
+        Some(p) => {
+            let driver_id = p.driver_id.clone();
+            let audit_round = |round: usize, steps: &[serde_json::Value]| {
+                let Some(root) = target.location.root() else { return Ok(()) };
+                crate::audit::append(
+                    root,
+                    &serde_json::json!({ "tool": tool, "access": "engine", "event": "engine-round", "engine": engine.name, "builtin": engine.builtin,
+                        "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "driver": &driver_id,
+                        "round": round, "steps": steps, "box": "native", "network": engine.network, "hosts": engine.hosts }),
+                )
+                .map(|_| ())
+            };
+            let (output, driver_tools) = execute(p, registry, engine, root.as_deref(), env, audit_round)?;
+            used = driver_tools;
+            EngineOutput { text: output.text, document: None, payload: output.payload }
+        }
         None => run_engine(engine, &target.path, out, env, registry, root.as_deref(), &executables)?,
     };
     let text = match out {
@@ -854,6 +875,9 @@ fn run_one(
     if let Some(document) = output.document {
         perceived.set_document(document);
     }
+    if let Some(payload) = output.payload {
+        perceived.payload = Some(payload);
+    }
     Ok(perceived)
 }
 
@@ -872,17 +896,60 @@ fn load_driver(engine: &Engine, config_dir: Option<&Path>) -> Result<(Box<dyn Dr
     Ok((Box::new(m), id))
 }
 
-/// A driver's plan, checked, with what it will run.
+/// The tools a driver may see: every required tool (or preparation fails) and every
+/// declared optional tool the host has ready. Missing optional tools are not presented;
+/// a step naming one is a plan error, never something cpt runs.
+struct PresentedTools {
+    ids: Vec<String>,
+    used: Vec<Used>,
+    views: BTreeMap<String, ToolView>,
+}
+
+fn presented_tools(engine: &Engine, reg: &Registry) -> Result<PresentedTools, String> {
+    let mut out = PresentedTools { ids: Vec::new(), used: Vec::new(), views: BTreeMap::new() };
+    for (id, required) in engine.tools.iter().map(|id| (id, true)).chain(engine.optional_tools.iter().map(|id| (id, false))) {
+        let readiness = reg.ready(std::slice::from_ref(id));
+        if !required && readiness.is_err() {
+            continue;
+        }
+        let mut used = readiness?;
+        let r = reg.get(id)?;
+        let status = reg.status(r);
+        out.views.insert(
+            id.to_owned(),
+            ToolView {
+                stage: status.stage,
+                env: reg.env_dir(r).to_string_lossy().into_owned(),
+                python: reg.python(r).map(|p| p.to_string_lossy().into_owned()),
+            },
+        );
+        out.ids.push(id.to_owned());
+        out.used.append(&mut used);
+    }
+    Ok(out)
+}
+
+/// One round's plan after cpt's checks, with the programs it will run.
+struct PlannedRound {
+    plan: Plan,
+    programs: Vec<PathBuf>,
+    ran: Vec<serde_json::Value>,
+}
+
+/// A driver's first round, checked, with what it needs to ask for and run later rounds.
 pub struct Prepared {
     driver: Box<dyn Driver>,
     pub driver_id: String,
     job: Job,
-    plan: Plan,
-    programs: Vec<PathBuf>,
+    next: Option<PlannedRound>,
+    presented_tools: Vec<String>,
+    used_tools: Vec<Used>,
+    /// The first round's programs, for the engine audit row made before anything runs.
     pub ran: Vec<serde_json::Value>,
     scratch: PathBuf,
     /// The file the programs write in the scratch folder, and where it goes afterwards.
     deliver: Option<(PathBuf, PathBuf)>,
+    steps_planned: usize,
 }
 
 impl Drop for Prepared {
@@ -891,12 +958,37 @@ impl Drop for Prepared {
     }
 }
 
-/// Ask the engine's driver for its plan, and check it: each step runs a program of a tool
-/// the engine declares, found as cpt finds that tool; every path it names is the input,
-/// the output, its scratch folder, a tool's managed folder or one of the engine's options.
+/// Ask the engine's driver for its first round, and check it: each step runs a program
+/// of a tool the engine declares and the host presented, found as cpt finds that tool;
+/// every path it names is the input, its scratch folder, a tool's managed folder or one
+/// of the engine's absolute-path options. The scratch folder is owned from the moment it
+/// exists, so a declaration error cannot leave it behind.
 pub fn prepare(engine: &Engine, input: &Path, out: Option<&Path>, env: &Env, reg: &Registry) -> Result<Prepared, crate::CptError> {
     let (driver, driver_id) = load_driver(engine, env.config_dir)?;
     prepare_with(driver, driver_id, engine, input, out, env, reg)
+}
+
+fn duplicates(ids: &[String]) -> bool {
+    ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
+}
+
+pub(crate) fn check_driver_tools(engine: &Engine, described: &cpt_adapter::driver::DriverDescribe) -> Result<(), crate::CptError> {
+    if duplicates(&described.tools) || duplicates(&described.optional_tools) || described.tools.iter().any(|tool| described.optional_tools.contains(tool)) {
+        return Err(format!("engine '{}': its driver names a tool twice or as both required and optional", engine.name).into());
+    }
+    if let Some(t) = described.tools.iter().find(|t| engine.optional_tools.contains(*t)) {
+        return Err(format!("engine '{}': its driver requires tool '{t}', which the engine declares only in optional_tools", engine.name).into());
+    }
+    if let Some(t) = described.tools.iter().find(|t| !engine.tools.contains(t)) {
+        return Err(format!("engine '{}': its driver calls tool '{t}', which the engine does not declare in tools", engine.name).into());
+    }
+    if let Some(t) = described.optional_tools.iter().find(|t| !engine.tools.contains(t) && !engine.optional_tools.contains(t)) {
+        return Err(format!("engine '{}': its driver may call tool '{t}', which the engine declares neither in tools nor optional_tools", engine.name).into());
+    }
+    if let Some(t) = engine.tools.iter().chain(&engine.optional_tools).find(|t| !described.tools.contains(*t) && !described.optional_tools.contains(*t)) {
+        return Err(format!("engine '{}': it declares tool '{t}', which its driver does not use", engine.name).into());
+    }
+    Ok(())
 }
 
 /// [`prepare`] with a driver already in hand.
@@ -914,58 +1006,107 @@ pub fn prepare_with(
     if !described.verbs.contains(&verb) {
         return Err(format!("engine '{}': its driver does not {verb}", engine.name).into());
     }
-    if let Some(t) = described.tools.iter().find(|t| !engine.tools.contains(t)) {
-        return Err(format!("engine '{}': its driver calls tool '{t}', which the engine does not declare in tools", engine.name).into());
-    }
-    let scratch = new_scratch(env)?;
+    check_driver_tools(engine, &described)?;
+    let scratch = Scratch(new_scratch(env)?);
     // The programs write only in the scratch folder: the output is moved out afterwards.
-    let deliver = out.map(|o| (scratch.join(format!("out.{}", o.extension().and_then(|x| x.to_str()).unwrap_or("out"))), o.to_path_buf()));
+    let deliver = out.map(|o| (scratch.0.join(format!("out.{}", o.extension().and_then(|x| x.to_str()).unwrap_or("out"))), o.to_path_buf()));
     let s = |p: &Path| p.to_string_lossy().into_owned();
-    let mut tools = BTreeMap::new();
-    for id in &engine.tools {
-        let r = reg.get(id)?;
-        tools.insert(id.clone(), ToolView { stage: reg.status(r).stage, env: s(&reg.env_dir(r)), python: reg.python(r).map(|p| s(&p)) });
-    }
+    let presented = presented_tools(engine, reg)?;
     let job = Job {
         verb,
         input: s(input),
         out: deliver.as_ref().map(|(o, _)| s(o)),
-        scratch: s(&scratch),
+        scratch: s(&scratch.0),
         host: Host {
             os: reg.facts.os.name().into(),
             arch: reg.arch.clone(),
             sep: std::path::MAIN_SEPARATOR.to_string(),
             lossless_audio: reg.facts.lossless_audio.into(),
         },
-        tools,
+        tools: presented.views.clone(),
         options: engine.options.clone(),
     };
-    let mut p = Prepared { driver, driver_id, plan: Plan::default(), job, programs: Vec::new(), ran: Vec::new(), scratch, deliver };
-    p.plan = p.driver.plan(&p.job).map_err(|e| format!("engine '{}': {e}", engine.name))?;
-    if p.plan.steps.is_empty() {
+    let scratch = scratch.into_path();
+    let mut p = Prepared {
+        driver,
+        driver_id,
+        job,
+        next: None,
+        presented_tools: presented.ids,
+        used_tools: presented.used,
+        ran: Vec::new(),
+        scratch,
+        deliver,
+        steps_planned: 0,
+    };
+    p.next = plan_round(&*p.driver, &p.job, &[], engine, reg, &p.scratch, 0)?;
+    let Some(first) = &p.next else {
         return Err(format!("engine '{}': its driver planned nothing", engine.name).into());
+    };
+    p.ran = first.ran.clone();
+    p.steps_planned = first.plan.steps.len();
+    Ok(p)
+}
+
+/// Ask what the next round is and check it against the same contract, whether it is the
+/// first round during preparation or a later one chosen after seeing earlier results.
+fn plan_round(
+    driver: &dyn Driver,
+    job: &Job,
+    rounds: &[RoundResult],
+    engine: &Engine,
+    reg: &Registry,
+    scratch: &Path,
+    steps_so_far: usize,
+) -> Result<Option<PlannedRound>, crate::CptError> {
+    let Some(plan) = driver.next(job, rounds).map_err(|e| format!("engine '{}': {e}", engine.name))? else {
+        return Ok(None);
+    };
+    if plan.steps.is_empty() {
+        return Err(format!("engine '{}': its driver planned an empty round", engine.name).into());
     }
-    let mut roots: Vec<PathBuf> = vec![input.to_path_buf(), p.scratch.clone()];
-    roots.extend(p.job.tools.values().map(|t| PathBuf::from(&t.env)));
-    roots.extend(engine.options.values().map(PathBuf::from).filter(|p| p.is_absolute()));
-    let check_text = |what: &str, text: &str| -> Result<(), String> {
+    if plan.steps.len() > cpt_adapter::driver::STEPS_PER_ROUND_MAX {
+        return Err(format!("engine '{}': a round has at most {} steps", engine.name, cpt_adapter::driver::STEPS_PER_ROUND_MAX).into());
+    }
+    if steps_so_far + plan.steps.len() > cpt_adapter::driver::STEPS_PER_JOB_MAX {
+        return Err(format!("engine '{}': a driver job has at most {} steps in all rounds", engine.name, cpt_adapter::driver::STEPS_PER_JOB_MAX).into());
+    }
+
+    // Read and write permission are deliberately separate roots. A program may read the
+    // input, prior or current scratch files, tool installations and operator-named absolute
+    // option files; it may write only inside the job scratch folder. Since a relative path
+    // is interpreted with the scratch folder as the process working directory, rejecting
+    // `..` keeps relative paths inside that writable root.
+    let mut read_roots: Vec<PathBuf> = vec![PathBuf::from(&job.input), scratch.to_path_buf()];
+    read_roots.extend(job.tools.values().map(|t| PathBuf::from(&t.env)));
+    read_roots.extend(engine.options.values().map(PathBuf::from).filter(|p| p.is_absolute()));
+    let write_roots = [scratch.to_path_buf()];
+    let check_text = |what: &str, text: &str| -> Result<(), crate::CptError> {
         for piece in text.split(['=', ',']) {
             let path = Path::new(piece);
             if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-                return Err(format!("engine '{}': {what} {text:?} climbs out with '..'", engine.name));
+                return Err(format!("engine '{}': {what} {text:?} climbs out with '..'", engine.name).into());
             }
-            if path.is_absolute() && !roots.iter().any(|r| path.starts_with(r)) {
+            if path.is_absolute() && !read_roots.iter().any(|r| path.starts_with(r)) && !write_roots.iter().any(|r| path.starts_with(r)) {
                 return Err(format!(
-                    "engine '{}': {what} {text:?} names a place outside the input, the output, the scratch folder and the tools' folders",
+                    "engine '{}': {what} {text:?} names a place outside the input, the scratch folder, the tools' folders and the operator's absolute-path options",
                     engine.name
-                ));
+                )
+                .into());
             }
         }
         Ok(())
     };
-    for step in &p.plan.steps {
-        if !engine.tools.contains(&step.tool) {
-            return Err(format!("engine '{}': a step runs tool '{}', which the engine does not declare", engine.name, step.tool).into());
+
+    let mut programs = Vec::new();
+    let mut ran = Vec::new();
+    for step in &plan.steps {
+        if !job.tools.contains_key(&step.tool) {
+            return Err(format!(
+                "engine '{}': a step runs tool '{}', which the host did not present (undeclared, or an optional tool that is not ready)",
+                engine.name, step.tool
+            )
+            .into());
         }
         if step.program.is_empty() || step.program.contains(['/', '\\']) || step.program.starts_with('.') {
             return Err(format!("engine '{}': a step names program {:?}; a driver names a program, cpt finds it", engine.name, step.program).into());
@@ -991,48 +1132,220 @@ pub fn prepare_with(
             }
             check_text("an environment value", v)?;
         }
-        p.ran.push(serde_json::json!({ "tool": step.tool, "program": program, "sha256": crate::runtime::sha256_file(&program).ok() }));
-        p.programs.push(program);
+        ran.push(serde_json::json!({ "tool": step.tool, "program": program, "sha256": crate::runtime::sha256_file(&program).ok(), "optional": step.optional }));
+        programs.push(program);
     }
-    if p.plan.result != cpt_adapter::driver::STDOUT && !Path::new(&p.plan.result).starts_with(&p.scratch) {
+    let result_path = Path::new(&plan.result);
+    if plan.result != cpt_adapter::driver::STDOUT
+        && (!result_path.starts_with(scratch) || result_path.components().any(|part| matches!(part, std::path::Component::ParentDir)))
+    {
         return Err(format!("engine '{}': the result must be stdout or a file in the scratch folder", engine.name).into());
     }
-    Ok(p)
+    Ok(Some(PlannedRound { plan, programs, ran }))
 }
 
-/// Run a prepared plan, step by step, each program in a box, and read its result through
-/// the driver.
-fn execute(p: Prepared, reg: &Registry, engine: &Engine, root: Option<&Path>, env: &Env) -> Result<String, String> {
-    let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
-    let mut c = job_box(engine, &p.job.input, &p.scratch, &p.programs, root, env, reg);
+fn remaining(deadline: std::time::Instant, what: &str) -> Result<std::time::Duration, String> {
+    deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| format!("the driver job exceeded its {what} time limit"))
+}
+
+fn step_failure(step: &cpt_adapter::driver::Step, why: &str) -> String {
+    format!("{} ({}) failed: {}", step.program, step.tool, why)
+}
+
+#[cfg(unix)]
+fn multiply_linked(meta: &std::fs::Metadata, _real: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink() > 1)
+}
+
+#[cfg(windows)]
+fn multiply_linked(_meta: &std::fs::Metadata, real: &Path) -> Result<bool, String> {
+    let file = std::fs::File::open(real).map_err(|e| format!("{}: {e}", real.display()))?;
+    let info = winapi_util::file::information(&file).map_err(|e| format!("{}: {e}", real.display()))?;
+    Ok(info.number_of_links() > 1)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn multiply_linked(_meta: &std::fs::Metadata, _real: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+fn checked_result_removal_path(result: &Path, scratch: &Path) -> Result<Option<PathBuf>, String> {
+    let parent = result.parent().ok_or_else(|| format!("{} has no parent", result.display()))?;
+    let name = result.file_name().ok_or_else(|| format!("{} is not a result file inside the scratch folder", result.display()))?;
+    match parent.canonicalize() {
+        Ok(real) if real.starts_with(scratch) => Ok(Some(real.join(name))),
+        Ok(_) => Err(format!("{} leaves the scratch folder through a link", result.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", parent.display())),
+    }
+}
+
+/// Run one round's programs. Optional process failures are warnings the driver can use;
+/// everything outside the checked plan still fails the job.
+fn execute_round(
+    p: &Prepared,
+    planned: &PlannedRound,
+    reg: &Registry,
+    engine: &Engine,
+    root: Option<&Path>,
+    env: &Env,
+    job_end: std::time::Instant,
+) -> Result<RoundResult, String> {
+    let path = reg.path_for(&p.presented_tools, std::env::var_os("PATH").as_deref());
+    let mut c = job_box(engine, &p.job.input, &p.scratch, &planned.programs, JobBoxCtx { root, env, reg, tool_ids: &p.presented_tools });
     let mut vars = crate::platform::job_env(reg.facts.os, &p.scratch, path.as_deref()).map_err(|e| e.to_string())?;
     let _door = door(engine, root, &mut c, &mut vars)?;
-    let mut last = Vec::new();
-    for (step, program) in p.plan.steps.iter().zip(&p.programs) {
+    // A round's result is evidence of that round, not a stale file left by an earlier one.
+    if planned.plan.result != cpt_adapter::driver::STDOUT {
+        let result = Path::new(&planned.plan.result);
+        if let Some(removal) = checked_result_removal_path(result, &p.scratch)? {
+            match std::fs::remove_file(&removal) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", removal.display())),
+            }
+        }
+    }
+    let round_end = std::time::Instant::now() + std::time::Duration::from_secs(cpt_adapter::driver::ROUND_SECONDS_MAX);
+    let mut warnings = Vec::new();
+    let mut final_stdout = Vec::new();
+    let last = planned.plan.steps.len().saturating_sub(1);
+    for (index, (step, program)) in planned.plan.steps.iter().zip(&planned.programs).enumerate() {
         let mut inner = vec![program.to_string_lossy().into_owned()];
         inner.extend(step.args.iter().cloned());
         let mut c = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
         c.env_clear().envs(vars.iter().map(|(k, v)| (k, v))).envs(&step.env).current_dir(&p.scratch);
-        let o = crate::runtime::output_within(c, std::time::Duration::from_secs(1800))?;
-        if !o.status.success() {
-            return Err(format!("{} ({}) failed ({}): {}", step.program, step.tool, o.status, stderr_tail(&o.stderr)));
+        let left = remaining(round_end, "round")?.min(remaining(job_end, "job")?).min(std::time::Duration::from_secs(cpt_adapter::driver::STEP_SECONDS_MAX));
+        let result = crate::runtime::output_within(c, left);
+        let failed = match result {
+            Ok(o) if o.status.success() => {
+                if index == last {
+                    final_stdout = o.stdout;
+                }
+                None
+            }
+            Ok(o) => Some(format!("{} ({}) failed ({}): {}", step.program, step.tool, o.status, stderr_tail(&o.stderr))),
+            Err(e) => Some(step_failure(step, &e)),
+        };
+        if let Some(why) = failed {
+            if step.optional {
+                warnings.push(why);
+            } else {
+                return Err(why);
+            }
         }
-        last = o.stdout;
     }
-    if let Some((from, to)) = &p.deliver {
-        deliver(from, to)?;
-    }
-    let raw = if p.plan.result == cpt_adapter::driver::STDOUT {
-        String::from_utf8_lossy(&last).into_owned()
+    let raw = if planned.plan.result == cpt_adapter::driver::STDOUT {
+        String::from_utf8_lossy(&final_stdout).into_owned()
     } else {
-        let f = Path::new(&p.plan.result);
-        let size = std::fs::metadata(f).map_err(|e| format!("{}: {e}", f.display()))?.len();
-        if size > 64 << 20 {
-            return Err(format!("{} is larger than 64 MiB", f.display()));
+        let f = Path::new(&planned.plan.result);
+        match f.symlink_metadata() {
+            Ok(meta) => {
+                use std::io::Read;
+                if !meta.file_type().is_file() {
+                    return Err(format!("{} is not a regular result file", f.display()));
+                }
+                let real = f.canonicalize().map_err(|e| format!("{}: {e}", f.display()))?;
+                if !real.starts_with(&p.scratch) {
+                    return Err(format!("{} leaves the scratch folder through a link", f.display()));
+                }
+                if multiply_linked(&meta, &real)? {
+                    return Err(format!("{} is a hard-linked result file", f.display()));
+                }
+                let mut bytes = Vec::new();
+                std::fs::File::open(&real)
+                    .map_err(|e| format!("{}: {e}", f.display()))?
+                    .take(cpt_adapter::driver::ROUND_RESULT_BYTES_MAX as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("{}: {e}", f.display()))?;
+                if bytes.len() > cpt_adapter::driver::ROUND_RESULT_BYTES_MAX {
+                    return Err(format!("{} is larger than {} bytes", f.display(), cpt_adapter::driver::ROUND_RESULT_BYTES_MAX));
+                }
+                String::from_utf8(bytes).map_err(|e| format!("{}: {e}", f.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !warnings.is_empty() => {
+                warnings.push(format!("{} was not written after an optional step failed", f.display()));
+                String::new()
+            }
+            Err(e) => return Err(format!("{}: {e}", f.display())),
         }
-        std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?
     };
-    p.driver.read(&p.job, &raw)
+    if raw.len() > cpt_adapter::driver::ROUND_RESULT_BYTES_MAX {
+        return Err(format!("a round result is larger than {} bytes", cpt_adapter::driver::ROUND_RESULT_BYTES_MAX));
+    }
+    Ok(RoundResult { raw, warnings })
+}
+
+/// Run a prepared driver job round by round, each program in a box, and read all rounds
+/// through the driver. `audit_round` runs before any round after the first: the first
+/// round is already part of the engine row made before execution.
+fn execute(
+    mut p: Prepared,
+    reg: &Registry,
+    engine: &Engine,
+    root: Option<&Path>,
+    env: &Env,
+    audit_round: impl Fn(usize, &[serde_json::Value]) -> Result<(), String>,
+) -> Result<(DriverOutput, Vec<Used>), String> {
+    let job_end = std::time::Instant::now() + std::time::Duration::from_secs(cpt_adapter::driver::JOB_SECONDS_MAX);
+    let mut rounds: Vec<RoundResult> = Vec::new();
+    let mut result_bytes = 0usize;
+    let mut steps_planned = p.steps_planned;
+    let mut planned_tools = std::collections::BTreeSet::new();
+    loop {
+        let planned = match p.next.take() {
+            Some(planned) => planned,
+            None => {
+                let Some(planned) = plan_round(&*p.driver, &p.job, &rounds, engine, reg, &p.scratch, steps_planned)? else { break };
+                if rounds.len() >= cpt_adapter::driver::ROUNDS_MAX {
+                    return Err(format!("engine '{}': its driver planned more than {} rounds", engine.name, cpt_adapter::driver::ROUNDS_MAX));
+                }
+                steps_planned += planned.plan.steps.len();
+                audit_round(rounds.len() + 1, &planned.ran)?;
+                planned
+            }
+        };
+        planned_tools.extend(planned.plan.steps.iter().map(|step| step.tool.clone()));
+        let round = execute_round(&p, &planned, reg, engine, root, env, job_end)?;
+        result_bytes += round.raw.len();
+        if result_bytes > cpt_adapter::driver::JOB_RESULT_BYTES_MAX {
+            return Err(format!("engine '{}': round results exceed {} bytes in one job", engine.name, cpt_adapter::driver::JOB_RESULT_BYTES_MAX));
+        }
+        rounds.push(round);
+    }
+    if rounds.is_empty() {
+        return Err(format!("engine '{}': its driver ended without a round", engine.name));
+    }
+    let output = p.driver.read_result(&p.job, &rounds).map_err(|e| format!("engine '{}': {e}", engine.name))?;
+    check_driver_output(engine, &output)?;
+    if let Some((from, to)) = &p.deliver {
+        deliver(from, to, &p.scratch)?;
+    }
+    let used_tools = p.used_tools.iter().filter(|used| planned_tools.contains(&used.tool_id)).cloned().collect();
+    Ok((output, used_tools))
+}
+
+/// The core checks only the payload envelope: an object, a non-empty `schema` string, and
+/// a bounded serialized size. The schema's fields remain the extension's own contract.
+fn check_driver_output(engine: &Engine, output: &DriverOutput) -> Result<(), String> {
+    let Some(payload) = &output.payload else { return Ok(()) };
+    let object = payload.as_object().ok_or_else(|| format!("engine '{}': a driver payload is a JSON object", engine.name))?;
+    let valid_schema = object
+        .get("schema")
+        .and_then(|schema| schema.as_str())
+        .is_some_and(|schema| !schema.is_empty() && schema.len() <= 256 && !schema.chars().any(char::is_control));
+    if !valid_schema {
+        return Err(format!("engine '{}': a driver payload names its schema as a bounded string without control characters", engine.name));
+    }
+    let bytes = serde_json::to_vec(payload).map_err(|e| format!("engine '{}': cannot serialize its driver payload: {e}", engine.name))?.len();
+    if bytes > cpt_adapter::driver::PAYLOAD_BYTES_MAX {
+        return Err(format!("engine '{}': its driver payload is {bytes} bytes, over the {}-byte limit", engine.name, cpt_adapter::driver::PAYLOAD_BYTES_MAX));
+    }
+    Ok(())
 }
 
 fn stderr_tail(err: &[u8]) -> String {
@@ -1078,6 +1391,15 @@ impl Drop for Scratch {
     }
 }
 
+impl Scratch {
+    /// Hand the folder's deletion responsibility to the prepared job.
+    fn into_path(self) -> PathBuf {
+        let path = self.0.clone();
+        std::mem::forget(self);
+        path
+    }
+}
+
 fn new_scratch(env: &Env) -> Result<PathBuf, String> {
     let work = env.state_dir.join("engines");
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -1087,16 +1409,33 @@ fn new_scratch(env: &Env) -> Result<PathBuf, String> {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     ));
     std::fs::create_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-    d.canonicalize().map_err(|e| format!("{}: {e}", d.display()))
+    d.canonicalize().map_err(|e| {
+        let _ = std::fs::remove_dir_all(&d);
+        format!("{}: {e}", d.display())
+    })
 }
 
 /// Move what the programs wrote in the scratch folder to where it was asked for (the
-/// person's folder may be on another disk: copied, then the copy is what stays).
-fn deliver(from: &Path, to: &Path) -> Result<(), String> {
-    if !from.is_file() {
-        return Err(format!("the engine wrote nothing ({} is missing)", from.display()));
+/// person's folder may be on another disk: copied, then the copy is what stays). A link is
+/// never followed out of scratch: the sandbox's read boundary would mean little if cpt then
+/// read the target for it.
+fn deliver(from: &Path, to: &Path, scratch: &Path) -> Result<(), String> {
+    let meta = match from.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("the engine wrote nothing ({} is missing)", from.display())),
+        Err(e) => return Err(format!("{}: {e}", from.display())),
+    };
+    if !meta.file_type().is_file() {
+        return Err(format!("the engine's output {} is not a regular file", from.display()));
     }
-    std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
+    let real = from.canonicalize().map_err(|e| format!("{}: {e}", from.display()))?;
+    if !real.starts_with(scratch) {
+        return Err(format!("the engine's output {} leaves the scratch folder through a link", from.display()));
+    }
+    if multiply_linked(&meta, &real)? {
+        return Err(format!("the engine's output {} is a hard-linked file", from.display()));
+    }
+    std::fs::copy(&real, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// How this process's box probe tries the network: `cpt __netprobe`, when this is cpt.
@@ -1110,7 +1449,17 @@ fn net_client() -> Option<Vec<String>> {
 /// tools' managed folders, the installations of the programs it runs (and of their python),
 /// and the files the operator named in its options (a model). Writable: the scratch
 /// folder only. No network unless the engine says so.
-pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf], root: Option<&Path>, env: &Env, reg: &Registry) -> crate::platform::Confine {
+/// References every job box needs. Grouping them keeps the box's construction about the
+/// job itself, not a long list of host facts.
+struct JobBoxCtx<'a> {
+    root: Option<&'a Path>,
+    env: &'a Env<'a>,
+    reg: &'a Registry,
+    tool_ids: &'a [String],
+}
+
+fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf], ctx: JobBoxCtx<'_>) -> crate::platform::Confine {
+    let JobBoxCtx { root, env, reg, tool_ids } = ctx;
     let real = |p: &Path| p.canonicalize().ok();
     let home = reg.facts.home_vars.iter().find_map(std::env::var_os).map(PathBuf::from);
     let mut hide: Vec<PathBuf> = crate::platform::data_roots(reg.facts.os).iter().filter_map(|d| real(Path::new(d))).collect();
@@ -1130,7 +1479,7 @@ pub fn job_box(engine: &Engine, input: &str, scratch: &Path, programs: &[PathBuf
         Some(wide.unwrap_or(p))
     };
     let mut read: Vec<PathBuf> = real(Path::new(input)).into_iter().collect();
-    for r in engine.tools.iter().filter_map(|t| reg.records.get(t)) {
+    for r in tool_ids.iter().filter_map(|t| reg.records.get(t)) {
         read.extend(real(&reg.env_dir(r)));
         read.extend(reg.python(r).and_then(|py| install(&py)));
     }
@@ -1188,11 +1537,12 @@ fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
 struct EngineOutput {
     text: String,
     document: Option<cpt_document::DocumentRead>,
+    payload: Option<serde_json::Value>,
 }
 
 impl EngineOutput {
     fn text(text: String) -> Self {
-        Self { text, document: None }
+        Self { text, document: None, payload: None }
     }
 }
 
@@ -1211,7 +1561,7 @@ fn run_engine(
         }
         Some(cpt_perception::InternalEntry::Document) => {
             return match cpt_document::read_path(input) {
-                Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document) }),
+                Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document), payload: None }),
                 Err(error)
                     if input.extension().and_then(|x| x.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
                         && !error.contains("password-protected") =>
@@ -1271,7 +1621,7 @@ fn run_engine(
     }
     extra.push(program.clone());
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
-    let mut c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, root, env, reg);
+    let mut c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, JobBoxCtx { root, env, reg, tool_ids: &engine.tools });
     let mut vars = crate::platform::job_env(reg.facts.os, &scratch.0, path.as_deref()).map_err(|e| e.to_string())?;
     let _door = door(engine, root, &mut c, &mut vars)?;
     let mut inner = vec![program.to_string_lossy().into_owned()];
@@ -1283,7 +1633,7 @@ fn run_engine(
         return Err(format!("{} failed ({}): {}", engine.name, o.status, stderr_tail(&o.stderr)));
     }
     if let (Some(from), Some(to)) = (&made, out) {
-        deliver(from, to)?;
+        deliver(from, to, &scratch.0)?;
     }
     Ok(EngineOutput::text(String::from_utf8_lossy(&o.stdout).into_owned()))
 }
@@ -1483,5 +1833,65 @@ mod tests {
         let payload = first.payload.as_ref().expect("URL reads return the document payload");
         assert_eq!(*payload, serde_json::to_value(document).unwrap());
         assert!(document.warnings.iter().any(|w| w.contains("read from https://documents.example/report.pdf") && w.contains("sha256 prefix")));
+    }
+
+    #[test]
+    fn delivery_does_not_follow_a_link_outside_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        let link = scratch.join("out.txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&outside, &link).unwrap();
+        let e = deliver(&link, &dir.path().join("delivered.txt"), &scratch).unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(!dir.path().join("delivered.txt").exists());
+    }
+
+    #[test]
+    fn delivery_refuses_a_hard_linked_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let scratch = scratch.canonicalize().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        let linked = scratch.join("out.txt");
+        std::fs::hard_link(&outside, &linked).unwrap();
+        let e = deliver(&linked, &dir.path().join("delivered.txt"), &scratch).unwrap_err();
+        assert!(e.contains("hard-linked"), "{e}");
+        assert!(!dir.path().join("delivered.txt").exists());
+    }
+
+    #[test]
+    fn driver_payloads_are_objects_with_a_schema_inside_the_size_limit() {
+        assert_eq!(MAX_ACT_PAYLOAD_BYTES, cpt_adapter::driver::PAYLOAD_BYTES_MAX, "a payload cpt accepts fits the response envelope");
+        let engine = cpt_perception::builtin(crate::platform::Os::host().name()).into_iter().next().unwrap();
+        let output = |payload: serde_json::Value| DriverOutput { text: String::new(), payload: Some(payload) };
+        for (payload, want) in [
+            (serde_json::json!(["not", "an", "object"]), "JSON object"),
+            (serde_json::json!({"answer": 1}), "schema"),
+            (serde_json::json!({"schema": ""}), "schema"),
+            (serde_json::json!({"schema": "bad\nname"}), "control"),
+        ] {
+            let e = check_driver_output(&engine, &output(payload)).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+
+        let mut exact = serde_json::json!({"schema": "cpt.test/1", "pad": ""});
+        let base = serde_json::to_vec(&exact).unwrap().len();
+        exact["pad"] = serde_json::Value::String("x".repeat(cpt_adapter::driver::PAYLOAD_BYTES_MAX - base));
+        assert_eq!(serde_json::to_vec(&exact).unwrap().len(), cpt_adapter::driver::PAYLOAD_BYTES_MAX);
+        check_driver_output(&engine, &output(exact)).unwrap();
+
+        let mut over = serde_json::json!({"schema": "cpt.test/1", "pad": ""});
+        over["pad"] = serde_json::Value::String("x".repeat(cpt_adapter::driver::PAYLOAD_BYTES_MAX - base + 1));
+        assert_eq!(serde_json::to_vec(&over).unwrap().len(), cpt_adapter::driver::PAYLOAD_BYTES_MAX + 1);
+        let e = check_driver_output(&engine, &output(over)).unwrap_err();
+        assert!(e.contains("over the"), "{e}");
     }
 }

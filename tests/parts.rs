@@ -189,6 +189,7 @@ fn fake(name: &str, builtin: bool) -> Engine {
         command: vec!["cat".into(), "{in}".into()],
         needs: vec![],
         tools: vec![],
+        optional_tools: vec![],
         platforms: vec![],
         driver: None,
         driver_sha256: None,

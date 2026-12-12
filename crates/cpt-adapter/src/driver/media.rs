@@ -189,7 +189,7 @@ fn pid(job: &Job) -> Result<u32, String> {
 }
 
 fn one(tool: &str, program: &str, args: Vec<String>) -> Plan {
-    Plan { steps: vec![Step { tool: tool.into(), program: program.into(), args, env: Default::default() }], result: STDOUT.into() }
+    Plan { steps: vec![Step { tool: tool.into(), program: program.into(), args, env: Default::default(), optional: false }], result: STDOUT.into() }
 }
 
 /// The verbs every profile serves.

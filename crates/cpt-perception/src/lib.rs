@@ -118,10 +118,15 @@ pub struct Engine {
     /// Programs that must be on PATH (default: the command's program, unless `tools` is given).
     #[serde(default)]
     pub needs: Vec<String>,
-    /// Tool runtimes it runs (`cpt tools`): found in their managed folders first, then on
-    /// PATH, and recorded with each use (which program, its hash).
+    /// Tool runtimes it must run (`cpt tools`): found in their managed folders first, then
+    /// on PATH, and recorded with each use (which program, its hash).
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Tool runtimes its driver may use when they are ready. They are meaningful only with
+    /// a driver: a fixed command cannot adapt to a tool being absent. The host presents
+    /// only the available ones to the driver.
+    #[serde(default)]
+    pub optional_tools: Vec<String>,
     /// Where it runs (`darwin`, `linux`, `win32`); none: everywhere.
     #[serde(default)]
     pub platforms: Vec<String>,
@@ -183,6 +188,17 @@ impl Engine {
             (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),
             _ => {}
         }
+        if self.tools.iter().any(|tool| self.optional_tools.contains(tool)) {
+            return Err(format!("engine '{name}': a tool is either required or optional, not both"));
+        }
+        if self.tools.iter().collect::<std::collections::BTreeSet<_>>().len() != self.tools.len()
+            || self.optional_tools.iter().collect::<std::collections::BTreeSet<_>>().len() != self.optional_tools.len()
+        {
+            return Err(format!("engine '{name}': tools are named once"));
+        }
+        if self.driver.is_none() && !self.optional_tools.is_empty() {
+            return Err(format!("engine '{name}': optional_tools needs a driver; a fixed command cannot adapt to an absent tool"));
+        }
         for word in &self.command {
             self.managed_reference(word)?;
         }
@@ -243,6 +259,7 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
         command: command.iter().map(|s| (*s).into()).collect(),
         needs: needs.iter().map(|s| (*s).into()).collect(),
         tools: Vec::new(),
+        optional_tools: Vec::new(),
         platforms: Vec::new(),
         driver: None,
         driver_sha256: None,
@@ -299,8 +316,15 @@ fn of_builtin_driver(name: &str) -> Option<Engine> {
     let verb: Verb = exact_verb(about.verbs.first()?)?;
     let exts: Vec<&str> = about.exts.iter().map(String::as_str).collect();
     let tools: Vec<&str> = about.tools.iter().map(String::as_str).collect();
+    let optional_tools = about.optional_tools.clone();
     let options = d.env_options().into_iter().filter_map(|(o, var)| std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| (o, v))).collect();
-    Some(Engine { driver: Some(format!("builtin:{name}")), platforms: about.platforms.clone(), options, ..e(&about.name, verb, &exts, &[], &[]).tools(&tools) })
+    Some(Engine {
+        driver: Some(format!("builtin:{name}")),
+        platforms: about.platforms.clone(),
+        optional_tools,
+        options,
+        ..e(&about.name, verb, &exts, &[], &[]).tools(&tools)
+    })
 }
 
 #[cfg(test)]

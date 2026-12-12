@@ -20,6 +20,7 @@ impl Driver for WhisperCpp {
             verbs: vec!["listen".into()],
             exts: AUDIO_VIDEO.iter().map(|s| (*s).into()).collect(),
             tools: vec!["ffmpeg".into(), "whisper_cpp".into()],
+            optional_tools: vec![],
             platforms: vec!["darwin".into(), "linux".into(), "win32".into()],
         }
     }
@@ -42,12 +43,14 @@ impl Driver for WhisperCpp {
                         .map(|s| (*s).to_owned())
                         .collect(),
                     env: BTreeMap::new(),
+                    optional: false,
                 },
                 Step {
                     tool: "whisper_cpp".into(),
                     program: "whisper-cli".into(),
                     args: ["-m", model, "-l", &language, "-nt", "-np", "-f", &wav].iter().map(|s| (*s).to_owned()).collect(),
                     env: BTreeMap::new(),
+                    optional: false,
                 },
             ],
             result: STDOUT.into(),

@@ -780,6 +780,7 @@ dependencies = [
  "ureq",
  "wasmi",
  "wat",
+ "winapi-util",
 ]
 
 [[package]]

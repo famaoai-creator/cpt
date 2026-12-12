@@ -40,8 +40,13 @@ pub struct WasmModule {
 
 impl WasmModule {
     /// Load the module at `path`, if its bytes hash to `sha256`, it imports nothing and it
-    /// speaks this ABI.
+    /// speaks the adapter ABI.
     pub fn load(path: &Path, sha256: &str, what: &'static str) -> Result<Self, String> {
+        Self::load_abi(path, sha256, what, ABI_VERSION)
+    }
+
+    /// Load a module speaking `expected_abi` (the adapter and driver wires version separately).
+    fn load_abi(path: &Path, sha256: &str, what: &'static str, expected_abi: u32) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read {what} {}: {e}", path.display()))?;
         let got = crate::audit::sha256_hex(&bytes);
         if !got.eq_ignore_ascii_case(sha256) {
@@ -59,8 +64,8 @@ impl WasmModule {
             let f = inst.get_typed_func::<(), i32>(&*store, "cpt_abi_version").map_err(|e| format!("no cpt_abi_version: {e}"))?;
             f.call(store, ()).map_err(|e| format!("cpt_abi_version failed: {e}"))
         })?;
-        if version != ABI_VERSION as i32 {
-            return Err(format!("{what} {} speaks ABI {version}; cpt speaks {ABI_VERSION}", path.display()));
+        if version != expected_abi as i32 {
+            return Err(format!("{what} {} speaks ABI {version}; cpt speaks {expected_abi}", path.display()));
         }
         Ok(m)
     }
@@ -201,7 +206,7 @@ pub struct WasmDriver {
 
 impl WasmDriver {
     pub fn load(path: &Path, sha256: &str) -> Result<Self, String> {
-        let m = WasmModule::load(path, sha256, "driver")?;
+        let m = WasmModule::load_abi(path, sha256, "driver", cpt_adapter::driver::DRIVER_ABI_VERSION)?;
         let describe = m.call(&cpt_adapter::driver::DriverRequest::DriverDescribe)?;
         Ok(Self { m, describe, sha256: sha256.to_ascii_lowercase() })
     }
@@ -220,5 +225,13 @@ impl cpt_adapter::driver::Driver for WasmDriver {
     }
     fn read(&self, job: &cpt_adapter::driver::Job, raw: &str) -> Result<String, String> {
         self.m.call(&cpt_adapter::driver::DriverRequest::Read { job: Box::new(job.clone()), raw: raw.to_owned() })
+    }
+
+    fn next(&self, job: &cpt_adapter::driver::Job, rounds: &[cpt_adapter::driver::RoundResult]) -> Result<Option<cpt_adapter::driver::Plan>, String> {
+        self.m.call(&cpt_adapter::driver::DriverRequest::Next { job: Box::new(job.clone()), rounds: rounds.to_vec() })
+    }
+
+    fn read_result(&self, job: &cpt_adapter::driver::Job, rounds: &[cpt_adapter::driver::RoundResult]) -> Result<cpt_adapter::driver::DriverOutput, String> {
+        self.m.call(&cpt_adapter::driver::DriverRequest::ReadResult { job: Box::new(job.clone()), rounds: rounds.to_vec() })
     }
 }

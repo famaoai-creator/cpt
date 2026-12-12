@@ -30,7 +30,10 @@ enum Transport {
     Wasm {
         path: String,
         sha256: String,
+        #[serde(default)]
         tools: Vec<String>,
+        #[serde(default)]
+        optional_tools: Vec<String>,
         #[serde(default)]
         options: BTreeMap<String, String>,
     },
@@ -104,6 +107,7 @@ impl Entry {
             command: vec![],
             needs: vec![],
             tools: vec![],
+            optional_tools: vec![],
             driver: None,
             driver_sha256: None,
             options: BTreeMap::new(),
@@ -128,18 +132,22 @@ impl Entry {
                 engine.command = argv;
                 engine.generation_registration.as_mut().expect("registered engine").command_sha256 = Some(pin);
             }
-            Transport::Wasm { path, sha256: pin, tools, options } => {
+            Transport::Wasm { path, sha256: pin, tools, optional_tools, options } => {
                 if path.is_empty()
                     || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
                     || !sha256(&pin)
-                    || tools.is_empty()
                     || tools.iter().any(|id| !crate::name::id_ok(id))
+                    || optional_tools.iter().any(|id| !crate::name::id_ok(id))
                 {
-                    return Err("WASM transport requires a relative module path, SHA-256, and declared tools".into());
+                    return Err("WASM transport requires a relative module path, SHA-256, and valid tool IDs".into());
+                }
+                if tools.is_empty() && optional_tools.is_empty() {
+                    return Err("WASM transport requires at least one required or optional tool".into());
                 }
                 engine.driver = Some(path);
                 engine.driver_sha256 = Some(pin);
                 engine.tools = tools;
+                engine.optional_tools = optional_tools;
                 engine.options = options;
             }
         }
@@ -165,9 +173,10 @@ impl Entry {
             use cpt_adapter::driver::Driver;
             let described = crate::adapter::wasm::WasmDriver::load(&path, pin)?.describe();
             let verb = format!("{:?}", self.engine.verb).to_lowercase();
-            if !described.verbs.contains(&verb) || described.tools.iter().any(|tool| !self.engine.tools.contains(tool)) {
-                return Err("WASM driver capability or tools do not match the manifest".into());
+            if !described.verbs.contains(&verb) {
+                return Err("WASM driver capability does not match the manifest".into());
             }
+            crate::perceive::check_driver_tools(&self.engine, &described)?;
         } else {
             let pin = self.engine.generation_registration.as_ref().and_then(|r| r.command_sha256.as_deref()).ok_or("missing executable pin")?;
             crate::ext::pin_holds(&self.engine.command[0], pin)?;
@@ -253,14 +262,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = dir.path().join("wasm-image.json");
         let module = dir.path().join("fixture.wasm");
-        let description = br#"{"ok":{"name":"fixture","verbs":["image"],"exts":["txt"],"tools":["generator"],"platforms":[]}}"#;
+        let description = br#"{"ok":{"name":"fixture","verbs":["image"],"exts":["txt"],"tools":[],"optional_tools":["generator"],"platforms":[]}}"#;
         let data: String = description.iter().map(|byte| format!("\\{byte:02x}")).collect();
         let result = (1024u64 << 32) | description.len() as u64;
         let bytes = wat::parse_str(format!(
             r#"(module
                  (memory (export "memory") 1)
                  (data (i32.const 1024) "{data}")
-                 (func (export "cpt_abi_version") (result i32) i32.const 1)
+                 (func (export "cpt_abi_version") (result i32) i32.const 2)
                  (func (export "cpt_alloc") (param i32) (result i32) i32.const 4096)
                  (func (export "cpt_call") (param i32 i32) (result i64) i64.const {result})
                )"#
@@ -270,7 +279,7 @@ mod tests {
         let mut definition = json!({
             "schema": SCHEMA, "id": "wasm-image", "backend": "comfyui", "capability": "image",
             "network": true, "transport": {
-                "kind":"wasm", "path":"fixture.wasm", "tools":["generator"],
+                "kind":"wasm", "path":"fixture.wasm", "optional_tools":["generator"],
                 "sha256":crate::audit::sha256_hex(&bytes),
             }
         });
