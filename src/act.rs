@@ -118,9 +118,11 @@ pub fn waits_for_word(root: &Path, e: &Envelope, f: &Fate, now: i64) -> bool {
 }
 
 /// The fingerprint of an envelope as it was asked. The envelope's file is in the
-/// compartment's `out/`, which its sessions may write; its fate is not.
+/// compartment's `out/`, which its sessions may write; its fate is not. The arguments count
+/// with their keys sorted, as the file has them: the order they were asked in is not kept.
 pub fn pin(e: &Envelope) -> Result<String, String> {
-    Ok(audit::sha256_hex(&serde_json::to_vec(e).map_err(|x| x.to_string())?))
+    let e = Envelope { args: cpt_adapter::sorted(&e.args), ..e.clone() };
+    Ok(audit::sha256_hex(&serde_json::to_vec(&e).map_err(|x| x.to_string())?))
 }
 
 fn fates_path(state: &Path, c: &CompartmentId) -> PathBuf {

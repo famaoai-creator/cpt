@@ -719,7 +719,12 @@ fn do_acts(state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoAc
         let verified =
             crate::act::load_in(&c.dir, &c.id, &id).ok().filter(|e| fate.sha256.is_some() && crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref());
         let Some(e) = verified else {
-            ambiguous.push(fate);
+            // What it was cannot be told, but when can: its fate, which no session writes,
+            // has the time of its answer (or, with no answer yet, of the asking). Before this
+            // stay began, it is not this stay's write. In the same second, it may be.
+            if fate.at.is_none_or(|at| at >= entered_at) {
+                ambiguous.push(fate);
+            }
             continue;
         };
         if e.matter.as_deref() != Some(m.id.as_str()) || e.action() != tool || e.matter_state.as_deref() != Some(m.state.as_str()) {

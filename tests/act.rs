@@ -802,6 +802,22 @@ fn a_waiting_write_is_made_with_the_arguments_it_was_asked_with_and_refused_once
     assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "x" })]);
 }
 
+#[test]
+fn a_write_is_the_one_asked_for_whatever_the_order_of_its_arguments() {
+    let t = T::new();
+    t.launch("r1", None);
+    // Not in the order of their names, as a client may send them; the file has them sorted.
+    let args: Value = serde_json::from_str(r#"{"title":"x","body":{"z":1,"a":2}}"#).unwrap();
+    let a = t.call("r1", "create_issue", args.clone());
+    assert!(text(&a).contains("Not done yet"), "{a}");
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [args]);
+    let done = t.log().into_iter().find(|l| l["tool"] == "cpt act" && l["event"] == "done").unwrap();
+    assert_eq!(done["envelope_changed"], false, "{done}");
+}
+
 const LOOP: &str = r#"schema = "cpt.process/1"
 name = "file-issue"
 version = 3
@@ -912,6 +928,14 @@ fn a_do_write_from_before_the_keys_is_matched_by_its_pinned_envelope_or_held_for
     assert!(ok, "{all}");
     assert_eq!(merges(), 1, "a pinned envelope still accounts for the write");
     assert!(!cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"));
+    // A write whose envelope is gone too, but which ended before the matter entered its state,
+    // is not the state's: it holds nobody.
+    let mut map: serde_json::Map<String, Value> = serde_json::from_slice(&fs::read(&fates).unwrap()).unwrap();
+    map.insert("a-00000000000000aa".into(), json!({ "status": "done", "outcome": "ok", "at": 1_000_000, "inline": true, "sha256": "0" }));
+    fs::write(&fates, serde_json::to_vec(&map).unwrap()).unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert!(!cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"), "an earlier write holds nobody");
     // The envelope gone, what the write was cannot be told: nothing is asked again, and the
     // matter is held for a person to look.
     fs::remove_file(t.root.join(format!("b/out/act/{id}.json"))).unwrap();

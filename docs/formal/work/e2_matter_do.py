@@ -241,6 +241,47 @@ def tamper_model(by_envelope=False, keyless=False):
     return init, actions, invariant
 
 
+def earlier_model(by_time=True, same_second=False):
+    """E2d a keyless write whose envelope cannot be verified: an earlier one, or this stay's?
+    Times are whole seconds. An earlier write was answered at some time up to the entry of
+    the stay (`entered`); the stay's own do is asked after the entry and answered later. The
+    envelopes of both are lost; only the times in their fates are left.
+    `by_time` False: before the fix, any such write stands in the way.
+    `same_second`: a mutation, a write answered in the second of the entry is passed over too.
+    state: (now, earlier, entered, own, asks)  a time is None until it happens
+    """
+    init = (0, None, None, None, 0)
+    last = 3
+
+    def passed_over(at, entered):
+        return by_time and (at < entered or (same_second and at == entered))
+
+    def actions(s):
+        now, earlier, entered, own, asks = s
+        out = []
+        if now < last:
+            out.append(("a second passes", (now + 1, earlier, entered, own, asks)))
+        if entered is None:
+            if earlier is None:
+                out.append(("an earlier write is answered", (now, now, entered, own, asks)))
+            else:
+                out.append(("the matter enters the state", (now, earlier, now, own, asks)))
+            return out
+        standing = [at for at in (earlier, own) if at is not None and not passed_over(at, entered)]
+        if not standing and asks < 2:
+            out.append(("tick asks the do, and it is answered", (now, earlier, entered, now, asks + 1)))
+        return out
+
+    def invariant(s):
+        now, earlier, entered, own, asks = s
+        if asks > 1:
+            return "R0: the stay's do was asked again"
+        if entered is not None and earlier < entered and not passed_over(earlier, entered):
+            return "T1: a write that ended before the stay began stands in its way"
+        return None
+
+    return init, actions, invariant
+
 
 if __name__ == "__main__":
     ok = True
@@ -256,4 +297,8 @@ if __name__ == "__main__":
     ok &= not report("mutation: matched by the envelope (expect: deleted or rewritten, it is asked again)", check(*tamper_model(by_envelope=True)))
     ok &= report("as fixed, keyed: R0, and no hold for what became of an envelope", check(*tamper_model()))
     ok &= report("as fixed, keyless (before the keys): R0", check(*tamper_model(keyless=True)))
+    print("E2d an unverifiable write from before the keys is told from the stay's by its time")
+    ok &= not report("before the fix (expect: one that ended before the stay stands in its way)", check(*earlier_model(by_time=False)))
+    ok &= not report("mutation: one answered in the second of the entry is passed over (expect: the do is asked again)", check(*earlier_model(same_second=True)))
+    ok &= report("as fixed: R0, T1", check(*earlier_model()))
     sys.exit(0 if ok else 1)
