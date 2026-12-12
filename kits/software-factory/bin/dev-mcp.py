@@ -11,7 +11,11 @@ refuse and say what to write.
 
 Tools:
   test        the project's tests in the checkout: the definition's command, in full, or
-              with one target and/or one filter added where the definition says.
+              with one target and/or one filter added where the definition says. With
+              newest_base (the process's verify), the matter's change is first brought onto
+              the remote's newest DEV_MCP_BASE, and that is what is tested: a conflict is a
+              failure (both sides in the report and in the tree), a remote that cannot be
+              reached an error (nothing is tested, the tree is as it was). Git 2.38 or later.
   checks      the operator's checks, in order, each a command (the definition's `checks`).
               The commands are the operator's, never the checkout's or an agent's: the
               implementer changes the code, not what checks it.
@@ -85,7 +89,7 @@ The machine adapter: DEV_MCP_MACHINE = the absolute path of adapters/machine/cpt
 (contract cpt.machine/1). It holds everything that depends on the OS (memory, sleep,
 priority); this connector knows none of it. Without it, only the disk is watched (Python's
 portable disk_usage) and builds run as they are."""
-import datetime, fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import datetime, fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
 DEFAULT_DIR = os.environ.get("DEV_MCP_DEFAULT_DIR", "")
@@ -281,7 +285,8 @@ TOOLS = [{
             "dir": {"type": "string"},
             "target": {"type": "string", "description": "one test target, as the project names them (dev:project says how it is passed): the name alone, no option"},
             "filter": {"type": "string", "description": "only the tests the project's test command selects by this text"},
-            "matter": {"type": "string"}
+            "matter": {"type": "string"},
+            "newest_base": {"type": "boolean", "description": "first bring the matter's change onto the remote's newest base branch (cpt's own full run asks for it); a conflict is a failure, with both sides in the report and in the tree"}
         },
     }
 }, {
@@ -621,6 +626,10 @@ def publish(args):
         keep_failure(args, "publish", None)
     return values, failed
 
+def apart_from(output):
+    """What git is told to leave out of a change: the build's output folder and its lock."""
+    return [f":(exclude){output}", f":(exclude){output}.lock"]
+
 def publish_tree(args):
     real, bad = checkout(args)
     if bad:
@@ -633,26 +642,30 @@ def publish_tree(args):
     # both mean the same (a path that only begins with the folder's name is a change; so is
     # what lies beside a nested folder). Every untracked file is asked for, one by one: a
     # folder git would name whole (`build/` for `build/out`) says nothing of what is in it.
-    output = p["build"]["output"]
-    apart = [f":(exclude){output}", f":(exclude){output}.lock"]
+    apart = apart_from(p["build"]["output"])
     git = lambda *a: run(["git", *a], real, timeout=300)
     code, out = git("status", "--porcelain", "--untracked-files=all", "--", ".", *apart)
     if code != 0:
         return {"status": "error", "summary": "not a git checkout: " + out[-200:]}, True
     changed = [l for l in out.splitlines() if l.strip()]
     tree = args.get("matter") is not None
-    if not changed:
-        return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
-    title, body = note(args.get("matter"))
     code, current = git("branch", "--show-current")
     current = current.strip() if code == 0 else ""
     # A second round of the same matter (the reviewer asked for changes): one more commit
     # on its branch, pushed; the pull request it already has shows it.
     again = tree and current.startswith("cpt-sf/")
+    if not changed:
+        # The base's newest merged into the branch (onto_newest), and nothing else: that is
+        # still to push.
+        code, ahead = git("rev-list", "-n", "1", "HEAD", "--not", "--remotes")
+        if not again or code != 0 or not ahead.strip():
+            return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
+    title, body = note(args.get("matter"))
     branch = current if again else "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-    steps = ([] if again else [("switch", ["switch", "-c", branch])]) + [
+    steps = ([] if again else [("switch", ["switch", "-c", branch])]) + ([] if not changed else [
         ("add", ["add", "-A", "--", ".", *apart]),
         ("commit", ["-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid", "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed."]),
+    ]) + [
         ("push", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", REMOTE, branch]),
     ]
     for name, a in steps:
@@ -665,6 +678,8 @@ def publish_tree(args):
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
     else:
         body += "\n\n---\nOpened by cpt's software-factory kit: the project's tests and the operator's checks passed. A person reviews and merges."
+        if tree:
+            body += f" In a later round, when {BASE} has moved, it is merged into this branch (a merge commit); the branch is never force-pushed."
         code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
         if code != 0:
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
@@ -691,6 +706,10 @@ def remove_tree(matter):
     run(["git", "worktree", "prune"], os.path.realpath(DEFAULT_DIR), timeout=300)
     return True
 
+def fetch_base(where, *more, timeout=300):
+    """The remote's newest base, into the checkout's own FETCH_HEAD."""
+    return run(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "-q", *more, REMOTE, BASE], where, timeout=timeout)
+
 def workspace(args):
     """The matter's own tree, made from the base when it has none."""
     t = tree_of(args.get("matter"))
@@ -715,7 +734,7 @@ def workspace(args):
     # From the newest base the remote has (merged PRs included); the local base when the
     # remote cannot be reached.
     repo = os.path.realpath(DEFAULT_DIR)
-    code, _ = run(["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "fetch", "-q", REMOTE, BASE], repo, timeout=300)
+    code, _ = fetch_base(repo)
     start = "FETCH_HEAD" if code == 0 else BASE
     code, out = run(["git", "worktree", "add", "--detach", t, start], repo, timeout=600)
     if code != 0:
@@ -781,6 +800,128 @@ def review_notes(args):
         f.write(text)
     return {"status": "success", "path": path, "reviews": len(asked), "summary": f"{len(asked)} review(s) asking for changes, in {path}"}, False
 
+# --- the matter's change on the newest base ----------------------------------------------
+
+# Kept in the tree's own git folder (refs/worktree/ is per worktree), so they go with it.
+CHANGE = "refs/worktree/cpt-sf/change"  # the change as it was before it was last brought over
+NEWEST = "refs/worktree/cpt-sf/base"    # the base it was brought onto
+# git writes the names of the two sides after the marks of a conflict: these are only ours.
+MARK = "^(<{7,}|>{7,}) refs/worktree/cpt-sf/"
+
+class NotMoved(Exception):
+    """The change could not be brought onto the newest base: why."""
+
+def marked(real, path):
+    """The marked parts of a file in the tree (both sides), with their line numbers."""
+    at = os.path.join(real, path)
+    # The implementer writes the tree: a link in it is not followed out of it.
+    if os.path.islink(at) or not under(os.path.realpath(at), real) or not os.path.isfile(at):
+        return ""
+    lines, inside = [], False
+    with open(at, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            mark = re.match(MARK, line)
+            inside = inside or bool(mark)
+            if inside:
+                lines.append(f"{n}: {line.rstrip()}")
+            if mark and line.startswith(">"):
+                inside = False
+    return "\n".join(lines)
+
+def conflict(args, real, paths, said, first):
+    """The failure answer for a conflict, its report written for the implementer."""
+    text = [first, "", "Your tree now stands on the newest base, with your change in it. Where both changed the same lines, "
+            f"the file in your tree holds both sides: yours after `<<<<<<< {CHANGE}`, the base's between `=======` and "
+            f"`>>>>>>> {NEWEST}`. Edit each file so that it does what both meant, and remove the marks. "
+            "A file without marks (deleted on one side, or not text) is as the messages below say: decide which is right.", "",
+            "Files: " + ", ".join(paths[:50]) + (f" and {len(paths) - 50} more" if len(paths) > 50 else ""), "", *said]
+    for p in paths[:50]:
+        text += ["", f"## {p}", "", clipped(marked(real, p) or "(no marked lines)", REPORT // 4)]
+    text = clipped("\n".join(text), REPORT)
+    kept = keep_failure(args, f"bringing the change onto the newest {BASE}", text)
+    return {"status": "failure", "failed": "conflict", "conflicts": paths[:50], "report": kept, "output_tail": text,
+            "summary": clipped(f"{first} {', '.join(paths[:5])}", 240)}, True
+
+def onto_newest(args, real, output):
+    """Bring the matter's change onto the remote's newest base: (the base's commit, None), or
+    (None, the failure answer) for a conflict. Anything else that stops it raises NotMoved.
+
+    The merge is made in git's store, beside the tree; only a finished one is put in the tree.
+    The change is kept at CHANGE before that. The files go first and HEAD last: stopped in
+    between, the tree holds the base's news as well as the change, and the next call finds
+    them the same on both sides. (HEAD first would make the old files undo the base's news.)
+
+    A tree with no pull request: HEAD moves to the base, and the change is what differs from
+    it. With one, its branch gets a merge commit: what was pushed stays, so no push is forced."""
+    if not os.path.exists(os.path.join(real, ".git")):
+        raise NotMoved("the matter's tree is not a git checkout")
+    def git(*a, ok=(0,), env=None):
+        code, out = run(["git", "-c", "user.name=cpt software-factory", "-c", "user.email=software-factory@cpt.invalid",
+                         "-c", "merge.conflictStyle=merge", *a], real, timeout=120, env=env)
+        if code not in ok:
+            raise NotMoved(f"git {a[0]}: {out[-240:].strip()}")
+        return code, out.strip()
+    def merge(side):
+        """`side` and the newest base: (the merged tree, whether clean, the files in conflict, what git says)."""
+        code, out = git("merge-tree", "--write-tree", "-z", "--name-only", side, NEWEST, ok=(0, 1))
+        merged, *rest = out.split("\0")
+        if not re.fullmatch(r"[0-9a-f]{40,64}", merged):
+            raise NotMoved("git merge-tree: " + out[-240:])
+        end = rest.index("") if "" in rest else len(rest)
+        paths, rest, said = rest[:end], rest[end + 1:], []
+        # Each message: how many paths, the paths, its kind, its text.
+        while rest and rest[0].isdigit() and len(rest) >= int(rest[0]) + 3:
+            n = int(rest[0])
+            if rest[n + 1].startswith("CONFLICT"):
+                said.append("- " + rest[n + 2].strip())
+            rest = rest[n + 3:]
+        return merged, code == 0, paths if code else [], said
+
+    # No refmap: matters at once would contend for the one refs/remotes/<remote>/<base>.
+    code, out = fetch_base(real, "--refmap=", timeout=120)
+    if code != 0:
+        raise NotMoved(f"the newest {BASE} of {REMOTE} could not be fetched ({out[-200:].strip()}); the tree is as it was")
+    _, newest = git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    _, head = git("rev-parse", "--verify", "HEAD")
+    try:
+        git("add", "-A", "--", ".", *apart_from(output))
+        _, before = git("write-tree")
+        _, left = git("grep", "-l", "-z", "-E", MARK, before, ok=(0, 1))
+        if left:
+            paths = [p.split(":", 1)[1] for p in left.split("\0") if ":" in p]
+            return None, conflict(args, real, paths, [], "The marks of an earlier conflict are still in:")
+        if git("merge-base", "--is-ancestor", newest, head, ok=(0, 1))[0] == 0:
+            return newest, None
+        _, change = git("commit-tree", before, "-p", head, "-m", f"The change before it was brought onto the newest {BASE}")
+        git("update-ref", CHANGE, change)
+        git("update-ref", NEWEST, newest)
+        merged, clean, paths, said = merge(CHANGE)
+        target = newest
+        _, branch = git("branch", "--show-current")
+        if branch.startswith("cpt-sf/"):
+            joined, whole, both, _ = merge("HEAD")
+            if not whole:
+                # No marks in a commit: the merge takes the base's version of these files, and
+                # the next commit (publish's) brings the resolved ones.
+                with tempfile.TemporaryDirectory() as d:
+                    env = {**os.environ, "GIT_INDEX_FILE": os.path.join(d, "index"), "GIT_LITERAL_PATHSPECS": "1"}
+                    git("read-tree", joined, env=env)
+                    git("reset", "-q", newest, "--", *both, env=env)
+                    _, joined = git("write-tree", env=env)
+            _, target = git("commit-tree", joined, "-p", head, "-p", newest, "-m", f"Merge {BASE} into {branch}",
+                            "-m", f"The branch follows {BASE} by merges and is never force-pushed."
+                            + ("" if whole else f" Files both changed are {BASE}'s here; the next commit brings the change's."))
+        try:
+            git("read-tree", "-m", "-u", before, merged)
+            git("update-ref", "HEAD", target, head)
+        except NotMoved as e:
+            raise NotMoved(f"{e}; the change as it was is kept at {CHANGE} ({change[:12]}) in the tree")
+    finally:
+        run(["git", "reset", "-q"], real, timeout=120)
+    if not clean:
+        return None, conflict(args, real, paths, said, f"Your change and the newest {BASE} conflict in:")
+    return newest, None
+
 def one_argument(template, what, value):
     """The arguments that add one target or filter to the test command: the definition's
     template with the value put, whole, where {target} or {filter} stands. The value comes
@@ -810,6 +951,17 @@ def run_tests(args):
     bad = room(real, target_of(real, output), output)
     if bad:
         return bad
+    on = {}
+    if args.get("newest_base"):
+        if args.get("matter") is None:
+            return {"status": "error", "summary": "newest_base is for a matter's tree: give matter"}, True
+        try:
+            newest, bad = onto_newest(args, real, output)
+        except NotMoved as e:
+            return {"status": "error", "summary": clipped(f"not brought onto the newest {BASE}, so not tested: {e}", 600)}, True
+        if bad:
+            return bad
+        on = {"base": newest}
     with Building(real, output):
         code, out = run(cmd, real, env=build_env(real, p["build"]), low=True)
     if code == 124:
@@ -822,11 +974,11 @@ def run_tests(args):
     if code == 0:
         if full:
             keep_failure(args, command, None)
-        return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:]}, False
+        return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:], **on}, False
     names, text = failures_of(out, p["failures"])
     kept = keep_failure(args, command, text) if full else None
     summary = "failed: " + ", ".join(names[:5]) if names else text[:240]
-    return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept}, True
+    return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept, **on}, True
 
 # What `test` was called before the kit ran any project's tests (the process develop
 # version 1 asks by this name, its one target as `test`). The matters of a label that still
