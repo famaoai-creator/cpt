@@ -25,7 +25,9 @@ what you ran and what it answered is evidence the reviewer can trust.
    it for the operator: say so in your notes and go on with what you can check by reading.
    An error about room (disk or memory) means the machine is busy with other matters'
    builds: say so in your notes; do not retry in a loop.
-5. Fix what fails. Never claim a run you did not make: the acts are in the audit either way.
+5. Fix what fails. When a full run by cpt sent the work back, `work/failures/<matter>.md`
+   says what failed. Read it first. If your change did not cause it, say so in your report:
+   do not weaken or skip the test. Never claim a run you did not make: the acts are in the audit either way.
 6. Finish by writing the change report at the artifact path the work names:
 
 ```markdown

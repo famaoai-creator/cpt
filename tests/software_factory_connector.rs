@@ -348,3 +348,67 @@ fn the_kits_develop_process_passes_the_check() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
     assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
+
+/// A full run's failure says which tests failed and why, though cargo's own lines come after
+/// them; it is kept for the implementer until a full run passes. The tests get no token.
+#[test]
+fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, bin, tree, failures) = (base.join("c/repo"), base.join("bin"), base.join("c/trees/m1"), base.join("c/work/failures"));
+    for d in [&repo, &bin, &tree] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(tree.join("Cargo.toml"), "").unwrap();
+    // A cargo that says what the file beside it says, then many lines on stderr.
+    let says = base.join("says");
+    tree::program(
+        &bin.join("cargo"),
+        &format!(
+            "#!/bin/sh\necho \"token=$GH_TOKEN$GITHUB_TOKEN.\"\ncat {s}\ni=0\nwhile [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done\n\
+             grep -q -e FAILED -e '^error' {s} && exit 101\nexit 0\n",
+            s = says.display()
+        ),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let env = vec![
+        ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+        ("DEV_MCP_TREES", s(&base.join("c/trees"))),
+        ("DEV_MCP_FAILURES", s(&failures)),
+        ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+        ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+        ("DEV_MCP_CHECKS", r#"[{"name": "lint", "argv": ["sh", "-c", "echo token=$GH_TOKEN. broken; exit 1"]}]"#.to_owned()),
+        ("GH_TOKEN", "t0ken-one".to_owned()),
+        ("GITHUB_TOKEN", "t0ken-two".to_owned()),
+    ];
+    let kept = failures.join("m1.md");
+    let run = |text: &str, args: Value| {
+        fs::write(&says, text).unwrap();
+        call(&env, &path, "cargo_test", args)
+    };
+    let failed = "running 2 tests\ntest good ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/x.rs:1:\nleft: 1\n\nfailures:\n    a::bad\n\ntest result: FAILED. 1 passed; 1 failed\n";
+    let v = run(failed, json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), &v["failed_tests"], v["report"].as_str()), (Some("failure"), &json!(["a::bad"]), kept.to_str()), "{v}");
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("a::bad") && text.contains("panicked at src/x.rs:1") && !text.contains("Running tests/"), "{text}");
+    // One test passing is not the suite passing; the suite passing is.
+    run("test a::bad ... ok\n", json!({"matter": "m1", "filter": "a::bad"}));
+    assert!(kept.exists());
+    assert_eq!(run("test good ... ok\n", json!({"matter": "m1"}))["status"], "success");
+    assert!(!kept.exists());
+    // It did not build: the compiler's error. Nothing known in the output: its end.
+    run("error[E0308]: mismatched types\n --> src/lib.rs:3:5\n\nerror: could not compile `x`\n", json!({"matter": "m1"}));
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("E0308") && text.contains("src/lib.rs:3:5"), "{text}");
+    // A check's failure too, and no token reached either.
+    run("error: x\n", json!({"matter": "m1"}));
+    let v = call(&env, &path, "checks", json!({"matter": "m1"}));
+    assert_eq!(v["status"], "failure", "{v}");
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("checks: lint") && text.contains("token=. broken"), "{text}");
+    // Long output is cut, and says so.
+    run(&format!("error: {}\n", "x".repeat(50_000)), json!({"matter": "m1"}));
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.len() < 17_000 && text.contains("more characters cut"), "{}", text.len());
+}

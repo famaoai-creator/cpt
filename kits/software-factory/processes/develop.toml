@@ -72,7 +72,7 @@ cause = { act = "dev:checks", is = { status = "success" } }
 from = "check"
 to = "implement"
 cause = { act = "dev:checks", is = { status = "failure" } }
-note = "a check failed: read which and its output in the run's acts (cpt act list) and fix it"
+note = "a check failed: read which and its output in work/failures/ (the file named after the id in your tree's path) and fix it"
 
 # publish: the change as a pull request for the person to review. A write outside the
 # machine, so it goes through cpt's act decision: the person in cpt queue, or a rule they
@@ -152,13 +152,13 @@ cause = { act = "dev:tidy", is = { status = "success" } }
 from = "publish"
 to = "implement"
 cause = { act = "dev:publish", is = { status = "failure" } }
-note = "the pull request could not be opened: read why in the run's acts (cpt act list); if the checkout had no changes, there was nothing to fix"
+note = "the pull request could not be opened: read why in work/failures/ (the file named after the id in your tree's path); if the checkout had no changes, there was nothing to fix"
 
 [[edge]]
 from = "verify"
 to = "implement"
 cause = { act = "dev:cargo_test", is = { status = "failure" } }
-note = "the full test run failed: read the failure in the run's acts (cpt act list) and fix it"
+note = "the full test run failed: read the failure in work/failures/ (the file named after the id in your tree's path); fix it if your change caused it, else say so in your report"
 
 [[edge]]
 from = "*"

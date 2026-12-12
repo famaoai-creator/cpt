@@ -328,6 +328,15 @@ impl Adapter for Claude {
         if !r.claude_ai {
             args.push("--strict-mcp-config".into());
         }
+        // Whether a connector's call goes on is cpt's to decide: the hook and, on the data path,
+        // cpt's bridge (reads, effects, the rules). Claude Code's own question on top would
+        // refuse every call of a session with nobody to answer it. Only the connectors cpt
+        // starts for this launch, in the arguments: the compartment's sessions, whatever their
+        // role, share the settings file.
+        let connectors: Vec<String> = r.servers.keys().filter(|n| *n != "cpt").map(|n| format!("mcp__{n}")).collect();
+        if !connectors.is_empty() {
+            args.push(format!("--allowedTools={}", connectors.join(",")));
+        }
         if let Some(m) = &r.model {
             args.extend(["--model".to_owned(), m.clone()]);
         }

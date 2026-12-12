@@ -51,7 +51,7 @@ kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
 effects = { "cargo_test" = "reversible", "checks" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
-env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes" }
+env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures" }
 # Matters at once (develop.toml's slots) each build in their own tree; what they may use:
 # DEV_MCP_TARGET_BUDGET_GB (20: build output of all trees), DEV_MCP_MIN_FREE_GB (10),
 # DEV_MCP_MIN_FREE_MEM_GB (2), DEV_MCP_JOBS (cores / 2), DEV_MCP_NICE (10),

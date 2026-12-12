@@ -260,3 +260,73 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     assert!(run::plan(&i).unwrap_err().message.contains(".mcp.json defines MCP servers"));
     fs::remove_file(root.parent().unwrap().join(".mcp.json")).unwrap();
 }
+
+/// cpt decides a connector's calls (the hook, the bridge), so Claude Code's own question is
+/// not asked for the connectors this launch starts; what its role does not use is never named.
+#[test]
+fn claude_codes_own_question_is_left_out_only_for_the_connectors_of_the_launch() {
+    let (_t, root) = tree();
+    let home = root.parent().unwrap().join("home");
+    fs::write(
+        root.join("b/.label.toml"),
+        "compartment = \"company-b\"\nallow = [\"claude\", \"dev\", \"mail\"]\n\
+         [role.builder]\nconnections = [\"dev\"]\n[role.reader]\nconnections = []\n",
+    )
+    .unwrap();
+    let config = root.parent().unwrap().join("config");
+    fs::write(
+        config.join("connections.toml"),
+        "[dev]\nkind = \"connector\"\ncommand = \"dev\"\n[mail]\nkind = \"connector\"\ncommand = \"mail\"\n[other]\nkind = \"connector\"\ncommand = \"other\"\n",
+    )
+    .unwrap();
+    let c = connect::Connections::load(&config).unwrap();
+    let cwd = root.join("b");
+    let allowed = |role: Option<&'static str>| -> Vec<String> {
+        let p = run::plan(&run::Input { role, config_dir: &config, ..input(&cwd, &home, &c) }).unwrap();
+        // Never in the settings file: the compartment's other sessions read the same one.
+        assert!(!p.settings["permissions"]["allow"].to_string().contains("mcp__dev"), "{}", p.settings);
+        p.args.into_iter().filter(|a| a.starts_with("--allowedTools")).collect()
+    };
+    assert_eq!(allowed(Some("builder")), ["--allowedTools=mcp__dev"]);
+    assert_eq!(allowed(None), ["--allowedTools=mcp__dev,mcp__mail"], "not 'other', which the label does not allow");
+    assert!(allowed(Some("reader")).is_empty());
+}
+
+/// A folder that goes away while cpt looks for compartments (a build's temporary one) holds
+/// none; one that cannot be read may hold one, so nothing is decided.
+#[cfg(unix)]
+#[test]
+fn looking_for_compartments_outlives_a_vanishing_folder_but_not_an_unreadable_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_t, root) = tree();
+    let busy = root.join("b/build");
+    fs::create_dir_all(&busy).unwrap();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let build = {
+        let (done, busy) = (done.clone(), busy.clone());
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                for i in 0..40 {
+                    let _ = fs::create_dir_all(busy.join(format!("t{i}")));
+                }
+                for i in 0..40 {
+                    let _ = fs::remove_dir_all(busy.join(format!("t{i}")));
+                }
+            }
+        })
+    };
+    let found: Vec<_> = (0..300).map(|_| run::compartments(&root)).collect();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    build.join().unwrap();
+    for f in found {
+        assert!(f.unwrap().iter().any(|(id, _)| id.as_str() == "company-a"));
+    }
+    let shut = root.join("b/shut");
+    fs::create_dir_all(&shut).unwrap();
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = run::compartments(&root);
+    let readable = fs::read_dir(&shut).is_ok(); // root reads everything
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(readable || r.unwrap_err().contains("cannot list"));
+    assert!(run::compartments(&root.join("gone")).unwrap_err().contains("cannot list"), "the place itself missing is an error");
+}

@@ -196,7 +196,13 @@ pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T
                 }
             }
         }
-        let entries = fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            // Gone since its parent was listed (a build's temporary folder): no compartment
+            // is in it. Any other error may hide one, so it stops here.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir != root => continue,
+            Err(e) => return Err(format!("cannot list {}: {e}", dir.display())),
+        };
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() && !ft.is_symlink() && entry.file_name() != crate::audit::AUDIT_DIR {
