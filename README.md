@@ -1339,7 +1339,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `default-knowledge-used`：作業がどの知識メモを使ったかの記録（`cpt knowledge used`。知識の計測に使う統計）。プログラムからの記録はこの規則で通ります。そこからレシピを採る `cpt knowledge adopt-recipe` は対象外で、人か、人の規則が決めます。
   - 判定者は `policy:default-knowledge-used (cpt (built-in))` です。`cpt autonomy show` に `cpt (built-in)` として出ます。
   - 人が `decision = "knowledge"` の規則を書くと、組み込みの規則の代わりにそれが決めます（shadow でも、別のコンパートメント向けでも。書いたら、知識の判断は人の規則だけで決めます）。パックの `forbid`、Cedar の forbid、`cpt hold decision:knowledge` で止められます。
-- **受理と差し戻し：** 作業が届いてレビュー役が ok なら受理し、`out/` に入れます。concerns なら、その言葉を付けて同じ会話に差し戻します（`rounds` まで）。人が実行する確認や人への質問が残っている作業は、規則では受理しません。
+- **受理と差し戻し：** 作業が届いてレビュー役が ok なら受理し、`out/` に入れます。concerns なら、その言葉を全部付けて同じ会話に差し戻します（`rounds` まで。監査ログに残すのは初めの1500文字です）。人が実行する確認や人への質問が残っている作業は、規則では受理しません。
 - **振り分け：** 受け取る側の `classified = "auto"` が先です。それ以外の案は、`dispatch` の規則があれば確定します。
 - **止める：**
   - `cpt hold <scope> --reason …`：誰でもかけられます（`--stop` を付けると、そのコンパートメントのセッションも止めます）。
