@@ -56,8 +56,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The most items one poll takes from one source.
-pub const ITEMS_LIMIT: usize = 500;
+pub use cpt_services::intake::{addresses, items_of, ITEMS_LIMIT};
+pub type Route = cpt_services::intake::Route<CompartmentId>;
+pub fn route_of(routes: &[Route], item: &Value) -> Result<Option<CompartmentId>, Vec<CompartmentId>> {
+    cpt_services::intake::route_of(routes, item)
+}
 /// The largest item kept (its JSON).
 pub const ITEM_BYTES: usize = 1 << 20;
 /// The largest dropped file read.
@@ -162,24 +165,6 @@ pub enum Classified {
     Auto,
 }
 
-/// `[[intake.<name>.route]]`: items whose `field` contains one of `any` (without case) go
-/// to compartment `to`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Route {
-    pub to: CompartmentId,
-    pub field: String,
-    /// Texts the field contains (without case). The field is often written by whoever
-    /// sent the item: prefer `domains` for addresses.
-    #[serde(default)]
-    pub any: Vec<String>,
-    /// Mail domains: the field's address (the one in `<...>` when there is one) is at one
-    /// of them or below (`a.example` takes `x@a.example` and `x@mail.a.example`, not
-    /// `x@a.example.evil.test` or a display name).
-    #[serde(default)]
-    pub domains: Vec<String>,
-}
-
 /// `[recipe.<name>]` of a label: the work each new or changed item of its sources opens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,27 +229,7 @@ fn one() -> u32 {
 /// How often a source is read when `every` is not given.
 pub const DEFAULT_EVERY: i64 = 15 * 60;
 
-/// `30s`, `15m`, `2h`, `1d` in seconds.
-pub fn duration(s: &str) -> Result<i64, String> {
-    let s = s.trim();
-    let (n, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
-    let n: i64 = n.parse().map_err(|_| format!("{s:?}: a number and s, m, h or d (15m)"))?;
-    if n > 10_000_000 {
-        return Err(format!("{s:?}: too long"));
-    }
-    let mult = match unit {
-        "s" => 1,
-        "m" | "" => 60,
-        "h" => 3600,
-        "d" => 86400,
-        _ => return Err(format!("{s:?}: a number and s, m, h or d (15m)")),
-    };
-    let secs = n * mult;
-    if secs > 366 * 86400 {
-        return Err(format!("{s:?}: at most a year"));
-    }
-    Ok(secs)
-}
+pub use cpt_client::duration;
 
 /// Seconds as a person reads them, in the words [`duration`] takes: the largest unit and
 /// the one below it when it is not zero (`45s`, `5m`, `3h`, `29h38m`, `3d4h`); what is
@@ -313,15 +278,6 @@ impl Source {
 
 fn name_ok(n: &str) -> bool {
     crate::name::ok(n)
-}
-
-/// A JSON pointer as written (`id` is `/id`).
-fn pointer(p: &str) -> String {
-    if p.is_empty() || p.starts_with('/') {
-        p.to_owned()
-    } else {
-        format!("/{p}")
-    }
 }
 
 /// The placeholders a recipe may use: never the item's text. For the works a matter opens
@@ -759,77 +715,6 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn sid(id: &str) -> String {
     let clean: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
     format!("{}-{}", clean.trim_matches('_'), &sha256_hex(id.as_bytes())[..8])
-}
-
-/// The text of `v` for an id or a route: a string, a number, or the strings of a list.
-/// Not an object: joining its values would let one field (a display name) speak for
-/// another (the address).
-fn text(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Array(a) => Some(a.iter().filter(|x| !x.is_object()).filter_map(text).collect::<Vec<_>>().join(" ")),
-        _ => None,
-    }
-}
-
-/// The mail addresses of a field: those in `<...>` when there are some (the display name
-/// is the sender's to write), else every `local@domain` word.
-pub fn addresses(t: &str) -> Vec<String> {
-    let bracketed: Vec<&str> = t.split('<').skip(1).filter_map(|r| r.split_once('>').map(|(a, _)| a)).collect();
-    let words: Vec<&str> = if bracketed.is_empty() { t.split(|c: char| c.is_whitespace() || ",;\"'()".contains(c)).collect() } else { bracketed };
-    words
-        .into_iter()
-        .filter_map(|w| {
-            let (local, domain) = w.trim().rsplit_once('@')?;
-            let ok = |s: &str, extra: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
-            (ok(local, ".+-_") && ok(domain, ".-") && domain.contains('.')).then(|| format!("{local}@{}", domain.to_lowercase()))
-        })
-        .collect()
-}
-
-fn at_domain(address: &str, domain: &str) -> bool {
-    let d = domain.trim().trim_start_matches('@').to_lowercase();
-    let Some((_, host)) = address.rsplit_once('@') else { return false };
-    !d.is_empty() && (host == d || host.ends_with(&format!(".{d}")))
-}
-
-/// The compartment an item goes to by `routes`: `Ok(None)` stays; `Err(targets)` when
-/// routes of several compartments match (it stays too).
-pub fn route_of(routes: &[Route], item: &Value) -> Result<Option<CompartmentId>, Vec<CompartmentId>> {
-    let mut hit: Vec<CompartmentId> = Vec::new();
-    for r in routes {
-        let Some(value) = item.pointer(&pointer(&r.field)).and_then(text) else { continue };
-        let by_text = r.any.iter().map(|a| a.trim().to_lowercase()).any(|a| !a.is_empty() && value.to_lowercase().contains(&a));
-        let by_domain = addresses(&value).iter().any(|a| r.domains.iter().any(|d| at_domain(a, d)));
-        if (by_text || by_domain) && !hit.contains(&r.to) {
-            hit.push(r.to.clone());
-        }
-    }
-    match hit.len() {
-        0 => Ok(None),
-        1 => Ok(hit.pop()),
-        _ => Err(hit),
-    }
-}
-
-/// The items of a tool's answer at `items`, with their ids.
-pub fn items_of(answer: &Value, items: &str, id: &str) -> Result<(Vec<(String, Value)>, usize), String> {
-    // An empty answer (`{}`) is how some tools say nothing matched: no items, not an error.
-    // Any other answer without the list is one cpt cannot read.
-    if answer.as_object().is_some_and(|o| o.is_empty()) {
-        return Ok((Vec::new(), 0));
-    }
-    let list = answer.pointer(&pointer(items)).and_then(Value::as_array).ok_or_else(|| format!("the answer has no list at {items:?}"))?;
-    let mut out = Vec::new();
-    let mut no_id = 0;
-    for v in list.iter().take(ITEMS_LIMIT) {
-        match v.pointer(&pointer(id)).and_then(text).filter(|s| !s.is_empty()) {
-            Some(i) => out.push((i, v.clone())),
-            None => no_id += 1,
-        }
-    }
-    Ok((out, no_id))
 }
 
 /// A compartment as intake sees it.

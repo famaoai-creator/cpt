@@ -3,7 +3,8 @@
 //! **The core is small.** cpt has one place where the person answers: the terminal, and one
 //! place where questions wait: the person's queue ([`crate::queue`]). An extension's
 //! question is a question of that queue (`from = "ext:<name>"`), so it is reminded, posted
-//! on the compartment's channel and kept like every other one.
+//! on the compartment's channel and kept like every other one. Only an explicit
+//! answer rule naming this extension can delegate its queued text questions.
 //!
 //! **Four kinds.** `confirm` (yes / no), `choose` (one of its options), `text` (free
 //! words), `inform` (nothing to answer). A program that wants more (a form, a wizard) asks
@@ -25,69 +26,14 @@
 
 use crate::queue::{self, Kind, Question, State};
 use crate::store::{self, Registered};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Request {
-    pub schema: String,
-    pub op: String,
-    pub ext: String,
-    #[serde(default)]
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-    #[serde(default)]
-    pub options: Vec<String>,
-    #[serde(default)]
-    pub person_only: bool,
-    #[serde(default)]
-    pub carries: bool,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub word: Option<String>,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub reference: Option<String>,
-}
-
-pub const OPS: &[&str] = &["ask", "inform", "status", "pending", "answer"];
-
+use cpt_services::dialog::{in_tree, kind_of, options_of};
+pub use cpt_services::dialog::{view, Request, OPS};
 fn from_of(ext: &str) -> String {
     format!("ext:{ext}")
-}
-
-/// The question's options, as the kind says.
-fn options_of(kind: &str, given: &[String]) -> Result<Vec<String>, String> {
-    let norm: Vec<String> = given.iter().map(|o| o.trim().to_lowercase()).collect();
-    match kind {
-        "confirm" if given.is_empty() => Ok(vec!["yes".into(), "no".into()]),
-        "confirm" => Err("a confirm question has its options: yes, no".into()),
-        "text" | "inform" if given.is_empty() => Ok(Vec::new()),
-        "text" | "inform" => Err(format!("a {kind} question has no options")),
-        "choose" => {
-            if norm.len() < 2 || norm.len() > 20 {
-                return Err("a choose question has 2 to 20 options".into());
-            }
-            for (i, o) in norm.iter().enumerate() {
-                if o.is_empty() || o.chars().count() > 64 || o.contains(char::is_whitespace) {
-                    return Err(format!("option {o:?}: one word of 1 to 64 characters"));
-                }
-                if norm[..i].contains(o) {
-                    return Err(format!("option {o:?} is given twice"));
-                }
-            }
-            Ok(norm)
-        }
-        other => Err(format!("unknown kind {other:?}: confirm, choose, text (or op inform)")),
-    }
 }
 
 /// Put an extension's question in the person's queue.
@@ -122,22 +68,6 @@ pub fn put(root: &Path, state: &Path, reg: &Registered, r: &Request, now: i64) -
 
 use store::tree_identity;
 
-/// Whether question `q` was asked in the tree `tree` (a question without one is no tree's).
-fn in_tree(tree: &str, q: &Question) -> bool {
-    q.subject.strip_prefix("dialog:").is_some_and(|rest| rest.split(':').next() == Some(tree))
-}
-
-/// What a question's answer says, for the program that asked.
-pub fn view(q: &Question) -> Value {
-    let status = match q.state {
-        State::Open => "queued",
-        State::Answered => "answered",
-        State::Closed => "closed",
-    };
-    let value = q.answer.as_ref().map(|a| if q.options.is_empty() { json!(a.note) } else { json!(a.word) });
-    json!({ "id": q.id, "status": status, "scope": q.compartment, "kind": kind_of(q), "value": value, "answer": q.answer })
-}
-
 /// An extension's own question.
 pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Question, crate::CptError> {
     let q = queue::get(state, id)?;
@@ -146,6 +76,27 @@ pub fn own(root: &Path, state: &Path, reg: &Registered, id: &str) -> Result<Ques
     }
     store::scope_ok(reg, q.compartment.as_str(), root)?;
     Ok(q)
+}
+
+/// An extension must still own this open question in this tree and have an
+/// accepted registration when its answer is requested and when it is returned.
+pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+    let ext = q.from.strip_prefix("ext:")?;
+    if q.compartment.as_str() == store::OPERATOR {
+        return None;
+    }
+    let reg = store::registered(config, ext).ok()?;
+    crate::ext::registration_accepted(state, &reg, false).ok()?;
+    let now = own(root, state, &reg, &q.id).ok()?;
+    (now.state == State::Open
+        && now.subject == q.subject
+        && now.compartment == q.compartment
+        && now.title == q.title
+        && now.kind == Kind::Answer
+        && now.options.is_empty()
+        && !now.person_only
+        && !now.carries)
+        .then_some(reg.sha256)
 }
 
 fn surface(reg: &Registered) -> Result<(), crate::CptError> {
@@ -158,18 +109,6 @@ fn surface(reg: &Registered) -> Result<(), crate::CptError> {
 
 fn shown_to(reg: &Registered, q: &Question) -> bool {
     q.from.starts_with("ext:") && reg.scopes.iter().any(|s| s == q.compartment.as_str() || (s == "*" && q.compartment.as_str() != store::OPERATOR))
-}
-
-fn kind_of(q: &Question) -> &'static str {
-    if q.kind == Kind::Inform {
-        "inform"
-    } else if q.options.is_empty() {
-        "text"
-    } else if q.options == ["yes", "no"] {
-        "confirm"
-    } else {
-        "choose"
-    }
 }
 
 /// The questions a surface shows: extensions' open questions of its scopes.

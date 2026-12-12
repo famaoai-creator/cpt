@@ -822,3 +822,65 @@ fn a_cedar_pack_can_keep_a_rules_backups_from_a_worker() {
     assert!(!ok && err.contains("no-cloud"), "{err}");
     assert!(!dest.exists());
 }
+
+#[test]
+fn dialog_answers_require_a_named_source_current_registration_and_the_same_tree() {
+    use cpt::queue::State;
+    let t = T::new();
+    let file = t.config.join("ext/notes.toml");
+    t.w(&file, "[cpt]\nscopes=['company-b']\n");
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    let ask = |root: &Path, kind: &str, personal: bool, carries: bool| {
+        let request = serde_json::from_value(serde_json::json!({
+            "schema":"cpt.dialog/1", "op":"ask", "ext":"notes", "scope":"company-b",
+            "options": if kind == "choose" { vec!["first", "second"] } else { vec![] },
+            "kind":kind, "prompt":"Where are the minutes?", "person_only":personal, "carries":carries
+        }))
+        .unwrap();
+        cpt::dialog::put(root, &t.state, &reg, &request, 100).unwrap().id
+    };
+    let other = T::new();
+    let text = ask(&t.root, "text", false, false);
+    let excluded = [
+        ask(&other.root, "text", false, false),
+        ask(&t.root, "confirm", false, false),
+        ask(&t.root, "choose", false, false),
+        ask(&t.root, "text", true, false),
+        ask(&t.root, "text", false, true),
+    ];
+    let auto = || {
+        let (ok, out, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{out} {err}");
+    };
+    let rule = "[[rule]]\ndecision='answer'\ncompartment='company-b'\nkeys=['checker']\nmode='live'\n";
+    for source in ["company-a/ext:notes", "company-b/ext:*", "company-b/notes"] {
+        t.policy(&format!("{rule}source='{source}'\n"));
+        assert!(cpt::autonomy::load(&t.config).is_err());
+    }
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        r#"@id("all-answers") @mode("live") @keys("checker")
+        permit (principal, action == Cpt::Action::"answer", resource);"#,
+    );
+    t.policy(&format!("{rule}{rule}source='company-b/ext:other'\n"));
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    auto();
+    assert_eq!(question(&t, &text).state, State::Open);
+    t.policy(&format!("{rule}{rule}source='company-b/ext:notes'\n"));
+    cpt::autonomy::hold(&t.root, &t.state, "ext:notes/company-b", "pause", "person:test").unwrap();
+    auto();
+    assert_eq!(question(&t, &text).state, State::Open);
+    cpt::autonomy::unhold(&t.root, &t.state, "ext:notes/company-b", "person:test").unwrap();
+    t.w(&file, "[cpt]\nscopes=['company-b']\n# changed\n");
+    auto();
+    assert_eq!(question(&t, &text).state, State::Open);
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    auto();
+    let answered = question(&t, &text);
+    assert_eq!(answered.state, State::Answered, "{:?}", t.log());
+    assert!(cpt::dialog::view(&answered)["value"].as_str().unwrap().contains("inbox/minutes.md"));
+    for id in excluded {
+        assert_eq!(question(&t, &id).state, State::Open);
+    }
+    assert_eq!(t.log().iter().filter(|e| e["event"] == "key" && e["decision"] == "answer").count(), 1);
+}

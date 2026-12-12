@@ -179,7 +179,7 @@ People and channels (receive, send, ask; a label's [channel.<name>], autonomy.to
                                            what waits on the person, in one queue: works to accept,
                                            envelopes to send, items to dispatch, sessions' questions
                                            (answer: the person only; post: on each compartment's own channels;
-                                           auto: sessions' questions a live answer rule's keys answer)
+                                           auto: answer session questions and explicitly delegated extension text questions)
   cpt send [list] | <channel> <to> (--text <t> | --file <f>) [--thread <id>] | deliver <id> | withdraw <id>
   cpt send --prepare <channel> <to> --ref <stable-id> --file <path> [--thread <id>]
   cpt send draft-work <channel> <to> <work-id> <criterion>

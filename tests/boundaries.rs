@@ -678,3 +678,15 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
         assert!(!table.contains_key(key), "keep enforcement inputs in the host: {key}");
     }
 }
+
+#[test]
+fn shared_services_have_no_host_or_extension_dependencies() {
+    for (service, allowed) in [("cpt-work", &["cpt-client", "serde", "serde_json", "toml"][..]), ("cpt-services", &["serde", "serde_json"][..])] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");
+        let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
+        for (name, spec) in manifest["dependencies"].as_table().unwrap() {
+            let package = spec.get("package").and_then(|s| s.as_str()).unwrap_or(name);
+            assert!(allowed.contains(&package), "unexpected {service} dependency {package}");
+        }
+    }
+}

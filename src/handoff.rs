@@ -493,14 +493,7 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
     let subject = format!("{}:{id}", place.compartment);
     let rework = advice.as_deref() == Some("concerns");
     // A check to run or a question to answer is the person's, so no rule accepts it.
-    let open: Vec<usize> = w
-        .criteria
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| !matches!(c, Criterion::Artifact(_)) && !w.evidence.get(i).is_some_and(|e| e.ok))
-        .map(|(i, _)| i)
-        .collect();
-    if !rework && !open.is_empty() {
+    if !rework && w.pending_review().next().is_some() {
         return Ok(json!({ "as": "person", "why": "a check or a question waits for the person" }));
     }
     let what = if rework { "rework" } else { "accept" };
@@ -582,7 +575,7 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
     let mut rows = Vec::new();
     for c in compartments(root)?.iter().filter(|c| only.is_none_or(|o| o == &c.id)) {
         let mut by: BTreeMap<String, S> = BTreeMap::new();
-        for w in work::load(root, &c.id)?.into_values().filter(|w| since.is_none_or(|l| w.opened_seq + 1 >= l)) {
+        for w in work::load(root, &c.id)?.into_values().filter(|w| since.is_none_or(|l| w.opened_seq() + 1 >= l)) {
             let key = w.from.as_ref().map(|f| f.recipe.clone()).unwrap_or_else(|| "(by hand)".into());
             let s = by.entry(key).or_default();
             s.opened += 1;

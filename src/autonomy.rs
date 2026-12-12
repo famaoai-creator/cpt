@@ -177,7 +177,7 @@ pub struct Rule {
     /// Also allow a program to request a verdict after the handoff has ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_delivered: bool,
-    /// dispatch: only items of this source (`<compartment>/<source>`).
+    /// Intake source, or the one extension allowed to ask text questions (`<compartment>/ext:<name>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default)]
@@ -754,7 +754,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         let misplaced = [
             ("review_delivered", r.review_delivered, &["accept", "rework"][..]),
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
-            ("source", r.source.is_some(), &["dispatch", "capture", "record"][..]),
+            ("source", r.source.is_some(), &["dispatch", "capture", "record", "answer"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
             ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
@@ -778,6 +778,16 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         if d == "release" && r.keys.is_empty() {
             return Err(format!("{}: a release rule names keys: roles whose agents read the file first (nobody reading it is no release)", path.display()));
+        }
+        if d == "answer" {
+            if let Some(source) = &r.source {
+                if !source
+                    .split_once("/ext:")
+                    .is_some_and(|(c, ext)| c == r.compartment && c != crate::store::OPERATOR && crate::name::ok(c) && crate::name::ok(ext))
+                {
+                    return Err(format!("{}: a dialog answer rule must name one compartment and source = \"<compartment>/ext:<extension>\"", path.display()));
+                }
+            }
         }
         if d == "answer" && r.keys.is_empty() {
             return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
@@ -1486,6 +1496,12 @@ pub fn scopes_of(a: &Ask) -> Vec<String> {
     }
     if let Some(x) = a.source {
         s.push(format!("source:{x}"));
+        if a.decision == "answer" {
+            if let Some((c, ext)) = x.split_once("/ext:") {
+                s.push(format!("ext:{ext}/{c}"));
+                s.push(format!("ext:{ext}/{c}/{}", a.subject));
+            }
+        }
     }
     s
 }
@@ -1561,8 +1577,10 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
                 Some(b) => e.covers(a.decision) && !opt_in(a) && b.allows(actor, a.decision, resource, ctx_of(e)),
             }
     };
-    // A microphone or a camera: a rule for every source, or one written in Cedar, is not enough.
-    let names_source = |e: &Effective| !a.bystanders || (a.source.is_some() && e.bound.is_none() && e.rule.source.as_deref() == a.source);
+    // Captures involving bystanders and extension dialogs require an explicit TOML
+    // source. A general session answer rule cannot grant access to an extension.
+    let explicit_source = a.bystanders || (a.decision == "answer" && a.source.is_some());
+    let names_source = |e: &Effective| !explicit_source || (a.source.is_some() && e.bound.is_none() && e.rule.source.as_deref() == a.source);
     let Some(e) = p.rules.iter().find(|e| takes(e) && names_source(e)) else {
         if a.bystanders && p.rules.iter().any(takes) {
             return Ok(Considered::Person(

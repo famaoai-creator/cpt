@@ -1,5 +1,5 @@
 """E10: the work of a matter that ended waits for nobody (src/matter.rs `abandon`,
-`person_move`, `ended_why`; src/work.rs `load`; src/handoff.rs `run_with` (Pick::Due),
+`person_move`; crates/cpt-work/src/matter.rs `ended_why`; src/work.rs `load`; src/handoff.rs `run_with` (Pick::Due),
 `hand_one`).
 
 A matter ends by being abandoned (a program may: it only narrows) or by reaching a final
