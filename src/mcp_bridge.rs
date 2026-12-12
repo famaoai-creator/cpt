@@ -397,12 +397,20 @@ pub struct Policy {
     /// The connection this bridge serves (its name in connections.toml).
     connection: String,
     state: std::sync::Mutex<Scan>,
-    /// Writes decided inline whose answers are awaited: (the call's JSON-RPC id, else its
-    /// tool; action id), oldest first.
-    inline: std::sync::Mutex<Vec<(String, String)>>,
+    inline: std::sync::Mutex<Inline>,
     /// A connector cpt started with `hosts` (`CPT_MCP_HOSTS`): the hosts its calls may name.
     /// See [`url_refusal`].
     reach: Option<Vec<String>>,
+}
+
+/// The writes a bridge lets through itself.
+#[derive(Default)]
+struct Inline {
+    /// Those whose answers are awaited: (the call's JSON-RPC id, else its tool; action id),
+    /// oldest first.
+    awaited: Vec<(String, String)>,
+    /// The connector ended ([`Policy::ended`]): nobody would record how another write ended.
+    over: bool,
 }
 
 /// URL schemes that never go through cpt's door: a local file, the browser's own pages,
@@ -755,6 +763,12 @@ impl Policy {
     }
 
     fn write(&self, e: &Enforce, call: Option<&Value>, tool: &str, args: &Value) -> Result<Verdict, String> {
+        // Held until the write is among the awaited ones: `ended`, on the thread that reads
+        // the connector, comes before the decision (nothing is made) or finds the write.
+        let mut inline = self.inline.lock().map_err(|_| "the bridge's record of its writes is broken")?;
+        if inline.over {
+            return Ok(Verdict::Refuse("the connector ended, so the call is not made".into()));
+        }
         let config = cpt_client::env::config_dir().ok_or("no config folder")?;
         let state = cpt_client::env::state_dir().ok_or("no state folder")?;
         let conns = crate::connect::Connections::load(&config)?;
@@ -784,9 +798,7 @@ impl Policy {
         })?;
         Ok(match v {
             crate::act::Verdict::Inline { act, .. } => {
-                if let Ok(mut l) = self.inline.lock() {
-                    l.push((call_key(call, tool), act));
-                }
+                inline.awaited.push((call_key(call, tool), act));
                 Verdict::Pass
             }
             crate::act::Verdict::Deferred { act, why } => Verdict::Answer(format!(
@@ -804,7 +816,7 @@ impl Policy {
     pub fn outcome(&self, call: Option<&Value>, tool: &str, response: &[u8]) {
         let Mode::Enforce(e) = &self.mode else { return };
         let key = call_key(call, tool);
-        let act = self.inline.lock().ok().and_then(|mut l| l.iter().position(|(t, _)| *t == key).map(|i| l.remove(i).1));
+        let act = self.inline.lock().ok().and_then(|mut l| l.awaited.iter().position(|(t, _)| *t == key).map(|i| l.awaited.remove(i).1));
         if let Some(act) = act {
             let answer: Result<Value, String> = serde_json::from_slice(response).map_err(|x| x.to_string());
             if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
@@ -822,10 +834,17 @@ impl Policy {
 
     /// The connector ended with calls unanswered: the writes made inline among them are
     /// recorded as having no answer (outcome unknown: each may have happened), now and not
-    /// left as being made for ever.
+    /// left as being made for ever. No write is decided after it.
     pub fn ended(&self) {
         let Mode::Enforce(e) = &self.mode else { return };
-        let acts: Vec<String> = self.inline.lock().map(|mut l| l.drain(..).map(|(_, act)| act).collect()).unwrap_or_default();
+        let acts: Vec<String> = self
+            .inline
+            .lock()
+            .map(|mut l| {
+                l.over = true;
+                l.awaited.drain(..).map(|(_, act)| act).collect()
+            })
+            .unwrap_or_default();
         if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
             for act in acts {
                 let _ = crate::act::finish(&e.root, &state, &c, &act, &Err("the connector ended before it answered".into()), crate::clock::now_unix());
@@ -901,12 +920,14 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                 }
                 out.line(&line);
             }
-            // The connector ended (or closed its output) while the agent still talks to it:
-            // no answer can come any more. The bridge ends with it, at once, so whoever
+            // The connector ended (or closed its output): no answer can come any more,
+            // whoever closed first. How its writes ended is recorded here, after the last
+            // answer was read and before the bridge ends, so whoever sees it end never reads
+            // them as being made. No answer is made up: what was asked may have happened.
+            policy.ended();
+            // While the agent still talks to it, the bridge ends with it, at once, so whoever
             // waits for an answer (an agent, `cpt act`) knows now and not after a timeout.
-            // No answer is made up: what was asked may have happened.
             if !closing.load(std::sync::atomic::Ordering::SeqCst) {
-                policy.ended();
                 eprintln!("cpt: the connector ended before the session did");
                 std::process::exit(1);
             }
@@ -941,8 +962,9 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
             }
         }
         if writeln!(child_in, "{line}").and_then(|_| child_in.flush()).is_err() {
-            policy.ended();
-            break; // the connector is gone: what remains is its end
+            // The connector is gone: what remains is its end, which the reader records once it
+            // has read the answers that came before it.
+            break;
         }
     }
     closing.store(true, std::sync::atomic::Ordering::SeqCst);
