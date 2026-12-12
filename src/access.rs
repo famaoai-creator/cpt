@@ -59,6 +59,18 @@ pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::
         _ => true,
     };
     let d = decide(session, access, &target, &Context { agreements: &agreements, today: &today, origin: &origin, reader_open });
+    if d.allowed && d.agreement.is_some() {
+        if let Location::Compartment { root, label, .. } = &target.location {
+            let _capture = crate::origin::disclosure_lock(root, &label.compartment)?;
+            // A run may have finished between the first lookup and the lock.
+            let origin = crate::origin::of_path(root, &target.path)?;
+            if let Err(why) = crate::origin::check_disclosure(root, &label.compartment) {
+                return Ok((target, Decision::deny(why)));
+            }
+            let checked = decide(session, access, &target, &Context { agreements: &agreements, today: &today, origin: &origin, reader_open });
+            return Ok((target, checked));
+        }
+    }
     Ok((target, d))
 }
 

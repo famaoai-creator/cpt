@@ -335,3 +335,67 @@ fn connections_follow_current_owners_across_sessions_and_rewrites() {
     assert!(web("s2").is_some());
     assert_eq!(t.last()["allowed"], false);
 }
+
+#[test]
+fn a_foreign_run_holds_only_its_own_disclosures_until_final_settlement() {
+    let t = Tree::new();
+    let b = CompartmentId::new("company-b").unwrap();
+    let c = CompartmentId::new("company-c").unwrap();
+    let state = t.p("state");
+    t.w("b/to-c/clean", "clean");
+    t.w("b/out/clean", "approved");
+    t.w("b/knowledge/clean.md", "known");
+    diff::baseline(&t.root, &state, "rb", &t.p("b")).unwrap();
+    life::start(&t.root, &b, "rb", "test", 0).unwrap();
+    assert_eq!(t.call("company-c", "rc", "Read", "b/to-c/clean"), None);
+    assert_eq!(t.call("company-b", "rb", "Read", "a/to-b/price.md"), None);
+    t.w("b/to-c/new", "shell output");
+    let held = t.call("company-c", "rc", "Read", "b/to-c/new").unwrap();
+    assert!(held.contains("rb") && held.contains("cpt sessions"), "{held}");
+    assert_eq!(t.call("company-b", "rb", "Read", "b/to-c/new"), None);
+    assert_eq!(t.call("company-b", "rb", "Read", "a/to-b/price.md"), None);
+    assert!(life::share(&t.p("b/out/clean"), &c, &t.root, "me", None).unwrap_err().to_string().contains("rb"));
+    assert!(knowledge::promote(&t.root, &state, &t.p("config"), &b, "clean.md", None, "me").unwrap_err().to_string().contains("rb"));
+    diff::settle_run(&t.root, &state, "rb", &b, "Bash", false).unwrap();
+    t.w("b/to-c/late", "background");
+    assert!(t.call("company-c", "rc", "Read", "b/to-c/late").unwrap().contains("rb"));
+    assert!(life::sweep(&t.root, &b, None).unwrap().is_empty());
+    assert!(t.call("company-c", "rc", "Read", "b/to-c/clean").is_some());
+    life::sweep(&t.root, &b, Some(&state)).unwrap();
+    assert_eq!(t.call("company-c", "rc", "Read", "b/to-c/clean"), None);
+    assert!(t.call("company-c", "rc", "Read", "b/to-c/late").is_some());
+    life::share(&t.p("b/out/clean"), &c, &t.root, "me", None).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn session_end_waits_for_the_launch_group_and_a_recoverable_snapshot() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    let t = Tree::new();
+    let state = t.p("state");
+    let b = CompartmentId::new("company-b").unwrap();
+    t.w("b/to-c/clean", "clean");
+    diff::baseline(&t.root, &state, "bg", &t.p("b")).unwrap();
+    let mut leader = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+    let mut writer = Command::new("sleep").arg("30").process_group(leader.id() as i32).spawn().unwrap();
+    life::start(&t.root, &b, "bg", "test", leader.id()).unwrap();
+    assert_eq!(t.call("company-b", "bg", "Read", "a/to-b/price.md"), None);
+    let env = hook::HookEnv { session: Some("company-b"), run: Some("bg"), state_dir: Some(&state), ..Default::default() };
+    let payload = json!({"hook_event_name":"SessionEnd", "session_id":"bg", "cwd":t.p("b"), "reason":"normal"});
+    assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None);
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    life::sweep(&t.root, &b, Some(&state)).unwrap();
+    let held = t.call("company-c", "rc", "Read", "b/to-c/clean");
+    t.w("b/to-c/late", "last write");
+    writer.kill().unwrap();
+    writer.wait().unwrap();
+    assert!(held.unwrap().contains("bg"));
+    assert!(life::sweep(&t.root, &b, Some(&t.p("wrong-state"))).is_err());
+    assert!(t.call("company-c", "rc", "Read", "b/to-c/clean").is_some());
+    assert!(life::sweep(&t.root, &b, Some(&state)).unwrap().is_empty());
+    assert_eq!(life::run_info(&t.root, "bg").unwrap().unwrap().reason.as_deref(), Some("normal"));
+    assert_eq!(t.call("company-c", "rc", "Read", "b/to-c/clean"), None);
+    assert!(t.call("company-c", "rc", "Read", "b/to-c/late").is_some());
+}

@@ -373,6 +373,22 @@ pub fn parents(pid: u32, max: usize) -> Vec<u32> {
     ancestry(pid, max).chain().to_vec()
 }
 
+/// A Unix launch that led a process group may have left writers in that
+/// group after its own exit. Only ESRCH establishes that the group is gone.
+pub fn launch_group_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::process::{test_kill_process_group, Pid};
+        let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) else { return false };
+        test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Stop process `pid`. True if the OS took the order.
 pub fn stop(pid: u32, how: Stop) -> bool {
     #[cfg(unix)]

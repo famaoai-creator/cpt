@@ -41,14 +41,27 @@ fn file_of(state_dir: &Path, run: &str) -> Result<PathBuf, String> {
 
 /// Every regular file under `dir`, except labels, symlinks and the folders in `skip`
 /// (compartments nested inside). Hashes are reused from `old` when size and time match.
-fn take(dir: &Path, skip: &[PathBuf], old: &Snapshot) -> Snapshot {
+fn take(dir: &Path, skip: &[PathBuf], old: &Snapshot, strict: bool) -> Result<Snapshot, String> {
     let mut files = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
+        let entries = match fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) if strict => return Err(format!("cannot settle {}: {e}", d.display())),
+            Err(_) => continue,
+        };
+        for entry in entries {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) if strict => return Err(format!("cannot settle {}: {e}", d.display())),
+                Err(_) => continue,
+            };
             let p = e.path();
-            let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+            let meta = match fs::symlink_metadata(&p) {
+                Ok(meta) => meta,
+                Err(e) if strict => return Err(format!("cannot settle {}: {e}", p.display())),
+                Err(_) => continue,
+            };
             if meta.is_dir() {
                 // (The audit log's `.cpt` is at the root, never in a compartment: a folder
                 // of that name here is the session's like any other.)
@@ -63,16 +76,17 @@ fn take(dir: &Path, skip: &[PathBuf], old: &Snapshot) -> Snapshot {
             let size = meta.len();
             let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
             let sha256 = match old.files.get(&p) {
-                Some(o) if o.size == size && o.mtime_ns == mtime_ns => o.sha256.clone(),
+                Some(o) if !strict && o.size == size && o.mtime_ns == mtime_ns => o.sha256.clone(),
                 _ => match fs::read(&p) {
                     Ok(b) => audit::sha256_hex(&b),
+                    Err(e) if strict => return Err(format!("cannot settle {}: {e}", p.display())),
                     Err(_) => continue,
                 },
             };
             files.insert(p, Entry { size, mtime_ns, sha256 });
         }
     }
-    Snapshot { files }
+    Ok(Snapshot { files })
 }
 
 fn nested(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -109,7 +123,7 @@ pub fn baseline(root: &Path, state_dir: &Path, run: &str, dir: &Path) -> Result<
     if path.exists() {
         return Ok(());
     }
-    save(&path, &take(dir, &nested(root, dir)?, &Snapshot::default()))
+    save(&path, &take(dir, &nested(root, dir)?, &Snapshot::default(), false)?)
 }
 
 /// Compare `dir` with session `run`'s snapshot; tag every file that appeared or changed
@@ -118,15 +132,17 @@ pub fn baseline(root: &Path, state_dir: &Path, run: &str, dir: &Path) -> Result<
 pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &CompartmentId, dir: &Path, tool: &str, last: bool) -> Result<Vec<PathBuf>, String> {
     let path = file_of(state_dir, run)?;
     let held = hold(state_dir, run)?;
+    let foreign = origin::foreign(root, compartment, run)?;
     let old: Snapshot = match fs::read(&path) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("bad snapshot {}: {e}", path.display()))?,
+        Err(e) if foreign => return Err(format!("cannot settle session {run}: restore {}: {e}", path.display())),
         Err(_) if last => return Ok(Vec::new()),
         Err(_) => {
             drop(held);
             return baseline(root, state_dir, run, dir).map(|_| Vec::new());
         }
     };
-    let now = take(dir, &nested(root, dir)?, &old);
+    let now = take(dir, &nested(root, dir)?, &old, foreign && last)?;
     let changed: Vec<PathBuf> = now.files.iter().filter(|(p, e)| old.files.get(*p).is_none_or(|o| o.sha256 != e.sha256)).map(|(p, _)| p.clone()).collect();
     let tags = origin::of_session(root, run)?;
     // A file whose content was in a tagged file before (`cp`, `mv`, `cat a > b`) keeps that
@@ -180,7 +196,9 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
         )?;
         tagged.extend(paths);
     }
-    if last {
+    // Retain the baseline through the end event so a crash can retry settlement.
+    // life::tidy removes it with the other ended session files.
+    if last && !foreign {
         let _ = fs::remove_file(&path);
     } else {
         save(&path, &now)?;
@@ -191,6 +209,9 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
 /// [`settle`] for a session known only by its run id: finds its compartment's folder.
 pub fn settle_run(root: &Path, state_dir: &Path, run: &str, compartment: &CompartmentId, tool: &str, last: bool) -> Result<Vec<PathBuf>, String> {
     let Some((_, dir)) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c == compartment) else {
+        if origin::foreign(root, compartment, run)? {
+            return Err(format!("cannot settle session {run}: missing compartment {compartment}"));
+        }
         return Ok(Vec::new());
     };
     settle(root, state_dir, run, compartment, &dir, tool, last)

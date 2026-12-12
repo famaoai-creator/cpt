@@ -362,6 +362,7 @@ pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
         return Ok(());
     }
     let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
+    let _capture = origin::disclosure_lock(root, &r.compartment)?;
     event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": r.compartment, "run": run, "reason": reason }))
 }
 
@@ -518,6 +519,20 @@ pub fn alive(pid: u32) -> bool {
     crate::platform::alive(pid)
 }
 
+/// A hook can precede both the agent's exit and its last background write.
+/// Leave the launch unfinished until a sweep or the waiting client can close it.
+pub(crate) fn defer_end(root: &Path, r: &Run, reason: &str) -> Result<bool, String> {
+    if origin::foreign(root, &r.compartment, &r.run)? && (running(r) || crate::platform::launch_group_alive(r.pid)) {
+        event(
+            root,
+            json!({ "tool": "cpt run", "access": "session", "event": "ending",
+            "compartment": r.compartment, "run": r.run, "reason": reason }),
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Record as aborted every running session of `id` whose process is gone, after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
 /// their ids.
@@ -525,8 +540,20 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
     let mut gone = Vec::new();
     for r in unfinished_runs(root)?.into_iter().filter(|r| &r.compartment == id) {
         if !running(&r) {
+            let _capture = origin::disclosure_lock(root, id)?;
+            let Some(entry) = crate::index::load(root)?.launch(&r.run)? else { continue };
+            if entry.finished.is_some() {
+                continue;
+            }
+            if origin::foreign(root, id, &r.run)? && (state_dir.is_none() || crate::platform::launch_group_alive(r.pid)) {
+                continue;
+            }
             if let Some(s) = state_dir {
                 crate::diff::settle_run(root, s, &r.run, id, "aborted session", true)?;
+            }
+            if let Some(reason) = entry.pending_end {
+                event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": id, "run": r.run, "reason": reason }))?;
+                continue;
             }
             event(
                 root,
@@ -675,7 +702,8 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
     let to_dir = folder_of(root, to)?;
     let to_label = read_label(&to_dir)?;
     crate::expiry::allows_now(root, &to_label, crate::expiry::Use::Any).map_err(|why| format!("compartment '{to}' is not active: {why}"))?;
-    let tags = origin::of_path(root, &r.path)?;
+    let hash = audit::sha256_hex(&origin::read_for_share(root, &label.compartment, &r.path)?);
+    let tags = origin::of_content(root, &r.path, &hash)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !foreign.is_empty() {
         return Err(crate::CptError::refused(format!(
@@ -685,14 +713,13 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
         )));
     }
     if let Some(h) = expect {
-        let now = crate::work::read_artifact(&r.path).map_err(|e| format!("cannot read {}: {e}", r.path.display()))?;
-        if audit::sha256_hex(&now) != h {
+        if hash != h {
             return Err(format!("{} changed since the filters read it: nothing is shared; run cpt share again", r.path.display()).into());
         }
     }
     let name = r.path.file_name().ok_or("no file name")?;
     let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
-    Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, expect)?)
+    Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, Some(&hash))?)
 }
 
 #[cfg(test)]

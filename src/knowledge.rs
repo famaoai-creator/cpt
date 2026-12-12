@@ -405,16 +405,20 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
     if c.is_common() {
         return Err("the note is common already".into());
     }
+    let capture = crate::origin::disclosure_lock(root, c)?;
+    crate::origin::check_disclosure(root, c).map_err(crate::CptError::refused)?;
     let k = compartment_dir(root, c)?.join(DIR);
     // Where it is in fact, checked; read there without following a link put on the way since.
     let src = own(&k, &k.join(&note)).map_err(|e| if e.is_empty() { format!("no note {note} in {c}'s knowledge/") } else { e })?;
     if is_skill(&src) {
-        return promote_skill(root, state, config, c, &note, &src, name, by);
+        return promote_skill(root, state, config, c, &note, &src, name, by, capture);
     }
     // Read first, then the tags of those bytes: a tagged write is in the log before its bytes
     // land, so tags looked up after the read cover what was read (a release counts only if
     // it was of these bytes).
     let bytes = crate::work::read_artifact(&src).map_err(|e| format!("{c}/knowledge/{note}: {e}"))?;
+    crate::origin::check_disclosure(root, c).map_err(crate::CptError::refused)?;
+    drop(capture);
     let carries: Vec<String> = crate::origin::of_content(root, &src, &crate::audit::sha256_hex(&bytes))?
         .into_iter()
         .filter(|s| &s.owner != c)
@@ -489,6 +493,7 @@ fn promote_skill(
     src: &Path,
     name: Option<&str>,
     by: &str,
+    capture: fs::File,
 ) -> Result<Value, crate::CptError> {
     let mut files = Vec::new();
     files.extend(crate::life::plain_files(src, usize::MAX));
@@ -513,6 +518,8 @@ fn promote_skill(
         hashed.push_str(&format!("{rel}\0{}\n", crate::audit::sha256_hex(&bytes)));
         contents.push((format!("{note}/{rel}"), bytes));
     }
+    crate::origin::check_disclosure(root, c).map_err(crate::CptError::refused)?;
+    drop(capture);
     if !carries.is_empty() {
         carries.sort();
         carries.dedup();

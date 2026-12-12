@@ -317,6 +317,14 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
         // `/clear` starts a new conversation in the same session; only a real exit ends it.
         let reason = v["reason"].as_str().unwrap_or("other");
         if let (Some(run), Some(root), false) = (env.run, tree(env, &cwd), reason == "clear") {
+            if let Some(r) = crate::life::run_info(&root, run)? {
+                if crate::life::defer_end(&root, &r, reason)? {
+                    return Ok(None);
+                }
+                if env.state_dir.is_none() && crate::origin::foreign(&root, &r.compartment, run)? {
+                    return Err(format!("cannot settle session {run} without its state directory"));
+                }
+            }
             settle(env, claude_session, &cwd, true)?;
             crate::life::end(&root, run, reason)?;
         }

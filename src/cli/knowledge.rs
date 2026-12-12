@@ -111,6 +111,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                         _ => return Err(usage_of(&["knowledge"])),
                     };
                     let c = cpt::CompartmentId::new(c)?;
+                    cpt::origin::check_disclosure(&root, &c).map_err(CptError::refused)?;
                     // Common knowledge is read by every compartment: a rule's keys, read-only roles
                     // of the compartment, read the note first and say it is not the compartment's alone.
                     let subject = format!("{c}:{note}");

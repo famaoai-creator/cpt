@@ -125,3 +125,35 @@ pub fn release(root: &Path, path: &Path, compartment: &CompartmentId, reviewer: 
 pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {
     crate::index::load(root)?.session(key)
 }
+
+/// Keep an unfinished launch visible until the caller has captured the bytes and
+/// checked their tags. A concurrent intake can still begin, so check again after
+/// capture. No lock is held while filters or external tools run.
+pub(crate) fn disclosure_lock(root: &Path, owner: &CompartmentId) -> Result<fs::File, String> {
+    let dir = root.join(audit::AUDIT_DIR);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    crate::platform::lock_file(&dir.join(format!("disclose-{}.lock", audit::sha256_hex(owner.as_str().as_bytes()))))
+}
+
+pub(crate) fn foreign(root: &Path, owner: &CompartmentId, run: &str) -> Result<bool, String> {
+    Ok(of_session(root, run)?.iter().any(|s| &s.owner != owner))
+}
+
+/// Check before asking a reviewer and again when capturing the actual bytes.
+pub fn check_disclosure(root: &Path, owner: &CompartmentId) -> Result<(), String> {
+    if let Some(run) = crate::index::load(root)?.unsettled_reader(owner)? {
+        return Err(format!(
+            "disclosure from '{owner}' is held: session {run} has read outside information and its writes are unsettled. Wait for the session and background jobs to exit, run cpt sessions, then retry"
+        ));
+    }
+    Ok(())
+}
+
+/// Capture bytes before a share filter sees them. The final copy checks their digest again.
+pub fn read_for_share(root: &Path, owner: &CompartmentId, path: &Path) -> Result<Vec<u8>, crate::CptError> {
+    let _capture = disclosure_lock(root, owner)?;
+    check_disclosure(root, owner).map_err(crate::CptError::refused)?;
+    let bytes = crate::work::read_artifact(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    check_disclosure(root, owner).map_err(crate::CptError::refused)?;
+    Ok(bytes)
+}
