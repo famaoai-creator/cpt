@@ -39,23 +39,27 @@ pub struct Server {
 /// Sessions a session started to talk with (`talk_start`), each driven on its own thread.
 #[derive(Default)]
 pub struct Talks {
-    peers: Mutex<BTreeMap<String, PeerHandle>>,
+    peers: Mutex<Peers>,
     /// Peers told to end, still closing their sessions.
     ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
-/// How many sessions `run` has started to talk with: the audit's record (which a server
-/// started again does not lose) together with this process's own starts whose launch may
-/// not be recorded yet. A peer still starting counts by its name, which no run is called
-/// (a cpt name never holds a control character).
-fn peers_taken(root: &Path, run: &str, peers: &BTreeMap<String, PeerHandle>) -> Result<usize, String> {
-    let mut taken: std::collections::BTreeSet<String> =
-        crate::index::load(root)?.launches()?.into_iter().filter(|(_, e)| e.start["peer_of"].as_str() == Some(run)).map(|(r, _)| r).collect();
-    for (n, h) in peers {
-        let r = h.run.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        taken.insert(r.unwrap_or_else(|| format!("\x00{n}")));
+#[derive(Default)]
+struct Peers {
+    active: BTreeMap<String, PeerHandle>,
+    /// One server per run. Seed from earlier launches before our first start, then
+    /// count each accepted start once, even if it ends before its launch is recorded.
+    started: Option<u32>,
+}
+
+impl Peers {
+    fn taken(&self, root: &Path, run: &str) -> Result<u32, String> {
+        if let Some(started) = self.started {
+            return Ok(started);
+        }
+        let count = crate::index::load(root)?.launches()?.into_iter().filter(|(_, e)| e.start["peer_of"].as_str() == Some(run)).count();
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
-    Ok(taken.len())
 }
 
 struct PeerHandle {
@@ -872,14 +876,14 @@ impl Server {
                 let others = crate::mail::sessions(&root, me, Some(run))?;
                 let peers = self.talks.peers.lock().map_err(|_| "poisoned")?;
                 let mine: Vec<Value> = peers
+                    .active
                     .iter()
                     .map(|(n, p)| {
                         json!({ "name": n, "llm": p.llm, "session": *p.run.lock().unwrap_or_else(|e| e.into_inner()),
                                           "state": *p.state.lock().unwrap_or_else(|e| e.into_inner()) })
                     })
                     .collect();
-                let taken = peers_taken(&root, run, &peers)?;
-                let may_start = if self.peer_of.is_some() { 0 } else { rules.peers.saturating_sub(taken as u32) };
+                let may_start = if self.peer_of.is_some() { 0 } else { rules.peers.saturating_sub(peers.taken(&root, run)?) };
                 Ok(pretty(&json!({ "me": run, "sessions": others, "started_by_me": mine,
                                    "may_start": may_start, "llms": if may_start > 0 { self.llms()? } else { vec![] } })))
             }
@@ -887,7 +891,7 @@ impl Server {
                 let to = s("to")?;
                 let text = s("text")?;
                 let peers = self.talks.peers.lock().map_err(|_| "poisoned")?;
-                if let Some(p) = peers.get(to) {
+                if let Some(p) = peers.active.get(to) {
                     let peer_run = p.run.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(format!("'{to}' has not started yet"))?;
                     let id = crate::mail::note_turn(&root, me, run, &peer_run, text)?;
                     p.tx.send(PeerCmd::Say(text.to_owned())).map_err(|_| format!("'{to}' has ended"))?;
@@ -918,7 +922,7 @@ impl Server {
             "talk_start" => self.start_peer(&root, me, run, &rules, s("name")?, s("llm")?, s("text")?, a["model"].as_str(), a["effort"].as_str()),
             "talk_end" => {
                 let n = s("name")?;
-                let mut p = self.talks.peers.lock().map_err(|_| "poisoned")?.remove(n).ok_or(format!("you started no session '{n}'"))?;
+                let mut p = self.talks.peers.lock().map_err(|_| "poisoned")?.active.remove(n).ok_or(format!("you started no session '{n}'"))?;
                 let _ = p.tx.send(PeerCmd::End);
                 if let Some(j) = p.join.take() {
                     self.talks.ending.lock().map_err(|_| "poisoned")?.push(j);
@@ -968,11 +972,12 @@ impl Server {
         // is in this process's memory, and a second talk_start waits its turn to count it.
         {
             let mut peers = self.talks.peers.lock().map_err(|_| "poisoned")?;
-            if peers_taken(root, run, &peers)? >= rules.peers as usize {
+            let taken = peers.taken(root, run)?;
+            if taken >= rules.peers {
                 return Err(format!("the label lets a session start {} session(s) to talk with", rules.peers));
             }
             crate::mail::may_send(root, me, run)?;
-            if peers.contains_key(name) {
+            if peers.active.contains_key(name) {
                 return Err(format!("you already started '{name}'"));
             }
             if !self.llms()?.iter().any(|l| l == llm) {
@@ -996,9 +1001,10 @@ impl Server {
                 run: peer_run.clone(),
                 state: state.clone(),
             };
-            let join = std::thread::spawn(move || job.drive(rx));
             tx.send(PeerCmd::Say(text.to_owned())).map_err(|_| "the session did not start")?;
-            peers.insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join) });
+            let join = std::thread::spawn(move || job.drive(rx));
+            peers.started = Some(taken + 1);
+            peers.active.insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join) });
         }
         Ok(format!("starting '{name}' ({llm}); its reply arrives in talk_inbox"))
     }
@@ -1113,7 +1119,7 @@ impl Server {
     /// End the sessions this one started, and wait until they have closed (their writes
     /// settled and their ends recorded).
     pub fn end_talks(&self) {
-        let peers = std::mem::take(&mut *self.talks.peers.lock().unwrap_or_else(|e| e.into_inner()));
+        let peers = std::mem::take(&mut self.talks.peers.lock().unwrap_or_else(|e| e.into_inner()).active);
         let mut joins = std::mem::take(&mut *self.talks.ending.lock().unwrap_or_else(|e| e.into_inner()));
         for (_, mut p) in peers {
             let _ = p.tx.send(PeerCmd::End);
