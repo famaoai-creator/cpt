@@ -682,7 +682,10 @@ cpt speak notes.md -o notes.aiff
 cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで使えるか
 ```
 
-- 答えはいつも `cpt.act/1` の JSON です。読んだ文字は `results[].text` に入ります（`generate` は作ったファイル）。以前の `--json` も受け付けますが、付けなくても同じです。文書の構造は、互換のための `results[].document` と拡張所有の `results[].payload` に同じ最終結果として入ります。`cpt.document-read/1` の schema は `crates/cpt-document` が持ち、中核は `payload.schema` より先を解釈しません。シリアライズ後が 1 MiB を超える payload は、従来どおり `document` を返して `payload` を省略します。`--images` で書き出した埋め込み画像は `results[].extracted_images` にパス・場所・形式・sha256・バイト数が入ります。
+- 答えはいつも `cpt.act/1` の JSON です。読んだ文字は `results[].text` に入ります（`generate` は作ったファイル）。以前の `--json` も受け付けますが、付けなくても同じです。
+  - 文書の構造は、互換のための `results[].document` と拡張所有の `results[].payload` に同じ最終結果として入ります。`cpt.document-read/1` の schema は `crates/cpt-document` が持ち、中核は `payload.schema` より先を解釈しません。
+  - コンパクトな JSON へシリアライズしたとき 1 MiB を超える payload は、従来どおり `document` を返して `payload` を省略し、省略したこと・バイト数・上限を `results[].payload_omitted` に示します。
+  - `--images` で書き出した埋め込み画像は `results[].extracted_images` にパス・場所・形式・sha256・バイト数が入ります。
 
 - 中身は既存のツールです：`pdftotext`、`textutil`（Word・RTF・HTML）、Apple Vision（OCR、日本語可）、`say`、whisper.cpp（`whisper-cli` と `CPT_WHISPER_MODEL`）。PowerPoint と Excel は cpt 自身が読みます。
 - 音声の準備：`brew install whisper-cpp ffmpeg` のあと、モデルを置いて `CPT_WHISPER_MODEL` で指します（日本語なら `ggml-large-v3-turbo-q5_0.bin`、約 550MB。10秒の音声で約11秒、初回はモデルの読み込みを含む）。

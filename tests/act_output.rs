@@ -5,6 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
 
@@ -25,23 +27,15 @@ fn json_stdout(output: Output) -> Value {
     serde_json::from_str(&stdout(&output)).unwrap()
 }
 
-fn validate(schema_path: &Path, instance: &Value) {
-    let schema: Value = serde_json::from_str(&fs::read_to_string(schema_path).unwrap()).unwrap();
-    let validator = jsonschema::validator_for(&schema).unwrap();
-    if let Err(error) = validator.validate(instance) {
-        panic!("{} does not validate: {error}\ninstance: {instance}", schema_path.display());
-    }
-}
-
 fn validate_act(act: &Value) {
-    validate(&root().join("schemas/cpt.act-1.schema.json"), act);
+    schema::validate(&root().join("schemas/cpt.act-1.schema.json"), act);
 }
 
 fn assert_document_and_payload(result: &Value) {
     let document = result.get("document").expect("document metadata");
     let payload = result.get("payload").expect("document payload");
     assert_eq!(payload, document, "document and payload must be the same final value");
-    validate(&root().join("crates/cpt-document/schemas/cpt.document-read-1.schema.json"), payload);
+    schema::validate(&root().join("crates/cpt-document/schemas/cpt.document-read-1.schema.json"), payload);
 }
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -83,6 +77,8 @@ fn read_images_output_includes_validated_extracted_image_metadata() {
     assert!(Path::new(image["path"].as_str().unwrap()).is_file(), "extracted image exists: {image}");
 }
 
+// OCR engines are tool processes in cpt's native unix box; Windows has no native box yet.
+#[cfg(unix)]
 #[test]
 fn ocr_read_replaces_text_document_and_payload_with_the_recognized_result() {
     let t = tree::Tree::new();

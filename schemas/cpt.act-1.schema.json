@@ -30,7 +30,18 @@
             "type": "object",
             "required": ["schema"],
             "properties": { "schema": { "type": "string" } },
-            "description": "Extension-owned structured result. The core treats the content beyond schema as opaque; payloads over 1 MiB serialized UTF-8 are omitted for compatibility."
+            "description": "Extension-owned structured result. The core treats the content beyond schema as opaque; payloads over 1 MiB in compact serialized UTF-8 are omitted for compatibility."
+          },
+          "payload_omitted": {
+            "type": "object",
+            "required": ["schema", "reason", "bytes", "limit"],
+            "properties": {
+              "schema": { "type": "string", "description": "the schema of the omitted extension payload" },
+              "reason": { "type": "string", "description": "why the core omitted the payload" },
+              "bytes": { "type": "integer", "minimum": 0, "description": "the payload's compact serialized UTF-8 size" },
+              "limit": { "type": "integer", "minimum": 0, "description": "the inclusive payload size limit" }
+            },
+            "description": "Core-owned diagnostics when an extension payload is omitted, so callers can tell omission from absence."
           },
           "out": { "type": "string" },
           "extracted_images": {

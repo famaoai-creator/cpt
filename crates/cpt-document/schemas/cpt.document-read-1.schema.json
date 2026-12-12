@@ -19,7 +19,7 @@
         "required": ["kind", "index"],
         "properties": {
           "kind": { "type": "string" },
-          "index": { "type": "integer", "minimum": 0 },
+          "index": { "type": "integer", "minimum": 1, "description": "1-based page, slide, sheet or document position" },
           "title": { "type": "string" },
           "hidden": { "type": "boolean" },
           "has_notes": { "type": "boolean" }
