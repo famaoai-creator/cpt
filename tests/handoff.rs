@@ -168,6 +168,13 @@ fn an_agent_that_writes_nothing_or_fails_leaves_the_work_open_and_shown() {
     // The failed handoff is due for a bounded retry; the one whose agent finished but wrote
     // nothing stays stuck for a person.
     assert!(t.work("w2").due && !t.work("w1").due);
+    let list = tree::cpt().args(["work", "list", "--status", "open"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let v: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(v["schema"], "cpt.work-list/2");
+    assert_eq!(v["items"][0]["stands"], "stuck");
+    assert_eq!(v["items"][1]["stands"], "due");
+    assert!(v["items"].as_array().unwrap().iter().all(|w| w["status"] == "open"));
     let ran = t.run(Pick::Due(3), &Fake::new(true));
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].work, "w2");

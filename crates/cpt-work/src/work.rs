@@ -137,7 +137,62 @@ pub struct FromRecipe {
     pub item_sha256: Option<String>,
 }
 
+/// List filters and suggestions are descriptive. They never grant a handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Open,
+    Due,
+    Stuck,
+    Delivered,
+    Accepted,
+    Rejected,
+}
+
+impl Standing {
+    pub const ALL: [Self; 6] = [Self::Open, Self::Due, Self::Stuck, Self::Delivered, Self::Accepted, Self::Rejected];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Due => "due",
+            Self::Stuck => "stuck",
+            Self::Delivered => "delivered",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn matches(self, filter: &str) -> bool {
+        self.word() == filter || (filter == "open" && matches!(self, Self::Due | Self::Stuck))
+    }
+}
+
 impl<C> Work<C> {
+    pub fn standing(&self) -> Standing {
+        match self.status {
+            Status::Open if self.matter_ended.is_some() => Standing::Open,
+            Status::Open if self.due => Standing::Due,
+            Status::Open if self.handoffs > 0 => Standing::Stuck,
+            Status::Open => Standing::Open,
+            Status::Delivered => Standing::Delivered,
+            Status::Accepted => Standing::Accepted,
+            Status::Rejected => Standing::Rejected,
+        }
+    }
+
+    pub fn next_action(&self) -> String
+    where
+        C: std::fmt::Display,
+    {
+        let (c, id) = (&self.compartment, &self.id);
+        match self.standing() {
+            Standing::Delivered => format!("cpt work review {id} (in {c}'s folder)"),
+            Standing::Due => format!("cpt work run --compartment {c} {id}"),
+            Standing::Stuck => format!("cpt work show {id}: then cpt work run --compartment {c} {id} (--role to change who)"),
+            Standing::Open | Standing::Accepted | Standing::Rejected => String::new(),
+        }
+    }
+
     pub fn opened_seq(&self) -> u64 {
         self.opened_seq
     }
@@ -291,6 +346,36 @@ mod tests {
         fields["work"] = json!("w1");
         fields["event"] = json!(kind);
         fields
+    }
+
+    #[test]
+    fn open_includes_due_and_stuck_but_only_a_delivery_suggests_review() {
+        let mut rows = vec![event("open", json!({"seq":1,"hash":"h","criteria":[],"recipe":"r@1","run_as":"writer","rounds":2}))];
+        let read = |rows: &[Value]| fold(&"b", rows.to_vec()).unwrap().remove("w1").unwrap();
+        let due = read(&rows);
+        assert_eq!(due.standing(), Standing::Due);
+        assert!(due.standing().matches("open"));
+        assert_eq!(due.next_action(), "cpt work run --compartment b w1");
+        rows.push(event("handoff", json!({})));
+        let mut stuck = read(&rows);
+        assert_eq!(stuck.standing(), Standing::Stuck);
+        assert!(stuck.standing().matches("open") && !stuck.standing().matches("due"));
+        assert!(stuck.next_action().starts_with("cpt work show w1"));
+        stuck.matter_ended = Some("ended".into());
+        assert_eq!(stuck.standing(), Standing::Open);
+        assert!(stuck.next_action().is_empty());
+
+        rows.push(event("deliver", json!({})));
+        let delivery = read(&rows);
+        assert!(!delivery.standing().matches("open"));
+        assert_eq!(delivery.next_action(), "cpt work review w1 (in b's folder)");
+        for (verdict, standing) in [("accept", Standing::Accepted), ("reject", Standing::Rejected)] {
+            rows.push(event("verdict", json!({"verdict":verdict})));
+            let done = read(&rows);
+            assert_eq!(done.standing(), standing);
+            assert!(done.next_action().is_empty());
+            rows.pop();
+        }
     }
 
     #[test]
