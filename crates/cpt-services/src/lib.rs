@@ -1,0 +1,7 @@
+//! Shared services compute results from values supplied by the host.
+//! The host authenticates callers, verifies provenance and owns all I/O.
+#![forbid(unsafe_code)]
+pub mod act;
+pub mod dialog;
+pub mod intake;
+pub mod queue;

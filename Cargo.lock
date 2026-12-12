@@ -764,6 +764,7 @@ dependencies = [
  "cpt-core",
  "cpt-document",
  "cpt-perception",
+ "cpt-services",
  "cpt-work",
  "getrandom 0.2.17",
  "image",
@@ -946,6 +947,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "cpt-services"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
