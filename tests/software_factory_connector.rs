@@ -1,18 +1,35 @@
 //! The software-factory kit's dev connector (kits/software-factory/bin/dev-mcp.py): the
 //! operator's checks run in order and stop at the first that fails; publish turns the
 //! checkout's changes into a branch, a commit and a pull request, and refuses when there is
-//! nothing to publish or the place is outside the allowed root.
+//! nothing to publish or the place is outside the allowed root. What it runs for a project
+//! is the operator's project definition (`cpt.dev-project/1`), never the kit's own word.
 #![cfg(unix)]
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
 
+fn kit() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory")
+}
+
 fn connector() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin/dev-mcp.py")
+    kit().join("bin/dev-mcp.py")
+}
+
+/// A project definition, the operator's file, at `base/defs/<name>.json` (outside the
+/// checkout and the compartment): `body`'s keys with the schema and the name. Its path.
+fn definition(base: &Path, name: &str, body: Value) -> String {
+    let mut v = json!({"schema": "cpt.dev-project/1", "name": name});
+    v.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+    let p = base.join("defs").join(format!("{name}.json"));
+    tree::w(&p, &v.to_string());
+    p.to_str().unwrap().to_owned()
 }
 
 /// One tools/call; the structured answer.
@@ -20,6 +37,11 @@ fn call(env: &[(&str, String)], path: &str, tool: &str, args: Value) -> Value {
     let mut c = Command::new("python3");
     c.arg(connector()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     c.env("PATH", path);
+    // When the factory itself runs these tests, they inherit the settings of the connector
+    // that started them (its checks, trees, notes): only the test's own settings count here.
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("DEV_MCP_")) {
+        c.env_remove(k);
+    }
     for (k, v) in env {
         c.env(k, v);
     }
@@ -58,27 +80,36 @@ fn checks_run_in_order_and_publish_opens_a_pull_request_from_the_changes() {
     let (root, notes_s) = (repo.to_str().unwrap().to_owned(), notes.to_str().unwrap().to_owned());
 
     // The operator's checks, in order, stopping at the first that fails.
-    let env = |checks: &str| {
+    // The checks are the project definition's (the operator's file), one definition a name.
+    let env = |name: &str, checks: Value| {
         vec![
             ("DEV_MCP_ALLOWED_ROOT", root.clone()),
             ("DEV_MCP_DEFAULT_DIR", root.clone()),
             ("DEV_MCP_NOTES", notes_s.clone()),
-            ("DEV_MCP_CHECKS", checks.to_owned()),
+            ("DEV_MCP_PROJECT", definition(&base, name, json!({"test": {"argv": ["true"]}, "checks": checks}))),
             ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
             ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
         ]
     };
-    let ok = env(r#"[{"name": "one", "argv": ["true"]}, {"name": "two", "argv": ["sh", "-c", "echo fine"]}]"#);
+    let ok = env("ok", json!([{"name": "one", "argv": ["true"]}, {"name": "two", "argv": ["sh", "-c", "echo fine"]}]));
     let v = call(&ok, &path, "checks", json!({}));
     assert_eq!(v["status"], "success", "{v}");
     assert_eq!(v["checks"].as_array().unwrap().len(), 2);
-    let bad = env(r#"[{"name": "lint", "argv": ["sh", "-c", "echo broken; exit 3"]}, {"name": "never", "argv": ["true"]}]"#);
+    let bad = env("bad", json!([{"name": "lint", "argv": ["sh", "-c", "echo broken; exit 3"]}, {"name": "never", "argv": ["true"]}]));
     let v = call(&bad, &path, "checks", json!({}));
     assert_eq!((v["status"].as_str(), v["failed"].as_str()), (Some("failure"), Some("lint")), "{v}");
     assert_eq!(v["checks"].as_array().unwrap().len(), 1, "stops at the first failure");
-    for wrong in ["not json", "[]", r#"[{"name": "x", "argv": "true"}]"#] {
-        assert_eq!(call(&env(wrong), &path, "checks", json!({}))["status"], "error", "{wrong}");
+    // A check is a name and a list of arguments: a shell line, or no command, is no check.
+    for wrong in [json!("true"), json!([{"name": "x", "argv": "true"}]), json!([{"name": "x", "argv": []}]), json!([{"argv": ["true"]}])] {
+        assert_eq!(call(&env("wrong", wrong.clone()), &path, "checks", json!({}))["status"], "error", "{wrong}");
     }
+    // A project may declare none: nothing is run in their place, and the answer says so.
+    let v = call(&env("none", json!([])), &path, "checks", json!({}));
+    assert!(v["status"] == "success" && v["summary"].as_str().unwrap().contains("no checks"), "{v}");
+    // A declared command this machine does not have is the operator's to fix: an error (the
+    // matter waits for the person), not a failure the implementer would be sent to fix.
+    let v = call(&env("absent", json!([{"name": "lint", "argv": ["no-such-program-of-the-test"]}])), &path, "checks", json!({}));
+    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("cannot start"), "{v}");
     // Never outside the allowed root.
     let v = call(&ok, &path, "checks", json!({"dir": base.to_str().unwrap()}));
     assert_eq!(v["status"], "error");
@@ -139,15 +170,21 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
         ),
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    // A "build": output in its target, and what it was given.
-    let check = r#"[{"name": "build", "argv": ["sh", "-c", "mkdir -p \"$CARGO_TARGET_DIR\" && head -c 200000 /dev/zero > \"$CARGO_TARGET_DIR/blob\" && echo jobs=$CARGO_BUILD_JOBS debug=$CARGO_PROFILE_DEV_DEBUG"]}]"#;
+    // A "build": output in the folder the definition's environment names, and what it was given.
+    let build = "mkdir -p \"$OUT\" && head -c 200000 /dev/zero > \"$OUT/blob\" && echo jobs=$JOBS lean=$LEAN > \"$OUT/given\"";
+    let body = json!({
+        "test": {"argv": ["true"]},
+        "checks": [{"name": "build", "argv": ["sh", "-c", build]}],
+        "build": {"env": {"OUT": "{output}", "JOBS": "{jobs}"}, "lean_env": {"LEAN": "yes"}}
+    });
+    let project = definition(&base, "p", body);
     let env = |more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
         let mut e = vec![
             ("DEV_MCP_ALLOWED_ROOT", repo.to_str().unwrap().to_owned()),
             ("DEV_MCP_DEFAULT_DIR", repo.to_str().unwrap().to_owned()),
             ("DEV_MCP_TREES", trees.to_str().unwrap().to_owned()),
             ("DEV_MCP_NOTES", notes.to_str().unwrap().to_owned()),
-            ("DEV_MCP_CHECKS", check.to_owned()),
+            ("DEV_MCP_PROJECT", project.clone()),
             ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
             ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
             ("DEV_MCP_JOBS", "2".to_owned()),
@@ -184,6 +221,11 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     let v = call(&e, &path, "checks", json!({"matter": "m1"}));
     assert_eq!(v["status"], "success", "{v}");
     assert!(trees.join("m1/.sf-target/blob").is_file());
+    assert_eq!(fs::read_to_string(trees.join("m1/.sf-target/given")).unwrap().trim(), "jobs=2 lean=yes");
+    // DEV_MCP_LEAN=0: the usual build, without the definition's lean settings.
+    let v = call(&env(&[("DEV_MCP_LEAN", "0")]), &path, "checks", json!({"matter": "m1"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(fs::read_to_string(trees.join("m1/.sf-target/given")).unwrap().trim(), "jobs=2 lean=");
     let v = call(&env(&[("DEV_MCP_TARGET_BUDGET_GB", "0")]), &path, "checks", json!({"matter": "m2"}));
     assert_eq!(v["status"], "success", "{v}");
     assert!(!trees.join("m1/.sf-target").exists(), "idle output pruned");
@@ -361,9 +403,20 @@ fn the_kits_develop_process_passes_the_check() {
     assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
 
-/// A full run's failure says which tests failed and why, though cargo's own lines come after
-/// them; it is kept for the implementer until a full run passes. The tests get no token, and
-/// none of cpt's variables (a session's bridge, which starts the connector, has them).
+/// cpt's own project definition (docs/self-improvement/cpt.json, apart from the kit), as the
+/// operator's file: the kit's schema and the connector take it as it is.
+fn cpts_definition(base: &Path) -> String {
+    let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/self-improvement/cpt.json")).unwrap();
+    schema::validate(&kit().join("schemas/cpt.dev-project-1.schema.json"), &serde_json::from_str(&text).unwrap());
+    let p = base.join("defs/cpt.json");
+    tree::w(&p, &text);
+    p.to_str().unwrap().to_owned()
+}
+
+/// With cpt's own definition the factory runs cpt as before. A full run's failure says which
+/// tests failed and why, though cargo's own lines come after them; it is kept for the
+/// implementer until a full run passes. The tests get no token, and none of cpt's variables
+/// (a session's bridge, which starts the connector, has them).
 #[test]
 fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token() {
     let t = tempfile::tempdir().unwrap();
@@ -372,15 +425,17 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     for d in [&repo, &bin, &tree] {
         fs::create_dir_all(d).unwrap();
     }
-    fs::write(tree.join("Cargo.toml"), "").unwrap();
     // A cargo that says what the file beside it says, then many lines on stderr.
     let says = base.join("says");
+    let asked = base.join("asked");
     tree::program(
         &bin.join("cargo"),
         &format!(
-            "#!/bin/sh\necho \"token=$GH_TOKEN$GITHUB_TOKEN.\"\nenv | grep '^CPT_' && echo 'error: cpt variables'\ncat {s}\ni=0\nwhile [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done\n\
+            "#!/bin/sh\necho \"$* [$CARGO_TARGET_DIR $CARGO_BUILD_JOBS $RUST_TEST_THREADS $CARGO_PROFILE_DEV_DEBUG $CARGO_INCREMENTAL]\" >> {a}\n\
+             echo \"token=$GH_TOKEN$GITHUB_TOKEN.\"\nenv | grep '^CPT_' && echo 'error: cpt variables'\ncat {s}\ni=0\nwhile [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done\n\
              grep -q -e FAILED -e '^error' {s} && exit 101\nexit 0\n",
-            s = says.display()
+            s = says.display(),
+            a = asked.display()
         ),
     );
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -391,7 +446,8 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
         ("DEV_MCP_FAILURES", s(&failures)),
         ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
         ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
-        ("DEV_MCP_CHECKS", r#"[{"name": "lint", "argv": ["sh", "-c", "echo token=$GH_TOKEN. cpt=$(env | grep -c ^CPT_). broken; exit 1"]}]"#.to_owned()),
+        ("DEV_MCP_JOBS", "3".to_owned()),
+        ("DEV_MCP_PROJECT", cpts_definition(&base)),
         ("GH_TOKEN", "t0ken-one".to_owned()),
         ("GITHUB_TOKEN", "t0ken-two".to_owned()),
         ("CPT_RUN", "run-1".to_owned()),
@@ -401,17 +457,35 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     let kept = failures.join("m1.md");
     let run = |text: &str, args: Value| {
         fs::write(&says, text).unwrap();
-        call(&env, &path, "cargo_test", args)
+        call(&env, &path, "test", args)
     };
+    // What the definition tells the implementer: cpt's skill and the policy to follow (which
+    // this tree lacks, and the answer says so).
+    let v = call(&env, &path, "project", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), v["name"].as_str()), (Some("success"), Some("cpt")), "{v}");
+    assert_eq!(v["skills"], json!(["rust-implementer"]), "{v}");
+    assert_eq!(v["documents"], json!(["docs/development-policy.md"]), "{v}");
+    assert_eq!(v["missing_documents"], json!(["docs/development-policy.md"]), "{v}");
     let failed = "running 2 tests\ntest good ... ok\ntest a::bad ... FAILED\n\nfailures:\n\n---- a::bad stdout ----\nthread 'a::bad' panicked at src/x.rs:1:\nleft: 1\n\nfailures:\n    a::bad\n\ntest result: FAILED. 1 passed; 1 failed\n";
     let v = run(failed, json!({"matter": "m1"}));
     assert_eq!((v["status"].as_str(), &v["failed_tests"], v["report"].as_str()), (Some("failure"), &json!(["a::bad"]), kept.to_str()), "{v}");
-    // Every package of the workspace, as the operator's checks and CI do.
-    assert_eq!(v["command"], "cargo test --offline --workspace", "{v}");
+    // Every package of the workspace, off the network, the lockfile kept: as CI does.
+    assert_eq!(v["command"], "cargo test --offline --workspace --locked", "{v}");
+    // The build's environment is the definition's: the output in the tree, the cores, lean.
+    let line = fs::read_to_string(&asked).unwrap().lines().last().unwrap().to_owned();
+    assert_eq!(line, format!("test --offline --workspace --locked [{} 3 3 line-tables-only 0]", tree.join(".sf-target").display()));
     let text = fs::read_to_string(&kept).unwrap();
     assert!(text.contains("a::bad") && text.contains("panicked at src/x.rs:1") && !text.contains("Running tests/"), "{text}");
     // One test passing is not the suite passing; the suite passing is.
-    run("test a::bad ... ok\n", json!({"matter": "m1", "filter": "a::bad"}));
+    let v = run("test a::bad ... ok\n", json!({"matter": "m1", "target": "matter", "filter": "a::bad"}));
+    assert_eq!(v["command"], "cargo test --offline --workspace --locked --test matter a::bad", "{v}");
+    assert!(kept.exists());
+    // The tool's former name (a label that still pins the process's version 1 asks by it,
+    // its target as `test`): the same run.
+    fs::write(&says, "test a::bad ... ok\n").unwrap();
+    let v = call(&env, &path, "cargo_test", json!({"matter": "m1", "test": "matter"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(v["command"], "cargo test --offline --workspace --locked --test matter", "{v}");
     assert!(kept.exists());
     assert_eq!(run("test good ... ok\n", json!({"matter": "m1"}))["status"], "success");
     assert!(!kept.exists());
@@ -422,14 +496,324 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     run("error[E0308]: mismatched types\n --> src/lib.rs:3:5\n\nerror: could not compile `x`\n", json!({"matter": "m1"}));
     let text = fs::read_to_string(&kept).unwrap();
     assert!(text.contains("E0308") && text.contains("src/lib.rs:3:5"), "{text}");
-    // A check's failure too, and no token reached either.
+    // A check's failure too (cpt's first check, the layout), and no token reached either.
     run("error: x\n", json!({"matter": "m1"}));
     let v = call(&env, &path, "checks", json!({"matter": "m1"}));
-    assert_eq!(v["status"], "failure", "{v}");
+    assert_eq!((v["status"].as_str(), v["failed"].as_str()), (Some("failure"), Some("fmt")), "{v}");
     let text = fs::read_to_string(&kept).unwrap();
-    assert!(text.contains("checks: lint") && text.contains("token=. cpt=0. broken"), "{text}");
+    assert!(text.contains("checks: fmt") && text.contains("token=.") && !text.contains("cpt variables"), "{text}");
+    let line = fs::read_to_string(&asked).unwrap().lines().last().unwrap().to_owned();
+    assert!(line.starts_with("fmt --all --check ["), "{line}");
+    // The checks cpt's factory runs, in its order.
+    let v = call(&env, &path, "project", json!({}));
+    let names: Vec<&str> = v["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["fmt", "clippy", "formal"], "{v}");
     // Long output is cut, and says so.
     run(&format!("error: {}\n", "x".repeat(50_000)), json!({"matter": "m1"}));
     let text = fs::read_to_string(&kept).unwrap();
     assert!(text.len() < 17_000 && text.contains("more characters cut"), "{}", text.len());
+}
+
+/// A second project, small and in another language (Python's unittest), goes the whole way
+/// with the kit as it is: prepare (its tree), the tests (in full, one target, a filter; a
+/// failure read the way its definition says), the checks, the pull request. Its build output
+/// goes where its definition says and is never published.
+#[test]
+fn a_project_in_another_language_goes_from_its_tree_to_a_pull_request_with_the_same_kit() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, remote, bin, trees) = (base.join("c/repo"), base.join("remote.git"), base.join("bin"), base.join("c/trees"));
+    let (notes, failures) = (base.join("c/work/changes"), base.join("c/work/failures"));
+    for d in [&repo, &bin, &notes] {
+        fs::create_dir_all(d).unwrap();
+    }
+    git(&base, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    tree::write(&repo, "cart.py", "def total(prices):\n    return sum(prices)\n");
+    tree::write(
+        &repo,
+        "tests/test_cart.py",
+        "import os, sys, unittest\nsys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\nimport cart\n\n\n\
+         class CartTest(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(cart.total([1, 2]), 3)\n\n    def test_empty(self):\n        self.assertEqual(cart.total([]), 0)\n",
+    );
+    tree::write(&repo, "CONTRIBUTING.md", "Prices are integers.\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "shop"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    tree::program(&bin.join("gh"), "#!/bin/sh\necho https://github.com/o/shop/pull/3\n");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // The operator's definition of this project: nothing of it is in the kit.
+    let body = json!({
+        "test": {"argv": ["python3", "-m", "unittest", "discover", "-s", "tests"], "target": ["-p", "{target}"], "filter": ["-k", "{filter}"]},
+        "checks": [{"name": "compile", "argv": ["python3", "-m", "py_compile", "cart.py"]}],
+        "build": {"output": ".out", "env": {"PYTHONPYCACHEPREFIX": "{output}/pycache"}},
+        "failures": {"names": "^(?:FAIL|ERROR): (\\S+)", "blocks": ["^={20,}\\n(?:FAIL|ERROR): .*?(?=^={20,}$|^-{20,}\\nRan |\\Z)"]},
+        "skills": ["shop-conventions"],
+        "documents": ["CONTRIBUTING.md"]
+    });
+    let project = definition(&base, "shop", body.clone());
+    let mut whole = body;
+    whole["schema"] = json!("cpt.dev-project/1");
+    whole["name"] = json!("shop");
+    schema::validate(&kit().join("schemas/cpt.dev-project-1.schema.json"), &whole);
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let mut env = vec![
+        ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+        ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+        ("DEV_MCP_TREES", s(&trees)),
+        ("DEV_MCP_NOTES", s(&notes)),
+        ("DEV_MCP_FAILURES", s(&failures)),
+        ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+        ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+    ];
+    // prepare. Without a definition no tree is made: the answer says what to write.
+    let v = call(&env, &path, "workspace", json!({"matter": "m1"}));
+    let said = v["summary"].as_str().unwrap();
+    assert_eq!(v["status"], "error", "{v}");
+    assert!(said.contains("DEV_MCP_PROJECT") && said.contains("cpt.dev-project/1") && said.contains("\"test\""), "{v}");
+    assert!(!trees.join("m1").exists());
+    env.push(("DEV_MCP_PROJECT", project));
+    assert_eq!(call(&env, &path, "workspace", json!({"matter": "m1"}))["status"], "success");
+    let m1 = trees.join("m1");
+    // What the implementer is told: the commands, the skills, the documents to follow.
+    let v = call(&env, &path, "project", json!({"matter": "m1"}));
+    assert_eq!((v["name"].as_str(), &v["skills"]), (Some("shop"), &json!(["shop-conventions"])), "{v}");
+    assert_eq!((&v["documents"], &v["missing_documents"]), (&json!(["CONTRIBUTING.md"]), &json!([])), "{v}");
+
+    // The implementer's change, wrong at first: the full run fails, and the failure is read
+    // as this project's test tool writes it.
+    fs::write(m1.join("cart.py"), "def total(prices):\n    return sum(prices) + (1 if prices else 0)\n").unwrap();
+    let v = call(&env, &path, "test", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), &v["failed_tests"]), (Some("failure"), &json!(["test_total"])), "{v}");
+    assert_eq!(v["command"], "python3 -m unittest discover -s tests", "{v}");
+    let kept = failures.join("m1.md");
+    let text = fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("Failed: test_total") && text.contains("AssertionError") && !text.contains("Ran 2 tests"), "{text}");
+    // One target, and a filter, each put where the definition says; neither is the suite.
+    let v = call(&env, &path, "test", json!({"matter": "m1", "target": "test_cart.py"}));
+    assert_eq!(v["status"], "failure", "{v}");
+    assert_eq!(v["command"], "python3 -m unittest discover -s tests -p test_cart.py", "{v}");
+    let v = call(&env, &path, "test", json!({"matter": "m1", "filter": "test_empty"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(v["command"], "python3 -m unittest discover -s tests -k test_empty", "{v}");
+    assert!(kept.exists());
+    // A target or a filter is one plain argument: never an option, never a shell line.
+    let long = "x".repeat(201);
+    for (what, value) in [("target", "--failfast"), ("filter", "-v"), ("filter", "a\nb"), ("target", long.as_str())] {
+        let mut args = json!({"matter": "m1"});
+        args[what] = json!(value);
+        let v = call(&env, &path, "test", args);
+        assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("does not begin with '-'"), "{what}: {v}");
+    }
+    let v = call(&env, &path, "test", json!({"matter": "m1", "target": "none.py; touch pwned; $(touch pwned)"}));
+    assert_eq!(v["command"], "python3 -m unittest discover -s tests -p none.py; touch pwned; $(touch pwned)", "{v}");
+    assert!(!m1.join("pwned").exists() && !repo.join("pwned").exists(), "no shell read it");
+
+    // Fixed: the full run passes and the kept failure goes; then the operator's checks.
+    fs::write(m1.join("cart.py"), "def total(prices):\n    return sum(list(prices))\n").unwrap();
+    assert_eq!(call(&env, &path, "test", json!({"matter": "m1"}))["status"], "success");
+    assert!(!kept.exists());
+    let v = call(&env, &path, "checks", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), v["checks"][0]["name"].as_str()), (Some("success"), Some("compile")), "{v}");
+    // The build's output went where the definition says (not into the sources).
+    assert!(m1.join(".out/pycache").is_dir() && !m1.join("__pycache__").exists() && !m1.join("tests/__pycache__").exists());
+
+    // publish: the change, and none of the build's output or its lock.
+    fs::write(notes.join("m1.md"), "# Sum a list of prices\n").unwrap();
+    let v = call(&env, &path, "publish", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), v["pr"].as_str(), v["repo"].as_str()), (Some("success"), Some("3"), Some("o/shop")), "{v}");
+    let branch = v["branch"].as_str().unwrap();
+    let files = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "ls-tree", "-r", "--name-only", branch]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&files.stdout).trim(), "CONTRIBUTING.md\ncart.py\ntests/test_cart.py");
+    let shown = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "show", &format!("{branch}:cart.py")]).output().unwrap();
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("sum(list(prices))"));
+}
+
+/// What publish leaves out is exactly the build's output folder, what is in it, and its lock,
+/// whatever the definition names the folder: a path that only begins with that name is a
+/// change, and so is what lies beside a nested folder.
+#[test]
+fn publish_leaves_out_the_build_output_alone_whatever_the_definition_names_it() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, remote, bin) = (base.join("c/repo"), base.join("remote.git"), base.join("bin"));
+    for d in [&repo, &bin] {
+        fs::create_dir_all(d).unwrap();
+    }
+    git(&base, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("README.md"), "v1\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "readme"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    tree::program(&bin.join("gh"), "#!/bin/sh\necho https://example.invalid/pull/7\n");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let env = |name: &str, output: &str| {
+        vec![
+            ("DEV_MCP_ALLOWED_ROOT", repo.to_str().unwrap().to_owned()),
+            ("DEV_MCP_DEFAULT_DIR", repo.to_str().unwrap().to_owned()),
+            ("DEV_MCP_PROJECT", definition(&base, name, json!({"test": {"argv": ["true"]}, "build": {"output": output}}))),
+        ]
+    };
+    let current =
+        || String::from_utf8_lossy(&Command::new("git").args(["branch", "--show-current"]).current_dir(&repo).output().unwrap().stdout).trim().to_owned();
+    let published = |branch: &str| {
+        let o = Command::new("git").args(["--git-dir", remote.to_str().unwrap(), "ls-tree", "-r", "--name-only", branch]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    };
+
+    // A nested folder. Nothing but build output and its lock: nothing to publish, and no
+    // branch is made (git names the folder above it, `build/`, when it is not asked further).
+    let nested = env("nested", "build/out");
+    tree::write(&repo, "build/out/blob", "built\n");
+    tree::write(&repo, "build/out.lock", "");
+    let v = call(&nested, &path, "publish", json!({}));
+    assert!(v["status"] == "failure" && v["summary"].as_str().unwrap().contains("nothing to publish"), "{v}");
+    assert_eq!(current(), "main");
+    // What lies beside it is a change, and the only one published.
+    tree::write(&repo, "build/notes.md", "beside the output\n");
+    let v = call(&nested, &path, "publish", json!({}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(published(v["branch"].as_str().unwrap()), "README.md\nbuild/notes.md");
+    fs::remove_dir_all(repo.join("build")).unwrap();
+
+    // A folder whose name other paths begin with.
+    let prefix = env("prefix", "target");
+    tree::write(&repo, "target/blob", "built\n");
+    tree::write(&repo, "target.lock", "");
+    let v = call(&prefix, &path, "publish", json!({}));
+    assert!(v["status"] == "failure" && v["summary"].as_str().unwrap().contains("nothing to publish"), "{v}");
+    tree::write(&repo, "target_notes.md", "a change\n");
+    tree::write(&repo, "targets/list.md", "another\n");
+    // A branch is named after the second it is made in: not the one of the publish above.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let v = call(&prefix, &path, "publish", json!({}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(published(v["branch"].as_str().unwrap()), "README.md\ntarget_notes.md\ntargets/list.md");
+    assert!(repo.join("target/blob").is_file(), "the output stays where it is");
+}
+
+/// The definition in force is the operator's: one a session could write (in the checkout,
+/// the compartment's folder) or one in the kit's own folder is refused, and so is one that
+/// is not a definition, each with what is wrong. The checks have one place.
+#[test]
+fn a_definition_a_session_could_write_or_a_wrong_one_is_refused_with_what_to_write() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, trees) = (base.join("c/repo"), base.join("c/trees"));
+    fs::create_dir_all(&repo).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let env = |project: &str, more: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        let mut e = vec![
+            ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+            ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+            ("DEV_MCP_TREES", s(&trees)),
+            ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+            ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+            ("DEV_MCP_PROJECT", project.to_owned()),
+        ];
+        e.extend(more.iter().map(|(k, v)| (*k, (*v).to_owned())));
+        e
+    };
+    let refused = |e: &[(&'static str, String)], says: &str| {
+        for tool in ["test", "checks", "project", "publish"] {
+            let v = call(e, &path, tool, json!({}));
+            assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains(says), "{tool}, {says}: {v}");
+        }
+    };
+    let outside = definition(&base, "good", json!({"test": {"argv": ["true"]}}));
+    assert_eq!(call(&env(&outside, &[]), &path, "test", json!({}))["status"], "success");
+
+    // Where a session writes, or the kit's own folder: not the operator's file.
+    let whole = fs::read_to_string(&outside).unwrap();
+    for inside in [repo.join("project.json"), base.join("c/work/project.json"), trees.join("m1/project.json")] {
+        tree::w(&inside, &whole);
+        refused(&env(&s(&inside), &[]), "is inside");
+    }
+    refused(&env(&s(&kit().join("schemas/cpt.dev-project-1.schema.json")), &[]), "the kit's own folder");
+    // A link kept outside that leads inside is where it leads.
+    let link = base.join("defs/link.json");
+    std::os::unix::fs::symlink(repo.join("project.json"), &link).unwrap();
+    refused(&env(&s(&link), &[]), "is inside");
+    refused(&env("defs/good.json", &[]), "absolute path");
+    refused(&env(&s(&base.join("defs/none.json")), &[]), "none.json");
+    // The checks have one place: the former setting beside a definition is said, not merged.
+    refused(&env(&outside, &[("DEV_MCP_CHECKS", r#"[{"name": "lint", "argv": ["true"]}]"#)]), "move its list to \"checks\"");
+
+    // Not a definition: each refusal names what is wrong.
+    tree::w(&base.join("defs/text.json"), "test = [\"true\"]\n");
+    refused(&env(&s(&base.join("defs/text.json")), &[]), "is not JSON");
+    for (wrong, says) in [
+        (json!({"test": {"argv": "make test"}}), "not a shell line"),
+        (json!({"test": {"argv": []}}), "test.argv"),
+        (json!({"tests": {"argv": ["true"]}, "test": {"argv": ["true"]}}), "unknown key 'tests'"),
+        (json!({"test": {"argv": ["true"], "target": ["--only"]}}), "{target} once"),
+        (json!({"test": {"argv": ["true"], "filter": ["{filter}", "{filter}"]}}), "{filter} once"),
+        (json!({"test": {"argv": ["true"]}, "checks": [{"name": "x", "argv": ["true"], "shell": true}]}), "unknown key 'shell'"),
+        (json!({"test": {"argv": ["true"]}, "build": {"output": "../elsewhere"}}), "build.output"),
+        (json!({"test": {"argv": ["true"]}, "build": {"output": ".git"}}), "build.output"),
+        (json!({"test": {"argv": ["true"]}, "build": {"env": {"GH_TOKEN": "x"}}}), "build.env"),
+        (json!({"test": {"argv": ["true"]}, "build": {"env": {"CPT_SESSION": "x"}}}), "build.env"),
+        (json!({"test": {"argv": ["true"]}, "failures": {"names": "FAILED"}}), "a group for the name"),
+        (json!({"test": {"argv": ["true"]}, "failures": {"blocks": ["("]}}), "not a regular expression"),
+        (json!({"test": {"argv": ["true"]}, "documents": ["/etc/passwd"]}), "documents[0]"),
+        (json!({"test": {"argv": ["true"]}, "skills": ["../x"]}), "skills"),
+        (json!({"schema": "cpt.dev-project/2", "test": {"argv": ["true"]}}), "schema is"),
+    ] {
+        refused(&env(&definition(&base, "wrong", wrong), &[]), says);
+    }
+    // With no way declared to run one target, a target is refused: nothing is guessed.
+    let v = call(&env(&outside, &[]), &path, "test", json!({"target": "one"}));
+    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("declares no way to run one target"), "{v}");
+    // No failures declared: the end of the output is what is shown.
+    let plain = definition(&base, "plain", json!({"test": {"argv": ["sh", "-c", "echo first; echo the last line; exit 1"]}}));
+    let v = call(&env(&plain, &[]), &path, "test", json!({}));
+    assert!(v["status"] == "failure" && v["failed_tests"] == json!([]) && v["summary"].as_str().unwrap().contains("the last line"), "{v}");
+}
+
+/// The kit names no language and no project: what `cpt kit install` places (its manifest,
+/// process, programs and skill) holds none of the words of a build or test tool. The one
+/// exception is the test tool's former name, which the connector still answers. cpt's own
+/// definition and skill are kept apart from the kit.
+#[test]
+fn the_kit_names_no_language_and_cpts_own_definition_is_apart_from_it() {
+    let (k, _) = cpt::kit::load(&kit()).unwrap();
+    // Every file in the kit's folder, listed by kit.toml or not: a leftover names a language
+    // as much as an installed file does. The README alone is left out: its examples and its
+    // steps for moving from version 1 have to name what a project runs.
+    let mut files = Vec::new();
+    let mut folders = vec![kit()];
+    while let Some(d) = folders.pop() {
+        for p in fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                folders.push(p);
+            } else if p != kit().join("README.md") {
+                files.push(p);
+            }
+        }
+    }
+    for listed in k.processes.iter().chain(&k.programs) {
+        assert!(files.contains(&kit().join(listed)), "{listed}");
+    }
+    assert!(files.len() >= 6, "{files:?}");
+    let former = "cargo_test";
+    for f in &files {
+        let mut text = fs::read_to_string(f).unwrap().to_lowercase();
+        if f.ends_with("bin/dev-mcp.py") {
+            assert!(text.contains(former), "the former name is answered");
+            text = text.replace(former, "");
+        }
+        let words: Vec<&str> = text.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        for tool in ["cargo", "rust", "rustc", "clippy", "pytest", "unittest", "npm", "gradle", "maven"] {
+            assert!(!words.contains(&tool), "{} names {tool}", f.display());
+        }
+        let name = f.strip_prefix(kit()).unwrap().to_string_lossy().to_lowercase();
+        assert!(!name.contains("rust") && !name.contains("cargo"), "{name}");
+    }
+    assert_eq!(k.skills, ["skills/implementer"]);
+    // cpt's own: one definition file like any project's, outside the kit's folder.
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/self-improvement");
+    assert!(!own.starts_with(kit()) && own.join("cpt.json").is_file() && own.join("skills/rust-implementer/SKILL.md").is_file());
 }
