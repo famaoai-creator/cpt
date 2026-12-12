@@ -98,7 +98,7 @@ impl Envelope {
 }
 
 use cpt_services::act::ANSWER_WAIT;
-pub use cpt_services::act::{Fate, Settled, Status, MADE, NOT_MADE};
+pub use cpt_services::act::{Fate, MatterKey, Settled, Status, MADE, NOT_MADE};
 /// Whether a write was left as being made: its fate says `executing`, but what was making
 /// it is gone (cpt was stopped in the middle, a session's bridge was killed), so no answer
 /// will be recorded. A write a session's bridge makes (inline, in a launch) is left once
@@ -371,6 +371,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
         derived_from: r.derived_from.clone(),
         filtered,
     };
+    let matter_key = mctx.as_ref().map(|m| MatterKey { matter: m.id.clone(), state: m.state.clone(), entry: m.entered_seq, tool: action.clone() });
     // Decide inline only when nothing has to wait.
     let foreign = e.derived_from.iter().any(|x| &x.owner != r.compartment);
     let inline = if foreign {
@@ -418,6 +419,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         why: None,
                         sha256: sha256.clone(),
                         settled: None,
+                        matter_key: matter_key.clone(),
                     },
                 );
                 Ok(())
@@ -442,6 +444,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         why: Some(why.clone()),
                         sha256: sha256.clone(),
                         settled: None,
+                        matter_key: matter_key.clone(),
                     },
                 );
                 Ok(())

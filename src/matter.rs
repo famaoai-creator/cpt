@@ -668,25 +668,76 @@ fn enter(root: &Path, c: &Compartment, p: &Process, m: &Matter, note: Option<&st
     Ok(Some(w))
 }
 
-/// Whether this entry of the state already has its `do` write recorded as an action.
+/// What a stay's `do` has recorded, and what cannot be told apart from it.
+struct DoActs {
+    /// Writes of this stay, with the effect they are read as (the verifiable envelope's,
+    /// else irreversible).
+    matched: Vec<(crate::act::Fate, crate::act::Effect)>,
+    /// Writes from before the keys whose envelope cannot be verified: any of them may have
+    /// been this stay's.
+    ambiguous: Vec<crate::act::Fate>,
+}
+
+/// What this entry of the state has recorded as its `do` writes, and what cannot be told.
+/// The match is the fate's key, kept in cpt's state where sessions do not write: the
+/// envelope, which the compartment's sessions may rewrite or delete, is not what the
+/// duplicate check depends on. Its effect is the envelope's when the envelope is
+/// verifiably what was asked, else irreversible — the safe side for asking again.
+///
+/// A fate from before the keys is matched by its envelope as closely as the old records
+/// allow, but only while the envelope is verifiably what was asked (its fingerprint is in
+/// the fate). One whose envelope is gone, changed or unfingerprinted is `ambiguous`: what
+/// it was cannot be told, so it may have been this stay's write, and nothing is asked
+/// again while it is unaccounted for.
+///
 /// A request that failed before its envelope was written leaves none, so it may be tried
 /// again after the operator repairs the cause and lifts the hold. A withdrawn or finished
-/// write has an envelope and is never made twice by this path.
-fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Vec<(crate::act::Envelope, crate::act::Fate)>, String> {
+/// write is never made twice by this path.
+fn do_acts(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoActs, String> {
     let entered_at = crate::clock::parse(&m.entered_at).unwrap_or(0);
     let mut out = Vec::new();
+    let mut ambiguous = Vec::new();
     for (id, fate) in crate::act::fates(state, &c.id)? {
-        let Ok(e) = crate::act::load(root, &c.id, &id) else { continue };
+        if let Some(key) = &fate.matter_key {
+            if key.matter == m.id && key.state == m.state && key.entry == m.entered_seq && key.tool == tool {
+                let effect = verified_effect(root, c, &id, &fate);
+                out.push((fate, effect));
+            }
+            continue;
+        }
+        // Before the keys: the envelope is the only record of what the write was. It counts
+        // only if it is verifiably what was asked (its fingerprint is in the fate). A write
+        // someone withdrew is accounted for already.
+        if fate.status == crate::act::Status::Withdrawn {
+            continue;
+        }
+        let verified =
+            crate::act::load(root, &c.id, &id).ok().filter(|e| fate.sha256.is_some() && crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref());
+        let Some(e) = verified else {
+            ambiguous.push(fate);
+            continue;
+        };
         if e.matter.as_deref() != Some(m.id.as_str()) || e.action() != tool || e.matter_state.as_deref() != Some(m.state.as_str()) {
             continue;
         }
         // Actions written before matter_entry existed are matched by time as closely as
         // the old records allow.
         if e.matter_entry == Some(m.entered_seq) || (e.matter_entry.is_none() && e.created >= entered_at) {
-            out.push((e, fate));
+            let effect = e.effect;
+            out.push((fate, effect));
         }
     }
-    Ok(out)
+    Ok(DoActs { matched: out, ambiguous })
+}
+
+/// The effect of a write whose fate is keyed, for the retriable check: the envelope's when
+/// the envelope is verifiably what was asked, else irreversible (never retried of itself).
+fn verified_effect(root: &Path, c: &Compartment, id: &str, fate: &crate::act::Fate) -> crate::act::Effect {
+    crate::act::load(root, &c.id, id)
+        .ok()
+        .filter(|e| crate::act::pin(e).ok().as_deref() == fate.sha256.as_deref() && fate.sha256.is_some())
+        .map(|e| e.effect)
+        .unwrap_or(crate::act::Effect::Irreversible)
 }
 
 /// Whether the matter's hold was lifted after a write's answer came (`at`, its fate's time):
@@ -708,10 +759,17 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     // after the matter's hold is lifted. An unknown answer is never repeated by itself:
     // whether the write happened is not known, until someone who looked says it was not
     // made (`crate::act::settle`); said to be made, it is not asked again either.
-    for (e, f) in do_acts(root, state, c, m, tool)? {
+    let DoActs { matched, ambiguous } = do_acts(root, state, c, m, tool)?;
+    // A write that cannot be told apart may have been this stay's: nothing is asked again
+    // while it is unaccounted for (a person looks; the matter is held, see do_blocked).
+    // Said not to have been made, it stands in the way no longer.
+    if ambiguous.iter().any(|f| !f.settled.as_ref().is_some_and(|s| !s.made)) {
+        return Ok(true);
+    }
+    for (f, effect) in matched {
         let retriable = f.status == crate::act::Status::Done
             && match f.outcome.as_deref() {
-                Some("error") => e.effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?,
+                Some("error") => effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?,
                 Some("unknown") => f.settled.as_ref().is_some_and(|s| !s.made),
                 _ => false,
             };
@@ -722,18 +780,58 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     Ok(false)
 }
 
-fn do_errored(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
-    for (_, f) in do_acts(root, state, c, m, tool)? {
+/// The hold's reason when a write of the compartment cannot be told apart from the
+/// matter's state-entry write. Fixed words: the audit is scanned for them to know whether
+/// the person was told (see `unaccounted_cleared`).
+const DO_UNACCOUNTABLE: &str = "a write whose envelope is missing or changed cannot be told apart from its state's write (do)";
+
+/// Whether the person was told of an unaccountable write (the matter was held with
+/// [`DO_UNACCOUNTABLE`]) and lifted the hold after that. Unlike an errored write, an
+/// unaccountable one has no answer time to compare with: what could not be told apart may
+/// have gone wrong at any time, so only the word of the hold itself is a reference.
+fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool, String> {
+    let scope = format!("matter:{}/{}", c.id, m.id);
+    let mut told = None;
+    let mut cleared = false;
+    for l in crate::audit::read(root, None, None)? {
+        if l["scope"] != scope {
+            continue;
+        }
+        let t = l["time"].as_str().and_then(crate::clock::parse);
+        if l["event"] == "hold" && l["reason"] == DO_UNACCOUNTABLE {
+            told = t.or(told);
+        } else if l["event"] == "unhold" {
+            if let (Some(h), Some(u)) = (told, t) {
+                if u > h {
+                    cleared = true;
+                }
+            }
+        }
+    }
+    Ok(cleared)
+}
+
+/// Why the matter is held for its state's write, if it is: the write ended in error or its
+/// answer is unknown; or a write of the compartment cannot be told apart from it.
+fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Option<&'static str>, String> {
+    let DoActs { matched, ambiguous } = do_acts(root, state, c, m, tool)?;
+    for (f, _) in &matched {
         // An unknown outcome someone has spoken of (made or not) is no longer one to hold for.
         if f.status == crate::act::Status::Done
             && matches!(f.outcome.as_deref(), Some("error" | "unknown"))
             && f.settled.is_none()
             && !unheld_after(root, c, m, f.at)?
         {
-            return Ok(true);
+            return Ok(Some("its state's write (do) ended in error or its answer is unknown"));
         }
     }
-    Ok(false)
+    // A write that cannot be told apart is held for a person once: the hold says so, and
+    // when the person lifts it after being told — or says what became of the write — the
+    // matter is not held for it again. (It is not asked again either: see do_already_asked.)
+    if ambiguous.iter().any(|f| f.settled.is_none()) && !unaccounted_cleared(root, c, m)? {
+        return Ok(Some(DO_UNACCOUNTABLE));
+    }
+    Ok(None)
 }
 
 /// What entering a state does besides its work: the write it declares (`do`), asked for
@@ -867,13 +965,13 @@ fn tick_one(
         // asked for again here; one already recorded (waiting, executing, done or
         // withdrawn) is not duplicated.
         let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
-        let errored = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
-            Some(tool) => do_errored(root, state, c, &m, tool)?,
-            None => false,
+        let blocked = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
+            Some(tool) => do_blocked(root, state, c, &m, tool)?,
+            None => None,
         };
-        if errored {
-            hold(root, state, &c.id, &id, "its state's write (do) ended in error or its answer is unknown")?;
-            errors.push(json!({ "matter": id, "error": "its state's write (do) ended in error or its answer is unknown" }));
+        if let Some(reason) = blocked {
+            hold(root, state, &c.id, &id, reason)?;
+            errors.push(json!({ "matter": id, "error": reason }));
             continue;
         }
         match on_enter(root, config, state, c, &p, &m) {

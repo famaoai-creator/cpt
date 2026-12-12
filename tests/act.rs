@@ -854,6 +854,83 @@ fn a_write_asked_in_an_earlier_stay_of_a_state_is_not_made_in_a_later_one() {
 }
 
 #[test]
+fn a_states_do_is_not_asked_again_when_its_envelope_is_rewritten_or_deleted() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    // The audit log is the oracle: the envelopes and even the acts list are in the
+    // compartment's reach, the log is not.
+    let merges = || t.log().iter().filter(|l| l["event"] == "asked" && l["ctool"] == "merge").count();
+    assert_eq!(merges(), 1, "the merge waits for a decision");
+    let id = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap()["act"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let file = t.root.join(format!("b/out/act/{id}.json"));
+    // The envelope is in the compartment's out/, which its sessions may write. Rewriting it
+    // so it matches nothing must not have the write asked again: the fate keeps what it was.
+    let asked = fs::read_to_string(&file).unwrap();
+    fs::write(&file, asked.replace("\"merge\"", "\"leaving\"")).unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 1, "a rewritten envelope does not have the write asked again");
+    // Nor does deleting it.
+    fs::remove_file(&file).unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 1, "a deleted envelope does not have the write asked again");
+    assert!(!cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"), "the write is accounted for: no hold");
+}
+
+#[test]
+fn a_do_write_from_before_the_keys_is_matched_by_its_pinned_envelope_or_held_for_a_person() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let merges = || t.log().iter().filter(|l| l["event"] == "asked" && l["ctool"] == "merge").count();
+    assert_eq!(merges(), 1);
+    let id = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap()["act"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    // As a fate written before cpt kept the writes' keys reads: no matter_key.
+    let fates = t.state.join("act/company-b.json");
+    let mut map: serde_json::Map<String, Value> = serde_json::from_slice(&fs::read(&fates).unwrap()).unwrap();
+    for f in map.values_mut() {
+        f.as_object_mut().unwrap().remove("matter_key");
+    }
+    fs::write(&fates, serde_json::to_vec(&map).unwrap()).unwrap();
+    // Its envelope is verifiably what was asked (its fingerprint is in the fate): it is
+    // matched as before, so the write is not asked again and nothing is held.
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 1, "a pinned envelope still accounts for the write");
+    assert!(!cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"));
+    // The envelope gone, what the write was cannot be told: nothing is asked again, and the
+    // matter is held for a person to look.
+    fs::remove_file(t.root.join(format!("b/out/act/{id}.json"))).unwrap();
+    let (ok, v, all) = t.cpt(&["matter", "tick"]);
+    assert!(!ok && all.contains("cannot be told apart"), "{all}");
+    assert_eq!(merges(), 1, "an unaccountable write is never asked again");
+    assert!(cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"), "a person looks");
+    // Told once: the person lifts the hold and the matter is not held for it again — but
+    // neither is the write asked again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(merges(), 1, "never asked again");
+    assert!(!cpt::autonomy::holds(&t.state).unwrap().iter().any(|h| h.scope == "matter:company-b/m1"), "not held again once the person was told");
+    let _ = v;
+}
+
+#[test]
 fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_answer() {
     let t = T::new();
     t.use_process(SHIP);

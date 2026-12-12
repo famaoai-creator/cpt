@@ -10,6 +10,19 @@ pub enum Status {
     Withdrawn,
 }
 
+/// What a matter's state-entry write (`do`) was, as it was asked: the matter, its state
+/// and the entry of that state, and the tool. Kept here in cpt's state, where sessions do
+/// not write, so the duplicate check does not depend on the envelope, which the
+/// compartment's sessions may rewrite or delete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatterKey {
+    pub matter: String,
+    pub state: String,
+    pub entry: u64,
+    /// The action, `<connection>:<tool>`.
+    pub tool: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fate {
     pub status: Status,
@@ -34,6 +47,10 @@ pub struct Fate {
     /// What someone who looked said of a write whose outcome is unknown (`settle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<Settled>,
+    /// A matter's state-entry write, as it was asked (`None` for a write that is no
+    /// matter's, or one asked before cpt kept the keys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter_key: Option<MatterKey>,
 }
 
 /// Whether a write whose outcome is unknown was made, as the person (or a rule the person
