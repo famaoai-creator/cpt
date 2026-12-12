@@ -6,20 +6,20 @@ use cpt_adapter::{Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Rules,
 use serde_json::Value;
 use std::path::Path;
 
-#[cfg(feature = "claude")]
-use cpt_adapter::builtin::claude::Claude as Inner;
-#[cfg(feature = "codex")]
-use cpt_adapter::builtin::codex::Codex as Inner;
-#[cfg(feature = "devin")]
-use cpt_adapter::builtin::devin::Devin as Inner;
-#[cfg(feature = "grok")]
-use cpt_adapter::builtin::grok::Grok as Inner;
-#[cfg(feature = "cursor")]
-use cpt_adapter::builtin::cursor::Cursor as Inner;
 #[cfg(feature = "agy")]
 use cpt_adapter::builtin::agy::Agy as Inner;
 #[cfg(feature = "api")]
 use cpt_adapter::builtin::api::Api as Inner;
+#[cfg(feature = "claude")]
+use cpt_adapter::builtin::claude::Claude as Inner;
+#[cfg(feature = "codex")]
+use cpt_adapter::builtin::codex::Codex as Inner;
+#[cfg(feature = "cursor")]
+use cpt_adapter::builtin::cursor::Cursor as Inner;
+#[cfg(feature = "devin")]
+use cpt_adapter::builtin::devin::Devin as Inner;
+#[cfg(feature = "grok")]
+use cpt_adapter::builtin::grok::Grok as Inner;
 
 #[derive(Debug)]
 struct Wasm;
@@ -67,6 +67,9 @@ impl Adapter for Wasm {
     }
     fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
         Inner.hosted_guard(name, path, home, text)
+    }
+    fn program_version(&self, line: &str) -> Result<(), String> {
+        Inner.program_version(line)
     }
 }
 

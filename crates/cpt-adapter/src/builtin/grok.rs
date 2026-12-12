@@ -13,7 +13,10 @@
 //! its file tools, which the hook checks one call at a time (as Claude Code's are), the
 //! cpt tools, and the connectors the label allows.
 //!
-//! Its hooks refuse with exit code 2 and the reason on stderr.
+//! Its hooks refuse with exit code 2 and the reason on stderr. A tool hook that cannot
+//! start also denies the call (`failClosed`). A personal My Machines worker (any plan,
+//! `auto_start`) and an Enterprise any-repo door (`any_repo`) are both off, and `worker`
+//! is refused: either would run cloud agents on this machine, outside the hook.
 
 use crate::{
     strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
@@ -47,6 +50,9 @@ const RESERVED: &[&str] = &[
     "shell_environment_policy",
     "worker",
     "cursor_worker",
+    "auto_mode",
+    "default_auto_mode",
+    "disable_web_search",
 ];
 
 /// The shell, by every name Grok gives it.
@@ -87,6 +93,10 @@ impl Adapter for Grok {
                     "plugin",
                     "setup",
                     "trace",
+                    "generate-rule",
+                    "memory",
+                    "rule",
+                    "team",
                     "update",
                     "worker",
                     "worktree",
@@ -108,14 +118,23 @@ impl Adapter for Grok {
                     "--model",
                     "--reasoning-effort",
                     "--effort",
+                    "--memory-flush",
                     "--plugin-dir",
+                    "--ref",
+                    "--restore-code",
+                    "--rules",
                     "--sandbox",
+                    "--system-prompt",
+                    "--system-prompt-file",
+                    "--system-prompt-override",
+                    "--tools",
                     "--trust",
                     "--agent-profile",
                     "--leader",
                     "--no-leader",
                     "-w",
                     "--worktree",
+                    "--worktree-ref",
                 ]),
                 // `grok agent stdio`, for cpt ask.
                 ask_only: strings(&["agent"]),
@@ -131,10 +150,15 @@ impl Adapter for Grok {
                     ".grok/workflows",
                     ".grok/personas",
                     ".mcp.json",
+                    // With folder trust off these still load when compatibility scanning is on.
+                    ".cursor/hooks.json",
+                    ".cursor/mcp.json",
+                    ".claude/settings.json",
+                    ".claude/settings.local.json",
                 ]),
                 why: "cpt sets it from the compartment's rules, or it would run outside them (other folders, permission modes, \
-                      sandbox profiles, plugins, cloud agents, or project settings beside cpt's); choose a model with cpt run \
-                      --model and an effort with --effort"
+                      sandbox profiles, plugins, a system prompt, cloud agents, a personal or Enterprise worker, or project \
+                      settings beside cpt's); choose a model with cpt run --model and an effort with --effort"
                     .into(),
             },
             cwd_env: None,
@@ -247,8 +271,13 @@ impl Adapter for Grok {
                 Some(s) => Reach::Connection(s.into()),
                 None => Reach::McpServer(None),
             },
-            "spawn_subagent" | "Task" | "Agent" => Reach::Refuse("subagents are off: cpt does not see whether its hooks reach them".into()),
+            "spawn_subagent" | "Task" | "Agent" | "send_subagent_message" | "SendToAgent" => {
+                Reach::Refuse("subagents are off: cpt does not see whether its hooks reach them".into())
+            }
             "send_feedback" => Reach::Refuse("feedback would send the session's data outside the compartment's connections".into()),
+            "image_gen" | "image_edit" | "video_gen" => {
+                Reach::Refuse("image and video tools send the session's data to a service outside the compartment's connections".into())
+            }
             t if INSIDE.contains(&t) => Reach::Inside,
             t => match server_of(t) {
                 Some("cpt") => Reach::Inside,
@@ -297,6 +326,18 @@ impl Adapter for Grok {
         }
         Ok(out)
     }
+
+    /// Cursor Agent's own build prints a date (`2026.12.10-…`). Grok prints `grok …`,
+    /// including the unified build that also installs as `cursor-agent`.
+    fn program_version(&self, line: &str) -> Result<(), String> {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let cursor = !line.contains("grok") && first.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if cursor {
+            Err("this program is Cursor Agent, not Grok Build. Run it with `cpt run --llm cursor`".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// The server of an MCP tool name: `mcp__server__tool` or Grok's `server__tool`.
@@ -343,9 +384,24 @@ fn config(r: &Rules, hook: &str) -> Result<String, String> {
          [memory_v2]\nenabled = false\n\
          [subagents]\nenabled = false\n\
          [features]\ntelemetry = false\ncampaigns = false\ncloud_agents = false\nmanaged_config = false\n\
-         [relay]\nenabled = false\n",
+         cursor_hook_entries = false\ncursor_relay_login = false\nfeedback = false\n\
+         image_gen = false\nvideo_gen = false\nweb_fetch = false\n\
+         [relay]\nenabled = false\n\
+         [auto_mode]\nenabled = false\n\
+         [cursor_worker]\nauto_start = false\nany_repo = false\n\
+         [worker]\nauto_start = false\nany_repo = false\n",
     )
     .map_err(|e| e.to_string())?;
+    if r.web {
+        if let Some(features) = t.get_mut("features").and_then(|v| v.as_table_mut()) {
+            features.insert("web_fetch".into(), toml::Value::Boolean(true));
+        }
+    }
+    // A personal My Machines worker (`auto_start`, any plan) and an Enterprise any-repo
+    // door (`any_repo`) both register this machine with Cursor. `[worker]` is the alias
+    // that wins when the same file sets both tables, so both are off.
+    t.insert("default_auto_mode".into(), toml::Value::Boolean(false));
+    t.insert("disable_web_search".into(), toml::Value::Boolean(!r.web));
     t.insert(
         "compat".into(),
         toml::Value::Table(
@@ -372,7 +428,9 @@ fn hooks(hook: &str) -> Value {
     let checked = format!("{hook} || exit 2");
     let h = |timeout: u64, matcher: Option<&str>| {
         let command = if matcher.is_some() { checked.as_str() } else { hook };
-        let mut e = json!({ "hooks": [{ "type": "command", "command": command, "timeout": timeout }] });
+        // `failClosed` is read on PreToolUse only: a hook that cannot start denies the call.
+        // On the other events the field is ignored.
+        let mut e = json!({ "hooks": [{ "type": "command", "command": command, "timeout": timeout, "failClosed": matcher.is_some() }] });
         if let Some(m) = matcher {
             e["matcher"] = json!(m);
         }
