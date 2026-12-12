@@ -947,7 +947,12 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 - **LLM**：`allow` の中で最初の LLM 名を使います。LLM 名が1つも無ければ起動しません。LLM の定義からは `hooks`・`permissions`・`sandbox` などの統制の設定は変えられません。
 - **コネクタ**：`allow` にあるものだけを起動します。`{secrets}` は `<config>/secrets/<コンパートメント>` になり、認証情報はそこに置きます（`mkdir -m 700`）。呼び出してよいかは、cpt のフックと橋渡しが1回ずつ判定します（読むだけの道具は `reads`、書き込みは `effects` と規則）。Claude Code 自身の確認は、その起動で cpt が始めたコネクタについては出ません（`--allowedTools`）。人のいない起動（`cpt ask`、`cpt work run`）でも使えます。
 - **web**：無ければ WebFetch / WebSearch を拒否します。
-- **claude-ai**（Claude Code のセッション）：claude.ai のコネクタを残すときは、Claude Code を `--strict-mcp-config` なしで起動します。このフラグは claude.ai のコネクタまで落とすためです（Claude Code 2.1.337 で確認）。代わりに、作業フォルダから `/` までのどこかに `.mcp.json` があるとき、そのコンパートメントの `.claude.json` に MCP サーバがあるとき、またはプラグインが有効なときは、起動を断ります（探すファイルと引数は adapter が `Describe` の `mcp` で示します）。またコネクタの接続を待ってから始めます（`MCP_CONNECTION_NONBLOCKING=false`）。待たないと、`cpt ask` の最初のターンでコネクタが見えません。claude.ai のコネクタの呼び出しには、cpt のフックの判定に加えて、Claude Code 自身の確認も出ます。
+- **claude-ai**（Claude Code のセッション）：claude.ai のコネクタを残すときは、Claude Code を `--strict-mcp-config` なしで起動します。このフラグは claude.ai のコネクタまで落とすためです（Claude Code 2.1.337 で確認）。代わりに、作業フォルダから `/` までのどこかに `.mcp.json` があるとき、そのコンパートメントの `.claude.json` に MCP サーバがあるとき、またはプラグインが有効なときは、起動を断ります（探すファイルと引数は adapter が `Describe` の `mcp` で示します）。またコネクタの接続を待ってから始めます（`MCP_CONNECTION_NONBLOCKING=false`）。待たないと、`cpt ask` の最初のターンでコネクタが見えません。
+  - **呼び出しを決めるのは cpt の設定です。** claude.ai のコネクタの呼び出しは cpt の橋渡しを通らないので、判定できる場所はフックだけです。フックは、ラベルと役割がそのコネクタを許し、道具が `reads`（`[reads]` の `"claude-ai:<名前>"` か `"claude-ai"`）にあり、gate が断らず、監査ログに記録できた呼び出しにだけ、その1回について「許可」と答えます（`permissionDecision: "allow"`）。Claude Code 自身の確認は出ないので、人のいない起動（`cpt ask`、`cpt work run`）でも進みます。設定が許さない呼び出しは、確認にせず断ります。
+  - **任せ方：** ラベルの `allow` に `claude-ai:<名前>` を入れ、connections.toml の `[reads]` に読むだけの道具を書きます（例：`"claude-ai:Gmail" = ["search_*", "get_*"]`）。役割と gate で、さらに絞れます。
+  - **人が決め続ける方法：** connections.toml の `[confirm]` に、人が1回ずつ確認する道具を書きます（書き方は `reads` と同じ。`"claude-ai:Gmail" = ["get_*"]`、すべてなら `"claude-ai" = ["*"]`）。その道具では、フックは判定と記録だけをして何も答えず、Claude Code 自身の確認が残ります。人のいない起動では、その呼び出しは断られます。`[confirm]` は狭めるだけです（設定が断る呼び出しは、断られたままです）。書けるのはサインインのコネクタ（`claude-ai`、`claude-ai:<名前>`）だけです。`reads` と `confirm` は起動の記録に残り、その起動の間は起動時のものが効きます（変更は次の `cpt run` から）。
+  - **フックが答えられないときは、何も通りません（fail-closed）。** 常設の許可（`--allowedTools` や `permissions.allow` の `mcp__claude_ai_*`）はどこにも書きません。判定の失敗、読めない設定や入力、時間切れは「拒否」です。フックが答えずに落ちたときは「許可」が無いので Claude Code 自身の確認に戻り、人のいない起動では断られます。
+  - この版より前は、claude.ai のコネクタの呼び出しに必ず Claude Code 自身の確認が出ていました。以前のとおりにするには、`[confirm]` に `"claude-ai" = ["*"]` を書きます。
 - **chatgpt**（Codex のセッション）：`chatgpt` か `chatgpt:<アプリ>` があるときだけ、Codex の apps を有効にします（`features.apps`）。無ければ切ります。アプリの道具はすべて1つのサーバ（`codex_apps`）から来ます。フックは `mcp__codex_apps__<アプリ>__<道具>` からアプリを取り出して `chatgpt:<アプリ>` として判定し、記録します。Codex が道具を探す `tool_search` は、何も呼ばないので内側の道具として通します。`chatgpt` だけを書くと、OpenAI 自身のアプリ（Plugin Management・Safety Settings など）まで許すことになります。そのため、使うアプリは `chatgpt:<アプリ>` で1つずつ書くことをすすめます。
 - **claude-ai**：`claude-ai` も `claude-ai:<名前>` も無ければ claude.ai のコネクタを切ります（`ENABLE_CLAUDEAI_MCP_SERVERS=false`）。`claude-ai:<名前>` だけなら、名前を挙げたコネクタだけをフックが通し、ほかは呼んだ時点で拒否します。許可も拒否も `claude-ai:<名前>` としてコネクタごとに記録します。名前は英数字だけを大文字小文字を無視して比べます（`claude-ai:google-drive` は Google Drive、`claude-ai:Monday.com` は Monday.com）。前方一致はしません。役割は `claude-ai` から1つに絞れますが（起動ではラベルの `claude-ai` のままコネクタを残し、呼び出しごとにフックが役割で絞ります）、1つから全部には広げられません。
 - **通信先**：シェルのコマンドが接続できる宛先になります。書かなければどこにも接続できません。
@@ -975,7 +980,7 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 | Bash | 自分のコンパートメントの中 | サンドボックスで制限 |
 | サブエージェント、計画、ToDo、質問など | セッションの中 | 許可 |
 | cpt の道具（read / listen / work など） | 自分のコンパートメントの中＋接続先 | cpt 自身が判定・記録 |
-| `mcp__<名前>__*`、WebFetch / WebSearch、claude.ai コネクタ | 接続先（名前、`web`、`claude-ai`） | `allow` にあれば許可。**許可も拒否も記録**（入力はハッシュのみ） |
+| `mcp__<名前>__*`、WebFetch / WebSearch、claude.ai コネクタ | 接続先（名前、`web`、`claude-ai`） | `allow` にあれば許可。コネクタの道具は、読むだけのもの（`[reads]`）か、宣言した書き込み（`effects`。cpt が起動するコネクタだけ）に限る。**許可も拒否も記録**（入力はハッシュのみ） |
 | それ以外 | 分からない | **拒否** |
 
 コンパートメントの外のセッション（普段の作業）では、ファイル系ツール以外は Claude Code の通常の動きのままです。
@@ -1345,7 +1350,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `default-knowledge-used`：作業がどの知識メモを使ったかの記録（`cpt knowledge used`。知識の計測に使う統計）。プログラムからの記録はこの規則で通ります。そこからレシピを採る `cpt knowledge adopt-recipe` は対象外で、人か、人の規則が決めます。
   - 判定者は `policy:default-knowledge-used (cpt (built-in))` です。`cpt autonomy show` に `cpt (built-in)` として出ます。
   - 人が `decision = "knowledge"` の規則を書くと、組み込みの規則の代わりにそれが決めます（shadow でも、別のコンパートメント向けでも。書いたら、知識の判断は人の規則だけで決めます）。パックの `forbid`、Cedar の forbid、`cpt hold decision:knowledge` で止められます。
-- **受理と差し戻し：** 作業が届いてレビュー役が ok なら受理し、`out/` に入れます。concerns なら、その言葉を付けて同じ会話に差し戻します（`rounds` まで）。人が実行する確認や人への質問が残っている作業は、規則では受理しません。
+- **受理と差し戻し：** 作業が届いてレビュー役が ok なら受理し、`out/` に入れます。concerns なら、その言葉を全部付けて同じ会話に差し戻します（`rounds` まで。監査ログに残すのは初めの1500文字です）。人が実行する確認や人への質問が残っている作業は、規則では受理しません。
 - **振り分け：** 受け取る側の `classified = "auto"` が先です。それ以外の案は、`dispatch` の規則があれば確定します。
 - **止める：**
   - `cpt hold <scope> --reason …`：誰でもかけられます（`--stop` を付けると、そのコンパートメントのセッションも止めます）。

@@ -267,7 +267,11 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 more.insert("skills".into(), json!(skills));
             }
             // The connector tools that only read: the only ones the session calls itself.
-            more.insert("reads".into(), json!(cpt::connect::Connections::load(&config)?.reads));
+            // And, of a sign-in's connectors, the tools a person keeps deciding: recorded with
+            // the launch, so both hold as they were when it started.
+            let tools = cpt::connect::Connections::load(&config)?;
+            more.insert("reads".into(), json!(tools.reads));
+            more.insert("confirm".into(), json!(tools.confirm));
             more.insert("protected_sha256".into(), json!(cpt::run::fingerprint(&own)));
             // What the folder holds now, so that what shell commands write can be tagged: taken
             // before the start is recorded, so whoever sees the start (a talk waiting to begin)

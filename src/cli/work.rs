@@ -211,9 +211,10 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
             let st = format!("{:?}", w.status).to_lowercase();
             let rounds = w.from.as_ref().map(|f| f.rounds);
             // Open, handed, not due: it waits for a person (cpt work run <id>, or close it).
+            // A work whose matter ended is neither: it waits for nobody, and `why` says so.
             let stands = match st.as_str() {
                 "open" if w.due => "due",
-                "open" if w.handoffs > 0 => "stuck",
+                "open" if w.handoffs > 0 && w.matter_ended.is_none() => "stuck",
                 s => s,
             };
             if status.is_some_and(|s| s != stands && !(s == "open" && st == "open")) {
@@ -223,6 +224,7 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
                 "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": st, "stands": stands, "goal": w.goal,
                 "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": rounds,
                 "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
+                "why": w.matter_ended,
                 "next": match stands {
                     "delivered" => format!("cpt work review {} (in {c}'s folder)", w.id),
                     "due" => format!("cpt work run --compartment {c} {}", w.id),

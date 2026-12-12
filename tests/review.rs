@@ -86,6 +86,34 @@ fn a_copy_by_the_shell_keeps_the_tags_of_what_it_copies() {
     assert_eq!(t.tags("b/.cpt/copy.md"), ["nda-ab"], "a folder named .cpt in a compartment is no hiding place");
 }
 
+/// A build leaves thousands of files that are empty or alike. What the earlier ones carry is
+/// looked up once for each content: this takes a moment, not the product of the two counts.
+#[test]
+fn many_files_of_one_content_all_take_the_tags_of_the_one_that_had_them() {
+    let t = Tree::new();
+    let state = t.base.join("state");
+    assert_eq!(t.call("r1", "Read", json!({ "file_path": t.p("a/to-b/price.md") })), None);
+    assert_eq!(t.call("r1", "Write", json!({ "file_path": t.p("b/note.md"), "content": "x" })), None);
+    fs::write(t.p("b/note.md"), "the tagged words").unwrap();
+    fs::create_dir_all(t.p("b/old")).unwrap();
+    for i in 0..400 {
+        fs::write(t.p(&format!("b/old/{i}")), "the tagged words").unwrap();
+        fs::write(t.p(&format!("b/old/{i}.empty")), "").unwrap();
+    }
+    let b = CompartmentId::new("company-b").unwrap();
+    diff::baseline(&t.root, &state, "r4", &t.p("b")).unwrap();
+    fs::create_dir_all(t.p("b/new")).unwrap();
+    for i in 0..400 {
+        fs::write(t.p(&format!("b/new/{i}")), "the tagged words").unwrap();
+        fs::write(t.p(&format!("b/new/{i}.empty")), "").unwrap();
+    }
+    let tagged = diff::settle(&t.root, &state, "r4", &b, &t.p("b"), "Bash", false).unwrap();
+    assert_eq!(tagged.len(), 400, "every copy, and none of the empty files");
+    assert_eq!(t.tags("b/new/0"), ["nda-ab"]);
+    assert_eq!(t.tags("b/new/399"), ["nda-ab"]);
+    assert!(t.tags("b/new/0.empty").is_empty());
+}
+
 #[test]
 fn a_search_above_the_tree_or_into_private_places_is_refused() {
     let t = Tree::new();

@@ -171,6 +171,143 @@ fn another_llm_calls_one_allowed_connector_through_the_compartments_claude() {
     assert!(!serde_json::to_string(&rows).unwrap().contains("from:acme"));
 }
 
+/// What `cpt hook claude` answers a company-b session (as `role`) that calls `tool` in a Claude
+/// Code session of its own: the decision ("allow", "deny", or "" when the hook says nothing
+/// and Claude Code's own question is what is left) and the reason.
+fn hook_says(t: &T, role: Option<&str>, tool: &str) -> (String, String) {
+    let cwd = t.root.join("company-b");
+    let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": cwd, "tool_name": tool, "tool_input": { "query": "from:acme" } });
+    hook_answer(t, role, None, &payload.to_string())
+}
+
+/// `run`: the launch the session says it is (`CPT_RUN`, with its tree as `CPT_ROOT`), as a
+/// session `cpt run` started does; `None`: a session with the hook alone.
+fn hook_answer(t: &T, role: Option<&str>, run: Option<&str>, payload: &str) -> (String, String) {
+    let mut c = tree::cpt();
+    c.args(["hook", "claude"]).current_dir(t.root.join("company-b"));
+    c.env("CPT_SESSION", "company-b").env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t._t.config).env("HOME", &t.state);
+    c.env_remove("CPT_ROLE").env_remove("CPT_ROOT").env_remove("CPT_RUN").env_remove("CPT_RUN_KEY");
+    if let Some(r) = role {
+        c.env("CPT_ROLE", r);
+    }
+    if let Some(r) = run {
+        c.env("CPT_RUN", r).env("CPT_ROOT", &t.root);
+    }
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(payload.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+    let h = &v["hookSpecificOutput"];
+    (h["permissionDecision"].as_str().unwrap_or_default().to_owned(), h["permissionDecisionReason"].as_str().unwrap_or_default().to_owned())
+}
+
+#[test]
+fn the_hook_answers_allow_for_the_calls_cpts_settings_allow_and_for_no_other() {
+    let t = tree("\"codex\", \"claude\", \"claude-ai:Gmail\"");
+    t._t.label(
+        "company-b",
+        "company-b",
+        "allow = [\"codex\", \"claude\", \"claude-ai:Gmail\"]\n[role.mail]\nconnections = [\"claude-ai:Gmail\"]\n[role.reader]\nconnections = []\n",
+    );
+    let connections = |text: &str| fs::write(t._t.config.join("connections.toml"), text).unwrap();
+    let (search, get) = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread");
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"get_*\"]\n");
+
+    // The label, the role and `reads` allow it: the hook answers for the person, so the call
+    // goes on with nobody there. It is in the log.
+    for role in [None, Some("mail")] {
+        let (decision, why) = hook_says(&t, role, search);
+        assert_eq!(decision, "allow", "{why}");
+        assert!(why.contains("claude-ai:Gmail") && why.contains("search_threads"), "{why}");
+    }
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["tool"] == search && l["connection"] == "claude-ai:Gmail" && l["allowed"] == true));
+
+    // What the settings refuse is refused, not asked: a tool outside `reads`, a connector
+    // outside the label, a role that does not use the connector.
+    let (decision, why) = hook_says(&t, None, "mcp__claude_ai_Gmail__send_message");
+    assert!(decision == "deny" && why.contains("send_message"), "{decision}: {why}");
+    // A tool is matched by its whole name, not by what follows its last `__`.
+    let (decision, why) = hook_says(&t, None, "mcp__claude_ai_Gmail__send__get_receipt");
+    assert!(decision == "deny" && why.contains("send__get_receipt"), "{decision}: {why}");
+    let (decision, why) = hook_says(&t, None, "mcp__claude_ai_Slack__search");
+    assert!(decision == "deny" && why.contains("claude-ai:Slack"), "{decision}: {why}");
+    let (decision, why) = hook_says(&t, Some("reader"), search);
+    assert!(decision == "deny" && why.contains("the role 'reader' does not use"), "{decision}: {why}");
+
+    // The operator keeps a person deciding some tools: the hook judges the call and says
+    // nothing, so Claude Code asks (and refuses where nobody answers). The others go on.
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"get_*\"]\n[confirm]\n\"claude-ai:Gmail\" = [\"get_*\"]\n");
+    assert_eq!(hook_says(&t, None, get).0, "");
+    assert_eq!(hook_says(&t, None, search).0, "allow");
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"get_*\"]\n[confirm]\n\"claude-ai\" = [\"*\"]\n");
+    assert_eq!(hook_says(&t, None, search).0, "", "every tool of every claude.ai connector");
+    // `confirm` only narrows: what is refused stays refused.
+    assert_eq!(hook_says(&t, None, "mcp__claude_ai_Gmail__send_message").0, "deny");
+
+    // A hook that cannot decide lets nothing through: settings it cannot read, a payload it
+    // cannot read.
+    connections("[reads\n");
+    assert_eq!(hook_says(&t, None, search).0, "deny");
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\"]\n");
+    assert_eq!(hook_answer(&t, None, None, "{ not json").0, "deny");
+    // And nothing stands in for a hook that did not answer at all (it crashed, it was
+    // killed): the launch writes no permission for a claude.ai connector, only for the
+    // connectors cpt starts, which have cpt's bridge on their data path.
+    use cpt::adapter::Adapter;
+    let mut rules = cpt::adapter::Rules { claude_ai: true, ..Default::default() };
+    for name in ["cpt", "dev"] {
+        rules.servers.insert(name.into(), json!({}));
+    }
+    let launch = cpt::adapter::builtin::claude::Claude.launch(&rules).unwrap();
+    assert!(launch.args.contains(&"--allowedTools=mcp__dev".to_owned()), "{:?}", launch.args);
+    assert!(!format!("{:?} {}", launch.args, launch.settings).contains("claude_ai"), "{:?} {}", launch.args, launch.settings);
+
+    // The setting is for a sign-in's connectors only.
+    let e = cpt::connect::Connections::parse("[confirm]\ngmail = [\"send_*\"]\n").unwrap_err();
+    assert!(e.message.contains("confirm.gmail"), "{e}");
+    let e = cpt::connect::Connections::parse("[confirm]\nkind = \"connector\"\ncommand = \"x\"\n").unwrap_err();
+    assert!(e.message.contains("rename it"), "{e}");
+    let c = cpt::connect::Connections::parse("[confirm]\n\"claude-ai:Gmail\" = [\"get_*\"]\n").unwrap();
+    assert_eq!(c.confirm["claude-ai:Gmail"], ["get_*"]);
+}
+
+/// A session `cpt run` started: `reads` and `confirm` are the ones its launch recorded, not
+/// what connections.toml says now.
+#[test]
+fn a_launched_session_is_held_to_the_reads_and_confirm_of_its_launchs_record() {
+    let t = tree("\"codex\", \"claude\", \"claude-ai:Gmail\"");
+    let connections = |text: &str| fs::write(t._t.config.join("connections.toml"), text).unwrap();
+    let (search, get) = ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread");
+    let me = cpt::CompartmentId::new("company-b").unwrap();
+    let launch = |run: &str, more: Value| {
+        let Value::Object(more) = more else { unreachable!() };
+        cpt::life::start_with(&t.root, &me, run, "claude", std::process::id(), more).unwrap();
+    };
+    let says = |run: &str, tool: &str| {
+        let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.root.join("company-b"), "tool_name": tool, "tool_input": {} });
+        hook_answer(&t, None, Some(run), &payload.to_string())
+    };
+
+    // The record keeps a person deciding `get_*`; the file, changed since, no longer does.
+    launch("run-1-1", json!({ "reads": { "claude-ai:Gmail": ["search_*", "get_*"] }, "confirm": { "claude-ai:Gmail": ["get_*"] } }));
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"get_*\"]\n");
+    assert_eq!(says("run-1-1", search).0, "allow");
+    assert_eq!(says("run-1-1", get).0, "", "the launch's confirm holds");
+
+    // The record keeps nobody deciding; the file, changed since, asks for every tool: that
+    // is for the next launch. The same for `reads`: a tool the file adds is not this launch's.
+    launch("run-1-2", json!({ "reads": { "claude-ai:Gmail": ["search_*"] }, "confirm": {} }));
+    connections("[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"get_*\"]\n[confirm]\n\"claude-ai\" = [\"*\"]\n");
+    assert_eq!(says("run-1-2", search).0, "allow");
+    let (decision, why) = says("run-1-2", get);
+    assert!(decision == "deny" && why.contains("get_thread"), "{decision}: {why}");
+
+    // A launch the log does not have: nothing is allowed in its name.
+    assert_eq!(says("run-1-3", search).0, "deny");
+}
+
 #[test]
 fn a_spilled_answer_is_read_back_from_the_run_and_a_note_naming_another_file_is_refused() {
     let t = tree("\"codex\", \"claude\", \"claude-ai:Gmail\"");

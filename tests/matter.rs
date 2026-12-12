@@ -619,6 +619,117 @@ fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
     }
 }
 
+/// An agent for a matter's work: writes the files its task names; before it writes, it may
+/// have the matter abandoned (what a person does while the agent runs).
+struct Writer<'a> {
+    t: &'a T,
+    abandon: Option<&'a str>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl cpt::handoff::Agent for Writer<'_> {
+    fn ask(&self, _dir: &std::path::Path, _role: &str, _resume: Option<&str>, task: &str, ext: &str) -> work::Handed {
+        self.asked.lock().unwrap().push(ext.to_owned());
+        if let Some(m) = self.abandon {
+            let (ok, _, all) = self.t.cpt(&["matter", "abandon", m, "--reason", "while its agent runs"], None);
+            assert!(ok, "{all}");
+        }
+        for line in task.lines().filter(|l| l.contains("the file ")) {
+            let p = line.split("the file ").nth(1).unwrap().trim_end_matches(" is written");
+            fs::create_dir_all(std::path::Path::new(p).parent().unwrap()).unwrap();
+            fs::write(p, "a fix").unwrap();
+        }
+        work::Handed { llm: "claude".into(), conversation: Some("conv-1".into()), run: Some("r1".into()), ..Default::default() }
+    }
+}
+
+/// A matter that ended (abandoned, or moved to a final state) while its work was open: the
+/// work is not handed to an agent on its own and is not shown as due, and the list says
+/// why. Ending the matter touches nothing of the work: what was written stays, nothing is
+/// accepted. An agent already running ends its turn; what it wrote is delivered for a
+/// person, and no reviewing agent or rule is asked about it.
+#[test]
+fn a_work_of_a_matter_that_ended_goes_to_no_agent_on_its_own_and_the_list_says_why() {
+    use cpt::handoff::{self, Pick};
+    tree::no_own_config("matter");
+    let t = T::new();
+    let sha = cpt::audit::sha256_hex(PROCESS.as_bytes());
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\nallow = [\"claude\"]\n\
+             [role.writer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work/fix\"]\nshell = false\n\
+             [role.checker]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\n\
+             [intake.issues]\nkind = \"drop\"\n\
+             [recipe.fix]\ngoal = \"fix {{path}} ({{matter}}) {{why}}\"\nartifact = [\"work/fix/{{sid}}.md\"]\nrun = \"writer\"\nreview = \"checker\"\nrounds = 2\n\
+             [process.fix-issue]\nfile = \"fix-issue.toml\"\nsha256 = \"{sha}\"\n"
+        ),
+    )
+    .unwrap();
+    for n in ["1", "2", "3"] {
+        t.issue(n);
+    }
+    t.tick();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    let shown = |id: &str| serde_json::to_value(work::show(&p, id).unwrap()).unwrap();
+    assert!(["w1", "w2", "w3"].iter().all(|w| shown(w)["due"] == true), "each matter's work waits for its agent");
+    // m1 is abandoned (a program may); m2 ends along a person's edge (here a move rule's).
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"], None);
+    assert!(ok, "{all}");
+    fs::write(
+        t.config.join("autonomy.toml"),
+        "owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [\"dropped\"]\nmode = \"live\"\n",
+    )
+    .unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "dropped"], None);
+    assert!(ok, "{all}");
+    assert_eq!((t.matter("m1")["status"].as_str(), t.matter("m2")["status"].as_str()), (Some("abandoned"), Some("done")));
+    // Only the work of the matter still under way goes to its agent.
+    let a = Writer { t: &t, abandon: None, asked: Default::default() };
+    let ran = handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap();
+    let handed: Vec<&str> = ran.iter().map(|r| r.work.as_str()).collect();
+    assert_eq!(handed, ["w3"], "works of ended matters are not handed on: {:?}", a.asked.lock().unwrap());
+    // Their works are as they were (open, nothing accepted or deleted), not due, with why.
+    let (w1, w2) = (shown("w1"), shown("w2"));
+    assert_eq!((w1["status"].as_str(), w1["due"].as_bool(), w1["handoffs"].as_u64()), (Some("open"), Some(false), Some(0)), "{w1}");
+    assert_eq!(w1["matter_ended"], "its matter m1 was abandoned");
+    assert_eq!((w2["due"].as_bool(), w2["matter_ended"].as_str()), (Some(false), Some("its matter m2 ended in state dropped")), "{w2}");
+    let (ok, v, all) = t.cpt(&["work", "list"], None);
+    assert!(ok, "{all}");
+    let items = v["items"].as_array().or(v.as_array()).cloned().unwrap_or_else(|| v["data"].as_array().unwrap().clone());
+    let by = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
+    assert_eq!((by("company-b:w1")["stands"].as_str(), by("company-b:w1")["why"].as_str()), (Some("open"), Some("its matter m1 was abandoned")), "{all}");
+    assert_eq!((by("company-b:w1")["next"].as_str(), by("company-b:w3")["why"].as_str()), (Some(""), None), "{all}");
+    let (_, due, _) = t.cpt(&["work", "list", "--status", "due"], None);
+    assert!(!due.to_string().contains("company-b:w1") && !due.to_string().contains("company-b:w2"), "{due}");
+    let st = handoff::stats(&t.root, None, None).unwrap();
+    assert_eq!((st[0]["due"].as_u64(), st[0]["stuck"].as_array().map(Vec::len)), (Some(0), Some(0)), "{st:?}");
+    // The matter list no longer says an ended matter waits for its work.
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    let m1 = list["items"].as_array().unwrap().iter().find(|m| m["matter"] == "company-b/m1").unwrap().clone();
+    assert_eq!(m1["waits_for"], "", "{m1}");
+    // A matter abandoned while its work's agent runs: the turn ends as any; what it wrote
+    // stays and is delivered for a person, and neither the recipe's reviewer nor a rule is
+    // asked. Nothing is handed on again.
+    t.issue("4");
+    t.tick();
+    let a = Writer { t: &t, abandon: Some("company-b/m4"), asked: Default::default() };
+    let ran = handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!((ran[0].work.as_str(), ran[0].outcome, ran[0].status), ("w4", "delivered", work::Status::Delivered));
+    assert_eq!(a.asked.lock().unwrap().as_slice(), ["work:company-b/w4"], "no reviewing agent for a matter that ended");
+    assert!(ran[0].advice.is_none() && ran[0].decided.as_ref().is_some_and(|d| d["as"] == "person"), "{:?}", ran[0].decided);
+    let w4 = shown("w4");
+    assert_eq!((w4["status"].as_str(), w4["matter_ended"].as_str()), (Some("delivered"), Some("its matter m4 was abandoned")), "{w4}");
+    assert!(t.root.join("b/work/fix").read_dir().unwrap().count() >= 2, "what the agents wrote stays");
+    assert!(!t.root.join("b/out").exists() || t.root.join("b/out").read_dir().unwrap().count() == 0, "nothing was accepted");
+    assert!(handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap().is_empty());
+    // Sent back by the person, it still waits for nobody.
+    work::verdict(&p, "w4", Verdict::Rework, "not needed after all", "person:test").unwrap();
+    assert_eq!(shown("w4")["due"], false);
+    assert!(handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap().is_empty());
+}
+
 /// A person's edge may be a `move` rule's for a program: only to the states its `what`
 /// names, and in the rule's name.
 #[test]
