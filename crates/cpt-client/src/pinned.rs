@@ -47,52 +47,6 @@ fn sha256_file(p: &Path) -> Result<String, String> {
     Ok(crate::sha256_hex(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?))
 }
 
-/// A unique private folder for one copy.
-fn private_dir() -> Result<PathBuf, String> {
-    for n in 0..100u32 {
-        let dir = std::env::temp_dir().join(format!("cpt-pinned-{}-{n}", std::process::id()));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                }
-                return Ok(dir);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("no private folder for the pinned program: {e}")),
-        }
-    }
-    Err("no private folder for the pinned program".into())
-}
-
-/// Whether the process's own user can write `p` — the file's bytes, or, for a folder,
-/// what its names mean. Asked of the real user, as access(2) asks: what a process of the
-/// operator's session could do, it answers.
-#[cfg(unix)]
-fn writable(p: &Path) -> bool {
-    rustix::fs::access(p, rustix::fs::Access::WRITE_OK).is_ok()
-}
-
-/// Whether nothing the process's user can do changes what `p` means: the file is not
-/// writable, and no folder above it is either (a writable folder's entries can be
-/// replaced though the file in them cannot). The system's own programs are so, being the
-/// sealed system's files. They run where they are — a copy of some of them would not even
-/// start — and no harm comes of it: what cannot be written cannot be switched, so the
-/// bytes the pin was checked on are the bytes that run without a copy.
-#[cfg(unix)]
-fn anchored(p: &Path) -> bool {
-    let mut at = Some(p);
-    while let Some(q) = at {
-        if writable(q) {
-            return false;
-        }
-        at = q.parent();
-    }
-    true
-}
-
 /// The pinned program as a command that runs its own bytes: `prog` is copied to a private
 /// folder, the copy is hashed against `sha256`, and the command runs that copy — what the
 /// pin was checked on and nothing else. What cannot be written or replaced at all (the
@@ -102,8 +56,7 @@ fn anchored(p: &Path) -> bool {
 /// copy instead — pin the helpers with it, or use absolute paths inside the program.
 pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), String> {
     let src = resolve(prog)?;
-    #[cfg(unix)]
-    if anchored(&src) {
+    if let Some(src) = crate::platform::system_program(&src) {
         // Not writable, not replaceable: the pin is checked all the same (the file is
         // read now, and what is read is what runs — nothing can switch it after).
         let h = sha256_file(&src)?;
@@ -111,19 +64,19 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
             return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
         }
         let mut c = Command::new(&src);
+        #[cfg(unix)]
         std::os::unix::process::CommandExt::arg0(&mut c, prog);
         return Ok((c, Pinned { dir: None, program: src }));
     }
-    let dir = private_dir()?;
+    let dir = crate::platform::fresh_private_dir("cpt-pinned").map_err(|e| format!("no private folder for the pinned program: {e}"))?;
     let copy = dir.join(src.file_name().unwrap_or_else(|| std::ffi::OsStr::new("program")));
     let pinned = Pinned { dir: Some(dir.clone()), program: copy.clone() };
     std::fs::copy(&src, &copy).map_err(|e| format!("{}: {e}", src.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // fs::copy keeps the source's mode; be sure the copy can execute.
-        let mode = std::fs::metadata(&copy).map_err(|e| e.to_string())?.permissions().mode();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(mode | 0o700)).map_err(|e| e.to_string())?;
+        // Never inherit special bits or broader write permissions.
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())?;
     }
     let h = sha256_file(&copy)?;
     if !h.eq_ignore_ascii_case(sha256) {
@@ -166,6 +119,19 @@ mod tests {
         let place = pinned.program.clone();
         drop(pinned);
         assert!(!pinned_dir_remains(&place));
+    }
+
+    #[test]
+    fn a_read_only_user_script_is_copied_into_a_private_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (p, h) = script(&dir, "#!/bin/sh\nexit 0\n");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(crate::platform::system_program(&dir.path().join("missing")).is_none());
+        let (_, pinned) = pinned_command(p.to_str().unwrap(), &h).unwrap();
+        assert_ne!(pinned.program, p);
+        assert_eq!(pinned.program.parent().unwrap().metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(pinned.program.metadata().unwrap().permissions().mode() & 0o777, 0o500);
     }
 
     fn pinned_dir_remains(p: &Path) -> bool {

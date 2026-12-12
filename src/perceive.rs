@@ -1607,12 +1607,15 @@ fn run_engine(
         (_, Some(h)) if h.starts_with("{helper:") => PathBuf::from(&argv[0]),
         _ => program_of(engine, reg).or_else(|| reg.facts.find(&argv[0])).ok_or_else(|| format!("cannot find {}", argv[0]))?,
     };
-    if let Some(pin) = engine.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref()) {
-        let hash = crate::runtime::sha256_file(&program)?;
-        if hash != pin {
-            return Err(format!("generation extension '{}': executable SHA-256 changed", engine.name));
-        }
-    }
+    // The sandbox launches by path. Keep the verified file alive through output_within
+    // and grant the sandbox access to that exact path.
+    let pinned = engine.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref())
+        .map(|pin| {
+            cpt_client::pinned::pinned_command(&program.to_string_lossy(), pin)
+                .map(|(_, guard)| guard)
+                .map_err(|e| format!("generation extension '{}': executable SHA-256 changed or unavailable: {e}", engine.name))
+        }).transpose()?;
+    let program = pinned.as_ref().map_or(program, |guard| guard.program.clone());
     extra.push(program.clone());
     let path = reg.path_for(&engine.tools, std::env::var_os("PATH").as_deref());
     let mut c = job_box(engine, &input.to_string_lossy(), &scratch.0, &extra, JobBoxCtx { root, env, reg, tool_ids: &engine.tools });
