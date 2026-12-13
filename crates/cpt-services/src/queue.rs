@@ -184,6 +184,12 @@ impl<C: Eq + std::hash::Hash> Store<C> {
             self.questions.iter().filter(|q| q.in_tree(tree) && q.state == State::Open).map(|q| q.subject.clone()).collect();
         for (c, decision, subject, title, options, carries, hash) in w {
             if !open.insert(subject.clone()) {
+                // The same target still waits; what it waits for may have changed (a write's
+                // keys were asked): the title says it as it is now.
+                let same = |q: &&mut Question<C>| q.in_tree(tree) && q.state == State::Open && q.kind == Kind::Decide && q.subject == subject;
+                if let Some(q) = self.questions.iter_mut().find(same) {
+                    q.title = title;
+                }
                 continue;
             }
             let id = self.next_id();

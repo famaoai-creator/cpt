@@ -162,7 +162,7 @@ events  = "ci"                       # 任意：コンパートメントの取�
 cpt process check <file> [--compartment <c>]   # 形の検査と sha256
 cpt process list                           # どのコンパートメントがどの宣言を使い、今それが通るか
 cpt matter list | show <c>/<id>            # 状態、道筋、事実、作業、値、hold
-cpt matter tick                            # 開く、源に聞く、辺を進める（cpt autonomy tick も毎回行う）
+cpt matter tick                            # 待っている書き込みを規則で決める、開く、源に聞く、辺を進める
 cpt matter move <c>/<id> --to <state>      # 人か move の規則：人のための辺
 cpt matter abandon <c>/<id> --reason …
 cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
@@ -199,7 +199,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 
 - **宣言のない道具は断る**：`reads` にも `effects` にもない道具は、bridge が接続先に渡さずに断ります。
 - **すぐ（inline）**：本人の方針の live な規則（`decision = "act"`）が鍵なしでその場で決め、セッションに他のコンパートメントの情報が入っていなければ、bridge がそのまま接続先へ渡し、答えは同じターンでエージェントに返ります。
-- **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt autonomy tick`、鍵があれば鍵の OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。
+- **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt matter tick` と `cpt autonomy tick`。鍵があれば、tick が鍵に書き込みを読ませ、OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。鍵を待つ書き込みは、`cpt act list` と `cpt queue` に「規則の鍵が次の tick で読む」と出ます。鍵が OK と言わなければ人のものになり、待ちの理由がそう変わります（[鍵のある規則が待つもの](autonomy.md)）。
 - **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
 - **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
 - **答えが来なかった書き込み（`unknown`）の先**：接続先（またはそのブリッジ）が答える前に終わったときは、時間切れ（600 秒）を待たずにすぐ分かります（セッションが先に閉じたときも、ブリッジは終わる前に記録します）。HTTP と SSE の接続先に届かない、2xx 以外（ゲートウェイの 502 など）が返る、202 や空の答えが返る、答えが読めない、ストリームが答えの前に終わるときも、すぐに `unknown` と記録します。これはセッションからのすぐ（inline）の書き込みにも、cpt 自身の書き込み（`cpt act deliver`、`cpt act request`、状態の `do`）にも同じです。`error` になるのは、接続先がその呼び出しにエラーで答えたときだけです。cpt 自身の書き込みでは、答えが来なくなったことをブリッジが終わることで伝えるので、接続先がブリッジと同じ文言のエラーを返しても `unknown` とは取り違えません（セッションには、そのときエラーで答えます）。結果は `unknown` のままです（書き込みは行われたかもしれません）。確かめた人が `cpt act settle <c>/<id> made|not-made --reason <確かめたこと>` で言います。

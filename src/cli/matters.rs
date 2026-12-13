@@ -174,6 +174,18 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             Ok(ExitCode::SUCCESS)
         }
         ["tick"] => {
+            // The writes a live rule takes once its keys said OK are decided here too, as in
+            // cpt autonomy tick (before the matters: their answers move them in this round).
+            // What it did is in the audit log, and why one still waits in cpt act list and the
+            // queue; a failure does not stop the tick.
+            match acts_tick(&root, &config, &state) {
+                Ok(acts) => {
+                    for a in acts.as_array().into_iter().flatten().filter(|a| a["by"].is_string()) {
+                        eprintln!("cpt: write {} made by {}: {}", a["act"], a["by"], a["outcome"]);
+                    }
+                }
+                Err(e) => eprintln!("cpt: the waiting writes were not decided: {e}"),
+            }
             let v = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix())?;
             let failed = v.as_array().is_some_and(|a| a.iter().any(|x| x.get("error").is_some() || x["errors"].as_array().is_some_and(|e| !e.is_empty())));
             print_json("cpt.matter-tick/1", &v);
@@ -226,22 +238,17 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
             continue;
         }
         let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(state, &e));
-        let mut task = format!(
-            "Read this write cpt would make for {}. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
-            e.compartment,
-            serde_json::to_string_pretty(&e).unwrap_or_default()
-        );
-        // The keys judge with what the person said and answered about the matter's works.
-        if let Some(m) = e.matter.as_deref() {
-            match cpt::on_record::of_matter(root, state, &e.compartment, m) {
-                Ok(r) => task.push_str(&format!("\n\n{}", r.text(&format!("matter {m}")))),
-                Err(why) => {
-                    out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": format!("what is on record about matter {m}: {why}") }));
-                    continue;
-                }
-            }
+        // Keys are agents: one decision at a time per compartment, whichever tick (or program)
+        // asks. The other leaves the write for its next round.
+        let Some(_deciding) = cpt::act::keys_lock(state, &e.compartment)? else {
+            out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": "another tick is deciding a write of this compartment" }));
+            continue;
+        };
+        // Another tick may have decided it while this one waited for the list.
+        if cpt::act::fates(state, &e.compartment)?.get(&e.id).is_none_or(|f| f.status != cpt::act::Status::Pending) {
+            continue;
         }
-        match by_rule("act", &a, root, Some((&e.compartment, task))) {
+        match by_rule("act", &a, root, Some((&e.compartment, cpt::act::key_task(&e)))) {
             Ok(by) => {
                 let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix());
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
@@ -250,6 +257,8 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
                 if why.message.contains("shadow") {
                     let _ = cpt::act::mark_shadowed(state, &e.compartment, &e.id);
                 }
+                // The queue and cpt act list say why it still waits (a key said no: the person's).
+                let _ = cpt::act::note_wait(state, &e.compartment, &e.id, &why.message);
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why.message }));
             }
         }
@@ -424,11 +433,20 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let mctx = e.matter.as_deref().map(|m| cpt::act::matter_allows(&root, &config, &state, &c, m, &e.action(), &e.args)).transpose()?;
             let subject = format!("{c}:{id}");
             let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
-            let task = format!(
-                "Read this write. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
-                serde_json::to_string_pretty(&e).unwrap_or_default()
-            );
-            let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, Some((&c, task)))?;
+            // A program's delivery is a rule's decision, as at a tick: the same keys, the same task,
+            // and not while a tick decides a write of this compartment.
+            let _deciding = if person(env_session) {
+                None
+            } else {
+                let busy = || CptError::refused(format!("a tick is deciding a write of '{c}' now: try again when it ends (cpt act show {r})"));
+                let lock = cpt::act::keys_lock(&state, &c)?.ok_or_else(busy)?;
+                // Decided by a tick while this waited: its keys do not read it again.
+                if cpt::act::fates(&state, &c)?.get(&id).is_none_or(|f| f.status != cpt::act::Status::Pending) {
+                    return Err(CptError::refused(format!("{r} is not pending (cpt act show {r})")));
+                }
+                Some(lock)
+            };
+            let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, Some((&c, cpt::act::key_task(&e))))?;
             let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix());
             let outcome = cpt::act::outcome_of(&answer);
             print_json("cpt.act-deliver/1", &json!({ "act": r, "by": by, "outcome": outcome, "answer": answer.as_ref().ok(), "error": answer.as_ref().err() }));

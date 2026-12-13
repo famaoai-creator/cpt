@@ -5,12 +5,14 @@ pub use crate::agenda::AgendaAction;
 use std::fmt::Display;
 
 /// For `Work`, `ended` says why the work's matter ended, if it did: nobody waits for it then.
+/// For `Act`, `waits` says what it waits for besides the person (a rule's keys at the next
+/// tick, or why the last tick left it); empty: nothing said.
 /// `Scout` is a proposal of next work made from the compartment's records: taken into its
 /// intake or dropped.
 pub enum Decision<'a> {
     Work { id: &'a str, goal: String, ended: Option<&'a str> },
     Send { id: &'a str, channel: &'a str, to: &'a str, thread: Option<&'a str>, text: &'a str, carries: bool },
-    Act { id: &'a str, effect: String, action: String, matter: Option<&'a str>, flags: Vec<String>, args: String, carries: bool },
+    Act { id: &'a str, effect: String, action: String, matter: Option<&'a str>, flags: Vec<String>, waits: &'a str, args: String, carries: bool },
     Filter { sha256: &'a str, stage: &'a str, findings: Vec<(&'a str, &'a str, &'a str)> },
     Promote { note: &'a str, why: &'a str, by: &'a str, version_known: bool },
     Proposal { id: &'a str, decision: &'a str, title: String },
@@ -31,10 +33,12 @@ impl Decision<'_> {
                 let thread = thread.map(|t| format!(" (thread {t})")).unwrap_or_default();
                 ("send", format!("send:{c}:{id}"), format!("send {id} on {channel} to {to}{thread}:\n{text}"), vec!["send", "withdraw"], carries)
             }
-            Self::Act { id, effect, action, matter, flags, args, carries } => {
+            Self::Act { id, effect, action, matter, flags, waits, args, carries } => {
                 let matter = matter.map(|m| format!(" for matter {m}")).unwrap_or_default();
                 let flags = if flags.is_empty() { String::new() } else { format!(" — a filter flagged: {}", flags.join(", ")) };
-                ("act", format!("act:{c}:{id}"), format!("write {id} ({effect}) as {action}{matter}{flags}:\n{args}"), vec!["deliver", "withdraw"], carries)
+                let waits = if waits.is_empty() { String::new() } else { format!(" — waits: {waits}") };
+                let title = format!("write {id} ({effect}) as {action}{matter}{flags}{waits}:\n{args}");
+                ("act", format!("act:{c}:{id}"), title, vec!["deliver", "withdraw"], carries)
             }
             Self::Filter { sha256, stage, findings } => {
                 let found = findings.into_iter().map(|(kind, filter, note)| format!("{kind} ({filter}): {note}")).collect::<Vec<_>>().join("; ");
