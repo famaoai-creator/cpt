@@ -13,6 +13,7 @@ use tokio::process::Command;
 mod audio;
 mod cascade;
 mod cascade_live;
+mod events;
 mod interruption;
 mod meeting;
 mod meeting_screen;
@@ -297,7 +298,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--events for presentation JSONL] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -345,6 +346,13 @@ fn main() -> Result<()> {
                 _ => (None, args),
             };
             let mut options = args.to_vec();
+            let presentation = options.iter().position(|x| x == "--events");
+            if let Some(index) = presentation {
+                if verb == "replay-half-duplex" {
+                    return Err("--events requires a streaming voice command".into());
+                }
+                options.remove(index);
+            }
             if verb.starts_with("live-") {
                 use std::io::IsTerminal;
                 let flag = options.iter().position(|arg| arg == "--status");
@@ -374,6 +382,9 @@ fn main() -> Result<()> {
                 }
                 _ => return Err("expected --output <wav-filename>".into()),
             };
+            if presentation.is_some() {
+                events::start();
+            }
             if let Some(mode) = verb.strip_prefix("live-") {
                 stream::run(mode, &settings, stream::Source::Device { cpt: exe, event: input, play }, provider, output.as_deref())?
             } else {
@@ -387,7 +398,11 @@ fn main() -> Result<()> {
         }
         _ => return Err("unknown voice command or unexpected arguments".into()),
     };
-    println!("{output}");
+    if events::enabled() {
+        events::finish()?;
+    } else {
+        println!("{output}");
+    }
     Ok(())
 }
 

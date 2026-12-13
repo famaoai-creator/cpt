@@ -21,7 +21,7 @@ impl CaptureDevices {
 
     #[cfg(unix)]
     pub fn play(&self, seconds: u32, controlled: bool, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
-        self.play_with(&PlaybackOutput::default(), seconds, controlled, authorize).map(|(frames, _)| frames)
+        self.play_with(&PlaybackOutput::default(), seconds, controlled, false, authorize).map(|(frames, _)| frames)
     }
 
     pub(crate) fn play_with(
@@ -29,6 +29,7 @@ impl CaptureDevices {
         backend: &PlaybackOutput,
         seconds: u32,
         controlled: bool,
+        metered: bool,
         mut authorize: impl FnMut() -> Result<(), String>,
     ) -> Result<(usize, Option<serde_json::Value>), String> {
         if io::stdin().is_terminal() {
@@ -37,19 +38,21 @@ impl CaptureDevices {
         if !self.driver.describe().verbs.iter().any(|verb| verb == PLAY) {
             return Err("the device driver does not declare playback".into());
         }
-        let mut player = self.output(backend)?;
+        let mut player = self.output(backend, metered)?;
         let frames = with_input(|source| run_playback(source, controlled, seconds, &mut authorize, player.as_mut()))?;
         Ok((frames, player.report()))
     }
 
-    fn output<'a>(&'a self, backend: &'a PlaybackOutput) -> Result<Box<dyn Output + 'a>, String> {
+    fn output<'a>(&'a self, backend: &'a PlaybackOutput, _metered: bool) -> Result<Box<dyn Output + 'a>, String> {
         match backend {
             #[cfg(unix)]
             PlaybackOutput::Ffplay => Ok(Box::new(Process { devices: self, child: None })),
             #[cfg(not(unix))]
             PlaybackOutput::Ffplay => Err("external playback requires the Unix PCM host seam".into()),
             #[cfg(feature = "cpal-playback")]
-            PlaybackOutput::Cpal { device_id, volume_percent } => Ok(Box::new(native::Player::new(device_id.as_deref(), volume_percent.unwrap_or(100))?)),
+            PlaybackOutput::Cpal { device_id, volume_percent } => {
+                Ok(Box::new(native::Player::new(device_id.as_deref(), volume_percent.unwrap_or(100), _metered)?))
+            }
             #[cfg(not(feature = "cpal-playback"))]
             PlaybackOutput::Cpal { .. } => Err("CPAL output requires building cpt with --features cpal-playback".into()),
         }
@@ -314,9 +317,9 @@ mod tests {
     fn explicit_native_settings_never_fall_back_to_external_playback() {
         let devices = CaptureDevices::here(std::path::Path::new("."), None, &Default::default(), false).unwrap();
         let valid: PlaybackOutput = serde_json::from_str(r#"{"backend":"cpal","volume_percent":22}"#).unwrap();
-        assert_eq!(devices.output(&valid).is_ok(), cfg!(feature = "cpal-playback"));
+        assert_eq!(devices.output(&valid, false).is_ok(), cfg!(feature = "cpal-playback"));
         let invalid: PlaybackOutput = serde_json::from_str(r#"{"backend":"cpal","volume_percent":101}"#).unwrap();
-        assert!(devices.output(&invalid).is_err());
+        assert!(devices.output(&invalid, false).is_err());
         assert!(serde_json::from_str::<PlaybackOutput>(r#"{"backend":"cpal","volum":10}"#).is_err());
     }
 

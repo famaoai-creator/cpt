@@ -599,3 +599,27 @@ command = "/absolute/path/to/cpt-macos-reason"
 model = "system"
 history_turns = 4
 ```
+
+## 提示イベント
+
+`--events` を付けると、通常の最終レポートに代えて [cpt.voice-presentation/1](schemas/cpt.voice-presentation-1.schema.json) を標準出力に1行ずつ出します。音声、会話本文、機器名は含みません。進捗は標準エラーに分かれます。ライブとストリーミング形式のリプレイで使えます。
+
+```sh
+cpt-voice --settings /absolute/path/to/cpt live-cascade demo local --play --events
+```
+
+- 1回の起動が1セッションです。`seq` は発行順、`pts_us` は開始から表示までのマイクロ秒です。遅い表示先には古い音量イベントから省くので欠番を許容してください。終了時に標準出力への書き出しが1秒以内に完了しなければエラーで終了します。
+- `clock=cpal` の発話は再生コールバックで機器に渡した信号のピークと推定再生時刻を使います。実際に耳に届いた時刻は測っていません。`clock=worker` は再生なし、リプレイや外部再生のときの PCM 到着時刻です。早送りリプレイでは音声の再生速度と異なります。
+- ローカル cascade は認識・応答処理を `thinking`、応答開始を `responding`、出力音声を `speaking`、割り込み判定を `checking` として通知します。処理状態を提供しない外部ワーカーの思考中を推測しません。
+- `mouth` は 0〜1000 の口の開きの目安です。発音の種類は識別しません。無音なら閉じます。割り込み確定で `generation` を進め、前の世代から遅れて到着した値を無効にします。終了時には `ended`、異常終了時には EOF を受けて表示を閉じます。
+- [表示側の実装例](adapters/presentation.mjs) はブラウザでも Node でも使えます。受け取った JSON を `accept` に渡し、描画時に `sample()` を呼びます。口の開き（0〜1）と聞き取り・思考などの状態をともに `pts_us` に合わせて返します。割り込みと終了は即座に反映します。100 ms 更新がなければ口が閉じます。切断時に `close()` を呼び、新しいセッションではインスタンスを作り直してください。
+
+```js
+import { Presentation } from './adapters/presentation.mjs'
+const display = new Presentation()
+const onLine = line => display.accept(JSON.parse(line))
+const onRender = () => display.sample()
+const onDisconnect = () => display.close()
+```
+
+`node eval/voice-presentation.mjs` で予約、割り込み、遅延到着、無音と切断を検査できます。[録画・外部技術の評価](../../docs/reference/visual-capture.md) も参照してください。

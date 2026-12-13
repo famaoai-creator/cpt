@@ -177,7 +177,7 @@ if len(sys.argv) == 1:
 else:
     pathlib.Path({str(window_marker)!r}).touch()
     pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/oKkAAAAASUVORK5CYII="))
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="))
     if pathlib.Path({str(base / "change-window")!r}).exists():
         pathlib.Path({str(foreground)!r}).write_text({unrelated!r})
 """)

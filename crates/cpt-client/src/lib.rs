@@ -77,6 +77,7 @@ pub mod name;
 pub mod pcm;
 pub mod pinned;
 pub mod platform;
+pub mod timeline;
 
 /// `30s`, `15m`, `2h`, `1d` in seconds.
 pub fn duration(s: &str) -> Result<i64, String> {

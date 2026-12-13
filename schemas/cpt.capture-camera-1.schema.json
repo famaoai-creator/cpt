@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.capture-camera/1",
-  "title": "cpt capture-audio --camera result",
-  "description": "What a capture-audio verb did with the camera. The shape depends on the verb. Read by projects/playground.",
+  "title": "cpt capture-camera result",
+  "description": "Still image and silent video operations for an authorized camera. A successful record reports segments and last_path. Use capture-audio evidence for every artifact.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -31,6 +31,43 @@
     },
     "sha256": {
       "type": "string"
+    },
+    "source": {
+      "const": "camera"
+    },
+    "frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "fps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "segments": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "origin_unix_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "last_path": {
+      "type": "string"
+    },
+    "duration_us": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "repeated_frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "end_reason": {
+      "enum": [
+        "duration",
+        "grant-limit",
+        "stopped"
+      ]
     }
   }
 }

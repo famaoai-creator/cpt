@@ -1,0 +1,305 @@
+//! Host boundary for device capture. Devices propose commands and decode inventories.
+use crate::adapter::wasm::WasmDriver;
+pub use cpt_adapter::driver::media::Input;
+use cpt_adapter::driver::media::{approved, CAMERAS, CAMERA_VIDEO, CAPTURE, ENCODE_VIDEO, FRAME, INVENTORY, KEEP_AWAKE};
+use cpt_adapter::driver::{Driver, Host, Job};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub driver: PathBuf,
+    pub sha256: String,
+}
+
+pub struct CaptureDevices {
+    pub(super) driver: Box<dyn Driver>,
+    /// The approved profile's driver: every plan must be its plan.
+    pub(super) reference: Box<dyn Driver>,
+    pub(super) host: Host,
+    /// The programs the plans run, by the tool a step names (the person's settings).
+    pub(super) programs: BTreeMap<String, PathBuf>,
+}
+
+/// The programs the capture-audio settings give for this system's approved profile: each
+/// set under its tool's name (an absolute path), the one the inventory runs required.
+pub fn programs(settings: &serde_json::Value) -> Result<BTreeMap<String, PathBuf>, String> {
+    let os = crate::platform::Os::host().name();
+    let reference = approved(os).ok_or("no approved capture device command profile for this OS")?;
+    let programs = registered_programs(settings);
+    let job = Job { verb: INVENTORY.into(), host: Host { os: os.into(), ..Host::default() }, ..Job::default() };
+    let needed = reference.plan(&job)?.steps.first().map(|s| s.tool.clone()).unwrap_or_default();
+    if !programs.get(&needed).is_some_and(|p| p.is_absolute() && p.is_file()) {
+        return Err(format!("capture settings need an absolute path of {needed} (\"{needed}\" = ...)"));
+    }
+    Ok(programs)
+}
+
+/// Collect paths without requiring the inventory tool. The approved command
+/// plan checks its own executable immediately before use.
+pub(crate) fn registered_programs(settings: &serde_json::Value) -> BTreeMap<String, PathBuf> {
+    program_settings().into_iter().filter_map(|tool| settings.get(&tool)?.as_str().map(|path| (tool, PathBuf::from(path)))).collect()
+}
+
+/// The names of the settings [`programs`] reads (for the settings' own check).
+pub fn program_settings() -> Vec<String> {
+    approved(crate::platform::Os::host().name()).map(|r| r.describe().tools).unwrap_or_default()
+}
+
+impl CaptureDevices {
+    pub fn here(config: &Path, definition: Option<&Definition>, programs: &BTreeMap<String, PathBuf>, camera: bool) -> Result<Self, crate::CptError> {
+        Self::for_profile(config, definition, programs, if camera { &[CAMERAS, FRAME] } else { &[INVENTORY, CAPTURE] })
+    }
+
+    pub(crate) fn video(config: &Path, definition: Option<&Definition>, programs: &BTreeMap<String, PathBuf>, camera: bool) -> Result<Self, crate::CptError> {
+        Self::for_profile(config, definition, programs, if camera { &[CAMERAS, CAMERA_VIDEO, ENCODE_VIDEO] } else { &[ENCODE_VIDEO] })
+    }
+
+    fn for_profile(config: &Path, definition: Option<&Definition>, programs: &BTreeMap<String, PathBuf>, required: &[&str]) -> Result<Self, crate::CptError> {
+        let os = crate::platform::Os::host().name();
+        let Some(reference) = approved(os) else {
+            return Err("no approved capture device command profile for this OS".into());
+        };
+        let driver: Box<dyn Driver> = if let Some(definition) = definition {
+            if definition.driver.as_os_str().is_empty() || !definition.driver.components().all(|part| matches!(part, Component::Normal(_))) {
+                return Err("device driver must be a relative path beneath the CPT config directory".into());
+            }
+            let directory = config.canonicalize().map_err(|e| format!("{}: {e}", config.display()))?;
+            let requested = directory.join(&definition.driver);
+            if requested.canonicalize().map_err(|e| format!("{}: {e}", requested.display()))? != requested {
+                return Err(crate::CptError::refused("device driver may not traverse links"));
+            }
+            Box::new(WasmDriver::load(&requested, &definition.sha256)?)
+        } else {
+            approved(os).ok_or("no approved capture device command profile for this OS")?
+        };
+        let describe = driver.describe();
+        let tools = reference.describe().tools;
+        if !describe.platforms.iter().any(|platform| platform == os)
+            || !required.iter().all(|verb| describe.verbs.iter().any(|v| v == *verb))
+            || describe.tools.is_empty()
+            || !tools.starts_with(&describe.tools)
+        {
+            return Err("device driver does not implement the requested capture media profile".into());
+        }
+        let host = Host { os: os.into(), ..Host::default() };
+        Ok(Self { driver, reference, host, programs: programs.clone() })
+    }
+
+    pub(super) fn job(&self, verb: &str) -> Job {
+        Job { verb: verb.into(), host: self.host.clone(), ..Job::default() }
+    }
+
+    /// The command of `job`'s plan, run with the program the settings give for its tool.
+    pub(super) fn command(&self, job: &Job) -> Result<Command, String> {
+        self.command_using(job, None)
+    }
+
+    fn command_using(&self, job: &Job, program: Option<&Path>) -> Result<Command, String> {
+        let plan = self.driver.plan(job)?;
+        // The host approves the exact bounded recipe of the approved profile. A generic
+        // allowlist of the tool would also permit protocols, devices, filters and file writes.
+        if plan != self.reference.plan(job)? {
+            return Err("media driver proposed an unauthorized command plan".into());
+        }
+        let step = plan.steps.first().ok_or("the media plan has no step")?;
+        let executable = match program {
+            Some(p) => p,
+            None => self
+                .programs
+                .get(&step.tool)
+                .map(PathBuf::as_path)
+                .filter(|p| p.is_absolute() && p.is_file())
+                .ok_or_else(|| format!("this requires an absolute {} executable (\"{}\" = ... in the media settings)", step.tool, step.tool))?,
+        };
+        let args: Vec<_> = step.args.iter().map(String::as_str).collect();
+        Ok(media_command(executable, &args))
+    }
+
+    pub fn devices(&self, camera: bool) -> Result<Vec<Input>, String> {
+        let job = self.job(if camera { CAMERAS } else { INVENTORY });
+        let bytes = collect(self.command(&job)?, true, 128 * 1024, Duration::from_secs(5), || Ok(()))?;
+        let raw = String::from_utf8_lossy(&bytes);
+        let decoded = self.driver.read(&job, &raw)?;
+        let inputs: Vec<Input> = serde_json::from_str(&decoded).map_err(|e| e.to_string())?;
+        if inputs.is_empty() || inputs.len() > 256 {
+            return Err("device driver must report 1–256 inputs".into());
+        }
+        // Keep the full inventory so a driver cannot hide an ambiguous label or
+        // attach a granted UID to a different native device index.
+        let inventory = self.reference.read(&job, &raw)?;
+        let verified: Vec<Input> = serde_json::from_str(&inventory).map_err(|e| e.to_string())?;
+        let mut used = std::collections::BTreeSet::new();
+        if inputs.len() != verified.len()
+            || inputs.iter().any(|input| {
+                !used.insert(input.index)
+                    || !verified.iter().any(|actual| input.index == actual.index && input.uid == actual.uid && input.label == actual.label)
+            })
+        {
+            return Err("device driver returned an unverified native input".into());
+        }
+        Ok(inputs)
+    }
+
+    /// Keep the machine awake while this process captures: the driver's keep-awake plan, run
+    /// with `program` (the person's `keep_awake` setting), bound to this process. None when
+    /// the driver declares none. It ends when the returned guard is dropped.
+    pub fn keep_awake(&self, program: &Path) -> Result<Option<Awake>, String> {
+        if !self.driver.describe().verbs.iter().any(|verb| verb == KEEP_AWAKE) {
+            return Ok(None);
+        }
+        if !program.is_absolute() || !program.is_file() {
+            return Err("keep_awake must be the absolute path of an executable".into());
+        }
+        let mut job = self.job(KEEP_AWAKE);
+        job.options.insert("pid".into(), std::process::id().to_string());
+        let child = self
+            .command_using(&job, Some(program))?
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("could not keep the machine awake: {e}"))?;
+        Ok(Some(Awake(child)))
+    }
+}
+
+/// The system name (uid) of `input` for the drivers that open inputs by name.
+pub(super) fn named(job: &mut Job, field: &str, input: &Input) {
+    if let Some(uid) = &input.uid {
+        job.options.insert(format!("{field}_uid"), uid.clone());
+    }
+}
+
+fn media_command(executable: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(executable);
+    command.args(args).env_clear().stdin(Stdio::null());
+    for key in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
+/// The guard of a keep-awake program: dropping it ends the program.
+pub struct Awake(std::process::Child);
+
+impl Awake {
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub(super) fn collect(
+    command: Command,
+    listing: bool,
+    max: usize,
+    timeout: Duration,
+    authorize: impl FnMut() -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    collect_until(command, listing, max, timeout, authorize, || Ok(false))
+}
+
+pub(super) fn collect_until(
+    mut command: Command,
+    listing: bool,
+    max: usize,
+    timeout: Duration,
+    mut authorize: impl FnMut() -> Result<(), String>,
+    mut finish: impl FnMut() -> Result<bool, String>,
+) -> Result<Vec<u8>, String> {
+    authorize()?;
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("could not start media backend: {e}"))?;
+    // A listing is on stderr (AVFoundation, DirectShow) or on stdout (`ffmpeg -sources`):
+    // it is read from both, stderr first, each as long as a listing may be.
+    let listed = listing.then(|| {
+        let stdout = child.stdout.take().expect("the media program's stdout is piped");
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
+        })
+    });
+    let stream: Box<dyn Read + Send> = if listing {
+        Box::new(child.stderr.take().expect("the media program's stderr is piped"))
+    } else {
+        Box::new(child.stdout.take().expect("the media program's stdout is piped"))
+    };
+    let diagnostics = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut bounded = Vec::new();
+            (&mut stderr).take(16 * 1024).read_to_end(&mut bounded)?;
+            std::io::copy(&mut stderr, &mut std::io::sink())?;
+            Ok::<_, std::io::Error>(bounded)
+        })
+    });
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + timeout;
+    let mut recheck = Instant::now();
+    // Ok(None): closed early by `finish`; what was read until then is the result.
+    let status = loop {
+        let now = Instant::now();
+        if now >= recheck {
+            match finish() {
+                Ok(true) => break Ok(None),
+                Ok(false) => {}
+                Err(error) => break Err(error),
+            }
+            if let Err(error) = authorize() {
+                break Err(error);
+            }
+            recheck = now + Duration::from_millis(100);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if Instant::now() < deadline => {}
+            Ok(None) => break Err("media backend exceeded its time limit".to_owned()),
+            Err(error) => break Err(error.to_string()),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    if !matches!(status, Ok(Some(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let status = status?;
+    let mut bytes = reader.join().map_err(|_| "media reader stopped")?.map_err(|e| e.to_string())?;
+    let stdout = listed.map(|listed| listed.join().map_err(|_| "media reader stopped")?.map_err(|e| e.to_string())).transpose()?;
+    let diagnostics = diagnostics.and_then(|reader| reader.join().ok().and_then(Result::ok));
+    if bytes.len() > max || stdout.as_ref().is_some_and(|out| out.len() > max) {
+        return Err("device backend exceeded the allowed sample size".into());
+    }
+    bytes.extend(stdout.unwrap_or_default());
+    if !listing && status.is_some_and(|status| !status.success()) {
+        let message = diagnostics.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+        return Err(device_failure(&message).into());
+    }
+    Ok(bytes)
+}
+
+pub(super) fn device_failure(diagnostics: &str) -> &'static str {
+    let message = diagnostics.to_ascii_lowercase();
+    if message.contains("selected framerate") && message.contains("not supported") {
+        "camera does not support the configured frame rate"
+    } else if ["permission denied", "not authorized", "access denied", "operation not permitted"].iter().any(|reason| message.contains(reason)) {
+        "the operating system refused device access"
+    } else if message.contains("device or resource busy") || message.contains("in use") {
+        "the selected device is busy"
+    } else {
+        "device backend could not open the input or return a valid sample"
+    }
+}

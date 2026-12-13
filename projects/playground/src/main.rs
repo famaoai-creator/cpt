@@ -331,7 +331,7 @@ fn main() -> Result<()> {
         let client = client.in_dir(folder);
         let answer = if rest.first() == Some(&"select") { client.call_terminal(&args, schema)? } else { client.call_bounded(&args, schema, 1024 * 1024)? };
         if !answer.held {
-            return Err("CPT did not complete the audio operation".into());
+            return Err("CPT did not complete the media operation".into());
         }
         println!("{}", answer.value);
         return Ok(());

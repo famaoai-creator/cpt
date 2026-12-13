@@ -17,6 +17,8 @@ pub const CAPTURE: &str = "meeting-audio-capture";
 pub const CAPTURE_MONO: &str = "meeting-audio-capture-mono";
 pub const CAMERAS: &str = "meeting-camera-inventory";
 pub const PLAY: &str = "meeting-audio-playback";
+pub const CAMERA_VIDEO: &str = "camera-video";
+pub const ENCODE_VIDEO: &str = "encode-video";
 pub const FRAME: &str = "meeting-camera-frame";
 /// Declares that the capture verbs take 3–300 s at once (`SEGMENT_SECONDS_MAX`). A driver
 /// built before it plans at most `SEGMENT_SECONDS_LEGACY` s; the host refuses longer
@@ -189,12 +191,75 @@ fn mono(input: Vec<String>, length: Length) -> Vec<String> {
     args
 }
 
-/// One camera frame, as JPEG on stdout.
-fn frame(input: Vec<String>) -> Vec<String> {
+/// The host feeds only verified, time-sampled images. No device, pathname or audio input.
+fn encode_video(job: &Job) -> Result<Vec<String>, String> {
+    let (codec, rate) = match job.options.get("source").map(String::as_str) {
+        Some("camera") => ("mjpeg", "15"),
+        Some("window") => ("png", "5"),
+        _ => return Err("unknown video source".into()),
+    };
+    Ok(strings(&[
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-xerror",
+        "-f",
+        "image2pipe",
+        "-framerate",
+        rate,
+        "-c:v",
+        codec,
+        "-i",
+        "pipe:0",
+        "-map",
+        "0:v:0",
+        "-an",
+        "-vf",
+        "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-tune",
+        "zerolatency",
+        "-maxrate",
+        "1200k",
+        "-bufsize",
+        "2400k",
+        "-movflags",
+        "+frag_keyframe+empty_moov+default_base_moof",
+        "-f",
+        "mp4",
+        "pipe:1",
+    ]))
+}
+
+/// Single JPEG or a length-delimited stream from one open camera.
+fn frame(job: &Job, input: Vec<String>) -> Result<Vec<String>, String> {
     let mut args = strings(&["-hide_banner", "-loglevel", "error", "-nostdin"]);
     args.extend(input);
-    args.extend(strings(&["-map", "0:v:0", "-frames:v", "1", "-an", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]));
-    args
+    if job.verb == CAMERA_VIDEO {
+        args.extend(strings(&[
+            "-map",
+            "0:v:0",
+            "-an",
+            "-t",
+            &seconds(job)?.to_string(),
+            "-vf",
+            "fps=15,scale=w='min(1280,iw)':h=-2",
+            "-c:v",
+            "mjpeg",
+            "-f",
+            "mpjpeg",
+            "pipe:1",
+        ]));
+    } else {
+        args.extend(strings(&["-map", "0:v:0", "-frames:v", "1", "-an", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]));
+    }
+    Ok(args)
 }
 
 fn play() -> Vec<String> {
@@ -233,7 +298,10 @@ fn one(tool: &str, program: &str, args: Vec<String>) -> Plan {
 
 /// The verbs every profile serves.
 fn verbs() -> Vec<String> {
-    [INVENTORY, CAPTURE, CAPTURE_MONO, CAMERAS, FRAME, PLAY, SEGMENTS_300, KEEP_AWAKE].iter().map(|verb| (*verb).to_owned()).collect()
+    [INVENTORY, CAPTURE, CAPTURE_MONO, CAMERAS, FRAME, CAMERA_VIDEO, ENCODE_VIDEO, PLAY, SEGMENTS_300, KEEP_AWAKE]
+        .iter()
+        .map(|verb| (*verb).to_owned())
+        .collect()
 }
 
 /// A listing of `ffmpeg -sources <device>`: after its `Auto-detected sources for` line,
@@ -299,7 +367,8 @@ impl Driver for Pulse {
             }
             CAPTURE_MONO => mono(pulse("input")?, Length::Counted(seconds(job)?)),
             PLAY => play(),
-            FRAME => {
+            ENCODE_VIDEO => encode_video(job)?,
+            FRAME | CAMERA_VIDEO => {
                 let device = uid(job, "camera", |name| {
                     name.strip_prefix("/dev/")
                         .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':')))
@@ -310,7 +379,7 @@ impl Driver for Pulse {
                     input.extend(strings(&["-framerate", &fps.to_string()]));
                 }
                 input.extend(strings(&["-i", device]));
-                frame(input)
+                frame(job, input)?
             }
             KEEP_AWAKE => {
                 // An inhibitor of idle and sleep held as long as the capturing process lives.
@@ -373,13 +442,14 @@ impl Driver for DirectShow {
             }
             CAPTURE_MONO => mono(dshow("audio", "input")?, Length::Counted(seconds(job)?)),
             PLAY => play(),
-            FRAME => {
+            ENCODE_VIDEO => encode_video(job)?,
+            FRAME | CAMERA_VIDEO => {
                 let mut input = strings(&["-f", "dshow"]);
                 if let Some(fps) = fps(job)? {
                     input.extend(strings(&["-framerate", &fps.to_string()]));
                 }
                 input.extend(strings(&["-i", &format!("video={}", uid(job, "camera", name)?)]));
-                frame(input)
+                frame(job, input)?
             }
             KEEP_AWAKE => {
                 // SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) on the thread
@@ -484,10 +554,11 @@ impl Driver for AvFoundation {
                 mono(avfoundation(format!(":{input}")), Length::Timed(seconds(job)?))
             }
             PLAY => play(),
-            FRAME => {
+            ENCODE_VIDEO => encode_video(job)?,
+            FRAME | CAMERA_VIDEO => {
                 let index = job.options.get("camera").and_then(|value| value.parse::<u32>().ok()).ok_or("camera planning requires a device index")?;
                 let fps = fps(job)?.unwrap_or(30);
-                frame(strings(&["-f", "avfoundation", "-framerate", &fps.to_string(), "-i", &format!("{index}:none")]))
+                frame(job, strings(&["-f", "avfoundation", "-framerate", &fps.to_string(), "-i", &format!("{index}:none")]))?
             }
             // -i: no idle sleep; -w: only while that process lives.
             KEEP_AWAKE => return Ok(one("caffeinate", "caffeinate", strings(&["-i", "-w", &pid(job)?.to_string()]))),
@@ -568,6 +639,23 @@ mod tests {
             assert!(plan("301").is_err() && plan("0").is_err(), "{verb}");
         }
         assert!(AvFoundation.describe().verbs.iter().any(|v| v == SEGMENTS_300));
+    }
+
+    #[test]
+    fn camera_video_is_silent_bounded_and_independent_of_the_encoder() {
+        for (os, uid) in [("darwin", "cam"), ("linux", "/dev/video0"), ("win32", "Camera")] {
+            let driver = approved(os).unwrap();
+            let mut job = on(os, CAMERA_VIDEO, &[("camera", "0"), ("camera_uid", uid), ("live", "true"), ("seconds", "43200")]);
+            let plan = driver.plan(&job).unwrap();
+            let args = &plan.steps[0].args;
+            assert!(args.iter().any(|s| s == "mpjpeg") && args.iter().any(|s| s == "-an"));
+            assert_eq!(args.last().unwrap(), "pipe:1");
+            job.options.insert("seconds".into(), "43201".into());
+            assert!(driver.plan(&job).is_err());
+            let encoder = driver.plan(&on(os, ENCODE_VIDEO, &[("source", "window")])).unwrap();
+            assert!(encoder.steps[0].args.iter().any(|s| s == "pipe:0"));
+            assert!(driver.plan(&on(os, ENCODE_VIDEO, &[("source", "screen")])).is_err());
+        }
     }
 
     fn on(os: &str, verb: &str, options: &[(&str, &str)]) -> Job {

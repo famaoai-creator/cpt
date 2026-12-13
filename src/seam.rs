@@ -14,6 +14,9 @@
 //! driver's built-in table (`cpt_adapter::driver::devices`) and the operator's
 //! `devices.toml`. No runtime registration.
 pub mod audio;
+pub mod media;
+pub(crate) mod snapshot;
+pub(crate) mod visual;
 
 use crate::platform::{record_argv, speak_argv, FrontWindow, Os, Shot};
 use cpt_adapter::driver::devices;
@@ -237,7 +240,7 @@ pub fn builtins() -> Vec<Backend> {
 pub struct Config {
     pub use_: BTreeMap<String, String>,
     pub backends: Vec<Backend>,
-    pub media: Option<audio::Definition>,
+    pub media: Option<media::Definition>,
     pub classes: BTreeMap<String, Class>,
 }
 
@@ -250,7 +253,7 @@ struct File {
     backend: BTreeMap<String, Def>,
     #[serde(default)]
     class: BTreeMap<String, Class>,
-    media: Option<audio::Definition>,
+    media: Option<media::Definition>,
 }
 
 #[derive(Deserialize)]
@@ -454,3 +457,5 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config").field("use", &self.use_).field("backends", &self.backends).finish()
     }
 }
+
+pub(crate) mod video;

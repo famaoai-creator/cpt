@@ -301,3 +301,18 @@ fn the_window_is_taken_only_inside_the_grant_and_a_slow_backend_is_stopped_at_it
     assert!(began.elapsed() < std::time::Duration::from_millis(4500), "the backend ran past the grant's end: {err}");
     assert_eq!(t.pictures(), 0);
 }
+
+#[test]
+fn a_truncated_window_picture_does_not_consume_the_slot() {
+    let t = T::new(true, &format!("[screen]\napps = [\"{TEAMS}\"]\n"));
+    let mut frame = png(true);
+    frame.pop();
+    fs::write(t.bin.join("frame.png"), frame).unwrap();
+    let (ok, _, err) = t.screen("e1", &[]);
+    assert!(!ok && err.contains("incomplete png"), "{err}");
+    assert_eq!(t.pictures(), 0);
+    fs::write(t.bin.join("frame.png"), png(true)).unwrap();
+    let (ok, v, err) = t.screen("e1", &[]);
+    assert!(ok, "{err}");
+    assert_eq!(v["status"], "recorded");
+}
