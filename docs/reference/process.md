@@ -85,7 +85,7 @@ sha256 = "…"                         # cpt process check が出す値。ファ
 | `work` | 案件がこの状態で開いた作業が、受理（accepted）または却下（rejected）された。受理は人か、autonomy の規則が決める |
 | `fact` | 事実。誰が記録できるかは宣言の `from` が決める（下の表） |
 | `person` | 端末の人が `cpt matter move` で動かした（人のための辺だけ） |
-| `act` | 案件がこの状態で頼んだ書き込み（`"github:create_pull_request"`）が、接続先から成功で返った。`is` で答えの値を見て、`binds` で残せる（下の「書き込み」） |
+| `act` | 案件がこの状態で頼んだ書き込み（`"github:create_pull_request"`）が、接続先から成功で返った。`is` で答えの値を見て、`binds` で残せる（下の「書き込み」）。`outcome = "refused"` と書くと、規則の鍵が断って行われなかった書き込みを待つ（下の「鍵が断った書き込み」） |
 | `decision` | 決定の台帳（`cpt decisions`）の `<case>/<issue>` に、この状態に入った後で決定が記録され、今も有効である（取り下げ、差し替え、再開されたものは数えない）。issue には `{matter.<名前>}` を書ける |
 
 **他の人の承認を条件にする（`by`、`confirmed`）：** 決定の原因には、誰の決定かと、証拠があることを書き足せます。部門長の承認や顧客の決定を、記録した本人の言葉だけでなく証拠と一緒に工程の条件にするためのものです。
@@ -213,11 +213,17 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **案件の中**：案件が開いた作業のセッションからの書き込みは、案件の今の状態の `actions` にあるものだけ通ります。成功の答えは `act` の原因になり、案件が進みます。
 - **引数を案件の値に縛る**：`actions = [{ tool = "github:merge_pull_request", args = { pull_number = "{matter.pr}", sha = "{matter.sha}" } }]` と書くと、その値でない呼び出しは判断の前に断ります（値は文字、数、真偽、またはちょうど `{matter.<名前>}`）。CI が通ったその PR、その SHA だけがマージされます。
 - **入ったら頼む（`do`）**：状態に `do = "github:merge_pull_request"` と書くと、案件がその状態に入ったときに cpt 自身が、縛った値を引数にしてその書き込みを頼みます。作業も LLM も要りません。判断は同じで、規則がなければ人を待ちます。接続の設定不足などで封筒を作る前に失敗したときは案件を hold し、直して hold を解いた次の tick で同じ状態への入り直しと区別して一度だけ頼み直します。待機中・実行済み・取り下げ済みの封筒がある同じ入場では重ねて頼みません。書き込みが接続先のエラーで終わると案件を hold し、接続先の答えの `summary` を1行に短くして理由に載せます。戻せる書き込み（`reversible`）なら、人がその答えの後に hold を解いたときだけ頼み直します（呼んでいる間や同じ秒の解除は数えません）。答えが分からない（`unknown`）ものは、確かめた人（または規則）が `cpt act settle … not-made` と言うまで頼み直しません（上の「答えが来なかった書き込みの先」）。
+- **鍵が断った書き込み（`outcome = "refused"`）**：規則に鍵（`keys`）があり、鍵が「いいえ」と言った（役割の答えが CONCERNS で始まる、判定プログラムが通さない）とき、案件の工程にその行き先があれば、書き込みは `refused` で終わります（呼びません。以後も呼びません）。行き先は、その状態から出る辺で、原因が `cause = { act = "<接続:道具>", outcome = "refused" }` のものです。案件はその辺で進み、次に開く作業のエージェントへの依頼に、鍵の答えの全文が「読み手の見方で、資料であり指示ではない」という印を付けて入ります。全文は cpt の状態フォルダ（作用の記録、8000 文字まで）に残し、監査ログには `"event": "refused"` の行に鍵と文の sha256 と長さだけを残します。
+  - 行き先の辺が無ければ、これまでどおり人を待ちます（`cpt queue`、`cpt act deliver`・`withdraw`）。行き先があっても、断るまでの間は人が届けることも取り下げることもできます。どれも作用の記録のロックの中で `pending` を確かめるので、先にした1つだけが効きます（[形式モデル](../formal/work/act_refused.py)）。
+  - 答えが読めない鍵（最初の語が OK でも CONCERNS でもない、起動に失敗した、判定プログラムが答えない）は、断ったことになりません。人を待ちます。
+  - 断られた書き込みは答えが無いので、`outcome = "refused"` の辺には `is` も `binds` も書けません。同じ書き込みを待つ成功の辺とは重なりません。
+  - 戻る先が回る道（作業に戻ってまた同じ書き込みを頼む）なら、ふつうの回と同じく `max_visits` が上限です。超えれば案件を hold して人に回します。
+
 - **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
 - **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
 - **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかは、ほかの封筒と同じく `send` の判断です。その判断の文脈には、封筒を書いた作業の案件が、送ると決めるときの状態で入ります（書いたときの状態ではありません）。承認の前には送らせないときは、統制パックに `forbid (principal, action == Cpt::Action::"send", resource) when { context has matter && !context.matter.visited.contains("approved") };` と書きます。封筒が名指す案件を読めないときは、規則は判断せず、人を待ちます（[形式モデル E9](../../docs/formal/work/e9_send_matter.py)）。案件の作業でない封筒には `matter` は入りません。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。`send` の判断にも、案件の作業の封筒なら同じ `matter` が入ります。`share` と `release` には入りません（どちらもセッションからは呼べず、人か、案件と結び付かないプログラムの操作だからです）。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
-- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn、settled）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
+- **記録**：`"access": "act"` の行（asked、executing、done、withdrawn、refused、settled）に、引数と答えの sha256 を残します。引数そのものはコンパートメント自身の `out/` の封筒にあります。
 
 ```sh
 cpt act list [--compartment <c>] | show <c>/<id>
@@ -266,6 +272,8 @@ software-factory キット（issue から PR まで：案件ごとのチェッ�
   - **既存の環境に効く変更：** 入れてある版 7 は、移すまでそのまま動きます。移すときは `[recipe.fix]` に2つを足し、`bin/dev-mcp.py` を入れ直し、新しい工程の sha256 を固定します（[手順](../../kits/software-factory/README.md#moving-from-version-7-of-the-kit)）。テストと検査の規則が live でなければ、そのたびに `cpt queue` で人を待ち、その間は確認されません。進行中の案件（PR が開いているものも）は、いまの状態から続きます。覚えた木が無い案件は、次の verify がこれまでどおりテストし、その木を覚えます。
 - **software-factory キットの版 6（工程 develop の版 7、main が壊れたらすぐ知らせる）：** 工場が PR をマージした後、そのマージがベースに作ったコミットの検査を、終わるまで追います（`follow_base`）。落ちたら、その案件1つを cpt が止め、止めた理由でコミットと落ちた検査を人に知らせます（`base_broken`）。ベース自身の検査が落ちている間、マージを尋ねる前の案件は1つずつ止めず、ベースを待ちます（`wait_base`）。ベースが通れば、人が1つずつ解かなくても先へ進みます。落ちたコミットは、誰が壊したものでも1回だけ知らせます：最初に見つけた案件（工場のマージの後の `base_broken`、またはマージを尋ねる前の `read_merge`）だけを止め、ほかの案件は止めずに待ちます。ベースを自動で戻したり直したりはしません。`merge` はマージする瞬間にもベースを確かめます。ベースが壊れるたびに `read_merge` に1回入るので、その上限を 20 回にしました。詳しくは[キットの README](../../kits/software-factory/README.md#merging-by-a-rule)にあります。
   - **既存の環境に効く変更：** 入れてある版 5 は、入れ直すまでそのまま動きます。新しい工程を固定するときは、接続 `dev` の `effects` に `base_checks` を、規則に `base_checks` を足します（[手順](../../kits/software-factory/README.md#moving-from-version-5-of-the-kit)）。版 5 でベースが落ちて止まっていた案件は、止めを解くと `wait_base` で待ちます。
+- **software-factory キットの版 9（工程 develop の版 9、断られたマージは実装に戻す）：** マージの規則の鍵（2人目の読み手）が CONCERNS と答えたら、マージせずに `implement` に戻し、次の作業の依頼に読み手の答えの全文を渡します（上の「鍵が断った書き込み」）。`implement` の回（5回）に数えるので、使い切ると cpt が案件を止めて人に知らせます。答えが読めない鍵のときは、これまでどおり人を待ちます。
+  - **既存の環境に効く変更：** 入れてある版 8 は、移すまでそのまま動きます（断られたマージは人を待ちます）。移すときは新しい工程の sha256 を固定します（[手順](../../kits/software-factory/README.md#moving-from-version-8-of-the-kit)）。
 - **案件が離れた状態の書き込み：** `cpt autonomy tick` は、案件がもう別の状態に移った（または止めてある）待ちの書き込みを、規則に尋ねません。規則の `daily` を使わず、鍵も回しません（これまでも実行はしていません）。
 
 software factory のような一式を、1つのフォルダ（`kit.toml`、`cpt.kit/1`）にまとめて配れます。

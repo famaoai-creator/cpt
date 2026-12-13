@@ -1,6 +1,6 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 8
+version = 9
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
@@ -19,6 +19,8 @@ open_on = { inbox = "issues" }
 # Version 8: verify goes on only with the tree that was tested and reviewed (tested): the
 # recipe's before_review has cpt run the full tests on each delivery before its reviewer, and
 # a tree written since that run is a failure of verify.
+# Version 9: a merge the rule's key refused goes back to implement, the key's words given to the
+# implementer as the reader's (a visit of implement's, so the person decides after the bound).
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -409,6 +411,16 @@ cause = { act = "dev:merge", is = { status = "success" } }
 from = "merge"
 to = "review"
 cause = { act = "dev:merge", is = { status = "again" } }
+
+# The rule's key read the notes and said no (a key whose answer gave no verdict is no refusal:
+# the merge waits for the person). Nothing was merged: the implementer goes again on the same
+# branch, and its next work's task holds the key's words. It is a visit of implement's, whose
+# max_visits ends the rounds: past them cpt holds the matter for the person.
+[[edge]]
+from = "merge"
+to = "implement"
+cause = { act = "dev:merge", outcome = "refused" }
+note = "the second reader refused the merge: its words are in your task; change what they rightly point out in your tree, and say in your report what you changed and what you did not, and why"
 
 [[edge]]
 from = "merge"

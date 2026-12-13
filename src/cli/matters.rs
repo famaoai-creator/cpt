@@ -248,10 +248,28 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
         if cpt::act::fates(state, &e.compartment)?.get(&e.id).is_none_or(|f| f.status != cpt::act::Status::Pending) {
             continue;
         }
-        match by_rule("act", &a, root, Some((&e.compartment, cpt::act::key_task(&e)))) {
-            Ok(by) => {
+        match by_rule_keyed("act", &a, root, Some((&e.compartment, cpt::act::key_task(&e)))) {
+            Ok(Keyed::Decided(by, _)) => {
                 let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix());
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
+            }
+            // A key said no. Where the matter's process names where that goes, the write ends
+            // so and the matter is told; else it waits for the person, as it always did.
+            Ok(Keyed::Refused(no, person_decides)) => {
+                let goes = |m: &cpt::act::MatterCtx| cpt::matter::refusal_goes(root, config, &e.compartment, &m.process, &m.state, &e.action());
+                let goes = mctx.as_ref().is_some_and(|m| goes(m).unwrap_or(false));
+                let act = format!("{}/{}", e.compartment, e.id);
+                let waits = match goes.then(|| cpt::act::refuse(root, config, state, &e.compartment, &e.id, &no, cpt::clock::now_unix())) {
+                    Some(Ok(())) => {
+                        out.push(json!({ "act": act, "by": format!("policy:{}", no.rule), "key": no.key, "outcome": cpt::act::REFUSED }));
+                        continue;
+                    }
+                    Some(Err(why)) => format!("{person_decides}; its refusal was not recorded: {}", why.message),
+                    None => person_decides,
+                };
+                // The queue and cpt act list say why it still waits: the person's now.
+                let _ = cpt::act::note_wait(state, &e.compartment, &e.id, &waits);
+                out.push(json!({ "act": act, "not_done": waits }));
             }
             Err(why) => {
                 if why.message.contains("shadow") {

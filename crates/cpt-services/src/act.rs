@@ -8,6 +8,9 @@ pub enum Status {
     Executing,
     Done,
     Withdrawn,
+    /// A key of the rule that would have made it said no, and the matter's process names
+    /// where such a refusal goes: the call was not made, and never is.
+    Refused,
 }
 
 /// Only old fates lack this field. A new write outside a matter is explicitly
@@ -33,7 +36,7 @@ pub struct Fate {
     pub at: Option<i64>,
     #[serde(default)]
     pub by: Option<String>,
-    /// ok, error or unknown.
+    /// ok, error or unknown; refused when a key said no and the call was not made.
     #[serde(default)]
     pub outcome: Option<String>,
     #[serde(default)]
@@ -53,6 +56,18 @@ pub struct Fate {
     /// Identity at request time, stored outside the session-writable envelope.
     #[serde(default)]
     pub matter_key: MatterKey,
+    /// What the key that refused it said ([`Status::Refused`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<KeyNo>,
+}
+
+/// A key's no to a write: which key of which rule, and its words. The words are the key's
+/// reading, kept in cpt's state (never in the audit log), for whoever works next on the matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyNo {
+    pub rule: String,
+    pub key: String,
+    pub text: String,
 }
 
 /// Whether a write whose outcome is unknown was made, as the person (or a rule the person
