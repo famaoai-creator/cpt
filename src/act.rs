@@ -7,8 +7,8 @@
 //! * **Deferred** — anything that waits (a person, keys, a rule in the shadow, another
 //!   compartment's information in the session): the bridge writes an action envelope
 //!   (`<c>/out/act/<id>.json`) and answers the agent that it waits. A person
-//!   (`cpt act deliver`) or a live rule (`cpt autonomy tick`, with keys) has cpt make the
-//!   call later, through the same bridge, outside any session.
+//!   (`cpt act deliver`) or a live rule (`cpt matter tick` or `cpt autonomy tick`, with
+//!   keys) has cpt make the call later, through the same bridge, outside any session.
 //!
 //! What a connector's tools do is the operator's to say, in `connections.toml`:
 //! `reads = [...]` (only read: called freely) and `effects = { "<tool or pattern>" =
@@ -410,7 +410,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
         let policy = crate::autonomy::load(r.config)?;
         match crate::autonomy::consider(r.state, &policy, &a, r.now)? {
             crate::autonomy::Considered::Person(why) => Err(why),
-            crate::autonomy::Considered::Rule(ready) if !ready.keys.is_empty() => Err(format!("rule {} turns keys first", ready.rule)),
+            crate::autonomy::Considered::Rule(ready) if !ready.keys.is_empty() => Err(keys_wait(&ready.rule)),
             crate::autonomy::Considered::Rule(ready) => match crate::autonomy::record(r.root, r.state, &policy, &a, &ready, r.now)? {
                 crate::autonomy::Outcome::Live { by, .. } => Ok(by),
                 crate::autonomy::Outcome::Shadow { rule, why } => Err(format!("rule {rule} runs in the shadow ({why})")),
@@ -789,6 +789,46 @@ pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), cr
     with_fates(state, c, |f| {
         if let Some(x) = f.get_mut(id) {
             x.shadowed = true;
+        }
+        Ok(())
+    })
+}
+
+/// Why a write waits that a live rule takes once its keys said OK: what the queue and
+/// `cpt act list` show until a tick has asked them.
+pub fn keys_wait(rule: &str) -> String {
+    format!("the keys of rule {rule} read it first, at the next tick (cpt matter tick or cpt autonomy tick)")
+}
+
+/// What a rule's keys read about a waiting write, whoever asks them (a tick, or a program's
+/// `cpt act deliver`): one text, so that what a key said about an unchanged write is
+/// remembered whichever way it is asked again.
+pub fn key_task(e: &Envelope) -> String {
+    format!(
+        "Read this write cpt would make for {} and answer OK if it should be made, else say why not:\n{}",
+        e.compartment,
+        serde_json::to_string_pretty(e).unwrap_or_default()
+    )
+}
+
+/// The writes of `c` a rule decides, one decision at a time: keys are agents, and two ticks
+/// (or a tick and a program's `cpt act deliver`) must not have them read the same write at
+/// once. `None`: another one is deciding now.
+pub fn keys_lock(state: &Path, c: &CompartmentId) -> Result<Option<crate::platform::Locked>, crate::CptError> {
+    let d = state.join("act");
+    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    Ok(crate::platform::try_lock_file(&d.join(format!("{c}.keys.lock")))?)
+}
+
+/// Say why a waiting write still waits (what a tick found), for the queue and
+/// `cpt act list`. Written only when it changed.
+pub fn note_wait(state: &Path, c: &CompartmentId, id: &str, why: &str) -> Result<(), crate::CptError> {
+    if fates(state, c)?.get(id).is_none_or(|f| f.status != Status::Pending || f.why.as_deref() == Some(why)) {
+        return Ok(());
+    }
+    with_fates(state, c, |f| {
+        if let Some(x) = f.get_mut(id).filter(|x| x.status == Status::Pending) {
+            x.why = Some(why.to_owned());
         }
         Ok(())
     })

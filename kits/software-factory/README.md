@@ -202,6 +202,12 @@ the last of its `acts`.
   and the tests taken out or changed (T1, T2, …), each of which it must answer for. cpt counts
   its first word only: anything but OK leaves the merge to you. A rule without `keys` merges
   with no second reader.
+- **Who asks the second reader**: the loop's ticks, nobody by hand. A merge whose rule has keys
+  waits (`cpt queue` says it waits for the keys of that rule, at the next tick); the next
+  `cpt matter tick` (or `cpt autonomy tick`, which `cpt intake poll` runs) has the second reader
+  read it, once: on OK the rule merges, otherwise the merge is yours and the queue says why. One
+  write of a compartment is decided at a time, nothing is asked while a hold stands, and
+  `daily` counts merges, not questions.
 - **Stopping it**: `cpt hold` on the compartment, the matter, the process or `decision:act`
   stops a merge up to the moment the connector is called.
 - **After the factory's merge**: the matter follows the checks of the commit its merge made on
