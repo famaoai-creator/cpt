@@ -1,4 +1,4 @@
-use super::cascade::{synthesize, threshold, Reasoner, Worker, MAX_TURN_SAMPLES, MONO};
+use super::cascade::{cascade_timeouts, synthesize, threshold, timeout_message, CascadeTimeouts, Reasoner, Speech, Worker, MAX_TURN_SAMPLES, MONO};
 use super::{required, stream::join_streams, validate, Result, Stt};
 use hound::{WavReader, WavWriter};
 use serde_json::{json, Value};
@@ -11,6 +11,12 @@ const FRAME: usize = 320;
 const FRAME_DURATION: Duration = Duration::from_millis(20);
 const DEFAULT_END_SILENCE_MS: u64 = 500;
 type Job<'a> = Pin<Box<dyn Future<Output = Result<JobResult>> + 'a>>;
+
+#[derive(Clone, Copy)]
+struct Timing {
+    end_silence_frames: usize,
+    timeouts: CascadeTimeouts,
+}
 
 enum JobResult {
     Recognized(String),
@@ -55,24 +61,27 @@ impl VoiceActivity {
     }
 }
 
+pub(super) fn end_silence_ms(config: &Value) -> Result<u64> {
+    match config.get("end_silence_ms") {
+        None => Ok(DEFAULT_END_SILENCE_MS),
+        Some(value) => value.as_u64().filter(|ms| (100..=1500).contains(ms)).ok_or("end_silence_ms must be between 100 and 1500".into()),
+    }
+}
+
 pub(super) fn worker(settings: &Value, profile: &str) -> Result<()> {
     let config = &settings["cascade"][profile];
     let stt = Stt::new(&settings["providers"][required(config, "stt")?])?;
     let reasoning = Worker::new(&config["reasoning"])?;
     let tts = Worker::new(&config["tts"])?;
     let vad = VoiceActivity::from_settings(config)?;
-    let end_silence_frames = match config.get("end_silence_ms") {
-        None => DEFAULT_END_SILENCE_MS,
-        Some(value) => value.as_u64().filter(|ms| (100..=1500).contains(ms)).ok_or("end_silence_ms must be between 100 and 1500")?,
-    }
-    .div_ceil(20) as usize;
+    let timing = Timing { end_silence_frames: end_silence_ms(config)?.div_ceil(20) as usize, timeouts: cascade_timeouts(config)? };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = runtime.block_on(async {
-        let reasoning = reasoning.reasoner(stt.language).await?;
+        let (reasoning, speech) = tokio::try_join!(reasoning.reasoner(stt.language), tts.speech(stt.language))?;
         let (tx, rx) = mpsc::channel(4);
         let mut output = tokio::io::stdout();
         packet(&mut output, 2, br#"{"type":"ready"}"#).await?;
-        join_streams(read_input(tokio::io::stdin(), tx), run(rx, output, &stt, &reasoning, &tts, vad, end_silence_frames)).await
+        join_streams(read_input(tokio::io::stdin(), tx), run(rx, output, &stt, &reasoning, &speech, vad, timing)).await
     });
     runtime.shutdown_background();
     result.map(|_| ())
@@ -107,21 +116,21 @@ pub(super) async fn read_input(mut input: impl AsyncReadExt + Unpin, tx: mpsc::S
     }
 }
 
-async fn recognize(stt: &Stt<'_>, wav: &Path, samples: Vec<i16>) -> Result<JobResult> {
+async fn recognize(stt: &Stt<'_>, wav: &Path, samples: Vec<i16>, timeout: Duration) -> Result<JobResult> {
     let mut writer = WavWriter::create(wav, MONO)?;
     let duration = samples.len() as u64;
     for sample in samples {
         writer.write_sample(sample)?;
     }
     writer.finalize()?;
-    let segments = tokio::time::timeout(Duration::from_secs(6), stt.run(wav, "microphone")).await.map_err(|_| "live turn transcription timed out")??;
+    let segments = tokio::time::timeout(timeout, stt.run(wav, "microphone")).await.map_err(|_| timeout_message("live turn transcription", timeout))??;
     validate(&segments, "microphone", duration.div_ceil(16))?;
     let text = segments.into_iter().map(|segment| segment.text).collect::<Vec<_>>().join(" ");
     Ok(JobResult::Recognized(text))
 }
 
-async fn make_reply(reasoning: &Reasoner<'_, '_>, tts: &Worker<'_>, language: &str, wav: &Path, request: Value) -> Result<JobResult> {
-    let reply = synthesize(reasoning, tts, language, request, wav).await?;
+async fn make_reply(reasoning: &Reasoner<'_, '_>, tts: &Speech<'_, '_>, language: &str, wav: &Path, request: Value, timeout: Duration) -> Result<JobResult> {
+    let reply = synthesize(reasoning, tts, language, request, wav, timeout).await?;
     let audio = WavReader::open(wav)?;
     if audio.spec() != MONO || !(1..=MAX_TURN_SAMPLES).contains(&audio.duration()) {
         return Err("invalid live synthesis output PCM format or length".into());
@@ -197,9 +206,9 @@ async fn run(
     mut output: impl AsyncWriteExt + Unpin,
     stt: &Stt<'_>,
     reasoning: &Reasoner<'_, '_>,
-    tts: &Worker<'_>,
+    tts: &Speech<'_, '_>,
     vad: VoiceActivity,
-    end_silence_frames: usize,
+    timing: Timing,
 ) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let mut turn = Vec::new();
@@ -220,9 +229,10 @@ async fn run(
             if let Some((samples, voice_end, end_sample)) = queued.take() {
                 reply_from = (voice_end, end_sample);
                 let turn_dir = tempfile::tempdir_in(scratch.path())?;
-                job = Some(Box::pin(async move { recognize(stt, &turn_dir.path().join("input.wav"), samples).await }));
+                job = Some(Box::pin(async move { recognize(stt, &turn_dir.path().join("input.wav"), samples, timing.timeouts.transcription).await }));
             } else if finished && response.is_none() {
                 reasoning.finish().await?;
+                tts.finish().await?;
                 return packet(&mut output, 2, br#"{"type":"end"}"#).await;
             }
         }
@@ -251,7 +261,7 @@ async fn run(
                 } else {
                     finished = true;
                 }
-                if !turn.is_empty() && (finished || silence >= end_silence_frames || turn.len() >= MAX_TURN_SAMPLES as usize) {
+                if !turn.is_empty() && (finished || silence >= timing.end_silence_frames || turn.len() >= MAX_TURN_SAMPLES as usize) {
                     if queued.replace((std::mem::take(&mut turn), last_voice, last_voice_sample)).is_some() {
                         return Err("cascade exceeded one queued utterance while processing".into());
                     }
@@ -284,7 +294,7 @@ async fn run(
                             let request = conversation.request(&text);
                             let turn_dir = tempfile::tempdir_in(scratch.path())?;
                             job = Some(Box::pin(async move {
-                                make_reply(reasoning, tts, stt.language, &turn_dir.path().join("reply.wav"), request).await
+                                make_reply(reasoning, tts, stt.language, &turn_dir.path().join("reply.wav"), request, timing.timeouts.response).await
                             }));
                         }
                     }

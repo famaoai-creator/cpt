@@ -56,7 +56,7 @@ cpt-voice --settings "$CPT" transcribe-utterance local < instruction.wav
 
 ## 設定の検査（コンソールのフォーム）
 
-`cpt-voice check-settings` は、標準入力の `cpt.settings-check-request/1` の `settings`（`voice.toml` の新しい値）を、各コマンドが読むときと同じに確かめ、`cpt.settings-check/1` を返します（`folder` は絶対パス、`meeting_trim_padding_ms` は 0〜2000、プロバイダーごとに `command`・`model`・`language`、whisper-cpp なら `weights`、`timeout_seconds` は 1〜3600 など）。何も動かさず、何も読み書きしません。コンソールの `[[form]]` の `check` に登録すると、フォームの保存の前に尋ねられます（[projects/console/README.md](../console/README.md)）。
+`cpt-voice check-settings` は、標準入力の `cpt.settings-check-request/1` の `settings`（`voice.toml` の新しい値）を、各コマンドが読むときと同じに確かめ、`cpt.settings-check/1` を返します（`folder` は絶対パス、`meeting_trim_padding_ms` は 0〜2000、プロバイダーごとに `command`・`model`・`language`、whisper-cpp なら `weights`、`timeout_seconds` は 1〜3600、段階型対話と通訳の STT 参照・推論/TTS ワーカー・VAD・窓・タイムアウトなど）。何も動かさず、何も読み書きしません。コンソールの `[[form]]` の `check` に登録すると、フォームの保存の前に尋ねられます（[projects/console/README.md](../console/README.md)）。
 
 ## ワーカー契約
 
@@ -230,6 +230,54 @@ Apple Silicon でローカル推論を使う場合は、`mlx-lm` が入った Py
 
 推論設定に `persistent = true` を加えると、セッションの開始時にモデルを一度だけ読み込みます。対応ワーカーは `cpt.voice-reason-stream/1 <model> <language>` で起動し、準備後に `{"type":"ready"}` を1行で返します。その後は既存の要求と応答をそれぞれ JSON 1行でやり取りし、入力が閉じたら終了します。既定では従来の `cpt.voice-reason/1` を使い、リクエストごとにプロセスを起動します。
 
+TTS設定にも `persistent = true` を指定できます。対応ワーカーは `cpt.voice-tts-stream/1 <model> <language>` で起動し、準備後に `{"type":"ready"}` を1行で返します。その後は `{"text":"…","output":"/absolute/path.wav"}` を1行ずつ読み、指定先に従来と同じ16 kHzモノラルPCM16 WAVを書いてから `{"schema":"cpt.voice-tts-done/1"}` を1行で返します。入力が閉じたら終了します。これはプロセスとモデルの再利用であり、合成途中の音声ストリーミングではありません。既定では従来の `cpt.voice-tts/1` を使い、リクエストごとにプロセスを起動します。
+
+持続ワーカーの起動上限は、推論、テキスト翻訳、TTSの各表に `startup_timeout_seconds` を指定して調整できます。既定は30秒、指定範囲は1〜300秒です。大きなモデルの読み込みで打ち切られる場合だけ増やしてください。
+
+ローカルの段階型対話と通訳では、各ワーカーを並行して起動します。ストリームは、持続ワーカーの最長の起動上限に準備通知用の2秒を加えた時間と、ストリーム側の起動上限のうち長い方まで待ちます。収音の制限は変わりません。入力終了後も処理中と待機中の2件分の処理上限に終了処理用の10秒を加えた時間を確保し、音声や字幕などのパケットを受け取ると待ち時間を更新します。各発話や翻訳窓の処理上限は引き続き適用されます。
+
+従来の1回契約でも、失敗時は応答の代わりに `{"type":"error","message":"…"}` を1行で返せます。持続ワーカーでは、準備または各応答の代わりに同じ行を返せます。Voice はそのメッセージをセッションの失敗理由として返します。制御文字を含まない1024バイト以内にしてください。
+
+推論と音声合成を合わせた1応答の上限は `[cascade.<profile>]` の `response_timeout_seconds` で調整できます。既定は30秒、指定範囲は1〜300秒です。ローカルモデルの初回生成や長文応答で打ち切られる場合だけ増やしてください。上限を超えた応答はセッションの失敗になります。
+
+### Irodori-TTS v5 Small（Apple Silicon）
+
+[Irodori-TTS v5 Small の MLX 8-bit版](https://huggingface.co/mlx-community/Irodori-TTS-v5-Small-8bit) を、日本語の段階型対話と通訳のTTSに使えます。Python 3.11の仮想環境とモデルはチェックアウトの外に置けます。以下のリビジョンで導入を確認しています。
+
+```sh
+uv venv --python 3.11 /absolute/path/to/irodori-venv
+uv pip install --python /absolute/path/to/irodori-venv/bin/python \
+  'mlx-audio @ git+https://github.com/Blaizzy/mlx-audio.git@60d9b4a8707ce03233988fc9fd15f08107b8b669'
+/absolute/path/to/irodori-venv/bin/hf download mlx-community/Irodori-TTS-v5-Small-8bit \
+  --revision c8e0136652c970e9426f37dc6444bbfce0372f5e \
+  --local-dir /absolute/path/to/irodori-tts-v5-small-8bit
+```
+
+次のラッパーを実行可能にし、`ext/voice.toml` の `command` にその絶対パスを指定します。声の説明と話し方を指定しない場合は、この例と同じ既定値を使います。応答ごとに声が変わるのを防ぐため、参照音声を使わない Rectified Flow モデルでは既定の声の説明を必ず付けます。参照音声を使う場合は、声の説明の代わりに `CPT_IRODORI_REF_AUDIO` へ既存音声ファイルの絶対パスを指定します。
+
+```sh
+#!/bin/sh
+export CPT_IRODORI_VOICE_CAPTION='自然で明瞭な日本語の声。落ち着いた話し手。'
+export CPT_IRODORI_STYLE_CAPTION='落ち着いた丁寧な話し方。一定のペースで、明瞭に語る。'
+exec /absolute/path/to/irodori-venv/bin/python \
+  /absolute/path/to/cpt/projects/voice/adapters/irodori-tts-mlx.py "$@"
+```
+
+```toml
+[cascade.local.tts]
+command = "/absolute/path/to/irodori-tts"
+model = "/absolute/path/to/irodori-tts-v5-small-8bit"
+persistent = true
+```
+
+`model` はダウンロード済みモデルディレクトリの絶対パスです。アダプターは `HF_HUB_OFFLINE` と `TRANSFORMERS_OFFLINE` を立て、同梱の `dacvae/` と `tokenizer/` だけを使います。`language` は `ja` に限ります。48 kHzの出力は16 kHzモノラルPCM16に変換し、30秒を超える音声と無音は失敗にします。参照音声は起動時に一度だけ符号化し、各ターンで再利用します。合成後には MLX の再利用バッファーを返し、待機中のメモリを抑えます（合成中のピークは数GiBです）。モデルの読み込みには数秒かかるため、`persistent = true` を指定してください。指定しない従来契約でも動きますが、リクエストごとの読み込み時間が応答に加わります。
+
+ラッパーで `CPT_IRODORI_NUM_STEPS` に1〜100の整数を指定すると、Rectified Flow モデルの推論ステップ数を変えられます。小さくすると応答は速くなりますが音質が下がります。未指定時はチェックポイントの既定（v5 Small 8-bitでは40）です。MeanFlow（`-MF`）チェックポイントは声の説明を受け付けないため、このアダプターでは `CPT_IRODORI_REF_AUDIO` を必須にして声を固定します。
+
+アダプターの仮想環境で `python eval/voice-irodori-pilot.py` を実行すると、モデルを読み込まずにPCM16変換後の無音判定を確認できます。
+
+確認環境では、モデル準備が約3.5秒、短い応答の合成が1回3秒前後、2ターン目以降の待機中メモリが約2 GiBでした。合成時間はテキスト長とステップ数で増えます。最初の応答までの時間には推論モデルの時間も加わります。
+
 ## デバイスからのライブ入力
 
 `live-cascade`、`live-duplex`、`live-translation` は、WAV の代わりに CPT のイベント ID を受け取ります。ワーカーの `[streams.<profile>]` に `live = true` を追加し、CPT 側でイベントのストリームを許可して音源を選択します。登録コンパートメントから実行してください。 [CPT のイベント別収音](../playground/README.md#連続-pcm-の取得)
@@ -311,7 +359,7 @@ language = "ja"
 live = true
 ```
 
-マイク入力を20ミリ秒ずつ処理し、既定で500ミリ秒の無音で発話を区切ります。`[cascade.<profile>]` の `end_silence_ms`（100〜1500）で調整できます。応答音声の送出は、発話の兆候があれば保留します。確定した STT が空、所定の相づち、または応答テキストの一部なら再開し、別の発話を認識したら旧応答を取り消して次の応答へ進みます。この判定はテキスト照合による簡易方式です。音響エコーキャンセルと、環境別の誤停止率や実再生の停止時間は別途計測します。
+マイク入力を20ミリ秒ずつ処理し、既定で500ミリ秒の無音で発話を区切ります。`[cascade.<profile>]` の `end_silence_ms`（100〜1500）で調整できます。1発話の STT 上限は `transcription_timeout_seconds`（既定6秒、1〜120）で調整できます。応答音声の送出は、発話の兆候があれば保留します。確定した STT が空、所定の相づち、または応答テキストの一部なら再開し、別の発話を認識したら旧応答を取り消して次の応答へ進みます。この判定はテキスト照合による簡易方式です。音響エコーキャンセルと、環境別の誤停止率や実再生の停止時間は別途計測します。
 
 段階型のストリーム対話と通訳では、`vad_peak` に代えて `vad_rms` を指定できます。20ミリ秒フレーム全体の RMS を PCM16 の振幅（1〜32768）で評価するため、短いクリックがピークしきい値を超える環境で比較できます。
 
@@ -367,6 +415,8 @@ live = true
 入力が翻訳窓の境界まで続く場合、`window_extension_ms` を指定すると、240ミリ秒の無音が続くか延長上限に達するまで待ちます。指定範囲は0〜4000ミリ秒の20ミリ秒刻みで、既定値は0です。発話を長く保てる分、最初の訳出が遅くなる場合があります。
 
 短い発話を基準窓の終わりまで待たずに訳出する場合は、`early_commit_silence_ms = 500` を指定できます。発話を検知したあと、指定時間の無音が続いた時点で処理を始めます。設定範囲は300〜2000ミリ秒の20ミリ秒刻みです。省略時は基準窓の途中では確定しません。話し手が文の途中で間を置く場合は、その位置で分かれることがあります。
+
+1窓の認識・翻訳・音声合成を合わせた上限は `processing_timeout_seconds` で調整できます。既定は12秒、指定範囲は1〜300秒です。ローカルの翻訳モデルや Irodori-TTS を使う構成で打ち切られる場合だけ増やしてください。
 
 ローカル通訳の字幕には `source_window` が付きます。入力 PCM と出力 WAV の範囲は、どちらも16 kHz のサンプル番号で終了位置は範囲外です。`processing_ms` は入力窓の確定から訳音声の生成完了まで、`output_queue_ms` は生成完了から送出開始までの待ち時間です。`received_at_ms` はホストが字幕を受信した時刻で、スピーカーから音が出た時刻とは異なります。
 

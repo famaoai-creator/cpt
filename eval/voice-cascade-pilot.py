@@ -39,17 +39,18 @@ def pilot(bin_dir, folder):
     worker.write_text(f"#!{sys.executable}\n" + r'''
 import json, os, struct, sys, time, wave
 abi, model, lang, *args = sys.argv[1:]
-assert lang == "ja"
+assert lang == ("en" if abi in ("cpt.voice-tts/1", "cpt.voice-tts-stream/1") and model == "voice-en-persistent" else "ja")
 if abi == "cpt.voice-transcribe/1":
     track, infile = args
-    assert track == "microphone" and model in ("stt", "stt-live", "stt-queued")
+    assert track == "microphone" and model in ("stt", "stt-live", "stt-queued", "stt-translate")
     with wave.open(infile) as wav:
         marker, = struct.unpack("<h", wav.readframes(1))
-        assert wav.getnframes() == (640 if model == "stt" else 3840)
+        assert wav.getnframes() == (5440 if model == "stt-translate" else 640 if model == "stt" else 3840)
     if model == "stt-queued" and marker == 2000:
         time.sleep(0.5)
+    text = "田中" if model == "stt-translate" else {1000: "田中", 2000: "はい", -1000: "三件"}[marker]
     print(json.dumps({"schema": "cpt.voice-transcript/1", "segments": [
-        {"start_ms": 0, "end_ms": 40, "text": {1000: "田中", 2000: "はい", -1000: "三件"}[marker]}
+        {"start_ms": 0, "end_ms": 40, "text": text}
     ]}))
 elif abi == "cpt.voice-reason/1":
     assert not args and model in ("reason-a", "reason-b")
@@ -57,18 +58,50 @@ elif abi == "cpt.voice-reason/1":
     print(json.dumps({"schema": "cpt.voice-reply/1", "text": model + request["text"]}))
 elif abi == "cpt.voice-tts/1":
     outfile, = args
+    if model == "early-structured-failure":
+        print(json.dumps({"type": "error", "message": "voice model is unavailable before reading"}), flush=True)
+        sys.exit(7)
     reply = json.load(sys.stdin)["text"]
-    assert reply[:8] in ("reason-a", "reason-b")
+    assert reply[:8] in ("reason-a", "reason-b") or reply.startswith("translated ")
     marker = 660 if reply.endswith("田中") else 770
     if model == "slow-voice" and marker == 660:
-        time.sleep(0.35)
+        time.sleep(12)  # Exceeds the recording duration plus the old ten-second grace period.
+    if model == "timeout-voice":
+        time.sleep(1.2)
     assert not os.path.exists(outfile)
     with wave.open(outfile, "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         samples = 16000 if model == "long-voice" and marker == 660 else 320
         wav.writeframes(struct.pack("<h", marker) * samples)
-    if model == "failure" and marker == 770:
+    if model in ("failure", "structured-failure") and marker == 770:
+        if model == "structured-failure":
+            print(json.dumps({"type": "error", "message": "voice model is unavailable"}), flush=True)
         sys.exit(7)
+elif abi == "cpt.voice-text-translate-stream/1":
+    assert args == ["en"] and model == "translator-persistent"
+    with open(sys.argv[0] + ".translator-pids", "a") as pids:
+        print(os.getpid(), file=pids)
+    print(json.dumps({"type": "ready"}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        print(json.dumps({"schema": "cpt.voice-text-translation/1", "text": "translated " + request["text"]}), flush=True)
+elif abi == "cpt.voice-tts-stream/1":
+    assert not args and model in ("voice-persistent", "voice-startup-slow", "voice-en-persistent")
+    if model in ("voice-startup-slow", "voice-en-persistent"):
+        time.sleep(2)
+    with open(sys.argv[0] + ".tts-pids", "a") as pids:
+        print(os.getpid(), file=pids)
+    print(json.dumps({"type": "ready"}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        reply = request["text"]
+        assert reply[:8] == "reason-a" or reply.startswith("translated ")
+        marker = 660 if reply.endswith("田中") else 770
+        assert not os.path.exists(request["output"])
+        with wave.open(request["output"], "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(struct.pack("<h", marker) * 320)
+        print(json.dumps({"schema": "cpt.voice-tts-done/1"}), flush=True)
 else:
     raise AssertionError(abi)
 ''')
@@ -79,20 +112,29 @@ else:
         f'command = {executable}\nmodel = "stt"\nlanguage = "ja"\n'
     )
     for profile, model, voice in [
-        ("first", "reason-a", "voice"), ("second", "reason-b", "voice"), ("broken", "reason-b", "failure"),
+        ("first", "reason-a", "voice"), ("second", "reason-b", "voice"),
+        ("persistent", "reason-a", "voice-persistent"), ("startup-timeout", "reason-a", "voice-startup-slow"),
+        ("broken", "reason-b", "failure"), ("structured-broken", "reason-b", "structured-failure"),
+        ("early-structured-broken", "reason-b", "early-structured-failure"), ("timeout", "reason-a", "timeout-voice"),
     ]:
+        settings += f'[cascade.{profile}]\nstt = "local"\nvad_peak = 100\n'
+        if profile == "timeout":
+            settings += "response_timeout_seconds = 1\n"
         settings += (
-            f'[cascade.{profile}]\nstt = "local"\nvad_peak = 100\n'
             f'[cascade.{profile}.reasoning]\ncommand = {executable}\nmodel = "{model}"\n'
             f'[cascade.{profile}.tts]\ncommand = {executable}\nmodel = "{voice}"\n'
         )
+        if profile in ("persistent", "startup-timeout"):
+            settings += "persistent = true\n"
+        if profile == "startup-timeout":
+            settings += "startup_timeout_seconds = 1\n"
     settings += (
         f'[providers.live]\ncommand = {executable}\nmodel = "stt-live"\nlanguage = "ja"\n'
         '[cascade.live]\nstt = "live"\nvad_peak = 100\nend_silence_ms = 200\n'
         f'[cascade.live.reasoning]\ncommand = {executable}\nmodel = "reason-a"\n'
         f'[cascade.live.tts]\ncommand = {executable}\nmodel = "long-voice"\n'
         '[streams.integrated]\ncascade_profile = "live"\nmodes = ["cascade"]\nlanguage = "ja"\n'
-        '[cascade.slow]\nstt = "live"\nend_silence_ms = 200\nvad_peak = 100\n'
+        '[cascade.slow]\nresponse_timeout_seconds = 60\nstt = "live"\nend_silence_ms = 200\nvad_peak = 100\n'
         f'[cascade.slow.reasoning]\ncommand = {executable}\nmodel = "reason-a"\n'
         f'[cascade.slow.tts]\ncommand = {executable}\nmodel = "slow-voice"\n'
         '[streams.slow]\ncascade_profile = "slow"\nmodes = ["cascade"]\nlanguage = "ja"\n'
@@ -103,6 +145,13 @@ else:
         f'[cascade.queued.reasoning]\ncommand = {executable}\nmodel = "reason-a"\n'
         f'[cascade.queued.tts]\ncommand = {executable}\nmodel = "long-voice"\n'
         '[streams.queued]\ncascade_profile = "queued"\nmodes = ["cascade"]\nlanguage = "ja"\n'
+    )
+    settings += (
+        f'[providers.translate]\ncommand = {executable}\nmodel = "stt-translate"\nlanguage = "ja"\n'
+        '[translation.persistent]\nstt = "translate"\nvad_peak = 100\nwindow_ms = 1000\ninclude_source_text = true\n'
+        f'[translation.persistent.translator]\ncommand = {executable}\nmodel = "translator-persistent"\npersistent = true\n'
+        f'[translation.persistent.tts]\ncommand = {executable}\nmodel = "voice-en-persistent"\nstartup_timeout_seconds = 5\npersistent = true\n'
+        '[streams.translation-persistent]\nstartup_timeout_seconds = 1\ntranslation_profile = "persistent"\nmodes = ["translation"]\nlanguage = "ja"\ntarget_language = "en"\n'
     )
     (config / "ext/voice.toml").write_text(settings)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
@@ -115,20 +164,55 @@ else:
             env=env, capture_output=True, text=True, timeout=15,
         )
 
-    for profile, model in [("first", "reason-a"), ("second", "reason-b")]:
+    for profile, model, voice in [
+        ("first", "reason-a", "voice"), ("second", "reason-b", "voice"),
+        ("persistent", "reason-a", "voice-persistent"),
+    ]:
         result = run(profile)
         assert result.returncode == 0, result.stderr
         report = json.loads(result.stdout)
-        assert report["models"] == {"stt": "stt", "reasoning": model, "tts": "voice"}
+        assert report["models"] == {"stt": "stt", "reasoning": model, "tts": voice}
         assert [(t["start_ms"], t["end_ms"], t["reply"]) for t in report["turns"]] == [
             (20, 60, model + "田中"), (300, 340, model + "三件"),
         ]
         with wave.open(str(folder / f"{profile}.wav")) as wav:
             assert wav.readframes(640) == b"".join(struct.pack("<h", i) * 320 for i in [660, 770])
 
+    pids = (worker.parent / "worker.tts-pids").read_text().splitlines()
+    assert len(pids) == 1, pids
+
+    result = run("startup-timeout")
+    assert result.returncode != 0 and not result.stdout and "persistent TTS startup timed out after 1 second" in result.stderr, result.stderr
+    assert not (folder / "startup-timeout.wav").exists()
+
     result = run("broken")
     assert result.returncode != 0 and not result.stdout and "cpt.voice-tts/1 worker failed" in result.stderr
     assert not (folder / "broken.wav").exists()
+
+    result = run("structured-broken")
+    assert result.returncode != 0 and not result.stdout and "voice model is unavailable" in result.stderr, result.stderr
+    assert not (folder / "structured-broken.wav").exists()
+
+    result = run("early-structured-broken")
+    assert result.returncode != 0 and not result.stdout and "unavailable before reading" in result.stderr, result.stderr
+    assert not (folder / "early-structured-broken.wav").exists()
+
+    result = run("timeout")
+    assert result.returncode != 0 and not result.stdout and "timed out after 1 second" in result.stderr, result.stderr
+    assert not (folder / "timeout.wav").exists()
+
+    translated = subprocess.run(
+        [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-translation",
+         "source.wav", "translation-persistent", "--output", "translated.wav"],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert translated.returncode == 0, translated.stderr
+    translation_report = json.loads(translated.stdout)
+    assert [caption["text"] for caption in translation_report["captions"]] == ["translated 田中"]
+    assert translation_report["captions"][0]["source_text"] == "田中"
+    assert len((worker.parent / "worker.translator-pids").read_text().splitlines()) == 1
+    with wave.open(str(folder / "translated.wav"), "rb") as wav:
+        assert wav.readframes(320) == struct.pack("<h", 660) * 320
 
     live = subprocess.run(
         [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-cascade",
@@ -165,7 +249,7 @@ else:
     delayed = subprocess.run(
         [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-cascade",
          "during-synthesis.wav", "slow", "--output", "after-correction.wav"],
-        env=env, capture_output=True, text=True, timeout=15,
+        env=env, capture_output=True, text=True, timeout=25,
     )
     assert delayed.returncode == 0, delayed.stderr
     assert json.loads(delayed.stdout)["interruptions"] == 1

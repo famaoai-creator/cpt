@@ -93,7 +93,7 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
             let mut items = Vec::new();
             for batch in inputs.chunks(8) {
                 let input = serde_json::to_string(&json!({"excerpts":batch}))?;
-                let response = tokio::time::timeout(Duration::from_secs(60), worker.call("cpt.meeting-summary/1", language, &input, &[], true))
+                let response = tokio::time::timeout(Duration::from_secs(60), worker.call("cpt.meeting-summary/1", language, &input, &[]))
                     .await
                     .map_err(|_| "meeting summary worker timed out")??;
                 let reply: Reply = serde_json::from_slice(&response)?;

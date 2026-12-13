@@ -60,13 +60,26 @@ pub(super) enum Source<'a> {
     Device { cpt: &'a str, event: &'a str, play: bool },
 }
 
+// Local stages start concurrently. Allow the child time to load its settings and
+// relay readiness. After input ends, allow time for the active and queued turns.
+// Audio and captions renew this allowance while buffered translations drain.
+fn local_timeouts(mode: &str, stages: &Value) -> Result<(Duration, Duration)> {
+    use super::cascade::{cascade_timeouts, Worker};
+    let tts = Worker::new(&stages["tts"])?;
+    let (other, processing) = if mode == "cascade" {
+        let timeouts = cascade_timeouts(stages)?;
+        (Some(Worker::new(&stages["reasoning"])?), timeouts.transcription + timeouts.response)
+    } else {
+        (stages.get("translator").map(Worker::new).transpose()?, super::translation_live::processing_timeout_setting(stages)?)
+    };
+    let startup = tts.startup_budget().max(other.as_ref().map_or(Duration::ZERO, Worker::startup_budget));
+    Ok((startup + Duration::from_secs(2), processing * 2 + Duration::from_secs(10)))
+}
+
 pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &str, output_path: Option<&Path>) -> Result<Value> {
     let config = &settings["streams"][provider];
-    let startup_timeout = config
-        .get("startup_timeout_seconds")
-        .map(|value| value.as_u64().filter(|seconds| (1..=120).contains(seconds)).ok_or("startup_timeout_seconds must be between 1 and 120"))
-        .transpose()?
-        .unwrap_or(12);
+    let mut startup_timeout = super::cascade::timeout_seconds(config, "startup_timeout_seconds", 12, 120)?;
+    let mut drain_timeout = Duration::ZERO;
     if !config["modes"].as_array().is_some_and(|modes| modes.iter().any(|value| value.as_str() == Some(mode))) {
         return Err("stream worker does not declare this mode".into());
     }
@@ -81,6 +94,9 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     let language = required(config, "language")?;
     let (model, stage_models) = if let Some((_, profile)) = local_worker {
         let stages = &settings[mode][profile];
+        let (startup, drain) = local_timeouts(mode, stages)?;
+        startup_timeout = startup_timeout.max(startup);
+        drain_timeout = drain;
         let stt = &settings["providers"][required(stages, "stt")?];
         if required(stt, "language")? != language {
             return Err("stream language must match its local STT provider".into());
@@ -189,7 +205,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let mut stdin = child.stdin.take().ok_or("missing stream stdin")?;
             let mut stdout = child.stdout.take().ok_or("missing stream stdout")?;
             let worker_ready_ms = if local_worker.is_some() || config["await_ready"].as_bool() == Some(true) {
-                tokio::time::timeout(Duration::from_secs(startup_timeout), async {
+                tokio::time::timeout(startup_timeout, async {
                     let kind = stdout.read_u8().await.map_err(|_| "voice worker exited before confirming readiness")?;
                     let size = stdout.read_u32_le().await? as usize;
                     let mut body = [0; 256];
@@ -269,9 +285,12 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 drop(stdin);
                 Ok::<_, Box<dyn std::error::Error>>((seq, sent_samples, digest, input_end_ms))
             };
+            let last_output = std::cell::Cell::new(started);
+            let progress = &last_output;
             let session = async move {
                 // Poll both directions concurrently so neither pipe can deadlock the other.
-                let paired = join_streams(send, receive(stdout, started, mode, sink, &mut speaker)).await?;
+                let send = async { tokio::time::timeout(deadline, send).await.map_err(|_| "stream worker exceeded session deadline")? };
+                let paired = join_streams(send, receive(stdout, started, mode, sink, &mut speaker, progress)).await?;
                 if !child.wait().await?.success() {
                     return Err("stream worker exited unsuccessfully".into());
                 }
@@ -310,8 +329,22 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 pipe.take(16385).read_to_end(&mut bytes).await?;
                 playback_report(&bytes)
             };
-            let ((sent, received), playback) =
-                tokio::time::timeout(deadline, join_streams(session, report)).await.map_err(|_| "stream worker exceeded session deadline")??;
+            let session = join_streams(session, report);
+            // Keep the original input deadline. Only local workers get a renewable
+            // drain period, and only complete packets count as progress.
+            tokio::pin!(session);
+            let input_deadline = started + deadline;
+            let mut until = input_deadline + drain_timeout;
+            let ((sent, received), playback) = loop {
+                if let Ok(result) = tokio::time::timeout_at(until, &mut session).await {
+                    break result?;
+                }
+                let next = last_output.get() + drain_timeout;
+                if drain_timeout.is_zero() || next <= until {
+                    return Err("stream worker exceeded session deadline".into());
+                }
+                until = next;
+            };
             if received.last_window_input_end.is_some_and(|end| end > sent.1) {
                 return Err("translation window exceeds the received input audio".into());
             }
@@ -722,6 +755,7 @@ async fn receive(
     mode: &str,
     mut sink: Option<WavWriter<BufWriter<&mut File>>>,
     speaker: &mut Option<tokio::process::ChildStdin>,
+    last_output: &std::cell::Cell<Instant>,
 ) -> Result<Output> {
     let cascade = mode == "cascade";
     let mut committed_samples = 0_u64;
@@ -754,6 +788,7 @@ async fn receive(
             return Err("invalid stream packet length".into());
         }
         stdout.read_exact(&mut body[..length]).await?;
+        last_output.set(Instant::now());
         match kind[0] {
             AUDIO | RESPONSE_AUDIO => {
                 let tagged = kind[0] == RESPONSE_AUDIO;
