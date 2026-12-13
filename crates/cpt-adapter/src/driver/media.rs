@@ -50,6 +50,15 @@ pub enum PlaybackOutput {
     },
 }
 
+impl PlaybackOutput {
+    pub fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Cpal { .. } => "cpal",
+            Self::Ffplay => "ffplay",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamInput {

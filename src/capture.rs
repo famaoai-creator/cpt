@@ -470,19 +470,9 @@ pub fn run(
     let native_stream = native && matches!(args, ["stream" | "stream-mono", ..]);
     let inputs_only = !camera && !window && args == ["inputs"];
     let stream_probe = native && (matches!(args, ["probe", _, "--stream"]) || (default_input && matches!(args, ["probe", _])));
-    let native_control = native && matches!(args, ["begin-stream" | "check-stream" | "stop" | "done", ..]);
-    let programs = if inputs_only
-        || stream_probe
-        || native_selection
-        || native_stream
-        || native_control
-        || (playing && matches!(backend.playback_output, cpt_adapter::driver::media::PlaybackOutput::Cpal { .. }))
-    {
-        // Native audio paths do not use an inventory executable.
-        Default::default()
-    } else {
-        crate::seam::audio::programs(&reg.settings)?
-    };
+    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
+        && !(native_selection || native_stream || stream_probe || window);
+    let programs = if needs_inventory { crate::seam::audio::programs(&reg.settings)? } else { crate::seam::audio::registered_programs(&reg.settings) };
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || crate::seam::audio::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
     if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
@@ -580,7 +570,7 @@ pub fn run(
         ["capture", event, "--window", _, _, "--after-window", _] if after_window.is_some() => {
             (*event, None, false, None)
         }
-        ["check-stream", event] if !camera && !window => (*event, None, false, None),
+        ["check-stream", event, "--track", "auto" | "microphone" | "loopback"] | ["check-stream", event] if !camera && !window => (*event, None, false, None),
         ["stream" | "begin-stream" | "check-stream", event, "--to", host] => (*event, None, false, Some(*host)),
         ["check-stream", event, "--to", host, "--invocation", _] => (*event, None, false, Some(*host)),
         ["stream-mono", event, _] => (*event, None, false, None),
@@ -819,6 +809,28 @@ pub fn run(
     if !destination_allowed(&label) {
         return Err("audio destination must be an exact host allowed by both the event and compartment".into());
     }
+    let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
+    let tag = if camera {
+        "-camera"
+    } else if native_selection || native_stream || stream_probe || (native && checking) {
+        "-cpal"
+    } else {
+        ""
+    };
+    let selection_path = state.join("capture-audio").join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
+    let load_selection = || -> Result<Option<Selection>, crate::CptError> {
+        Ok(match std::fs::read(&selection_path) {
+            Ok(bytes) => {
+                let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if selection.registration != reg.sha256 {
+                    return Err("recording registration changed; select the devices again".into());
+                }
+                Some(selection)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string().into()),
+        })
+    };
     if checking {
         let now = crate::clock::now_unix();
         let operation = if replay.is_some() { crate::capture_io::REPLAY } else { crate::capture_io::LIVE };
@@ -919,6 +931,21 @@ pub fn run(
             response["stream_input"] = json!(backend.stream_input);
             response["stream_tail_seconds"] = json!(stream_tail);
             response["playback_granted"] = json!(grant.playback);
+            response["playback_backend"] = json!(backend.playback_output.backend_name());
+            if let ["check-stream", _, "--track", track] = args {
+                let selection = load_selection()?.ok_or(if native {
+                    "select CPAL inputs with capture-audio select <event> --stream <mic> [<loopback>]"
+                } else {
+                    "select both audio devices with capture-audio select <event> <mic> <loopback>"
+                })?;
+                let inputs = if native { devices()?.native_inputs()? } else { devices()?.devices(false)? };
+                if *track != "loopback" {
+                    select(&inputs, selection.microphone.as_ref().ok_or("select a microphone for this event")?)?;
+                }
+                if *track == "loopback" || (*track == "auto" && !native) {
+                    select(&inputs, selection.loopback.as_ref().ok_or("select a loopback input for this event")?)?;
+                }
+            }
         }
         if let Some(opened) = invocation.take() {
             response["invocation"] = json!(opened.id);
@@ -934,15 +961,6 @@ pub fn run(
     };
     let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
-    let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
-    let tag = if camera {
-        "-camera"
-    } else if native_selection || native_stream || stream_probe {
-        "-cpal"
-    } else {
-        ""
-    };
-    let selection_path = lock_dir.join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
     if let Some(options) = selection_options {
         if crate::clock::now_unix() >= grant.end_unix {
             return Err("the recording grant has already ended".into());
@@ -1078,21 +1096,7 @@ pub fn run(
     };
     let target = targets.as_ref().map(|targets| targets[0].1.clone());
 
-    let chosen = if window || playing {
-        None
-    } else {
-        match std::fs::read(&selection_path) {
-            Ok(bytes) => {
-                let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if selection.registration != reg.sha256 {
-                    return Err("recording registration changed; select the devices again".into());
-                }
-                Some(selection)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string().into()),
-        }
-    };
+    let chosen = if window || playing { None } else { load_selection()? };
     if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
         return Err("the recording compartment is held".into());
     }

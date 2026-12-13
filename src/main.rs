@@ -371,7 +371,7 @@ Documents and media (engines the data's label allows; checked and logged):
                                            record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
                                            (early, it holds the rule that started it); done: the event is over
   cpt capture-audio probe <event-id> --stream    check selected CPAL inputs for one second without saving audio
-  cpt capture-audio check-stream <event-id>     inspect the live grant without opening devices
+  cpt capture-audio check-stream <event-id> [--track auto|microphone|loopback]    inspect the live grant without opening devices
   cpt capture-audio stream-mono <event-id> microphone|loopback [--to <host>]
   cpt capture-audio begin-stream|check-stream <event-id> --to <host> [--invocation <id>]
   cpt capture-audio begin-replay|check-replay <event-id> --to <host> --file <path> [--invocation <id>]
@@ -752,6 +752,31 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 accepted: &accepted,
                 started: Default::default(),
             };
+            // One request byte authorizes one fresh check. EOF closes the
+            // monitor. No queued timer ticks can masquerade as fresh approvals.
+            if let (false, false, [check @ ("check-stream" | "check-replay"), args @ .., "--invocation", id, "--watch"]) = (camera, window, rest) {
+                let mut command = vec![*check];
+                command.extend_from_slice(args);
+                command.extend(["--invocation", *id]);
+                let mut input = std::io::stdin().lock();
+                let mut output = std::io::stdout().lock();
+                let mut request = [0];
+                while input.read(&mut request).map_err(|e| e.to_string())? != 0 {
+                    if request != [1] {
+                        return Err("invalid audio check request".into());
+                    }
+                    extensions_ok(&cwd, env_session.as_deref())?;
+                    operator_program(&tool, env_session.as_deref())?;
+                    let current = cpt::work::place(hook::session_for(None, &cwd)?.as_ref(), &cwd)?;
+                    let result = cpt::capture::run(&config, &state, &current, &command, false, false, Some(&rule_hook))?;
+                    if result["authorized"] != true {
+                        return Err("audio permission ended".into());
+                    }
+                    output.write_all(&[1]).map_err(|e| e.to_string())?;
+                    output.flush().map_err(|e| e.to_string())?;
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             let report = cpt::capture::run(&config, &state, &place, rest, camera, window, Some(&rule_hook));
             // What a rule started counts toward its breaker: failures in a row hold the rule.
             if let Some(rule) = rule_hook.started.take() {

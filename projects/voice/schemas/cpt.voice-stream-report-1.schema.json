@@ -73,7 +73,25 @@
     "output_frames": {
       "type": "integer"
     },
-    "output_clock": {},
+    "output_clock": {
+      "type": ["object", "null"],
+      "properties": {
+        "resolution_ms": {"type": "integer", "minimum": 0},
+        "points": {"type": "array", "maxItems": 8192}
+      }
+    },
+    "history": {
+      "type": "object",
+      "required": ["response_timings", "interruption_timings", "captions"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["total", "omitted"],
+        "properties": {
+          "total": {"type": "integer", "minimum": 0},
+          "omitted": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
     "played": {
       "description": "Whether playback was requested for this session.",
       "type": "boolean"

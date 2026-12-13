@@ -34,15 +34,19 @@ pub struct CaptureDevices {
 pub fn programs(settings: &serde_json::Value) -> Result<BTreeMap<String, PathBuf>, String> {
     let os = crate::platform::Os::host().name();
     let reference = approved(os).ok_or("no approved capture device command profile for this OS")?;
-    let tools = reference.describe().tools;
-    let programs: BTreeMap<String, PathBuf> =
-        tools.iter().filter_map(|t| settings.get(t).and_then(|v| v.as_str()).map(|p| (t.clone(), PathBuf::from(p)))).collect();
+    let programs = registered_programs(settings);
     let job = Job { verb: INVENTORY.into(), host: Host { os: os.into(), ..Host::default() }, ..Job::default() };
     let needed = reference.plan(&job)?.steps.first().map(|s| s.tool.clone()).unwrap_or_default();
     if !programs.get(&needed).is_some_and(|p| p.is_absolute() && p.is_file()) {
         return Err(format!("capture settings need an absolute path of {needed} (\"{needed}\" = ...)"));
     }
     Ok(programs)
+}
+
+/// Collect paths without requiring the inventory tool. The approved command
+/// plan checks its own executable immediately before use.
+pub(crate) fn registered_programs(settings: &serde_json::Value) -> BTreeMap<String, PathBuf> {
+    program_settings().into_iter().filter_map(|tool| settings.get(&tool)?.as_str().map(|path| (tool, PathBuf::from(path)))).collect()
 }
 
 /// The names of the settings [`programs`] reads (for the settings' own check).

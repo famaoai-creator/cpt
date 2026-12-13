@@ -8,7 +8,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     io::{IsTerminal, Write},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicIsize, AtomicUsize, Ordering},
         mpsc, Arc,
     },
     time::{Duration, Instant},
@@ -38,6 +38,7 @@ struct Source {
 struct Monitor {
     origin: Instant,
     first_us: AtomicUsize,
+    lead: AtomicIsize,
     max_latency_us: AtomicUsize,
     high_water: AtomicUsize,
     failed: AtomicUsize,
@@ -61,19 +62,27 @@ struct Drift {
     skew: f64,
 }
 impl Drift {
-    // Smooth callback scheduling jitter. Compress one extra sample into a
-    // 20 ms packet on the faster side only when skew persists above 2 ms.
-    fn correction(&mut self, a: usize, b: usize) -> Option<usize> {
-        self.skew += (a as f64 - b as f64 - self.skew) / 50.;
-        if self.skew.abs() > 32. {
-            let index = usize::from(self.skew < 0.);
-            if [a, b][index] > FRAME_SAMPLES {
-                self.skew -= self.skew.signum();
-                return Some(index);
-            }
+    // Compare clock errors, not buffer occupancy. Device periods can differ.
+    fn correction(&mut self, leads: [isize; 2], available: [usize; 2]) -> Option<usize> {
+        self.skew += ((leads[0] - leads[1]) as f64 - self.skew) / 50.;
+        let index = usize::from(self.skew < 0.);
+        if self.skew.abs() > 32. && available[index] > FRAME_SAMPLES {
+            self.skew -= self.skew.signum();
+            return Some(index);
         }
         None
     }
+}
+
+// Both measurements refer to the first sample of the current callback.
+// Convert native sample counts only after accumulation to avoid rounding drift.
+fn clock_lead(count: u64, rate: u32, elapsed: Duration) -> isize {
+    let expected = elapsed.as_micros() as u64 * SAMPLE_RATE as u64 / 1_000_000;
+    (count * SAMPLE_RATE as u64 / u64::from(rate)) as isize - expected as isize
+}
+
+fn capture_complete(elapsed: Duration, seconds: u32, frames: usize) -> bool {
+    frames >= seconds as usize * SAMPLE_RATE as usize || (frames > 0 && elapsed >= Duration::from_secs(seconds.into()))
 }
 
 struct Encoder {
@@ -106,6 +115,9 @@ where
     f32: FromSample<T>,
 {
     let error = monitor.clone();
+    let mut count = 0u64;
+    let mut first = None;
+    let rate = config.sample_rate;
     device
         .build_input_stream(
             config,
@@ -116,10 +128,13 @@ where
                 let ts = info.timestamp();
                 let latency = ts.callback.duration_since(&ts.capture).unwrap_or_default();
                 monitor.max_latency_us.fetch_max(latency.as_micros() as usize, Ordering::Relaxed);
-                if monitor.first_us.load(Ordering::Relaxed) == 0 {
-                    let start = monitor.origin.elapsed().saturating_sub(latency);
-                    monitor.first_us.store(start.as_micros() as usize + 1, Ordering::Release);
-                }
+                let capture = monitor.origin.elapsed().saturating_sub(latency);
+                let start = *first.get_or_insert_with(|| {
+                    monitor.first_us.store(capture.as_micros() as usize + 1, Ordering::Release);
+                    capture
+                });
+                monitor.lead.store(clock_lead(count, rate, capture.saturating_sub(start)), Ordering::Relaxed);
+                count += (data.len() / encoder.channels) as u64;
                 if !encoder.encode(data) {
                     monitor.failed.store(OVERFLOW, Ordering::Release);
                 } else {
@@ -142,7 +157,7 @@ impl Source {
             return Err("unsupported CPAL input format".into());
         }
         let (tx, samples) = RingBuffer::new(CAPACITY);
-        let monitor = Arc::new(Monitor { origin, first_us: 0.into(), max_latency_us: 0.into(), high_water: 0.into(), failed: 0.into() });
+        let monitor = Arc::new(Monitor { origin, first_us: 0.into(), lead: 0.into(), max_latency_us: 0.into(), high_water: 0.into(), failed: 0.into() });
         let encoder = Encoder { channels: config.channels.into(), rate: Resampler::new(config.sample_rate, SAMPLE_RATE), samples: tx };
         let stream = match format.sample_format() {
             cpal::SampleFormat::F32 => build::<f32>(&device, &config, encoder, monitor.clone()),
@@ -233,11 +248,11 @@ pub(super) fn stream(
         authorize()?;
         source.stream.play().map_err(|e| format!("CPAL input start: {e}"))?;
     }
-    let deadline = Instant::now() + Duration::from_secs(u64::from(seconds) + 1);
+    let started = Instant::now();
     let mut check_at = Instant::now();
     let mut check = |progress: Instant, stall: &str| {
         let now = Instant::now();
-        if now >= deadline || now.duration_since(progress) > Duration::from_secs(1) {
+        if now.duration_since(progress) > Duration::from_secs(1) {
             return Err(stall.to_string());
         }
         if now >= check_at {
@@ -246,8 +261,8 @@ pub(super) fn stream(
         }
         Ok(())
     };
-    let frames = seconds as usize * SAMPLE_RATE as usize;
-    for _ in 0..frames / FRAME_SAMPLES {
+    let mut delivered = 0;
+    'capture: loop {
         let start = Instant::now();
         loop {
             check(start, "CPAL input stalled")?;
@@ -257,6 +272,11 @@ pub(super) fn stream(
                     OVERFLOW => return Err("CPAL input queue overflow".into()),
                     _ => {}
                 }
+            }
+            // A probe requests exactly one second of samples. Live capture
+            // also reserves the grant tail even on a slow hardware clock.
+            if capture_complete(if probe { Duration::ZERO } else { started.elapsed() }, seconds, delivered) {
+                break 'capture;
             }
             if !aligned {
                 let first = sources[0].monitor.first_us.load(Ordering::Acquire);
@@ -275,11 +295,17 @@ pub(super) fn stream(
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        let correction = if sources.len() == 2 { drift.correction(sources[0].samples.slots(), sources[1].samples.slots()) } else { None };
+        let correction = if sources.len() == 2 {
+            let lead = |s: &Source| s.monitor.lead.load(Ordering::Relaxed) - s.adjusted as isize;
+            drift.correction([lead(&sources[0]), lead(&sources[1])], [sources[0].samples.slots(), sources[1].samples.slots()])
+        } else {
+            None
+        };
         let mut frames = [[0; FRAME_SAMPLES]; 2];
         for (i, source) in sources.iter_mut().enumerate() {
             frames[i] = source.packet(correction == Some(i))?;
         }
+        delivered += FRAME_SAMPLES;
         let Some((tx, done)) = &pipe else { continue };
         let mut packet = Vec::with_capacity(sources.len() * FRAME_SAMPLES * 2);
         for i in 0..FRAME_SAMPLES {
@@ -312,7 +338,7 @@ pub(super) fn stream(
         .collect();
     drop(sources);
     authorize()?;
-    Ok((frames, serde_json::json!({"backend":"cpal","tracks":tracks,"sample_rate":SAMPLE_RATE})))
+    Ok((delivered, serde_json::json!({"backend":"cpal","tracks":tracks,"sample_rate":SAMPLE_RATE})))
 }
 #[cfg(test)]
 mod tests {
@@ -324,6 +350,26 @@ mod tests {
         assert!(alignment(1, 240001).is_err());
     }
     #[test]
+    fn healthy_slow_clock_ends_at_wall_budget() {
+        let seconds = 43200;
+        let frames = seconds as usize * 16000;
+        let slow = frames - frames / 10000;
+        assert!(capture_complete(Duration::from_secs(seconds as u64), seconds, slow));
+        assert!(!capture_complete(Duration::from_secs(seconds as u64 - 1), seconds, slow));
+        assert!(capture_complete(Duration::from_secs(seconds as u64 - 1), seconds, frames));
+    }
+    #[test]
+    fn different_callback_sizes_at_equal_rate_need_no_correction() {
+        let mut drift = Drift::default();
+        for i in 0..30000u64 {
+            let lead = |period| {
+                let count = i * 960 / period * period;
+                clock_lead(count, 48000, Duration::from_micros(count * 1_000_000 / 48000))
+            };
+            assert_eq!(drift.correction([lead(128), lead(1024)], [350, 850]), None);
+        }
+    }
+    #[test]
     fn bounded_skew_over_ten_minutes() {
         for sign in [-1, 1] {
             let mut drift = Drift::default();
@@ -333,7 +379,7 @@ mod tests {
                     skew += sign;
                 }
                 let jitter = if frame % 2 == 0 { 16 } else { -16 };
-                if let Some(i) = drift.correction((400 + skew + jitter) as usize, 400) {
+                if let Some(i) = drift.correction([(skew + jitter) as isize, 0], [512, 1024]) {
                     skew += if i == 0 { -1 } else { 1 };
                 }
                 assert!(skew.abs() < 64);

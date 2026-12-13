@@ -76,6 +76,20 @@ async fn make_reply(reasoning: &Reasoner<'_, '_>, tts: &Speech<'_, '_>, language
     Ok(JobResult::Synthesized { text: reply.text, pcm })
 }
 
+type Pending = (Vec<i16>, Instant, u64);
+fn enqueue(queued: &mut Option<Pending>, mut samples: Vec<i16>, end: Instant, at: u64) {
+    if let Some((mut earlier, _, _)) = queued.take() {
+        if earlier.len() + samples.len() <= super::audio::MAX_TURN_SAMPLES as usize {
+            earlier.append(&mut samples);
+            samples = earlier;
+            crate::status("busy, combined pending speech");
+        } else {
+            crate::status("pending speech exceeded 30 s, keeping the latest utterance");
+        }
+    }
+    *queued = Some((samples, end, at));
+}
+
 async fn run(
     mut input: mpsc::Receiver<Vec<i16>>,
     mut output: impl AsyncWriteExt + Unpin,
@@ -134,9 +148,8 @@ async fn run(
                     finished = true;
                 }
                 if let Some(samples)=turn.take_if_ready(finished) {
-                    if queued.replace((samples, last_voice, last_voice_sample)).is_some() {
-                        return Err("cascade exceeded one queued utterance while processing".into());
-                    }
+                    if job.is_some() && queued.is_none(){crate::status("busy, speech queued");}
+                    enqueue(&mut queued,samples,last_voice,last_voice_sample);
 
                 }
             }
@@ -199,6 +212,7 @@ async fn run(
                 if end == active.pcm.len() {
                     control(&mut output, json!({"type":"response_end","id":active.id})).await?;
                     response = None;
+                    if !finished{crate::status("listening, ready for speech");}
                 }
             }
         }
@@ -212,6 +226,19 @@ async fn control(output: &mut (impl AsyncWriteExt + Unpin), value: Value) -> Res
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+    #[test]
+    fn pending_speech_is_bounded_and_preserves_the_latest_end() {
+        let mut pending = None;
+        let now = Instant::now();
+        enqueue(&mut pending, vec![1, 2], now, 2);
+        enqueue(&mut pending, vec![3], now, 10);
+        assert_eq!(pending, Some((vec![1, 2, 3], now, 10)));
+        enqueue(&mut pending, vec![4; crate::audio::MAX_TURN_SAMPLES as usize], now, 500000);
+        let (audio, _, end) = pending.unwrap();
+        assert_eq!(end, 500000);
+        assert_eq!(audio[0], 4);
+        assert_eq!(audio.len(), crate::audio::MAX_TURN_SAMPLES as usize);
+    }
 
     #[test]
     fn rms_ignores_an_isolated_peak_but_detects_continuous_speech() {

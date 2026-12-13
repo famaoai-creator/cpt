@@ -113,6 +113,15 @@ while header := source.read(5):
         if model == "destination-fixture" and marker.exists():
             marker.write_text("input ended")
             time.sleep(5)
+        if mode == "cascade" and pathlib.Path(__file__).with_name("long-history").exists():
+            for i in range(4097):
+                rid = i + 3
+                event("response_begin", rid)
+                packet(2, json.dumps(dict(type="caption", seq=i, response_id=rid, text="x" * 1100)).encode())
+                packet(3, struct.pack("<QQQ", rid, rid * 20, rid) + bytes(640))
+                event("speech_candidate", rid)
+                event("speech_decision", rid, verdict="resume")
+                event("response_end", rid)
         packet(2, b'{"type":"end"}')
         assert not source.read(1)
         break
@@ -316,13 +325,29 @@ else:
 
         # The fixture generates PCM faster than wall time. Cross the 300 s
         # recording boundary without making CI wait five minutes.
+        missing = voice("long", "--status")
+        assert missing.returncode and b"starting worker" not in missing.stderr, missing.stderr
         terminal([cpt, "capture-audio", "select", "long", "uid:mic", "uid:loop"], compartment, env)
         grant = call("check-stream", "long")
         assert grant["expires"] == now + 420 and grant["remaining_seconds"] > 365
         assert grant["stream_input"] == "ffmpeg" and not grant["playback_granted"]
-        continuous = voice("long", "--status")
+        history_marker = base / "long-history"
+        history_marker.touch()
+        continuous = voice("long", "--status", "--output", "long.wav", mode="cascade")
+        history_marker.unlink()
         assert continuous.returncode == 0 and b"[voice] listening" in continuous.stderr, continuous.stderr
-        assert json.loads(continuous.stdout)["input_samples"] > 300 * 16000
+        summary = json.loads(continuous.stdout)
+        assert summary["input_samples"] > 300 * 16000
+        assert b"input ffmpeg" in continuous.stderr and b"playback off" in continuous.stderr
+        assert summary["history"]["response_timings"] == {"total": 4099, "omitted": 3}
+        assert summary["history"]["interruption_timings"] == {"total": 4098, "omitted": 2}
+        assert summary["history"]["captions"]["omitted"] > 1
+        assert summary["captions"][-1]["response_status"] == "completed"
+        assert summary["response_timings"][-1]["response"] == 4099
+        long_clip = compartment / "work/clips/long.wav"
+        with wave.open(str(long_clip)) as wav:
+            assert wav.getnframes() == 4099 * 320
+        long_clip.unlink()
         live = voice("pilot", "--output", "voice.wav")
         assert live.returncode == 0, live.stderr
         report = json.loads(live.stdout)
@@ -341,6 +366,21 @@ else:
         loopback_clip.unlink()
         denied = voice("pilot", provider="denied")
         assert denied.returncode != 0 and b"CPT refused the audio destination" in denied.stderr
+        # A failing spawn still closes its invocation before returning.
+        directory = base / "state/capture-io"
+        before = set(directory.glob("*.json"))
+        offline = worker.with_suffix(".offline")
+        worker.rename(offline)
+        try:
+            failure = voice("pilot", provider="destination")
+            assert failure.returncode and not failure.stdout
+            record, = set(directory.glob("*.json")) - before
+            invocation = json.loads(record.read_text())
+            assert invocation["status"] == "ended", invocation
+            assert "ended or expired" in call("check-stream", "pilot", "--to", "audio.example",
+                                              "--invocation", invocation["id"], expected=False)
+        finally:
+            offline.rename(worker)
         destination = voice("pilot", provider="destination")
         assert destination.returncode == 0, destination.stderr
         assert json.loads(destination.stdout)["destination"] == "audio.example"
@@ -617,6 +657,19 @@ else:
         assert len(list(path.parent.iterdir())) == 3
         audit = subprocess.check_output([cpt, "audit", "verify"], cwd=compartment, env=env, text=True, timeout=10)
         assert json.loads(audit)["ok"]
+        # Reading state and using the approved external player require no
+        # inventory executable. No physical devices are involved.
+        mixed = "\n".join(line for line in saved.decode().splitlines() if not line.startswith("ffmpeg ="))
+        registration.write_text('stream_input = "cpal"\n' + mixed)
+        terminal([cpt, "ext", "accept"], compartment, env)
+        call("recordings")
+        mixed_grant = call("check-stream", "pilot")
+        assert mixed_grant["stream_input"] == "cpal" and mixed_grant["playback_backend"] == "ffplay"
+        mixed_play = subprocess.run([cpt, "capture-audio", "play", "pilot"], cwd=compartment,
+                                    input=bytes(640), env=env, capture_output=True, timeout=5)
+        assert mixed_play.returncode == 0, mixed_play.stderr
+        registration.write_bytes(saved)
+        terminal([cpt, "ext", "accept"], compartment, env)
         if wasm is not None:
             with driver.open("ab") as file:
                 file.write(b"changed")
