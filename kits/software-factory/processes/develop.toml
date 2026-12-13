@@ -1,6 +1,6 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 7
+version = 8
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
@@ -16,6 +16,9 @@ open_on = { inbox = "issues" }
 # Version 7: after the factory's merge, the checks of the commit it made on the base are
 # followed until they end (tidy_merged, follow_base); a failure is told once (base_broken).
 # While the base fails, a matter about to be merged waits for it (wait_base), not held.
+# Version 8: verify goes on only with the tree that was tested and reviewed (tested): the
+# recipe's before_review has cpt run the full tests on each delivery before its reviewer, and
+# a tree written since that run is a failure of verify.
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -80,8 +83,12 @@ cause = { work = "accepted" }
 # is open to wait_person, where it is followed to its end. The
 # remote out of reach is an error: cpt holds the matter for the person, and asks again once
 # they lift the hold.
+# tested: before anything else, the connector makes sure the tree is the one the last full run
+# that passed was of (cpt's own run before the review, or verify's last one): a tree written
+# since goes back to implement like a failed test, and is tested again on delivery. A tree
+# with nothing noted (a matter under way before version 8) is tested here as before, and noted.
 [state.verify]
-actions = [{ tool = "dev:test", args = { matter = "{matter.id}", newest_base = true } }]
+actions = [{ tool = "dev:test", args = { matter = "{matter.id}", newest_base = true, tested = true } }]
 do = "dev:test"
 exclusive = "tree"
 slots = 3
