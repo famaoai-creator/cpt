@@ -58,8 +58,15 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     let out = classify::run(&root, &state, &Sorter, "program", 1000, &|_, _| None).unwrap();
     assert_eq!(out.iter().filter(|x| x.outcome == "sent").count(), 2, "{out:?}");
 
+    // A list must leave the persisted representation untouched, including whitespace.
+    let snapshot = state.join("intake/company-c/triage.json");
+    let mut data = fs::read(&snapshot).unwrap();
+    data.extend_from_slice(b"  ");
+    fs::write(&snapshot, &data).unwrap();
+
     // Mine: one, with what and by when, and a note in the queue under company-c.
     let mine = triage::list(&root, &state, None, Filter::Mine).unwrap();
+    assert_eq!(fs::read(&snapshot).unwrap(), data);
     assert_eq!(mine.len(), 1, "{mine:?}");
     assert_eq!(
         (mine[0]["compartment"].as_str(), mine[0]["todo"].as_str(), mine[0]["due"].as_str()),
@@ -88,4 +95,24 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     assert!(triage::list(&root, &state, None, Filter::Mine).unwrap().is_empty());
     let qs = cpt::queue::sync(&root, &state, 1003).unwrap();
     assert!(!qs.iter().any(|q| q.decision == "inform" && q.state == cpt::queue::State::Open));
+
+    let company = cpt::label::CompartmentId::new("company-c").unwrap();
+    for (item, at) in [("later", 100), ("earlier", 99)] {
+        let t = triage::parse("KIND: action\nWHO: org\nDUE: 2026-12-10").unwrap();
+        triage::record(&root, &state, &company, &format!("company-c/from-me/{item}"), item, "self/mail", &t, at).unwrap();
+    }
+    let rows = triage::list(&root, &state, Some(&company), Filter::Others).unwrap();
+    assert_eq!(rows[0]["item"], "company-c/from-me/earlier");
+    assert_eq!(rows[1]["item"], "company-c/from-me/later");
+    assert!(rows[2]["due"].is_null());
+}
+
+#[test]
+fn impossible_or_embedded_dates_do_not_become_deadlines() {
+    for bad in ["2026-02-29", "2100-02-29", "2026-04-31", "2026-00-01", "2026-01-00", "12026-01-01", "2026-01-011"] {
+        let t = triage::parse(&format!("KIND: action\nWHO: me\nDUE: {bad}")).unwrap();
+        assert!(t.mine());
+        assert_eq!(t.due, None);
+    }
+    assert_eq!(triage::parse("KIND: action\nDUE：2028-02-29 15:00").unwrap().due.as_deref(), Some("2028-02-29"));
 }
