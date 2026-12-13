@@ -887,7 +887,17 @@ pub fn output_within(c: Command, limit: Duration) -> Result<std::process::Output
     output_with_stdin(c, limit, std::process::Stdio::null())
 }
 
-pub(crate) fn output_with_stdin(mut c: Command, limit: Duration, stdin: std::process::Stdio) -> Result<std::process::Output, String> {
+pub(crate) fn output_with_stdin(c: Command, limit: Duration, stdin: std::process::Stdio) -> Result<std::process::Output, String> {
+    output_while(c, limit, stdin, &|| Ok(()))
+}
+
+pub(crate) fn output_while(
+    mut c: Command,
+    limit: Duration,
+    stdin: std::process::Stdio,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<std::process::Output, String> {
+    check()?;
     use std::io::Read;
     use std::process::Stdio;
     c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -914,16 +924,16 @@ pub(crate) fn output_with_stdin(mut c: Command, limit: Duration, stdin: std::pro
     let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let start = std::time::Instant::now();
     let status = loop {
-        match child.try_wait() {
+        let result = check().and_then(|()| child.try_wait().map_err(|e| e.to_string()));
+        match result {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
+            failure => {
                 crate::platform::stop(pid, crate::platform::Stop::Tree);
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{:?} took longer than {}s and was stopped", c.get_program(), limit.as_secs()));
+                return Err(failure.err().unwrap_or_else(|| format!("{:?} took longer than {}s and was stopped", c.get_program(), limit.as_secs())));
             }
-            Err(e) => return Err(e.to_string()),
         }
     };
     // Something it started may still hold the pipes: after a grace period, end its group

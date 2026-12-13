@@ -31,7 +31,50 @@ struct State {
 // callback can already have handed off one buffer to the OS when reset arrives.
 type Frame = (usize, f32);
 
+// Best-effort presentation metadata. No allocation, locking or IO on the callback.
+type Level = (usize, usize, usize);
+const MAX_METER_DELAY_MS: usize = 5_000;
+
+fn clamp_meter_delay(due_ms: usize, elapsed_ms: usize) -> usize {
+    due_ms.saturating_sub(elapsed_ms).min(MAX_METER_DELAY_MS)
+}
+
+struct Meter {
+    stop: Arc<AtomicBool>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+impl Meter {
+    fn start(mut input: Consumer<Level>, opened: Instant) -> Self {
+        use std::io::Write;
+        let stop = Arc::new(AtomicBool::new(false));
+        let end = stop.clone();
+        let writer = std::thread::spawn(move || loop {
+            let done = end.load(Acquire);
+            while let Ok((generation, due_ms, level)) = input.pop() {
+                let delay_ms = clamp_meter_delay(due_ms, opened.elapsed().as_millis() as usize);
+                if writeln!(std::io::stdout().lock(), "@{generation} {delay_ms} {level}").is_err() {
+                    return;
+                }
+            }
+            if done {
+                return;
+            }
+            pause();
+        });
+        Self { stop, writer: Some(writer) }
+    }
+}
+impl Drop for Meter {
+    fn drop(&mut self) {
+        self.stop.store(true, Release);
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
 struct Renderer {
+    meter: Option<Producer<Level>>,
     opened: Instant,
     queue: Consumer<Frame>,
     state: Arc<State>,
@@ -40,6 +83,7 @@ struct Renderer {
     waiting: usize,
     active: bool,
     generation: usize,
+    gain: f32,
 }
 
 impl Renderer {
@@ -71,6 +115,7 @@ impl Renderer {
             data.fill(T::EQUILIBRIUM);
             return;
         }
+        let mut peak = 0f32;
         let mut nonzero = 0;
         let mut signal = false;
         for frame in data.chunks_exact_mut(self.channels) {
@@ -79,10 +124,11 @@ impl Renderer {
                 // A concurrent reset may already have queued the next response.
                 if self.queue.peek().is_ok_and(|(g, _)| *g == generation) {
                     if let Ok((_, sample)) = self.queue.pop() {
-                        value = sample;
+                        peak = peak.max(sample.abs());
+                        value = sample * self.gain;
                         consumed += 1;
                         signal = true;
-                        nonzero += usize::from(sample != 0.0);
+                        nonzero += usize::from(value != 0.0);
                     }
                 } else {
                     self.active = false;
@@ -93,6 +139,9 @@ impl Renderer {
         }
         if signal {
             let due = self.opened.elapsed().saturating_add(latency).as_millis().saturating_add(1);
+            if let Some(meter) = &mut self.meter {
+                let _ = meter.push((generation, due as usize, (peak.min(1.) * 1000.) as usize));
+            }
             self.state.presentation_ms.store(due.try_into().unwrap_or(usize::MAX), Relaxed);
             self.state.nonzero.fetch_add(nonzero, Relaxed);
         }
@@ -139,6 +188,7 @@ struct Stream {
     progress: Progress,
     empty_transitions: usize,
     _stream: cpal::Stream,
+    _meter: Option<Meter>,
     queue: Producer<Frame>,
     state: Arc<State>,
     rate: u32,
@@ -147,7 +197,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(id: Option<&str>) -> Result<Self, String> {
+    fn open(id: Option<&str>, metered: bool, generation: usize, gain: f32) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = match id {
             Some(id) => host.device_by_id(&id.parse().map_err(|_| "invalid CPAL output device id; run cpt capture-audio outputs")?),
@@ -161,9 +211,17 @@ impl Stream {
             return Err("unsupported CPAL channel count or output rate".into());
         }
         let state = Arc::new(State::default());
+        state.generation.store(generation, Release);
         let (queue, consumer) = RingBuffer::new(rate as usize * 120 / 1000);
         let opened = Instant::now();
+        let (meter, reader) = if metered {
+            let (writer, reader) = RingBuffer::new(16);
+            (Some(writer), Some(Meter::start(reader, opened)))
+        } else {
+            (None, None)
+        };
         let renderer = Renderer {
+            meter,
             opened,
             queue: consumer,
             state: state.clone(),
@@ -172,6 +230,7 @@ impl Stream {
             prefill: rate as usize * 40 / 1000,
             active: false,
             generation: 0,
+            gain,
         };
         let stream = match format.sample_format() {
             cpal::SampleFormat::F32 => build::<f32>(&device, &config, renderer),
@@ -187,6 +246,7 @@ impl Stream {
             progress: Progress::default(),
             empty_transitions: 0,
             _stream: stream,
+            _meter: reader,
             queue,
             state,
             rate,
@@ -223,16 +283,18 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal:
 
 pub(super) struct Player<'a> {
     id: Option<&'a str>,
+    metered: bool,
+    generation: usize,
     gain: f32,
     stream: Option<Stream>,
 }
 
 impl<'a> Player<'a> {
-    pub(super) fn new(id: Option<&'a str>, volume: u8) -> Result<Self, String> {
+    pub(super) fn new(id: Option<&'a str>, volume: u8, metered: bool) -> Result<Self, String> {
         if volume > 100 {
             return Err("CPAL volume_percent must be between 0 and 100".into());
         }
-        Ok(Self { id, gain: volume as f32 / 100., stream: None })
+        Ok(Self { id, metered, generation: 0, gain: volume as f32 / 100., stream: None })
     }
 }
 
@@ -257,6 +319,7 @@ impl Output for Player<'_> {
     }
 
     fn reset(&mut self) {
+        self.generation += 1;
         if let Some(stream) = &mut self.stream {
             stream.state.generation.fetch_add(1, Release);
             stream.resampler = Resampler::new(INPUT_RATE, stream.rate);
@@ -265,7 +328,7 @@ impl Output for Player<'_> {
 
     fn write(&mut self, pcm: &[u8], check: &mut Check<'_>) -> Result<(), String> {
         if self.stream.is_none() {
-            self.stream = Some(Stream::open(self.id)?);
+            self.stream = Some(Stream::open(self.id, self.metered, self.generation, self.gain)?);
         }
         let stream = self.stream.as_mut().ok_or("missing CPAL stream")?;
         let deadline = Instant::now() + STALL;
@@ -287,7 +350,7 @@ impl Output for Player<'_> {
             stream.resampler.gap();
             stream.empty_transitions = transitions;
         }
-        stream.resampler.pcm16(pcm, self.gain, |sample| {
+        stream.resampler.pcm16(pcm, 1.0, |sample| {
             // Space for the whole packet was reserved above, and there is one producer.
             stream.queue.push((generation, sample)).expect("reserved space");
             stream.submitted += 1;
@@ -365,7 +428,64 @@ mod tests {
 
     fn renderer() -> (Producer<Frame>, Renderer) {
         let (tx, queue) = RingBuffer::new(64);
-        (tx, Renderer { opened: Instant::now(), queue, state: Arc::default(), channels: 2, prefill: 2, waiting: 0, active: false, generation: 0 })
+        (
+            tx,
+            Renderer {
+                meter: None,
+                opened: Instant::now(),
+                queue,
+                state: Arc::default(),
+                channels: 2,
+                prefill: 2,
+                waiting: 0,
+                active: false,
+                generation: 0,
+                gain: 1.0,
+            },
+        )
+    }
+
+    #[test]
+    fn the_meter_reflects_signal_level_independent_of_output_gain() {
+        for (gain, expected_out) in [(0.1_f32, 0.05_f32), (0.0_f32, 0.0_f32)] {
+            let (mut tx, mut r) = renderer();
+            let (meter, mut levels) = RingBuffer::new(4);
+            r.meter = Some(meter);
+            r.gain = gain;
+            let mut out = [0f32; 4];
+            tx.push((0, 0.5)).unwrap();
+            tx.push((0, -0.5)).unwrap();
+            r.fill(&mut out, Duration::from_millis(10));
+            let (_, _, level) = levels.pop().unwrap();
+            assert_eq!(level, 500);
+            assert!((out[0] - expected_out).abs() < 1e-6);
+            assert!((out[2] + expected_out).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn clamp_meter_delay_bounds_large_latency_spikes() {
+        assert_eq!(clamp_meter_delay(12_000, 1_000), MAX_METER_DELAY_MS);
+        assert_eq!(clamp_meter_delay(500, 1_000), 0);
+        assert_eq!(clamp_meter_delay(1_250, 1_000), 250);
+    }
+
+    #[test]
+    fn the_meter_only_reports_samples_sent_to_the_device() {
+        let (mut tx, mut r) = renderer();
+        let (meter, mut levels) = RingBuffer::new(4);
+        r.meter = Some(meter);
+        let mut out = [0f32; 4];
+        tx.push((0, 1.)).unwrap();
+        r.state.generation.store(1, Release);
+        tx.push((1, 0.3)).unwrap();
+        tx.push((1, -0.5)).unwrap();
+        r.fill(&mut out, Duration::from_millis(10));
+        let (generation, due, level) = levels.pop().unwrap();
+        assert_eq!((generation, level), (1, 500));
+        assert!(due >= 10);
+        r.fill(&mut out, Duration::ZERO);
+        assert!(levels.pop().is_err());
     }
 
     #[test]
