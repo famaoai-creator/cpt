@@ -116,7 +116,7 @@ fn find_location(real: &Path) -> Result<Location, String> {
     let read = |dir: &Path| -> Result<Label, String> {
         let label_path = dir.join(LABEL_FILE);
         let text = fs::read_to_string(&label_path).map_err(|e| format!("cannot read {}: {e}", label_path.display()))?;
-        Label::parse(&text).map_err(|e| format!("invalid {}: {e}", label_path.display()))
+        Label::for_location(&text).map_err(|e| format!("invalid {}: {e}", label_path.display()))
     };
     let Some(dir) = start.ancestors().find(|d| d.join(LABEL_FILE).is_file()) else {
         return Ok(match root {

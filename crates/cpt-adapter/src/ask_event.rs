@@ -58,6 +58,11 @@ pub fn of(protocol: AskProtocol, message: &Value) -> Vec<AskEvent> {
     }
 }
 
+pub fn acp_answer(session: &str, answer: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session,
+                                     "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": answer } } } })
+}
+
 /// ACP `session/update`: the answer's text, and tool calls.
 fn acp(v: &Value) -> Option<AskEvent> {
     if v["method"] != "session/update" {
@@ -149,6 +154,65 @@ fn claude(v: &Value) -> Vec<AskEvent> {
     }
 }
 
+/// The host refuses every incoming RPC request. Encode only a negative response.
+pub fn decline(rid: &Value, m: &Value, v: &Value) -> Value {
+    match m.as_str().unwrap_or_default() {
+        // ACP: the reject option the agent offers, else no choice at all.
+        "session/request_permission" => {
+            let reject = v["params"]["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")))
+                .and_then(|o| o["optionId"].as_str());
+            let outcome = match reject {
+                Some(o) => json!({ "outcome": "selected", "optionId": o }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            json!({ "jsonrpc": "2.0", "id": rid, "result": { "outcome": outcome } })
+        }
+        "mcpServer/elicitation/request" => json!({ "jsonrpc": "2.0", "id": rid, "result": { "action": "decline" } }),
+        m if m.ends_with("requestApproval") => json!({ "jsonrpc": "2.0", "id": rid, "result": { "decision": "decline" } }),
+        _ => json!({ "jsonrpc": "2.0", "id": rid, "error": { "code": -32601, "message": "cpt ask answers no requests" } }),
+    }
+}
+
+pub fn done(protocol: AskProtocol, v: &Value) -> Result<bool, String> {
+    if protocol != AskProtocol::CodexAppServer || v["method"] != "turn/completed" {
+        return Ok(false);
+    }
+    let turn = &v["params"]["turn"];
+    if turn["status"] == "failed" {
+        return Err(turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
+    }
+    Ok(true)
+}
+
+pub fn stream_input(task: &str) -> Value {
+    json!({ "type": "user", "message": { "role": "user", "content": task } })
+}
+
+pub fn stream_line(v: &Value, conversation: &mut Option<String>, on: &mut dyn FnMut(AskEvent)) -> Option<Result<String, String>> {
+    if let Some(id) = v["session_id"].as_str() {
+        *conversation = Some(id.to_owned());
+    }
+    for e in of(AskProtocol::ClaudeStreamJson, v) {
+        on(e);
+    }
+    (v["type"] == "result").then(|| if v["is_error"] == true { Err(stream_json_error(v)) } else { Ok(v["result"].as_str().unwrap_or_default().to_owned()) })
+}
+
+/// What a failed stream-json turn says: the agent's own text when it gives one (some
+/// failures come with subtype "success" and the reason in `result`), else its subtype.
+fn stream_json_error(v: &Value) -> String {
+    let subtype = v["subtype"].as_str().unwrap_or("error");
+    match v["result"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if subtype != "success" => format!("{subtype}: {t}"),
+        Some(t) => t.to_owned(),
+        None => format!("the turn failed ({subtype})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +258,19 @@ mod tests {
         let long = &of(AskProtocol::Acp, &acp_update(json!({ "sessionUpdate": "tool_call", "toolCallId": "x", "title": "あ".repeat(500) })))[0];
         assert_eq!(long.json()["title"].as_str().unwrap().chars().count(), TITLE_MAX + 1);
         assert_eq!(AskEvent::TurnEnded { index: 0, error: None }.json()["state"], "ended");
+    }
+
+    #[test]
+    fn transport_never_accepts_an_incoming_permission_or_mixes_turn_protocols() {
+        let req = json!({"params":{"options":[{"kind":"allow_once","optionId":"yes"}]}});
+        let m = json!("session/request_permission");
+        assert_eq!(decline(&json!(1), &m, &req)["result"]["outcome"]["outcome"], "cancelled");
+        let failure = json!({"method":"turn/completed","params":{"turn":{"status":"failed"}}});
+        assert!(done(AskProtocol::CodexAppServer, &failure).is_err());
+        assert!(!done(AskProtocol::Acp, &failure).unwrap());
+        let mut id = None;
+        let final_line = json!({"type":"result","session_id":"s","result":"done"});
+        assert_eq!(stream_line(&final_line, &mut id, &mut |_| {}), Some(Ok("done".into())));
+        assert_eq!(id.as_deref(), Some("s"));
     }
 }

@@ -375,7 +375,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
     }
 }
 
-/// `cpt kit check | install | status | list`.
+/// `cpt kit check | install | status | list | detach | reattach`.
 pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt kit", env_session)?;
     let config = config_dir().ok_or("HOME is not set")?;
@@ -386,6 +386,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             Ok(ExitCode::SUCCESS)
         }
         ["install", dir] => {
+            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
             let root = root_of(None, cwd).ok();
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::install(root.as_deref(), &config, Path::new(dir), &by)?;
@@ -409,6 +410,18 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let all = v["all_adopted"] == true && v["requires_satisfied"] == true;
             print_json("cpt.kit-status/1", &v);
             Ok(if all { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        [action @ ("detach" | "reattach"), name] => {
+            let root = root_of(None, cwd)?;
+            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let v = cpt::kit::relocate(&root, &config, name, *action == "detach", &by)?;
+            print_json("cpt.kit-placement/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["list", "detached"] => {
+            print_json("cpt.kit-list/1", &json!(cpt::kit::detached(&config)));
+            Ok(ExitCode::SUCCESS)
         }
         ["list"] | [] => {
             print_json("cpt.kit-list/1", &json!(cpt::kit::list(&config)));

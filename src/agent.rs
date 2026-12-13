@@ -898,8 +898,7 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
                     };
                     let turned = agent.turn_with(&task.join("\n"), told);
                     turned.and_then(|answer| {
-                        send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": agent.conversation,
-                                     "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": answer } } } }))?;
+                        send(cpt_adapter::ask_event::acp_answer(&agent.conversation, &answer))?;
                         Ok(json!({ "stopReason": "end_turn" }))
                     })
                 }

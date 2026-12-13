@@ -35,3 +35,30 @@ pub fn new(name: &str) -> Option<Arc<dyn Adapter>> {
         _ => return None,
     })
 }
+
+/// A Claude model id as the table names it: without a cloud's prefix or suffix, a date,
+/// or a Claude Code window mark (`[1m]`).
+pub fn normalize_model(model: &str) -> String {
+    let mut m = model.trim().to_ascii_lowercase();
+    if let Some(i) = m.find('[') {
+        m.truncate(i);
+    }
+    if let Some(i) = m.find("anthropic.") {
+        m = m[i + "anthropic.".len()..].to_owned();
+    }
+    for cut in ['@', ':'] {
+        if let Some(i) = m.find(cut) {
+            m.truncate(i);
+        }
+    }
+    if let Some(s) = m.strip_suffix("-v1") {
+        m = s.to_owned();
+    }
+    // A date: -YYYYMMDD.
+    if let Some(i) = m.rfind('-') {
+        if m.len() - i == 9 && m[i + 1..].bytes().all(|b| b.is_ascii_digit()) {
+            m.truncate(i);
+        }
+    }
+    m
+}

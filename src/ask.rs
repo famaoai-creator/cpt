@@ -64,6 +64,7 @@ pub struct Asked {
     pub facts: Facts,
 }
 
+use cpt_adapter::ask_event as wire;
 pub use cpt_adapter::ask_event::AskEvent;
 
 /// What [`ask`] needs.
@@ -110,18 +111,6 @@ fn lines_of(child: &mut Child) -> Result<Receiver<String>, String> {
         }
     });
     Ok(rx)
-}
-
-/// What a failed stream-json turn says: the agent's own text when it gives one (some
-/// failures come with subtype "success" and the reason in `result`), else its subtype.
-/// What to do about it is the adapter's to say (`Adapter::explain_failure`).
-fn stream_json_error(v: &Value) -> String {
-    let subtype = v["subtype"].as_str().unwrap_or("error");
-    match v["result"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if subtype != "success" => format!("{subtype}: {t}"),
-        Some(t) => t.to_owned(),
-        None => format!("the turn failed ({subtype})"),
-    }
 }
 
 fn send(stdin: &mut ChildStdin, v: &Value) -> Result<(), String> {
@@ -240,7 +229,7 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, 
 struct Rpc {
     stdin: ChildStdin,
     id: u64,
-    acp: bool,
+    protocol: AskProtocol,
 }
 
 impl Rpc {
@@ -277,25 +266,7 @@ impl Rpc {
             match (v.get("id"), v.get("method")) {
                 // A request from Codex: nobody here may answer for a person.
                 (Some(rid), Some(m)) => {
-                    let reply = match m.as_str().unwrap_or_default() {
-                        // ACP: the reject option the agent offers, else no choice at all.
-                        "session/request_permission" => {
-                            let reject = v["params"]["options"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")))
-                                .and_then(|o| o["optionId"].as_str());
-                            let outcome = match reject {
-                                Some(o) => json!({ "outcome": "selected", "optionId": o }),
-                                None => json!({ "outcome": "cancelled" }),
-                            };
-                            json!({ "jsonrpc": "2.0", "id": rid, "result": { "outcome": outcome } })
-                        }
-                        "mcpServer/elicitation/request" => json!({ "jsonrpc": "2.0", "id": rid, "result": { "action": "decline" } }),
-                        m if m.ends_with("requestApproval") => json!({ "jsonrpc": "2.0", "id": rid, "result": { "decision": "decline" } }),
-                        _ => json!({ "jsonrpc": "2.0", "id": rid, "error": { "code": -32601, "message": "cpt ask answers no requests" } }),
-                    };
+                    let reply = wire::decline(rid, m, &v);
                     send(&mut self.stdin, &reply)?;
                 }
                 (Some(rid), None) if rid == &json!(id) => {
@@ -307,36 +278,17 @@ impl Rpc {
                         return Ok(v["result"].clone());
                     }
                 }
-                (None, Some(m)) if self.acp => {
-                    let u = &v["params"]["update"];
-                    if m == "session/update" && u["sessionUpdate"] == "agent_message_chunk" {
-                        text.push_str(u["content"]["text"].as_str().unwrap_or_default());
-                    }
-                    for e in cpt_adapter::ask_event::of(AskProtocol::Acp, &v) {
-                        on(e);
-                    }
-                }
-                (None, Some(m)) => match m.as_str().unwrap_or_default() {
-                    "item/agentMessage/delta" => {
-                        text.push_str(v["params"]["delta"].as_str().unwrap_or_default());
-                        for e in cpt_adapter::ask_event::of(AskProtocol::CodexAppServer, &v) {
-                            on(e);
+                (None, Some(_)) => {
+                    for event in wire::of(self.protocol, &v) {
+                        if let AskEvent::Text(delta) = &event {
+                            text.push_str(delta);
                         }
+                        on(event);
                     }
-                    "item/started" | "item/completed" => {
-                        for e in cpt_adapter::ask_event::of(AskProtocol::CodexAppServer, &v) {
-                            on(e);
-                        }
-                    }
-                    "turn/completed" if until_turn_done => {
-                        let turn = &v["params"]["turn"];
-                        if turn["status"] == "failed" {
-                            return Err(turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
-                        }
+                    if until_turn_done && wire::done(self.protocol, &v)? {
                         return Ok(response.unwrap_or(Value::Null));
                     }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
         }
@@ -470,7 +422,7 @@ impl Session {
             }
             AskProtocol::CodexAppServer => {
                 let stdin = child.stdin.take().ok_or("agent has no stdin")?;
-                let mut rpc = Rpc { stdin, id: 0, acp: false };
+                let mut rpc = Rpc { stdin, id: 0, protocol };
                 let opened = (|| {
                     let boot = Instant::now() + Duration::from_secs(60);
                     let mut sink = String::new();
@@ -494,7 +446,7 @@ impl Session {
             }
             AskProtocol::Acp => {
                 let stdin = child.stdin.take().ok_or("agent has no stdin")?;
-                let mut rpc = Rpc { stdin, id: 0, acp: true };
+                let mut rpc = Rpc { stdin, id: 0, protocol };
                 let opened = (|| {
                     let boot = Instant::now() + Duration::from_secs(90);
                     // What a session/load replays is history, not this call's answer.
@@ -590,18 +542,11 @@ impl Session {
             match &mut self.wire {
                 Wire::Claude { stdin, conversation } => (|| {
                     let s = stdin.as_mut().ok_or("the session is closed")?;
-                    send(s, &json!({ "type": "user", "message": { "role": "user", "content": task } }))?;
+                    send(s, &wire::stream_input(task))?;
                     loop {
                         let v = next(&self.rx, deadline)?;
-                        if let Some(id) = v["session_id"].as_str() {
-                            *conversation = Some(id.to_owned());
-                        }
-                        for e in cpt_adapter::ask_event::of(AskProtocol::ClaudeStreamJson, &v) {
-                            on(e);
-                        }
-                        if v["type"] == "result" {
-                            let answer = v["result"].as_str().unwrap_or_default().to_owned();
-                            return if v["is_error"] == true { Err(stream_json_error(&v)) } else { Ok(answer) };
+                        if let Some(answer) = wire::stream_line(&v, conversation, on) {
+                            return answer;
                         }
                     }
                 })(),

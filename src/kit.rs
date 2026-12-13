@@ -36,6 +36,9 @@ pub const SCHEMA: &str = "cpt.kit/1";
 /// `cpt.kit/1` with `[requires]`.
 pub const SCHEMA_2: &str = "cpt.kit/2";
 pub const DIR: &str = "kits";
+mod lifecycle;
+pub(crate) use lifecycle::check_install;
+pub use lifecycle::relocate;
 /// The most definition types a kit may require.
 pub const MAX_REQUIRES: usize = 32;
 /// The longest `why` of a requirement.
@@ -286,6 +289,7 @@ fn installed_dir(config: &Path, name: &str) -> PathBuf {
 /// written. A file of the same name with other content is not overwritten.
 pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Result<Value, String> {
     let (k, info) = load(dir)?;
+    check_install(config, &k.name)?;
     let home = installed_dir(config, &k.name);
     let pdir = config.join(crate::process::DIR);
     fs::create_dir_all(&pdir).map_err(|e| format!("{}: {e}", pdir.display()))?;
@@ -299,8 +303,15 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         }
     }
     let sources_path = config.join(crate::matter::SOURCES_FILE);
-    let sources_text = fs::read_to_string(&sources_path).unwrap_or_default();
+    let sources_text = match fs::read_to_string(&sources_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", sources_path.display())),
+    };
     let mut sources: toml::Table = toml::from_str(&sources_text).map_err(|e| format!("{}: {e}", sources_path.display()))?;
+    if !k.source.is_empty() && sources.get("source").is_some_and(|s| !s.is_table()) {
+        return Err("sources.toml: source must be a table before installing a kit".into());
+    }
     let mut entries = toml::Table::new();
     for (id, s) in &k.source {
         let prog = s["command"].as_array().and_then(|c| c.first()).and_then(|p| p.as_str()).unwrap_or_default();
@@ -544,11 +555,26 @@ fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {
 
 /// The kits installed.
 pub fn list(config: &Path) -> Vec<Value> {
-    let Ok(rd) = fs::read_dir(config.join(DIR)) else { return Vec::new() };
+    list_in(&config.join(DIR))
+}
+
+pub fn detached(config: &Path) -> Vec<Value> {
+    list_in(&config.join(lifecycle::DETACHED))
+}
+
+fn list_in(dir: &Path) -> Vec<Value> {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut v: Vec<Value> = rd
         .flatten()
         .filter_map(|e| {
-            let text = fs::read_to_string(e.path().join("kit.toml")).ok()?;
+            let path = e.path().join("kit.toml");
+            if !e.file_type().ok()?.is_dir() || !fs::symlink_metadata(&path).ok()?.is_file() {
+                return None;
+            }
+            let text = fs::read_to_string(path).ok()?;
             let k = parse(&text).ok()?;
             Some(json!({ "kit": k.name, "version": k.version, "description": k.description, "requires": requires_json(&k), "sha256": audit::sha256_hex(text.as_bytes()) }))
         })

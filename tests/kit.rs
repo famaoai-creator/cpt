@@ -318,3 +318,87 @@ fn kit_status_takes_a_kit_name_not_a_path() {
     let err = cpt::kit::status(tmp.path(), &tmp.path().join("config"), "../outside", None).unwrap_err();
     assert!(err.contains("not a kit name"), "{err}");
 }
+
+#[test]
+fn detach_and_reattach_preserve_shared_declarations_and_operator_changes() {
+    let t = T::new();
+    let install = ["kit", "install", t.kit.to_str().unwrap()];
+    assert!(t.cpt(&install, None).0);
+    let private = t.config.join("kits/software-factory");
+    let shared = t.config.join("sources.toml");
+    let before = fs::read(&shared).unwrap();
+    let pin = t.config.join("processes/fix-issue.toml");
+    let detach = ["kit", "detach", "software-factory"];
+    let restore = ["kit", "reattach", "software-factory"];
+    assert!(!t.cpt(&detach, Some("company-b")).0);
+    assert!(!t.cpt(&["kit", "detach", "../other"], None).0);
+    let (ok, v, log) = t.cpt(&detach, None);
+    assert!(ok, "{log}");
+    assert_eq!(v["schema"], "cpt.kit-placement/1");
+    assert_eq!(v["detached"], true);
+    assert_eq!(v["shared"]["sources"][0], "gh");
+    assert!(!private.exists());
+    assert!(t.cpt(&["kit", "list"], None).1["items"].as_array().unwrap().is_empty());
+    assert_eq!(t.cpt(&["kit", "list", "detached"], None).1["items"][0]["kit"], "software-factory");
+    assert!(!t.cpt(&install, None).0);
+    assert!(!t.cpt(&detach, None).0);
+    assert_eq!(fs::read(&shared).unwrap(), before);
+    assert_eq!(fs::read_to_string(pin).unwrap(), PROCESS);
+    for file in ["kits/software-factory", "kits/software-factory/bin/dev-tool"] {
+        let error = cpt::ext::config_put(Some(&t.root), &t.config, &t.state, file, "x", None, "program").unwrap_err();
+        assert!(error.to_string().contains("detached"), "{error}");
+    }
+    assert!(!private.exists());
+    let copy = t.config.join("detached-kits/software-factory/bin/dev-tool");
+    fs::write(&copy, "changed by operator").unwrap();
+    fs::create_dir(&private).unwrap();
+    assert!(!t.cpt(&restore, None).0);
+    assert!(copy.exists());
+    fs::remove_dir(&private).unwrap();
+    let (ok, v, log) = t.cpt(&restore, None);
+    assert!(ok, "{log}");
+    assert_eq!(v["detached"], false);
+    assert_eq!(fs::read_to_string(private.join("bin/dev-tool")).unwrap(), "changed by operator");
+    assert!(!t.cpt(&restore, None).0);
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert_eq!(log.matches("placement-completed").count(), 2);
+}
+
+#[test]
+#[cfg(unix)]
+fn reattach_rejects_a_link_added_while_detached() {
+    let t = T::new();
+    assert!(t.cpt(&["kit", "install", t.kit.to_str().unwrap()], None).0);
+    assert!(t.cpt(&["kit", "detach", "software-factory"], None).0);
+    let folder = t.config.join("detached-kits/software-factory");
+    std::os::unix::fs::symlink(t.config.join("sources.toml"), folder.join("unexpected")).unwrap();
+    assert!(!t.cpt(&["kit", "reattach", "software-factory"], None).0);
+    assert!(folder.join("kit.toml").exists());
+    assert!(!t.config.join("kits/software-factory").exists());
+}
+
+#[test]
+fn placement_obeys_the_config_gate_before_moving_any_files() {
+    let t = T::new();
+    assert!(t.cpt(&["kit", "install", t.kit.to_str().unwrap()], None).0);
+    fs::write(
+        t.config.join("gate.cedar"),
+        r#"forbid (principal, action == Cpt::Action::"config", resource) when { context.file == "kits/software-factory/bin/dev-tool" };"#,
+    )
+    .unwrap();
+    let (ok, _, log) = t.cpt(&["kit", "detach", "software-factory"], None);
+    assert!(!ok && log.contains("dev-tool"), "{log}");
+    assert!(t.config.join("kits/software-factory/kit.toml").exists());
+    assert!(!t.config.join("detached-kits/software-factory").exists());
+}
+
+#[test]
+fn install_preserves_unreadable_or_malformed_shared_sources() {
+    let t = T::new();
+    for content in [b"\xff".as_slice(), b"source = 1\n"] {
+        fs::write(t.config.join("sources.toml"), content).unwrap();
+        assert!(!t.cpt(&["kit", "install", t.kit.to_str().unwrap()], None).0);
+        assert_eq!(fs::read(t.config.join("sources.toml")).unwrap(), content);
+        assert!(!t.config.join("processes/fix-issue.toml").exists());
+    }
+}

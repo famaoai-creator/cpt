@@ -57,6 +57,8 @@ fn a_waiting_proposal_is_sent_on_once_a_live_dispatch_rule_is_written() {
         cpt::autonomy::Outcome::Live { by, .. } => Some(by),
         _ => None,
     };
+    let other = cpt::CompartmentId::new("company-b").unwrap();
+    assert!(classify::run_for(&root, &state, &Sorter, "program", 1000, &by_rule, Some(&other)).unwrap().is_empty());
     // No rule yet: proposed, and it waits.
     let out = classify::run(&root, &state, &Sorter, "program", 1000, &by_rule).unwrap();
     assert_eq!(out[0].outcome, "proposed");
@@ -153,6 +155,7 @@ fn an_item_a_route_sends_where_a_filter_holds_it_waits_where_it_came_in_until_a_
     // The person lets it through: it goes on, in the route's name, and leaves where it waited.
     let held = cpt::filter::list(&state, &b);
     cpt::filter::pass(&root, &state, &b, &held[0].sha256, "person:test", "it is company-b's").unwrap();
+    assert!(classify::release_held_for(&root, &state, Some(&b)).unwrap().is_empty());
     let went = classify::release_held(&root, &state).unwrap();
     assert_eq!((went.len(), went[0].outcome, went[0].to.as_deref()), (1, "sent", Some("company-b")));
     assert_eq!((files(&root.join("company-b/inbox/from-me")), files(&root.join("self/inbox/mail"))), (1, 0));

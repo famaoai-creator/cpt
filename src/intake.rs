@@ -1103,6 +1103,11 @@ pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Res
     let all = compartments(ctx.root)?;
     let today = crate::clock::today(ctx.root)?;
     let mut out = Vec::new();
+    if let Some(id) = only {
+        if !all.iter().any(|c| &c.id == id) {
+            return Err(format!("no active compartment '{id}' to poll"));
+        }
+    }
     // A compartment past its until takes nothing in (see crate::expiry).
     for c in all.iter().filter(|c| only.is_none_or(|o| o == &c.id) && c.label.phase(&today).open()) {
         for (name, s) in &c.label.intake {

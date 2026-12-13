@@ -1030,9 +1030,12 @@ dependencies = [
 name = "cpt-perception"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cpt-adapter",
  "cpt-client",
+ "getrandom 0.2.17",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

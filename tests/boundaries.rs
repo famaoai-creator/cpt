@@ -342,6 +342,11 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
     let refused: &[(&str, &str)] = &[
         ("ppt/slides/slide", "Office archive parsing belongs to cpt-document"),
         ("xl/sharedStrings.xml", "Office archive parsing belongs to cpt-document"),
+        ("MediaApi::", "media protocol selection belongs to cpt-perception"),
+        ("predictLongRunning", "media API paths belong to cpt-perception"),
+        ("item/agentMessage/delta", "conversation events belong to cpt-adapter"),
+        ("agent_message_chunk", "conversation events belong to cpt-adapter"),
+        ("anthropic.", "model normalization belongs to cpt-adapter"),
         ("Backend::Comfyui", "generation backend names belong to cpt-perception"),
         ("pptx_remove_slides(", "slide selection belongs to cpt-document"),
         ("\"z3\"", "solver launch belongs to a proof solver driver"),

@@ -286,9 +286,17 @@ pub type ByRule<'a> = &'a dyn Fn(&crate::autonomy::Ask, &Path) -> Option<String>
 /// Items a filter kept back that are let through now (`cpt filter pass`): one whose going
 /// was decided goes on, in that decision's name; one nobody had decided is a proposal again.
 pub fn release_held(root: &Path, state: &Path) -> Result<Vec<Classified>, String> {
+    release_held_for(root, state, None)
+}
+
+/// Limit work at its source. Authorized routes still resolve against all destinations.
+pub fn release_held_for(root: &Path, state: &Path, only: Option<&CompartmentId>) -> Result<Vec<Classified>, String> {
     let all = compartments(root)?;
     let mut out = Vec::new();
     for c in &all {
+        if only.is_some_and(|id| id != &c.id) {
+            continue;
+        }
         for name in c.label.intake.keys() {
             let held: Vec<Pending> = load(root, state, &c.id, name)?.items.into_iter().filter(|p| p.held_for.is_some()).collect();
             if held.is_empty() || crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("source:{}/{name}", c.id)])?.is_some() {
@@ -338,6 +346,19 @@ pub fn release_held(root: &Path, state: &Path) -> Result<Vec<Classified>, String
 /// Ask the classifiers about the items waiting, at most each source's `classify_daily`
 /// a day, and act on their word. `rule`: what decides a proposal in a rule's name.
 pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rule: ByRule) -> Result<Vec<Classified>, String> {
+    run_for(root, state, agent, by, now, rule, None)
+}
+
+/// Limit work at its source. Authorized routes still resolve against all destinations.
+pub fn run_for(
+    root: &Path,
+    state: &Path,
+    agent: &dyn Agent,
+    by: &str,
+    now: i64,
+    rule: ByRule,
+    only: Option<&CompartmentId>,
+) -> Result<Vec<Classified>, String> {
     let all = compartments(root)?;
     let today: String = crate::clock::rfc3339(now).chars().take(10).collect();
     let policy = match cpt_client::env::config_dir() {
@@ -346,6 +367,9 @@ pub fn run(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64, rul
     };
     let mut out = Vec::new();
     for c in &all {
+        if only.is_some_and(|id| id != &c.id) {
+            continue;
+        }
         for (name, s) in c.label.intake.iter().filter(|(_, s)| s.classify.is_some()) {
             // A hold of the compartment or the source stops its classifier.
             if crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("source:{}/{name}", c.id)])?.is_some() {

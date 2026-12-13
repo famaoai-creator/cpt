@@ -36,7 +36,7 @@ pub fn accepts_reference(e: &Engine) -> bool {
 }
 
 pub fn accepts_video(e: &Engine) -> bool {
-    e.generation_model.as_ref().is_some_and(|m| m.api == cpt_perception::MediaApi::Videos)
+    e.generation_model.as_ref().is_some_and(|m| m.api.supports_video_edit())
 }
 
 fn remote(e: &Engine) -> bool {

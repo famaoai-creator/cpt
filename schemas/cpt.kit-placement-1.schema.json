@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-placement/1",
+  "title": "Placement of a kit's private folder",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema","kit","version","sha256","detached","files","shared","next"],
+  "properties": {
+    "schema": {"const":"cpt.kit-placement/1"},
+    "kit": {"type":"string"},
+    "version": {"type":"integer"},
+    "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "detached": {"type":"boolean"},
+    "files": {"type":"integer","minimum":1},
+    "shared": {
+      "type":"object",
+      "required":["sources","processes","skills"],
+      "properties":{
+        "sources":{"type":"array","items":{"type":"string"}},
+        "processes":{"type":"array","items":{"type":"string"}},
+        "skills":{"type":"array","items":{"type":"string"}}
+      }
+    },
+    "next": {"type":"string"}
+  }
+}
