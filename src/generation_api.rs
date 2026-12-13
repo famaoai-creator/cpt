@@ -371,22 +371,6 @@ pub(crate) fn read_prompt(input: &Path) -> Result<String, String> {
     Ok(prompt)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_truncated_boxes_and_audio_only_files() {
-        let audio = b"\0\0\0\x10ftypisom0000\0\0\0\x2cmoov\0\0\0\x24trak\0\0\0\x1cmdia\0\0\0\x14hdlr00000000soun\0\0\0\x09mdatY";
-        assert!(!mp4(audio));
-        let mut video = audio.to_vec();
-        video[56..60].copy_from_slice(b"vide");
-        assert!(mp4(&video));
-        for i in 0..video.len() {
-            assert!(!mp4(&video[..i]));
-        }
-    }
-}
-
 pub(crate) struct Request<'a> {
     pub action: &'a Action,
     pub edit: bool,
@@ -464,4 +448,20 @@ pub(crate) fn generate(
         payload["job_id"] = h.receipt()["id"].clone();
     }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_truncated_boxes_and_audio_only_files() {
+        let audio = b"\0\0\0\x10ftypisom0000\0\0\0\x2cmoov\0\0\0\x24trak\0\0\0\x1cmdia\0\0\0\x14hdlr00000000soun\0\0\0\x09mdatY";
+        assert!(!mp4(audio));
+        let mut video = audio.to_vec();
+        video[56..60].copy_from_slice(b"vide");
+        assert!(mp4(&video));
+        for i in 0..video.len() {
+            assert!(!mp4(&video[..i]));
+        }
+    }
 }
