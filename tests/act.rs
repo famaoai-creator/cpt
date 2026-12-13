@@ -1130,6 +1130,45 @@ fn a_connector_that_ends_before_it_answers_is_known_at_once_and_the_outcome_stay
 }
 
 #[test]
+fn a_write_unanswered_when_the_session_closes_first_is_recorded_before_its_bridge_ends() {
+    let t = T::new();
+    t.policy(LIVE);
+    t.launch("r1", None);
+    // The connector ends without an answer only once the bridge closed its stdin, which the
+    // bridge does after the session closed its own: the order is sure, whatever the load.
+    fs::write(t.base.join("late.py"), FAKE.replace("        seen.flush()\n", "        seen.flush()\n        sys.stdin.read()\n        sys.exit(1)\n")).unwrap();
+    let (answer, all) = t.try_call("fake", "late.py", "r1", "create_issue", json!({ "title": "x" }));
+    assert!(answer.is_none(), "no answer is made up: {all}");
+    assert_eq!(t.seen().len(), 1, "the call reached the connector: it may have been made");
+    let acts = t.acts();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert_eq!((acts[0]["status"].as_str(), acts[0]["outcome"].as_str()), (Some("done"), Some("unknown")), "{acts:?}");
+    // An answer that comes after the session closed is still the write's outcome.
+    fs::write(t.base.join("slow.py"), FAKE.replace("        seen.flush()\n", "        seen.flush()\n        sys.stdin.read()\n")).unwrap();
+    let (answer, all) = t.try_call("fake", "slow.py", "r1", "create_issue", json!({ "title": "y" }));
+    assert!(answer.is_some(), "{all}");
+    let acts = t.acts();
+    assert_eq!(acts.iter().filter(|a| a["status"] == "done" && a["outcome"] == "ok").count(), 1, "{acts:?}");
+}
+
+#[test]
+fn a_bridge_whose_connector_ended_decides_no_more_writes() {
+    let t = T::new();
+    t.policy(LIVE);
+    t.launch("r1", None);
+    let env = |k: &str| match k {
+        "CPT_RUN" => Some("r1".to_owned()),
+        "CPT_ROOT" => Some(t.root.display().to_string()),
+        _ => None,
+    };
+    let bridge = cpt::mcp_bridge::Policy::load("fake", &env);
+    bridge.ended();
+    let v = bridge.decide(Some(&json!(9)), "create_issue", &json!({ "title": "x" }));
+    assert!(matches!(&v, cpt::mcp_bridge::Verdict::Refuse(why) if why.contains("the connector ended")), "{v:?}");
+    assert!(t.acts().is_empty(), "nothing is recorded as being made");
+}
+
+#[test]
 fn a_states_do_of_unknown_outcome_is_asked_again_only_once_someone_says_it_was_not_made() {
     let t = T::new();
     t.use_process(SHIP);
