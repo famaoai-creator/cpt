@@ -55,11 +55,20 @@ Tools:
               through cpt's act decision like publish.
   merge_notes whether the PR may be merged as it is now, and the whole difference with the
               tests it removes or changes, written to DEV_MCP_REVIEWS/<matter>.merge.md for a
-              second reader. Where the base's own checks fail it answers an error, so cpt holds
-              the matter and the person is told: no merge is made by the factory until then.
+              second reader. Where the base's own checks fail it answers `base`: the matter
+              waits for the base (no hold), and no merge is made by the factory until it
+              passes. The first to see a commit of the base fail (this, or base_checks) answers
+              an error instead, so cpt holds that one matter and the person is told once
+              (DEV_MCP_REVIEWS/base.told). Where whether they pass cannot be known, an error:
+              cpt holds the matter.
   merge       the PR merged at the commit `sha`, by DEV_MCP_MERGE_METHOD (merge, squash or
               rebase; default merge). Irreversible: only the person, or a rule of theirs that
               says so. Everything merge_notes looked at is looked at again first.
+  base_checks after the factory's merge, once the source said the checks of the commit it made
+              on the base ended: success when they passed, or when the person was told of
+              that commit already; else an error that names the commit and the checks that
+              failed, so cpt holds that one matter and the person is told. Nothing is
+              reverted or repaired.
 
 With `matter` (the process passes {matter.id}), test, checks and publish work in that
 matter's tree. Its first publish opens the PR; a later one (after review) adds a commit to the
@@ -380,6 +389,10 @@ TOOLS = [{
     "name": "merge",
     "description": "Merge the matter's pull request at the commit `sha`, if everything merge_notes looked at still holds and its text is still the one of notes_sha256; GitHub is told the commit. Irreversible. `notes` and `reader` are for whoever decides. Returns status success, again or person (not merged, with why).",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}, "sha": {"type": "string"}, "notes": {"type": "string"}, "notes_sha256": {"type": "string"}, "reader": {"type": "string"}}, "required": ["matter", "repo", "pr", "sha", "notes_sha256"]}
+}, {
+    "name": "base_checks",
+    "description": "After the factory merged the matter's pull request: whether the checks of the commit the merge made on the base passed. Writes nothing to GitHub. Returns status success (passed, passes again, or told already), or error naming the commit and the checks that failed (cpt holds the matter: the person is told, once per commit).",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
 }]
 
 def tree_of(matter):
@@ -1250,7 +1263,6 @@ def rerun_failed(args):
 
 NOTES_MOST = 300_000  # the most a second reader is given (bytes): a larger change is the person's
 FILES_PAGES = 30      # GitHub lists at most 3000 files of a pull request
-BASE_COMMITS = 10     # how far back the base is looked at for a commit whose checks have ended
 POINTED_MOST = 200    # the tests pointed out one by one; the number of the others is said
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # What a project may say better (the definition's `merge`): which files hold tests.
@@ -1267,26 +1279,47 @@ def told(text):
 
 class Stop(Exception):
     """Why the pull request is not merged now, and what that means: `again` (something moved:
-    the review looks anew), `person` (it is theirs to merge), `hold` (nothing is merged by
-    the factory until they looked)."""
-    def __init__(self, what, why):
+    the review looks anew), `person` (it is theirs to merge), `base` (the base itself fails:
+    the matter waits until it passes again), `hold` (nothing is merged by the factory until
+    they looked). `commit`: for `base`, the base's commit that fails."""
+    def __init__(self, what, why, commit=None):
         super().__init__(why)
         self.what = what
+        self.commit = commit
+
+def short(names):
+    return names if len(names) <= 90 else names[:89] + "…"
+
+TOLD_KEPT = 100  # the newest commits of a failing base the person was told of, remembered
+
+def first_to_tell(commit):
+    """Whether the person is yet to be told that the base fails at `commit`, recorded at once:
+    whichever comes first, base_checks after the factory's merge or merge_notes of a matter about
+    to be merged (the base broken by anyone), holds its matter and tells; the rest wait without a
+    hold. Kept beside the matters' notes, as `base.told` (a matter's id has no '.'), locked
+    while it is read and written, as matters run at once."""
+    os.makedirs(REVIEWS, exist_ok=True)
+    with open(os.path.join(REVIEWS, "base.told"), "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        seen = f.read(TOLD_KEPT * 70).split()
+        if commit in seen:
+            return False
+        f.seek(0)
+        f.truncate()
+        f.write("\n".join((seen + [commit])[-TOLD_KEPT:]) + "\n")
+        return True
 
 def base_passes(rules, repo, base):
-    """The newest commit of the base whose checks have ended, all passed. Failed (or not to be
-    known) stops every automatic merge, not this one alone."""
-    at = urllib.parse.quote(base, safe="")
-    for c in gh_get(f"/repos/{repo}/commits?sha={at}&per_page={BASE_COMMITS}"):
-        checks, whole = rules.observed(gh_get, repo, c["sha"])
-        failed = [x["name"] for x in checks if x["state"] == "failed"]
-        if failed or not whole:
-            said = rules.line(", ".join(failed)) or "more checks than are read"
-            said = said if len(said) <= 90 else said[:89] + "…"
-            raise Stop("hold", f"{base} itself fails at {c['sha'][:12]} ({said}): no automatic merge until you repair it (or undo the merge: the kit's README) and lift the hold")
-        if checks and all(x["state"] != "pending" for x in checks):
-            return c["sha"]
-    raise Stop("hold", f"automatic merging is held: none of the newest {BASE_COMMITS} commits of {base} has checks that ended, so nothing would tell of a merge that breaks it")
+    """The newest commit of the base whose checks have ended, all passed. Failed stops every
+    automatic merge, not this one alone, until it passes again; not to be known, until the
+    person looked. The same word as the source's fact base.checks."""
+    word = rules.base_of(gh_get, repo, base)
+    if word["state"] == "passed":
+        return word["commit"]
+    if word["state"] == "failed":
+        raise Stop("base", f"{base} itself fails at {word['commit'][:12]} ({short(word['names'])}): no automatic merge until it passes again", word["commit"])
+    raise Stop("hold", f"automatic merging is held: {word['why']}, so nothing would tell of a merge that breaks it; lift the hold once it does")
 
 def changed_files(rules, repo, pull, pr, merge):
     """Every file of the pull request with its difference, as GitHub has them. Stops where one
@@ -1415,7 +1448,11 @@ def merge_notes(args):
         if len(text) > NOTES_MOST:
             raise Stop("person", f"the change is {len(text)} bytes to read, more than the {NOTES_MOST} a second reader is given")
     except Stop as e:
-        # An error's summary becomes the reason of cpt's hold: there the person is told.
+        # An error's summary becomes the reason of cpt's hold: there the person is told. A base
+        # that fails is told once, by the first matter to see it; the others wait for it.
+        if e.what == "base" and first_to_tell(e.commit):
+            return {"status": "error", "summary": told(f"{e}. Told once, here: the other matters wait and go on when it passes. "
+                                                       "Nothing is reverted. Lift this hold: this one waits too")}, True
         return {"status": "error" if e.what == "hold" else e.what, "summary": told(str(e))}, e.what == "hold"
     os.makedirs(REVIEWS, exist_ok=True)
     with open(merge_path(matter), "wb") as f:
@@ -1476,6 +1513,42 @@ def merge(args):
             return {"status": "error", "sha": sha, "summary": told(f"not merged: {refused}")}, True
     return {"status": "success", "sha": sha, "merge_commit": str(done.get("sha") or ""), "checks": seen["line"], "checks_read": len(seen["checks"]), "base": seen["base"],
             "summary": f"{repo}#{pr} merged at {sha[:12]}"}, False
+
+def base_checks(args):
+    """After the factory merged: the checks of the commit its merge made on the base, once they
+    ended. Passed: success. Failed: an error that names the commit and the checks, so cpt holds
+    this one matter and the person is told; the others wait for the base (merge_notes). Nothing
+    is reverted or repaired here. Not ended, or not to be read: an error that says so. Asked
+    again once the hold is lifted, a base that passes again by then (repaired) is success too:
+    the merge's own commit fails for ever."""
+    _, repo, pull, bad = pull_of(args)
+    if bad:
+        return bad
+    rules = gh_review()
+    ref = str((pull.get("base") or {}).get("ref", ""))
+    sha, base = pull.get("merge_commit_sha") or "", rules.line(ref)
+    if not pull.get("merged") or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return {"status": "error", "summary": f"{repo}#{args['pr']} is not merged: no commit of it on {base} to follow"}, True
+    word = rules.commit_word(gh_get, repo, sha, True)
+    merged = f"the factory's merge of {repo}#{args['pr']}"
+    if word and word["state"] == "passed":
+        return {"status": "success", "commit": sha, "summary": f"{base} passes at {sha[:12]}, {merged}"}, False
+    # Only once the merge's commit failed: base_of stops at the first commit, newest first,
+    # whose checks failed or all ended, and the merge's commit is such a one; so a commit that
+    # passes there is newer than it, never older.
+    now = rules.base_of(gh_get, repo, ref) if word and word["state"] == "failed" else {}
+    if now.get("state") == "passed":
+        return {"status": "success", "commit": sha, "summary": f"{base} passes again at {now['commit'][:12]}, after {merged} at {sha[:12]}"}, False
+    if word and word["state"] == "failed" and not first_to_tell(sha):
+        # Told already: by a matter about to be merged that saw it first, or by this one
+        # before its hold was lifted.
+        return {"status": "success", "commit": sha, "summary": f"{base} fails at {sha[:12]}, {merged}: you were told already"}, False
+    if word and word["state"] == "failed":
+        return {"status": "error", "commit": sha, "failed": word["names"], "summary": told(
+            f"{base} fails at {sha[:12]}, {merged}: {short(word['names'])}. No automatic merge until it passes; the others wait. "
+            "Nothing is reverted: repair it or undo the merge (the kit's README)")}, True
+    why = word["why"] if word else "its checks have not all ended"
+    return {"status": "error", "commit": sha, "summary": told(f"whether {base} passes at {sha[:12]}, {merged}, is not known: {why}")}, True
 
 # --- the matter's change on the newest base ----------------------------------------------
 
@@ -1696,7 +1769,7 @@ def call(rid, params):
     tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "remove": remove, "rename": rename,
             "publish": publish, "workspace": workspace,
             "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
-            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge}.get(name) if isinstance(name, str) else None
+            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks}.get(name) if isinstance(name, str) else None
     if tool is None:
         error(rid, -32602, "unknown tool")
         return
