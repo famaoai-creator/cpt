@@ -21,7 +21,6 @@ struct T {
 
 impl T {
     fn new() -> T {
-        tree::apart_here();
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let t = T { root: base.join("tree"), state: base.join("state"), config: base.join("config"), _tmp: tmp };
@@ -36,7 +35,7 @@ impl T {
         t
     }
     fn cpt(&self) -> Cpt {
-        Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(self.root.join("company-a")).env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", &self.config)
+        Cpt::new(env!("CARGO_BIN_EXE_cpt")).apart().in_dir(self.root.join("company-a")).env("CPT_STATE_DIR", &self.state).env("CPT_CONFIG_DIR", &self.config)
     }
     fn raw(&self, args: &[&str]) -> (bool, String) {
         let out = tree::cpt()
@@ -421,6 +420,7 @@ fn the_clients_folder_variables_are_the_ones_cpt_reads() {
     // A program gives cpt other folders by cpt_client::env's names: cpt must read them.
     let t = T::new();
     let a = Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+        .apart()
         .in_dir(t.root.join("company-a"))
         .env(cpt_client::env::STATE_DIR, &t.state)
         .env(cpt_client::env::CONFIG_DIR, &t.config)
@@ -429,6 +429,7 @@ fn the_clients_folder_variables_are_the_ones_cpt_reads() {
     assert_eq!(a.value["config"].as_str().map(PathBuf::from), Some(t.config.clone()), "{}", a.value);
     // ext status keeps its baseline in the state folder.
     Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+        .apart()
         .in_dir(t.root.join("company-a"))
         .env(cpt_client::env::STATE_DIR, &t.state)
         .env(cpt_client::env::CONFIG_DIR, &t.config)

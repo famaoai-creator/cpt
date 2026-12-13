@@ -217,6 +217,8 @@ cpt ext accept                    # 人が見て受け入れる
 
 プログラムが cpt を起動するときは、答えの形にかかわらず、必ずこのクライアントを通します。自分で `Command::new(cpt)` を組み立てると、環境変数の絞り込み（cpt が読む変数と利用者の基本の変数だけを渡す）と `cpt.error/1` の種類が抜け落ちるためです。
 
+`Cpt::new` は、呼び出し元のセッションの変数（`CPT_SESSION`、`CPT_RUN` など）と cpt のフォルダ（`CPT_CONFIG_DIR`、`CPT_STATE_DIR` など）をそのまま渡します。`projects/` のプログラムは、自分を起動したセッションや人の代わりに cpt を呼ぶので、これを使います。呼び出し元とは別の cpt を起動するとき（テストなど）は `Cpt::new(..).apart()` にします。呼び出し元の `CPT_*` は1つも渡さず、`env` で渡したものだけが届きます。
+
 | 答えの形 | 呼び方 |
 |---|---|
 | JSON 1つ | `call`、`call_bounded`（答えの上限つき）、`send`・`send_bounded`（標準入力に要求）、`call_async`（`tokio` 機能） |

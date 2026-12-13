@@ -42,14 +42,25 @@ fn a_callers_cpt_variables_and_folders_do_not_reach_the_cpt_a_test_starts() {
     tree::apart(&mut sh);
     outside(&answer(sh.args(["-c", "exec \"$0\" caller", env!("CARGO_BIN_EXE_cpt")]).current_dir(t.root.join("b"))));
 
-    // The client passes this process's variables on: before, a session; after
-    // `apart_here`, none of them, and the own folders.
+    // The client passes this process's session on, as a program under a session means it
+    // to; apart, it passes none of this process's cpt variables, only those given to it.
     let client = cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(t.root.join("b"));
     assert_eq!(answer(&mut client.command(&["caller"]))["session"], true);
-    tree::apart_here();
+    assert_eq!(client.require_operator("this test").unwrap_err().kind, "people_only");
+    let client = client.apart();
     outside(&answer(&mut client.command(&["caller"])));
+    let client = client.env(cpt_client::env::CONFIG_DIR, &t.config).env(cpt_client::env::STATE_DIR, &t.state);
     client.require_operator("this test").unwrap();
     let v = answer(&mut client.command(&["ext", "files"]));
-    assert!(!std::path::Path::new(v["config"].as_str().unwrap()).starts_with(&real), "{v}");
+    assert_eq!(v["config"].as_str().map(std::path::PathBuf::from), Some(t.config.clone()), "{v}");
+
+    // The box's probe starts cpt inside the box: with none of this process's cpt variables.
+    let seen = t.base.join("probe-env");
+    let probe = t.base.join("probe.sh");
+    tree::program(&probe, &format!("#!/bin/sh\nenv > '{}'\nexit 1\n", seen.display()));
+    let none = |_: &cpt::platform::Confine, inner: &[String]| Ok(inner.to_vec());
+    let _ = cpt::platform::probe_with(&none, false, Some(&[probe.display().to_string()]));
+    let env = std::fs::read_to_string(&seen).unwrap();
+    assert!(env.contains("PATH=") && !env.lines().any(|l| l.starts_with("CPT_")), "{env}");
     assert!(!real.exists(), "something was written in the caller's folders");
 }

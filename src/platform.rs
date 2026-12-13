@@ -879,6 +879,13 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
         let (program, args) = argv.split_first().ok_or("the sandbox driver returned an empty command")?;
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
+        // The probe's cpt (`__netprobe`) needs nothing of a session's or a caller's cpt: a
+        // `CPT_RUN` would hold it to a launch whose tree the box hides, and it would fail.
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("CPT_") {
+                cmd.env_remove(k);
+            }
+        }
         let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(60))?;
         drop(listener);
         let out = String::from_utf8_lossy(&o.stdout);

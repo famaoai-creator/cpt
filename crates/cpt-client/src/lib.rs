@@ -316,6 +316,7 @@ pub struct Cpt {
     exe: PathBuf,
     dir: Option<PathBuf>,
     vars: Vec<(String, std::ffi::OsString)>,
+    apart: bool,
 }
 
 /// An answer, and whether cpt said it held (exit 0) or not (exit 1, e.g. an expectation).
@@ -327,7 +328,17 @@ pub struct Answer {
 
 impl Cpt {
     pub fn new(exe: impl Into<PathBuf>) -> Cpt {
-        Cpt { exe: exe.into(), dir: None, vars: Vec::new() }
+        Cpt { exe: exe.into(), dir: None, vars: Vec::new(), apart: false }
+    }
+
+    /// Pass none of this process's `CPT_*` variables on (its session, its cpt's folders):
+    /// cpt gets only those given with [`Cpt::env`]. For a program that starts a cpt of its
+    /// own, apart from the one it runs under (tests). Without it, the session and folders
+    /// are passed on, as the programs under `projects/` mean them to be: they act for the
+    /// session or the person that started them.
+    pub fn apart(mut self) -> Cpt {
+        self.apart = true;
+        self
     }
 
     /// Give cpt this variable too (e.g. `CPT_CONFIG_DIR`), over this process's.
@@ -347,7 +358,7 @@ impl Cpt {
     pub fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(&self.exe);
         c.args(args).env_clear();
-        for k in kept() {
+        for k in kept().filter(|k| !(self.apart && k.starts_with("CPT_"))) {
             if let Some(v) = std::env::var_os(k) {
                 c.env(k, v);
             }
@@ -569,7 +580,7 @@ impl Cpt {
         if !self.exe.is_absolute() {
             return Err(err("usage", "CPT executable must be an absolute path"));
         }
-        if session_vars_set() {
+        if self.session_vars_set() {
             return Err(err("people_only", "extension settings require an operator process"));
         }
         let answer = self.settings(ext)?;
@@ -642,7 +653,7 @@ impl Cpt {
     /// `people_only`) at once when a session's variables are set, else as `cpt caller`
     /// says, so removing the variables does not get a session past it.
     pub fn require_operator(&self, what: &str) -> Result<(), Error> {
-        if session_vars_set() {
+        if self.session_vars_set() {
             return Err(err("people_only", format!("{what} is the operator's: it does not run inside an agent session")));
         }
         let c = self.caller()?;
@@ -658,11 +669,16 @@ impl Cpt {
         }
         Ok(())
     }
-}
 
-/// Whether one of a session's variables is set in this process.
-fn session_vars_set() -> bool {
-    SESSION_VARS.iter().any(|key| std::env::var_os(key).is_some())
+    /// Whether one of a session's variables is set for the cpt this client starts: this
+    /// process's, or, [`Cpt::apart`], those given to the client. Either way `cpt caller`
+    /// decides after it (a session that drops its variables is found among the parents).
+    fn session_vars_set(&self) -> bool {
+        if self.apart {
+            return self.vars.iter().any(|(k, _)| SESSION_VARS.contains(&k.as_str()));
+        }
+        SESSION_VARS.iter().any(|key| std::env::var_os(key).is_some())
+    }
 }
 
 /// Read a pipe apart (keeping the first [`MAX_DIAGNOSTICS`] bytes) so that it never fills.

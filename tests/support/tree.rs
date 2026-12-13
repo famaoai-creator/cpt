@@ -84,26 +84,6 @@ pub fn apart(c: &mut Command) {
     c.current_dir(own).env("CPT_CONFIG_DIR", own.join("config")).env("CPT_STATE_DIR", own.join("state"));
 }
 
-/// For a test program that starts cpt through `cpt_client::Cpt`, which passes this
-/// process's session variables and folders on and cannot drop one: every `CPT_*` variable
-/// is taken from this process itself, once, and the own empty config and state folders
-/// named. Call it first in each test of the file, before any variable the test sets.
-pub fn apart_here() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        for (k, _) in std::env::vars_os() {
-            let k = k.to_string_lossy().into_owned();
-            // `CPT_TEST_*` are the tests' own (which image, which binary), not cpt's.
-            if k.starts_with("CPT_") && !k.starts_with("CPT_TEST_") {
-                std::env::remove_var(k);
-            }
-        }
-        let own = own_folders();
-        std::env::set_var("CPT_CONFIG_DIR", own.join("config"));
-        std::env::set_var("CPT_STATE_DIR", own.join("state"));
-    });
-}
-
 /// Keep every `CPT_*` variable of this process from `c` (what the test sets on `c`
 /// afterwards is passed).
 pub fn without_cpt_env(c: &mut Command) {
