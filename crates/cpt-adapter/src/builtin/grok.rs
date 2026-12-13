@@ -67,6 +67,37 @@ fn home(r: &Rules) -> String {
 }
 
 impl Adapter for Grok {
+    fn media_job(&self, output: &str) -> Option<crate::MediaJob> {
+        let tool = match output {
+            "image" => "image_gen",
+            "video" => "video_gen",
+            _ => return None,
+        };
+        Some(crate::MediaJob {
+            accepts_reference: false,
+            reference_args: &[],
+            home_var: "GROK_HOME",
+            env: &[],
+            auth_sets: &[&[crate::MediaAuthFile { source: ".grok/auth.json", target: "auth.json", optional: false }]],
+            files: Vec::new(),
+            output_dirs: &[],
+            tool,
+            args: &[
+                "--prompt-file",
+                "prompt.txt",
+                "--tools",
+                "{tool}",
+                "--allow",
+                "{tool}",
+                "--no-memory",
+                "--disable-web-search",
+                "--no-subagents",
+                "--output-format",
+                "json",
+            ],
+        })
+    }
+
     fn describe(&self) -> Describe {
         Describe {
             can_disable_subagents: true,

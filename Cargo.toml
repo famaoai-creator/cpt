@@ -32,6 +32,8 @@ toml = "0.8"
 # (the same on every machine, whatever the OS has).
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
+image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
+base64 = "0.22"
 ureq = { version = "3", features = ["json"] }
 # The OS's credential stores: the macOS keychain and the Windows Credential Manager,
 # called directly (a value is never a program's argument). Linux: cpt's own file, opt-in.
@@ -54,8 +56,6 @@ winapi-util = "=0.1.11"
 cpt-client = { path = "crates/cpt-client", features = ["tokio"] }
 tempfile = "3"
 wat = "1"
-# Pictures for the screenshot tests (the version cpt-document already builds).
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Validate real cpt JSON output against the versioned schemas in integration tests.
 jsonschema = { version = "=0.61.2", default-features = false }
 

@@ -214,6 +214,14 @@ fn tools() -> Value {
               with engines the data's label allows. engine: only these, in this order; try: first (default), \
               chain (the next when one fails) or all (every one, a file each: <name>.<engine>.<ext>).",
             json!({ "kind": { "type": "string", "enum": ["image", "video", "music"] }, "path": path,
+                     "source_video":{"type":"string","description":"One MP4 file for video editing, including its audio and metadata"},
+                     "submit":{"type":"boolean","description":"Start a new video job with one explicit engine and first strategy. Use results[0].payload.id with poll or resume. Repeating submit may incur another charge."},
+                     "poll":{"type":"string","description":"Read video job progress once, with the original request arguments"},
+                     "resume":{"type":"string","description":"Wait and download a submitted video, with the original request arguments"},
+                     "reference":{"type":"string","description":"One PNG or JPEG file for an edit or image-to-video generation"},
+                     "prefer":{"type":"string","enum":["local","cheapest","quality"]},
+                     "local":{"type":"boolean","description":"Only engines with no network access"},
+                     "max_estimate_microusd":{"type":"integer","minimum":0,"description":"Limit the sum of configured per-attempt estimates, in millionths of a USD"},
                      "out": { "type": "string", "description": "the file to write, inside your compartment's work/ (e.g. work/cover.png)" },
                      "engine": list, "try": { "type": "string", "enum": ["first", "chain", "all"] } }),
             &["kind", "path", "out"]
@@ -1341,7 +1349,17 @@ impl Server {
                 if name == "generate" && !verb.generates() {
                     return Err("kind is image, video or music".into());
                 }
-                let engines = strings("engine");
+                let engines = if name == "generate" && a.get("engine").is_some_and(|v| !v.is_null()) {
+                    match &a["engine"] {
+                        serde_json::Value::String(n) if !n.is_empty() => vec![n.clone()],
+                        serde_json::Value::Array(names) if !names.is_empty() && names.iter().all(|n| n.as_str().is_some_and(|s| !s.is_empty())) => {
+                            strings("engine")
+                        }
+                        _ => return Err("engine must name the requested engine(s)".into()),
+                    }
+                } else {
+                    strings("engine")
+                };
                 let pick = perceive::Pick { engines, strategy: a["try"].as_str().map(str::parse).transpose()?.unwrap_or_default() };
                 let out = a["out"].as_str().map(PathBuf::from);
                 if let (Some(o), Some(name), Some(s)) = (&out, &self.role, &self.session) {
@@ -1352,11 +1370,33 @@ impl Server {
                         return Err(format!("the role '{name}' does not write {}", target.path.display()));
                     }
                 }
-                let acted = perceive::act(verb, Path::new(s("path")?), out.as_deref(), &self.cwd, &self.who(), &env, &pick)?;
+                let path = Path::new(s("path")?);
+                let opt = |k: &str| a.get(k).filter(|v| !v.is_null());
+                let opt_str = |k: &str| opt(k).map(|v| v.as_str().ok_or(format!("missing '{k}'"))).transpose();
+                let acted = if name == "generate" {
+                    let options = perceive::GenerationOptions {
+                        source_video: opt_str("source_video")?.map(PathBuf::from),
+                        action: crate::generation_jobs::Action::parse(
+                            opt("submit").map(|v| v.as_bool().ok_or("submit must be boolean")).transpose()?.unwrap_or_default(),
+                            opt_str("poll")?,
+                            opt_str("resume")?,
+                        )?,
+                        reference: opt_str("reference")?.map(PathBuf::from),
+                        prefer: opt_str("prefer")?.map(str::parse).transpose()?.unwrap_or_default(),
+                        local: opt("local").map(|v| v.as_bool().ok_or("local must be a boolean")).transpose()?.unwrap_or_default(),
+                        max_estimate_microusd: opt("max_estimate_microusd").map(|v| v.as_u64().ok_or("invalid max_estimate_microusd")).transpose()?,
+                    };
+                    perceive::generate(verb, path, out.as_deref(), &self.cwd, &self.who(), &env, &pick, options)?
+                } else {
+                    perceive::act(verb, path, out.as_deref(), &self.cwd, &self.who(), &env, &pick)?
+                };
                 let mut text = String::new();
                 for p in &acted.results {
                     let runs = if p.builtin { "on this machine" } else { "a connection the label allows" };
                     text.push_str(&format!("[engine: {} ({runs})]\n{}\n", p.engine, p.text));
+                }
+                if let Some(total) = acted.estimated_microusd {
+                    text.push_str(&format!("[estimated cost: {total} micro-USD]\n"));
                 }
                 for f in &acted.failed {
                     text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));

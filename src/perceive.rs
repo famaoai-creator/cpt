@@ -10,6 +10,9 @@
 //! labels of every compartment the data was derived from, allow its name. The access itself
 //! is checked and logged like a file tool's.
 
+mod generation;
+pub use generation::{accepts_reference, accepts_video, GenerationOptions, Preference};
+mod generation_cli;
 use crate::access::{judge, Access};
 use crate::hook::{self, Who};
 use crate::label::LABEL_FILE;
@@ -17,6 +20,7 @@ use crate::origin::{self, Origin, Source};
 use crate::policy::{merge_traced, Merged};
 use crate::runtime::{Registry, Used};
 use cpt_adapter::driver::{Driver, DriverOutput, Host, Job, Plan, RoundResult, ToolView};
+pub use generation_cli::check_media_sign_in;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -159,6 +163,12 @@ pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
     if !e.runs_on(os.name()) {
         return Err(format!("runs on {}, not {}", e.platforms.join(", "), os.name()));
     }
+    if let Some(adapter) = generation_cli::adapter(e) {
+        if !cfg!(unix) {
+            return Err("CLI generation requires Unix credential isolation".into());
+        }
+        crate::adapter::program_path(adapter).ok_or_else(|| format!("{} is not installed", adapter.describe().program))?;
+    }
     if !e.tools.is_empty() {
         if let Some(reg) = tools {
             reg.ready(&e.tools)?;
@@ -248,11 +258,12 @@ fn candidates_admitted<'a>(
             format!("no engine can {verb:?} .{ext} files").to_lowercase()
         });
     }
-    let permitted = |e: &Engine| e.builtin || rule.allows(&e.name);
     let (mut ok, mut excluded) = (Vec::new(), Vec::new());
     for e in fits {
-        if !permitted(e) {
+        if !e.builtin && !rule.allows(&e.name) {
             excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
+        } else if let Some(reference) = e.model_ref.as_ref().filter(|n| !rule.allows(n)) {
+            excluded.push(Failed { engine: e.name.clone(), why: format!("model_ref '{reference}' is not in the data's allow list") });
         } else if let Err(why) = admit(e).and_then(|_| usable(e, tools)) {
             excluded.push(Failed { engine: e.name.clone(), why });
         } else {
@@ -269,6 +280,10 @@ fn candidates_admitted<'a>(
 /// What one action did: each engine's result, those that failed, those left out.
 #[derive(Debug, Clone, Serialize)]
 pub struct Acted {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_microusd: Option<u64>,
     pub verb: Verb,
     pub strategy: Strategy,
     pub input: PathBuf,
@@ -536,6 +551,8 @@ fn read_fetched(
     };
     result.set_document(document);
     Ok(Acted {
+        reference: None,
+        estimated_microusd: None,
         verb: Verb::Read,
         strategy: Strategy::First,
         input: PathBuf::from(url),
@@ -606,12 +623,12 @@ pub fn perceive(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &
 /// the input's read is checked and logged once; each file written is checked, tagged
 /// and logged before any engine runs; each engine is recorded before it runs.
 pub fn act(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who, env: &Env, pick: &Pick) -> Result<Acted, crate::CptError> {
-    act_with(verb, input, out, cwd, who, env, ActPolicy { pick, local_only: false })
+    act_with(verb, input, out, cwd, who, env, ActPolicy { pick, local_only: false, generation: Default::default() })
 }
 
 /// A read restricted to built-in engines and the caller's managed tree.
 pub fn read_local(input: &Path, cwd: &Path, who: &Who, env: &Env, pick: &Pick) -> Result<Acted, crate::CptError> {
-    act_with(Verb::Read, input, None, cwd, who, env, ActPolicy { pick, local_only: true })
+    act_with(Verb::Read, input, None, cwd, who, env, ActPolicy { pick, local_only: true, generation: Default::default() })
 }
 
 /// Extract text into a new work artifact, preserving source custody in the CPT audit.
@@ -676,13 +693,41 @@ pub fn read_local_into(input: &Path, output: &Path, cwd: &Path, who: &Who, env: 
     }))
 }
 
+/// Apply generation-specific options without changing ordinary perception requests.
+#[allow(clippy::too_many_arguments)]
+pub fn generate(
+    verb: Verb,
+    input: &Path,
+    out: Option<&Path>,
+    cwd: &Path,
+    who: &Who,
+    env: &Env,
+    pick: &Pick,
+    generation: GenerationOptions,
+) -> Result<Acted, crate::CptError> {
+    if !verb.generates() {
+        return Err("expected a generation verb".into());
+    }
+    if generation.action != crate::generation_jobs::Action::Wait && (verb != Verb::Video || pick.strategy != Strategy::First || pick.engines.len() != 1) {
+        return Err("submit, poll and resume require video with one explicit --engine and first strategy".into());
+    }
+    if generation.source_video.is_some() && (verb != Verb::Video || generation.reference.is_some()) {
+        return Err("source-video needs video and cannot be combined with a reference image".into());
+    }
+    if generation.reference.is_some() && verb == Verb::Music {
+        return Err("reference requires image or video".into());
+    }
+    act_with(verb, input, out, cwd, who, env, ActPolicy { pick, local_only: false, generation })
+}
+
 struct ActPolicy<'a> {
+    generation: GenerationOptions,
     pick: &'a Pick,
     local_only: bool,
 }
 
 fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who, env: &Env, policy: ActPolicy<'_>) -> Result<Acted, crate::CptError> {
-    let ActPolicy { pick, local_only } = policy;
+    let ActPolicy { pick, local_only, generation } = policy;
     let tool = format!("cpt {}", verb.name());
     let (target, d) = judge(who.session, Access::Read, input, cwd)?;
     if local_only {
@@ -712,11 +757,39 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     if target.path.file_name().and_then(|n| n.to_str()) == Some(LABEL_FILE) || !target.path.is_file() {
         return Err(format!("{} is not a file to {tool}", target.path.display()).into());
     }
-    let merged = merge_traced(std::slice::from_ref(&target))?;
+    let mut derived_from = d.origin;
+    if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
+        derived_from.insert(Source { agreement, owner: owner.clone() });
+    }
+    let mut inputs = vec![target];
+    if let Some(path) = generation.reference.as_ref().or(generation.source_video.as_ref()) {
+        let (image, mut decision) = judge(who.session, Access::Read, path, cwd)?;
+        if decision.allowed
+            && (image.location.root() != inputs[0].location.root()
+                || (who.session.is_some() && image.location.root().is_none())
+                || image.path.file_name().is_some_and(|n| n == LABEL_FILE)
+                || !image.path.is_file())
+        {
+            decision = crate::access::Decision::deny("reference must be a file in the prompt's tree");
+        }
+        hook::record(&tool, who, Access::Read, &image, &decision, cwd)?;
+        if !decision.allowed {
+            return Err(crate::CptError::refused(decision.reason));
+        }
+        derived_from.extend(decision.origin);
+        if let (Some(agreement), Some(owner)) = (decision.agreement, image.location.compartment()) {
+            derived_from.insert(Source { agreement, owner: owner.clone() });
+        }
+        inputs.push(image);
+    }
+    let merged = merge_traced(&inputs)?;
+    let target = &inputs[0];
     let ext = target.path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
     let all = if local_only { builtin() } else { engines(env.config_dir)? };
     let registry = Registry::load(env.config_dir, env.state_dir)?;
-    let c = candidates_admitted(&all, verb, &ext, &merged, Some(&registry), &pick.engines, |engine| {
+    let mut c = candidates_admitted(&all, verb, &ext, &merged, Some(&registry), &pick.engines, |engine| {
+        generation.admit(engine)?;
+        check_media_sign_in(engine, env.state_dir, who.session.or(target.location.compartment()))?;
         if let Some(registration) = &engine.generation_registration {
             crate::ext::require_accepted_file(
                 env.state_dir,
@@ -726,11 +799,16 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
         }
         Ok(())
     })?;
+    generation.order(&mut c.usable);
     let chosen: Vec<&Engine> = match pick.strategy {
         Strategy::First => vec![c.usable[0]],
         Strategy::Chain | Strategy::All => c.usable.clone(),
     };
 
+    generation.check_total(&chosen)?;
+    let mut deferred_write = None;
+    let mut destinations = std::collections::BTreeMap::new();
+    let reference = inputs.get(1).map(|r| generation::Reference::read(&r.path, generation.source_video.is_some())).transpose()?;
     // What it writes is a write by this session, tagged like any other: every file is
     // checked before an engine runs (nothing is spent on a file that may not be written).
     let outs: Vec<Option<PathBuf>> = match (verb.writes(), out) {
@@ -745,18 +823,25 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
             for p in &paths {
                 let (ot, mut od) = judge(who.session, Access::Write, p, cwd)?;
                 if od.allowed {
-                    let mut tags: Origin = d.origin.clone();
-                    if let (Some(a), Some(owner)) = (&d.agreement, target.location.compartment()) {
-                        tags.insert(Source { agreement: a.clone(), owner: owner.clone() });
+                    if verb.generates() && (target.path == ot.path || reference.as_ref().is_some_and(|r| r.path == ot.path)) {
+                        return Err("choose an output distinct from the generation inputs".into());
                     }
+                    let mut tags = derived_from.clone();
                     if let (Some(key), Some(root)) = (who.run.or(who.claude_session), ot.location.root()) {
                         tags.extend(origin::of_session(root, key)?);
                     }
                     od.origin = tags;
                 }
-                hook::record(&tool, who, Access::Write, &ot, &od, cwd)?;
+                if !od.allowed || generation.action == crate::generation_jobs::Action::Wait {
+                    hook::record(&tool, who, Access::Write, &ot, &od, cwd)?;
+                } else if generation.action.writes() {
+                    deferred_write = Some((ot.clone(), od.clone()));
+                }
                 if !od.allowed {
                     return Err(crate::CptError::refused(od.reason));
+                }
+                if verb.generates() {
+                    destinations.insert(ot.path.clone(), ot.location);
                 }
                 ok.push(Some(ot.path));
             }
@@ -769,8 +854,24 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
     };
 
     let (mut results, mut failed) = (Vec::new(), Vec::new());
+    let mut estimated_microusd = Some(0u64);
     for (engine, o) in chosen.iter().zip(&outs) {
-        match run_one(engine, &tool, &target, o.as_deref(), who, env, &registry) {
+        if generation.action.new_request() {
+            estimated_microusd = estimated_microusd.and_then(|total| total.checked_add(engine.estimate_microusd?));
+        }
+        let record_write = || -> Result<(), String> {
+            if let Some(path) = o {
+                let (current, decision) = judge(who.session, Access::Write, path, cwd)?;
+                if !decision.allowed || current.path != *path || destinations.get(path) != Some(&current.location) {
+                    return Err("generation output location or permission changed before delivery".into());
+                }
+            }
+            if let Some((ot, od)) = &deferred_write {
+                hook::record(&tool, who, Access::Write, ot, od, cwd)?;
+            }
+            Ok(())
+        };
+        match run_one(engine, &tool, target, o.as_deref(), who, env, &registry, reference.as_ref(), &generation.action, &derived_from, record_write) {
             Ok(p) => {
                 results.push(p);
                 if pick.strategy != Strategy::All {
@@ -785,15 +886,23 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
         let names: Vec<String> = failed.iter().map(|f| format!("{}: {}", f.engine, f.why)).collect();
         return Err(format!("every engine failed: {}", names.join("; ")).into());
     }
-    let mut derived_from = d.origin;
     let compartment = target.location.compartment().cloned();
-    if let (Some(agreement), Some(owner)) = (d.agreement, &compartment) {
-        derived_from.insert(Source { agreement, owner: owner.clone() });
-    }
-    Ok(Acted { verb, strategy: pick.strategy, input: target.path, compartment, derived_from, results, failed, excluded: c.excluded })
+    Ok(Acted {
+        reference: reference.map(|r| r.path),
+        estimated_microusd,
+        verb,
+        strategy: pick.strategy,
+        input: target.path.clone(),
+        compartment,
+        derived_from,
+        results,
+        failed,
+        excluded: c.excluded,
+    })
 }
 
 /// Run one engine on the input, recorded before it runs.
+#[allow(clippy::too_many_arguments)]
 fn run_one(
     engine: &Engine,
     tool: &str,
@@ -802,6 +911,10 @@ fn run_one(
     who: &Who,
     env: &Env,
     registry: &Registry,
+    reference: Option<&generation::Reference>,
+    action: &crate::generation_jobs::Action,
+    origin: &Origin,
+    record_write: impl FnOnce() -> Result<(), String>,
 ) -> Result<Perceived, String> {
     let prepared = match &engine.driver {
         Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
@@ -830,7 +943,9 @@ fn run_one(
                         "path": p, "sha256": crate::runtime::sha256_file(p).ok()
                     })).collect::<Vec<_>>(),
                     "driver": prepared.as_ref().map(|p| &p.driver_id), "steps": prepared.as_ref().map(|p| &p.ran),
-                    "box": if engine.command.first().and_then(|c| cpt_perception::internal_entry(c)).is_some() { "in cpt" } else { "native" },
+                    "reference":reference.map(|r|&r.path), "estimate_microusd":if action.new_request() { engine.estimate_microusd } else { Some(0) },
+                    "model_ref": engine.model_ref, "model": engine.generation_model.as_ref().map(|m| &m.model),
+                    "box": if engine.generation_model.is_some() || engine.command.first().and_then(|c| cpt_perception::internal_entry(c)).is_some() { "in cpt" } else { "native" },
                     "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
@@ -852,8 +967,61 @@ fn run_one(
             used = driver_tools;
             EngineOutput { text: output.text, document: None, payload: output.payload }
         }
+        None if generation_cli::adapter(engine).is_some() => generation_cli::run(
+            engine,
+            &target.path,
+            out.ok_or("generation needs an output")?,
+            env,
+            registry,
+            root.as_deref(),
+            who.session.or(target.location.compartment()).ok_or("CLI generation requires a compartment")?,
+            program.as_deref().ok_or("missing CLI executable")?,
+            reference.map(|r| r.bytes.as_slice()),
+            record_write,
+        )?,
+        None if engine.model_ref.is_some() => {
+            let model = engine.generation_model.as_ref().ok_or("unresolved generation model")?;
+            let out = out.ok_or("generation requires an output file")?;
+            let payload = crate::generation_api::generate(
+                model,
+                &target.path,
+                out,
+                |bytes| {
+                    record_write()?;
+                    cpt_client::files::replace_private(out, bytes).map_err(|e| format!("{}: {e}", out.display()))
+                },
+                env,
+                who.session.or(target.location.compartment()),
+                crate::generation_api::Request {
+                    action,
+                    edit: reference.is_some_and(|r| r.video),
+                    root: root.as_deref(),
+                    engine,
+                    reference: reference.map(|r| (r.path.as_path(), r.bytes.as_slice())),
+                    origin,
+                },
+            )?;
+            let text = if action.writes() { String::new() } else { payload.to_string() };
+            EngineOutput { text, document: None, payload: Some(payload) }
+        }
         None => run_engine(engine, &target.path, out, env, registry, root.as_deref(), &executables)?,
     };
+    let out = out.filter(|_| action.writes());
+    if let Some(root) = root.as_deref().filter(|_| engine.verb.generates()) {
+        let payload = output.payload.as_ref().filter(|_| engine.model_ref.is_some());
+        crate::audit::append(
+            root,
+            &serde_json::json!({
+                "event":if out.is_some(){"generation-usage"}else{"generation-job"},
+                "engine":engine.name,"kind":engine.verb.name(),"run":who.run,
+                "compartment":who.session.or(target.location.compartment()),
+                "llm":engine.model_ref,"model":engine.generation_model.as_ref().map(|m|&m.model),
+                "job":payload.and_then(|v|v.get("job_id").or_else(||v.get("id"))),
+                "status":payload.and_then(|v|v.get("status")),
+                "usage":payload.and_then(|v|v.get("usage")),
+            }),
+        )?;
+    }
     let text = match out {
         Some(o) => format!("wrote {}", o.display()),
         None => output.text,
@@ -1522,6 +1690,9 @@ fn door(
 /// The program an engine runs: from its tools' managed folders first, then PATH. The
 /// programs it runs in turn are found the same way (their folders lead PATH).
 fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
+    if let Some(adapter) = generation_cli::adapter(engine) {
+        return crate::adapter::program_path(adapter);
+    }
     let first = engine.command.first().filter(|c| !c.starts_with(cpt_perception::INTERNAL_PREFIX) && !c.starts_with('{'))?;
     engine
         .tools

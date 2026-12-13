@@ -24,6 +24,8 @@
           "defined_in_connections"
         ],
         "properties": {
+          "generation": {"type":"array","items":{"enum":["image","video"]}},
+          "generation_source":{"enum":["model-list","adapter"]},
           "found": {
             "type": "object"
           },

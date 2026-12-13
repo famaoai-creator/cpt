@@ -348,6 +348,8 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
     let (mut file, mut out, mut engines, mut strategy) = (None, None, None, None);
     let (mut local_only, mut into) = (false, None);
     let (mut images_dir, mut ocr) = (None, false);
+    let mut generation = cpt::perceive::GenerationOptions::default();
+    let (mut submit, mut poll, mut resume) = (false, None, None);
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
@@ -355,6 +357,16 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
             "-o" | "--out" => out = Some(val()?),
             "--engine" => engines = Some(val()?),
             "--try" => strategy = Some(val()?),
+            "--source-video" if verb.generates() && generation.source_video.is_none() => generation.source_video = Some(PathBuf::from(val()?)),
+            "--submit" if verb.generates() && !submit => submit = true,
+            "--poll" if verb.generates() && poll.is_none() => poll = Some(val()?),
+            "--resume" if verb.generates() && resume.is_none() => resume = Some(val()?),
+            "--reference" if verb.generates() && generation.reference.is_none() => generation.reference = Some(PathBuf::from(val()?)),
+            "--prefer" if verb.generates() => generation.prefer = val()?.parse()?,
+            "--local" if verb.generates() => generation.local = true,
+            "--max-estimate-microusd" if verb.generates() && generation.max_estimate_microusd.is_none() => {
+                generation.max_estimate_microusd = Some(val()?.parse().map_err(|_| "expected a nonnegative integer in micro-USD")?);
+            }
             // The answer is always JSON; --json is still taken, as before.
             "--json" => {}
             "--into" if verb == cpt::perceive::Verb::Read => into = Some(val()?),
@@ -366,7 +378,11 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
         }
     }
     let file = file.ok_or_else(|| usage_of(&[if verb.generates() { "generate" } else { verb.name() }]))?;
+    generation.action = cpt::generation_jobs::Action::parse(submit, poll, resume)?;
     let pick = cpt::perceive::Pick::parse(engines, strategy)?;
+    if verb.generates() && engines.is_some() && pick.engines.is_empty() {
+        return Err("specify at least one engine".into());
+    }
     let session = hook::session_for(env_session, cwd)?;
     let run = std::env::var("CPT_RUN").ok();
     let state = state_dir().ok_or("HOME is not set")?;
@@ -390,6 +406,8 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
     }
     let mut a = if is_url {
         cpt::perceive::read_url(file, cwd, &who, &env)?
+    } else if verb.generates() {
+        cpt::perceive::generate(verb, Path::new(file), out.map(Path::new), cwd, &who, &env, &pick, generation)?
     } else if local_only {
         if env_session.is_some() || under_a_session() {
             return Err(cpt::CptError::people_only("cpt read --local is for an operator process"));

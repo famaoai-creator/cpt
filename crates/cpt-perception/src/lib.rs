@@ -118,6 +118,26 @@ pub struct Registration {
     pub command_sha256: Option<String>,
 }
 
+/// Resolved from an operator's API connection. Never contains credentials.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenerationModel {
+    pub model: String,
+    pub url: String,
+    pub key_secret: Option<String>,
+    pub api: MediaApi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaApi {
+    Gemini,
+    Veo,
+    Chat,
+    Responses,
+    Images,
+    Videos,
+}
+
 /// One engine's declaration: what it reads or makes, what it calls, and where it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +149,16 @@ pub struct Engine {
     /// point and is forbidden in operator-supplied declarations. Empty with a `driver`.
     #[serde(default)]
     pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_ref: Option<String>,
+    /// Operator estimate for one attempted generation in millionths of a USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_microusd: Option<u64>,
+    /// Operator-defined ordering only. Higher values are preferred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_rank: Option<u16>,
+    #[serde(skip)]
+    pub generation_model: Option<Box<GenerationModel>>,
     /// Programs that must be on PATH (default: the command's program, unless `tools` is given).
     #[serde(default)]
     pub needs: Vec<String>,
@@ -189,6 +219,9 @@ impl Engine {
     /// Host syntax and the job's enforcement remain cpt's core.
     pub fn check_declaration(&self) -> Result<(), String> {
         let name = &self.name;
+        if (self.quality_rank.is_some() || self.estimate_microusd.is_some()) && !self.verb.generates() {
+            return Err(format!("engine '{name}': quality rank and cost estimates are for generation only"));
+        }
         if self.network && !self.hosts.is_empty() {
             return Err(format!("engine '{name}': hosts narrows the network to a door; drop network = true"));
         }
@@ -196,6 +229,23 @@ impl Engine {
             if !matches!(cpt_adapter::driver::os_name(platform), "darwin" | "linux" | "win32") {
                 return Err(format!("engine '{name}': unknown platform {platform:?} (use darwin, linux or win32; macos and windows are aliases)"));
             }
+        }
+        if self.model_ref.is_some() {
+            if !self.network
+                || !matches!(self.verb, Verb::Image | Verb::Video)
+                || self.driver.is_some()
+                || self.driver_sha256.is_some()
+                || !self.command.is_empty()
+                || !self.tools.is_empty()
+                || !self.optional_tools.is_empty()
+                || !self.needs.is_empty()
+                || !self.options.is_empty()
+                || self.exts.is_empty()
+                || self.exts.iter().any(|e| !matches!(e.as_str(), "txt" | "md"))
+            {
+                return Err(format!("engine '{name}': model_ref requires image or video, txt/md, network = true and no command, driver or tools"));
+            }
+            return Ok(());
         }
         match (&self.driver, self.command.is_empty()) {
             (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
@@ -269,6 +319,10 @@ fn e(name: &str, verb: Verb, exts: &[&str], command: &[&str], needs: &[&str]) ->
         verb,
         exts: exts.iter().map(|s| (*s).into()).collect(),
         builtin: true,
+        model_ref: None,
+        estimate_microusd: None,
+        quality_rank: None,
+        generation_model: None,
         generation_registration: None,
         command: command.iter().map(|s| (*s).into()).collect(),
         needs: needs.iter().map(|s| (*s).into()).collect(),

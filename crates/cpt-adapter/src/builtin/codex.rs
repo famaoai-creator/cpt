@@ -50,6 +50,45 @@ const INSIDE: &[&str] = &[
 ];
 
 impl Adapter for Codex {
+    fn media_job(&self, output: &str) -> Option<crate::MediaJob> {
+        (output == "image").then_some(crate::MediaJob {
+            accepts_reference: true,
+            reference_args: &["--image", "reference.png", "--"],
+            home_var: "CODEX_HOME",
+            env: &[],
+            auth_sets: &[&[crate::MediaAuthFile { source: "auth.json", target: "auth.json", optional: false }]],
+            files: Vec::new(),
+            output_dirs: &["generated_images"],
+            tool: "image_generation",
+            args: &[
+                "exec",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "apps",
+                "--disable",
+                "plugins",
+                "--disable",
+                "multi_agent",
+                "--disable",
+                "multi_agent_v2",
+                "--enable",
+                "image_generation",
+                "-c",
+                "web_search=\"disabled\"",
+                "--json",
+                "{reference}",
+                "-",
+            ],
+        })
+    }
+
     fn describe(&self) -> Describe {
         Describe {
             can_disable_subagents: true,
