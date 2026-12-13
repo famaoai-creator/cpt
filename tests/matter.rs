@@ -933,3 +933,160 @@ fn a_move_rule_takes_a_persons_edge_only_to_the_states_it_names() {
     let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "dropped"], Some("company-b"));
     assert!(!ok, "{all}");
 }
+
+const CHECKED: &str = r#"schema = "cpt.process/1"
+name = "checked-fix"
+version = 1
+start = "implement"
+final = ["done", "dropped"]
+open_on = { inbox = "issues" }
+
+[state.implement]
+work = "fix"
+actions = [{ tool = "dev:test", args = { matter = "{matter.id}" } }, { tool = "dev:checks", args = { matter = "{matter.id}" } }]
+
+[[edge]]
+from = "implement"
+to = "done"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }
+"#;
+
+/// Writes a new fix each turn, reviews with OK, and stands in for the connector: each of cpt's
+/// own runs answers the next of `answers` (a status and the tree it was of).
+struct Checked {
+    turns: std::sync::Mutex<usize>,
+    answers: std::sync::Mutex<Vec<(&'static str, &'static str)>>,
+    acts: std::sync::Mutex<Vec<(String, Value)>>,
+    reviews: std::sync::Mutex<Vec<String>>,
+}
+
+impl cpt::handoff::Agent for Checked {
+    fn ask(&self, _dir: &std::path::Path, role: &str, _resume: Option<&str>, task: &str, _ext: &str) -> work::Handed {
+        if role == "checker" {
+            self.reviews.lock().unwrap().push(task.to_owned());
+            return work::Handed { llm: "claude".into(), answer: tree::verdict_line(task, "OK"), run: Some("r-review".into()), ..Default::default() };
+        }
+        let n = {
+            let mut t = self.turns.lock().unwrap();
+            *t += 1;
+            *t
+        };
+        for line in task.lines().filter(|l| l.contains("the file ")) {
+            let p = line.split("the file ").nth(1).unwrap().trim_end_matches(" is written");
+            fs::create_dir_all(std::path::Path::new(p).parent().unwrap()).unwrap();
+            fs::write(p, format!("fix {n}")).unwrap();
+        }
+        work::Handed { llm: "claude".into(), conversation: Some("conv-1".into()), run: Some(format!("r{n}")), ..Default::default() }
+    }
+
+    fn act(
+        &self,
+        _root: &std::path::Path,
+        _state: &std::path::Path,
+        _c: &cpt::intake::Compartment,
+        matter: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        assert_eq!(matter, "m1");
+        let mut acts = self.acts.lock().unwrap();
+        acts.push((tool.to_owned(), args.clone()));
+        let (status, tree) = self.answers.lock().unwrap().remove(0);
+        // "": the run names no tree.
+        let values = serde_json::json!({ "status": status, "summary": format!("{tool}: {status}"), "tree": (!tree.is_empty()).then_some(tree), "report": "/failures/m1.md" });
+        Ok(
+            serde_json::json!({ "act": format!("company-b/a-{}", acts.len()), "done": true, "outcome": "ok", "answer": { "result": { "structuredContent": values } } }),
+        )
+    }
+}
+
+/// A recipe's `before_review`: cpt runs the state's tests and checks on each delivery before
+/// its reviewer is asked. A failure sends the work back with what was said and no reviewer; a
+/// pass is given to the reviewer as cpt's record, with what happens after its OK; runs of two
+/// different trees, or of which only some name their tree, are no tested delivery, so nobody
+/// reviews it. Rounds spent on cpt's own send-backs are told as such. The label refuses the
+/// field without a reviewer, and a tool that is not `<connection>:<tool>`.
+#[test]
+fn the_reviewer_is_asked_only_after_cpts_own_runs_passed_and_is_given_them() {
+    use cpt::handoff::{self, Pick};
+    tree::no_own_config("matter");
+    let t = T::new();
+    // The tick reads the test's config folder; the handoff in this process reads the one
+    // no_own_config names: the declaration is in both.
+    let own = PathBuf::from(std::env::var("CPT_CONFIG_DIR").unwrap());
+    for d in [&t.config, &own] {
+        tree::write(d, "processes/checked-fix.toml", CHECKED);
+    }
+    let role = |name: &str, write: &str| format!("[role.{name}]\nllms = [\"claude\"]\nconnections = []\nwrite = [{write}]\nshell = false\n");
+    let label = format!(
+        "compartment = \"company-b\"\nallow = [\"claude\"]\n{}{}\
+         [intake.issues]\nkind = \"drop\"\n\
+         [recipe.fix]\ngoal = \"fix {{path}} ({{matter}})\"\nartifact = [\"work/fix/{{sid}}.md\"]\nrun = \"writer\"\nreview = \"checker\"\nrounds = 4\n\
+         before_review = [\"dev:test\", \"dev:checks\"]\nafter_review = \"cpt runs the whole suite on the newest base, then opens a pull request\"\n\
+         [process.checked-fix]\nfile = \"checked-fix.toml\"\nsha256 = \"{}\"\n",
+        role("writer", "\"work/fix\""),
+        role("checker", ""),
+        cpt::audit::sha256_hex(CHECKED.as_bytes())
+    );
+    let bad = |from: &str, to: &str| cpt::label::Label::parse(&label.replace(from, to)).unwrap_err();
+    assert!(bad("review = \"checker\"\n", "").contains("need review"));
+    assert!(bad("\"dev:checks\"", "\"checks\"").contains("<connection>:<tool>"));
+    fs::write(t.root.join("b/.label.toml"), &label).unwrap();
+    t.issue("1");
+    t.tick();
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    let a = Checked { turns: Default::default(), answers: Default::default(), acts: Default::default(), reviews: Default::default() };
+    let run = |answers: Vec<(&'static str, &'static str)>| {
+        *a.answers.lock().unwrap() = answers;
+        let ran = handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap();
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        ran.into_iter().next().unwrap()
+    };
+
+    // The tests fail: back to the agent with what they said, the checks not run, no reviewer.
+    let r = run(vec![("failure", "t1")]);
+    assert_eq!((r.status, r.decided.as_ref().unwrap()["as"].as_str()), (work::Status::Open, Some("cpt")), "{r:?}");
+    assert_eq!(a.acts.lock().unwrap().as_slice(), [("dev:test".to_owned(), serde_json::json!({ "matter": "m1" }))]);
+    assert!(a.reviews.lock().unwrap().is_empty());
+    let w = work::show(&p, "w1").unwrap();
+    let note = w.rework_note.clone().unwrap_or_default();
+    assert!(w.due && note.contains("dev:test: failure") && note.contains("/failures/m1.md"), "{w:?}");
+
+    // Both pass on one tree: the reviewer is told what ran, as cpt's record, and what comes next.
+    let r = run(vec![("success", "t2"), ("success", "t2")]);
+    assert_eq!(r.status, work::Status::Delivered, "{r:?}");
+    assert_eq!(a.acts.lock().unwrap().len(), 3);
+    let task = a.reviews.lock().unwrap().last().cloned().expect("the reviewer was asked");
+    assert!(task.contains("cpt itself ran") && task.contains("dev:test {\"matter\":\"m1\"}: success (act company-b/a-2, tree t2)"), "{task}");
+    assert!(task.contains("dev:checks") && task.contains("its author's claim"), "{task}");
+    assert!(task.contains("After an OK: cpt runs the whole suite on the newest base, then opens a pull request"), "{task}");
+
+    // Runs of two trees: no reviewer, and the review is one that failed.
+    work::verdict(&p, "w1", Verdict::Rework, "once more", "person:test").unwrap();
+    let r = run(vec![("success", "t3"), ("success", "t4")]);
+    assert_eq!((r.status, r.outcome), (work::Status::Delivered, "delivered"), "{r:?}");
+    assert_eq!(a.reviews.lock().unwrap().len(), 1, "nobody reviews it");
+    let w = work::show(&p, "w1").unwrap();
+    assert!(w.advice.as_ref().unwrap()["error"].as_str().unwrap().contains("the tree changed between the runs (t3, then t4)"), "{w:?}");
+
+    // One run names its tree and the other none: nothing says they were of one tree either.
+    work::verdict(&p, "w1", Verdict::Rework, "once more", "person:test").unwrap();
+    let r = run(vec![("success", "t5"), ("success", "")]);
+    assert_eq!(r.status, work::Status::Delivered, "{r:?}");
+    assert_eq!(a.reviews.lock().unwrap().len(), 1, "nobody reviews it");
+    let w = work::show(&p, "w1").unwrap();
+    assert!(w.advice.as_ref().unwrap()["error"].as_str().unwrap().contains("dev:checks named no tree"), "{w:?}");
+
+    // cpt's own send-back uses the last round: the person is told it is a failing run.
+    work::verdict(&p, "w1", Verdict::Rework, "once more", "person:test").unwrap();
+    work::more_rounds(&p, "w1", 1, "one more try", "person:test").unwrap();
+    let r = run(vec![("failure", "t6")]);
+    assert_eq!(r.status, work::Status::Open, "{r:?}");
+    let told: Vec<String> = cpt::queue::all(&t.state).unwrap().into_iter().map(|q| q.title).filter(|t| t.contains("rounds")).collect();
+    assert!(told.len() == 1 && told[0].contains("a run cpt made before its review still fails"), "{told:?}");
+}

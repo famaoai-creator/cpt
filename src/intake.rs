@@ -194,6 +194,17 @@ pub struct Recipe {
     /// reviews it. It decides nothing.
     #[serde(default)]
     pub review: Option<String>,
+    /// What cpt asks for on each delivery before the reviewer reads it (`<connection>:<tool>`,
+    /// in order), for a work a matter opened: actions of the state the matter is in, with the
+    /// arguments the state binds, through the same decision as any write. The reviewer is
+    /// given what they answered; one that does not pass sends the work back without a review.
+    /// Left out of the recipe's hash when not written, so recipes without it keep theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_review: Vec<String>,
+    /// What happens after the reviewer's OK, in the label's words: the reviewer is told, so
+    /// that it does not ask for what comes next anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_review: Option<String>,
     /// How many times a day the recipe's agent is started, at most: every handoff counts,
     /// rework and retries too (1 to 1000; the day is the policy's `tz`). None: no daily
     /// limit. What bounds a loop without it: `rounds`, a process's `max_visits` and
@@ -217,6 +228,12 @@ pub struct Recipe {
 fn six() -> u32 {
     6
 }
+
+/// The tools a recipe's `before_review` names, at most: each one is a run (a test suite, the
+/// checks) that every delivery waits for.
+pub const MAX_BEFORE_REVIEW: usize = 8;
+/// The characters of a recipe's `after_review`: one line of the reviewer's task.
+pub const AFTER_REVIEW_MAX: usize = 500;
 
 fn three() -> u32 {
     3
@@ -554,6 +571,19 @@ pub fn check(l: &Label) -> Result<(), String> {
             if rr.write.as_ref().is_none_or(|w| !w.is_empty()) || rr.shell() || rr.connections.as_ref().is_none_or(|c| !c.is_empty()) {
                 return bad(format!("the reviewer [role.{role}] only reads what is here: write = [], shell = false, connections = []"));
             }
+        } else if !r.before_review.is_empty() || r.after_review.is_some() {
+            return bad("before_review and after_review are told to the reviewer: they need review".into());
+        }
+        if r.before_review.len() > MAX_BEFORE_REVIEW {
+            return bad(format!("before_review names at most {MAX_BEFORE_REVIEW} tools"));
+        }
+        for t in &r.before_review {
+            if !t.split_once(':').is_some_and(|(c, x)| crate::name::ok(c) && !x.is_empty() && crate::name::word_ok(x, 128)) {
+                return bad(format!("before_review: {t:?} is not <connection>:<tool>"));
+            }
+        }
+        if r.after_review.as_deref().is_some_and(|a| a.trim().is_empty() || !crate::name::line_ok(a, AFTER_REVIEW_MAX)) {
+            return bad(format!("after_review is one line of at most {AFTER_REVIEW_MAX} characters"));
         }
         if !(1..=10).contains(&r.rounds) {
             return bad("rounds is from 1 to 10".into());

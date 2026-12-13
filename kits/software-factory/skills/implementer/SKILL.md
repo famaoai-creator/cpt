@@ -42,7 +42,9 @@ follow. You cannot change it; `dev:project` tells you what it says.
    memory) means the machine is busy with other matters' builds: say so in your notes; do
    not retry in a loop. An error about the project definition is the operator's to fix: say
    so in your report.
-6. Fix what fails. When a full run by cpt sent the work back, `work/failures/<matter>.md`
+6. Fix what fails. Once you deliver, cpt itself runs the full tests and the checks of your
+   tree before the reviewer reads it; one that fails sends the work back to you with a note,
+   and no reviewer. When a full run by cpt sent the work back, `work/failures/<matter>.md`
    says what failed. Read it first. If your change did not cause it, say so in your report:
    do not weaken or skip the test. When it says your change conflicts with the newest base,
    your tree already stands on that base: edit the files it names so that they do what both

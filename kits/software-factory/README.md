@@ -18,8 +18,11 @@ process develop (one matter)
   implement  the implementer (no shell; writes trees/<matter>/ and work/ only; reviewed by a checker)
              runs the tests and checks of its own tree through the dev connector
              (an answer asked for here never stands in for verify or check)
+             each delivery: cpt runs the full tests and the checks of the tree, then the
+             checker reads it, given what passed; a failure goes back without a checker
   verify     cpt asks for the project's full tests (dev:test; a rule lets it go), run on the
-             change brought onto the remote's newest base branch
+             change brought onto the remote's newest base branch; only the tree that was
+             tested (and reviewed) goes on, a tree written since goes back to implement
   check      cpt asks for the operator's checks (dev:checks)
   publish    cpt asks for the pull request (dev:publish; the person, or a rule they wrote)
   review     the person reviews the pull request; the source gh-review looks every 10 minutes
@@ -55,6 +58,28 @@ process develop (one matter)
 
 - When a run cpt asked for fails, the connector writes what failed to `work/failures/<matter>.md`
   (`DEV_MCP_FAILURES`); the implementer reads it in the next round. It goes when a run passes.
+- **Tested before it is reviewed.** The recipe `fix` says `before_review = ["dev:test",
+  "dev:checks"]`: on each delivery cpt itself asks for the full tests, then the checks, of the
+  matter's tree (the actions of `implement`, through the rule of `test` and `checks`), before
+  the checker is asked.
+  - One fails: the work goes back to the implementer with what it said and where the failure is
+    written, and no checker is asked. It uses one of the work's `rounds`.
+  - Both pass: the checker's task lists them as cpt's record (the tool, its arguments, the act,
+    the tree `dev:test` and `dev:checks` name, their summary), apart from what the report
+    claims, and says what follows an OK (`after_review`), so that it does not ask for it.
+  - Runs of two different trees, only some of them naming a tree, a run that waits for a
+    decision or answers no status: nobody reviews it. It counts as a failed review, so cpt asks
+    again (the runs again, then the checker) up to 3 times, then leaves it to the person.
+  - **Only that tree goes on.** Each full run that passes records the tree it ran on
+    (`refs/worktree/cpt-sf/tested` in the tree's git). `verify` asks with `tested = true`: if the
+    tree was written after that run (by hand, by anything), nothing is run and it goes back to
+    `implement` like a failed test. On the next delivery it is tested again. With no recorded
+    tree (a matter that was under way before the upgrade), `verify`'s own run is the test, and
+    it records the tree from then on. If git cannot name the tree, that is an error, and cpt
+    holds the matter for you. The record is kept in the checkout's git folder
+    (`repo/.git/worktrees/<matter>/`), which the implementer can neither write nor remove.
+- The checker has no shell. It reads and searches (`cpt search`) the compartment, the matter's
+  tree and `repo/` included, and writes nothing.
 - **The change follows the base branch.** `verify` asks for the full run with `newest_base`: the
   connector fetches the remote's newest base, merges it with the matter's change, and tests the
   result (needs git 2.38 or later).
@@ -365,6 +390,24 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 7 of the kit
+
+Version 8 of the kit (version 8 of the process `develop`) runs the tests and the checks before
+the checker reads a delivery, and lets only the tested tree go on past `verify`. An installed
+version 7 runs as it did until you move. From version 6, the scout's steps ("Moving from
+version 6 of the kit") apply too; the install of step 1 does both.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (`bin/dev-mcp.py` now says which tree a run was of, and checks it in `verify`).
+2. Label: add `before_review` and `after_review` to `[recipe.fix]` as the kit shows them.
+3. Rules: the rule of `workspace`, `test`, `checks`, … decides these runs too. Without it each
+   waits in `cpt queue`, and the delivery is not reviewed until then.
+4. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in,
+   open pull requests included. One whose tree has no recorded tested tree yet (accepted
+   before the upgrade, or back in `verify` after its pull request conflicted with its base) is
+   tested by `verify` as it is, as before. That run records the tree, and from then on a
+   tree written after a passing run does not go on.
 
 ## Moving from version 6 of the kit
 
