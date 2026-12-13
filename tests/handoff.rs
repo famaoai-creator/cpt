@@ -825,6 +825,71 @@ fn a_rules_keys_read_what_is_on_record_about_the_works_a_matter_opened() {
     assert!(!record("m2").contains("Option A"), "another matter's works are not on its record");
 }
 
+/// A session's question that carries another compartment's information, as `ask_person` puts
+/// it after the session read that compartment.
+fn ask_carrying(t: &T, question: &str, run: &str) -> String {
+    let c = CompartmentId::new("company-b").unwrap();
+    cpt::queue::put(&t.root, &t.state, &c, cpt::queue::Kind::Answer, question, &[], &format!("run:{run}"), true, 1000).unwrap()
+}
+
+#[test]
+fn a_question_that_carries_another_compartments_information_is_told_to_no_task_reviewer_or_key() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    let t = tree(&label);
+    /// Its first session read company-c and asks with it; the person answers at the terminal.
+    struct Asks<'a>(Fake, &'a T);
+    impl Agent for Asks<'_> {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.0.ask(dir, role, resume, task, ext);
+            if role == "writer" && h.run.as_deref() == Some("r1") {
+                answer(self.1, &ask_carrying(self.1, "Use company-c's price 4711?", "r1"), "yes, 4711");
+                ask(self.1, "Formal or casual?", "r1");
+            }
+            if role == "checker" {
+                h.answer = tree::verdict_line(task, "OK");
+            }
+            h
+        }
+    }
+    t.drop_doc("a.txt", "one");
+    let a = Asks(Fake::new(true), &t);
+    t.run(Pick::Due(3), &a);
+    work::verdict(&t.place(), "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    t.run(Pick::Due(3), &a);
+    let seen = a.0.seen.lock().unwrap().clone();
+    let told: Vec<&(String, Option<String>, String)> = seen.iter().skip(1).collect();
+    assert!(told.iter().any(|s| s.0 == "checker") && told.iter().any(|s| s.0 == "writer"), "{seen:?}");
+    for (role, _, task) in told {
+        // Only that it exists and where to read it; the other question is told as before.
+        assert!(!task.contains("4711"), "{role}: {task}");
+        assert!(task.contains("run:r1 asked the person (q1, work w1) a question that carries another compartment's information"), "{role}: {task}");
+        assert!(task.contains("only at the person's terminal (cpt queue)") && task.contains("Formal or casual?"), "{role}: {task}");
+    }
+    // A rule's keys read the matter's record: the same.
+    let p = t.place();
+    let w = work::open(&p, "fix it", vec![work::Criterion::Artifact(t.root.join("company-b/work/replies/x.md"))], "matter:m1").unwrap();
+    work::handoff(&p, &w, &Handed { role: "writer".into(), run: Some("r9".into()), ..Default::default() }, "matter:m1").unwrap();
+    answer(&t, &ask_carrying(&t, "Take company-c's offer 0815?", "r9"), "take 0815");
+    let record = cpt::on_record::of_matter(&t.root, &t.state, &p.compartment, "m1").unwrap().text("matter m1");
+    assert!(!record.contains("0815") && record.contains("carries another compartment's information"), "{record}");
+}
+
+#[test]
+fn an_unreadable_queue_is_said_in_the_next_task_and_only_the_keys_refuse() {
+    let t = tree(LABEL);
+    let a = Fake::new(true);
+    t.drop_doc("q.txt", "hello");
+    t.run(Pick::Due(3), &a);
+    work::verdict(&t.place(), "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    tree::write(&t.state, "queue/queue.json", "not json");
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!(ran[0].outcome, "delivered", "{ran:?}");
+    let task = a.seen.lock().unwrap()[1].2.clone();
+    assert!(task.contains("could not be read (cpt's queue is unreadable)") && task.contains("Be shorter"), "{task}");
+    let p = t.place();
+    assert!(cpt::on_record::of_matter(&t.root, &t.state, &p.compartment, "m1").is_err(), "the keys do not judge without it");
+}
+
 #[test]
 fn works_opened_at_once_get_numbers_of_their_own() {
     let t = tree(LABEL);

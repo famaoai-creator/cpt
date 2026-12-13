@@ -826,7 +826,7 @@ fn review(
     let mut a = match c.label.role(&rr) {
         Ok(_) => {
             // The reviewer is told what is on record, or that nothing is.
-            let record = crate::on_record::of_work(&place.root, &w, &crate::on_record::questions(&place.root, state)?)?;
+            let record = crate::on_record::of_work(&place.root, state, &w)?;
             let record = record.text(&format!("work {id}"));
             agent.ask(&c.dir, &rr, None, &review_task_of(&w, &token, ran, after.as_deref(), &record), &ext)
         }

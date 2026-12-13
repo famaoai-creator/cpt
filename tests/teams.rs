@@ -346,6 +346,29 @@ fn the_planner_and_the_steps_of_an_orchestrated_work_are_told_what_is_on_record_
 }
 
 #[test]
+fn the_planner_and_the_steps_are_not_told_a_question_that_carries_another_compartments_information() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 0);
+    run(&t, &a);
+    let c = CompartmentId::new("company-b").unwrap();
+    let p = Place { compartment: c.clone(), dir: t.root.join("company-b"), root: t.root.clone() };
+    // A step's session read company-c and asked with it; the person answered at the terminal.
+    let q = cpt::queue::put(&t.root, &t.state, &c, cpt::queue::Kind::Answer, "Use company-c's figure 4711?", &[], "run:run-researcher", true, 1000).unwrap();
+    cpt::queue::answer(&t.root, &t.state, &t.config, &q, "", "yes, 4711", "person:test", "terminal", 1001).unwrap();
+    work::verdict(&p, "w1", work::Verdict::Rework, "Again", "person:test").unwrap();
+    if !t.works("company-b")[0].due {
+        work::more_rounds(&p, "w1", 1, "one more round", "person:test").unwrap();
+    }
+    run(&t, &a);
+    let seen = a.seen.lock().unwrap()[3..].to_vec();
+    assert!(seen.iter().any(|s| s.0 == "researcher") && seen.iter().any(|s| s.2.starts_with("orch:")), "{seen:?}");
+    for (role, task, _) in &seen {
+        assert!(!task.contains("4711"), "{role}: {task}");
+        assert!(task.contains("a question that carries another compartment's information") && task.contains("(cpt queue)"), "{role}: {task}");
+    }
+}
+
+#[test]
 fn a_failed_step_is_planned_again_and_done_steps_stay_done() {
     let t = team_tree();
     let a = Team::new(&t.state, 1);
