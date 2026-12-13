@@ -321,6 +321,33 @@ Rules the connector holds:
 - A declared command that the machine does not have answers an error (the matter waits for
   the person), not a failure (which would send the implementer round again for nothing).
 
+## Proposing the next work from the factory's own records
+
+Without someone outside reading what the factory recorded, the inbox runs dry. The label's
+`[scout]` has a read-only role (`scout`, the kit's `scout` skill) read those records and propose
+issues; you take or drop them. It runs on `cpt intake poll`'s tick, at most once a day and only
+when the records changed (each run starts the scout's agent once), and makes at most `daily`
+(3) proposals a day.
+
+It is off until you turn it on: the label `cpt kit status` shows has `[scout]` commented out.
+Uncomment it to have the scout; `[role.scout]` alone does nothing.
+
+- What it reads: each recipe's works and review notes (`cpt work stats`), the compartment's
+  holds and their reasons, the tokens each work used (`cpt cost --by work`), and the files of
+  `work/failures/` (cpt's failed full runs), `work/reviews/` (CI facts, review notes) and
+  `work/changes/` (the implementers' reports). `cpt intake scout records <c>` prints exactly
+  what it is given; no agent runs for that.
+- What it gives: each proposal says what was seen, the records it comes from, why it matters and
+  what would change. It waits in `cpt queue` (and `cpt intake scout`): `take` puts it in
+  `inbox/issues/scout-<hash>-<id>.md`, which opens a matter like any issue; `drop` drops it.
+- No repeats: one with the same title as a waiting proposal, or as an open issue of
+  `inbox/issues/` (yours or a taken proposal's; its first line is its title, and it is open
+  until every work that names it ended), is not made; one taken or dropped comes back only if
+  the records it cites changed.
+- A rule may take for you: `decision = "dispatch"`, `source = "<c>/scout"`. It never takes one
+  about rights, rules, the judge or the checks (`SCOPE: rules`, or a word of `person_only` at
+  the start of a word of its title or change).
+
 ## Setting it up
 
 1. Put the project's checkout in the compartment as `repo/` (`git clone … <compartment>/repo`).
@@ -344,6 +371,13 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 6 of the kit
+
+Version 7 adds the scout ("Proposing the next work from the factory's own records"). Nothing
+changes until you turn it on: `cpt kit install kits/software-factory` (it installs the `scout`
+skill), then add the label's `[role.scout]` and the commented `[scout]`, uncommented, from
+`cpt kit status`. The process `develop` is the same.
 
 ## Moving from version 5 of the kit
 

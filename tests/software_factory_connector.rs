@@ -1910,7 +1910,7 @@ fn the_kit_names_no_language_and_cpts_own_definition_is_apart_from_it() {
         let name = f.strip_prefix(kit()).unwrap().to_string_lossy().to_lowercase();
         assert!(!name.contains("rust") && !name.contains("cargo"), "{name}");
     }
-    assert_eq!(k.skills, ["skills/implementer"]);
+    assert_eq!(k.skills, ["skills/implementer", "skills/scout"]);
     // cpt's own: one definition file like any project's, outside the kit's folder.
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/self-improvement");
     assert!(!own.starts_with(kit()) && own.join("cpt.json").is_file() && own.join("skills/rust-implementer/SKILL.md").is_file());

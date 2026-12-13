@@ -323,6 +323,48 @@ cpt intake triage info | all [--compartment sample]
 cpt intake triage done sample/from-me/<sid>   # 済んだ：お知らせも列から消える
 ```
 
+<a id="scout"></a>
+
+### 次の仕事の案：コンパートメント自身の記録から（`[scout]`）
+
+外から誰かが記録を読んで issue を書かなくても仕事が続くように、読むだけの役割が、そのコンパートメント自身の記録を読んで次の仕事を案として出します。案は仕事ではありません。人（または人の `dispatch` の規則）が採ったときだけ、drop の源の項目になり、ほかの項目と同じように取り込まれます。
+
+```toml
+[role.scout]
+write = []                # 読むだけ
+shell = false
+connections = []
+
+[intake.issues]
+kind = "drop"
+
+[scout]
+role = "scout"
+into = "issues"           # 採った案を置く drop の源
+every = "1d"              # これより頻繁には動かない（1h〜30d、既定 1d）
+daily = 3                 # 1日に作る案の上限（1〜20、既定 3）
+records = ["work/failures", "work/reviews"]   # 記録として読むフォルダ（inbox/ は不可）
+person_only = ["checks"]  # cpt の語のほかに、人だけが採る案の語
+```
+
+- **動く時：** `cpt intake poll`・`watch`・定期実行の一巡で、`every` が過ぎ、前回から記録が変わったときだけ動きます（新しい常駐プログラムはありません）。`all`、`compartment:<c>`、`source:<c>/scout` の hold で止まります。`[scout]` が無いラベルでは何も起きません。
+- **読む記録：** レシピごとの作業の結果と rework の理由（`cpt work stats`）、そのコンパートメントの hold と理由、作業ごとのトークン（`cpt cost --by work` と同じ、精算済みの起動の合計）、`records` のフォルダのファイル（パスとハッシュ）。ほかのコンパートメントのものは入りません。役割に渡すものと同じものを、エージェントなしで `cpt intake scout records <c>` が出します。
+- **案の形：** 見たこと、元の記録（`recipe:<名前>`、`hold:<範囲>`、`tokens:<c>/<作業>`、`file:<パス>` のキー）、なぜ大事か、何が変わるか、範囲（`work` か `rules`）。記録に無いキーを挙げた案は残しません。
+- **繰り返さない：** 題が同じ（大文字・小文字、句読点、空白を除いて）案は同じ案です。次のものと同じ案は作りません。
+  - 待っている案。
+  - `inbox/<into>/` の開いている項目（人が置いた issue も、採った案の項目も）。項目の題は最初の行（`#` を除く）です。項目は、それを目的に含む作業がすべて終わる（受理、reject、案件の終了）まで開いています。作業がまだ無い項目も開いています。
+  - 採った案・落とした案。ただし、挙げた記録が変わったときは、また作ります（採った案は、その作業が終わってから）。
+- **人だけが採る案：** 範囲が `work` でないもの（範囲を書かないものも）、cpt の語（label、allow、autonomy、policy、rule、gate、cedar、permission、rights、judge）か `person_only` の語で始まる語を、題か変更に含むもの（`rule` は `rules` に当たり、`gate` は `investigate` に当たりません）。権限を広げる、規則・判定・検査を変える案は、規則では採りません。
+- **採る・落とす：** `cpt queue` に問いとして並びます（take / drop）。`take` は `cpt intake put` と同じ検査で `inbox/<into>/scout-<ハッシュ>-<id>.md` に置き、`drop` は落とします。規則に任せるときは `decision = "dispatch"`、`source = "<c>/scout"` と書きます（鍵は使えません。読む項目がまだ無いため）。
+- **記録：** 監査ログには、案・採った・落としたこと、id、本文の sha256、挙げた記録のキーを残します。本文は状態フォルダにだけ置きます。
+
+```sh
+cpt intake scout                       # 案と、その行き先
+cpt intake scout records dev           # 役割が読む記録（エージェントなし）
+cpt intake scout take dev s1           # 人、または dispatch の規則：intake に入れる
+cpt intake scout drop dev s2
+```
+
 ### 進行役：作業を仕上げる手順と顔ぶれを決め、cpt が進める
 
 レシピに `run` の代わりに `orchestrate = "<役割>"` と `team = [...]` を書くと、進行役のエージェントが「どの役割が、何を、どの順で書くか」を決めます。

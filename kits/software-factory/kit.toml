@@ -1,9 +1,9 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 6
+version = 7
 description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
 processes = ["processes/develop.toml"]
-skills = ["skills/implementer"]
+skills = ["skills/implementer", "skills/scout"]
 programs = ["bin/dev-mcp.py", "bin/factory-status.py"]
 
 # The pull request, followed while the matter waits on it: its review (the fact pr.review:
@@ -50,6 +50,30 @@ llms = ["factory-llm"]
 model_tier = "balanced"
 reasoning = "medium"
 subagents = false
+write = []
+shell = false
+connections = []
+
+# Off until you turn it on: the factory's next work, proposed from its own records (works out
+# of rounds, review notes said again and again, holds, cpt's failed runs, CI facts, tokens per
+# work) on the intake's tick, at most once a day and only when they changed; each run starts
+# the scout's agent once. A proposal waits in cpt queue: take puts it in inbox/issues/ (a
+# matter, like any issue), drop drops it. A dispatch rule of source "<compartment>/scout" may
+# take what is not about rights, rules, the judge or the checks. To turn it on, uncomment:
+# [scout]
+# role = "scout"
+# into = "issues"
+# every = "1d"
+# daily = 3
+# records = ["work/failures", "work/reviews", "work/changes"]
+# person_only = ["checks", "ci job", "project definition", "development policy", "formal model", "boundar", "implementer-check"]
+
+[role.scout]
+llms = ["factory-llm"]
+model_tier = "balanced"
+reasoning = "medium"
+subagents = false
+skills = ["scout"]
 write = []
 shell = false
 connections = []

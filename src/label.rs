@@ -73,6 +73,10 @@ pub struct Label {
     /// The work each new or changed item of an intake source opens.
     #[serde(default)]
     pub recipe: std::collections::BTreeMap<String, crate::intake::Recipe>,
+    /// A read-only role that proposes the next work from the compartment's own records (see
+    /// [`crate::scout`]). Absent: none.
+    #[serde(default)]
+    pub scout: Option<crate::scout::Scout>,
     /// How this compartment's words reach people and theirs come back (see [`crate::channel`]).
     #[serde(default)]
     pub channel: std::collections::BTreeMap<String, crate::channel::Channel>,
@@ -301,6 +305,7 @@ impl Label {
             }
         }
         crate::intake::check(&l)?;
+        crate::scout::check(&l)?;
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
         crate::expiry::check(&l)?;
