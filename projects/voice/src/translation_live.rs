@@ -1,4 +1,4 @@
-use super::cascade::{Worker, MAX_TURN_SAMPLES, MONO};
+use super::cascade::{timeout_message, timeout_seconds, Speech, Worker, MAX_TURN_SAMPLES, MONO};
 use super::cascade_live::{packet, read_input, VoiceActivity};
 use super::text_worker::PersistentTextWorker;
 use super::{
@@ -6,7 +6,6 @@ use super::{
     stream::{join_streams, TranslationStages, TranslationWindow},
     validate, Result, Stt, SAMPLE_RATE,
 };
-use cpt_client::Cpt;
 use hound::{WavReader, WavWriter};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -53,50 +52,7 @@ impl WindowBoundary {
     }
 }
 
-struct Translation {
-    text: String,
-    audio: Vec<i16>,
-    input_start_sample: u64,
-    input_end_sample: u64,
-    processing_ms: u64,
-    stages: TranslationStages,
-    ready_at: Instant,
-    source_text: Option<String>,
-}
-
-struct Models<'a> {
-    stt: Stt<'a>,
-    translator: Option<Translator<'a>>,
-    tts: Worker<'a>,
-    target: &'a str,
-    include_source_text: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TextTranslation {
-    schema: String,
-    text: String,
-}
-
-enum Translator<'a> {
-    PerWindow(Worker<'a>),
-    Persistent(Box<PersistentTextWorker>),
-}
-
-pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()> {
-    let config = &settings["translation"][profile];
-    let stt = Stt::new(&settings["providers"][required(config, "stt")?])?;
-    let translator_config = config.get("translator");
-    let include_source_text = config.get("include_source_text").map_or(Some(false), Value::as_bool).ok_or("translation include_source_text must be boolean")?;
-    if include_source_text && translator_config.is_none() {
-        return Err("translation include_source_text requires separate transcription and translation".into());
-    }
-    if translator_config.is_none() && (stt.weights.is_none() || target != "en") {
-        return Err("direct local translation requires a whisper-cpp profile and English output".into());
-    }
-    let tts = Worker::new(&config["tts"])?;
-    let vad = VoiceActivity::from_settings(config)?;
+fn window_boundary(config: &Value) -> Result<WindowBoundary> {
     let frames = config["window_ms"]
         .as_u64()
         .filter(|ms| (1000..=8000).contains(ms) && ms.is_multiple_of(20))
@@ -117,33 +73,90 @@ pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()
                 .ok_or("translation early_commit_silence_ms must be a multiple of 20 between 300 and 2000")
         })
         .transpose()?;
-    let window = WindowBoundary { nominal: frames, maximum: frames + (extension / 20) as usize, quiet_frames: 12, early_quiet_frames };
+    Ok(WindowBoundary { nominal: frames, maximum: frames + (extension / 20) as usize, quiet_frames: 12, early_quiet_frames })
+}
+
+pub(super) fn validate_window(config: &Value) -> Result<()> {
+    window_boundary(config).map(|_| ())
+}
+
+pub(super) fn include_source_text_setting(config: &Value, has_translator: bool) -> Result<bool> {
+    let include = config.get("include_source_text").map_or(Some(false), Value::as_bool).ok_or("translation include_source_text must be boolean")?;
+    if include && !has_translator {
+        return Err("translation include_source_text requires separate transcription and translation".into());
+    }
+    Ok(include)
+}
+
+struct Translation {
+    text: String,
+    audio: Vec<i16>,
+    input_start_sample: u64,
+    input_end_sample: u64,
+    processing_ms: u64,
+    stages: TranslationStages,
+    ready_at: Instant,
+    source_text: Option<String>,
+}
+
+struct Models<'a> {
+    stt: Stt<'a>,
+    translator: Option<Translator<'a>>,
+    tts: Speech<'a, 'a>,
+    target: &'a str,
+    include_source_text: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextTranslation {
+    schema: String,
+    text: String,
+}
+
+enum Translator<'a> {
+    PerWindow(Worker<'a>),
+    Persistent(Box<PersistentTextWorker>),
+}
+
+pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()> {
+    let config = &settings["translation"][profile];
+    let stt = Stt::new(&settings["providers"][required(config, "stt")?])?;
+    let translator_config = config.get("translator");
+    let include_source_text = include_source_text_setting(config, translator_config.is_some())?;
+    if translator_config.is_none() && (stt.weights.is_none() || target != "en") {
+        return Err("direct local translation requires a whisper-cpp profile and English output".into());
+    }
+    let tts = Worker::new(&config["tts"])?;
+    let vad = VoiceActivity::from_settings(config)?;
+    let processing_timeout = timeout_seconds(config, "processing_timeout_seconds", 12, 300)?;
+    let window = window_boundary(config)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = runtime.block_on(async {
-        let translator = match translator_config {
-            Some(config) if config["persistent"].as_bool() == Some(true) => Some(Translator::Persistent(Box::new(
-                tokio::time::timeout(
-                    Duration::from_secs(10),
-                    PersistentTextWorker::start(
-                        Cpt::path_setting(config, "command")?,
-                        &["cpt.voice-text-translate-stream/1", required(config, "model")?, stt.language, target],
-                        &super::worker_env(config)?,
-                    ),
-                )
-                .await
-                .map_err(|_| "persistent translator startup timed out")??,
-            ))),
-            Some(config) => Some(Translator::PerWindow(Worker::new(config)?)),
-            None => None,
+        let translator = async {
+            match translator_config {
+                Some(config) => {
+                    let worker = Worker::new(config)?;
+                    if let Some(persistent) = worker.translator(stt.language, target).await? {
+                        Ok(Some(Translator::Persistent(Box::new(persistent))))
+                    } else {
+                        Ok(Some(Translator::PerWindow(worker)))
+                    }
+                }
+                None => Ok(None),
+            }
         };
+        let (translator, tts) = tokio::try_join!(translator, tts.speech(target))?;
         let models = Models { stt, translator, tts, target, include_source_text };
         let (pcm_tx, pcm_rx) = mpsc::channel(window.maximum * 2);
         let (result_tx, result_rx) = mpsc::channel(2);
         let mut output = tokio::io::stdout();
         packet(&mut output, 2, br#"{"type":"ready"}"#).await?;
-        let ((), ((), ())) =
-            join_streams(read_input(tokio::io::stdin(), pcm_tx), join_streams(translate(pcm_rx, result_tx, models, window, vad), emit(output, result_rx)))
-                .await?;
+        let ((), ((), ())) = join_streams(
+            read_input(tokio::io::stdin(), pcm_tx),
+            join_streams(translate(pcm_rx, result_tx, models, window, vad, processing_timeout), emit(output, result_rx)),
+        )
+        .await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     });
     runtime.shutdown_background();
@@ -156,6 +169,7 @@ async fn translate(
     mut models: Models<'_>,
     window: WindowBoundary,
     vad: VoiceActivity,
+    processing_timeout: Duration,
 ) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let mut input_cursor = 0;
@@ -165,6 +179,7 @@ async fn translate(
             if let Some(Translator::Persistent(worker)) = models.translator {
                 worker.finish().await?;
             }
+            models.tts.finish().await?;
             return Ok(());
         }
         let start = input_cursor;
@@ -182,7 +197,7 @@ async fn translate(
             wav.write_sample(sample)?;
         }
         wav.finalize()?;
-        let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let result = tokio::time::timeout(processing_timeout, async {
             let stage = Instant::now();
             let segments =
                 if models.translator.is_some() { models.stt.run(&input, "microphone").await? } else { models.stt.translate_to_english(&input).await? };
@@ -197,7 +212,7 @@ async fn translate(
             let text = if let Some(translator) = &mut models.translator {
                 let response = match translator {
                     Translator::PerWindow(worker) => {
-                        worker.call("cpt.voice-text-translate/1", models.stt.language, &text, &[OsStr::new(models.target)], true).await?
+                        worker.call("cpt.voice-text-translate/1", models.stt.language, &text, &[OsStr::new(models.target)]).await?
                     }
                     Translator::Persistent(worker) => worker.exchange(&json!({"text": text}), 32 * 1024).await?,
                 };
@@ -211,7 +226,7 @@ async fn translate(
             };
             let text_translation_ms = models.translator.is_some().then(|| stage.elapsed().as_millis() as u64);
             let stage = Instant::now();
-            models.tts.call("cpt.voice-tts/1", models.target, &text, &[spoken.as_os_str()], false).await?;
+            models.tts.synthesize(models.target, &text, &spoken).await?;
             let synthesis_ms = stage.elapsed().as_millis() as u64;
             let wav = WavReader::open(spoken)?;
             if wav.spec() != MONO || !(1..=MAX_TURN_SAMPLES).contains(&wav.duration()) {
@@ -230,7 +245,7 @@ async fn translate(
             }))
         })
         .await
-        .map_err(|_| "local translation window timed out")??;
+        .map_err(|_| timeout_message("local translation window", processing_timeout))??;
         if let Some(result) = result {
             output.send(result).await.map_err(|_| "translation output closed")?;
         }

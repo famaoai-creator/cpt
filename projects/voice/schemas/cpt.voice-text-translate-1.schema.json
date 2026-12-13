@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.voice-text-translate/1",
   "title": "Voice text translation worker protocol (request)",
-  "description": "Protocol name passed as argv[1] to a text translator (`cpt.voice-text-translate/1 <model> <source> <target>`); it reads {\"text\"} on stdin (no schema key) and answers cpt.voice-text-translation/1.",
+  "description": "Protocol name passed as argv[1] to a text translator (`cpt.voice-text-translate/1 <model> <source> <target>`); it reads {\"text\"} on stdin (no schema key) and answers cpt.voice-text-translation/1. On failure it may instead print one {\"type\":\"error\",\"message\":...} line; the host fails the session with that message.",
   "x-owner": "projects/voice",
   "type": "object",
   "required": [],

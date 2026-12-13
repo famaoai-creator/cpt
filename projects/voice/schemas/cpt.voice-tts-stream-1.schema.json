@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-tts-stream/1",
+  "title": "Voice persistent TTS worker protocol (request)",
+  "description": "Persistent variant of cpt.voice-tts/1: argv[1] names it, the worker prints {\"type\":\"ready\"}, then reads one {\"text\",\"output\"} per line, writes the WAV at output, and answers one cpt.voice-tts-done/1 per line. Before readiness or instead of an answer it may print one {\"type\":\"error\",\"message\":...} line; the host fails the session with that message.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-tts-stream/1"
+    },
+    "text": {
+      "type": "string",
+      "description": "the text to synthesize"
+    },
+    "output": {
+      "type": "string",
+      "description": "the absolute path of the 16 kHz mono PCM16 WAV to write"
+    }
+  },
+  "additionalProperties": true
+}

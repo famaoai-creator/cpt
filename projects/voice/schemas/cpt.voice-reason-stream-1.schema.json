@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.voice-reason-stream/1",
   "title": "Voice persistent reasoning worker protocol (request)",
-  "description": "Persistent variant of cpt.voice-reason/1: argv[1] names it, the worker prints {\"type\":\"ready\"}, then reads one request per line (no schema key) and answers one cpt.voice-reply/1 per line.",
+  "description": "Persistent variant of cpt.voice-reason/1: argv[1] names it, the worker prints {\"type\":\"ready\"}, then reads one request per line (no schema key) and answers one cpt.voice-reply/1 per line. Before readiness or instead of an answer it may print one {\"type\":\"error\",\"message\":...} line; the host fails the session with that message.",
   "x-owner": "projects/voice",
   "type": "object",
   "required": [],

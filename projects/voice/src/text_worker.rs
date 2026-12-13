@@ -10,6 +10,24 @@ pub(super) struct PersistentTextWorker {
     stdout: BufReader<ChildStdout>,
 }
 
+pub(super) fn structured_worker_error(line: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(line).ok()?;
+    if value["type"] != "error" {
+        return None;
+    }
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|message| !message.is_empty() && message.len() <= 1024 && !message.chars().any(char::is_control))
+        .unwrap_or("unspecified error")
+        .to_owned();
+    Some(message)
+}
+
+fn worker_error(line: &[u8]) -> Option<String> {
+    structured_worker_error(line).map(|message| format!("persistent text worker failed: {message}"))
+}
+
 impl PersistentTextWorker {
     pub(super) async fn start(command: &str, args: &[&str], env: &[String]) -> Result<Self> {
         let mut process =
@@ -18,6 +36,9 @@ impl PersistentTextWorker {
         let stdout = BufReader::new(process.stdout.take().ok_or("text worker stdout unavailable")?);
         let mut worker = Self { process, stdin, stdout };
         let ready = worker.line().await?;
+        if let Some(error) = worker_error(&ready) {
+            return Err(error.into());
+        }
         if serde_json::from_slice::<Value>(&ready)?["type"] != "ready" {
             return Err("text worker did not confirm readiness".into());
         }
@@ -40,7 +61,11 @@ impl PersistentTextWorker {
         }
         request.push(b'\n');
         self.stdin.write_all(&request).await?;
-        self.line().await
+        let response = self.line().await?;
+        if let Some(error) = worker_error(&response) {
+            return Err(error.into());
+        }
+        Ok(response)
     }
 
     pub(super) async fn finish(self) -> Result<()> {
@@ -89,6 +114,29 @@ mod tests {
             let script = format!("{script}\nprintf 'unexpected\\n'");
             let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[]).await.unwrap();
             assert!(worker.finish().await.is_err());
+        });
+    }
+
+    #[test]
+    fn structured_worker_errors_become_the_session_error() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let startup = r#"printf '%s\n' '{"type":"error","message":"bad model"}'"#;
+            let error = match PersistentTextWorker::start("/bin/sh", &["-c", startup], &[]).await {
+                Ok(_) => panic!("a startup error unexpectedly started"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("bad model"), "{error}");
+
+            let runtime_error = r#"
+                printf '%s\n' '{"type":"ready"}'
+                while IFS= read -r line; do
+                    printf '%s\n' '{"type":"error","message":"synthesis failed"}'
+                done
+            "#;
+            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", runtime_error], &[]).await.unwrap();
+            let error = worker.exchange(&json!({"text": "hi"}), 1024).await.unwrap_err();
+            assert!(error.to_string().contains("synthesis failed"), "{error}");
         });
     }
 }

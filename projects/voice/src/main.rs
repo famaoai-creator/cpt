@@ -451,35 +451,111 @@ fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -
     Ok(out)
 }
 
+fn check_problem(out: &mut Vec<Value>, key: &str, message: String) {
+    out.push(json!({ "key": key, "message": message }));
+}
+
+fn check_worker(config: &Value, key: &str, out: &mut Vec<Value>) {
+    if !config.is_object() {
+        check_problem(out, key, "a table with command and model".into());
+    } else if let Err(e) = cascade::Worker::new(config) {
+        check_problem(out, key, e.to_string());
+    }
+}
+
+fn check_provider_reference(settings: &Value, profile: &Value, key: &str, out: &mut Vec<Value>) {
+    match profile.get("stt").and_then(Value::as_str) {
+        Some(provider) if settings["providers"].get(provider).is_some_and(Value::is_object) => {}
+        _ => check_problem(out, key, "the name of a configured provider".into()),
+    }
+}
+
 /// What does not hold in voice.toml's values (as JSON): the same checks its commands make
 /// when they read it, each `{key, message}`.
 fn check_settings(settings: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    let mut bad = |key: &str, message: String| out.push(json!({ "key": key, "message": message }));
     if !settings.is_object() {
-        bad("", "voice.toml is a table".into());
+        check_problem(&mut out, "", "voice.toml is a table".into());
         return out;
     }
     if settings.get("folder").is_some() {
         if let Err(e) = Cpt::path_setting(settings, "folder") {
-            bad("folder", e.to_string());
+            check_problem(&mut out, "folder", e.to_string());
         }
     }
     if let Some(v) = settings.get("meeting_trim_padding_ms") {
         if v.as_u64().is_none_or(|ms| ms > 2000) {
-            bad("meeting_trim_padding_ms", "an integer from 0 to 2000".into());
+            check_problem(&mut out, "meeting_trim_padding_ms", "an integer from 0 to 2000".into());
         }
     }
     match settings.get("providers") {
         None => {}
         Some(Value::Object(providers)) => {
-            for (name, p) in providers {
-                if let Err(e) = Stt::new(p) {
-                    bad(&format!("providers.{name}"), e.to_string());
+            for (name, provider) in providers {
+                if let Err(e) = Stt::new(provider) {
+                    check_problem(&mut out, &format!("providers.{name}"), e.to_string());
                 }
             }
         }
-        Some(_) => bad("providers", "a table of named providers".into()),
+        Some(_) => check_problem(&mut out, "providers", "a table of named providers".into()),
+    }
+    match settings.get("cascade") {
+        None => {}
+        Some(Value::Object(profiles)) => {
+            for (name, profile) in profiles {
+                let prefix = format!("cascade.{name}");
+                if !profile.is_object() {
+                    check_problem(&mut out, &prefix, "a table of cascade settings".into());
+                    continue;
+                }
+                check_provider_reference(settings, profile, &format!("{prefix}.stt"), &mut out);
+                check_worker(&profile["reasoning"], &format!("{prefix}.reasoning"), &mut out);
+                check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
+                if let Err(e) = cascade_live::VoiceActivity::from_settings(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = cascade_live::end_silence_ms(profile) {
+                    check_problem(&mut out, &format!("{prefix}.end_silence_ms"), e.to_string());
+                }
+                if let Err(e) = cascade::response_timeout_setting(profile) {
+                    check_problem(&mut out, &format!("{prefix}.response_timeout_seconds"), e.to_string());
+                }
+                if let Err(e) = cascade::transcription_timeout_setting(profile) {
+                    check_problem(&mut out, &format!("{prefix}.transcription_timeout_seconds"), e.to_string());
+                }
+            }
+        }
+        Some(_) => check_problem(&mut out, "cascade", "a table of named cascade profiles".into()),
+    }
+    match settings.get("translation") {
+        None => {}
+        Some(Value::Object(profiles)) => {
+            for (name, profile) in profiles {
+                let prefix = format!("translation.{name}");
+                if !profile.is_object() {
+                    check_problem(&mut out, &prefix, "a table of translation settings".into());
+                    continue;
+                }
+                check_provider_reference(settings, profile, &format!("{prefix}.stt"), &mut out);
+                check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
+                if let Some(translator) = profile.get("translator") {
+                    check_worker(translator, &format!("{prefix}.translator"), &mut out);
+                }
+                if let Err(e) = translation_live::include_source_text_setting(profile, profile.get("translator").is_some()) {
+                    check_problem(&mut out, &format!("{prefix}.include_source_text"), e.to_string());
+                }
+                if let Err(e) = cascade_live::VoiceActivity::from_settings(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = translation_live::validate_window(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = cascade::timeout_seconds(profile, "processing_timeout_seconds", 12, 300) {
+                    check_problem(&mut out, &format!("{prefix}.processing_timeout_seconds"), e.to_string());
+                }
+            }
+        }
+        Some(_) => check_problem(&mut out, "translation", "a table of named translation profiles".into()),
     }
     out
 }
@@ -798,6 +874,63 @@ mod whisper_tests {
         let keys: Vec<String> = check_settings(&bad).iter().map(|p| p["key"].as_str().unwrap().to_owned()).collect();
         assert_eq!(keys, ["folder", "meeting_trim_padding_ms", "providers.a", "providers.b"]);
         assert_eq!(check_settings(&json!({ "providers": [] }))[0]["key"], "providers");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conversation_and_translation_settings_are_checked_before_they_are_saved() {
+        let provider = json!({ "command": "/bin/stt", "model": "small", "language": "ja" });
+        let reasoning = json!({ "command": "/bin/reason", "model": "chat" });
+        let tts = json!({ "command": "/bin/tts", "model": "voice", "persistent": true });
+        let ok = json!({
+            "providers": { "local": provider },
+            "cascade": { "local": {
+                "stt": "local", "vad_peak": 100, "end_silence_ms": 500,
+                "response_timeout_seconds": 45, "transcription_timeout_seconds": 8,
+                "reasoning": reasoning, "tts": tts,
+            } },
+            "translation": { "local": {
+                "stt": "local", "vad_peak": 100, "window_ms": 2000, "processing_timeout_seconds": 20,
+                "tts": { "command": "/bin/tts", "model": "voice" },
+            } },
+        });
+        assert!(check_settings(&ok).is_empty(), "{:?}", check_settings(&ok));
+
+        let bad = json!({
+            "providers": { "local": { "command": "/bin/stt", "model": "small", "language": "ja" } },
+            "cascade": { "bad": {
+                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "end_silence_ms": 99,
+                "response_timeout_seconds": 0, "transcription_timeout_seconds": 121,
+                "reasoning": { "command": "/bin/reason", "model": "chat", "persistent": "yes" },
+                "tts": { "command": "relative-tts", "model": "voice" },
+            } },
+            "translation": { "bad": {
+                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "window_ms": 999,
+                "include_source_text": "yes", "processing_timeout_seconds": 0,
+                "tts": { "command": "/bin/tts", "model": "voice", "persistent": "yes" },
+                "translator": { "command": "/bin/translate", "model": "translator", "history_turns": 17 },
+            } },
+        });
+        let keys: Vec<String> = check_settings(&bad).iter().map(|problem| problem["key"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            keys,
+            [
+                "cascade.bad.stt",
+                "cascade.bad.reasoning",
+                "cascade.bad.tts",
+                "cascade.bad",
+                "cascade.bad.end_silence_ms",
+                "cascade.bad.response_timeout_seconds",
+                "cascade.bad.transcription_timeout_seconds",
+                "translation.bad.stt",
+                "translation.bad.tts",
+                "translation.bad.translator",
+                "translation.bad.include_source_text",
+                "translation.bad",
+                "translation.bad",
+                "translation.bad.processing_timeout_seconds",
+            ]
+        );
     }
 
     #[cfg(unix)]
